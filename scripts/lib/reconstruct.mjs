@@ -1197,6 +1197,8 @@ export const MAX_VARIANTS = 256;
 
 /** A damage roll has sixteen faces; face 0 is full damage. */
 export const ROLLS = 16;
+// The probes a lookahead spends on each turn it searches (`reconstruct`).
+const LOOKAHEAD_PROBES = 32;
 
 /**
  * An HP display as a number that only ever grows with HP, so the values behind
@@ -1372,7 +1374,31 @@ function candidates({ i, lo, hi, value, chance }, steer = null, wide = false) {
  * is compared exact, as far as it was proved: the omniscient view line for line
  * up to there, the observed one after.
  */
-function compareTurn({ segments, exact, channel }, k, slice) {
+/** Where each kind of line that shows a Pokemon's HP shows it. */
+export const HP_FIELD = { '-damage': 3, '-heal': 3, '-sethp': 3, switch: 4, drag: 4, replace: 4 };
+
+/**
+ * Two lines that differ at most in the HP a Pokemon is shown on, its status
+ * included: the same handler writing for the same Pokemon.
+ */
+export function sameButHp(a, b) {
+  if (a === b) return true;
+  const x = String(a || '').split('|');
+  const y = String(b || '').split('|');
+  const at = HP_FIELD[x[1]];
+  if (at === undefined || x.length !== y.length || x[1] !== y[1]) return false;
+  const status = token => String(token || '').split(' ').slice(1).join(' ');
+  return x.every((part, i) => (i === at ? status(part) === status(y[i]) : part === y[i]));
+}
+
+/**
+ * A turn as the observed log has it (`wantHard`) and as the rebuilt one printed
+ * it (`gotHard`), on the lines the comparison is made on. From turn
+ * `lenientFrom` on, a rebuilt line that shows only another HP than the observed
+ * one counts as the observed line: a rebuild that reads past HP figures to a
+ * lookahead (`reconstruct`'s `lookahead`), which proves nothing.
+ */
+function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, slice) {
   const soft = (line) => {
     const kind = String(line).split('|')[1];
     return kind === 'player' || (k === 0 && SOFT_PRETURN.has(kind));
@@ -1391,6 +1417,7 @@ function compareTurn({ segments, exact, channel }, k, slice) {
     exactUpTo = known.partial ? proved.length : Infinity;
     provedUpTo = known.proved === undefined ? exactUpTo : hard(known.lines.slice(0, known.proved)).length;
   }
+  if (k >= lenientFrom) gotHard = gotHard.map((line, i) => (line !== wantHard[i] && i < wantHard.length && sameButHp(wantHard[i], line) ? wantHard[i] : line));
   return { wantHard, gotHard, exactUpTo, provedUpTo };
 }
 
@@ -2431,7 +2458,7 @@ async function playThrough(options) {
   }
 }
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, tolerant, steer = null, snaps = null, from = null, tally = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity }) {
   if (tally) tally.plays++;
   const stream = new BattleStream({ keepAlive: true });
   const sink = [];
@@ -2480,7 +2507,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   trace.push = row => push.call(trace, { ...row, at: battle.log.length });
   if (!from && subs && Object.keys(subs).length) await stream.write(atLine(subs));
 
-  const compare = (k, slice) => compareTurn({ segments, exact, channel }, k, slice);
+  const compare = (k, slice) => compareTurn({ segments, exact, channel, lenientFrom }, k, slice);
   const at = { k: 0, logAt: 0 };
   const steered = steer === null ? null : new Map();
   if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered });
@@ -2705,8 +2732,8 @@ let snapshotCount = 0;
 let workers = null;
 
 /** What a worker needs to replay one reconstruction's turns. */
-const contextPayload = ({ formatid, header, segments, plans, reseeds, channel, exact, state0, cutEarly }) =>
-  ({ formatid, header, segments, plans, reseeds, channel, exact, state0, cutEarly });
+const contextPayload = ({ formatid, header, segments, plans, reseeds, channel, exact, state0, cutEarly, lenientFrom }) =>
+  ({ formatid, header, segments, plans, reseeds, channel, exact, state0, cutEarly, lenientFrom });
 
 function probePool(threads, formatid) {
   const size = Math.max(0, Math.floor(threads) - 1);
@@ -3949,6 +3976,7 @@ async function reconstructOnce({
   maxDieBacktracks = DIE_BACKTRACKS,
   exact = null,
   pins = null,
+  lookahead = false,
   threads = os.availableParallelism(),
   deadline = Infinity,
   onProgress = () => {},
@@ -4684,6 +4712,40 @@ async function reconstructOnce({
     run = await playThrough({ ...common, why: 'the best effort at the end', subs, tolerant: true });
   }
 
+  // A rebuild that stops on an HP figure can read on: from that turn, a line
+  // that shows only another HP counts as the observed one, and each turn that
+  // then disagrees in anything else is searched once, on a small budget, as
+  // first played. What it reaches is a lookahead for the evidence (`ahead`:
+  // its input log), never this rebuild's answer: it stands on HP the real
+  // battle did not.
+  let readOn = null;
+  const hpStop = /^\|-(damage|heal|sethp)\|/.test(String(run.diffs[0]?.expected || ''));
+  if (lookahead && !complete && hpStop && Date.now() < deadline) {
+    const kept = { subs: { ...subs }, subTurn: { ...subTurn }, variants: [...variants] };
+    const from = eventsNow();
+    common.lenientFrom = run.diffs[0].turn;
+    common.id = ++contextCount;
+    let read = await playThrough({ ...common, why: 'reading on past HP figures', subs });
+    const searched = new Set();
+    while (read.badTurn !== null && !searched.has(read.badTurn) && read.diffs[0]?.index !== -1 && Date.now() < deadline) {
+      const t = read.badTurn;
+      searched.add(t);
+      const got = await resolveTurn(t, common, subs, subTurn, sample, LOOKAHEAD_PROBES, { why: 'a turn read past HP figures' });
+      if (!got.solved) break;
+      read = await playThrough({ ...common, why: 'reading on past HP figures', subs });
+    }
+    readOn = { inputLog: read.inputLog, through: read.badTurn ?? segments.length };
+    count('lookahead turns rebuilt past the stop', readOn.through - common.lenientFrom);
+    count('lookahead rebuild events', eventsNow() - from);
+    common.lenientFrom = Infinity;
+    common.id = ++contextCount;
+    for (const k of Object.keys(subs)) delete subs[k];
+    for (const k of Object.keys(subTurn)) delete subTurn[k];
+    Object.assign(subs, kept.subs);
+    Object.assign(subTurn, kept.subTurn);
+    kept.variants.forEach((v, i) => { variants[i] = v; });
+  }
+
   const verifiedThroughTurn = complete ? segments.length - 1 : Math.max(0, (run.diffs[0]?.turn ?? 1) - 1);
 
   return {
@@ -4697,6 +4759,7 @@ async function reconstructOnce({
     choices: run.choices.map(({ turn, side, choice, at }) => ({ turn, side, choice, at })),
     variantsTried: complete ? null : { turn: run.diffs[0]?.turn ?? null, variants: variantsAt.get(run.diffs[0]?.turn) || [] },
     brokenProof: broken,
+    ahead: readOn,
     reseeds: reseeds.map((s, i) => (s ? { turn: i, seed: s } : null)).filter(Boolean),
     report: {
       complete,

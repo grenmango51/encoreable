@@ -1869,9 +1869,10 @@ async function inferOnce({
   // or left a Pokemon nothing (it stands on HP the real battle did not, so
   // that proves nothing either).
   const lookahead = async (diff) => {
-    if (!/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !built?.inputLog) return null;
+    const log = built?.ahead?.inputLog || built?.inputLog;
+    if (!/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
     const ahead = cloneKnowledge(knowledge);
-    const read = await settle(built.inputLog, ahead, new Map(), false, false, [], Infinity, 'lookahead', true);
+    const read = await settle(log, ahead, new Map(), false, false, [], Infinity, 'lookahead', true);
     const unknown = [...ahead].filter(([, kn]) => !kn.known);
     if (!read.hpOnly) { count('lookaheads that read no further'); return null; }
     count('lookahead turns read past the stop', (read.reach ?? splitTurns(lines).length) - (diff.turn ?? 0));
@@ -3294,6 +3295,7 @@ async function inferOnce({
       sampleSeed: roundSample,
       maxProbes: budgets[level].maxProbes,
       maxBacktracks: budgets[level].maxBacktracks,
+      lookahead: true,
       threads,
       deadline,
       ...searchLimits,

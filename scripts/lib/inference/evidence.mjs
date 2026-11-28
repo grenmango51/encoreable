@@ -34,8 +34,8 @@ import { createRequire } from 'module';
 import { battleLines, firstDivergence } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
-  ROLLS, SOFT_PRETURN, cloneMove, hpRank, identName, identSide, override, restoreItems, restoreMove, saveLog, snapItems,
-  splitTurns, withDice,
+  HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, hpRank, identName, identSide, override, restoreItems, restoreMove, sameButHp,
+  saveLog, snapItems, splitTurns, withDice,
 } from '../reconstruct.mjs';
 import {
   FLAT, KEY_DIM, KEY_HP, SPAN, STAT_IDS, aliveOf, fullEvs, maskKeys, newTie, packBits, pairName, rangesOfValues, spreadCount, supported,
@@ -224,21 +224,6 @@ function withObservedHp(line, observed) {
   return parts.join('|');
 }
 
-const HP_FIELD = { '-damage': 3, '-heal': 3, '-sethp': 3, switch: 4, drag: 4, replace: 4 };
-
-/**
- * Two lines that differ at most in the HP a Pokemon is shown on, its status
- * included: the same handler writing for the same Pokemon.
- */
-function sameButHp(a, b) {
-  if (a === b) return true;
-  const x = String(a || '').split('|');
-  const y = String(b || '').split('|');
-  const at = HP_FIELD[x[1]];
-  if (at === undefined || x.length !== y.length || x[1] !== y[1]) return false;
-  const status = token => String(token || '').split(' ').slice(1).join(' ');
-  return x.every((part, i) => (i === at ? status(part) === status(y[i]) : part === y[i]));
-}
 const sameLines = (a, b) => a.length === b.length && a.every((line, i) => sameButHp(line, b[i]));
 
 function hpLine(line) {
