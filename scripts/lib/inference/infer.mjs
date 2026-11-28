@@ -1287,10 +1287,10 @@ async function inferOnce({
   let watched = null;
   // `who` names the caller for the census: a round's evidence, the guess
   // picker's key or pick, the final reading.
-  const settle = async (inputLog, knowledge, cache, record = false, learn = false, kept = [], beforeTurn = Infinity, who = 'other') => {
+  const settle = async (inputLog, knowledge, cache, record = false, learn = false, kept = [], beforeTurn = Infinity, who = 'other', lenient = false) => {
     const settleFrom = eventsNow();
     try {
-      const out = await settleOnce(inputLog, knowledge, cache, record, learn, kept, beforeTurn, who);
+      const out = await settleOnce(inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient);
       count(`settle ${who}`);
       count(`settle ${who} passes`, out.passes || 0);
       return out;
@@ -1298,7 +1298,7 @@ async function inferOnce({
       count(`settle ${who} events`, eventsNow() - settleFrom);
     }
   };
-  const settleOnce = async (inputLog, knowledge, cache, record, learn, kept, beforeTurn, who) => {
+  const settleOnce = async (inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient) => {
     const counts = () => new Map([...knowledge].map(([id, kn]) => [id, spreadsLeft(kn)]));
     const initial = record ? counts() : null;
     let first = null;
@@ -1354,7 +1354,7 @@ async function inferOnce({
       while (passes < 8 * S) {
         if (passes > 0 && Date.now() >= deadline) { limits.add('deadline'); break; }
         const before = watch ? cloneKnowledge(knowledge) : null;
-        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn });
+        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient });
         passes++;
         work.passes++;
         let moved = false;
@@ -1405,7 +1405,7 @@ async function inferOnce({
             return [n, { count: sum.spreads, stats: sum.stats }];
           }))];
         })) : null;
-        const basePass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: needRecord, beforeTurn });
+        const basePass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: needRecord, beforeTurn, lenient });
         passes++;
         work.passes++;
         let baseMoved = false;
@@ -1442,7 +1442,7 @@ async function inferOnce({
               if (aliveOthers.length === 1) passKn.set(otherId, aliveOthers[0]);
             }
             passKn.set(id, seedSub);
-            const subPass = await evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn });
+            const subPass = await evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient });
             work.passes++;
             const r = subPass.recs.find(x => x.id === id);
             if (r) {
@@ -1644,6 +1644,8 @@ async function inferOnce({
       initial,
       afterFirst,
       passes,
+      reach: first.reach,
+      hpOnly: first.hpOnly || 0,
     };
   };
 
@@ -1859,6 +1861,26 @@ async function inferOnce({
     const ex = new Map([...p.exact].filter(([k]) => k < coupledAt));
     if (!ex.size) return null;
     return { exact: ex, pins: handOn(fromBuilt, p.rolls, coupledAt), coupledAt };
+  };
+  // What to guess next, read past the lines where the round's rebuild shows
+  // only another HP figure (a lenient settle, `evidencePass`): what is still
+  // possible narrowed further by the hits there, never kept. Null when the
+  // round stopped on anything but an HP figure, or the reading added nothing
+  // or left a Pokemon nothing (it stands on HP the real battle did not, so
+  // that proves nothing either).
+  const lookahead = async (diff) => {
+    if (!/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !built?.inputLog) return null;
+    const ahead = cloneKnowledge(knowledge);
+    const read = await settle(built.inputLog, ahead, new Map(), false, false, [], Infinity, 'lookahead', true);
+    const unknown = [...ahead].filter(([, kn]) => !kn.known);
+    if (!read.hpOnly) { count('lookaheads that read no further'); return null; }
+    count('lookahead turns read past the stop', (read.reach ?? splitTurns(lines).length) - (diff.turn ?? 0));
+    if (unknown.some(([, kn]) => emptied(kn))) { count('lookaheads that left a Pokemon nothing'); return null; }
+    if (!unknown.some(([id, kn]) => spreadsLeft(kn) < spreadsLeft(knowledge.get(id)))) { count('lookaheads that narrowed nothing'); return null; }
+    if (truth && unknown.some(([id, kn]) => truth[id] && !containsSpread(kn, truth[id]) && containsSpread(knowledge.get(id), truth[id]))) {
+      count('lookaheads that ruled out a real spread');
+    }
+    return ahead;
   };
   const certifyPrefix = async (fromBuilt, chosen, scaffoldList, maxBeforeTurn, sharedCache = new Map(), witness = null) => {
     if (Date.now() >= deadline) { limits.add('deadline'); return { exact: null, pins: null, coupledAt: 0 }; }
@@ -3310,6 +3332,15 @@ async function inferOnce({
       const sub = knowledge.get(id)?.natures?.get(canonicalNatureName(hn.nature));
       if (!sub || emptied(sub)) heldNature.delete(id);
     }
+    // A round that stops on an HP figure leaves the turns after it unread,
+    // though the rebuild played on through them (its best effort). Read on
+    // past every line that differs only in an HP figure, up to the first that
+    // differs in anything else, the next guess is picked to fit those hits
+    // too, and one round settles what took one round per hit. That reading
+    // stands on HP the real battle did not, so it only steers the guess: what
+    // is still possible is never narrowed by it, and the guess is still proved
+    // on the verified turns alone.
+    const hint = await lookahead(diff);
     for (const [id, coords] of [...held]) {
       const kn = knowledge.get(id);
       if (!kn) continue;
@@ -3537,8 +3568,9 @@ async function inferOnce({
 
     const mark = markOf(diff);
     let keep = advanced && !failed.has(mark) ? scaffoldOrders : [];
+    let steered = !!hint;
     const within = (beforeTurn = Infinity) => {
-      const cond = cloneKnowledge(knowledge);
+      const cond = cloneKnowledge(steered && beforeTurn === Infinity ? hint : knowledge);
       const activeKeep = beforeTurn < Infinity ? keep.filter(o => !(o.turn >= beforeTurn)) : keep;
       if (activeKeep.length) {
         orderSpeeds(cond, [...orders.values(), ...activeKeep]);
@@ -3548,7 +3580,7 @@ async function inferOnce({
             const sub = cond.get(id)?.natures?.get(canonicalNatureName(hn.nature));
             return cond.get(id)?.natures && (!sub || emptied(sub));
           });
-        if (losesHeld || [...cond.values()].some(emptied)) { keep = []; return cloneKnowledge(knowledge); }
+        if (losesHeld || [...cond.values()].some(emptied)) { keep = []; return cloneKnowledge(steered && beforeTurn === Infinity ? hint : knowledge); }
       }
       return cond;
     };
@@ -3566,6 +3598,18 @@ async function inferOnce({
       return found;
     };
     let proof = await pickGuesses();
+    if (steered) {
+      count(proof ? 'guesses steered by a lookahead' : 'lookaheads no proved guess fits');
+      if (!proof) {
+        steered = false;
+        next = picks.map(team => team.map(e => ({ ...e })));
+        tries = tryBudget;
+        checks = 128 * S * W;
+        seq.splice(0, seq.length, ...byHeld(baseOrder));
+        blocked.clear();
+        proof = await pickGuesses();
+      }
+    }
     const isUnchanged = () => next.every((team, s) => team.every((e, i) => sameGuess(e, picks[s][i])));
     if (keep.length && Date.now() < deadline && (!proof
       || ((isUnchanged() || visited.has(signature(next))) && (failed.has(mark) || !built.report.limits.length)))) {

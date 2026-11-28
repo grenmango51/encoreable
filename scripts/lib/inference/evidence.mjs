@@ -176,8 +176,16 @@ function channelView(raw, channel) {
  * Where a rebuilt log stops agreeing with the observed one, as a raw-log index.
  * Compared exactly the way `playThrough` compares, so the verified prefix here
  * is the one the reconstruction report means.
+ *
+ * `lenient` reads on past lines that differ only in the HP a Pokemon is shown
+ * on (`sameButHp`), up to the first line that differs in anything else, and
+ * names each such line in `hpOnly` (raw index -> the observed line). That is
+ * no verified prefix: past the first of them the rebuilt battle stands on HP
+ * the real one did not, and a pass over it is a lookahead, never a proof
+ * (`evidencePass`).
  */
-function verifiedPrefix(view, observed, beforeTurn = Infinity) {
+function verifiedPrefix(view, observed, beforeTurn = Infinity, lenient = false) {
+  const hpOnly = new Map();
   const want = splitTurns(observed.filter(l => typeof l === 'string'));
   const got = [[]];
   for (const entry of view) {
@@ -186,7 +194,7 @@ function verifiedPrefix(view, observed, beforeTurn = Infinity) {
   }
   for (let k = 0; k < want.length; k++) {
     if (k >= beforeTurn) {
-      return { cutoffAt: got[k]?.[0]?.at ?? Infinity, observedLine: null, observedAfter: [], turn: k };
+      return { cutoffAt: got[k]?.[0]?.at ?? Infinity, observedLine: null, observedAfter: [], turn: k, hpOnly };
     }
     const soft = (line) => {
       const kind = String(line).split('|')[1];
@@ -198,11 +206,22 @@ function verifiedPrefix(view, observed, beforeTurn = Infinity) {
       .filter(e => e.line !== undefined && !soft(e.line));
     for (let i = 0; i < Math.max(a.length, b.length); i++) {
       if (a[i] === b[i]?.line) continue;
+      if (lenient && a[i] !== undefined && b[i] && sameButHp(a[i], b[i].line)) { hpOnly.set(b[i].at, a[i]); continue; }
       const next = b[i]?.at ?? got[k + 1]?.[0]?.at ?? Infinity;
-      return { cutoffAt: next, observedLine: a[i] ?? null, observedAfter: a.slice(i + 1), turn: k };
+      return { cutoffAt: next, observedLine: a[i] ?? null, observedAfter: a.slice(i + 1), turn: k, hpOnly };
     }
   }
-  return { cutoffAt: Infinity, observedLine: null, observedAfter: [], turn: null };
+  return { cutoffAt: Infinity, observedLine: null, observedAfter: [], turn: null, hpOnly };
+}
+
+/** `line` showing the HP `observed` shows: the same kind of line, for the same Pokemon. */
+function withObservedHp(line, observed) {
+  const parts = String(line).split('|');
+  const obs = String(observed).split('|');
+  const at = HP_FIELD[parts[1]];
+  if (at === undefined || obs[1] !== parts[1] || obs[at] === undefined || parts[at] === undefined) return line;
+  parts[at] = obs[at];
+  return parts.join('|');
 }
 
 const HP_FIELD = { '-damage': 3, '-heal': 3, '-sethp': 3, switch: 4, drag: 4, replace: 4 };
@@ -266,6 +285,13 @@ async function replayRaw(lines) {
 /**
  * Replay one input log and remove every spread the verified part of it rules
  * out. `knowledge` is read, never written; the caller intersects the result.
+ *
+ * `lenient` reads on past lines that differ only in an HP figure, each read as
+ * the replay printed it (`verifiedPrefix`). What such a pass removes was read
+ * off a battle standing on HP the real one did not, so it says where to guess
+ * next and nothing more: never intersected into what is still possible.
+ * `reach` is the turn the pass stopped reading on (null: the whole log), and
+ * `hpOnly` how many lines it read past.
  */
 export async function evidencePass(options) {
   const from = eventsNow();
@@ -277,14 +303,23 @@ export async function evidencePass(options) {
   }
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false }) {
+  if (lenient && (exact || record)) throw new Error('a lenient pass is a lookahead: it proves nothing and records nothing');
   const lines = (Array.isArray(inputLog) ? inputLog : String(inputLog).split('\n'))
     .map(l => String(l).trimEnd())
     .filter(l => l.startsWith('>'));
   let pre = cache.get('raw');
   if (!pre) { pre = await replayRaw(lines); cache.set('raw', pre); }
   const view = channelView(pre, channel);
-  const prefix = verifiedPrefix(view, observed, beforeTurn);
+  const prefix = verifiedPrefix(view, observed, beforeTurn, lenient);
+  // A lenient pass reads every line the rebuilt battle printed with another HP
+  // as the replay printed it.
+  if (prefix.hpOnly.size) {
+    for (const entry of view) {
+      const obs = prefix.hpOnly.get(entry.at);
+      if (obs !== undefined) entry.line = withObservedHp(entry.line, obs);
+    }
+  }
 
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
@@ -323,7 +358,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
     stream.destroy?.();
     await Promise.race([drain, Promise.resolve()]);
   }
-  return { ...ctx.result(), exact: ctx.exact || null, rolls: ctx.rolls || null, coupled: ctx.coupled ?? ctx.state.coupled };
+  return { ...ctx.result(), exact: ctx.exact || null, rolls: ctx.rolls || null, coupled: ctx.coupled ?? ctx.state.coupled, reach: prefix.turn, hpOnly: prefix.hpOnly.size };
 }
 
 /**
