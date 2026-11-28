@@ -3282,7 +3282,10 @@ async function inferOnce({
       activeSample = roundSample;
       seed = roundSeed;
     }
-    // Experiment: no floor - a level that got further is not kept for later turns.
+    // A harder search that got a turn further is not kept for the turns after
+    // it: each later turn starts again at the cheapest level, and climbs only
+    // if a round of it gets no further. Kept, one turn needing a wider search
+    // made every later round pay for it.
     reached = at;
     const advanced = !deepest || past(at, deepest);
     if (advanced) deepest = at;
