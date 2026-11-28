@@ -496,7 +496,7 @@ function snapshot(battle, extra = []) {
   for (const p of extra) {
     if (p && !p.side.active.includes(p)) parts.push(keep(p, 3, POKEMON_SHALLOW));
   }
-  return () => {
+  const restore = () => {
     log();
     for (let i = 0; i < BATTLE_FIELDS.length; i++) if (battle[BATTLE_FIELDS[i]] !== fields[i]) battle[BATTLE_FIELDS[i]] = fields[i];
     // A set keeps its order, so the hints given before are its first ones.
@@ -507,6 +507,48 @@ function snapshot(battle, extra = []) {
     }
     for (const part of parts) putBack(part);
   };
+  restore.taken = { length: battle.log.length, fields, hints, parts };
+  return restore;
+}
+
+/** Where two snapshots differ, or null when they hold the same state (`ENCOREABLE_VERIFY_ROWS`). */
+function snapshotDiff(a, b) {
+  const diff = (x, y, path) => {
+    if (x.obj !== y.obj) return `${path}: another object`;
+    if ((x.keys === null) !== (y.keys === null)) return `${path}: array and object`;
+    if (x.keys) {
+      const xs = new Map(x.keys.map((k, i) => [k, x.vals[i]]));
+      const ys = new Map(y.keys.map((k, i) => [k, y.vals[i]]));
+      for (const k of xs.keys()) if (!ys.has(k)) return `${path}.${k}: gone`;
+      for (const k of ys.keys()) if (!xs.has(k)) return `${path}.${k}: new`;
+      for (const [k, v] of xs) {
+        const w = ys.get(k);
+        if (v !== w && !(Number.isNaN(v) && Number.isNaN(w))) return `${path}.${k}: ${String(v).slice(0, 40)} / ${String(w).slice(0, 40)}`;
+      }
+    } else {
+      if (x.vals.length !== y.vals.length) return `${path}: length ${x.vals.length} / ${y.vals.length}`;
+      for (let i = 0; i < x.vals.length; i++) {
+        const v = x.vals[i];
+        const w = y.vals[i];
+        if (v !== w && !(Number.isNaN(v) && Number.isNaN(w))) return `${path}.${i}: ${String(v).slice(0, 40)} / ${String(w).slice(0, 40)}`;
+      }
+    }
+    if (x.subs.length !== y.subs.length) return `${path}: ${x.subs.length} / ${y.subs.length} parts`;
+    for (let i = 0; i < x.subs.length; i++) {
+      const d = diff(x.subs[i], y.subs[i], `${path}>${i}`);
+      if (d) return d;
+    }
+    return null;
+  };
+  if (a.length !== b.length) return 'log length';
+  if (a.hints !== b.hints) return 'hints';
+  for (let i = 0; i < a.fields.length; i++) if (a.fields[i] !== b.fields[i]) return `battle.${BATTLE_FIELDS[i]}`;
+  if (a.parts.length !== b.parts.length) return 'parts';
+  for (let i = 0; i < a.parts.length; i++) {
+    const d = diff(a.parts[i], b.parts[i], `part ${i}`);
+    if (d) return d;
+  }
+  return null;
 }
 
 function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false }) {
@@ -535,6 +577,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Inside the simulator's own damage calculation of a dry row, not the
   // snapshot `guarded` takes around it, which reads every field of everyone.
   let calculating = 0;
+  // A run of class rows, while its rows are computed: the snapshot the first
+  // took (`guarded`).
+  let rowRun = null;
   let changeOrdinal = 0;
   let seq = 0;
 
@@ -900,7 +945,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     state.dry++;
     const dry = st.dry;
     st.dry ||= { roll: 0, draws: null };
-    const restore = snapshot(battle, extra);
+    // Inside a run of class rows (`rowRun`), each row starts from the state
+    // the one before handed back, which is the run's first snapshot: it is
+    // taken once and handed back after each.
+    const outer = state.dry === 1 && !extra.length && rowRun;
+    let restore;
+    if (outer && rowRun.restore) {
+      restore = rowRun.restore;
+      const moved = VERIFY_ROWS && snapshotDiff(restore.taken, snapshot(battle).taken);
+      if (moved) throw new Error(`a dry run's snapshot was used again on a state that had moved (${moved}), at raw line ${battle.log.length}`);
+    } else {
+      restore = snapshot(battle, extra);
+      if (outer) rowRun.restore = restore;
+    }
     try {
       return fn();
     } finally {
@@ -2017,6 +2074,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         count(`source HP classes, merging ${how}`, nSC);
       }
       bigHit(unmark(what).what, slots, [nTC, nSC, nAC, nDC]);
+      rowRun = { restore: null };
+      try {
       for (let ti = 0; ti < nTC; ti++) {
         const uT = uTs[ti];
         const sharedPost = pureSourcePost ? cacheSim(`post|${uT.sig}`, () => new Map()) : null;
@@ -2043,6 +2102,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
         }
+      }
+      } finally {
+        rowRun = null;
       }
       const tIdxOf = hit.targetHp ? (hp, h) => (tIdxMap.get(hp * HP_BITS + h) ?? -1) : () => 0;
       // The check of the merged HP states: each state a class stands for, run
