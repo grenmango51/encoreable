@@ -1641,6 +1641,7 @@ async function inferOnce({
       cutoffSpeeds: first.cutoffSpeeds || [],
       seen: new Set(first.recs.filter(r => r.seen).map(r => r.id)),
       lent: new Map(first.recs.map(r => [r.id, r.lent || []])),
+      partners: new Map(first.recs.map(r => [r.id, r.partners || []])),
       initial,
       afterFirst,
       passes,
@@ -3333,8 +3334,13 @@ async function inferOnce({
     const evidenceStart = Date.now();
     const passesBefore = work.passes;
     evidenceTurn = Math.max(evidenceTurn, diff?.turn ?? 0);
-    const { seen, lent: lentNow, passes: read, scaffoldOrders, cutoffSpeeds } = await settle(built.inputLog, knowledge, cache, false, true, [], Infinity, 'round');
+    const { seen, lent: lentNow, partners, passes: read, scaffoldOrders, cutoffSpeeds } = await settle(built.inputLog, knowledge, cache, false, true, [], Infinity, 'round');
     lent = lentNow;
+    // A guess picker's settle after pinning a Pokemon can narrow only what
+    // shares a hit or an HP with it (`partners`, from this round's evidence):
+    // with no such Pokemon left unpinned, it is not run, for it would change
+    // nothing - the leaf's exact proof still reads every hit.
+    const loneIn = (id, map) => !(partners?.get(id) || []).some(o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1);
     if (sets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))
       && [...knowledge.values()].some(kn => !kn.known && emptied(kn))) {
       stop = 'impossible';
@@ -3470,7 +3476,7 @@ async function inferOnce({
                   continue;
                 }
                 tries--;
-                const settled = await settle(built.inputLog, keyed, cache, false, false, keep, beforeTurn, 'picker key');
+                const settled = loneIn(id, keyed) ? (count('picker key settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, keyed, cache, false, false, keep, beforeTurn, 'picker key');
                 if (!settled.passes) tries++;
                 const flatFixed = FLAT.every(x => aliveOf(pinned.dom[x]).length === 1);
                 entry = { keyed, pinned, flatFixed, blocked: blocks(keyed, n) || isDead(keyed) };
@@ -3490,7 +3496,7 @@ async function inferOnce({
                 }
                 if (blocks(narrowed, n) || isDead(narrowed)) continue;
                 tries--;
-                const settled = await settle(built.inputLog, narrowed, cache, false, false, keep, beforeTurn, 'picker pick');
+                const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, narrowed, cache, false, false, keep, beforeTurn, 'picker pick');
                 if (!settled.passes) tries++;
                 if (blocks(narrowed, n) || isDead(narrowed)) continue;
               }
@@ -3548,7 +3554,7 @@ async function inferOnce({
                 continue;
               }
               tries--;
-              const settled = await settle(built.inputLog, keyed, cache, false, false, keep, beforeTurn, 'picker key');
+              const settled = loneIn(id, keyed) ? (count('picker key settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, keyed, cache, false, false, keep, beforeTurn, 'picker key');
               if (!settled.passes) tries++;
               const flatFixed = FLAT.every(x => aliveOf(pinned.dom[x]).length === 1);
               entry = { keyed, pinned, flatFixed, blocked: blocks(keyed, n) || isDead(keyed) };
@@ -3567,7 +3573,7 @@ async function inferOnce({
             }
             if (blocks(narrowed, n) || isDead(narrowed)) continue;
             tries--;
-            const settled = await settle(built.inputLog, narrowed, cache, false, false, keep, beforeTurn, 'picker pick');
+            const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, narrowed, cache, false, false, keep, beforeTurn, 'picker pick');
             if (!settled.passes) tries++;
             if (blocks(narrowed, n) || isDead(narrowed)) continue;
           }

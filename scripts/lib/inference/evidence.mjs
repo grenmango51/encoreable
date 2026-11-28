@@ -681,6 +681,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       rec.lent = {};
       rec.hpLent = new Set();
       rec.coupled = new Set();
+      // Every other Pokemon whose Stat Points a hit read together with this
+      // one's: whom narrowing this one can narrow, through a hit.
+      rec.partners = new Set();
       rec.damagedBy = new Set();
       let settingSpecies = 0;
       pokemon.storedStats = new Proxy(pokemon.storedStats, {
@@ -1672,6 +1675,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         note(what, `it depends on ${combos} combinations of Stat Points, more than are run, so it was not used`);
         return hit;
       }
+    }
+    {
+      const joint = new Set([S.id, T.id, A.id, ...hit.extras.map(x => x.owner)].filter(id => id && !byId.get(id)?.kn.known));
+      for (const id of joint) for (const oid of joint) if (oid !== id) byId.get(id).partners.add(oid);
     }
     if (hit.extras.length) {
       const involved = new Set([S.id, T.id, A.id, ...hit.extras.map(x => x.owner)].filter(id => id && !byId.get(id)?.kn.known));
@@ -7451,6 +7458,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           seen: !!rec.chain,
           needsNaturePass: !!rec.needsNaturePass,
           lent: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled])],
+          partners: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled, ...rec.partners])],
         })),
         // In the order they were applied: every HP event as the battle ran, then
         // the whole-path check, then speed order, which needs every turn's sort.
