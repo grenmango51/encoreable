@@ -1866,9 +1866,14 @@ async function inferOnce({
   // only another HP figure (a lenient settle, `evidencePass`): what is still
   // possible narrowed further by the hits there, never kept. Null when the
   // round stopped on anything but an HP figure, or the reading added nothing.
+  // Only with one side's spreads guessed: with both, every HP is a percentage
+  // and every hit a guess against a guess, and a pass over the longer log
+  // costs more than the rounds it saves (2026-11-28, full tier: spectator
+  // rounds x0.81, events x1.07).
+  const readsAhead = sets.filter((_, s) => !known[s]).length === 1;
   const lookahead = async (diff) => {
     const log = built?.ahead?.inputLog || built?.inputLog;
-    if (!/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
+    if (!readsAhead || !/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
     const ahead = cloneKnowledge(knowledge);
     // One pass: the guess it steers is proved on the verified turns anyway.
     const read = await settle(log, ahead, new Map(), false, false, [], Infinity, 'lookahead', true, true);
@@ -3300,7 +3305,7 @@ async function inferOnce({
       sampleSeed: roundSample,
       maxProbes: budgets[level].maxProbes,
       maxBacktracks: budgets[level].maxBacktracks,
-      lookahead: true,
+      lookahead: readsAhead,
       threads,
       deadline,
       ...searchLimits,
