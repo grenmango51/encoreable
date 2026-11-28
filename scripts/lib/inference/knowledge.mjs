@@ -296,11 +296,32 @@ function reach(masks) {
   return out;
 }
 
-/**
- * The budget as a test per key and per flat value: a value fits if some choice
- * for everything else that survives brings the total within 66 - or, for a
- * Pokemon assumed to spend every point, to exactly 66.
- */
+function budgetTestFromMask(mask, dom, spent) {
+  const keySums = new Uint8Array(3 * (SPAN - 1) + 1);
+  for (let k = 0; k < KEYS; k++) if (mask[k]) keySums[KEY_SUM[k]] = 1;
+  const within = (sums) => {
+    if (spent) return need => need >= 0 && need < sums.length && sums[need] === 1;
+    const upTo = new Uint8Array(sums.length);
+    for (let t = 0, any = 0; t < sums.length; t++) { any |= sums[t]; upTo[t] = any; }
+    return need => need >= 0 && upTo[Math.min(need, sums.length - 1)] === 1;
+  };
+  const flatFits = within(reach(FLAT.map(s => dom[s])));
+  const keyOkBySum = new Uint8Array(3 * (SPAN - 1) + 1);
+  let anyKeyCut = false;
+  for (let s = 0; s < keySums.length; s++) {
+    if (!keySums[s]) continue;
+    if (flatFits(BUDGET - s)) keyOkBySum[s] = 1;
+    else anyKeyCut = true;
+  }
+  return {
+    anyKeyCut,
+    keyOkBySum,
+    flat: FLAT.map((s, j) => {
+      const rest = within(reach([keySums, ...FLAT.filter((_, i) => i !== j).map(x => dom[x])]));
+      return v => rest(BUDGET - v);
+    }),
+  };
+}
 function budgetTest(keys, dom, spent) {
   const keySums = new Uint8Array(3 * (SPAN - 1) + 1);
   for (const k of keys) keySums[KEY_SUM[k]] = 1;
@@ -508,6 +529,19 @@ function tightenSingle(kn) {
     }
     let changed = false;
     const hasTies = Object.keys(kn.ties || {}).length > 0;
+    if (!hasTies) {
+      const fits = budgetTestFromMask(kn.keys, kn.dom, kn.spent);
+      if (fits.anyKeyCut) {
+        const okBySum = fits.keyOkBySum;
+        for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !okBySum[KEY_SUM[k]]) { kn.keys[k] = 0; changed = true; }
+      }
+      for (const [j, s] of FLAT.entries()) {
+        for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !fits.flat[j](v)) { kn.dom[s][v] = 0; changed = true; }
+      }
+      if (!changed) break;
+      moved = true;
+      continue;
+    }
     const keys = maskKeys(kn.keys);
     if (hasTies) {
       const sup = supported(keys, kn.dom, kn.ties);
@@ -827,6 +861,31 @@ export function spreadsLeft(kn, keys, dom) {
     let sum = 0;
     for (const sub of kn.natures.values()) sum += spreadsLeft(sub);
     return sum;
+  }
+  if (keys === undefined && !Object.keys(kn.ties || {}).length) {
+    const d = dom ?? kn.dom;
+    const flat = sums(FLAT.map(s => aliveOf(d[s])));
+    const upTo = new Float64Array(flat.length);
+    let run = 0;
+    for (let t = 0; t < flat.length; t++) { run += flat[t]; upTo[t] = run; }
+    const mask = kn.keys;
+    const last = flat.length - 1;
+    let total = 0;
+    let spent = 0;
+    if (kn.spent) {
+      for (let k = 0; k < KEYS; k++) {
+        if (!mask[k]) continue;
+        const room = BUDGET - KEY_SUM[k];
+        if (room >= 0 && room < flat.length) spent += flat[room];
+      }
+      return spent;
+    }
+    for (let k = 0; k < KEYS; k++) {
+      if (!mask[k]) continue;
+      const room = BUDGET - KEY_SUM[k];
+      if (room >= 0) total += upTo[room < last ? room : last];
+    }
+    return total;
   }
   const count = spreadCount(keys ?? maskKeys(kn.keys), dom ?? kn.dom, kn.ties);
   return kn.spent ? count.spent : count.total;
