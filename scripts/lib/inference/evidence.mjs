@@ -68,6 +68,8 @@ const VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
 // Which (HP, value) pairs a row being decoded has had, marked with that
 // decoding's number (the backward walk's `rowOf`).
 const pairStamp = new Uint32Array(HP_BITS * SPAN);
+// Each stamped pair's place in the list being built.
+const pairSlot = new Int32Array(HP_BITS * SPAN);
 let stamp = 0;
 // The backward walk's later states by HP, for one key at a time: all zero
 // between keys.
@@ -6476,6 +6478,39 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               sis: sis ? sis.subarray(0, u) : null,
               hit: new Uint8Array(u),
             };
+            if (!tExtraStat) {
+              // The entries by their pair of HP after and value, which is all
+              // that decides whether one is reached: a row is read once per
+              // key on its HP, and each pair is then read once, its entries
+              // marked the first time it is reached.
+              const pairOf = new Int32Array(u);
+              const pAfter = new Int32Array(u);
+              const pAt = new Int32Array(u);
+              let np = 0;
+              stamp++;
+              for (let j = 0; j < u; j++) {
+                const pair = after[j] * SPAN + at[j];
+                if (pairStamp[pair] !== stamp) {
+                  pairStamp[pair] = stamp;
+                  pairSlot[pair] = np;
+                  pAfter[np] = after[j];
+                  pAt[np] = at[j];
+                  np++;
+                }
+                pairOf[j] = pairSlot[pair];
+              }
+              const pStart = new Int32Array(np + 1);
+              for (let j = 0; j < u; j++) pStart[pairOf[j] + 1]++;
+              for (let q = 0; q < np; q++) pStart[q + 1] += pStart[q];
+              const fill = pStart.slice(0, np);
+              const pMembers = new Int32Array(u);
+              for (let j = 0; j < u; j++) pMembers[fill[pairOf[j]]++] = j;
+              row.pAfter = pAfter.subarray(0, np);
+              row.pAt = pAt.subarray(0, np);
+              row.pStart = pStart;
+              row.pMembers = pMembers;
+              row.pDone = new Uint8Array(np);
+            }
             rawRows.set(g, row);
           }
           return row;
@@ -6543,6 +6578,41 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             } else if (rawLoop) {
               const row = rawRowOf(gk * HP_BITS + h, hp, h);
               const { after, at, tags, amt, sis, hit } = row;
+              const mark = (j, v, h2) => {
+                hit[j] = 1;
+                if (seen) seen[v] = 1;
+                if (tags) passed.add(tags[j]);
+                if (amt) dealtPassed.add(v * HP_BITS + amt[j]);
+                if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
+                if (siSeen) siSeen[sis[j]] = 1;
+                if (seenSi) seenSi.add(sis[j]);
+                if (byHpSeen) {
+                  let s = byHpSeen.get(hp);
+                  if (!s) { s = new Set(); byHpSeen.set(hp, s); }
+                  s.add(h - h2);
+                }
+              };
+              if (row.pAfter) {
+                const { pAfter, pAt, pStart, pMembers, pDone } = row;
+                for (let p = 0; p < pAfter.length; p++) {
+                  const h2 = pAfter[p];
+                  const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
+                  if (!mx) continue;
+                  const v = pAt[p];
+                  if (held && !tieHas(held, k, v)) continue;
+                  if (follows && !maskHas(mx, v)) continue;
+                  m = maskOr(m, follows ? maskBit(v) : mx);
+                  if (vs) vs.add(v);
+                  if (pDone[p]) continue;
+                  pDone[p] = 1;
+                  for (let q = pStart[p]; q < pStart[p + 1]; q++) {
+                    const j = pMembers[q];
+                    if (!hit[j]) mark(j, v, h2);
+                  }
+                }
+                if (m) keep.set(h, m);
+                continue;
+              }
               for (let j = 0; j < after.length; j++) {
                 const h2 = after[j];
                 const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
@@ -6563,20 +6633,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 }
                 m = maskOr(m, follows ? maskBit(v) : extraFollows ? extraMask : mx);
                 if (vs) vs.add(v);
-                if (!hit[j]) {
-                  hit[j] = 1;
-                  if (seen) seen[v] = 1;
-                  if (tags) passed.add(tags[j]);
-                  if (amt) dealtPassed.add(v * HP_BITS + amt[j]);
-                  if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
-                  if (siSeen) siSeen[sis[j]] = 1;
-                  if (seenSi) seenSi.add(sis[j]);
-                  if (byHpSeen) {
-                    let s = byHpSeen.get(hp);
-                    if (!s) { s = new Set(); byHpSeen.set(hp, s); }
-                    s.add(h - h2);
-                  }
-                }
+                if (!hit[j]) mark(j, v, h2);
               }
             } else {
               const g = gk * HP_BITS + h;
