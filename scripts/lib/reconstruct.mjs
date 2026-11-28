@@ -4721,7 +4721,8 @@ async function reconstructOnce({
   let readOn = null;
   const hpStop = /^\|-(damage|heal|sethp)\|/.test(String(run.diffs[0]?.expected || ''));
   if (lookahead && !complete && hpStop && Date.now() < deadline) {
-    const kept = { subs: { ...subs }, subTurn: { ...subTurn }, variants: [...variants] };
+    // Its limits are not the rebuild's: it ran after the answer was settled.
+    const kept = { subs: { ...subs }, subTurn: { ...subTurn }, variants: [...variants], limits: new Set(common.limits) };
     const from = eventsNow();
     common.lenientFrom = run.diffs[0].turn;
     common.id = ++contextCount;
@@ -4744,6 +4745,7 @@ async function reconstructOnce({
     Object.assign(subs, kept.subs);
     Object.assign(subTurn, kept.subTurn);
     kept.variants.forEach((v, i) => { variants[i] = v; });
+    common.limits = kept.limits;
   }
 
   const verifiedThroughTurn = complete ? segments.length - 1 : Math.max(0, (run.diffs[0]?.turn ?? 1) - 1);
