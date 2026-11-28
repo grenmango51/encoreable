@@ -958,11 +958,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       restore = snapshot(battle, extra);
       if (outer) rowRun.restore = restore;
     }
+    if (outer) rowRun.clean = false;
     try {
       return fn();
     } finally {
       // Handed back while still dry, so no hook reads the restore as a write.
-      restore();
+      if (!(outer && rowRun.clean)) {
+        restore();
+      } else if (VERIFY_ROWS) {
+        const moved = snapshotDiff(restore.taken, snapshot(battle).taken);
+        if (moved) throw new Error(`a clean dry run moved state (${moved}), at raw line ${battle.log.length}`);
+      }
       st.dry = dry;
       state.dry--;
     }
@@ -1008,39 +1014,71 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * Sixteen damage values for one set of stats. `getDamage` runs once; every
    * roll re-runs only `modifyDamage`, memoised on the value it is handed.
    */
-  function dryRow(hit, patches, post) {
+  function dryRow(hit, patches, post, stageMemo = null) {
     count('damage rows run');
-    return costing('damage rows run', () => dryRowOnce(hit, patches, post));
+    return costing('damage rows run', () => dryRowOnce(hit, patches, post, stageMemo));
   }
-  function dryRowOnce(hit, patches, post) {
+  function dryRowOnce(hit, patches, post, stageMemo = null) {
     return guarded(() => {
+      const logBefore = battle.log.length;
       const undoPatch = patchAll(patches);
       let row = null;
+      if (stageMemo) { stageMemo.uncached = 0; stageMemo.inModify = false; }
       const origModify = actions.modifyDamage;
       const undoModify = override(actions, 'modifyDamage', function (base, pokemon, target, move, suppress) {
         let cached = post.get(base);
         if (!cached) {
+          if (stageMemo) stageMemo.uncached++;
           cached = [];
           for (let r = 0; r < ROLLS; r++) {
             restoreItems(hit.items);
-            cached.push(withRoll(r, () => origModify.call(this, base, pokemon, target, move, suppress), hit.draws));
+            if (stageMemo) stageMemo.inModify = true;
+            try {
+              cached.push(withRoll(r, () => origModify.call(this, base, pokemon, target, move, suppress), hit.draws));
+            } finally {
+              if (stageMemo) stageMemo.inModify = false;
+            }
           }
           post.set(base, cached);
         }
         row = cached;
         return cached[0];
       });
+      const canClean = !!(stageMemo && !stageMemo.itemsDiffer && !hit.onReal && !hit.clone.basePowerCallback
+        && !hit.clone.damageCallback && !hit.clone.ohko && !hit.clone.damage
+        && hit.source.terastallized !== 'Stellar');
       try {
-        restoreItems(hit.items);
-        const out = withRoll(0, () => onMove(hit, move => {
+        if (!canClean || !stageMemo.lastClean) restoreItems(hit.items);
+        const runWithMove = (move) => {
+          if (stageMemo) stageMemo.curMove = move;
           calculating++;
-          try { return hit.getDamage.call(actions, hit.source, hit.target, move, true); } finally { calculating--; }
-        }), hit.draws);
+          try { return hit.getDamage.call(actions, hit.source, hit.target, move, true); } finally {
+            calculating--;
+            if (stageMemo) stageMemo.curMove = null;
+          }
+        };
+        const out = withRoll(0, () => {
+          if (canClean && stageMemo.scratchMove) {
+            const copy = stageMemo.scratchMove;
+            copy.moveHitData = hit.hitData
+              ? Object.fromEntries(Object.entries(hit.hitData).map(([k, v]) => [k, { ...v }]))
+              : undefined;
+            return runWithMove(copy);
+          }
+          return onMove(hit, runWithMove);
+        }, hit.draws);
         return row || new Array(ROLLS).fill(typeof out === 'number' ? out : null);
       } finally {
         undoModify();
         undoPatch();
-        restoreItems(hit.items);
+        const isClean = canClean && stageMemo.uncached === 0 && battle.log.length === logBefore;
+        if (stageMemo) stageMemo.lastClean = isClean;
+        if (isClean && rowRun && state.dry === 1) {
+          rowRun.clean = true;
+        } else {
+          restoreItems(hit.items);
+          if (stageMemo && stageMemo.moveMutated) stageMemo.scratchMove = null;
+        }
       }
     });
   }
@@ -1512,14 +1550,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // with them or it does not.
         const probe = (p) => [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2),
           Math.floor(p.maxhp / 2), Math.floor(p.maxhp / 3), Math.floor(p.maxhp / 4), 1])].filter(h => h >= 1);
-        const moves = (p) => {
+        const moves = (p, stages) => {
+          if (!stages.size && p.hp > 0 && !VERIFY_ROWS) return false;
+          const hadRead = stages.size > 0 || p.hp <= 0;
           let movedHp = false;
           for (const h of probe(p)) if (!sameRow(runShape([{ pokemon: p, hp: h }]), base)) movedHp = true;
           if (!sameRow(runShape([{ pokemon: p, maxhp: p.maxhp + 1 }]), base)) movedHp = true;
+          if (VERIFY_ROWS && !hadRead && movedHp) {
+            throw new Error(`HP probe moved ${what} without reading ${p.name}'s HP`);
+          }
           return movedHp;
         };
-        targetHp = moves(target);
-        sourceHp = moves(source);
+        targetHp = moves(target, tStages);
+        sourceHp = moves(source, sStages);
       } finally {
         for (const u of undo.reverse()) u();
       }
@@ -1655,6 +1698,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // stats are worked out: the rows of one target and source state differ in
         // nothing else, so what follows the base damage is theirs to share.
         pairShares: usesModify && !statIn(['pre', 'mod', 'other']),
+        preNoAD: !statStages.a.has('pre') && !statStages.d.has('pre') && !statStages.a.has('other') && !statStages.d.has('other'),
+        bpNoAD: !statStages.a.has('pre') && !statStages.d.has('pre') && !statStages.a.has('bp') && !statStages.d.has('bp')
+          && !statStages.a.has('other') && !statStages.d.has('other'),
+        atkNoD: !statStages.d.has('atk') && !statStages.d.has('pre') && !statStages.d.has('other'),
+        atkNoA: !statStages.a.has('atk'),
+        defNoA: !statStages.a.has('def') && !statStages.a.has('pre') && !statStages.a.has('other'),
+        defNoD: !statStages.d.has('def'),
+        modNoAD: usesModify && !statStages.a.has('mod') && !statStages.d.has('mod')
+          && !statStages.a.has('pre') && !statStages.d.has('pre')
+          && !statStages.a.has('other') && !statStages.d.has('other'),
       };
     });
     Object.assign(hit, shape);
@@ -2074,6 +2127,86 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         count(`source HP classes, merging ${how}`, nSC);
       }
       bigHit(unmark(what).what, slots, [nTC, nSC, nAC, nDC]);
+      const canStageMemo = hit.pairShares && !hit.onReal
+        && !hit.clone.damageCallback && !hit.clone.ohko && !hit.clone.damage;
+      let activeSnap = null;
+      const getActiveSnap = () => {
+        if (!activeSnap) {
+          const hitMons = new Set(hit.items.map(([p]) => p));
+          const others = [];
+          for (const side of battle.sides) for (const p of side.active) if (p && !hitMons.has(p)) others.push(p);
+          activeSnap = [...hit.items, ...snapItems(others)];
+        }
+        return activeSnap;
+      };
+      const baseEventDepth = battle.eventDepth;
+      const probePureStageMod = (origRun, eventid, tArg, sArg, eff, rest) => guarded(() => {
+        const snap = getActiveSnap();
+        const effCopy = eff && isMoveObj(eff) ? cloneMove(eff) : eff;
+        if (effCopy && eff?.moveHitData) {
+          effCopy.moveHitData = Object.fromEntries(Object.entries(eff.moveHitData).map(([k, v]) => [k, { ...v }]));
+        }
+        const moveBefore = effCopy && isMoveObj(effCopy) ? moveMutSig(effCopy) : null;
+        const logBefore = battle.log.length;
+        const hintsBefore = battle.hints.size;
+        let drew = false;
+        const origRand = battle.random;
+        const origChance = battle.randomChance;
+        const undoRand = override(battle, 'random', function (...a) { drew = true; return origRand.apply(this, a); });
+        const undoChance = override(battle, 'randomChance', function (...a) { drew = true; return origChance.apply(this, a); });
+        let relayRead = false;
+        const spy = {
+          [Symbol.toPrimitive]() { relayRead = true; return 100; },
+          valueOf() { relayRead = true; return 100; },
+          toString() { relayRead = true; return '100'; },
+        };
+        let capturedMod = 1;
+        const depth = battle.eventDepth + 1;
+        const origChain = battle.chainModify;
+        const undoChain = override(battle, 'chainModify', function (...cArgs) {
+          const res = origChain.apply(this, cArgs);
+          if (this.eventDepth === depth && this.event?.id === eventid) capturedMod = this.event.modifier;
+          return res;
+        });
+        try {
+          restoreItems(snap);
+          const out = origRun.call(battle, eventid, tArg, sArg, effCopy, spy, ...rest);
+          if (drew || relayRead || out !== spy
+            || battle.log.length !== logBefore || battle.hints.size !== hintsBefore
+            || !sameSnap(snap)
+            || (moveBefore !== null && moveMutSig(effCopy) !== moveBefore)) {
+            return null;
+          }
+          let mod0 = 1;
+          const undoChain0 = override(battle, 'chainModify', function (...cArgs) {
+            const res = origChain.apply(this, cArgs);
+            if (this.eventDepth === depth && this.event?.id === eventid) mod0 = this.event.modifier;
+            return res;
+          });
+          let out0;
+          try {
+            restoreItems(snap);
+            out0 = origRun.call(battle, eventid, tArg, sArg, effCopy, 0, ...rest);
+          } finally {
+            undoChain0();
+          }
+          if (drew || out0 !== 0 || mod0 !== capturedMod
+            || battle.log.length !== logBefore || battle.hints.size !== hintsBefore
+            || !sameSnap(snap)
+            || (moveBefore !== null && moveMutSig(effCopy) !== moveBefore)) {
+            return null;
+          }
+          return capturedMod;
+        } catch {
+          return null;
+        } finally {
+          undoChain();
+          undoChance();
+          undoRand();
+        }
+      });
+      const applyMod = (relayVar, mod) => (typeof relayVar === 'number' && relayVar === Math.abs(Math.floor(relayVar))
+        ? battle.modify(relayVar, mod) : relayVar);
       rowRun = { restore: null };
       try {
       for (let ti = 0; ti < nTC; ti++) {
@@ -2082,16 +2215,206 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         for (let si = 0; si < nSC; si++) {
           const uS = uSs[si];
           const post = sharedPost || (pairPost ? cacheSim(`post|${uT.sig}|${uS.sig}`, () => new Map()) : null);
+          let stageMemo = null;
+          let undoStageRun = null;
+          const ensureStageMemo = () => {
+            if (!canStageMemo || stageMemo) return stageMemo;
+            const snap = getActiveSnap();
+            stageMemo = {
+              active: true,
+              inModify: false,
+              inProbe: false,
+              curMove: null,
+              uA: null,
+              uD: null,
+              uncached: 0,
+              lastClean: false,
+              itemsDiffer: !sameSnap(hit.items),
+              moveMutated: false,
+              scratchMove: cloneMove(hit.clone),
+              constVals: new Map(),
+              impure: new Set(),
+              pureMods: new Map(),
+            };
+            const origRun = battle.runEvent;
+            const runCheckedConst = (ck, evKey, tArg, sArg, eff, relayVar, rest) => {
+              const logBefore = battle.log.length;
+              const hintsBefore = battle.hints.size;
+              const moveBefore = stageMemo.curMove ? moveMutSig(stageMemo.curMove) : null;
+              let drew = false;
+              const origRand = battle.random;
+              const origChance = battle.randomChance;
+              const undoRand = override(battle, 'random', function (...a) { drew = true; return origRand.apply(this, a); });
+              const undoChance = override(battle, 'randomChance', function (...a) { drew = true; return origChance.apply(this, a); });
+              stageMemo.inProbe = true;
+              let out;
+              try {
+                out = origRun.call(battle, evKey, tArg, sArg, eff, relayVar, ...rest);
+              } finally {
+                stageMemo.inProbe = false;
+                undoChance();
+                undoRand();
+              }
+              const moved = moveBefore !== null && moveMutSig(stageMemo.curMove) !== moveBefore;
+              if (moved) { stageMemo.moveMutated = true; stageMemo.scratchMove = null; }
+              if (!drew && !moved
+                && battle.log.length === logBefore && battle.hints.size === hintsBefore
+                && sameSnap(snap)) {
+                stageMemo.constVals.set(ck, out);
+              } else {
+                stageMemo.impure.add(evKey);
+              }
+              return out;
+            };
+            undoStageRun = override(battle, 'runEvent', function (eventid, tArg, sArg, eff, relayVar, ...rest) {
+              if (!calculating || !stageMemo.active || stageMemo.inProbe || battle.eventDepth !== baseEventDepth) {
+                return origRun.call(this, eventid, tArg, sArg, eff, relayVar, ...rest);
+              }
+              const m = stageMemo.curMove;
+              if (eventid === 'Type' && hit.preNoAD && hit.modNoAD && !stageMemo.moveMutated
+                && (tArg === source || tArg === target) && sArg === null && eff === null
+                && Array.isArray(relayVar) && !stageMemo.impure.has(eventid)) {
+                const ck = `ty|${tArg === source ? 's' : 't'}|${relayVar.join(',')}`;
+                const had = stageMemo.constVals.get(ck);
+                if (had !== undefined) return had.slice();
+                stageMemo.uncached++;
+                const out = runCheckedConst(ck, eventid, tArg, sArg, eff, relayVar, rest);
+                if (Array.isArray(out) && stageMemo.constVals.has(ck)) stageMemo.constVals.set(ck, out.slice());
+                return out;
+              }
+              if (!stageMemo.inModify) {
+                if (eventid === 'ModifyBoost' && hit.preNoAD && (tArg === source || tArg === target)
+                  && sArg === null && eff === null && relayVar && typeof relayVar === 'object' && !stageMemo.impure.has(eventid)) {
+                  const ks = Object.keys(relayVar);
+                  if (ks.length === 1) {
+                    const stName = ks[0];
+                    const ck = `mb|${tArg === source ? 's' : 't'}|${stName}|${relayVar[stName]}`;
+                    if (stageMemo.constVals.has(ck)) return { [stName]: stageMemo.constVals.get(ck) };
+                    stageMemo.uncached++;
+                    const out = runCheckedConst(ck, eventid, tArg, sArg, eff, relayVar, rest);
+                    if (stageMemo.constVals.has(ck)) {
+                      if (out && typeof out === 'object' && Object.keys(out).length === 1 && stName in out) {
+                        stageMemo.constVals.set(ck, out[stName]);
+                      } else {
+                        stageMemo.constVals.delete(ck);
+                        stageMemo.impure.add(eventid);
+                      }
+                    }
+                    return out;
+                  }
+                }
+                if (eventid === 'NegateImmunity' && hit.preNoAD && tArg === target && typeof sArg === 'string' && !stageMemo.impure.has(eventid)) {
+                  const ck = `ni|${sArg}`;
+                  if (stageMemo.constVals.has(ck)) return stageMemo.constVals.get(ck);
+                  stageMemo.uncached++;
+                  return runCheckedConst(ck, eventid, tArg, sArg, eff, relayVar, rest);
+                }
+                if (eventid === 'ModifyCritRatio' && hit.preNoAD && tArg === source && sArg === target && eff === m && !stageMemo.impure.has(eventid)) {
+                  const ck = `cr|${relayVar}`;
+                  if (stageMemo.constVals.has(ck)) return stageMemo.constVals.get(ck);
+                  stageMemo.uncached++;
+                  return runCheckedConst(ck, eventid, tArg, sArg, eff, relayVar, rest);
+                }
+                if (eventid === 'CriticalHit' && hit.preNoAD && tArg === target && sArg === null && eff === m && !stageMemo.impure.has(eventid)) {
+                  const ck = `ch|${relayVar}`;
+                  if (stageMemo.constVals.has(ck)) return stageMemo.constVals.get(ck);
+                  stageMemo.uncached++;
+                  return runCheckedConst(ck, eventid, tArg, sArg, eff, relayVar, rest);
+                }
+                if (eventid === 'BasePower' && hit.bpNoAD && tArg === source && sArg === target && eff === m && !stageMemo.impure.has(eventid)) {
+                  const ck = `bp|${relayVar}`;
+                  if (stageMemo.constVals.has(ck)) return stageMemo.constVals.get(ck);
+                  stageMemo.uncached++;
+                  return runCheckedConst(ck, eventid, tArg, sArg, eff, relayVar, rest);
+                }
+                if ((eventid === 'ModifyAtk' || eventid === 'ModifySpA') && hit.atkNoD && tArg === source && sArg === target && eff === m && !stageMemo.impure.has(eventid)) {
+                  if (hit.atkNoA && !stageMemo.pureMods.has(eventid)) {
+                    stageMemo.uncached++;
+                    stageMemo.inProbe = true;
+                    let mod;
+                    try { mod = probePureStageMod(origRun, eventid, tArg, sArg, eff, rest); } finally { stageMemo.inProbe = false; }
+                    stageMemo.pureMods.set(eventid, mod);
+                  }
+                  const mod = stageMemo.pureMods.get(eventid);
+                  if (mod !== undefined && mod !== null) return applyMod(relayVar, mod);
+                  const ck = `${eventid}|${stageMemo.uA.sig}|${relayVar}`;
+                  if (stageMemo.constVals.has(ck)) return stageMemo.constVals.get(ck);
+                  stageMemo.uncached++;
+                  return runCheckedConst(ck, eventid, tArg, sArg, eff, relayVar, rest);
+                }
+                if ((eventid === 'ModifyDef' || eventid === 'ModifySpD') && hit.defNoA && tArg === target && sArg === source && eff === m && !stageMemo.impure.has(eventid)) {
+                  if (hit.defNoD && !stageMemo.pureMods.has(eventid)) {
+                    stageMemo.uncached++;
+                    stageMemo.inProbe = true;
+                    let mod;
+                    try { mod = probePureStageMod(origRun, eventid, tArg, sArg, eff, rest); } finally { stageMemo.inProbe = false; }
+                    stageMemo.pureMods.set(eventid, mod);
+                  }
+                  const mod = stageMemo.pureMods.get(eventid);
+                  if (mod !== undefined && mod !== null) return applyMod(relayVar, mod);
+                  const ck = `${eventid}|${stageMemo.uD.sig}|${relayVar}`;
+                  if (stageMemo.constVals.has(ck)) return stageMemo.constVals.get(ck);
+                  stageMemo.uncached++;
+                  return runCheckedConst(ck, eventid, tArg, sArg, eff, relayVar, rest);
+                }
+              } else if (hit.modNoAD && !stageMemo.moveMutated) {
+                if (eventid === 'WeatherModifyDamage' && tArg === source && sArg === target && eff === m && !stageMemo.impure.has(eventid)) {
+                  if (!stageMemo.pureMods.has(eventid)) {
+                    stageMemo.uncached++;
+                    stageMemo.inProbe = true;
+                    let mod;
+                    try { mod = probePureStageMod(origRun, eventid, tArg, sArg, eff, rest); } finally { stageMemo.inProbe = false; }
+                    stageMemo.pureMods.set(eventid, mod);
+                  }
+                  const mod = stageMemo.pureMods.get(eventid);
+                  if (mod !== undefined && mod !== null) return applyMod(relayVar, mod);
+                }
+                if (eventid === 'ModifySTAB' && tArg === source && sArg === target && eff === m && !stageMemo.impure.has(eventid)) {
+                  const ck = `st|${m?.type || ''}|${relayVar}`;
+                  if (stageMemo.constVals.has(ck)) return stageMemo.constVals.get(ck);
+                  stageMemo.uncached++;
+                  return runCheckedConst(ck, eventid, tArg, sArg, eff, relayVar, rest);
+                }
+                if (eventid === 'Effectiveness' && tArg === target && typeof sArg === 'string' && eff === m && !stageMemo.impure.has(eventid)) {
+                  const ck = `ef|${sArg}|${m?.type || ''}|${relayVar}`;
+                  if (stageMemo.constVals.has(ck)) return stageMemo.constVals.get(ck);
+                  stageMemo.uncached++;
+                  return runCheckedConst(ck, eventid, tArg, sArg, eff, relayVar, rest);
+                }
+                if (eventid === 'ModifyDamage' && tArg === source && sArg === target && eff === m && !stageMemo.impure.has(eventid)) {
+                  const tm = target.getMoveHitData(m)?.typeMod ?? 0;
+                  const mk = `md|${tm}|${m?.type || ''}`;
+                  if (!stageMemo.pureMods.has(mk)) {
+                    stageMemo.uncached++;
+                    stageMemo.inProbe = true;
+                    let mod;
+                    try { mod = probePureStageMod(origRun, eventid, tArg, sArg, eff, rest); } finally { stageMemo.inProbe = false; }
+                    stageMemo.pureMods.set(mk, mod);
+                  }
+                  const mod = stageMemo.pureMods.get(mk);
+                  if (mod !== undefined && mod !== null) return applyMod(relayVar, mod);
+                }
+              }
+              stageMemo.uncached++;
+              return origRun.call(this, eventid, tArg, sArg, eff, relayVar, ...rest);
+            });
+            return stageMemo;
+          };
+          try {
           for (let ai = 0; ai < nAC; ai++) {
             const uA = uAs[ai];
             for (let di = 0; di < nDC; di++) {
               const uD = uDs[di];
               const row = cacheSim(`r|${uT.sig}|${uS.sig}|${uA.sig}|${uD.sig}`, () => {
                 count('class rows computed');
+                const sm = ensureStageMemo();
+                if (sm) { sm.uA = uA; sm.uD = uD; }
                 const [sp, tp] = rowPatches(uT, uS, uA, uD);
-                const out = dryRow(hit, [sp, tp], post || new Map());
-                if (VERIFY_ROWS && post) {
-                  const full = dryRow(hit, [sp, tp], new Map());
+                const out = dryRow(hit, [sp, tp], post || new Map(), sm);
+                if (VERIFY_ROWS && (post || sm)) {
+                  if (sm) { sm.active = false; sm.lastClean = false; }
+                  let full;
+                  try { full = dryRow(hit, [sp, tp], new Map()); } finally { if (sm) sm.active = true; }
                   if (full.length !== out.length || full.some((v, i) => v !== out[i])) {
                     throw new Error(`a memoised damage row differs from the full one: ${what}, ${out.join(',')} against ${full.join(',')}`);
                   }
@@ -2100,6 +2423,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               });
               classRows[((ti * nSC + si) * nAC + ai) * nDC + di] = row;
             }
+          }
+          } finally {
+            undoStageRun?.();
           }
         }
       }
@@ -2316,6 +2642,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const nS = hit.sStates.length;
     const hasBackMasks = !!(hit.backGroupMasks && hit.backGroupMasks.every(m => m > 0));
     const backMasks = hasBackMasks ? new Map() : null;
+    rowRun = { restore: null };
+    try {
     if (hit.classInfo && !hasBackMasks) {
       const { nSC, nAC, nDC, tIdxOf, sIdxOf, aIdxOf, dIdxOf, classRows } = hit.classInfo;
       const mcPrefix = `mc|${channel}|${hit.ord}${passKey}|${dealt}|${shown ? shown.join('\u0000') : '-'}|${hit.aVals.join(',')}|${hit.sStatesSig}`;
@@ -2509,6 +2837,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         lethal.set(g, fatal.slice(0, n));
         if (backMasks) backMasks.set(g, bms.slice(0, n));
       }
+    }
+    } finally {
+      rowRun = null;
     }
     const via = !hit.off || hit.A.kn.known ? null
       : hit.offDim ? { rec: hit.A, dim: hit.off } : { rec: hit.A, stat: hit.off };
