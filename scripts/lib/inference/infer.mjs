@@ -1287,10 +1287,10 @@ async function inferOnce({
   let watched = null;
   // `who` names the caller for the census: a round's evidence, the guess
   // picker's key or pick, the final reading.
-  const settle = async (inputLog, knowledge, cache, record = false, learn = false, kept = [], beforeTurn = Infinity, who = 'other', lenient = false) => {
+  const settle = async (inputLog, knowledge, cache, record = false, learn = false, kept = [], beforeTurn = Infinity, who = 'other', lenient = false, onePass = false) => {
     const settleFrom = eventsNow();
     try {
-      const out = await settleOnce(inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient);
+      const out = await settleOnce(inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient, onePass);
       count(`settle ${who}`);
       count(`settle ${who} passes`, out.passes || 0);
       return out;
@@ -1298,7 +1298,7 @@ async function inferOnce({
       count(`settle ${who} events`, eventsNow() - settleFrom);
     }
   };
-  const settleOnce = async (inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient) => {
+  const settleOnce = async (inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient, onePass) => {
     const counts = () => new Map([...knowledge].map(([id, kn]) => [id, spreadsLeft(kn)]));
     const initial = record ? counts() : null;
     let first = null;
@@ -1370,7 +1370,7 @@ async function inferOnce({
           if (record) afterFirst = counts();
         }
         if (!moved && passes === 1) count(`settle ${who} that changed nothing`);
-        if (!moved) break;
+        if (!moved || onePass) break;
         if (passes === 8 * S) limits.add('evidencePasses');
       }
     } else {
@@ -1628,7 +1628,7 @@ async function inferOnce({
           };
           if (record) afterFirst = counts();
         }
-        if (!moved) break;
+        if (!moved || onePass) break;
         if (passes === 8 * S) limits.add('evidencePasses');
       }
     }
@@ -1872,7 +1872,8 @@ async function inferOnce({
     const log = built?.ahead?.inputLog || built?.inputLog;
     if (!/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
     const ahead = cloneKnowledge(knowledge);
-    const read = await settle(log, ahead, new Map(), false, false, [], Infinity, 'lookahead', true);
+    // One pass: the guess it steers is proved on the verified turns anyway.
+    const read = await settle(log, ahead, new Map(), false, false, [], Infinity, 'lookahead', true, true);
     const unknown = [...ahead].filter(([, kn]) => !kn.known);
     if (!read.hpOnly) { count('lookaheads that read no further'); return null; }
     count('lookahead turns read past the stop', (read.reach ?? splitTurns(lines).length) - (diff.turn ?? 0));
