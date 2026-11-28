@@ -3336,11 +3336,16 @@ async function inferOnce({
     evidenceTurn = Math.max(evidenceTurn, diff?.turn ?? 0);
     const { seen, lent: lentNow, partners, passes: read, scaffoldOrders, cutoffSpeeds } = await settle(built.inputLog, knowledge, cache, false, true, [], Infinity, 'round');
     lent = lentNow;
-    // A guess picker's settle after pinning a Pokemon can narrow only what
-    // shares a hit or an HP with it (`partners`, from this round's evidence):
-    // with no such Pokemon left unpinned, it is not run, for it would change
-    // nothing - the leaf's exact proof still reads every hit.
-    const loneIn = (id, map) => !(partners?.get(id) || []).some(o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1);
+    // A guess picker's settle after pinning a Pokemon narrows the others
+    // through what shares a hit or an HP with it (`partners`, from this
+    // round's evidence). With one side guessed, a Pokemon with no such partner
+    // left unpinned has its settle left out: on 2026-11-28's full tier none of
+    // the ~4,800 such settles after a pick moved anything, and of ~7,750
+    // after a key 218 moved another (its own Speed through a speed order) and
+    // no guess changed. The guess is proved at the leaf on every hit anyway.
+    // With both guessed they moved more often, and guesses changed.
+    const loneIn = (id, map) => readsAhead
+      && !(partners?.get(id) || []).some(o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1);
     if (sets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))
       && [...knowledge.values()].some(kn => !kn.known && emptied(kn))) {
       stop = 'impossible';
