@@ -1865,9 +1865,7 @@ async function inferOnce({
   // What to guess next, read past the lines where the round's rebuild shows
   // only another HP figure (a lenient settle, `evidencePass`): what is still
   // possible narrowed further by the hits there, never kept. Null when the
-  // round stopped on anything but an HP figure, or the reading added nothing
-  // or left a Pokemon nothing (it stands on HP the real battle did not, so
-  // that proves nothing either).
+  // round stopped on anything but an HP figure, or the reading added nothing.
   const lookahead = async (diff) => {
     const log = built?.ahead?.inputLog || built?.inputLog;
     if (!/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
@@ -1877,9 +1875,15 @@ async function inferOnce({
     const unknown = [...ahead].filter(([, kn]) => !kn.known);
     if (!read.hpOnly) { count('lookaheads that read no further'); return null; }
     count('lookahead turns read past the stop', (read.reach ?? splitTurns(lines).length) - (diff.turn ?? 0));
-    if (unknown.some(([, kn]) => emptied(kn))) { count('lookaheads that left a Pokemon nothing'); return null; }
-    if (!unknown.some(([id, kn]) => spreadsLeft(kn) < spreadsLeft(knowledge.get(id)))) { count('lookaheads that narrowed nothing'); return null; }
-    if (truth && unknown.some(([id, kn]) => truth[id] && !containsSpread(kn, truth[id]) && containsSpread(knowledge.get(id), truth[id]))) {
+    // A Pokemon the reading left nothing is guessed as if it had not read on:
+    // the HP it stood on went wrong somewhere for it.
+    for (const [id, kn] of unknown) {
+      if (!emptied(kn)) continue;
+      count('lookahead Pokemon left nothing');
+      ahead.set(id, cloneKnowledge(new Map([[id, knowledge.get(id)]])).get(id));
+    }
+    if (!unknown.some(([id]) => spreadsLeft(ahead.get(id)) < spreadsLeft(knowledge.get(id)))) { count('lookaheads that narrowed nothing'); return null; }
+    if (truth && unknown.some(([id]) => truth[id] && !containsSpread(ahead.get(id), truth[id]) && containsSpread(knowledge.get(id), truth[id]))) {
       count('lookaheads that ruled out a real spread');
     }
     return ahead;
