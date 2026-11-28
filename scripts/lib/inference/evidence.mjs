@@ -319,7 +319,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
       if (thrown) throw thrown;
       if (ctx && stream.battle.turn >= beforeTurn) break;
       if (!ctx && /^>p[1-4] /.test(line)) {
-        ctx = attachInference(stream.battle, { view, prefix, channel, knowledge, cache, simCache, record, exact, truth, observed });
+        ctx = attachInference(stream.battle, { view, prefix, channel, knowledge, cache, simCache, record, exact, truth, observed, lenient });
       }
       await stream.write(line);
       // Draw ordinals count from installation, and `playThrough` installs right
@@ -507,7 +507,7 @@ function snapshot(battle, extra = []) {
   };
 }
 
-function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null }) {
+function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false }) {
   const st = install(battle);
   const actions = battle.actions;
   // `coupled`: the first turn with a Pain Split between two Pokemon both shown
@@ -7436,7 +7436,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const last = rec.pending.findLastIndex(c => c.final);
         for (const c of rec.pending.splice(0, last + 1)) apply(rec, c, null);
       }
-      wholePaths();
+      // A lookahead (`lenient`) only steers a guess: the walk back over every
+      // turn, which settles what later displays say of earlier hits, is the
+      // costliest part of a pass and is left to the passes that prove.
+      if (!lenient) wholePaths();
       speedOrders = speed.rules();
       speed.apply(speedOrders);
       for (const rec of recs) {
