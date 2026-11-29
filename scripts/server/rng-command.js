@@ -451,6 +451,7 @@ function hook(st, p) {
 					mark: st.mark,
 					// A chance - `random(d) < n` - has two outcomes whatever d is.
 					chance: st.n !== undefined && st.n !== null,
+					chanceNum: st.n !== undefined && st.n !== null ? st.n : null,
 				});
 			}
 			return out;
