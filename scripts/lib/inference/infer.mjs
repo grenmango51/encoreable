@@ -1871,7 +1871,9 @@ async function inferOnce({
   // and every hit a guess against a guess, and a pass over the longer log
   // costs more than the rounds it saves (2026-11-28, full tier: spectator
   // rounds x0.81, events x1.07).
-  const readsAhead = sets.filter((_, s) => !known[s]).length === 1;
+  const oneSide = sets.filter((_, s) => !known[s]).length === 1;
+  // Experiment: the lookahead in spectator views too.
+  const readsAhead = true;
   const lookahead = async (diff) => {
     const log = built?.ahead?.inputLog || built?.inputLog;
     if (!readsAhead || !/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
@@ -3344,7 +3346,7 @@ async function inferOnce({
     // after a key 218 moved another (its own Speed through a speed order) and
     // no guess changed. The guess is proved at the leaf on every hit anyway.
     // With both guessed they moved more often, and guesses changed.
-    const loneIn = (id, map) => readsAhead
+    const loneIn = (id, map) => oneSide
       && !(partners?.get(id) || []).some(o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1);
     if (sets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))
       && [...knowledge.values()].some(kn => !kn.known && emptied(kn))) {
