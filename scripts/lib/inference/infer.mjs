@@ -3403,7 +3403,11 @@ async function inferOnce({
     // ~4,800 such settles moved anything. With both, counting partners by hits
     // alone moved guesses; with orders counted too, on 2026-11-30's spectator
     // cases 5,340 of ~39,000 settles were left out and no guess, round or
-    // spread changed. The guess is proved at the leaf on every hit anyway.
+    // spread changed. The guess is proved at the leaf on every hit anyway,
+    // so a pick's settle reads the evidence once and does not go on to where
+    // nothing moves: on 2026-12-01's spectator cases that left out a quarter
+    // of the evidence passes, with no spread changed and the same rounds in
+    // all but 11 of 392.
     const loneIn = (id, map) => {
       const open = o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1;
       if ((partners?.get(id) || []).some(open)) return false;
@@ -3566,7 +3570,7 @@ async function inferOnce({
                 }
                 if (blocks(narrowed, n) || isDead(narrowed)) continue;
                 tries--;
-                const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, narrowed, cache, false, false, keep, beforeTurn, 'picker pick');
+                const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, narrowed, cache, false, false, keep, beforeTurn, 'picker pick', false, true);
                 if (!settled.passes) tries++;
                 if (blocks(narrowed, n) || isDead(narrowed)) continue;
               }
@@ -3623,8 +3627,8 @@ async function inferOnce({
                 byKey.set(cacheKey, entry);
                 continue;
               }
-              // A key is not settled on its own: the pick on it settles, and
-              // reads the key with it. Of ~22,000 key settles on 2026-11-30's
+              // A key is not settled on its own: the pick on it settles, in
+              // one pass, and reads the key with it. Of ~22,000 key settles on 2026-11-30's
               // spectator cases two thirds moved nothing, and leaving them all
               // out took a third of the evidence passes with no spread changed
               // and the same rounds but in 7 cases.
@@ -3644,7 +3648,7 @@ async function inferOnce({
             }
             if (blocks(narrowed, n) || isDead(narrowed)) continue;
             tries--;
-            const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, narrowed, cache, false, false, keep, beforeTurn, 'picker pick');
+            const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, narrowed, cache, false, false, keep, beforeTurn, 'picker pick', false, true);
             if (!settled.passes) tries++;
             if (blocks(narrowed, n) || isDead(narrowed)) continue;
           }
