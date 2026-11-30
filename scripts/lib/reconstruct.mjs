@@ -2908,7 +2908,7 @@ const runTo = async (common, subs, t, steer = null) => {
   return res;
 };
 
-const VERIFY_TARGETS = !!process.env.ENCOREABLE_VERIFY_TARGETS;
+const VERIFY_TARGETS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TARGETS;
 
 /** Choice tuple `{ base, target, str, prio, miss }[]` of variant `v` on a turn. */
 function variantSpec(slotDigits, unseen, v) {
