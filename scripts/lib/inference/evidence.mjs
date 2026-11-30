@@ -4140,18 +4140,29 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const rawStates = [];
     if (hit.sourceHp || exObjs.length) {
       if (!S.chain) initChain(S);
+      // Each state once, told apart by a number: an HP or a max HP is below
+      // HP_BITS and a candidate value below SPAN, null counted as one more.
       const seen = new Set();
-      const add = (tup) => {
-        const id = tup.join('|');
-        if (!seen.has(id)) { seen.add(id); rawStates.push(tup); }
-      };
+      const idOf = (M, h, x0, x1) => (((M === null ? 0 : M + 1) * (HP_BITS + 1) + (h === null ? 0 : h + 1)) * (SPAN + 1)
+        + (x0 === undefined ? 0 : x0 + 1)) * (SPAN + 1) + (x1 === undefined ? 0 : x1 + 1);
       for (const [k, hs] of S.chain) {
         const M = hit.sourceHp ? maxHp(S, KEY_HP[k]) : null;
         const lists = exObjs.map(eo => (eo.rec === S && eo.dim ? [KEY_DIM[eo.stat][k]] : eo.vals));
         for (const h of hit.sourceHp ? hs : [null]) {
-          if (!lists.length) add([M, h]);
-          else if (lists.length === 1) for (const x0 of lists[0]) add([M, h, x0]);
-          else for (const x0 of lists[0]) for (const x1 of lists[1]) add([M, h, x0, x1]);
+          if (!lists.length) {
+            const id = idOf(M, h);
+            if (!seen.has(id)) { seen.add(id); rawStates.push([M, h]); }
+          } else if (lists.length === 1) {
+            for (const x0 of lists[0]) {
+              const id = idOf(M, h, x0);
+              if (!seen.has(id)) { seen.add(id); rawStates.push([M, h, x0]); }
+            }
+          } else {
+            for (const x0 of lists[0]) for (const x1 of lists[1]) {
+              const id = idOf(M, h, x0, x1);
+              if (!seen.has(id)) { seen.add(id); rawStates.push([M, h, x0, x1]); }
+            }
+          }
         }
       }
     }
