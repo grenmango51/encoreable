@@ -3218,6 +3218,7 @@ async function inferOnce({
   };
 
   const past = (a, b) => (a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1]);
+  let afterFallback = false;
   let deepest = null;
   let stalled = 0;
   let stop = null;
@@ -3339,18 +3340,36 @@ async function inferOnce({
     roundSeed = roundSample === activeSample ? seed : sampler(roundSample ^ 0x5eed).seed();
     const validPins = !resample && pins && (!pins.seed || pins.seed === roundSeed) ? pins : null;
     const roundExact = validPins ? exact : null;
-    built = counted(await reconstruct({
-      formatid, packedTeams, playerNames, observed, channel, exact: roundExact, forced: built?.forced ?? forced,
+    const forcedNow = built?.forced ?? forced;
+    const rebuildAt = async lvl => counted(await reconstruct({
+      formatid, packedTeams, playerNames, observed, channel, exact: roundExact, forced: forcedNow,
       seed: roundSeed,
       pins: validPins,
       sampleSeed: roundSample,
-      maxProbes: budgets[level].maxProbes,
-      maxBacktracks: budgets[level].maxBacktracks,
+      maxProbes: budgets[lvl].maxProbes,
+      maxBacktracks: budgets[lvl].maxBacktracks,
       lookahead: readsAhead,
       threads,
       deadline,
       ...searchLimits,
     }), false, roundExact);
+    // Under a floor alone - no round of this guess has stalled - the cheapest
+    // search goes first, and the floor's only when it gets no further than
+    // the last round: the floor is there for the dice of a turn that needed
+    // more, which a guess drawing as many dice before it finds handed on.
+    // Paid every round, one hard turn made each later one cost tenfold.
+    const reachOf = b => (b.report.complete ? [Infinity, Infinity] : [b.report.diffs[0]?.turn ?? -1, b.report.diffs[0]?.index ?? -1]);
+    if (level > 0 && level === floor && !resample && reached && !afterFallback) {
+      built = await rebuildAt(0);
+      if (built.report.complete || past(reachOf(built), reached)) count('rounds past the last on the cheapest search, under a floor');
+      else {
+        count('rounds searched again at the floor');
+        built = await rebuildAt(level);
+      }
+    } else {
+      built = await rebuildAt(level);
+    }
+    afterFallback = false;
     const diff = built.report.diffs[0];
     const at = built.report.complete ? [Infinity, Infinity] : [diff?.turn ?? -1, diff?.index ?? -1];
     if (roundSample !== activeSample && (!reached || past(at, reached))) {
@@ -3825,6 +3844,7 @@ async function inferOnce({
         }
         level = Math.max(found.level, floor);
         floor = Math.max(floor, found.level);
+        afterFallback = true;
         continue;
       }
     }
