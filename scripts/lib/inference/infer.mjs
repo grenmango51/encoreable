@@ -3397,14 +3397,24 @@ async function inferOnce({
     lent = lentNow;
     // A guess picker's settle after pinning a Pokemon narrows the others
     // through what shares a hit or an HP with it (`partners`, from this
-    // round's evidence). With one side guessed, a Pokemon with no such partner
-    // left unpinned has its settle left out: on 2026-11-28's full tier none of
-    // the ~4,800 such settles after a pick moved anything, and of ~7,750
-    // after a key 218 moved another (its own Speed through a speed order) and
-    // no guess changed. The guess is proved at the leaf on every hit anyway.
-    // With both guessed they moved more often, and guesses changed.
-    const loneIn = (id, map) => oneSide
-      && !(partners?.get(id) || []).some(o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1);
+    // round's evidence), and with both sides guessed through a speed order
+    // too. A Pokemon with no such partner left unpinned has its settle left
+    // out. With one side guessed, on 2026-11-28's full tier none of the
+    // ~4,800 such settles after a pick moved anything, and of ~7,750 after a
+    // key 218 moved another (its own Speed through a speed order) and no guess
+    // changed. With both, counting partners by hits alone moved guesses; with
+    // orders counted too, on 2026-11-30's spectator cases 5,340 of ~39,000
+    // settles were left out and no guess, round or spread changed. The guess
+    // is proved at the leaf on every hit anyway.
+    const loneIn = (id, map) => {
+      const open = o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1;
+      if ((partners?.get(id) || []).some(open)) return false;
+      if (oneSide) return true;
+      for (const o of [...orders.values(), ...keep]) {
+        if ((o.fast === id && open(o.slow)) || (o.slow === id && open(o.fast))) return false;
+      }
+      return true;
+    };
     if (sets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))
       && [...knowledge.values()].some(kn => !kn.known && emptied(kn))) {
       stop = 'impossible';
