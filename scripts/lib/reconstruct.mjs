@@ -3861,7 +3861,8 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     // same turn read the exact HP or damage it left - Counter, Mirror Coat or
     // Metal Burst, a recoil or drain, or a second hit on it. Try its other
     // rolls that print the same line, uniformly first, then any shifted draw,
-    // and last paired with a later settled draw.
+    // and last paired with a later draw, settled or one the flip made
+    // reachable.
     const settled = !committed && !cut ? new Set(commits.map(c => c.i).filter(i => subs[i] !== undefined)) : null;
     const sameFace = (steer, i, v) => steer?.get(i)?.groups.get(v) || [v];
     const revisable = settled ? all.filter(d => settled.has(d.i) && reach(d) && !wrong(d) && run.steer?.get(d.i)?.reps.length) : [];
@@ -3936,9 +3937,9 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
             committed = true;
             break paired;
           }
-          // Experiment: a later draw nothing settled yet, whose line the flip
-          // made reachable, too: the second hit no roll could print from the
-          // HP the first left.
+          // A later draw nothing settled yet, whose line the flip made
+          // reachable, too: the second hit no roll could print from the HP
+          // the first left.
           const later = drawsOf(flipped.trace, t).filter(b => b.i > a.i && flipped.steer?.get(b.i)?.reps.length
             && (settled.has(b.i) || (subs[b.i] === undefined && flipped.steer.get(b.i).wrong)));
           for (const b of later) {

@@ -1165,7 +1165,7 @@ async function inferOnce({
   start = 'default',
   wide = false,
   widest = false,
-  // Experiment: the lookahead in every view, as a start of its own.
+  // The lookahead with both sides guessed too: the `ahead` start (`restarts`).
   readAhead = false,
   noRestarts = false,
   hypotheses = true,
@@ -1869,10 +1869,11 @@ async function inferOnce({
   // only another HP figure (a lenient settle, `evidencePass`): what is still
   // possible narrowed further by the hits there, never kept. Null when the
   // round stopped on anything but an HP figure, or the reading added nothing.
-  // Only with one side's spreads guessed: with both, every HP is a percentage
-  // and every hit a guess against a guess, and a pass over the longer log
-  // costs more than the rounds it saves (2026-11-28, full tier: spectator
-  // rounds x0.81, events x1.07).
+  // With one side's spreads guessed, or both in the `ahead` start: with both,
+  // every HP is a percentage and every hit a guess against a guess, and a pass
+  // over the longer log costs more than the rounds it saves in a search that
+  // rebuilds (2026-11-28, full tier: spectator rounds x0.81, events x1.07),
+  // but it rebuilds some that give up from every other start.
   const oneSide = sets.filter((_, s) => !known[s]).length === 1;
   const readsAhead = oneSide || readAhead;
   const lookahead = async (diff) => {
@@ -2667,9 +2668,10 @@ async function inferOnce({
       const at = turnLines.indexOf(diff.actual);
       const next = at < 0 ? null : turnLines.slice(at + 1).find(l => ['move', 'cant', 'switch', 'drag'].includes(kind(l))
         && who(l) && who(l) !== who(diff.actual) && who(l) !== who(diff.expected));
-      // Experiment: the actor just before the divergence too. A Pokemon whose
-      // choice the replay hides (it flinched) can have sorted at that one's
-      // priority, behind it on Speed.
+      // The one that acted just before the divergence too: a Pokemon whose
+      // choice the replay hides - it flinched - can have chosen a move of that
+      // one's priority and sorted behind it on Speed, where a move of any
+      // other would have put it after the one the rebuild shows instead.
       const prev = at < 0 ? null : turnLines.slice(0, at).reverse().find(l => ['move', 'cant', 'switch', 'drag'].includes(kind(l))
         && who(l) && who(l) !== who(diff.actual) && who(l) !== who(diff.expected));
       const spe = id => dims.find(d => d.id === id && d.stat === 'spe');
@@ -3966,8 +3968,10 @@ async function inferOnce({
   // either rebuilds takes the path it always took. Every spread any of them
   // removed was removed by evidence, so each Pokemon keeps only what all
   // left, and the rebuild is the one that reproduced the log, if one did:
-  // never worse than the first search alone. One that gave up from all three
-  // runs all three once more with every limit `WIDE` times wider (`widest`),
+  // never worse than the first search alone. With both sides guessed, one
+  // that gave up from all three starts once more reading on past the HP
+  // figures its rounds stop on (`ahead`). One that gave up from all of them
+  // runs them all once more with every limit `WIDE` times wider (`widest`),
   // as `--budget` widens them, and no wider after that: a battle any earlier
   // start rebuilds never gets there.
   const provedImpossible = plain.stop === 'impossible' && [...plain.knowledge.values()].some(kn => !kn.known && emptied(kn));
@@ -4002,8 +4006,8 @@ async function inferOnce({
   /**
    * The starts a search that gives up runs next, in order, each run only while
    * none before it rebuilt the log (above): from bulk and the stat each nature
-   * boosts, where that is another start; the fallback and the joint guesses wider; every
-   * limit wider. `need` is how many starts each runs next in turn.
+   * boosts, where that is another start; the fallback and the joint guesses wider;
+   * reading on past HP figures, with both sides guessed; every limit wider. `need` is how many starts each runs next in turn.
    */
   function restarts() {
     const from = { first: firstGuesses('default'), plain: firstGuesses('plain') };
@@ -4025,8 +4029,9 @@ async function inferOnce({
       key: 'wide', need: 0, note: `the search gave up; searching once more with ${WIDE} times the fallback's rebuilds and the joint guess tries`,
       options: { ...options, wide: true, spend: { rebuilds: FALLBACK_TOTAL * WIDE * budgetScale, fruitless: new Set() } },
     });
-    // Experiment: with both sides guessed, a start that reads on past an HP
-    // figure the round stopped on, before the widest.
+    // With both sides guessed, the lookahead (`readsAhead`) as a start of its
+    // own: of the 18 spectator cases of the 2026-11-29 corpus that gave up
+    // from every start, it rebuilds 12, most sooner than the widest search.
     if (sets.filter((_, s) => !known[s]).length > 1) {
       list.push({
         key: 'ahead', need: 0, note: 'the search gave up; searching again reading on past the HP figures it stops on',
