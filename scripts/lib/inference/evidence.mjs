@@ -538,6 +538,17 @@ function assertSamePassResult(got, want) {
 // table outlives the pass that recorded it, and the next pass reads it again.
 const rawRowCache = new WeakMap();
 const RAW_ROW_REUSE = 256;
+// Scratch a row is built in before it is copied out at its own length:
+// rows can run to tens of thousands of entries, most filtered out.
+const rawScratchBufs = [];
+const rawScratch = (i, n) => {
+  let buf = rawScratchBufs[i];
+  if (!buf || buf.length < n) {
+    buf = new Int32Array(Math.max(n, 2 * (buf?.length || 0), 1024));
+    rawScratchBufs[i] = buf;
+  }
+  return buf;
+};
 const maskSig = (m) => {
   if (!m) return '-';
   let out = '';
@@ -1688,11 +1699,11 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                 }
               }
             }
-            const after = new Int32Array(packs.length);
-            const at = new Int32Array(packs.length);
-            const tags = passed ? new Int32Array(packs.length) : null;
-            const amt = dealtPassed ? new Int32Array(packs.length) : null;
-            const sis = (siSeen || seenSi) ? new Int32Array(packs.length) : null;
+            const after = rawScratch(0, packs.length);
+            const at = rawScratch(1, packs.length);
+            const tags = passed ? rawScratch(2, packs.length) : null;
+            const amt = dealtPassed ? rawScratch(3, packs.length) : null;
+            const sis = (siSeen || seenSi) ? rawScratch(4, packs.length) : null;
             let u = 0;
             for (let j = 0; j < packs.length; j++) {
               if (fatal && !fatal[j]) continue;
@@ -1714,9 +1725,9 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
               if (sis) sis[u] = si;
               u++;
             }
-            const pairOf = new Int32Array(u);
-            const pAfter = new Int32Array(u);
-            const pAt = new Int32Array(u);
+            const pairOf = rawScratch(5, u);
+            const pAfter = rawScratch(6, u);
+            const pAt = rawScratch(7, u);
             let np = 0;
             stamp++;
             for (let j = 0; j < u; j++) {
@@ -1737,14 +1748,14 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             const pMembers = new Int32Array(u);
             for (let j = 0; j < u; j++) pMembers[fill[pairOf[j]]++] = j;
             row = {
-              after: after.subarray(0, u),
-              at: at.subarray(0, u),
-              tags: tags ? tags.subarray(0, u) : null,
-              amt: amt ? amt.subarray(0, u) : null,
-              sis: sis ? sis.subarray(0, u) : null,
+              after: after.slice(0, u),
+              at: at.slice(0, u),
+              tags: tags ? tags.slice(0, u) : null,
+              amt: amt ? amt.slice(0, u) : null,
+              sis: sis ? sis.slice(0, u) : null,
               hit: new Uint8Array(u),
-              pAfter: pAfter.subarray(0, np),
-              pAt: pAt.subarray(0, np),
+              pAfter: pAfter.slice(0, np),
+              pAt: pAt.slice(0, np),
               pStart,
               pMembers,
               pDone: new Uint8Array(np),
@@ -9645,11 +9656,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const packs = change.table.get(g) || [];
             const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
             const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
-            const after = new Int32Array(packs.length);
-            const at = new Int32Array(packs.length);
-            const tags = passed ? new Int32Array(packs.length) : null;
-            const amt = dealtPassed ? new Int32Array(packs.length) : null;
-            const sis = (siSeen || seenSi || tExtraStat) ? new Int32Array(packs.length) : null;
+            const after = rawScratch(0, packs.length);
+            const at = rawScratch(1, packs.length);
+            const tags = passed ? rawScratch(2, packs.length) : null;
+            const amt = dealtPassed ? rawScratch(3, packs.length) : null;
+            const sis = (siSeen || seenSi || tExtraStat) ? rawScratch(4, packs.length) : null;
             let u = 0;
             for (let j = 0; j < packs.length; j++) {
               if (fatal && !fatal[j]) continue;
@@ -9672,11 +9683,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               u++;
             }
             row = {
-              after: after.subarray(0, u),
-              at: at.subarray(0, u),
-              tags: tags ? tags.subarray(0, u) : null,
-              amt: amt ? amt.subarray(0, u) : null,
-              sis: sis ? sis.subarray(0, u) : null,
+              after: after.slice(0, u),
+              at: at.slice(0, u),
+              tags: tags ? tags.slice(0, u) : null,
+              amt: amt ? amt.slice(0, u) : null,
+              sis: sis ? sis.slice(0, u) : null,
               hit: new Uint8Array(u),
             };
             if (!tExtraStat) {
@@ -9684,9 +9695,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               // that decides whether one is reached: a row is read once per
               // key on its HP, and each pair is then read once, its entries
               // marked the first time it is reached.
-              const pairOf = new Int32Array(u);
-              const pAfter = new Int32Array(u);
-              const pAt = new Int32Array(u);
+              const pairOf = rawScratch(5, u);
+              const pAfter = rawScratch(6, u);
+              const pAt = rawScratch(7, u);
               let np = 0;
               stamp++;
               for (let j = 0; j < u; j++) {
@@ -9706,8 +9717,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               const fill = pStart.slice(0, np);
               const pMembers = new Int32Array(u);
               for (let j = 0; j < u; j++) pMembers[fill[pairOf[j]]++] = j;
-              row.pAfter = pAfter.subarray(0, np);
-              row.pAt = pAt.subarray(0, np);
+              row.pAfter = pAfter.slice(0, np);
+              row.pAt = pAt.slice(0, np);
               row.pStart = pStart;
               row.pMembers = pMembers;
               row.pDone = new Uint8Array(np);
