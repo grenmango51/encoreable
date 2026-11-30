@@ -1,5 +1,5 @@
 {
- "commit": "213a331bd391",
+ "commit": "639cd6bb4854",
  "pool": "1e0b71cf750545f5",
  "usage": "52468dff24156b2b",
  "counts": {
@@ -19,18 +19,18 @@
   },
   "exactShare": 0.009323623524219353,
   "medianLog10Spreads": 7.575187960431498,
-  "probes": 1331738,
-  "rebuilds": 8514,
-  "passes": 77540,
-  "events": 1074914784,
-  "cpu": 23519.45000000002,
+  "probes": 1331144,
+  "rebuilds": 8501,
+  "passes": 77461,
+  "events": 1074222874,
+  "cpu": 23732.37999999998,
   "broken": 0,
   "brokenCases": 0,
   "seconds": {
-   "median": 15.5,
-   "p95": 75.2,
-   "p99": 141.7,
-   "max": 426.4
+   "median": 15.6,
+   "p95": 77.3,
+   "p99": 147.9,
+   "max": 435.1
   },
   "perCase": {
    "probes": {
@@ -48,7 +48,7 @@
    "rounds": {
     "median": 5,
     "p95": 14,
-    "p99": 20,
+    "p99": 19,
     "max": 39
    },
    "events": {
@@ -786,7 +786,7 @@
   "fuzz:1043 both@spectator": {
    "result": "PASS",
    "battle": "3ddabebd566c16ec",
-   "events": 2100000,
+   "events": 3100000,
    "spreads": {
     "p1:0": 8164507,
     "p1:1": 136663185,
@@ -818,7 +818,7 @@
   "fuzz:1043 p2@p1": {
    "result": "PASS",
    "battle": "3ddabebd566c16ec",
-   "events": 1700000,
+   "events": 1200000,
    "spreads": {
     "p2:0": 48202958,
     "p2:1": 30354351,
@@ -3081,7 +3081,7 @@
   "fuzz:151 both@spectator": {
    "result": "PASS",
    "battle": "fdc7622c9a422cb6",
-   "events": 3800000,
+   "events": 2600000,
    "spreads": {
     "p1:0": 118755798,
     "p1:1": 136663185,
