@@ -3913,25 +3913,19 @@ async function inferOnce({
   const last = built.report.diffs[0];
   const rebuiltPast = at => built.report.complete || (last && (last.turn !== at[0] ? last.turn > at[0] : last.index > at[1]));
 
-  const final = cloneKnowledge(blank);
+  // The final reading starts from what the rounds kept, every spread of it
+  // ruled out by a line the battle printed as the replay did: what the whole
+  // log rules out on top is the same from there as from nothing, and reading
+  // only what is left costs a pass less.
+  const final = cloneKnowledge(knowledge);
   watched = final;
   const result = await settle(built.inputLog, final, new Map(), true, false, [], Infinity, 'final');
   const finalOrders = [...new Map(
     [...orders.values(), ...(result.orders || [])]
       .map(o => [`${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.turn}|${o.tf}|${o.ts}`, o]),
   ).values()];
-  let narrowedFinal = false;
-  for (const [id, kn] of final) {
-    const had = knowledge.get(id);
-    narrowedFinal = intersectKnowledge(kn, maskKeys(had.keys), had.dom, had.ties, had.natures) || narrowedFinal;
-  }
   orderSpeeds(final, finalOrders);
   for (const kn of final.values()) tighten(kn);
-  if (narrowedFinal && ![...final.values()].some(kn => !kn.known && emptied(kn))) {
-    await settle(built.inputLog, final, new Map(), false, false, [], Infinity, 'final');
-    orderSpeeds(final, finalOrders);
-    for (const kn of final.values()) tighten(kn);
-  }
 
   const pokemon = [];
   for (const [s, team] of sets.entries()) {
@@ -3944,7 +3938,7 @@ async function inferOnce({
         species: set.species || set.name,
         known: known[s],
         seen: result.seen.has(id),
-        from: result.initial.get(id),
+        from: spreadsLeft(blank.get(id)),
         afterEvents: result.afterFirst.get(id),
         ...summarise(kn),
         used: picks[s][i],
