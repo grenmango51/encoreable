@@ -5784,6 +5784,67 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   });
 
   /**
+   * What a Substitute a hit broke took: all it had left. Fresh, that is what
+   * it was made with (`sub[STORED].hp`): a fixed amount, or one per HP Stat
+   * Point of its maker. After earlier hits it held, one of the remainders
+   * they left it at each of its holder's keys (`remByKey`), read per HP Stat
+   * Point of the holder. `{ via, byHp }` (`via` null for a fixed amount,
+   * `byHp` then keyed 0), or null when the battle's own amount is not among
+   * them at its own Stat Points.
+   */
+  function subTaken(call) {
+    const { hold, target, rems } = call.sub;
+    const byHp = new Map();
+    const add = (v, d) => {
+      let set = byHp.get(v);
+      if (!set) byHp.set(v, set = new Set());
+      set.add(d);
+    };
+    let via = null;
+    let own = 0;
+    if (rems) {
+      const V = byPokemon.get(target);
+      if (!V) return null;
+      for (const k of (V.chain ? V.chain.keys() : V.knKeys)) for (const r of rems.get(k) || []) add(KEY_HP[k], r);
+      via = { rec: V, dim: 'hp' };
+      own = fullEvs(V.pokemon.set.evs).hp;
+    } else if (!hold.owner) {
+      add(0, hold.start);
+    } else {
+      const O = hold.owner;
+      for (const v of new Set([...(O.chain ? O.chain.keys() : O.knKeys)].map(k => KEY_HP[k]))) add(v, hold.at(v));
+      via = { rec: O, dim: 'hp' };
+      own = fullEvs(O.pokemon.set.evs).hp;
+    }
+    return byHp.get(own)?.has(call.total) ? { via, byHp } : null;
+  }
+
+  /**
+   * Drain off a Substitute: the simulator heals a share of what the
+   * Substitute took as it does of what a Pokemon takes, so the holder is
+   * handed exactly that, the way `drainChange` does, and the drainer's HP read
+   * afterwards - first checked against the heal the battle really gave. What
+   * the Substitute took is read as for recoil (`subShareChange`).
+   */
+  function subDrainChange(T, call, raw, before, what) {
+    const Vp = call.sub.target;
+    const share = (d) => {
+      const undo = patchAll([{ pokemon: Vp, maxhp: Math.max(Vp.maxhp, d + 2), hp: d + 1 }]);
+      try {
+        battle.spreadDamage([d], [Vp], T.pokemon, call.move);
+      } finally {
+        undo();
+      }
+    };
+    const was = typeof before === 'number' ? before : T.pokemon.hp - raw;
+    if (dryHp(T, T.pokemon.maxhp, was, () => share(call.total)) !== was + raw) {
+      note(what, 'the heal worked out from what the Substitute took did not match the one the battle gave, so it was not used');
+      return null;
+    }
+    return subShareChange(T, call, what, { tag: 'subdrn', share });
+  }
+
+  /**
    * Recoil after hitting a fresh Substitute (`call.sub`). When the Substitute
    * broke, it took `hold` (`sub[STORED].hp`), whatever the hit's stats or roll:
    * a fixed amount when its maker's max HP is, the user's own when the user
@@ -5791,14 +5852,37 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * held, it took the hit's own unclamped damage below `hold`.
    */
   function subRecoilChange(T, call, what) {
+    return subShareChange(T, call, what, { tag: 'subrcl', share: d => actions.applyRecoilDamage(d, call.move, T.pokemon) });
+  }
+
+  /**
+   * A share of what a Substitute took coming back to the attacker - recoil,
+   * drain - run by `share(d)` for each amount `d` it could have taken.
+   */
+  function subShareChange(T, call, what, { tag, share }) {
     noTrace();
     const { hold, hit, broke, target } = call.sub;
     const V = byPokemon.get(target);
     if (V) lendVictim(T, V);
     if (hold.owner && hold.owner !== T) lendHp(T, hold.owner);
     const ord = changeOrdinal;
-    const recoilHp = (M, h, d) => memo(`subrcl|${ord}|${M}|${h}|${d}`,
-      () => dryHp(T, M, h, () => actions.applyRecoilDamage(d, call.move, T.pokemon)));
+    const recoilHp = (M, h, d) => memo(`${tag}|${ord}|${M}|${h}|${d}`, () => dryHp(T, M, h, () => share(d)));
+    if (broke && call.sub.rems) {
+      // A Substitute that held earlier hits took what they left it.
+      const taken = subTaken(call);
+      if (!taken) {
+        note(what, 'what the Substitute had left at its own Stat Points did not match what it took, so it was not used');
+        return null;
+      }
+      const table = new Map();
+      for (const [g, [hp, , h]] of groupsOf(T, null)) {
+        const M = maxHp(T, hp);
+        const pairs = new Set();
+        for (const [v, ds] of taken.byHp) for (const d of ds) pairs.add(v * HP_BITS + recoilHp(M, h, d));
+        table.set(g, Int32Array.from(pairs));
+      }
+      return { dim: null, table, via: taken.via, unpinned: true, what: `${what} from what ${named(V)}'s Substitute had left` };
+    }
     if (broke) {
       if (call.total !== hold.start) {
         note(what, 'what the Substitute took at its own Stat Points did not match what it held, so it was not used');
@@ -5806,7 +5890,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const O = hold.owner;
       const unpinned = !hit;
-      if (!O) return { ...runChange(T, 'subrcl', () => actions.applyRecoilDamage(hold.start, call.move, T.pokemon), what), unpinned };
+      if (!O) return { ...runChange(T, tag, () => share(hold.start), what), unpinned };
       if (O === T) {
         const table = new Map();
         for (const [g, [hp, , h]] of groupsOf(T, null)) table.set(g, Int32Array.of(recoilHp(maxHp(T, hp), h, hold.at(hp))));
@@ -5823,11 +5907,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return { dim: null, table, via: { rec: O, dim: 'hp' }, unpinned, what: `${what} from ${named(O)}'s Substitute` };
     }
     if (!hit) {
-      note(what, 'the hit the Substitute took was not read, so its recoil was not used');
+      note(what, 'the hit the Substitute took was not read, so what came back off it was not used');
       return null;
     }
     if (!V || call.total !== Math.max(1, hit.real)) {
-      if (V) note(what, 'the damage the Substitute took did not match what the hit rolled, so its recoil was not used');
+      if (V) note(what, 'the damage the Substitute took did not match what the hit rolled, so what came back off it was not used');
       return null;
     }
     const O = hold.owner && hold.owner !== V ? hold.owner : null;
@@ -6053,6 +6137,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (hurt) lendVictim(T, hurt);
       const hit = T.moveHits?.move === battle.activeMove ? T.moveHits.all.at(-1) : null;
       if (!hit || hit.victim !== hurt || hit.drained) {
+        // Drain off a Substitute the hit broke: a share of all it had left.
+        const call = subCall?.pokemon === T.pokemon && subCall.move === battle.activeMove && subCall.sub?.target === other ? subCall : null;
+        subCall = null;
+        if (call) return subDrainChange(T, call, raw, before, what) || band(dir, what);
         if (hurt) for (const id2 of hurt.hpLent) if (id2 !== T.id) T.hpLent.add(id2);
         note(what, 'it was worked out from what a Substitute took, which no line shows, so it was not used');
         return band(dir, what);
@@ -7341,6 +7429,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const hpBefore = new Map([[source, source.hp], [target, target.hp]]);
     const from = battle.log.length;
     subHit = null;
+    subCall = null;
     const draws = [];
     rollDraws = draws;
     // Every die the real calculation throws, for the dry ones to throw alike.
@@ -7406,8 +7495,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         const fresh = firstSeen && track.ok;
         T.sub = sub;
-        if (fresh) subHit = { source, target, move, sub, hold, hit: hit.supported ? hit : null };
         const multiOk = (!hold?.owner || hold.owner === T) && !hit.backUncertain;
+        if (fresh) subHit = { source, target, move, sub, hold, hit: hit.supported ? hit : null };
+        // A Substitute that held the hits before this one has one of the
+        // remainders they left it at each of its holder's keys (`remByKey`).
+        else if (track.ok && multiOk && hit.supported && track.remByKey) {
+          subHit = { source, target, move, sub, hold, hit, rems: track.remByKey };
+        }
         if (track.ok && hit.supported && (fresh || multiOk)) {
           hit.hold = hold;
           if (hit.A) lendHp(T, hit.A);
@@ -7469,6 +7563,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // over every hit and every target, or inside a Substitute's `onTryPrimaryHit`
   // what that fresh Substitute took (`subHit`).
   let recoilCall = null;
+  // The same, kept past the call for the drain the Substitute heals next.
+  let subCall = null;
   const origRecoil = actions.applyRecoilDamage;
   actions.applyRecoilDamage = function (damageDealt, move, pokemon) {
     if (state.dry || state.ended) return origRecoil.call(this, damageDealt, move, pokemon);
@@ -7482,6 +7578,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         total: damageDealt,
         sub: { ...sub, broke: sub.target.volatiles.substitute !== sub.sub || sub.sub.hp <= 0 },
       } : null;
+      subCall = recoilCall;
     } else {
       recoilCall = { pokemon, move, total: damageDealt, sub: null };
     }
