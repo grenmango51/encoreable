@@ -534,6 +534,17 @@ function assertSamePassResult(got, want) {
   }
 }
 
+// Rows a trace replay's backward step built from a table, by the table: a
+// table outlives the pass that recorded it, and the next pass reads it again.
+const rawRowCache = new WeakMap();
+const RAW_ROW_REUSE = 256;
+const maskSig = (m) => {
+  if (!m) return '-';
+  let out = '';
+  for (let i = 0; i < m.length; i++) out += m[i] ? '1' : '0';
+  return out;
+};
+
 /**
  * Replay a recorded evidence trace against a strictly narrower `knowledge`
  * without starting a Showdown BattleStream. Returns null if any cached display
@@ -1661,6 +1672,22 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             const packs = change.table.get(g) || [];
             const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
             const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
+            // A big row read through the same masks as a pass before read it
+            // is the same row: the trace's tables outlive the pass.
+            const sig = packs.length >= RAW_ROW_REUSE && !tagAllow && !dealtVictimOk && !change.dealtOk && !change.dealtByHp
+              ? `${passed ? 1 : 0}${dealtPassed ? 1 : 0}${siSeen || seenSi ? 1 : 0}|${maskSig(viaAllow)}|${maskSig(siOk)}` : null;
+            if (sig !== null) {
+              const kept = rawRowCache.get(packs)?.find(e => e.sig === sig && e.fatal === fatal && e.amounts === amounts);
+              if (kept) {
+                count('backward rows reused from a pass before');
+                row = { ...kept.row, hit: new Uint8Array(kept.row.after.length), pDone: new Uint8Array(kept.row.pAfter.length) };
+                if (VERIFY_TRACE) kept.verify = row;
+                else {
+                  rawRows.set(g, row);
+                  return row;
+                }
+              }
+            }
             const after = new Int32Array(packs.length);
             const at = new Int32Array(packs.length);
             const tags = passed ? new Int32Array(packs.length) : null;
@@ -1722,6 +1749,22 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
               pMembers,
               pDone: new Uint8Array(np),
             };
+            if (sig !== null) {
+              const list = rawRowCache.get(packs) || [];
+              const kept = list.find(e => e.sig === sig && e.fatal === fatal && e.amounts === amounts);
+              if (kept?.verify) {
+                for (const k of ['after', 'at', 'tags', 'amt', 'sis', 'pAfter', 'pAt', 'pStart', 'pMembers']) {
+                  const a = kept.verify[k];
+                  const b = row[k];
+                  if (!a !== !b || (a && (a.length !== b.length || a.some((x, i) => x !== b[i])))) throw new Error(`reused backward row differs in ${k}`);
+                }
+                kept.verify = null;
+              } else if (!kept) {
+                list.unshift({ sig, fatal, amounts, row });
+                if (list.length > 4) list.length = 4;
+                rawRowCache.set(packs, list);
+              }
+            }
             rawRows.set(g, row);
           }
           return row;
