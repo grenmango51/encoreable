@@ -3400,12 +3400,10 @@ async function inferOnce({
     // round's evidence), and with both sides guessed through a speed order
     // too. A Pokemon with no such partner left unpinned has its settle left
     // out. With one side guessed, on 2026-11-28's full tier none of the
-    // ~4,800 such settles after a pick moved anything, and of ~7,750 after a
-    // key 218 moved another (its own Speed through a speed order) and no guess
-    // changed. With both, counting partners by hits alone moved guesses; with
-    // orders counted too, on 2026-11-30's spectator cases 5,340 of ~39,000
-    // settles were left out and no guess, round or spread changed. The guess
-    // is proved at the leaf on every hit anyway.
+    // ~4,800 such settles moved anything. With both, counting partners by hits
+    // alone moved guesses; with orders counted too, on 2026-11-30's spectator
+    // cases 5,340 of ~39,000 settles were left out and no guess, round or
+    // spread changed. The guess is proved at the leaf on every hit anyway.
     const loneIn = (id, map) => {
       const open = o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1;
       if ((partners?.get(id) || []).some(open)) return false;
@@ -3549,11 +3547,9 @@ async function inferOnce({
                   byKey.set(entryKey, entry);
                   continue;
                 }
-                tries--;
-                const settled = loneIn(id, keyed) ? (count('picker key settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, keyed, cache, false, false, keep, beforeTurn, 'picker key');
-                if (!settled.passes) tries++;
-                const flatFixed = FLAT.every(x => aliveOf(pinned.dom[x]).length === 1);
-                entry = { keyed, pinned, flatFixed, blocked: blocks(keyed, n) || isDead(keyed) };
+                // Not settled: the pick on this key settles, and reads the
+                // key with it (see the other kind of Pokemon below).
+                entry = { keyed, pinned, flatFixed: false, blocked: blocks(keyed, n) || isDead(keyed) };
                 byKey.set(entryKey, entry);
               }
               if (entry.blocked) continue;
@@ -3627,11 +3623,12 @@ async function inferOnce({
                 byKey.set(cacheKey, entry);
                 continue;
               }
-              tries--;
-              const settled = loneIn(id, keyed) ? (count('picker key settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, keyed, cache, false, false, keep, beforeTurn, 'picker key');
-              if (!settled.passes) tries++;
-              const flatFixed = FLAT.every(x => aliveOf(pinned.dom[x]).length === 1);
-              entry = { keyed, pinned, flatFixed, blocked: blocks(keyed, n) || isDead(keyed) };
+              // A key is not settled on its own: the pick on it settles, and
+              // reads the key with it. Of ~22,000 key settles on 2026-11-30's
+              // spectator cases two thirds moved nothing, and leaving them all
+              // out took a third of the evidence passes with no spread changed
+              // and the same rounds but in 7 cases.
+              entry = { keyed, pinned, flatFixed: false, blocked: blocks(keyed, n) || isDead(keyed) };
             }
             byKey.set(cacheKey, entry);
           }
