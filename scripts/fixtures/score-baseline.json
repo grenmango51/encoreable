@@ -1,5 +1,5 @@
 {
- "commit": "b6667dfa3609",
+ "commit": "8ddc343acdf7",
  "pool": "1e0b71cf750545f5",
  "usage": "52468dff24156b2b",
  "counts": {
@@ -11,56 +11,56 @@
   "removed": 0,
   "witnessesRemoved": 0,
   "results": {
-   "PASS": 1175,
+   "PASS": 1176,
    "NO MATCH": 0,
-   "GAVE UP": 1,
+   "GAVE UP": 0,
    "CRASH": 0,
    "REMOVED": 0
   },
-  "exactShare": 0.009328255229894574,
+  "exactShare": 0.009323623524219353,
   "medianLog10Spreads": 7.575187960431498,
-  "probes": 1318068,
-  "rebuilds": 8376,
-  "passes": 77501,
-  "events": 1065525616,
-  "cpu": 22594.20999999998,
+  "probes": 1335362,
+  "rebuilds": 8515,
+  "passes": 77605,
+  "events": 1076540718,
+  "cpu": 26160.21000000002,
   "broken": 0,
   "brokenCases": 0,
   "seconds": {
-   "median": 14.2,
-   "p95": 71.5,
-   "p99": 127.9,
-   "max": 263.3
+   "median": 15.4,
+   "p95": 97.9,
+   "p99": 171.6,
+   "max": 344.5
   },
   "perCase": {
    "probes": {
     "median": 431,
     "p95": 4037,
     "p99": 11385,
-    "max": 64624
+    "max": 81918
    },
    "passes": {
     "median": 18,
     "p95": 270,
-    "p99": 392,
+    "p99": 398,
     "max": 804
    },
    "rounds": {
     "median": 5,
     "p95": 14,
     "p99": 20,
-    "max": 27
+    "max": 34
    },
    "events": {
     "median": 475794,
     "p95": 2767217,
     "p99": 7071288,
-    "max": 35302347
+    "max": 46317449
    }
   },
-  "ranked": 1881,
-  "first": 0.5821371610845295,
-  "top3": 0.78575225943647
+  "ranked": 1884,
+  "first": 0.5812101910828026,
+  "top3": 0.7855626326963907
  },
  "cases": {
   "fuzz:1001 both@spectator": {
@@ -11404,20 +11404,20 @@
    }
   },
   "mimic:gen9championsvgc2026regmcbo3-2704557458 both@spectator": {
-   "result": "GAVE UP",
+   "result": "PASS",
    "battle": "2afc430570e43adf",
-   "events": 35000000,
+   "events": 46000000,
    "spreads": {
-    "p1:0": 136663185,
+    "p1:0": 41219172,
     "p1:1": 136663185,
     "p1:2": 136663185,
-    "p1:3": 136663185,
+    "p1:3": 6924594,
     "p1:4": 6852419,
     "p1:5": 136663185,
     "p2:0": 136663185,
-    "p2:1": 96502032,
+    "p2:1": 19783624,
     "p2:2": 136663185,
-    "p2:3": 7459940,
+    "p2:3": 7449728,
     "p2:4": 136663185,
     "p2:5": 136663185
    }

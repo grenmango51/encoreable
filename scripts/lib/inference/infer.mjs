@@ -4010,9 +4010,9 @@ async function inferOnce({
     // Not for the inferences run again under another reading of an Illusion
     // (`readings: false`): a battle that rebuilds keeps its path.
     if (!readings) return list;
-    // The widest search runs this start too, on its wider limits: spectator
-    // cases that gave up from every start (2026-11-29 corpus) rebuilt under
-    // `--budget 4` from this start, which the widest search left out.
+    // The widest search runs this start too, on its wider limits: of the 18
+    // spectator cases of the 2026-11-29 corpus that gave up from every start,
+    // at least 12 rebuild from it, and the benchmark's one give-up too.
     list.push({
       key: 'wide', need: 0, note: `the search gave up; searching once more with ${WIDE} times the fallback's rebuilds and the joint guess tries`,
       options: { ...options, wide: true, spend: { rebuilds: FALLBACK_TOTAL * WIDE * budgetScale, fruitless: new Set() } },
