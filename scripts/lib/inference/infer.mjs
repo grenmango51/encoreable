@@ -1165,6 +1165,8 @@ async function inferOnce({
   start = 'default',
   wide = false,
   widest = false,
+  // Experiment: the lookahead in every view, as a start of its own.
+  readAhead = false,
   noRestarts = false,
   hypotheses = true,
   initialPins = null,
@@ -1274,7 +1276,7 @@ async function inferOnce({
     return usual ? { ...usual.evs } : defaultSpread(dex, set, hp);
   }));
   let picks = initialPicks ? initialPicks.map(team => team.map(e => ({ ...e }))) : firstGuesses(start);
-  const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !noRestarts ? parallel.ahead(restarts()) : null;
+  const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !noRestarts ? parallel.ahead(restarts()) : null;
 
   // Cross-round simulator cache: keyed by full battle-state + move/crit/draws
   // signature, so dry damage rows never re-run `getDamage` across rounds.
@@ -1871,7 +1873,8 @@ async function inferOnce({
   // and every hit a guess against a guess, and a pass over the longer log
   // costs more than the rounds it saves (2026-11-28, full tier: spectator
   // rounds x0.81, events x1.07).
-  const readsAhead = sets.filter((_, s) => !known[s]).length === 1;
+  const oneSide = sets.filter((_, s) => !known[s]).length === 1;
+  const readsAhead = oneSide || readAhead;
   const lookahead = async (diff) => {
     const log = built?.ahead?.inputLog || built?.inputLog;
     if (!readsAhead || !/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
@@ -2664,9 +2667,14 @@ async function inferOnce({
       const at = turnLines.indexOf(diff.actual);
       const next = at < 0 ? null : turnLines.slice(at + 1).find(l => ['move', 'cant', 'switch', 'drag'].includes(kind(l))
         && who(l) && who(l) !== who(diff.actual) && who(l) !== who(diff.expected));
+      // Experiment: the actor just before the divergence too. A Pokemon whose
+      // choice the replay hides (it flinched) can have sorted at that one's
+      // priority, behind it on Speed.
+      const prev = at < 0 ? null : turnLines.slice(0, at).reverse().find(l => ['move', 'cant', 'switch', 'drag'].includes(kind(l))
+        && who(l) && who(l) !== who(diff.actual) && who(l) !== who(diff.expected));
       const spe = id => dims.find(d => d.id === id && d.stat === 'spe');
       const da = spe(actor(diff.expected));
-      return [spe(actor(diff.actual)), next ? spe(actor(next)) : null]
+      return [spe(actor(diff.actual)), next ? spe(actor(next)) : null, prev ? spe(actor(prev)) : null]
         .filter(db => da && db && da.id !== db.id && da.alive.length && db.alive.length)
         .map(db => [da, db]);
     })();
@@ -3344,7 +3352,7 @@ async function inferOnce({
     // after a key 218 moved another (its own Speed through a speed order) and
     // no guess changed. The guess is proved at the leaf on every hit anyway.
     // With both guessed they moved more often, and guesses changed.
-    const loneIn = (id, map) => readsAhead
+    const loneIn = (id, map) => oneSide
       && !(partners?.get(id) || []).some(o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1);
     if (sets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))
       && [...knowledge.values()].some(kn => !kn.known && emptied(kn))) {
@@ -3963,9 +3971,9 @@ async function inferOnce({
   // as `--budget` widens them, and no wider after that: a battle any earlier
   // start rebuilds never gets there.
   const provedImpossible = plain.stop === 'impossible' && [...plain.knowledge.values()].some(kn => !kn.known && emptied(kn));
-  if (plain.complete || provedImpossible || noRestarts || wide || start !== 'default' || Date.now() >= deadline) {
+  if (plain.complete || provedImpossible || noRestarts || wide || readAhead || start !== 'default' || Date.now() >= deadline) {
     ahead?.cancel();
-    if (plain.complete || (!wide && start === 'default' && readings)) await resolvePlainChecks(plain);
+    if (plain.complete || (!wide && !readAhead && start === 'default' && readings)) await resolvePlainChecks(plain);
     return plain;
   }
   const starts = [plain];
@@ -4017,6 +4025,14 @@ async function inferOnce({
       key: 'wide', need: 0, note: `the search gave up; searching once more with ${WIDE} times the fallback's rebuilds and the joint guess tries`,
       options: { ...options, wide: true, spend: { rebuilds: FALLBACK_TOTAL * WIDE * budgetScale, fruitless: new Set() } },
     });
+    // Experiment: with both sides guessed, a start that reads on past an HP
+    // figure the round stopped on, before the widest.
+    if (sets.filter((_, s) => !known[s]).length > 1) {
+      list.push({
+        key: 'ahead', need: 0, note: 'the search gave up; searching again reading on past the HP figures it stops on',
+        options: { ...options, readAhead: true, spend: { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() } },
+      });
+    }
     if (!widest) {
       list.push({
         key: 'widest', need: differs ? 1 : 0, note: `the search gave up from every start; searching from each again with every limit ${WIDE} times wider`,

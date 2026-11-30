@@ -3936,7 +3936,11 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
             committed = true;
             break paired;
           }
-          const later = drawsOf(flipped.trace, t).filter(b => b.i > a.i && settled.has(b.i) && flipped.steer?.get(b.i)?.reps.length);
+          // Experiment: a later draw nothing settled yet, whose line the flip
+          // made reachable, too: the second hit no roll could print from the
+          // HP the first left.
+          const later = drawsOf(flipped.trace, t).filter(b => b.i > a.i && flipped.steer?.get(b.i)?.reps.length
+            && (settled.has(b.i) || (subs[b.i] === undefined && flipped.steer.get(b.i).wrong)));
           for (const b of later) {
             for (const vb of flipped.steer.get(b.i).reps) {
               if (vb === subs[b.i]) continue;
