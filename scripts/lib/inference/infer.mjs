@@ -1703,6 +1703,10 @@ async function inferOnce({
   const gaps = new Map();
   const gap = (mark, entry, found = false, verify = null) => gaps.set(mark, { entry, at: mark.split('|').slice(0, 2).map(Number), found, verify });
   const searched = new Map();
+  // The fixes the fallback took at each failing line, by how often: one the
+  // search came back to the same line after twice led nowhere, and the next
+  // time the line is searched, another is looked for.
+  const usedFixes = new Map();
   const failedAtKn = new Map();
   const abortedBefore = new Map();
   const failed = new Set();
@@ -1968,13 +1972,33 @@ async function inferOnce({
    *          gets past the line.
    */
   const fallback = async (seen, start0, proven, cutoffSpeeds = []) => {
-    const diff = built.report.diffs[0];
+    let diff = built.report.diffs[0];
     const t = diff?.turn;
     const mark = markOf(diff);
     const sampleMark = `${roundSample}|${mark}`;
     let start = start0;
     if (!diff || !(t >= 0) || !(diff.index >= 0) || (searched.get(sampleMark) || 0) >= 2
       || spend.fruitless.has(mark) || spend.fruitless.has(sampleMark)) return null;
+    // Where the replay goes on to the next action and the rebuild printed a
+    // line inside the last one - a secondary effect a die could as well have
+    // left out - the rebuild's next action is the line it disagrees with when
+    // that is another Pokemon's: the two dice outcomes got equally far, and
+    // the one the rebuild kept hides an order. So the search reads that order.
+    {
+      const opens = l => ['move', 'cant', 'switch', 'drag'].includes(String(l || '').split('|')[1]);
+      const actor = l => (/^p[1-4][a-d]?: /.test(String(l || '').split('|')[2] || '') ? String(l).split('|')[2] : null);
+      if (opens(diff.expected) && !ACTION_START.has(String(diff.actual || '').split('|')[1]) && built.inputLog) {
+        const replayed = await replayWith(built.inputLog, packOf(start0), t, channel);
+        const from = (replayed || []).indexOf(`|turn|${t}`);
+        const turnLines = from < 0 ? [] : replayed.slice(from + 1);
+        const at = turnLines.indexOf(diff.actual);
+        const next = at < 0 ? null : turnLines.slice(at + 1).find(l => ACTION_START.has(String(l).split('|')[1]));
+        if (next && opens(next) && actor(next) && actor(next) !== actor(diff.expected)) {
+          count('fallbacks reading the next action past an extra effect line');
+          diff = { ...diff, actual: next };
+        }
+      }
+    }
     if (abortedBefore.get(mark) === `${signature(start)}|${roundSample}|${Math.max(1, level)}`) return null;
     const budgetCut = (...runs) => runs.some(b => b && (b.report.hidden || []).includes(t)
       && b.report.limits.some(l => l === 'probes' || l === 'variants'));
@@ -2451,6 +2475,9 @@ async function inferOnce({
       if (beam.length > 3) beam.length = 3;
       return abs < hadBest;
     };
+    const fixSig = changes => changes.map(c => `${c.id}.${c.stat}=${c.value}${c.nature ? `/${c.nature}` : ''}`).sort().join(',');
+    const used = usedFixes.get(mark) || new Map();
+    const spentFix = changes => (used.get(fixSig(changes)) || 0) >= 2;
     const judge = (changes, got, d = null) => {
       const r = reach(got.b);
       const pastLine = further(r, goalReach);
@@ -2463,7 +2490,8 @@ async function inferOnce({
         const g = gapAtLine(got.b);
         if (g !== null) d.gaps.set(value, g);
       }
-      if (got.b.report.complete) found = { got, by: changes };
+      if (got.b.report.complete && !spentFix(changes)) found = { got, by: changes };
+      else if (got.b.report.complete) count('fallback fixes passed over, taken twice at this line already');
       else if (pastLine && (!ahead || further(r, reach(ahead.got.b)))) ahead = { got, by: changes };
       else if (r[0] === baseReach[0] && r[1] === baseReach[1]) addBeam(changes, got);
     };
@@ -3098,6 +3126,8 @@ async function inferOnce({
         }
       }
       onProgress(`  fallback on turn ${t}: ${found ? 'reproduced' : `past the line, stopping at ${reach(ahead.got.b).join('.')}`} in ${spent} rebuilds, ${clock()}`);
+      used.set(fixSig(win.by), (used.get(fixSig(win.by)) || 0) + 1);
+      usedFixes.set(mark, used);
       const fullNorm = list => list && list.map(l => l.replace(/\|(\d+)\/\1(?=[|\s]|$)/g, '|100/100'));
       const chosenPicks = win.got.chosen.map(team => team.map(e => ({ ...e })));
       const winTurn = Math.max(t, 1);
