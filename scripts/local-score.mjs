@@ -8,6 +8,7 @@
  *   npm run score -- --only fuzz:204         one battle, every view
  *   npm run score -- --views p2@p1           only some views
  *   npm run score -- --tier full --hosts a,b,c --remote 'ssh {host} ...'   cases handed out over machines as their threads free up
+ *                                           (--hosts @<file>: the list read again as the run goes, machines joining and leaving)
  *   npm run score -- --merge <file>...       saved runs put together, graded and compared
  *   npm run score -- --tier full --accept    write this run as the new baseline
  *   npm run score -- --tier full --budget 10  every search limit ten times as wide: what the limits cost
@@ -20,7 +21,7 @@
  *                                           added to <file> as it ends: run again to go on from where it stopped
  *
  * Flags: --tier quick|fast|full|problem --why <reason>[,<reason>...] --timings <run.json> --only <id>[,<id>...] --views <v>[,<v>...] --threads <n> --budget <n> --certify <n>
- *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...> --remote <command> --out <file> --merge <file>...
+ *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...>|@<file> --remote <command> --out <file> --merge <file>...
  *        --baseline <file> --accept --census
  *
  * A view is who is inferred and from whose screen:
@@ -464,12 +465,16 @@ function casesOf({ tier, only, views, mimicDir = null }) {
  * lacks counts as that run's median): the longest start first, so they end
  * nearest the rest.
  */
-function longestFirst(cases, timings) {
+function longestFirst(cases, cost) {
+  return cases.map((c, k) => ({ c, k, t: cost(c) })).sort((a, b) => b.t - a.t || a.k - b.k).map(x => x.c);
+}
+
+/** The seconds each case took in an earlier run; one it lacks, that run's median. */
+function costOf(timings) {
   const seconds = new Map((timings?.records || []).map(r => [keyOf(r), r.seconds || 0]));
   const known = [...seconds.values()].sort((a, b) => a - b);
   const typical = known.length ? known[Math.floor(known.length / 2)] : 0;
-  const cost = c => seconds.get(keyOf(c)) ?? typical;
-  return cases.map((c, k) => ({ c, k, t: cost(c) })).sort((a, b) => b.t - a.t || a.k - b.k).map(x => x.c);
+  return c => seconds.get(keyOf(c)) ?? typical;
 }
 
 /**
@@ -526,13 +531,30 @@ const TAG = '@score ';
 // case only, until every machine's threads have asked: the longest cases go
 // one to a machine, not all to the first ones up.
 const GATHER_MS = 120_000;
-const RETRY_MS = 300_000;
+// A machine that does not start, or stops while cases are left, is asked again
+// after RETRY_MS, twice as long each time it fails again, up to RETRY_MOST_MS.
+const RETRY_MS = 30_000;
+const RETRY_MOST_MS = 600_000;
+// How often the supervisor looks: machines to start, a host file to read again,
+// cases that ran too long.
+const TICK_MS = 5_000;
+// Once no case waits, a free thread on a machine with nothing of its own to
+// run takes a second copy of a case that has run twice as long as it took
+// before, and at least STRAGGLE_MS: its machine may have slowed down or hung.
+// The first record back counts; both copies find the same.
+const STRAGGLE_MS = 60_000;
+// With no machine up this long, the cases left are CRASH.
+const NONE_UP_MS = 900_000;
+// How often a serving machine measures what others use of its cores.
+const LOAD_MS = 10_000;
 
 /**
  * This machine's threads, for a run handed out from elsewhere (`--hosts`): a
  * line on stdout for each thread that wants a case, and one back on stdin, the
  * case or null; a line on stdout for each record. It ends when its threads
- * have no case left, or at once when its stdin closes.
+ * have no case left, or at once when its stdin closes. A thread asks only while
+ * the cores others' work leaves free outnumber the cases running here, so a
+ * machine its user takes back hands the queue to the others.
  */
 async function serve(threads) {
   const say = msg => process.stdout.write(`${TAG}${JSON.stringify(msg)}\n`);
@@ -546,78 +568,145 @@ async function serve(threads) {
   const waiting = [];
   readline.createInterface({ input: process.stdin }).on('line', line => waiting.shift()?.(JSON.parse(line)));
   process.stdin.on('close', () => process.exit(1));
+  // Others' cores: every core's busy time less this process's, over the last LOAD_MS.
+  const cores = os.availableParallelism();
+  const busyOf = () => os.cpus().reduce((sum, c) => sum + c.times.user + c.times.nice + c.times.sys + c.times.irq, 0);
+  let others = 0;
+  let last = { at: Date.now(), busy: busyOf(), mine: process.cpuUsage() };
+  const gated = [];
+  let running = 0;
+  let shown = Math.max(1, cores - 1);
+  const room = () => running < Math.max(1, cores - 1 - Math.round(others));
+  const open = () => { while (gated.length && room()) { running++; gated.shift()(); } };
+  setInterval(() => {
+    const now = { at: Date.now(), busy: busyOf(), mine: process.cpuUsage() };
+    const ms = now.at - last.at;
+    const mine = (now.mine.user + now.mine.system - last.mine.user - last.mine.system) / 1000;
+    if (ms > 0) others = Math.max(0, (now.busy - last.busy - mine) / ms);
+    last = now;
+    const cases = Math.max(1, cores - 1 - Math.round(others));
+    if (cases !== shown) console.error(`others use ${others.toFixed(1)} of ${cores} cores: up to ${Math.min(cases, threads)} case(s) here`);
+    shown = cases;
+    open();
+  }, LOAD_MS).unref();
   say({ hello: { host: os.hostname(), threads, pace, commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint() } });
   await runPool(threads, threads, () => new Promise((resolve) => {
-    waiting.push(resolve);
-    say({ want: true });
-  }), (at, record) => say({ at, record }));
+    new Promise(go => { gated.push(go); open(); }).then(() => {
+      waiting.push((c) => { if (!c) running--; resolve(c); });
+      say({ want: true });
+    });
+  }), (at, record) => { running--; say({ at, record }); });
   process.exit(0);
 }
 
 /**
  * The cases handed out over machines, each started by `remote` (`{host}` the
  * machine's name) with `node scripts/local-score.mjs --serve` after it, in
- * this checkout's commit. A thread that is free takes the longest case left,
+ * this checkout's commit. `hosts` is a list, or `@<file>` with one name per
+ * line or space, read again as the run goes: a name added starts, a name taken
+ * out gets no more cases. A thread that is free takes the longest case left,
  * so a faster or larger machine takes more and none waits on a deal made in
- * advance; while several want one, the machine running fewest goes first.
- * A machine more than twice as slow as the fastest (`pace`) takes the
- * shortest case left instead: a long one there would end the run late. A
- * machine that stops gives back the cases it held, to whichever takes next,
- * or to machines that ended well once all have ended; a case lost twice is a
- * CRASH. A machine that stops while cases wait and others still work - one
- * rebooted, or taken back by its user - is asked again every `RETRY_MS`: a
- * sweep of days would otherwise end on the few machines that never stopped. Results in case order; `onRecord` gets each one a machine sends, as
- * it comes.
+ * advance; while several want one, the machine running fewest goes first. A
+ * machine more than twice as slow as the fastest (`pace`) takes the shortest
+ * case left instead: a long one there would end the run late. A machine that
+ * does not start or stops - rebooted, taken back by its user, its connection
+ * gone - is asked again, later each time it fails again, as long as cases are
+ * left. The cases it held go back to the queue. A case counts as lost when the
+ * process running it died: twice, and it is a CRASH. A connection gone
+ * (`ssh`'s 255) is the machine's doing, and only six of those make a CRASH.
+ * Once the queue is empty, cases that run far longer than they took before get
+ * a second copy elsewhere (`STRAGGLE_MS`). `cost(case)` is the seconds a case
+ * took before. Results in case order; `onRecord` gets each one as it comes.
  */
-async function runHosts(cases, hosts, remote, job, onRecord = null) {
+async function runHosts(cases, hosts, remote, job, onRecord = null, cost = () => 0) {
   const out = new Array(cases.length);
   const queue = cases.map((_, at) => at);
   const lost = new Map();
+  const running = new Map();
   const me = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint() };
   const started = Date.now();
   const sessions = [];
   const wants = [];
+  const machines = new Map();
   let done = 0;
   let open = false;
   let gather = null;
+  let upAt = Date.now();
+  let tick = null;
+  const hostFile = hosts.length === 1 && hosts[0].startsWith('@') ? hosts[0].slice(1) : null;
+  let named = hosts;
+  const readHosts = () => {
+    if (!hostFile) return;
+    try { named = fs.readFileSync(hostFile, 'utf8').split(/[\s,]+/).filter(Boolean); } catch { /* the last list stands */ }
+  };
+  readHosts();
   // Stopping the run stops the machines' share of it: each ends when its stdin closes.
   const children = new Set();
   process.on('exit', () => { for (const c of children) c.kill(); });
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(1));
+  const live = () => sessions.filter(s => !s.ended);
+  // A record a machine sent is logged; a case lost too often is not, and runs again on a run started again.
+  const finish = (at, record, host, sent = true) => {
+    if (out[at]) return;
+    out[at] = record;
+    for (const s of running.get(at)?.on || []) s.held.delete(at);
+    running.delete(at);
+    if (sent) onRecord?.(record);
+    console.error(progress(++done, cases.length, record, started, host));
+    if (done === cases.length) tick?.();
+  };
+  // The case that has run longest past twice its earlier time, held by one
+  // machine and not by `s`'s.
+  const straggler = (s) => {
+    let best = -1;
+    let most = 0;
+    for (const [at, r] of running) {
+      if (r.on.size > 1 || [...r.on].some(o => o.host === s.host)) continue;
+      const over = Date.now() - r.since - Math.max(STRAGGLE_MS, 2000 * cost(cases[at]));
+      if (over > most) { most = over; best = at; }
+    }
+    return best;
+  };
+  const give = (s, at) => {
+    s.held.add(at);
+    const r = running.get(at) || { since: Date.now(), on: new Set() };
+    if (r.on.size) console.error(`[${s.host}] a second copy of ${cases[at].id} ${cases[at].view}, ${((Date.now() - r.since) / 1000).toFixed(0)}s on ${[...r.on].map(o => o.host).join(', ')}`);
+    r.on.add(s);
+    running.set(at, r);
+    s.send({ at, ...job, ...cases[at] });
+  };
   const dispatch = () => {
     if (!open && sessions.every(s => s.ended || s.asked >= s.hello?.threads)) open = true;
-    const fastest = Math.min(...sessions.filter(s => s.hello).map(s => s.hello.pace));
+    const fastest = Math.min(...sessions.filter(s => s.hello && !s.ended).map(s => s.hello.pace));
+    for (let j = wants.length; j--;) if (wants[j].ended) wants.splice(j, 1);
+    const parked = [];
     for (;;) {
       let k = -1;
       for (let j = 0; j < wants.length; j++) {
         const s = wants[j];
-        if (!s.ended && (open || !s.held.size) && (k < 0 || s.held.size < wants[k].held.size)) k = j;
+        if ((open || !s.held.size) && (k < 0 || s.held.size < wants[k].held.size)) k = j;
       }
       if (k < 0) break;
       const [s] = wants.splice(k, 1);
-      const at = s.hello.pace > 2 * fastest ? queue.pop() : queue.shift();
-      if (at === undefined) { s.send(null); continue; }
-      s.held.add(at);
-      s.send({ at, ...job, ...cases[at] });
+      if (s.retired || done === cases.length) { s.send(null); continue; }
+      if (queue.length) { give(s, s.hello.pace > 2 * fastest ? queue.pop() : queue.shift()); continue; }
+      const at = s.hello.pace > 2 * fastest ? -1 : straggler(s);
+      if (at >= 0) { give(s, at); continue; }
+      // Nothing to copy yet: a thread whose machine runs cases of its own
+      // helps them (`speculate.mjs`); one on an idle machine waits for a copy.
+      if (s.held.size) s.send(null);
+      else parked.push(s);
     }
-    for (let j = wants.length; j--;) if (wants[j].ended) wants.splice(j, 1);
-    if (!queue.length || !working()) wake();
+    wants.push(...parked);
   };
-  // Machines waiting to be asked again: woken once nothing waits for them, so
-  // a run never ends late on a timer.
-  const sleepers = new Set();
-  const wake = () => { for (const w of [...sleepers]) w(); };
-  const working = () => sessions.some(s => !s.ended);
-  const pause = () => new Promise((resolve) => {
-    const done = () => { clearTimeout(timer); sleepers.delete(done); resolve(); };
-    const timer = setTimeout(done, RETRY_MS);
-    sleepers.add(done);
-  });
-  const start = host => new Promise((resolve) => {
+  const start = (host) => {
+    const m = machines.get(host);
+    m.next = Infinity;
     const child = spawn('sh', ['-c', `exec ${remote.replaceAll('{host}', host)} node scripts/local-score.mjs --serve`], { stdio: ['pipe', 'pipe', 'pipe'] });
     children.add(child);
-    const s = { host, hello: null, asked: 0, ended: false, held: new Set(), send: m => child.stdin.write(`${JSON.stringify(m)}\n`) };
+    const s = { host, hello: null, asked: 0, ended: false, retired: false, held: new Set(), send: m => child.stdin.write(`${JSON.stringify(m)}\n`), child };
     sessions.push(s);
+    m.session = s;
     child.stdin.on('error', () => {});
     readline.createInterface({ input: child.stderr }).on('line', line => console.error(`[${host}] ${line}`));
     readline.createInterface({ input: child.stdout }).on('line', (line) => {
@@ -627,53 +716,75 @@ async function runHosts(cases, hosts, remote, job, onRecord = null) {
         const off = Object.keys(me).filter(k => msg.hello[k] !== me[k]);
         if (off.length) {
           console.error(`[${host}] left out: another checkout (${off.join(', ')})`);
+          m.wrong = true;
           child.kill();
           return;
         }
         s.hello = msg.hello;
+        m.delay = RETRY_MS;
         console.error(`[${host}] ${s.hello.threads} thread(s), pace ${s.hello.pace.toFixed(0)} ms`);
         gather ??= setTimeout(() => { open = true; dispatch(); }, GATHER_MS);
       } else if (msg.want) {
         s.asked++;
         wants.push(s);
-      } else if (s.held.delete(msg.at)) {
-        out[msg.at] = msg.record;
-        onRecord?.(msg.record);
-        console.error(progress(++done, cases.length, msg.record, started, host));
+      } else if (s.held.has(msg.at) || !out[msg.at]) {
+        s.held.delete(msg.at);
+        finish(msg.at, msg.record, host);
       }
       dispatch();
     });
     child.on('close', (code) => {
       children.delete(child);
       s.ended = true;
-      s.well = code === 0 && !!s.hello;
+      if (!s.hello || code !== 0) {
+        m.next = Date.now() + (m.wrong ? RETRY_MOST_MS : m.delay);
+        m.delay = Math.min(RETRY_MOST_MS, m.delay * 2);
+      } else {
+        m.next = Date.now();
+      }
       for (const at of s.held) {
-        lost.set(at, (lost.get(at) || 0) + 1);
-        if (lost.get(at) < 2) queue.push(at);
-        else out[at] = { ...cases[at], result: 'CRASH', error: `lost twice, last on ${host}`, seconds: 0 };
+        const r = running.get(at);
+        r?.on.delete(s);
+        if (r?.on.size) continue;
+        running.delete(at);
+        const l = lost.get(at) || { died: 0, gone: 0 };
+        if (code === 255) l.gone++; else l.died++;
+        lost.set(at, l);
+        if (l.died < 2 && l.gone < 6) queue.push(at);
+        else finish(at, { ...cases[at], result: 'CRASH', error: `lost ${l.died + l.gone} times, last on ${host}`, seconds: 0 }, host, false);
       }
       queue.sort((a, b) => a - b);
       if (s.held.size) console.error(`[${host}] stopped (${code}) holding ${s.held.size} case(s)`);
       s.held.clear();
       dispatch();
-      resolve();
     });
-  });
-  await Promise.all(hosts.map(async (host) => {
-    await start(host);
-    while (queue.length && working()) {
-      await pause();
-      if (!queue.length || !working()) break;
-      await start(host);
+  };
+  let lastRead = Date.now();
+  while (done < cases.length) {
+    if (hostFile && Date.now() - lastRead >= 60_000) { readHosts(); lastRead = Date.now(); }
+    const wanted = new Set(named);
+    for (const host of wanted) if (!machines.has(host)) machines.set(host, { next: 0, delay: RETRY_MS, session: null });
+    for (const [host, m] of machines) {
+      const s = m.session && !m.session.ended ? m.session : null;
+      if (!wanted.has(host)) { if (s && !s.retired) { s.retired = true; console.error(`[${host}] taken out of the host list`); } continue; }
+      if (s) s.retired = false;
+      // A machine that ended well starts again only for cases left to run.
+      if (!s && Date.now() >= m.next && (queue.length || running.size)) start(host);
     }
-  }));
-  // Cases given back once no machine was left to take them.
-  for (let before = -1; queue.length && queue.length !== before;) {
-    before = queue.length;
-    const well = [...new Set(sessions.filter(s => s.well).map(s => s.host))].slice(0, queue.length);
-    await Promise.all(well.map(start));
+    if (live().some(s => s.hello)) upAt = Date.now();
+    else if (Date.now() - upAt > NONE_UP_MS) break;
+    dispatch();
+    await new Promise((resolve) => { tick = resolve; setTimeout(resolve, TICK_MS); });
   }
   clearTimeout(gather);
+  // Done: the machines still running copies, or waiting, stop now - a hung
+  // one too, whose pipes would otherwise keep this process from ending.
+  for (const s of live()) {
+    s.child.stdin.end();
+    s.child.kill();
+    s.child.stdout.destroy();
+    s.child.stderr.destroy();
+  }
   return out.map((r, at) => r || { ...cases[at], result: 'CRASH', error: 'no machine ran this case' });
 }
 
@@ -990,7 +1101,8 @@ async function main() {
     const mimicDir = opt('--mimic-dir') ? opt('--mimic-dir').split(',').map(d => path.resolve(d)).join(',') : null;
     let cases = casesOf({ tier, only, views, mimicDir });
     const timings = opt('--timings') && fs.existsSync(opt('--timings')) ? JSON.parse(fs.readFileSync(opt('--timings'), 'utf8')) : null;
-    cases = longestFirst(cases, timings);
+    const cost = costOf(timings);
+    cases = longestFirst(cases, cost);
     const budget = Number(opt('--budget', '1'));
     if (!(Number.isInteger(budget) && budget >= 1)) throw new Error('--budget <n>: a whole number, at least 1');
     const certify = Number(opt('--certify', '0'));
@@ -1002,8 +1114,8 @@ async function main() {
     const logged = logFile ? readLog(logFile, { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir }) : new Map();
     const todo = cases.filter(c => !logged.has(keyOf(c)));
     const onRecord = logFile ? record => fs.appendFileSync(logFile, `${JSON.stringify(record)}\n`) : null;
-    console.error(`score: ${todo.length} case(s)${logged.size ? ` (${cases.length - todo.length} more already in ${logFile})` : ''} on ${hosts ? `${hosts.length} machine(s)` : `${threads} thread(s)`}`);
-    const fresh = !todo.length ? [] : hosts ? await runHosts(todo, hosts, opt('--remote'), job, onRecord) : await runCases(todo, threads, job, onRecord);
+    console.error(`score: ${todo.length} case(s)${logged.size ? ` (${cases.length - todo.length} more already in ${logFile})` : ''} on ${hosts ? (hosts[0].startsWith('@') ? `the machines in ${hosts[0].slice(1)}` : `${hosts.length} machine(s)`) : `${threads} thread(s)`}`);
+    const fresh = !todo.length ? [] : hosts ? await runHosts(todo, hosts, opt('--remote'), job, onRecord, cost) : await runCases(todo, threads, job, onRecord);
     const now = new Map(fresh.map(r => [keyOf(r), r]));
     const records = cases.map(c => now.get(keyOf(c)) || logged.get(keyOf(c)));
     run = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, host: os.hostname(), ...(hosts ? { hosts } : {}), records };
