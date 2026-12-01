@@ -6627,6 +6627,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       : null;
     const heldExtra = tExtraStat ? rec.ties[tExtraStat] : null;
     const extraByKey = tExtraStat && token !== null ? new Map() : null;
+    // The table was read when the hit was, with the values and HPs its
+    // attacker could have then; by the line that shows it, other hits may have
+    // ruled some out, and an outcome only those could give is no outcome. A
+    // trace replay reads it so (`applyStep`), and the two must agree.
+    const viaLive = change.table && change.via ? viaAliveOf(change.via) : null;
+    const siLive = change.table && change.sourceStates ? sourceMaskOf(change, true) : null;
     const done = new Map();
     const allowAt = new Map();
     const tied = tiedStat(rec, change);
@@ -6662,6 +6668,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (allow && (h2 < allow[0] || h2 > allow[1])) continue;
             const tag = Math.floor(packed / HP_BITS);
             const v = tag % SPAN;
+            if (viaLive && !viaLive[v]) continue;
+            if (siLive && !siLive[Math.floor(tag / SPAN)]) continue;
             if (amounts) dealtOk.add(v * HP_BITS + amounts[j]);
             if (sourceOk && !pvx) sourceOk.add(Math.floor(tag / SPAN));
             if (sourceTied && !pvx) sourceTied.add(tag);
@@ -9326,7 +9334,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return ok;
   }
 
-  function sourceMaskOf(change) {
+  function sourceMaskOf(change, liveAtApply = false) {
     if (!change.sourceStates) return null;
     const exMasks = (change.extras || []).map((ex) => {
       const X = byId.get(ex.owner);
@@ -9336,7 +9344,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const xk of X.chain ? X.chain.keys() : X.knKeys) ok[KEY_DIM[ex.stat][xk]] = 1;
       return ok;
     });
-    const gateSet = change.sourceGate?.allowSet || null;
+    // At the line that shows the hit: the HPs its attacker can be on then.
+    let liveHpSet = null;
+    if (liveAtApply && change.sourceStates[0]?.[0] !== null) {
+      const S = change.dealtBy;
+      liveHpSet = new Set();
+      if (S.chain) {
+        for (const k of S.chain.keys()) {
+          const M = maxHp(S, KEY_HP[k]);
+          for (const h of S.chain.get(k)) liveHpSet.add(M * HP_BITS + h);
+        }
+      }
+    }
+    const gateSet = liveAtApply ? liveHpSet : (change.sourceGate?.allowSet || null);
     if (!gateSet && !exMasks.some(Boolean)) return null;
     const membersOf = si => (change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]]);
     const ok = new Uint8Array(change.sourceStates.length);
