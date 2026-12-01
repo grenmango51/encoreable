@@ -1659,6 +1659,10 @@ async function inferOnce({
   // last round's evidence.
   let lent = new Map();
   let rounds = 0;
+  // Whether a guess picker settles each key it pins before picking on it. It
+  // does not, until a picker finds no guess without: from then on, in this
+  // inference, it does (`pickGuesses`).
+  let settleKeys = false;
   let level = 0;
   // The budget a turn has needed - a round that got further than the last on
   // a bigger one, or the fallback's word that the guess passes under it: a
@@ -3498,6 +3502,15 @@ async function inferOnce({
       const evKn = knowledge.get(id);
       const tried = [];
       const byKey = new Map();
+      // The key's own settle (`settleKeys`): what the evidence leaves under
+      // the key, so the pick on it is drawn from that.
+      const settleKey = async (entry) => {
+        tries--;
+        const settled = loneIn(id, entry.keyed) ? (count('picker key settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, entry.keyed, cache, false, false, keep, beforeTurn, 'picker key');
+        if (!settled.passes) tries++;
+        entry.flatFixed = FLAT.every(x => aliveOf(entry.pinned.dom[x]).length === 1);
+        entry.blocked = blocks(entry.keyed, n) || isDead(entry.keyed);
+      };
       const keptOrders = beforeTurn < Infinity ? keep.filter(o => !(o.turn >= beforeTurn)) : keep;
       if (kn.natures) {
         const pref = [heldNature.get(id)?.nature, picks[s][i]?.nature, ...(natureOrder.get(id) || []), ...kn.natures.keys()].filter(Boolean);
@@ -3551,9 +3564,11 @@ async function inferOnce({
                   byKey.set(entryKey, entry);
                   continue;
                 }
-                // Not settled: the pick on this key settles, and reads the
-                // key with it (see the other kind of Pokemon below).
+                // Not settled, but after a picker found nothing without: the
+                // pick on this key settles, and reads the key with it (see the
+                // other kind of Pokemon below).
                 entry = { keyed, pinned, flatFixed: false, blocked: blocks(keyed, n) || isDead(keyed) };
+                if (settleKeys) await settleKey(entry);
                 byKey.set(entryKey, entry);
               }
               if (entry.blocked) continue;
@@ -3628,11 +3643,16 @@ async function inferOnce({
                 continue;
               }
               // A key is not settled on its own: the pick on it settles, in
-              // one pass, and reads the key with it. Of ~22,000 key settles on 2026-11-30's
-              // spectator cases two thirds moved nothing, and leaving them all
-              // out took a third of the evidence passes with no spread changed
-              // and the same rounds but in 7 cases.
+              // one pass, and reads the key with it. Of ~22,000 key settles on
+              // 2026-11-30's spectator cases two thirds moved nothing, and
+              // leaving them all out took a third of the evidence passes with
+              // no spread changed and the same rounds but in 7 cases. Once a
+              // picker finds no guess that way, keys are settled again
+              // (`settleKeys`): a pick drawn from the key as pinned can be
+              // blocked every time where one drawn from what the evidence
+              // leaves under it is not.
               entry = { keyed, pinned, flatFixed: false, blocked: blocks(keyed, n) || isDead(keyed) };
+              if (settleKeys) await settleKey(entry);
             }
             byKey.set(cacheKey, entry);
           }
@@ -3677,7 +3697,7 @@ async function inferOnce({
       }
       return cond;
     };
-    const pickGuesses = async (beforeTurn = Infinity, preferPrev = null) => {
+    const pickGuessesOnce = async (beforeTurn, preferPrev) => {
       let found = await choose(0, within(beforeTurn), beforeTurn, preferPrev);
       const moved = new Set();
       while (!found && tries > 0 && checks > 0 && Date.now() < deadline) {
@@ -3689,6 +3709,18 @@ async function inferOnce({
         found = await choose(0, within(beforeTurn), beforeTurn, preferPrev);
       }
       return found;
+    };
+    // A picker that finds no guess without key settles looks again with them,
+    // its budget anew, and every picker after it in this inference settles keys.
+    const pickGuesses = async (beforeTurn = Infinity, preferPrev = null) => {
+      const found = await pickGuessesOnce(beforeTurn, preferPrev);
+      if (found || settleKeys || Date.now() >= deadline) return found;
+      settleKeys = true;
+      count('picker settles keys from here on, none found without');
+      tries = tryBudget;
+      checks = 128 * S * W;
+      blocked.clear();
+      return pickGuessesOnce(beforeTurn, preferPrev);
     };
     let proof = await pickGuesses();
     if (steered) {
