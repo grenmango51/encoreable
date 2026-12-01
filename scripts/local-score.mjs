@@ -77,6 +77,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import readline from 'readline';
+import { StringDecoder } from 'string_decoder';
 import { execFileSync, spawn } from 'child_process';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
@@ -539,10 +540,10 @@ const RETRY_MOST_MS = 600_000;
 // cases that ran too long.
 const TICK_MS = 5_000;
 // Once no case waits, a free thread on a machine with nothing of its own to
-// run takes a second copy of a case that has run twice as long as it took
-// before, and at least STRAGGLE_MS (STRAGGLE_UNTIMED_MS when no earlier run
-// timed it): its machine may have slowed down or hung. The first record back
-// counts; both copies find the same.
+// run takes another copy of a case whose newest copy has run twice as long as
+// it took before, and at least STRAGGLE_MS (STRAGGLE_UNTIMED_MS when no earlier
+// run timed it): its machine may have slowed down or hung. Three copies at
+// most; the first record back counts, and every copy finds the same.
 const STRAGGLE_MS = 60_000;
 const STRAGGLE_UNTIMED_MS = 600_000;
 // With no machine up this long, the cases left are CRASH.
@@ -622,7 +623,7 @@ async function serve(threads) {
  * process running it died: twice, and it is a CRASH. A connection gone
  * (`ssh`'s 255) is the machine's doing, and only six of those make a CRASH.
  * Once the queue is empty, cases that run far longer than they took before get
- * a second copy elsewhere (`STRAGGLE_MS`). `cost(case)` is the seconds a case
+ * another copy elsewhere (`STRAGGLE_MS`). `cost(case)` is the seconds a case
  * took before. Results in case order; `onRecord` gets each one as it comes.
  */
 async function runHosts(cases, hosts, remote, job, onRecord = null, cost = () => 0) {
@@ -662,23 +663,25 @@ async function runHosts(cases, hosts, remote, job, onRecord = null, cost = () =>
     console.error(progress(++done, cases.length, record, started, host));
     if (done === cases.length) tick?.();
   };
-  // The case that has run longest past twice its earlier time, held by one
-  // machine and not by `s`'s.
+  // The case whose newest copy has run longest past twice its earlier time,
+  // with fewer than three copies, none on `s`'s machine: a copy can land on a
+  // machine that hangs too.
   const straggler = (s) => {
     let best = -1;
     let most = 0;
     for (const [at, r] of running) {
-      if (r.on.size > 1 || [...r.on].some(o => o.host === s.host)) continue;
+      if (r.on.size >= 3 || [...r.on].some(o => o.host === s.host)) continue;
       const before = cost(cases[at]);
-      const over = Date.now() - r.since - (before > 0 ? Math.max(STRAGGLE_MS, 2000 * before) : STRAGGLE_UNTIMED_MS);
+      const over = Date.now() - r.latest - (before > 0 ? Math.max(STRAGGLE_MS, 2000 * before) : STRAGGLE_UNTIMED_MS);
       if (over > most) { most = over; best = at; }
     }
     return best;
   };
   const give = (s, at) => {
     s.held.add(at);
-    const r = running.get(at) || { since: Date.now(), on: new Set() };
-    if (r.on.size) console.error(`[${s.host}] a second copy of ${cases[at].id} ${cases[at].view}, ${((Date.now() - r.since) / 1000).toFixed(0)}s on ${[...r.on].map(o => o.host).join(', ')}`);
+    const r = running.get(at) || { since: Date.now(), latest: 0, on: new Set() };
+    if (r.on.size) console.error(`[${s.host}] copy ${r.on.size + 1} of ${cases[at].id} ${cases[at].view}, ${((Date.now() - r.since) / 1000).toFixed(0)}s on ${[...r.on].map(o => o.host).join(', ')}`);
+    r.latest = Date.now();
     r.on.add(s);
     running.set(at, r);
     s.send({ at, ...job, ...cases[at] });
@@ -1037,19 +1040,44 @@ function readLog(file, head) {
     fs.writeFileSync(file, `${JSON.stringify({ head })}\n`);
     return new Map();
   }
-  const lines = fs.readFileSync(file, 'utf8').split('\n');
-  const was = JSON.parse(lines[0]).head;
-  const off = Object.keys(head).filter(k => JSON.stringify(was?.[k]) !== JSON.stringify(head[k]));
-  if (off.length) throw new Error(`--log: ${file} is another run's (${off.join(', ')})`);
   const logged = new Map();
-  for (const line of lines.slice(1)) {
+  let first = true;
+  let last = '';
+  // Line by line: a sweep's log is longer than one string V8 holds.
+  for (const line of linesOf(file)) {
+    last = line;
+    if (first) {
+      first = false;
+      const was = JSON.parse(line).head;
+      const off = Object.keys(head).filter(k => JSON.stringify(was?.[k]) !== JSON.stringify(head[k]));
+      if (off.length) throw new Error(`--log: ${file} is another run's (${off.join(', ')})`);
+      continue;
+    }
     let record;
     try { record = JSON.parse(line); } catch { continue; }
     logged.set(keyOf(record), record);
   }
   // A cut line has no newline: the next record must not start on it.
-  if (lines.at(-1) !== '') fs.appendFileSync(file, '\n');
+  if (last !== '') fs.appendFileSync(file, '\n');
   return logged;
+}
+
+/** A file's lines, read a block at a time; the last is what follows the last newline. */
+function* linesOf(file) {
+  const fd = fs.openSync(file, 'r');
+  const buf = Buffer.alloc(1 << 24);
+  const decoder = new StringDecoder('utf8');
+  let rest = '';
+  try {
+    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) {
+      const parts = (rest + decoder.write(buf.subarray(0, n))).split('\n');
+      rest = parts.pop();
+      yield* parts;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  yield rest + decoder.end();
 }
 
 /** A run as JSON, one record at a time: one string of a sweep of a few hundred thousand cases is longer than V8 holds. */
