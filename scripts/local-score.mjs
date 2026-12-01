@@ -540,9 +540,11 @@ const RETRY_MOST_MS = 600_000;
 const TICK_MS = 5_000;
 // Once no case waits, a free thread on a machine with nothing of its own to
 // run takes a second copy of a case that has run twice as long as it took
-// before, and at least STRAGGLE_MS: its machine may have slowed down or hung.
-// The first record back counts; both copies find the same.
+// before, and at least STRAGGLE_MS (STRAGGLE_UNTIMED_MS when no earlier run
+// timed it): its machine may have slowed down or hung. The first record back
+// counts; both copies find the same.
 const STRAGGLE_MS = 60_000;
+const STRAGGLE_UNTIMED_MS = 600_000;
 // With no machine up this long, the cases left are CRASH.
 const NONE_UP_MS = 900_000;
 // How often a serving machine measures what others use of its cores.
@@ -582,7 +584,12 @@ async function serve(threads) {
     const now = { at: Date.now(), busy: busyOf(), mine: process.cpuUsage() };
     const ms = now.at - last.at;
     const mine = (now.mine.user + now.mine.system - last.mine.user - last.mine.system) / 1000;
-    if (ms > 0) others = Math.max(0, (now.busy - last.busy - mine) / ms);
+    // The limit moves only when others' use moves by a whole core: a load
+    // that hovers near a half does not flip it back and forth.
+    if (ms > 0) {
+      const use = Math.max(0, (now.busy - last.busy - mine) / ms);
+      if (Math.abs(use - others) >= 1) others = use;
+    }
     last = now;
     const cases = Math.max(1, cores - 1 - Math.round(others));
     if (cases !== shown) console.error(`others use ${others.toFixed(1)} of ${cores} cores: up to ${Math.min(cases, threads)} case(s) here`);
@@ -662,7 +669,8 @@ async function runHosts(cases, hosts, remote, job, onRecord = null, cost = () =>
     let most = 0;
     for (const [at, r] of running) {
       if (r.on.size > 1 || [...r.on].some(o => o.host === s.host)) continue;
-      const over = Date.now() - r.since - Math.max(STRAGGLE_MS, 2000 * cost(cases[at]));
+      const before = cost(cases[at]);
+      const over = Date.now() - r.since - (before > 0 ? Math.max(STRAGGLE_MS, 2000 * before) : STRAGGLE_UNTIMED_MS);
       if (over > most) { most = over; best = at; }
     }
     return best;
