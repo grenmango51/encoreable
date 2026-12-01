@@ -482,8 +482,13 @@ function isSubsetKnowledge(sub, base) {
   return true;
 }
 
+// A pass that leaves some Pokemon nothing proves the knowledge it read
+// impossible: what else it narrowed on the way says nothing.
+const leavesNothing = res => res.recs.some(r => (r.keys && r.keys.length === 0) || FLAT.some(x => !r.flat[x].some(Boolean)));
+
 function assertSamePassResult(got, want) {
   if (got.recs.length !== want.recs.length) throw new Error(`trace recs length ${got.recs.length} !== ${want.recs.length}`);
+  if (leavesNothing(got) && leavesNothing(want)) return;
   for (let i = 0; i < got.recs.length; i++) {
     const a = got.recs[i];
     const b = want.recs[i];
@@ -946,7 +951,10 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       }
       return res;
     };
-    if (rec.chain instanceof KeyChain && rec.chain.groups && !held) {
+    // A gate that keeps only some values of a key dimension (`allowDims`: what
+    // an extra candidate's values were at the hit) goes key by key, as in the
+    // full pass (`dimAllowed`).
+    if (rec.chain instanceof KeyChain && rec.chain.groups && !held && !change.allowDims) {
       const dim = change.dim;
       const dimArr = dim ? KEY_DIM[dim] : null;
       const preChainId = rec.chain.id;
@@ -1033,6 +1041,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       next = new KeyChain(nextGroups);
     } else {
       for (const [k, hs] of rec.chain) {
+        if (change.allowDims && !change.allowDims.values.has(KEY_DIM[change.allowDims.dim][k])) continue;
         const hp = KEY_HP[k];
         const M = maxHp(rec, hp);
         let allow = null;
