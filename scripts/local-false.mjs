@@ -159,8 +159,13 @@ async function runCase(id, view, samples) {
       witness.set(pid, fullEvs(inferred.has(pid) ? inf.picks[s][i] : team[i].evs));
     }
   }
+  // A recording's own log arms the dice with `>eval`. The evidence pass
+  // installs its own reader and that eval throws. The rebuild's log is the
+  // battle the inference read, and it reproduces the same lines.
+  const scaffold = inf.built?.inputLog;
+  if (!scaffold) throw new Error('the inference left no rebuilt log to read the links from');
   const pass = await evidencePass({
-    inputLog, observed, channel, knowledge: cloneKnowledge(inf.knowledge), cache: new Map(), joints: true,
+    inputLog: scaffold, observed, channel, knowledge: cloneKnowledge(inf.knowledge), cache: new Map(), joints: true,
   });
   const joints = pass.joints || [];
   const index = indexJoints(joints);
