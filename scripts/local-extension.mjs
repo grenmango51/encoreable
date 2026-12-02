@@ -100,6 +100,7 @@ function embeddedFiles() {
   addPs(path.join(PS, 'lib', 'streams.js'));
   addPs(path.join(PS, 'lib', 'utils.js'));
   addPs(path.join(PS, 'config', 'formats.js'));
+  files['/ps/config/custom-formats.js'] = fs.readFileSync(path.join(ROOT, 'scripts', 'showdown', 'custom-formats.js'), 'utf8');
   jsIn(path.join(PS, 'data')).forEach(addPs);
   for (const mod of BUNDLED_MODS) jsIn(path.join(PS, 'data', 'mods', mod)).forEach(addPs);
   files['/ps/lib/index.js'] = LIB_INDEX;

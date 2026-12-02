@@ -40,6 +40,7 @@
  *        --fuzz <count> --seed <from> [--turns <n>] [--counts <file>]
  */
 
+import './install-showdown-config.mjs';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';

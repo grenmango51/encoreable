@@ -12,10 +12,12 @@ any turn in the real Showdown UI and played forward for both sides, with the dic
 The part under active work is the **inference**: what a replay proves about hidden sets (Stat
 Points, items, abilities, natures, moves). The simulator does the proving, never rules of ours.
 
-The target is `[Gen 9 Champions] VGC 2026 Reg M-C`, doubles: `gen9championsvgc2026regmc`, Bo3
-`gen9championsvgc2026regmcbo3`. Champions comes first. Other formats wait until it is done, then
-get discussed with the owner (Champions singles and OU are the likely next ones; Gen 9 VGC is not
-planned).
+The target is `[Gen 9 Champions] VGC 2026 Reg M-D`, doubles: `gen9championsvgc2026regmd`, Bo3
+`gen9championsvgc2026regmdbo3`. It is Reg M-C plus the roster in `scripts/showdown/custom-formats.js`.
+Reg M-C (`gen9championsvgc2026regmc`, Bo3 `gen9championsvgc2026regmcbo3`) stays the recordings' format.
+The December balance patch is the Showdown pin. Champions comes first. Other formats wait until it is
+done, then get discussed with the owner (Champions singles and OU are the likely next ones; Gen 9 VGC
+is not planned).
 
 ## Every session
 

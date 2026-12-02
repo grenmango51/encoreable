@@ -72,6 +72,7 @@
  * listed: time the events do not count shows there.
  */
 
+import './install-showdown-config.mjs';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';

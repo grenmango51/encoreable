@@ -31,6 +31,7 @@
 
 import os from 'os';
 import { createRequire } from 'module';
+import '../install-showdown-config.mjs';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines, firstDivergence, illusionStays, unmaskIllusion } from './protocol.mjs';

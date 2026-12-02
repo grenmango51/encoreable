@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { installShowdownConfig } from './install-showdown-config.mjs';
 
 const SRC = path.join(process.cwd(), 'node_modules', 'pokemon-showdown');
 const DEST = path.join(process.cwd(), 'runtime');
@@ -79,5 +80,6 @@ exports.commands = rng.commands;
 `;
 
 fs.writeFileSync(path.join(DEST, 'config', 'config.js'), configContent);
+installShowdownConfig([path.join(DEST, 'dist', 'config', 'custom-formats.js')]);
 
 console.log('Local server runtime provisioned.');

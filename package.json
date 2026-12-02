@@ -21,7 +21,7 @@
     "crawl": "node scripts/local-crawl.mjs",
     "mutate": "node scripts/local-mutate.mjs",
     "extension": "node scripts/local-extension.mjs",
-    "postinstall": "node node_modules/pokemon-showdown/build"
+    "postinstall": "node node_modules/pokemon-showdown/build && node scripts/install-showdown-config.mjs"
   },
   "dependencies": {
     "pokemon-showdown": "github:shrianshChari/pokemon-showdown#7bde45ceb1bfe4e6e2a068fae14657840dac63db"

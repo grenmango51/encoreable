@@ -71,6 +71,7 @@
  *        --counts <file> --dry-run --verbose
  */
 
+import './install-showdown-config.mjs';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';

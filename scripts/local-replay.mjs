@@ -36,6 +36,7 @@
  * announces itself.
  */
 
+import './install-showdown-config.mjs';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';

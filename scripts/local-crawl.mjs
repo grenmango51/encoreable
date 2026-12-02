@@ -31,6 +31,7 @@
  * than three turns - and any format's games (`--format`, Bo3 by default).
  */
 
+import './install-showdown-config.mjs';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -49,7 +50,10 @@ const SEARCH = 'https://replay.pokemonshowdown.com/search.json';
 const REPLAY = 'https://replay.pokemonshowdown.com';
 const LIVE = 'wss://sim3.psim.us/showdown/websocket';
 const STATS = 'https://www.smogon.com/stats';
-const FORMATS = ['gen9championsvgc2026regmcbo3', 'gen9championsvgc2026regmc'];
+const FORMATS = [
+  'gen9championsvgc2026regmdbo3', 'gen9championsvgc2026regmd',
+  'gen9championsvgc2026regmcbo3', 'gen9championsvgc2026regmc',
+];
 const USAGE_FORMAT = 'gen9championsvgc2026regmcbo3';
 // Per species, the spreads kept: the most run first, until they cover this
 // share of the species' teams, at most `USAGE_MAX` of them.
