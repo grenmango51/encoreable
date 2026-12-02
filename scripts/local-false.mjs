@@ -1,0 +1,315 @@
+/**
+ * Pairs the inference still offers that a hit already ruled out.
+ *
+ * A range is each stat's own ends. A hit between two unknown Pokémon ties one
+ * Pokémon's HP to the other's Attack, and that pairing is dropped once each
+ * side's list is saved. This runs the inference, asks the same evidence pass
+ * for the pairing, and replays the corners of the two ranges with the battle's
+ * own dice.
+ *
+ *   npm run false                         the quick slice, both sides, from a spectator
+ *   npm run false -- --only fuzz:101
+ *   npm run false -- --tier quick --views both@spectator --shard 0/8 --out <file>
+ *   npm run false -- --resume            a file already started, continued
+ *
+ * A corner the link rejects is a pair the ranges still print and the hit's
+ * damage table does not connect: proved, without another search. A pair the
+ * link allows and the battle's own dice do not replay may still exist under
+ * other dice, so it is counted apart and not removed. `--joints` is not a
+ * flag here. `inferSpreads({ joints: 'final' })` is what applies the links
+ * on the final reading; this command reports how many spreads that would
+ * drop, and refuses the drop when it would remove a real spread.
+ *
+ * Flags: --tier quick|recordings --only <id>[,<id>...] --views <v>[,<v>...]
+ *        --shard <i>/<n> --out <file> --resume --samples <n>
+ */
+
+import fs from 'fs';
+import path from 'path';
+import { createRequire } from 'module';
+
+import { battleLines, firstDivergence } from './lib/protocol.mjs';
+import { evidencePass } from './lib/inference/evidence.mjs';
+import { inferSpreads } from './lib/inference/infer.mjs';
+import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
+import { cloneKnowledge, containsSpread, fullEvs, spreadAt, spreadsLeft } from './lib/inference/knowledge.mjs';
+import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
+import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
+
+const require = createRequire(import.meta.url);
+const { BattleStream, Teams } = require('pokemon-showdown');
+const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
+const { BATTLES } = require('./fixtures/benchmark.js');
+
+const ROOT = process.cwd();
+const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
+const VIEWS = {
+  'p2@p1': { infer: ['p2'], channel: 1 },
+  'p1@p2': { infer: ['p1'], channel: 2 },
+  'both@spectator': { infer: ['p1', 'p2'], channel: 0 },
+};
+
+const arg = (name, fallback = null) => {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 ? process.argv[i + 1] : fallback;
+};
+const flag = name => process.argv.includes(`--${name}`);
+
+async function replayInputLog(inputLog) {
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  try {
+    for (const line of inputLog.map(l => String(l).trimEnd()).filter(l => l.startsWith('>'))) await stream.write(line);
+    const raw = stream.battle.log.join('\n');
+    const channels = extractChannelMessages(raw, [-1, 0, 1, 2]);
+    return { omniscient: channels[-1], channels };
+  } finally {
+    stream.destroy?.();
+    await Promise.race([drain, Promise.resolve()]);
+  }
+}
+
+let fuzzPool = null;
+async function battleOf(id) {
+  if (id.startsWith('fuzz:')) {
+    fuzzPool ||= fuzzTeams().teams;
+    const played = await playFuzz(fuzzRecipe(Number(id.slice(5)), fuzzPool, FUZZ_TURNS));
+    const replayed = await replayInputLog(played.inputLog);
+    const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
+    return { inputLog: played.inputLog, replayed, same };
+  }
+  if (id.startsWith('mimic:')) {
+    const recipe = mimicRecipe(id);
+    if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
+    const played = await playMimic(recipe);
+    const replayed = await replayInputLog(played.inputLog);
+    const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
+    return { inputLog: played.inputLog, replayed, same };
+  }
+  const data = JSON.parse(fs.readFileSync(path.join(ROOT, id), 'utf8'));
+  const inputLog = Array.isArray(data.inputLog) ? data.inputLog : String(data.inputLog || '').split('\n');
+  const replayed = await replayInputLog(inputLog);
+  return { inputLog, replayed, same: true };
+}
+
+/** The true input log played with `packed` teams instead of its own. */
+async function replayPacked(inputLog, packed) {
+  const lines = inputLog.map(l => String(l).trimEnd()).filter(l => l.startsWith('>'));
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  try {
+    for (const raw of lines) {
+      let line = raw;
+      const m = /^>player (p([1-4])) (.*)$/.exec(line);
+      if (m && packed[Number(m[2]) - 1]) {
+        line = `>player ${m[1]} ${JSON.stringify({ ...JSON.parse(m[3]), team: packed[Number(m[2]) - 1] })}`;
+      }
+      await stream.write(line);
+    }
+    const channels = extractChannelMessages(stream.battle.log.join('\n'), [-1, 0, 1, 2]);
+    return channels;
+  } catch {
+    return null;
+  } finally {
+    stream.destroy?.();
+    await Promise.race([drain, Promise.resolve()]);
+  }
+}
+
+const text = lines => battleLines(lines || []).join('\n');
+
+function packTeams(truth, spreads) {
+  return truth.map((team, s) => Teams.pack(team.map((set, i) => {
+    const evs = spreads.get(`p${s + 1}:${i}`);
+    return evs ? { ...set, evs } : set;
+  })));
+}
+
+async function runCase(id, view, samples) {
+  const started = Date.now();
+  const base = { id, view };
+  const { infer, channel } = VIEWS[view];
+  const { inputLog, replayed, same } = await battleOf(id);
+  if (!same) return { ...base, error: 'the input log does not replay the battle' };
+  const observed = replayed.channels[channel];
+  const start = inputLog.find(l => l.startsWith('>start '));
+  const formatid = JSON.parse(start.slice(start.indexOf('{'))).formatid;
+  const players = [];
+  for (const line of inputLog) {
+    const m = /^>player (p[12]) /.exec(line);
+    if (m && !players[Number(m[1][1]) - 1]) players[Number(m[1][1]) - 1] = JSON.parse(line.slice(line.indexOf('{')));
+  }
+  const truth = players.map(p => Teams.unpack(p.team));
+  const known = [0, 1].map(s => !infer.includes(`p${s + 1}`));
+  const zero = Object.fromEntries(STATS.map(s => [s, 0]));
+  const sets = truth.map((team, s) => (known[s] ? team : team.map(set => ({ ...set, evs: { ...zero } }))));
+  const usage = usageSpreads()?.spreads || null;
+  const inf = await inferSpreads({
+    formatid, sets, known, playerNames: players.map(p => p.name), observed, channel,
+    sampleSeed: 1, threads: 1, usage,
+    truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
+  });
+  const inferred = new Set(truth.flatMap((team, s) => (known[s] ? [] : team.map((_, i) => `p${s + 1}:${i}`))));
+  const real = new Map();
+  const witness = new Map();
+  for (const [s, team] of truth.entries()) {
+    for (let i = 0; i < team.length; i++) {
+      const pid = `p${s + 1}:${i}`;
+      real.set(pid, fullEvs(team[i].evs));
+      witness.set(pid, fullEvs(inferred.has(pid) ? inf.picks[s][i] : team[i].evs));
+    }
+  }
+  const pass = await evidencePass({
+    inputLog, observed, channel, knowledge: cloneKnowledge(inf.knowledge), cache: new Map(), joints: true,
+  });
+  const joints = pass.joints || [];
+  const index = indexJoints(joints);
+  const sound = linksAllow(index, real);
+  const before = new Map([...inferred].map(pid => [pid, spreadsLeft(inf.knowledge.get(pid))]));
+  let removed = 0;
+  let realKept = sound;
+  const after = new Map(before);
+  if (sound) {
+    const copy = cloneKnowledge(inf.knowledge);
+    removed = applyJoints(copy, joints);
+    for (const pid of inferred) {
+      after.set(pid, spreadsLeft(copy.get(pid)));
+      if (!containsSpread(copy.get(pid), real.get(pid))) realKept = false;
+    }
+  }
+  const played = [];
+  const compare = async (label, spreads) => {
+    const got = await replayPacked(inputLog, packTeams(truth, spreads));
+    const want = text(observed);
+    const have = text(got?.[channel]);
+    const diff = got ? firstDivergence(want.split('\n'), have.split('\n')) : { index: 0, expected: want.split('\n')[0], actual: null };
+    played.push({
+      label,
+      link: linksAllow(index, spreads),
+      replay: !!got && !diff,
+      ...(diff ? { at: diff.index, expected: diff.expected ?? null, actual: diff.actual ?? null } : {}),
+    });
+  };
+  await compare('real', real);
+  if (inf.complete) await compare('witness', witness);
+
+  const byRows = [...joints].sort((a, b) => b.rows.length - a.rows.length).slice(0, 8);
+  for (const j of byRows) {
+    const B = inf.knowledge.get(j.defender);
+    const A = inf.knowledge.get(j.attacker);
+    const bMon = inf.pokemon.find(p => p.id === j.defender);
+    const aMon = inf.pokemon.find(p => p.id === j.attacker);
+    if (!B || !A || B.known || A.known || !bMon?.stats?.hp || !aMon?.stats?.[j.stat]) continue;
+    const bEnds = [bMon.stats.hp.min, bMon.stats.hp.max];
+    const aEnds = [aMon.stats[j.stat].min, aMon.stats[j.stat].max];
+    const bPrev = inf.picks[Number(j.defender[1]) - 1][Number(j.defender.split(':')[1])];
+    const aPrev = inf.picks[Number(j.attacker[1]) - 1][Number(j.attacker.split(':')[1])];
+    const bSpreads = [...new Set(bEnds)].map(v => spreadAt(B, 'hp', v, bPrev)).filter(Boolean);
+    const aSpreads = [...new Set(aEnds)].map(v => spreadAt(A, j.stat, v, aPrev)).filter(Boolean);
+    for (const b of bSpreads) for (const a of aSpreads) {
+      const spreads = new Map(witness);
+      spreads.set(j.defender, fullEvs(b));
+      spreads.set(j.attacker, fullEvs(a));
+      const tag = `${j.defender} hp ${b.hp} × ${j.attacker} ${j.stat} ${a[j.stat]}`;
+      await compare(tag, spreads);
+    }
+  }
+  const ids = [...inferred].filter(pid => inf.knowledge.get(pid) && !inf.knowledge.get(pid).known);
+  for (let n = 0; n < samples; n++) {
+    const spreads = new Map(witness);
+    let ok = true;
+    for (const pid of ids) {
+      const [one] = sampleSpreads(inf.knowledge.get(pid), 1, 1000 + n * 17 + pid.length);
+      if (!one) { ok = false; break; }
+      spreads.set(pid, one);
+    }
+    if (ok) await compare(`sample ${n + 1}`, spreads);
+  }
+  const pokemon = [...inferred].map(pid => {
+    const p = inf.pokemon.find(x => x.id === pid);
+    return {
+      id: pid, species: p?.species, seen: !!p?.seen,
+      spreads: before.get(pid), after: after.get(pid),
+      ranges: p ? Object.fromEntries(STATS.map(s => [s, p.stats[s] ? `${p.stats[s].min}-${p.stats[s].max}` : null])) : null,
+    };
+  });
+  const corners = played.filter(p => p.label.includes('×'));
+  return {
+    ...base,
+    complete: inf.complete,
+    stop: inf.stop,
+    events: (inf.events || []).length,
+    seconds: Number(((Date.now() - started) / 1000).toFixed(1)),
+    sound,
+    realKept,
+    removed,
+    joints: joints.map(j => ({ attacker: j.attacker, defender: j.defender, stat: j.stat, keys: j.rows.length })),
+    pokemon,
+    played,
+    corners: corners.length,
+    cornersRejected: corners.filter(p => !p.link).length,
+    cornersReplayFail: corners.filter(p => p.link && !p.replay).length,
+    samplesRejected: played.filter(p => p.label.startsWith('sample') && !p.link).length,
+    samplesReplayFail: played.filter(p => p.label.startsWith('sample') && p.link && !p.replay).length,
+  };
+}
+
+function casesOf() {
+  const tier = arg('tier', 'quick');
+  const only = arg('only');
+  let cases = BATTLES.filter(b => (tier === 'recordings' ? b.quick && !b.id.includes(':') : tier === 'quick' ? b.quick : false));
+  if (tier !== 'quick' && tier !== 'recordings') throw new Error('--tier quick|recordings');
+  if (only) {
+    const ids = new Set(only.split(','));
+    cases = BATTLES.filter(b => ids.has(b.id));
+  }
+  const views = (arg('views', 'both@spectator')).split(',');
+  for (const v of views) if (!VIEWS[v]) throw new Error(`unknown view ${v}`);
+  let jobs = cases.flatMap(b => views.map(view => ({ id: b.id, view })));
+  const shard = arg('shard');
+  if (shard) {
+    const [i, n] = shard.split('/').map(Number);
+    if (!Number.isInteger(i) || !Number.isInteger(n) || n < 1 || i < 0 || i >= n) throw new Error('--shard <i>/<n>');
+    jobs = jobs.filter((_, idx) => idx % n === i);
+  }
+  return jobs;
+}
+
+const outPath = arg('out');
+const resume = flag('resume');
+const samples = Number(arg('samples', '6'));
+const jobs = casesOf();
+let cases = [];
+if (resume && outPath && fs.existsSync(outPath)) {
+  cases = JSON.parse(fs.readFileSync(outPath, 'utf8')).cases || [];
+}
+const seen = new Set(cases.map(c => `${c.id} ${c.view}`));
+const save = () => {
+  if (!outPath) return;
+  fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+  fs.writeFileSync(outPath, JSON.stringify({ cases }, null, 2));
+};
+
+for (const job of jobs) {
+  if (seen.has(`${job.id} ${job.view}`)) continue;
+  let row;
+  try {
+    row = await runCase(job.id, job.view, samples);
+  } catch (err) {
+    row = { ...job, error: String(err?.stack || err).split('\n')[0] };
+  }
+  cases.push(row);
+  save();
+  const tail = row.error ? `ERROR ${row.error}`
+    : `events ${row.events}  corners ${row.cornersRejected}/${row.corners} rejected  seed-fail ${row.cornersReplayFail}  samples ${row.samplesRejected} rejected ${row.samplesReplayFail} seed-fail  removed ${row.removed}  real ${row.realKept ? 'kept' : 'LOST'}  link ${row.sound ? 'sound' : 'UNSOUND'}  ${row.seconds}s`;
+  console.log(`${row.complete === false ? 'GAVE UP' : row.complete ? 'PASS' : '----'}  ${row.id}  ${row.view}  ${tail}`);
+}
+
+const ok = cases.filter(c => !c.error);
+const sum = (f) => ok.reduce((t, c) => t + (f(c) || 0), 0);
+console.log(`cases ${cases.length}  corners rejected ${sum(c => c.cornersRejected)} of ${sum(c => c.corners)}  `
+  + `link-legal corners the true dice miss ${sum(c => c.cornersReplayFail)}  `
+  + `spreads the links would drop ${sum(c => c.removed)}  `
+  + `real spread lost ${ok.filter(c => c.realKept === false).length}  `
+  + `unsound link ${ok.filter(c => c.sound === false).length}`);
+if (outPath) console.log(path.resolve(outPath));
