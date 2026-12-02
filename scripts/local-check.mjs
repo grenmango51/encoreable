@@ -170,6 +170,28 @@ async function calledMoveFailures() {
     if (!callsOwnMove(dex, 'move: Sleep Talk') || callsOwnMove(dex, 'move: Metronome') || callsOwnMove(dex, 'move: Assist')) {
       failures.push('the caller test no longer matches moves that pick from the user\'s own slots');
     }
+    if (snorlax?.moves.includes('Strength')) {
+      const patched = battle.inputLog.map((line) => {
+        if (!line.startsWith('>player p2 ')) return line;
+        const meta = JSON.parse(line.slice(line.indexOf('{')));
+        const team = Teams.unpack(meta.team).map(set => (
+          set.species === 'Snorlax' ? { ...set, moves: snorlax.moves } : set
+        ));
+        return `>player p2 ${JSON.stringify({ ...meta, team: Teams.pack(team) })}`;
+      });
+      const again = new BattleStream({ keepAlive: true });
+      const drainAgain = (async () => { for await (const chunk of again) { /* discard */ } })();
+      try {
+        for (const line of patched) await again.write(line);
+        const replayed = again.battle.log.filter(l => typeof l === 'string');
+        if (!replayed.some(l => l.startsWith('|move|p2a: Snorlax|Strength|') && l.includes('[from] move: Sleep Talk'))) {
+          failures.push('replaying with the closed set did not call the move Sleep Talk had picked');
+        }
+      } finally {
+        again.destroy?.();
+        await Promise.race([drainAgain, Promise.resolve()]);
+      }
+    }
     return failures;
   } finally {
     stream.destroy?.();
