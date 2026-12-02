@@ -124,3 +124,64 @@ export function sampleSpreads(kn, n, seed = 1) {
   }
   return out;
 }
+
+/**
+ * Nudge `members` (`{ id, kn, spread }`) until every link allows the team.
+ * The attacker's linked stat moves first, to the nearest value that still
+ * fits; failing that, the defender's HP, Defence and Special Defence move
+ * to the nearest key that allows the attacker's value. Returns whether
+ * anything moved.
+ */
+export function repairLinkedTeam(index, members) {
+  if (!index?.length) return false;
+  const spreads = new Map(members.map(m => [m.id, { ...m.spread }]));
+  const byId = new Map(members.map(m => [m.id, m]));
+  let moved = false;
+  for (let round = 0; round < index.length + 1; round++) {
+    if (linksAllow(index, spreads)) break;
+    let changed = false;
+    for (const j of index) {
+      const def = spreads.get(j.defender);
+      const atk = spreads.get(j.attacker);
+      const A = byId.get(j.attacker);
+      const B = byId.get(j.defender);
+      if (!def || !atk || !A || !B) continue;
+      const row = j.byKey.get(keyOf(def.hp, def.def, def.spd));
+      if (!row || bit(row, atk[j.stat])) continue;
+      let best = null;
+      let bestD = 1e9;
+      for (let v = 0; v < 33; v++) {
+        if (!bit(row, v)) continue;
+        const next = { ...atk, [j.stat]: v };
+        if (!containsSpread(A.kn, next)) continue;
+        const d = Math.abs(v - atk[j.stat]);
+        if (d < bestD) { bestD = d; best = next; }
+      }
+      if (best) {
+        spreads.set(j.attacker, best);
+        changed = true;
+        moved = true;
+        continue;
+      }
+      best = null;
+      bestD = 1e9;
+      for (let k = 0; k < B.kn.keys.length; k++) {
+        if (!B.kn.keys[k]) continue;
+        const rowK = j.byKey.get(k);
+        if (rowK && !bit(rowK, atk[j.stat])) continue;
+        const next = { ...def, hp: KEY_HP[k], def: KEY_DEF[k], spd: KEY_SPD[k] };
+        if (!containsSpread(B.kn, next)) continue;
+        const d = Math.abs(next.hp - def.hp) + Math.abs(next.def - def.def) + Math.abs(next.spd - def.spd);
+        if (d < bestD) { bestD = d; best = next; }
+      }
+      if (best) {
+        spreads.set(j.defender, best);
+        changed = true;
+        moved = true;
+      }
+    }
+    if (!changed) break;
+  }
+  for (const m of members) m.spread = spreads.get(m.id);
+  return moved;
+}
