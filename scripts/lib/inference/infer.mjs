@@ -2302,8 +2302,10 @@ async function inferOnce({
     const hpDiff = ['-damage', '-heal', '-sethp'].includes(kind(diff.expected));
     const statOrder = !order && !hpDiff ? ['spe', 'hp', 'def', 'spd', 'atk', 'spa'] : STAT_IDS;
     const hasCategory = (u, cat) => (sets[u.s][u.i].moves || []).some(m => dex.moves.get(m).category === cat);
-    const deadOff = d => (d.stat === 'atk' && !hasCategory(d, 'Physical') && d.alive.length === SPAN)
-      || (d.stat === 'spa' && !hasCategory(d, 'Special') && d.alive.length === SPAN);
+    const deadOff = d => d.alive?.length === SPAN && (
+      (d.stat === 'atk' && !hasCategory(d, 'Physical'))
+      || (d.stat === 'spa' && !hasCategory(d, 'Special'))
+    );
     const dims = [];
     for (const u of cast) {
       const kn = knowledge.get(u.id);
