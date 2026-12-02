@@ -33,7 +33,9 @@
  * In an open view the inferred side has its open team sheet: species, items,
  * abilities, moves and natures are known, Stat Points are not. In a closed view
  * its sets are what its log shows (`setsFromLog`), the rest assumed, and the real
- * nature and ability must be kept beside the real spread. A closed view costs
+ * nature and ability must be kept beside the real spread. A move the log showed
+ * that Pokémon use, including one a caller picked from its own slots, must still
+ * be on the set. A closed view costs
  * tens of times an open one, and closed team sheets wait until the open ones
  * are fast, so it runs only when `--views` names it
  * (`--views p2@p1/closed,p1@p2/closed`), in any tier, on the battles
@@ -84,7 +86,7 @@ import { fileURLToPath } from 'url';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines } from './lib/protocol.mjs';
-import { loadSource, setsFromLog } from './lib/replay-source.mjs';
+import { callsOwnMove, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { USAGE_FILE, mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
@@ -229,6 +231,32 @@ function miscount(p, key, natures = null) {
   return `counts ${p.spreads.toLocaleString('en')} spreads left, but ${hits} of ${COUNT_SAMPLES} spreads drawn at random are possible (about ${Math.round(expected)} expected)`;
 }
 
+/**
+ * Moves the log showed this Pokémon use that are really on its set, and that
+ * the closed reading dropped. A fresh choice, a lock, and a caller that picked
+ * from the user's own slots count. A borrowed call does not.
+ */
+function revealedMovesMissing(lines, side, truth, read, dex) {
+  const species = dex.species.get(truth.species);
+  const names = new Set([truth.name, truth.species, species.name, species.baseSpecies].filter(Boolean));
+  const truthMoves = new Set((truth.moves || []).map(m => dex.moves.get(m).name));
+  const have = new Set((read?.moves || []).map(m => dex.moves.get(m).name));
+  const missing = [];
+  for (const line of lines) {
+    if (!line.startsWith('|move|')) continue;
+    const p = line.split('|');
+    if (!String(p[2] || '').startsWith(side)) continue;
+    const who = String(p[2]).split(': ').slice(1).join(': ');
+    if (!names.has(who)) continue;
+    const from = (/\|\[from\] ([^|]*)/.exec(line) || [])[1] || '';
+    if (from && from !== 'lockedmove' && !callsOwnMove(dex, from)) continue;
+    const move = dex.moves.get(p[3]);
+    if (!move.exists || move.id === 'struggle') continue;
+    if (truthMoves.has(move.name) && !have.has(move.name) && !missing.includes(move.name)) missing.push(move.name);
+  }
+  return missing;
+}
+
 /** One battle from one view, graded. */
 async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0 } = {}) {
   const started = Date.now();
@@ -315,9 +343,11 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       // inference ruled out.
       const ability = closed ? dex.abilities.get(truth[s][i].ability).id : null;
       const abilityKept = !closed || !(inf.ruledOut?.[p.id] || []).includes(ability);
+      const movesMissing = closed ? revealedMovesMissing(replayed.channels[channel], `p${s + 1}`, truth[s][i], sets[s][i], dex) : [];
       pokemon.push({
-        id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && abilityKept, spreads: p.spreads,
+        id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && abilityKept && !movesMissing.length, spreads: p.spreads,
         ...(abilityKept ? {} : { abilityRemoved: truth[s][i].ability }),
+        ...(movesMissing.length ? { movesRemoved: movesMissing } : {}),
         // The spread the rebuild used: when the rebuild reproduces the log, it is
         // a spread the log allows, so it must have survived too.
         witness: p.contains(p.used),

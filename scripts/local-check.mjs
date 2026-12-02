@@ -1,7 +1,12 @@
 import fs from 'fs';
 import path from 'path';
+import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 import { ACTION_KINDS } from './lib/inference/speed.mjs';
+import { callsOwnMove, setsFromLog } from './lib/replay-source.mjs';
+
+const require = createRequire(import.meta.url);
+const { BattleStream, Dex, Teams, toID } = require('pokemon-showdown');
 
 // 1. Provision to ensure config exists
 import './provision-local-server.mjs';
@@ -94,8 +99,86 @@ if (kindFailures.length) {
 }
 console.log(`PASS: every action kind the simulator queues is read (${ACTION_KINDS.read.length}) or ignored with a reason (${Object.keys(ACTION_KINDS.ignored).length}) by the order reader.`);
 
+/**
+ * One short doubles battle: the hidden Snorlax's Strength is never chosen.
+ * Sleep Talk calls it. A closed reading must keep Strength, and must not keep
+ * a move Metronome called.
+ */
+async function calledMoveFailures() {
+  const formatid = 'gen9championsvgc2026regmc';
+  const mon = (species, ability, item, moves) => ({
+    name: species, species, ability, item, moves, nature: 'Serious', level: 50, gender: 'M',
+    evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+  });
+  const splash = (species, ability, item) => mon(species, ability, item, ['Splash']);
+  const sides = [
+    [
+      { ...mon('Amoonguss', 'Effect Spore', 'Heat Rock', ['Spore', 'Splash']), evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 32 } },
+      splash('Torkoal', 'Shell Armor', 'Damp Rock'),
+      splash('Mudsdale', 'Own Tempo', 'Light Clay'),
+      splash('Slowbro', 'Oblivious', 'Smooth Rock'),
+    ],
+    [
+      mon('Snorlax', 'Thick Fat', 'Leftovers', ['Sleep Talk', 'Strength']),
+      splash('Avalugg', 'Own Tempo', 'Icy Rock'),
+      splash('Slowking', 'Oblivious', 'Terrain Extender'),
+      splash('Blastoise', 'Torrent', 'Mystic Water'),
+    ],
+  ];
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  const choose = (request, sideId) => {
+    if (request.teamPreview) return 'team 1234';
+    return request.active.map((active) => {
+      if (!active) return 'pass';
+      const want = sideId === 'p1' ? 'spore' : (active.moves.some(m => toID(m.move) === 'sleeptalk') && request.side?.pokemon?.[0]?.condition?.includes('slp') ? 'sleeptalk' : 'splash');
+      let idx = active.moves.findIndex(m => toID(m.move) === want);
+      if (idx < 0) idx = active.moves.findIndex(m => toID(m.move) === 'splash');
+      if (idx < 0) idx = 0;
+      const move = active.moves[idx];
+      const aimed = move.target && !['self', 'allySide', 'allyTeam', 'all', 'foeSide', 'allAdjacent', 'randomNormal'].includes(move.target);
+      return `move ${idx + 1}${aimed ? ' 1' : ''}`;
+    }).join(', ');
+  };
+  try {
+    await stream.write(`>start ${JSON.stringify({ formatid, seed: [1, 2, 3, 4] })}`);
+    const battle = stream.battle;
+    for (const [i, team] of sides.entries()) {
+      await stream.write(`>player p${i + 1} ${JSON.stringify({ name: i ? 'Hidden' : 'Known', team: Teams.pack(team) })}`);
+    }
+    for (let guard = 0; guard < 30 && !battle.ended && battle.turn <= 2; guard++) {
+      const owing = battle.sides.filter(s => s.activeRequest && !s.activeRequest.wait && !s.isChoiceDone());
+      if (!owing.length) throw new Error('no side owes a choice');
+      for (const side of owing) {
+        const choice = choose(side.activeRequest, side.id);
+        await stream.write(`>${side.id} ${choice}`);
+        if (side.choice.error) throw new Error(`${side.id} "${choice}": ${side.choice.error}`);
+      }
+    }
+    const lines = battle.log.filter(l => typeof l === 'string');
+    const called = lines.some(l => l.startsWith('|move|p2a: Snorlax|Strength|') && l.includes('[from] move: Sleep Talk'));
+    if (!called) return ['Sleep Talk never called Strength, so the closed-sheet reading was not exercised'];
+    const read = setsFromLog(lines, 'p2', formatid);
+    const snorlax = read.sets.find(s => s.species === 'Snorlax');
+    const failures = [];
+    if (!snorlax?.moves.includes('Strength')) failures.push('a move Sleep Talk called from the user\'s own slots was not kept on the closed set');
+    if (!snorlax?.moves.includes('Sleep Talk')) failures.push('Sleep Talk itself was not kept on the closed set');
+    const borrowed = setsFromLog([...lines, '|move|p2a: Snorlax|Thunderbolt|p1a: Amoonguss|[from] move: Metronome'], 'p2', formatid);
+    const after = borrowed.sets.find(s => s.species === 'Snorlax');
+    if (after?.moves.includes('Thunderbolt')) failures.push('a move Metronome called was kept as if it were one of the user\'s own');
+    const dex = Dex.forFormat(formatid);
+    if (!callsOwnMove(dex, 'move: Sleep Talk') || callsOwnMove(dex, 'move: Metronome') || callsOwnMove(dex, 'move: Assist')) {
+      failures.push('the caller test no longer matches moves that pick from the user\'s own slots');
+    }
+    return failures;
+  } finally {
+    stream.destroy?.();
+    await Promise.race([drain, Promise.resolve()]);
+  }
+}
+
 // Test format loading dynamically from the provisioned runtime
-import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then((mod) => {
+import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (mod) => {
   const Dex = mod.default.Dex;
   const format = Dex.formats.get('gen9championsvgc2026regmc');
   if (!format.exists) {
@@ -103,6 +186,12 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then((mod) =
     process.exit(1);
   }
   console.log('PASS: loopback configuration and format verification successful.');
+  const called = await calledMoveFailures();
+  if (called.length) {
+    for (const failure of called) console.error(`FAIL: ${failure}`);
+    process.exit(1);
+  }
+  console.log('PASS: a move called from the user\'s own slots is kept on a closed sheet, and a borrowed call is not.');
   process.exit(0);
 }).catch(err => {
   console.error('Error verifying format:', err);

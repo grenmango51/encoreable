@@ -411,6 +411,22 @@ export function illusionSheetsFromLog(lines, formatid, ruledOutBySide = {}) {
 }
 
 /**
+ * A called move is one of the user's own only when the caller picks from the
+ * user's move slots and then uses the one it picked. Sleep Talk does. Metronome
+ * draws from the dex, Assist from an ally's slots, Copycat from the last move
+ * used: a call from those is not evidence the user has the move.
+ */
+export function callsOwnMove(dex, from) {
+  const id = toID(String(from || '').replace(/^move:\s*/i, ''));
+  const move = id && dex.moves.get(id);
+  if (!move?.exists) return false;
+  const src = [move.onHit, move.onTry, move.onTryHit].filter(fn => typeof fn === 'function').map(fn => fn.toString()).join('\n');
+  if (!src.includes('useMove') || !/moveSlots/.test(src)) return false;
+  if (/side\.pokemon/.test(src) || /moves\.all\(/.test(src)) return false;
+  return true;
+}
+
+/**
  * What a log reveals about one side's sets, for a replay that publishes no team
  * sheet: the Pokemon previewed, the level and gender their details carry, every
  * move each one chose, and the item and ability it brought. Items and
@@ -434,6 +450,9 @@ export function illusionSheetsFromLog(lines, formatid, ruledOutBySide = {}) {
  * nothing settles could have been either Pokemon: its moves and item are kept
  * as assumptions (`assumedMoves`) on both so either reading can play, never as
  * proven readings of either.
+ *
+ * A move used through a caller that picked it from this Pokemon's own slots
+ * (`callsOwnMove`) is one of its moves. A move borrowed from somewhere else is not.
  *
  * Everything the log never showed is filled with a stated assumption, listed
  * per Pokemon in `assumed`: an ability the species has only one of is known by
@@ -637,7 +656,9 @@ export function setsFromLog(lines, side, formatid, { ruledOut = {}, standIn = fa
 
     if (kind === 'move') {
       lastMover = sKey;
-      if (!from || from === 'lockedmove') addMove(movesetOf(sKey), p[3]);
+      // A fresh choice, a lock still offering that move, or a caller that
+      // picked it from this Pokemon's own slots. Anything else was borrowed.
+      if (!from || from === 'lockedmove' || callsOwnMove(dex, from)) addMove(movesetOf(sKey), p[3]);
     }
     // `|cant|X|ability: A|Move|[of] Y` - Armor Tail, Queenly Majesty, Dazzling,
     // Damp: X's ability stopped Y's move, which Y's own move line already named.
