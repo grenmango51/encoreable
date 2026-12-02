@@ -381,6 +381,16 @@ export function install({ call, branchOf }) {
     if (got) {
       state.spread = got.spread;
       state.reach = got.reach;
+      if (got.values) entry.values = got.values;
+      for (const other of got.others || []) {
+        const mate = b.panel.pokemon.find(p => p.id === other.id);
+        if (!mate) continue;
+        const mateState = stateOf(b, mate);
+        if (other.spread) mateState.spread = other.spread;
+        if (other.reach) mateState.reach = other.reach;
+        if (other.values) mate.values = other.values;
+        redraw(roomid, other.id);
+      }
     }
     redraw(roomid, id);
   }

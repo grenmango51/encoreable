@@ -1169,9 +1169,10 @@ async function inferOnce({
   // The lookahead with both sides guessed too: the `ahead` start (`restarts`).
   readAhead = false,
   noRestarts = false,
-  // Keep the cross-Pokémon links on the final reading only. The search is
-  // unchanged. 'final' and true are the same. Left off, nothing is dropped.
-  joints = false,
+  // Keep the cross-Pokémon links on the final reading. The search is
+  // unchanged. 'final' and true are the same. `false` leaves a spread a hit
+  // already ruled out beside its partner.
+  joints = 'final',
   hypotheses = true,
   initialPins = null,
   initialPicks = null,
@@ -4315,6 +4316,10 @@ export function inferenceRecord(inf, inferred, certified = null) {
       .map(({ contains, known, ...rest }) => ({ ...rest, knowledge: packKnowledge(inf.knowledge.get(rest.id)) })),
     events: inf.events,
     checks: inf.checks,
+    // Which of one Pokémon's stat still reaches which of the other's HP,
+    // Defence and Special Defence. A pair the rows leave out cannot have
+    // produced the hit. Absent on a recording made before links were kept.
+    ...(inf.joints?.length ? { joints: inf.joints } : {}),
     ...(certified ? { certified } : {}),
   };
 }

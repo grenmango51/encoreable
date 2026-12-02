@@ -22,6 +22,7 @@ import { combineGames, inferSpreads, inferenceRecord } from '../../scripts/lib/i
 import {
   STAT_IDS, containsSpread, rangesOfValues, spreadAt, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
+import { indexJoints, linksAllow, repairLinkedTeam } from '../../scripts/lib/inference/joints.mjs';
 import {
   alignSpeciesToSheet, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
   teamsForSides, withLogIdentity,
@@ -508,6 +509,8 @@ export function combineSet(game, others) {
 
 /** Per open panel, per Pokemon id: what survives for it, and each stat's values across it. */
 const panels = new Map();
+/** Per panel handle, the links between two Pokémon's Stat Points. */
+const jointIndex = new Map();
 let nextPanel = 0;
 
 const valuesList = kn => Object.fromEntries(Object.entries(valuesOfKnowledge(kn).values)
@@ -515,6 +518,57 @@ const valuesList = kn => Object.fromEntries(Object.entries(valuesOfKnowledge(kn)
 
 /** Per stat, the values it can move to with every other stat staying where `spread` has it. */
 const reachFrom = (kn, values, spread) => Object.fromEntries(STAT_IDS.map(s => [s, values[s].filter(v => containsSpread(kn, { ...spread, [s]: v }))]));
+
+/** The spreads the open panel currently shows, one per Pokémon. */
+function teamOf(handle) {
+  const spreads = new Map();
+  const prefix = `${handle}|`;
+  for (const [k, panel] of panels) {
+    if (!k.startsWith(prefix) || !panel.spread) continue;
+    spreads.set(k.slice(prefix.length), panel.spread);
+  }
+  return spreads;
+}
+
+/**
+ * Slider stops: every value the stat still takes. With a link to another
+ * Pokémon, only values that still pair with that Pokémon as it is set.
+ */
+function stopsFor(handle, id) {
+  const panel = panels.get(`${handle}|${id}`);
+  const index = jointIndex.get(handle);
+  if (!panel || !index?.length) return panel?.values || null;
+  const team = teamOf(handle);
+  const out = {};
+  for (const stat of Object.keys(panel.values)) {
+    const kept = [];
+    for (const v of panel.values[stat]) {
+      const next = containsSpread(panel.kn, { ...panel.spread, [stat]: v })
+        ? { ...panel.spread, [stat]: v }
+        : spreadAt(panel.kn, stat, v, panel.spread);
+      if (!next) continue;
+      team.set(id, next);
+      if (linksAllow(index, team)) kept.push(v);
+    }
+    out[stat] = kept.length ? kept : [panel.spread[stat]];
+  }
+  return out;
+}
+
+/** Values that can be set with no other stat of this Pokémon moving, and that the links allow. */
+function reachFor(handle, id) {
+  const panel = panels.get(`${handle}|${id}`);
+  if (!panel) return null;
+  const index = jointIndex.get(handle);
+  const team = teamOf(handle);
+  return Object.fromEntries(Object.keys(panel.values).map(stat => [stat, (panel.values[stat] || []).filter(v => {
+    const next = { ...panel.spread, [stat]: v };
+    if (!containsSpread(panel.kn, next)) return false;
+    if (!index?.length) return true;
+    team.set(id, next);
+    return linksAllow(index, team);
+  })]));
+}
 
 /**
  * What the Stat Point sliders of a branch show, for every Pokemon of both
@@ -551,12 +605,12 @@ export function spreadPanel(key, inference) {
       if (p?.knowledge) {
         const kn = unpackKnowledge(p.knowledge);
         const values = valuesList(kn);
-        panels.set(`${handle}|${id}`, { kn, values });
         const spread = typicalSpread(kn, species.baseStats, nature) || used;
+        panels.set(`${handle}|${id}`, { kn, values, spread: { ...spread } });
         const all = valuesOfKnowledge(kn);
         Object.assign(entry, {
           inferred: true, spreads: p.spreads, ranges: rangesOfValues(all.values), grids: all.grids,
-          values, typical: spread, spread, reach: reachFrom(kn, values, spread), usedFits: containsSpread(kn, used, nature.name),
+          values, typical: spread, spread, usedFits: containsSpread(kn, used, nature.name),
         });
       } else if (inferredSides.has(entry.side)) {
         // A recording made before what survives was kept with it.
@@ -567,6 +621,21 @@ export function spreadPanel(key, inference) {
       pokemon.push(entry);
     }
   }
+  const index = indexJoints(inference?.joints);
+  if (index.length) jointIndex.set(handle, index);
+  const members = pokemon.filter(p => panels.has(`${handle}|${p.id}`)).map(p => {
+    const panel = panels.get(`${handle}|${p.id}`);
+    return { id: p.id, kn: panel.kn, spread: panel.spread };
+  });
+  repairLinkedTeam(index, members);
+  for (const member of members) panels.get(`${handle}|${member.id}`).spread = member.spread;
+  for (const member of members) {
+    const entry = pokemon.find(p => p.id === member.id);
+    entry.spread = { ...member.spread };
+    entry.typical = { ...member.spread };
+    entry.values = stopsFor(handle, member.id);
+    entry.reach = reachFor(handle, member.id);
+  }
   return { handle, pokemon };
 }
 
@@ -575,25 +644,75 @@ export function spreadPanel(key, inference) {
  * them if that spread survives, and otherwise moved to the nearest one that
  * does.
  */
+/** Pokémon whose Stat Points a link ties to `id`. */
+function partnersOf(handle, id) {
+  const index = jointIndex.get(handle) || [];
+  const ids = new Set();
+  for (const j of index) {
+    if (j.attacker === id) ids.add(j.defender);
+    if (j.defender === id) ids.add(j.attacker);
+  }
+  return [...ids];
+}
+
+/** The nearest spread to `current` with `stat` at `value` that the links still allow. */
+function linkedSpread(handle, id, stat, value, current) {
+  const panel = panels.get(`${handle}|${id}`);
+  const index = jointIndex.get(handle);
+  const team = teamOf(handle);
+  const fits = (spread) => {
+    if (!containsSpread(panel.kn, spread)) return false;
+    if (!index?.length) return true;
+    team.set(id, spread);
+    return linksAllow(index, team);
+  };
+  const wanted = { ...current, [stat]: Number(value) };
+  if (fits(wanted)) return wanted;
+  const near = spreadAt(panel.kn, stat, Number(value), current);
+  if (near && fits(near)) return near;
+  let best = null;
+  let bestD = 1e9;
+  for (const v of panel.values[stat] || []) {
+    const spread = spreadAt(panel.kn, stat, v, current) || { ...current, [stat]: v };
+    if (!fits(spread)) continue;
+    const d = Math.abs(v - Number(value));
+    if (d < bestD) { bestD = d; best = spread; }
+  }
+  return best;
+}
+
+function shownOf(handle, id) {
+  return {
+    spread: { ...panels.get(`${handle}|${id}`).spread },
+    values: stopsFor(handle, id),
+    reach: reachFor(handle, id),
+  };
+}
+
 export function spreadMove(handle, id, stat, value, current) {
   const panel = panels.get(`${handle}|${id}`);
   if (!panel) throw new Error(`no Stat Point panel for ${id}`);
-  const wanted = { ...current, [stat]: Number(value) };
-  const found = containsSpread(panel.kn, wanted) ? wanted : spreadAt(panel.kn, stat, Number(value), current);
+  const found = linkedSpread(handle, id, stat, value, current);
   if (!found) return null;
   const spread = Object.fromEntries(STAT_IDS.map(s => [s, found[s]]));
-  return { spread, reach: reachFrom(panel.kn, panel.values, spread) };
+  panel.spread = spread;
+  const others = partnersOf(handle, id).filter(pid => panels.has(`${handle}|${pid}`)).map(pid => shownOf(handle, pid));
+  return { ...shownOf(handle, id), others };
 }
 
 /** The reach of a spread already chosen, as when the sliders go back to where they opened. */
 export function spreadReach(handle, id, spread) {
   const panel = panels.get(`${handle}|${id}`);
   if (!panel) throw new Error(`no Stat Point panel for ${id}`);
-  return { spread, reach: reachFrom(panel.kn, panel.values, spread) };
+  const next = Object.fromEntries(STAT_IDS.map(s => [s, spread[s]]));
+  panel.spread = next;
+  const others = partnersOf(handle, id).filter(pid => panels.has(`${handle}|${pid}`)).map(pid => shownOf(handle, pid));
+  return { ...shownOf(handle, id), others };
 }
 
 export function spreadPanelClose(handle) {
   for (const k of [...panels.keys()]) if (k.startsWith(`${handle}|`)) panels.delete(k);
+  jointIndex.delete(handle);
   return true;
 }
 
