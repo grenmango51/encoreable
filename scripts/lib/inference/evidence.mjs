@@ -2638,7 +2638,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
   };
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, joints = false }) {
   if (lenient && (exact || record)) throw new Error('a lenient pass is a lookahead: it proves nothing and records nothing');
   const lines = (Array.isArray(inputLog) ? inputLog : String(inputLog).split('\n'))
     .map(l => String(l).trimEnd())
@@ -2648,7 +2648,9 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   const view = channelView(pre, channel);
   const prefix = verifiedPrefix(view, observed, beforeTurn, lenient);
   const traceKey = `trace|${channel}|${beforeTurn}`;
-  if (!record && !lenient && !truth) {
+  // A trace has no damage tables, so a pass that records the cross-Pokémon
+  // links cannot be replayed from one.
+  if (!record && !lenient && !truth && !joints) {
     const trace = cache.get(traceKey);
     if (trace && trace.pre === pre && trace.prefixCutoff === prefix.cutoffAt && trace.prefixObserved === prefix.observedLine
       && isSubsetKnowledge(knowledge, trace.baseKnowledge)) {
@@ -2663,10 +2665,10 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
     }
   }
   const recordTrace = !lenient && !truth && !cache.has(traceKey);
-  return evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey });
+  return evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints = false }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -2689,7 +2691,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
       if (thrown) throw thrown;
       if (ctx && stream.battle.turn >= beforeTurn) break;
       if (!ctx && /^>p[1-4] /.test(line)) {
-        ctx = attachInference(stream.battle, { view, prefix, channel, knowledge, cache, simCache, record, exact, truth, observed, lenient, recordTrace });
+        ctx = attachInference(stream.battle, { view, prefix, channel, knowledge, cache, simCache, record, exact, truth, observed, lenient, recordTrace, joints });
       }
       await stream.write(line);
       // Draw ordinals count from installation, and `playThrough` installs right
@@ -2924,7 +2926,7 @@ function snapshotDiff(a, b) {
   return null;
 }
 
-function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, recordTrace = false }) {
+function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, recordTrace = false, joints: keepJoints = false }) {
   const st = install(battle);
   const actions = battle.actions;
   // `coupled`: the first turn with a Pain Split between two Pokemon both shown
@@ -11072,6 +11074,83 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hpOnly: out.hpOnly,
       };
     },
+    // Which attacker values still reach each defender key, read off the tables
+    // the walk already filtered. A key the scan never connects is left out,
+    // not marked impossible: a missed row must not remove a spread.
+    snapshotJoints() {
+      if (!keepJoints) return [];
+      const hpList = (hs) => {
+        if (!hs) return [];
+        if (hs instanceof Map) return [...hs.keys()];
+        if (typeof hs.length === 'number') return hs;
+        return [];
+      };
+      const acc = new Map();
+      for (const rec of recs) {
+        if (!rec.chain || !rec.history?.length) continue;
+        for (let i = 0; i < rec.history.length; i++) {
+          const { change, token, survived, pre } = rec.history[i];
+          if (token == null || !change?.table || !change.via || change.via.rec === rec || change.via.dim || change.band) continue;
+          const stat = change.via.stat;
+          if (!stat || !FLAT.includes(stat)) continue;
+          const id = `${change.via.rec.id}|${stat}|${rec.id}`;
+          let masks = acc.get(id);
+          if (!masks) { masks = new Map(); acc.set(id, masks); }
+          const after = i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
+          if (!after?.get || !pre) continue;
+          const viaOk = viaAliveOf(change.via);
+          const siOk = sourceMaskOf(change);
+          const validTags = change.allowedTags ? change.allowedTags() : null;
+          for (const [k, hs] of pre) {
+            if (!rec.chain.has(k)) continue;
+            const later = new Set(hpList(after.get(k)));
+            if (!later.size) continue;
+            const gk = keyGroup(change, k);
+            const hp = KEY_HP[k];
+            let lo = 0;
+            let hi = 0;
+            let any = false;
+            for (const h of hpList(hs)) {
+              const g = gk * HP_BITS + h;
+              const pairs = change.table.get(g);
+              if (!pairs) continue;
+              const fatal = survived ? change.lethal?.get(g) : null;
+              const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
+              const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
+              for (let j = 0; j < pairs.length; j++) {
+                if (fatal && !fatal[j]) continue;
+                const packed = pairs[j];
+                const h2 = fatal ? 1 : packed % HP_BITS;
+                if (!later.has(h2)) continue;
+                const tag = Math.floor(packed / HP_BITS);
+                const v = tag % SPAN;
+                const si = Math.floor(tag / SPAN);
+                if (viaOk && !viaOk[v]) continue;
+                if (amounts && change.victim?.dealtOk && !change.victim.dealtOk.has(v * HP_BITS + amounts[j])) continue;
+                if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + (h - h2))) continue;
+                if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
+                if (validTags && !validTags.has(tag)) continue;
+                if (siOk && !siOk[si]) continue;
+                if (v < 32) lo |= 1 << v;
+                else hi = 1;
+                any = true;
+              }
+            }
+            if (!any) continue;
+            const prev = masks.get(k);
+            masks.set(k, prev ? [(prev[0] & lo) >>> 0, prev[1] & hi] : [lo >>> 0, hi]);
+          }
+        }
+      }
+      const out = [];
+      for (const [id, masks] of acc) {
+        const [attacker, stat, defender] = id.split('|');
+        const rows = [];
+        for (const [k, [lo, hi]] of masks) rows.push([k, lo >>> 0, hi & 1]);
+        if (rows.length) out.push({ attacker, defender, stat, rows });
+      }
+      return out;
+    },
     finish() {
       sync();
       state.ended = true;
@@ -11128,6 +11207,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         events: events.map(e => ({ ...e, ...unmark(e.what) })),
         checks: checks.map(c => ({ ...c, ...unmark(c.what) })),
         cutoff: prefix.cutoffAt === Infinity ? null : { turn: prefix.turn, observed: prefix.observedLine },
+        ...(keepJoints ? { joints: this.snapshotJoints() } : {}),
       };
     },
   };
