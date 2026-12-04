@@ -25,6 +25,8 @@ const QUICK = new Set([
   'mimic:gen9championsvgc2026regmcbo3-2706680632',
   'mimic:gen9championsvgc2026regmcbo3-2706851242',
   'mimic:gen9championsvgc2026regmcbo3-2706949682',
+  'mimic:gen9championsvgc2026regmdbo3-2723471021',
+  'mimic:gen9championsvgc2026regmdbo3-2723496050',
 ]);
 
 const CLOSED = new Set(['fuzz:101', 'fuzz:102', 'fuzz:150', 'fuzz:204', 'fuzz:250']);
@@ -170,6 +172,62 @@ const MIMIC = [
   'mimic:gen9championsvgc2026regmcbo3-2706560352',
 ];
 
+// Mimic battles of Reg M-D: 50 game-1s of Bo3 sets uploaded on 2026-12-03, the
+// regulation's second day (`npm run crawl -- --pick 50 --day 2026-12-03`), each
+// in recordings/showdown/others-open/. The quick slice has two with Commander.
+const MIMIC_MD = [
+  'mimic:gen9championsvgc2026regmdbo3-2723324884',
+  'mimic:gen9championsvgc2026regmdbo3-2723148976',
+  'mimic:gen9championsvgc2026regmdbo3-2723572696',
+  'mimic:gen9championsvgc2026regmdbo3-2723580492',
+  'mimic:gen9championsvgc2026regmdbo3-2723585684',
+  'mimic:gen9championsvgc2026regmdbo3-2723402906',
+  'mimic:gen9championsvgc2026regmdbo3-2723434176',
+  'mimic:gen9championsvgc2026regmdbo3-2723526806',
+  'mimic:gen9championsvgc2026regmdbo3-2723632742',
+  'mimic:gen9championsvgc2026regmdbo3-2723156102',
+  'mimic:gen9championsvgc2026regmdbo3-2723654191',
+  'mimic:gen9championsvgc2026regmdbo3-2723398531',
+  'mimic:gen9championsvgc2026regmdbo3-2723371513',
+  'mimic:gen9championsvgc2026regmdbo3-2723632125',
+  'mimic:gen9championsvgc2026regmdbo3-2723304710',
+  'mimic:gen9championsvgc2026regmdbo3-2723651992',
+  'mimic:gen9championsvgc2026regmdbo3-2723101740',
+  'mimic:gen9championsvgc2026regmdbo3-2723473142',
+  'mimic:gen9championsvgc2026regmdbo3-2723364436',
+  'mimic:gen9championsvgc2026regmdbo3-2723472217',
+  'mimic:gen9championsvgc2026regmdbo3-2723497958',
+  'mimic:gen9championsvgc2026regmdbo3-2723528941',
+  'mimic:gen9championsvgc2026regmdbo3-2723498604',
+  'mimic:gen9championsvgc2026regmdbo3-2723651571',
+  'mimic:gen9championsvgc2026regmdbo3-2723571083',
+  'mimic:gen9championsvgc2026regmdbo3-2723389103',
+  'mimic:gen9championsvgc2026regmdbo3-2723387048',
+  'mimic:gen9championsvgc2026regmdbo3-2723457617',
+  'mimic:gen9championsvgc2026regmdbo3-2723659804',
+  'mimic:gen9championsvgc2026regmdbo3-2723377705',
+  'mimic:gen9championsvgc2026regmdbo3-2723666036',
+  'mimic:gen9championsvgc2026regmdbo3-2723440934',
+  'mimic:gen9championsvgc2026regmdbo3-2723091785',
+  'mimic:gen9championsvgc2026regmdbo3-2723525551',
+  'mimic:gen9championsvgc2026regmdbo3-2723528291',
+  'mimic:gen9championsvgc2026regmdbo3-2723131558',
+  'mimic:gen9championsvgc2026regmdbo3-2723288676',
+  'mimic:gen9championsvgc2026regmdbo3-2723547995',
+  'mimic:gen9championsvgc2026regmdbo3-2723344483',
+  'mimic:gen9championsvgc2026regmdbo3-2723383805',
+  'mimic:gen9championsvgc2026regmdbo3-2723496050',
+  'mimic:gen9championsvgc2026regmdbo3-2723412788',
+  'mimic:gen9championsvgc2026regmdbo3-2723652694',
+  'mimic:gen9championsvgc2026regmdbo3-2723453148',
+  'mimic:gen9championsvgc2026regmdbo3-2723412223',
+  'mimic:gen9championsvgc2026regmdbo3-2723130677',
+  'mimic:gen9championsvgc2026regmdbo3-2723158964',
+  'mimic:gen9championsvgc2026regmdbo3-2723277021',
+  'mimic:gen9championsvgc2026regmdbo3-2723583298',
+  'mimic:gen9championsvgc2026regmdbo3-2723471021',
+];
+
 // Battles that catch a planted bug no battle above caught (`npm run mutate`,
 // sample 270 of seed 1 at 7f44a5f, hunted on fuzz 1001-1030): each named
 // with the mutants it catches and how.
@@ -250,6 +308,6 @@ const SWEPT = [
   'mimic:gen9championsvgc2026regmcbo3-2712822452', // 2026-11-12: a locked Electro Shot whose charge turn's dice change with its target
 ];
 
-const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...PLANTED, ...SWEPT].map(id => ({ id, quick: QUICK.has(id), closed: CLOSED.has(id) }));
+const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...PLANTED, ...SWEPT].map(id => ({ id, quick: QUICK.has(id), closed: CLOSED.has(id) }));
 
 module.exports = { BATTLES };
