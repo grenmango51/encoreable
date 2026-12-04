@@ -265,7 +265,7 @@ export function makePolicy(preferred = []) {
 
     return request.active.map((slot, i) => {
       const own = request.side.pokemon[i];
-      if (!slot?.moves || own?.condition.endsWith(' fnt')) return 'pass';
+      if (!slot?.moves || own?.condition.endsWith(' fnt') || own?.commanding) return 'pass';
       const usable = slot.moves.map((m, n) => ({ ...m, n: n + 1 })).filter(m => !m.disabled);
       if (!usable.length) return 'move 1';
       const pick = usable.find(m => wanted.includes(String(m.id).toLowerCase())) || usable[0];

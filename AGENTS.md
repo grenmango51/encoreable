@@ -16,8 +16,8 @@ The target is `[Gen 9 Champions] VGC 2026 Reg M-D`, doubles: `gen9championsvgc20
 `gen9championsvgc2026regmdbo3`, from 2 December 2026. Reg M-C games (`gen9championsvgc2026regmc`)
 stay in the recordings and the corpus; those played before that day ran on the numbers the
 December balance patch changed, which no Showdown mod keeps. Champions comes first. Other formats
-wait until it is done, then get discussed with the owner (Champions singles and OU are the likely next ones; Gen 9 VGC is not
-planned).
+wait until it is done, then get discussed with the owner (Champions singles and OU are the likely
+next ones; Gen 9 VGC is not planned).
 
 ## Every session
 

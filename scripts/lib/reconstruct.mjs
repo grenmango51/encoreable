@@ -1060,7 +1060,8 @@ function choiceFor(side, plan, state, notes) {
 
   return request.active.map((slot, i) => {
     const own = request.side.pokemon[i];
-    if (!slot || !slot.moves || own?.condition?.endsWith(' fnt')) return 'pass';
+    // A Tatsugiri inside its Dondozo still gets a request, and the simulator passes for it.
+    if (!slot || !slot.moves || own?.condition?.endsWith(' fnt') || own?.commanding) return 'pass';
 
     const wantedSwitch = plan.switches[sideId][i];
     if (wantedSwitch) {

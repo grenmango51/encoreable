@@ -342,7 +342,7 @@ function fallbackChoice(side, wanted) {
   const parts = String(wanted || '').split(',').map(s => s.trim());
   return req.active.map((slot, i) => {
     const mon = side.active[i];
-    if (!mon || mon.fainted || !slot) return 'pass';
+    if (!mon || mon.fainted || mon.volatiles.commanding || !slot) return 'pass';
     const usable = slot.moves.filter(m => !m.disabled);
     if (!usable.length) return 'pass';
     const want = /^move (\S+)/.exec(parts[i] || '')?.[1];
