@@ -97,9 +97,9 @@ console.log(`PASS: every action kind the simulator queues is read (${ACTION_KIND
 // Test format loading dynamically from the provisioned runtime
 import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then((mod) => {
   const Dex = mod.default.Dex;
-  const format = Dex.formats.get('gen9championsvgc2026regmc');
+  const format = Dex.formats.get('gen9championsvgc2026regmd');
   if (!format.exists) {
-    console.error('FAIL: Format gen9championsvgc2026regmc not found in the simulator.');
+    console.error('FAIL: Format gen9championsvgc2026regmd not found in the simulator.');
     process.exit(1);
   }
   console.log('PASS: loopback configuration and format verification successful.');

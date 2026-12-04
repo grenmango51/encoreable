@@ -1,5 +1,5 @@
 /**
- * Fuzz battles: two Reg M-C teams from real team sheets, random Stat Points,
+ * Fuzz battles: two Reg M-D teams from real team sheets, random Stat Points,
  * Showdown's own random player choosing, every choice and die from the
  * battle's number alone. The catalog's `--fuzz` infers them; `npm run score`
  * grades the inference on them from every viewpoint, since every answer is
@@ -21,7 +21,7 @@ const { RandomPlayerAI } = require('pokemon-showdown/dist/sim/tools/random-playe
 const TEAMS = require('../fixtures/teams.js');
 
 const ROOT = process.cwd();
-const FORMAT = 'gen9championsvgc2026regmc';
+const FORMAT = 'gen9championsvgc2026regmd';
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const BASE = Object.fromEntries(STATS.map(s => [s, 2]));
 const dex = Dex.forFormat(FORMAT);
@@ -48,7 +48,7 @@ export function seedFor(n, salt) {
 }
 
 /**
- * Every Reg M-C team the fuzzer draws from: the team sheets of the replays in
+ * Every Reg M-D team the fuzzer draws from: the team sheets of the replays in
  * recordings/showdown/mine-open/ and full-sheets/, and the fixture teams of
  * scripts/fixtures/teams.js. A Mega forme is brought as the species it Mega
  * Evolves from; a team the validator refuses (a Reg M-B game's) is left out,

@@ -2,7 +2,7 @@
  * Omniscient replay harness.
  *
  * 1. Brings up the local Showdown server and client host if they are not running.
- * 2. Plays a scripted Champions Reg M-C doubles battle through the real server
+ * 2. Plays a scripted Champions Reg M-D doubles battle through the real server
  *    with two websocket clients.
  * 3. Reads the battle log the server writes on `end()`, which carries the
  *    inputLog (seed + both packed teams + every choice).
@@ -55,7 +55,7 @@ const { P1_EXPORT, P2_EXPORT } = require('./fixtures/teams.js');
 const ROOT = process.cwd();
 const RUNTIME_LOGS = path.join(ROOT, 'runtime', 'logs');
 const REPLAY_DIR = path.join(ROOT, 'replays');
-const FORMAT = 'gen9championsvgc2026regmc';
+const FORMAT = 'gen9championsvgc2026regmd';
 
 const argv = process.argv.slice(2);
 const flag = name => argv.includes(name);

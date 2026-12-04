@@ -9,7 +9,7 @@ build, Encoreable works out what the replay allows, and the simulator proves it.
 
 Chess players have had this for decades. Pokémon players rewatch a video.
 
-Built for Pokémon Champions VGC: `[Gen 9 Champions] VGC 2026 Reg M-C`, doubles.
+Built for Pokémon Champions VGC: `[Gen 9 Champions] VGC 2026 Reg M-D`, doubles.
 
 ## The Chrome extension
 

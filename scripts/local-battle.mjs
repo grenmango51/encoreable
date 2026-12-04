@@ -79,8 +79,8 @@ async function main() {
   console.log(`Launched via ${browserName || 'the default system browser'}.`);
 
   console.log('\n--- BATTLE READY ---');
-  console.log(`Left Window:  ${p1Name} (Champions Reg M-C Sand / TrickRoom)`);
-  console.log(`Right Window: ${p2Name} (Champions Reg M-C Rain / Sun)`);
+  console.log(`Left Window:  ${p1Name} (Champions Reg M-D Sand / TrickRoom)`);
+  console.log(`Right Window: ${p2Name} (Champions Reg M-D Rain / Sun)`);
   console.log('\nBoth windows will connect, load teams, and join the battle automatically.');
   console.log('Enjoy your battle! To stop the servers later, run: npm run stop\n');
 }

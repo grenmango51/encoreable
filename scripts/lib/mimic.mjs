@@ -27,7 +27,7 @@ const { Dex, TeamValidator, toID } = require('pokemon-showdown');
 const { PRNG } = require('pokemon-showdown/dist/sim/prng.js');
 
 const ROOT = process.cwd();
-const FORMAT = 'gen9championsvgc2026regmc';
+const FORMAT = 'gen9championsvgc2026regmd';
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const dex = Dex.forFormat(FORMAT);
 

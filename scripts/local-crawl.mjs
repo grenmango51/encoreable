@@ -1,15 +1,15 @@
 /**
- * Public data for the benchmark: Reg M-C replays from Showdown's replay server,
+ * Public data for the benchmark: Reg M-D and Reg M-C replays from Showdown's replay server,
  * and the spreads people run from Smogon's usage stats.
  *
- *   npm run crawl                                 the last 2 days of Reg M-C replays, Bo1 and Bo3, into .cache/crawl/
+ *   npm run crawl                                 the last 2 days of Reg M-D and M-C replays, Bo1 and Bo3, into .cache/crawl/
  *   npm run crawl -- --days 30 --out <dir>        reach back 30 days (the search keeps about a month)
  *   npm run crawl -- --usage 2026-09              rewrite scripts/fixtures/usage-spreads.json from that month's stats
  *   npm run crawl -- --pick 100 --day 2026-10-30  copy 100 Bo3 games of that day into recordings/showdown/others-open/
  *   npm run crawl -- --pick 500 --day 2026-10-12 --to <dir>  copy them into <dir> instead, for a sweep (npm run score -- --mimic-dir)
  *   npm run crawl -- --pick 100000 --day 2026-10-12 --to <dir> --all-games --skip <dir2>   every game of the day
  *                                                 with both open sheets, but none already in <dir2>
- *   npm run crawl -- --pick 100000 --day 2026-10-12 --to <dir> --all-games --format gen9championsvgc2026regmc   the Bo1 ones
+ *   npm run crawl -- --pick 100000 --day 2026-10-12 --to <dir> --all-games --format gen9championsvgc2026regmd   the Bo1 ones
  *
  * Flags: --out <dir> --formats <id>[,<id>...] --days <n> --delay <ms> --usage <YYYY-MM>
  *        --pick <n> --day <YYYY-MM-DD> --to <dir> --format <id> --all-games --skip <dir>[,<dir>...]
@@ -49,8 +49,13 @@ const SEARCH = 'https://replay.pokemonshowdown.com/search.json';
 const REPLAY = 'https://replay.pokemonshowdown.com';
 const LIVE = 'wss://sim3.psim.us/showdown/websocket';
 const STATS = 'https://www.smogon.com/stats';
-const FORMATS = ['gen9championsvgc2026regmcbo3', 'gen9championsvgc2026regmc'];
+const FORMATS = [
+  'gen9championsvgc2026regmdbo3', 'gen9championsvgc2026regmd',
+  'gen9championsvgc2026regmcbo3', 'gen9championsvgc2026regmc',
+];
+// Smogon's stats for a month come out after it ends: Reg M-D has none before January 2027.
 const USAGE_FORMAT = 'gen9championsvgc2026regmcbo3';
+const PICK_FORMAT = 'gen9championsvgc2026regmdbo3';
 // Per species, the spreads kept: the most run first, until they cover this
 // share of the species' teams, at most `USAGE_MAX` of them.
 const USAGE_COVER = 0.9;
@@ -192,7 +197,7 @@ async function usage(month) {
   const url = `${STATS}/${month}/chaos/${USAGE_FORMAT}-0.json`;
   const data = await getJson(url);
   if (!data) throw new Error(`${url}: not found`);
-  const dex = Dex.forFormat('gen9championsvgc2026regmc');
+  const dex = Dex.forFormat('gen9championsvgc2026regmd');
   const merged = new Map();
   for (const [name, entry] of Object.entries(data.data)) {
     const species = dex.species.get(name);
@@ -231,7 +236,7 @@ async function usage(month) {
 
 // ------------------------------------------------------------------ pick
 
-async function pick({ out, n, day, to = path.join(ROOT, MIMIC_DIR), format = USAGE_FORMAT, allGames = false, skip = [] }) {
+async function pick({ out, n, day, to = path.join(ROOT, MIMIC_DIR), format = PICK_FORMAT, allGames = false, skip = [] }) {
   const replays = readBundle(path.join(out, format, `${day}.jsonl.gz`));
   if (!replays.length) throw new Error(`no ${format} replays of ${day} in ${out}`);
   const hash = id => crypto.createHash('sha256').update(id).digest('hex');
@@ -279,7 +284,7 @@ if (flag('usage')) await usage(flag('usage'));
 else if (flag('pick')) {
   await pick({
     out, n: Number(flag('pick')), day: flag('day') || dayOf(Date.now() / 1000 - 86400), ...(flag('to') ? { to: path.resolve(flag('to')) } : {}),
-    format: flag('format', USAGE_FORMAT), allGames: process.argv.includes('--all-games'), skip: flag('skip') ? flag('skip').split(',').map(d => path.resolve(d)) : [],
+    format: flag('format', PICK_FORMAT), allGames: process.argv.includes('--all-games'), skip: flag('skip') ? flag('skip').split(',').map(d => path.resolve(d)) : [],
   });
 }
 else {
