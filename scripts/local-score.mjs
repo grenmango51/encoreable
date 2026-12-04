@@ -478,21 +478,64 @@ function costOf(timings) {
   return c => seconds.get(keyOf(c)) ?? typical;
 }
 
+// A machine out of memory stops answering, to the person at it too. Below
+// MEM_ROOM free, a machine begins no case and no start run ahead; below
+// MEM_FLOOR, the case it began last is stopped and handed back. Both are
+// capped by a share of the machine's memory, for a small one.
+const GB = 2 ** 30;
+const MEM_ROOM = Math.min(8 * GB, 0.25 * os.totalmem());
+const MEM_FLOOR = Math.min(3 * GB, 0.1 * os.totalmem());
+// How often the pool's own thread, which runs no case, reads the machine's memory.
+const MEM_MS = 1000;
+
+/** Bytes the machine can still hand out without swapping: MemAvailable. */
+function memAvailable() {
+  try {
+    const kb = /^MemAvailable:\s+(\d+) kB/m.exec(fs.readFileSync('/proc/meminfo', 'utf8'))?.[1];
+    if (kb) return Number(kb) * 1024;
+  } catch { /* not Linux */ }
+  return os.freemem();
+}
+
 /**
  * Cases on a pool of worker threads, each asking `take` for its next - `{ at,
  * id, view, ... }`, or null when none is left - and handing its record to
  * `put`. A thread with no case left is a thread to spare: the cases still
  * running begin the starts their search would run next on it
  * (`speculate.mjs`), which changes how soon they end, never what they find.
+ * This thread watches the machine's memory (`MEM_ROOM`); with `handBack`, a
+ * case stopped for memory goes to it, and its thread is not replaced.
  */
-async function runPool(threads, most, take, put) {
+async function runPool(threads, most, take, put, handBack = null) {
   const size = Math.max(1, Math.min(threads, most));
   const spare = new Int32Array(new SharedArrayBuffer(4));
   spare[0] = Math.max(0, threads - size);
+  const gate = new Int32Array(new SharedArrayBuffer(8));
+  gate[0] = 1;
+  const busy = new Map();
+  let calm = 0;
+  const watch = setInterval(() => {
+    const free = memAvailable();
+    Atomics.store(gate, 0, free >= MEM_ROOM ? 1 : 0);
+    if (!handBack || free >= MEM_FLOOR || Date.now() < calm || !busy.size) return;
+    // The case begun last: the least work lost.
+    const [worker, job] = [...busy].reduce((a, b) => (b[1].since > a[1].since ? b : a));
+    busy.delete(worker);
+    console.error(`${(free / GB).toFixed(1)} GB of memory left: ${job.id} ${job.view} handed back`);
+    worker.terminate();
+    handBack(job.at);
+    calm = Date.now() + 10 * MEM_MS;
+  }, MEM_MS);
+  watch.unref();
   await Promise.all(Array.from({ length: size }, () => new Promise((resolve, reject) => {
-    const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { role: WORKER_ROLE, spare } });
-    const feed = async () => worker.postMessage(await take());
+    const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { role: WORKER_ROLE, spare, gate } });
+    const feed = async () => {
+      const job = await take();
+      if (job) busy.set(worker, { at: job.at, id: job.id, view: job.view, since: Date.now() });
+      worker.postMessage(job);
+    };
     worker.on('message', ({ at, record }) => {
+      busy.delete(worker);
       put(at, record);
       feed();
     });
@@ -503,6 +546,7 @@ async function runPool(threads, most, take, put) {
     });
     feed();
   })));
+  clearInterval(watch);
 }
 
 const progress = (done, total, record, started, host = '') => `[${done}/${total}] ${record.id} ${record.view}: ${record.result} ${record.seconds}s (${((Date.now() - started) / 1000).toFixed(0)}s)${host && ` ${host}`}`;
@@ -546,6 +590,8 @@ const TICK_MS = 5_000;
 // most; the first record back counts, and every copy finds the same.
 const STRAGGLE_MS = 60_000;
 const STRAGGLE_UNTIMED_MS = 600_000;
+// A case handed back this many times for memory is CRASH.
+const MOST_BACK = 4;
 // With no machine up this long, the cases left are CRASH.
 const NONE_UP_MS = 900_000;
 // How often a serving machine measures what others use of its cores.
@@ -556,8 +602,10 @@ const LOAD_MS = 10_000;
  * line on stdout for each thread that wants a case, and one back on stdin, the
  * case or null; a line on stdout for each record. It ends when its threads
  * have no case left, or at once when its stdin closes. A thread asks only while
- * the cores others' work leaves free outnumber the cases running here, so a
- * machine its user takes back hands the queue to the others.
+ * the cores others' work leaves free outnumber the cases running here, and
+ * while the machine has `MEM_ROOM` free, so a machine its user takes back hands
+ * the queue to the others; a case stopped because memory ran low goes back
+ * (`{ at, back }`).
  */
 async function serve(threads) {
   const say = msg => process.stdout.write(`${TAG}${JSON.stringify(msg)}\n`);
@@ -579,7 +627,7 @@ async function serve(threads) {
   const gated = [];
   let running = 0;
   let shown = Math.max(1, cores - 1);
-  const room = () => running < Math.max(1, cores - 1 - Math.round(others));
+  const room = () => running < Math.max(1, cores - 1 - Math.round(others)) && memAvailable() >= MEM_ROOM;
   const open = () => { while (gated.length && room()) { running++; gated.shift()(); } };
   setInterval(() => {
     const now = { at: Date.now(), busy: busyOf(), mine: process.cpuUsage() };
@@ -603,7 +651,7 @@ async function serve(threads) {
       waiting.push((c) => { if (!c) running--; resolve(c); });
       say({ want: true });
     });
-  }), (at, record) => { running--; say({ at, record }); });
+  }), (at, record) => { running--; say({ at, record }); }, (at) => { running--; say({ at, back: true }); open(); });
   process.exit(0);
 }
 
@@ -700,7 +748,11 @@ async function runHosts(cases, hosts, remote, job, onRecord = null, cost = () =>
       if (k < 0) break;
       const [s] = wants.splice(k, 1);
       if (s.retired || done === cases.length) { s.send(null); continue; }
-      if (queue.length) { give(s, s.hello.pace > 2 * fastest ? queue.pop() : queue.shift()); continue; }
+      // Not a case this machine handed back for memory, while another machine is up to take it.
+      const up = live().filter(x => x.hello).length;
+      const fits = (at) => { const on = lost.get(at)?.backOn; return !on?.has(s.host) || on.size >= up; };
+      const q = s.hello.pace > 2 * fastest ? queue.findLastIndex(fits) : queue.findIndex(fits);
+      if (q >= 0) { give(s, queue.splice(q, 1)[0]); continue; }
       const at = s.hello.pace > 2 * fastest ? -1 : straggler(s);
       if (at >= 0) { give(s, at); continue; }
       // Nothing to copy yet: a thread whose machine runs cases of its own
@@ -738,6 +790,23 @@ async function runHosts(cases, hosts, remote, job, onRecord = null, cost = () =>
       } else if (msg.want) {
         s.asked++;
         wants.push(s);
+      } else if (msg.back) {
+        // Its machine ran low on memory: the case goes first in the queue, and
+        // a case no machine can hold ends as a CRASH, not a loop.
+        if (s.held.delete(msg.at)) {
+          const r = running.get(msg.at);
+          r?.on.delete(s);
+          if (!r?.on.size && !out[msg.at]) {
+            running.delete(msg.at);
+            const l = lost.get(msg.at) || { died: 0, gone: 0 };
+            l.back = (l.back || 0) + 1;
+            (l.backOn ||= new Set()).add(host);
+            lost.set(msg.at, l);
+            console.error(`[${host}] handed back ${cases[msg.at].id} ${cases[msg.at].view}: memory low (${l.back} time(s))`);
+            if (l.back < MOST_BACK) queue.unshift(msg.at);
+            else finish(msg.at, { ...cases[msg.at], result: 'CRASH', error: `handed back ${l.back} times for memory, last on ${host}`, seconds: 0 }, host, false);
+          }
+        }
       } else if (s.held.has(msg.at) || !out[msg.at]) {
         s.held.delete(msg.at);
         finish(msg.at, msg.record, host);
@@ -1226,7 +1295,7 @@ if (isMainThread) {
     process.exitCode = 1;
   });
 } else if (workerData?.role === WORKER_ROLE) {
-  const parallel = spareThreads({ shared: workerData.spare });
+  const parallel = spareThreads({ shared: workerData.spare, gate: workerData.gate });
   parentPort.on('message', async (job) => {
     if (!job) { process.exit(0); return; }
     const record = await runCase(job.id, job.view, { ...job, parallel });

@@ -16,7 +16,11 @@
  * a count shared with the pool the thread belongs to (`npm run score` frees one
  * each time a worker finds no case left). A start run ahead gets some of them
  * for the starts it runs ahead in turn, and gives them all back when it ends or
- * is stopped. This file is the threads' entry too.
+ * is stopped. A start run ahead also holds memory, as much as a case: with a
+ * `gate` (whoever runs the pool watches the machine's memory) one begins only
+ * while the gate is open, and at most one every START_SPACING_S on the
+ * machine, so the memory of the last shows before the next begins. This file
+ * is the threads' entry too.
  */
 
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
@@ -27,15 +31,29 @@ import { containsSpread } from './inference/knowledge.mjs';
 const ROLE = 'speculative-start';
 // How often an inference looks for threads freed since it began.
 const LOOK_AGAIN_MS = 1000;
+const START_SPACING_S = 3;
 
 /**
  * Threads to spare: `own`, this thread's to use, and with `shared` (an
  * Int32Array over a SharedArrayBuffer, its first element the count) whatever
  * the pool that owns it frees. Pass it as `parallel` to `inferSpreads`.
+ * `gate`, an Int32Array over a SharedArrayBuffer: its first element 1 while
+ * the machine has memory to spare, its second the second the last start run
+ * ahead on the machine began.
  */
-export function spareThreads({ own = 0, shared = null } = {}) {
+export function spareThreads({ own = 0, shared = null, gate = null } = {}) {
   const active = new Set();
   const pool = {
+    gate,
+    /** Whether a start run ahead may begin now; true claims the machine's next slot. */
+    mayStart() {
+      if (!gate) return true;
+      if (Atomics.load(gate, 0) !== 1) return false;
+      const now = Math.floor(Date.now() / 1000);
+      const last = Atomics.load(gate, 1);
+      if (now - last < START_SPACING_S) return false;
+      return Atomics.compareExchange(gate, 1, last, now) === last;
+    },
     take() {
       if (own > 0) { own--; return 'own'; }
       if (!shared) return null;
@@ -51,7 +69,7 @@ export function spareThreads({ own = 0, shared = null } = {}) {
     },
     /** Begin `list`'s starts ahead, as threads allow: `[{ key, options, need }]`, in the order they would run. */
     ahead(list) {
-      const handle = ahead(pool, list, !!shared);
+      const handle = ahead(pool, list, !!shared || !!gate);
       active.add(handle);
       handle.done = () => active.delete(handle);
       return handle;
@@ -106,7 +124,7 @@ function ahead(pool, list, growing) {
     let worker;
     try {
       worker = new Worker(new URL(import.meta.url), {
-        workerData: { role: ROLE, options: portable(run.options), own: held.length - 1 },
+        workerData: { role: ROLE, options: portable(run.options), own: held.length - 1, gate: pool.gate },
       });
     } catch {
       run.state = 'finished';
@@ -130,6 +148,7 @@ function ahead(pool, list, growing) {
       if (run.state !== 'waiting') continue;
       const first = pool.take();
       if (!first) return;
+      if (!pool.mayStart()) { pool.give(first); return; }
       const held = [first];
       while (held.length <= run.need) {
         const more = pool.take();
@@ -191,7 +210,7 @@ if (!isMainThread && workerData?.role === ROLE) {
   const res = await inferSpreads({
     ...workerData.options,
     onProgress: m => parentPort.postMessage({ progress: m }),
-    parallel: spareThreads({ own: workerData.own }),
+    parallel: spareThreads({ own: workerData.own, gate: workerData.gate }),
   });
   parentPort.postMessage({ result: strip(res) });
 }
