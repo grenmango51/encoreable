@@ -498,36 +498,68 @@ function memAvailable() {
 }
 
 /**
+ * Another person's session on this machine, at its screen or logged in from
+ * elsewhere: a machine someone uses is theirs, and gets none of our work. A
+ * system account's (the login screen's) and our own do not count, nor one
+ * that is only closing.
+ */
+function occupied() {
+  try {
+    const me = os.userInfo().username;
+    const out = execFileSync('loginctl', ['list-sessions', '--no-legend'], { encoding: 'utf8', timeout: 5000 });
+    return out.split('\n').some((line) => {
+      const [, uid, user] = line.trim().split(/\s+/);
+      return Number(uid) >= 1000 && user !== me && /\s(active|online)\s/.test(` ${line} `);
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Cases on a pool of worker threads, each asking `take` for its next - `{ at,
  * id, view, ... }`, or null when none is left - and handing its record to
  * `put`. A thread with no case left is a thread to spare: the cases still
  * running begin the starts their search would run next on it
  * (`speculate.mjs`), which changes how soon they end, never what they find.
- * This thread watches the machine's memory (`MEM_ROOM`); with `handBack`, a
- * case stopped for memory goes to it, and its thread is not replaced.
+ * This thread watches the machine's memory (`MEM_ROOM`). With `handBack`, a
+ * case stopped here goes to it: the case begun last when memory runs low, and
+ * every case when `leave()` says why the machine must be left now. A thread
+ * whose case was stopped starts afresh and asks `take` again.
  */
-async function runPool(threads, most, take, put, handBack = null) {
+async function runPool(threads, most, take, put, { handBack = null, leave = null } = {}) {
   const size = Math.max(1, Math.min(threads, most));
   const spare = new Int32Array(new SharedArrayBuffer(4));
   spare[0] = Math.max(0, threads - size);
   const gate = new Int32Array(new SharedArrayBuffer(8));
   gate[0] = 1;
   const busy = new Map();
+  const stopped = new Set();
   let calm = 0;
+  const stop = (worker, job, why, memory) => {
+    busy.delete(worker);
+    stopped.add(worker);
+    console.error(`${job.id} ${job.view} handed back: ${why}`);
+    worker.terminate();
+    handBack(job.at, memory ? 'memory' : 'leave');
+  };
   const watch = setInterval(() => {
     const free = memAvailable();
     Atomics.store(gate, 0, free >= MEM_ROOM ? 1 : 0);
-    if (!handBack || free >= MEM_FLOOR || Date.now() < calm || !busy.size) return;
+    if (!handBack || !busy.size) return;
+    const why = leave?.();
+    if (why) {
+      for (const [worker, job] of [...busy]) stop(worker, job, why, false);
+      return;
+    }
+    if (free >= MEM_FLOOR || Date.now() < calm) return;
     // The case begun last: the least work lost.
     const [worker, job] = [...busy].reduce((a, b) => (b[1].since > a[1].since ? b : a));
-    busy.delete(worker);
-    console.error(`${(free / GB).toFixed(1)} GB of memory left: ${job.id} ${job.view} handed back`);
-    worker.terminate();
-    handBack(job.at);
+    stop(worker, job, `${(free / GB).toFixed(1)} GB of memory left`, true);
     calm = Date.now() + 10 * MEM_MS;
   }, MEM_MS);
   watch.unref();
-  await Promise.all(Array.from({ length: size }, () => new Promise((resolve, reject) => {
+  const slot = () => new Promise((resolve, reject) => {
     const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { role: WORKER_ROLE, spare, gate } });
     const feed = async () => {
       const job = await take();
@@ -535,17 +567,20 @@ async function runPool(threads, most, take, put, handBack = null) {
       worker.postMessage(job);
     };
     worker.on('message', ({ at, record }) => {
+      if (stopped.has(worker)) return;
       busy.delete(worker);
       put(at, record);
       feed();
     });
-    worker.on('error', reject);
+    worker.on('error', (err) => { if (!stopped.has(worker)) reject(err); });
     worker.on('exit', () => {
+      if (stopped.delete(worker)) { slot().then(resolve, reject); return; }
       Atomics.add(spare, 0, 1);
       resolve();
     });
     feed();
-  })));
+  });
+  await Promise.all(Array.from({ length: size }, slot));
   clearInterval(watch);
 }
 
@@ -627,7 +662,8 @@ async function serve(threads) {
   const gated = [];
   let running = 0;
   let shown = Math.max(1, cores - 1);
-  const room = () => running < Math.max(1, cores - 1 - Math.round(others)) && memAvailable() >= MEM_ROOM;
+  let taken = occupied();
+  const room = () => !taken && running < Math.max(1, cores - 1 - Math.round(others)) && memAvailable() >= MEM_ROOM;
   const open = () => { while (gated.length && room()) { running++; gated.shift()(); } };
   setInterval(() => {
     const now = { at: Date.now(), busy: busyOf(), mine: process.cpuUsage() };
@@ -643,6 +679,9 @@ async function serve(threads) {
     const cases = Math.max(1, cores - 1 - Math.round(others));
     if (cases !== shown) console.error(`others use ${others.toFixed(1)} of ${cores} cores: up to ${Math.min(cases, threads)} case(s) here`);
     shown = cases;
+    const someone = occupied();
+    if (someone !== taken) console.error(someone ? 'another person uses this machine: no case here' : 'this machine is free again');
+    taken = someone;
     open();
   }, LOAD_MS).unref();
   say({ hello: { host: os.hostname(), threads, pace, commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint() } });
@@ -651,7 +690,10 @@ async function serve(threads) {
       waiting.push((c) => { if (!c) running--; resolve(c); });
       say({ want: true });
     });
-  }), (at, record) => { running--; say({ at, record }); }, (at) => { running--; say({ at, back: true }); open(); });
+  }), (at, record) => { running--; say({ at, record }); }, {
+    handBack: (at, why) => { running--; say({ at, back: why }); open(); },
+    leave: () => (taken ? 'another person uses this machine' : null),
+  });
   process.exit(0);
 }
 
@@ -791,19 +833,23 @@ async function runHosts(cases, hosts, remote, job, onRecord = null, cost = () =>
         s.asked++;
         wants.push(s);
       } else if (msg.back) {
-        // Its machine ran low on memory: the case goes first in the queue, and
-        // a case no machine can hold ends as a CRASH, not a loop.
+        // Its machine ran low on memory, or its user came back: the case goes
+        // first in the queue. A case four machines could not hold for memory
+        // ends as a CRASH, not a loop, and goes to none of them again while
+        // another machine is up.
         if (s.held.delete(msg.at)) {
           const r = running.get(msg.at);
           r?.on.delete(s);
           if (!r?.on.size && !out[msg.at]) {
             running.delete(msg.at);
             const l = lost.get(msg.at) || { died: 0, gone: 0 };
-            l.back = (l.back || 0) + 1;
-            (l.backOn ||= new Set()).add(host);
+            if (msg.back === 'memory') {
+              l.back = (l.back || 0) + 1;
+              (l.backOn ||= new Set()).add(host);
+            }
             lost.set(msg.at, l);
-            console.error(`[${host}] handed back ${cases[msg.at].id} ${cases[msg.at].view}: memory low (${l.back} time(s))`);
-            if (l.back < MOST_BACK) queue.unshift(msg.at);
+            console.error(`[${host}] handed back ${cases[msg.at].id} ${cases[msg.at].view}: ${msg.back === 'memory' ? `memory low (${l.back} time(s))` : 'machine in use'}`);
+            if ((l.back || 0) < MOST_BACK) queue.unshift(msg.at);
             else finish(msg.at, { ...cases[msg.at], result: 'CRASH', error: `handed back ${l.back} times for memory, last on ${host}`, seconds: 0 }, host, false);
           }
         }
