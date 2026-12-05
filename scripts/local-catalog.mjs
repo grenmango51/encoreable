@@ -1483,7 +1483,7 @@ async function silenceOf(effect, template, base, control, coverage) {
 
 async function hazardOf(template, run) {
   const observed = run.ch1;
-  const read = setsFromLog(observed, 'p2', FORMAT);
+  const read = setsFromLog(observed, 'p2', FORMAT, { standIn: true });
   try {
     const inf = await inferSpreads({
       formatid: FORMAT, sets: [template.p1, read.sets], known: [true, false], playerNames: ['Known', 'Hidden'], observed, channel: 1, threads: 1,
@@ -3058,7 +3058,7 @@ async function dumpWorld(pool, [key, templateKey, stat, value], { control, entri
   console.log('--- channel 1');
   for (const line of battleLines(run.ch1)) console.log(line);
   const r = hazard ? await (async () => {
-    const read = setsFromLog(run.ch1, 'p2', FORMAT);
+    const read = setsFromLog(run.ch1, 'p2', FORMAT, { standIn: true });
     for (const [i, set] of read.sets.entries()) console.log(`  read off the log: ${set.name} @ ${set.item || 'no item'}, ${set.ability}, ${set.nature || 'unknown nature'}: ${set.moves.join(', ')}  (${read.assumed[i].notes.join(', ')})`);
     return inferWorld({ ...template, p2: read.sets }, run);
   })() : await inferWorld(template, run);

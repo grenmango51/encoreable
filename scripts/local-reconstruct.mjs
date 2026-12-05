@@ -82,7 +82,7 @@ import { certifyRanges, combineGames, inferSpreads, inferenceRecord } from './li
 import { containsSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
 import { likelySpreads, usualSpreads } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
-import { reconstruct, splitTurns, tagsOf, unpackTeams } from './lib/reconstruct.mjs';
+import { reconstruct, unpackTeams } from './lib/reconstruct.mjs';
 import {
   alignSpeciesToSheet, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
   teamsForSides, unreplayableChoices, withLogIdentity,
@@ -225,9 +225,8 @@ function setReport(read, truth, formatid, side, inference = null) {
     };
     row(name(), 'item', boxes.item, set.item || 'none',
       verdict('item', set.item || 'none', real?.item && dex.items.get(real.item).name, toID(set.item) === toID(real?.item)));
-    const ruled = boxes.ruledOut?.length ? `  (${boxes.ruledOut.map(r => `${r.ability} ruled out${r.why ? `: ${r.why}` : ''}`).join('; ')})` : '';
     row(name(), 'ability', boxes.ability === 'only' ? 'only one' : boxes.ability, set.ability,
-      `${verdict('ability', set.ability, real?.ability && dex.abilities.get(real.ability).name, toID(set.ability) === toID(real?.ability))}${ruled}`);
+      verdict('ability', set.ability, real?.ability && dex.abilities.get(real.ability).name, toID(set.ability) === toID(real?.ability)));
     const natureOf = n => (isNeutral(dex, n) ? 'neutral' : dex.natures.get(n).name);
     const kn = inference?.knowledge?.get(`${side}:${j}`);
     if (kn?.natures) {
@@ -262,52 +261,6 @@ function setReport(read, truth, formatid, side, inference = null) {
   return { lines, wrong };
 }
 
-
-/**
- * An assumed ability the rebuild shows announcing itself on switch-in where the
- * replay does not: the first line the rebuild gets wrong names that ability on
- * a Pokemon whose set was read off the log, the ability has a switch-in
- * handler in the simulator (`onStart` or `onSwitchIn`), and nothing in the
- * replay's turn could have made it stay silent - Pressure, Intimidate, Unnerve
- * and Mold Breaker always print; a weather or terrain setter prints unless that
- * weather or terrain is already up, so it is ruled out only when the replay's
- * turn never starts it. Everything before that line matched, so the Pokemon
- * had switched in exactly as the replay shows. Null when the line is anything
- * else.
- */
-function announcedAbility(diff, reads, observed, formatid) {
-  const line = String(diff?.actual || '');
-  if (!line.startsWith('|')) return null;
-  const dex = Dex.forFormat(formatid);
-  const p = line.split('|');
-  const tags = tagsOf(line);
-  let who = null;
-  let ability = null;
-  let field = null;
-  if (p[1] === '-ability' && !tags.from) { who = p[2]; ability = p[3]; }
-  else if (/^ability: /.test(tags.from || '') && ['-weather', '-fieldstart', '-item'].includes(p[1])) {
-    who = tags.of;
-    ability = tags.from.slice(9);
-    if (p[1] !== '-item') field = `|${p[1]}|${p[2]}`;
-  }
-  const m = /^(p[12])[a-d]?: (.+)$/.exec(String(who || ''));
-  if (!m || !ability) return null;
-  const i = Number(m[1][1]) - 1;
-  const read = reads[i];
-  const j = read ? read.sets.findIndex(s => s.name === m[2]) : -1;
-  if (j < 0 || read.boxes[j].ability !== 'assumed' || toID(read.sets[j].ability) !== toID(ability)) return null;
-  const handler = dex.abilities.get(ability);
-  if (!handler.onStart && !handler.onSwitchIn) return null;
-  const turn = splitTurns(observed.filter(l => typeof l === 'string'))[diff.turn] || [];
-  if (turn.includes(line)) return null;
-  if (field && turn.some(l => l.startsWith(`${field}|`) && !l.includes('[upkeep]'))) return null;
-  return {
-    side: i,
-    name: m[2],
-    ability: handler.name,
-    why: `the rebuild announces it on turn ${diff.turn} (${line}) and the replay does not`,
-  };
-}
 
 // -------------------------------------------------------------- one run
 
@@ -432,15 +385,12 @@ async function runOne({
     // off the log, and everything else is an assumption, named and held against
     // the truth where one is known.
     truthSets = [0, 1].map(i => (!supplied(i) && packedTeams[i] ? Teams.unpack(packedTeams[i]) : null));
-    // An assumed ability the rebuild shows announcing itself where the replay
-    // shows nothing is ruled out, and the side is read again without it.
-    const ruledOut = [{}, {}];
     const reads = [null, null];
-    const readSets = () => [0, 1].map((i) => {
+    const sets = [0, 1].map((i) => {
       readOffLog[i] = !supplied(i) && (closed || (source.kind === 'replay' && !source.sheets?.[i]));
       if (supplied(i)) return Teams.unpack(packedTeams[i]);
       if (readOffLog[i]) {
-        reads[i] = setsFromLog(observed, `p${i + 1}`, source.formatid, { ruledOut: ruledOut[i], standIn: true });
+        reads[i] = setsFromLog(observed, `p${i + 1}`, source.formatid, { standIn: true });
         return reads[i].sets;
       }
       if (source.kind === 'replay' && source.sheets?.[i]) {
@@ -448,34 +398,23 @@ async function runOne({
       }
       return Teams.unpack(packedTeams[i]).map(s => ({ ...s, evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 } }));
     });
-    let sets;
-    for (;;) {
-      sets = readSets();
-      inference = await inferSpreads({
-        formatid: source.formatid,
-        sets,
-        known: [supplied(0), supplied(1)],
-        playerNames: source.players,
-        observed,
-        channel,
-        sampleSeed,
-        maxProbes,
-        allSpent,
-        threads,
-        usage: usageSpreads()?.spreads || null,
-        onProgress: chatty,
-      });
-      // Rejecting an assumed ability starts another inference of this source;
-      // its earlier search still cost work, even though its answer is discarded.
-      for (const [key, count] of Object.entries(inference.work)) inferenceWork[key] = (inferenceWork[key] || 0) + count;
-      inferenceWarnings.push(...inference.warnings);
-      for (const l of inference.limits) inferenceLimits.add(l);
-      const out =!inference.built.report.complete && announcedAbility(inference.built.report.diffs[0], reads, observed, source.formatid);
-      const already = ruledOut[out?.side]?.[out?.name] || [];
-      if (!out || already.some(r => r.ability === out.ability)) break;
-      ruledOut[out.side][out.name] = [...already, { ability: out.ability, why: out.why }];
-      chatty(`${out.name}: ${out.ability} ruled out - ${out.why}; inferring again`);
-    }
+    inference = await inferSpreads({
+      formatid: source.formatid,
+      sets,
+      known: [supplied(0), supplied(1)],
+      playerNames: source.players,
+      observed,
+      channel,
+      sampleSeed,
+      maxProbes,
+      allSpent,
+      threads,
+      usage: usageSpreads()?.spreads || null,
+      onProgress: chatty,
+    });
+    for (const [key, count] of Object.entries(inference.work)) inferenceWork[key] = (inferenceWork[key] || 0) + count;
+    inferenceWarnings.push(...inference.warnings);
+    for (const l of inference.limits) inferenceLimits.add(l);
     for (const i of [0, 1]) {
       if (!reads[i]) continue;
       say(`  p${i + 1}'s sets are read off the log${closed ? ', its team sheet withheld' : ' - it published no team sheet'}:`);

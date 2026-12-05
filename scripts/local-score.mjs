@@ -52,10 +52,9 @@
  *   REMOVED   a real spread is not among what the inference kept, for any
  *             Pokemon of an inferred side, seen or not - never allowed. With
  *             no sheet, the real set must be kept whole: the real spread
- *             under the real nature, the real ability not ruled out, and an
- *             ability or item read off the log the real one, and every real
- *             move the log showed the Pokemon choose itself on its set
- *             (`closedMissed`)
+ *             under the real nature, an ability or item read off the log the
+ *             real one, and every real move the log showed the Pokemon choose
+ *             itself on its set (`closedMissed`)
  *   PASS      the rebuild reproduces the whole log
  *   GAVE UP   it does not, and a search limit left something untried
  *   NO MATCH  it does not, and no such limit was hit
@@ -245,8 +244,9 @@ function miscount(p, key, natures = null) {
  * ability or item it read that is not the real one, and a real move the log
  * showed it choose (with no `[from]`, or a lock) that the set does not carry.
  * A move called through another (Sleep Talk, Metronome) or copied (Dancer) is
- * not shown as its own; neither is one used while transformed, nor one shown
- * under its name by a Pokemon that a `|replace|` later unmasks.
+ * not shown as its own; neither is one used while transformed. A `|replace|`
+ * says every move shown in its position since the last switch-in, under
+ * whatever name, was the Pokemon it names.
  */
 function closedMissed(lines, side, team, i, read, dex) {
   const real = team[i];
@@ -258,11 +258,15 @@ function closedMissed(lines, side, team, i, read, dex) {
   const realMoves = new Set((real.moves || []).map(m => toID(m)));
   const have = new Set((read.moves || []).map(m => toID(m)));
   const transformed = new Set();
-  // The moves shown in each position since its last switch-in, kept until it
-  // leaves: a `|replace|` before then says another Pokemon showed them.
+  // The moves shown in each position since its last switch-in, with the name
+  // each was shown under, kept until it leaves or a `|replace|` names who
+  // showed them.
   const pending = new Map();
   const missing = new Set();
-  const settle = pos => { for (const m of pending.get(pos) || []) missing.add(m); pending.delete(pos); };
+  const settle = (pos, by = null) => {
+    for (const { name, move } of pending.get(pos) || []) if (names.has(by ?? name)) missing.add(move);
+    pending.delete(pos);
+  };
   for (const line of lines) {
     const p = String(line).split('|');
     const who = String(p[2] || '');
@@ -270,16 +274,16 @@ function closedMissed(lines, side, team, i, read, dex) {
     const pos = who.slice(0, 3);
     const name = who.split(': ').slice(1).join(': ');
     if (p[1] === 'switch' || p[1] === 'drag') { settle(pos); transformed.delete(pos); }
-    if (p[1] === 'replace') pending.delete(pos);
+    if (p[1] === 'replace') settle(pos, name);
     if (p[1] === '-transform') transformed.add(pos);
     const shown = p[1] === 'move' ? p[3] : p[1] === 'cant' && p[4] && !/^ability: /.test(p[3] || '') ? p[4] : null;
-    if (!shown || !names.has(name) || transformed.has(pos)) continue;
+    if (!shown || transformed.has(pos)) continue;
     const from = /\|\[from\]\s*([^|]*)/.exec(line)?.[1] || '';
     if (from && from !== 'lockedmove') continue;
     const move = toID(shown);
     if (move === 'struggle' || !realMoves.has(move) || have.has(move)) continue;
     if (!pending.has(pos)) pending.set(pos, []);
-    pending.get(pos).push(dex.moves.get(move).name);
+    pending.get(pos).push({ name, move: dex.moves.get(move).name });
   }
   for (const pos of [...pending.keys()]) settle(pos);
   for (const m of missing) out.push(`move ${m}`);
@@ -367,14 +371,11 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       const { likely } = likelySpreads(usual, p.contains);
       const rank = usual.some(u => isReal(u.evs)) ? likely.findIndex(l => isReal(l.evs)) + 1 || null : undefined;
       // With a closed sheet the nature is unknown as well: the real spread must
-      // survive under the real nature, the real ability must not be one the
-      // inference ruled out, and what the log was read to show must be real.
-      const ability = closed ? dex.abilities.get(truth[s][i].ability).id : null;
-      const abilityKept = !closed || !(inf.ruledOut?.[p.id] || []).includes(ability);
-      const misread = closed ? closedMissed(replayed.channels[channel], `p${s + 1}`, truth[s], i, sets[s][i], dex) : [];
+      // survive under the real nature, and what the log was read to show, in
+      // the sets the inference ended on, must be real.
+      const misread = closed ? closedMissed(replayed.channels[channel], `p${s + 1}`, truth[s], i, (inf.sets || sets)[s][i], dex) : [];
       pokemon.push({
-        id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && abilityKept && !misread.length, spreads: p.spreads,
-        ...(abilityKept ? {} : { abilityRemoved: truth[s][i].ability }),
+        id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && !misread.length, spreads: p.spreads,
         ...(misread.length ? { misread } : {}),
         // The spread the rebuild used: when the rebuild reproduces the log, it is
         // a spread the log allows, so it must have survived too.
@@ -416,7 +417,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     // sums them up.
     const limits = inf.limits || [];
     let rejectedTeam = null;
-    if (!closed && inf.joints?.length) {
+    if (inf.joints?.length) {
       // Individual ranges can keep every real spread while a link rules out
       // their combination. Grade the teams together, too.
       const linked = indexJoints(inf.joints);
@@ -1467,7 +1468,7 @@ function printGrade(records, tier) {
   tally('broken proofs - case(s) by the line the first one broke on:', records.filter(r => r.brokenKind).map(r => [r.brokenKind, r]));
   tally('not rebuilt - case(s) by the line the rebuild stopped on:', records.filter(r => r.stoppedOn).map(r => [r.stoppedOn.kind, r]));
   for (const r of records.filter(x => x.result === 'REMOVED' || x.result === 'CRASH')) {
-    const lost = (r.pokemon || []).filter(p => !p.kept).map(p => `${p.id} ${p.species}${p.abilityRemoved ? ` (${p.abilityRemoved} ruled out)` : ''}${p.misread ? ` (read wrong: ${p.misread.join(', ')})` : ''}`);
+    const lost = (r.pokemon || []).filter(p => !p.kept).map(p => `${p.id} ${p.species}${p.misread ? ` (read wrong: ${p.misread.join(', ')})` : ''}`);
     const witness = r.complete ? (r.pokemon || []).filter(p => !p.witness).map(p => `${p.id} ${p.species}`) : [];
     console.log(`  ${r.result} ${r.id} ${r.view}${lost.length ? `: real spread removed for ${lost.join(', ')}` : ''}` +
       `${witness.length ? `: the spread the rebuild used was removed for ${witness.join(', ')}` : ''}${r.error ? `: ${r.error}` : ''}`);

@@ -61,8 +61,8 @@ next ones; Gen 9 VGC is not planned).
   guide); `score.sh <ref> fast` is the check between, and several changes share one full run.
   Every tier grades closed team sheets too (the battles `benchmark.js` marks `closed`, from each
   player's screen; the quick slice one case of them), and a closed case is REMOVED when the real
-  set is not kept whole: its spread under its nature, its ability, an item or ability read off
-  the log, every move the log showed it choose.
+  set is not kept whole: its spread under its nature, an item or ability read off the log,
+  every move the log showed it choose.
   A score run fails on any removed possibility, any crash, any case whose result got worse,
   any Pokémon left with more spreads than the baseline (`scripts/fixtures/score-baseline.json`),
   any case breaking more of the proofs it was handed than the baseline (a turn the evidence

@@ -338,10 +338,10 @@ function standInMove(dex, species) {
 /**
  * Per-side Illusion sheets built from team preview and switch-in lines alone,
  * for replays with no published team sheet: populated on a side whose preview
- * has a single Pokemon capable of `Illusion` (not ruled out), with the
+ * has a single Pokemon capable of `Illusion`, with the
  * simulator's level-matched `[minHp, maxHp]` span for each previewed species.
  */
-export function illusionSheetsFromLog(lines, formatid, ruledOutBySide = {}) {
+export function illusionSheetsFromLog(lines, formatid) {
   const dex = Dex.forFormat(formatid);
   const baseOf = s => toID(dex.species.get(s).baseSpecies || s);
   const out = {};
@@ -369,12 +369,10 @@ export function illusionSheetsFromLog(lines, formatid, ruledOutBySide = {}) {
       if (mon.species.endsWith('-*')) mon.species = d.species;
       seen.add(who.name);
     }
-    const ruledOut = ruledOutBySide[side] || {};
     const entries = mons.map((m) => {
       const sp = dex.species.get(m.species.replace(/-\*$/, ''));
       const rawName = m.name || sp.name;
-      const ruled = [...(ruledOut[rawName] || []), ...(ruledOut[sp.baseSpecies] || [])].map(r => toID(r.ability));
-      const abilities = Object.values(sp.abilities || {}).map(toID).filter(a => !ruled.includes(a));
+      const abilities = Object.values(sp.abilities || {}).map(toID);
       return { mon: m, sp, rawName, abilities, illusion: abilities.includes('illusion') };
     });
     if (entries.filter(e => e.illusion).length !== 1) continue;
@@ -442,15 +440,11 @@ export function illusionSheetsFromLog(lines, formatid, ruledOutBySide = {}) {
  * and ability were `read` or `assumed` (`only` for a species with one ability),
  * and its nature `unknown`.
  *
- * `ruledOut`, by the name a Pokemon is shown under, lists abilities the
- * simulator has shown this log cannot have come from (`{ ability, why }`): the
- * ability assumed is then the first the species lists that is not among them.
- *
  * `standIn` gives a Pokemon with a move slot the log left empty one more move
  * to choose (`standInMove`), named in `boxes` as `standIn`, so a rebuild can
  * play a choice that never ran, or a Pokemon that never used a move any.
  */
-export function setsFromLog(lines, side, formatid, { ruledOut = {}, standIn = false } = {}) {
+export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   const dex = Dex.forFormat(formatid);
   const mons = [];
   for (const line of lines) {
@@ -490,7 +484,7 @@ export function setsFromLog(lines, side, formatid, { ruledOut = {}, standIn = fa
     }
   }
 
-  const previewSheets = illusionSheetsFromLog(lines, formatid, { [side]: ruledOut });
+  const previewSheets = illusionSheetsFromLog(lines, formatid);
   const unmasked = unmaskIllusion(lines, previewSheets).lines;
   const unsettledByAt = new Map(unsettledStays(lines, previewSheets).map(u => [u.at, u]));
 
@@ -794,7 +788,6 @@ export function setsFromLog(lines, side, formatid, { ruledOut = {}, standIn = fa
     const notes = [];
     let ability = mon.ability;
     const name = mon.name || species.name;
-    const ruled = (ruledOut[name] || []).filter(r => abilities.some(a => toID(a) === toID(r.ability)));
     const extraMoves = mon.assumedMoves.filter(m => !mon.moves.includes(m)).slice(0, Math.max(0, 4 - mon.moves.length));
     let moves = [...mon.moves, ...extraMoves];
     const fallbackMove = !moves.length ? standInMove(dex, species) : null;
@@ -811,16 +804,14 @@ export function setsFromLog(lines, side, formatid, { ruledOut = {}, standIn = fa
       item: mon.item === null ? 'assumed' : 'read',
       ability: ability ? 'read' : abilities.length === 1 ? 'only' : 'assumed',
       nature: 'unknown',
-      ruledOut: ability ? [] : ruled,
       ...(mon.item === null && mon.assumedItem ? { assumedItem: mon.assumedItem } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
       ...(standInName ? { standIn: standInName } : {}),
     });
     if (!ability && abilities.length === 1) ability = abilities[0];
     if (!ability) {
-      ability = abilities.find(a => !ruled.some(r => toID(r.ability) === toID(a))) || abilities[0] || '';
-      const out = ruled.length ? `; ruled out: ${ruled.map(r => r.ability).join(', ')}` : '';
-      notes.push(`ability ${ability || 'none'} (one of ${abilities.join(', ')}${out})`);
+      ability = abilities[0] || '';
+      notes.push(`ability ${ability || 'none'} (one of ${abilities.join(', ')})`);
     }
     if (mon.item === null) notes.push(mon.assumedItem ? `item ${mon.assumedItem} (under a possible Illusion)` : 'no item');
     notes.push('any nature');
