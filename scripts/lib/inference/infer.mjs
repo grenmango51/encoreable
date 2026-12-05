@@ -38,6 +38,7 @@ import {
 } from './knowledge.mjs';
 import { orderedNatures, usualSpreads } from './usage.mjs';
 import { SURVIVAL, evidencePass } from './evidence.mjs';
+import { applyJoints } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
 const require = createRequire(import.meta.url);
@@ -1092,6 +1093,10 @@ async function inferOnce({
   // The lookahead with both sides guessed too: the `ahead` start (`restarts`).
   readAhead = false,
   noRestarts = false,
+  // Keep the cross-Pokémon links on the final reading. The search is
+  // unchanged. 'final' and true are the same. `false` leaves a spread a hit
+  // already ruled out beside its partner.
+  joints = 'final',
   hypotheses = true,
   initialPins = null,
   initialPicks = null,
@@ -1226,6 +1231,7 @@ async function inferOnce({
   };
   const settleOnce = async (inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient, onePass) => {
     const counts = () => new Map([...knowledge].map(([id, kn]) => [id, spreadsLeft(kn)]));
+    let heldJoints = null;
     const initial = record ? counts() : null;
     let first = null;
     let afterFirst = null;
@@ -1280,7 +1286,8 @@ async function inferOnce({
       while (passes < 8 * S) {
         if (passes > 0 && Date.now() >= deadline) { limits.add('deadline'); break; }
         const before = watch ? cloneKnowledge(knowledge) : null;
-        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient });
+        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient, joints: wantJoints });
+        if (wantJoints && pass.joints) heldJoints = pass.joints;
         passes++;
         work.passes++;
         let moved = false;
@@ -1573,6 +1580,7 @@ async function inferOnce({
       passes,
       reach: first.reach,
       hpOnly: first.hpOnly || 0,
+      joints: heldJoints,
     };
   };
 
@@ -1582,6 +1590,8 @@ async function inferOnce({
   // Per Pokemon, the others whose Stat Points moved one of its stats, from the
   // last round's evidence.
   let lent = new Map();
+  // Set for the final reading, so only that settle records the links.
+  let wantJoints = false;
   let rounds = 0;
   // Whether a guess picker settles each key it pins before picking on it. It
   // does not, until a picker finds no guess without: from then on, in this
@@ -3922,6 +3932,7 @@ async function inferOnce({
       if (!other.complete) continue;
       const plainImpossible = [...knowledge.values()].some(kn => !kn.known && emptied(kn));
       if (plainValid && !plainImpossible) {
+        other.joints = [];
         for (const p of other.pokemon) {
           if (p.known) continue;
           const okn = other.knowledge.get(p.id);
@@ -3944,6 +3955,7 @@ async function inferOnce({
   // only what is left costs a pass less.
   const final = cloneKnowledge(knowledge);
   watched = final;
+  wantJoints = joints === true || joints === 'final';
   const result = await settle(built.inputLog, final, new Map(), true, false, [], Infinity, 'final');
   const finalOrders = [...new Map(
     [...orders.values(), ...(result.orders || [])]
@@ -3951,6 +3963,18 @@ async function inferOnce({
   ).values()];
   orderSpeeds(final, finalOrders);
   for (const kn of final.values()) tighten(kn);
+  // The links were read before this speed and budget cut. A spread whose only
+  // partner that cut removed is gone, and a speed or budget cut that follows
+  // can remove the next one, until none of the three still moves.
+  if (wantJoints && result.joints?.length) {
+    for (let n = 0; n < 8; n++) {
+      const cut = applyJoints(final, result.joints);
+      const ordered = orderSpeeds(final, finalOrders);
+      let budget = false;
+      for (const kn of final.values()) budget = tighten(kn) || budget;
+      if (!cut && !ordered && !budget) break;
+    }
+  }
 
   const pokemon = [];
   for (const [s, team] of sets.entries()) {
@@ -4000,6 +4024,7 @@ async function inferOnce({
     cutoff: result.cutoff,
     passes: result.passes,
     knowledge: final,
+    joints: result.joints || [],
     work,
     warnings,
     lost,
@@ -4123,6 +4148,8 @@ async function inferOnce({
       return true;
     };
     const unite = (from, sides, spare = null) => {
+      // A link belongs to one reading. Another reading may allow that pair.
+      res.joints = [];
       for (const s of sides) {
         if (known[s]) continue;
         for (const [i, set] of sets[s].entries()) {

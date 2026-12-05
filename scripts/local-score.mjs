@@ -93,7 +93,8 @@ import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { USAGE_FILE, mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
 import { likelySpreads, usualSpreads } from './lib/inference/usage.mjs';
-import { candidateNatures } from './lib/inference/knowledge.mjs';
+import { candidateNatures, fullEvs } from './lib/inference/knowledge.mjs';
+import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
 import { spareThreads } from './lib/speculate.mjs';
 
 const require = createRequire(import.meta.url);
@@ -361,13 +362,26 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     // Each check on its own, so one failing does not hide another; `result`
     // sums them up.
     const limits = inf.limits || [];
-    const sound = pokemon.every(p => p.kept) && (!inf.complete || pokemon.every(p => p.witness)) && !certified?.outside.length;
+    let rejectedTeam = null;
+    if (!closed && inf.joints?.length) {
+      // Individual ranges can keep every real spread while a link rules out
+      // their combination. Grade the teams together, too.
+      const linked = indexJoints(inf.joints);
+      const team = (spreadOf) => new Map(truth.flatMap((sets, s) => sets.map((set, i) => [
+        `p${s + 1}:${i}`, fullEvs(spreadOf(set, s, i)),
+      ])));
+      if (!linksAllow(linked, team(set => set.evs))) rejectedTeam = 'real';
+      else if (inf.complete && !linksAllow(linked, team((set, s, i) => known[s] ? set.evs : inf.picks[s][i]))) rejectedTeam = 'rebuilt';
+    }
+    const sound = !rejectedTeam && pokemon.every(p => p.kept)
+      && (!inf.complete || pokemon.every(p => p.witness)) && !certified?.outside.length;
     const limitHit = limits.some(l => SEARCH_LIMITS.has(l));
     const wrongCount = pokemon.find(p => p.miscounted);
     const result = !sound ? 'REMOVED' : wrongCount ? 'CRASH' : inf.complete ? 'PASS' : limitHit ? 'GAVE UP' : 'NO MATCH';
     return {
       ...base, result, sound, complete: inf.complete, limitHit, asSaved, stop: inf.stop, limits, pokemon,
       ...(wrongCount ? { error: `${wrongCount.id} ${wrongCount.species}: ${wrongCount.miscounted}` } : {}),
+      ...(rejectedTeam ? { error: `a cross-Pokémon link ruled out the ${rejectedTeam} team` } : {}),
       ...(certified ? { certified } : {}),
       ...(certified?.outside.length ? { error: `a spread outside what was kept rebuilds the log: ${certified.outside.join(', ')}` } : {}),
       work: { rounds: inf.work.rounds, rebuilds: inf.work.rebuilds, probes: inf.work.probes, passes: inf.work.passes ?? null, events: inf.work.events ?? null },
