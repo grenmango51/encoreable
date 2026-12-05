@@ -2766,7 +2766,17 @@ async function inferOnce({
     const pairedSpe = new Set();
     const sweepDims = async (subset) => {
       const halve = [];
-      for (const d of subset) {
+      // A Pokemon two of whose stats, each moved to its ends, only stop the
+      // rebuild before the line has its other stats swept after everyone
+      // else's: its changes reach an earlier turn, which needs dice of its
+      // own, a rebuild and a second from fresh dice each, while the stat that
+      // moves the line can be another Pokemon's. Every stat is swept still.
+      const queue = [...subset];
+      const swept = [];
+      const earlyStats = new Map();
+      while (queue.length) {
+        const d = queue.shift();
+        swept.push(d);
         const n = d.alive.length;
         if (n < 2 || found || ahead || !affordable()) continue;
         const kNow = d.alive.indexOf(d.now);
@@ -2776,6 +2786,18 @@ async function inferOnce({
         }
         await tryValue(d, d.alive[0]);
         if (!found && !ahead && affordable()) await tryValue(d, d.alive[n - 1]);
+        const moved = [...d.sides].filter(([v]) => v !== d.now);
+        if (moved.length && moved.every(([, side]) => side === 'early')) {
+          const k = (earlyStats.get(d.id) || 0) + 1;
+          earlyStats.set(d.id, k);
+          if (k === 2 && queue.some(x => x.id !== d.id)) {
+            const later = queue.filter(x => x.id === d.id);
+            if (later.length) {
+              count('fallback stats swept last, their Pokemon\'s changes stopping before the line');
+              queue.splice(0, queue.length, ...queue.filter(x => x.id !== d.id), ...later);
+            }
+          }
+        }
         const anchors = [...new Set([0, ...(kNow > 0 && kNow < n - 1 ? [kNow] : []), n - 1])]
           .filter(idx => d.sides.get(d.alive[idx]));
         for (let k = 0; k + 1 < anchors.length && !found && !ahead && affordable(); k++) {
@@ -2809,7 +2831,7 @@ async function inferOnce({
       }
       halve.sort((x, y) => x.prio - y.prio);
       for (const h of halve) await halving(h);
-      for (const d of subset) {
+      for (const d of swept) {
         if (found || ahead || !affordable()) break;
         if (d.alive.length) await tryValue(d, d.alive[(d.alive.length - 1) >> 1]);
       }
