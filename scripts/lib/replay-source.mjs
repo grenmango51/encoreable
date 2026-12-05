@@ -833,6 +833,11 @@ export function setsFromLog(lines, side, formatid, { ruledOut = {}, standIn = fa
       shiny: mon.shiny,
       level: mon.level || 50,
       evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+      // Champions does not dynamax, and this level is packed with the set.
+      // It marks a movepool the log did not fill: an action that never showed
+      // its move cannot be ordered by speed, because a move it did not reveal
+      // may have another priority. A full four seen moves leave it unset.
+      ...(mon.moves.length < 4 ? { dynamaxLevel: 0 } : {}),
     };
     Object.defineProperty(set, 'boxes', {
       value: { ...boxes[boxes.length - 1], fallbackMove },

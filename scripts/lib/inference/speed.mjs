@@ -1124,7 +1124,14 @@ export function attachSpeed(battle, {
         }
       }
     }
+    // A closed reading with moves still unseen packs dynamaxLevel 0. An action
+    // that never showed its move then has an unknown priority: ordering it by
+    // speed would treat the stand-in, or the moves seen so far, as every move
+    // it could have chosen.
+    const priorityUnknown = (item) => item?.action?.choice === 'move' && item.pokemon?.dynamaxLevel === 0
+      && !shown.get(item.action)?.seen && !shown.get(item.action)?.on;
     const pushPairRule = ({ u, v, S }) => {
+      if (priorityUnknown(u) || priorityUnknown(v)) return;
       const pu = prioritiesIn(u, S);
       const pv = prioritiesIn(v, S);
       if (!pu.length || !pv.length || Math.max(...pu) !== Math.min(...pv)) return;
