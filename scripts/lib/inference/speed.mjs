@@ -1046,8 +1046,17 @@ export function attachSpeed(battle, {
     // A closed reading with moves still unseen packs dynamaxLevel 0. A move
     // action the replay does not pin to its move then has an unknown priority:
     // its line can be a flinch or a full paralysis, and the moves seen so far,
-    // or the stand-in, are not every move it could have chosen.
-    const priorityUnknown = (item, S) => item?.action?.choice === 'move' && item.pokemon?.dynamaxLevel === 0 && !pinned(item, S);
+    // or the stand-in, are not every move it could have chosen. Transform
+    // copies the moves, not the marker: a Pokemon transformed into one whose
+    // reading left moves unseen has the same unknown priorities.
+    const incompleteMoves = (item) => {
+      const p = item?.pokemon;
+      if (!p || item.action?.choice !== 'move') return false;
+      if (p.dynamaxLevel === 0) return true;
+      if (!p.transformed) return false;
+      return battle.sides.some(side => side.pokemon.some(q => q !== p && q.dynamaxLevel === 0 && q.species.id === p.species.id));
+    };
+    const priorityUnknown = (item, S) => incompleteMoves(item) && !pinned(item, S);
     const movesFor = (item, S) => {
       if (item.action?.choice !== 'move') return null;
       let set = feasible.get(item.action);

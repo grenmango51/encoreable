@@ -1278,7 +1278,11 @@ async function probeTemplate(template) {
  * side's Stat Points withheld - `--infer p2` on a replay of it.
  */
 async function inferWorld(template, run) {
-  const sets = [template.p1, template.p2.map(({ evs, ...set }) => set)];
+  const sets = [template.p1, template.p2.map((set) => {
+    const { evs, ...rest } = set;
+    if (set.boxes) Object.defineProperty(rest, 'boxes', { value: set.boxes });
+    return rest;
+  })];
   try {
     const inf = await inferSpreads({
       formatid: FORMAT, sets, known: [true, false], playerNames: ['Known', 'Hidden'], observed: run.ch1, channel: 1, threads: 1,

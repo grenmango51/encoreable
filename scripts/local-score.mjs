@@ -246,17 +246,20 @@ function miscount(p, key, natures = null) {
  * A move called through another (Sleep Talk, Metronome) or copied (Dancer) is
  * not shown as its own; neither is one used while transformed. A `|replace|`
  * says every move shown in its position since the last switch-in, under
- * whatever name, was the Pokemon it names.
+ * whatever name, was the Pokemon it names; an Ally Switch moves who stands in
+ * each position, and the moves shown there move with them.
  */
-function closedMissed(lines, side, team, i, read, dex) {
+function closedMissed(lines, side, team, i, read, dex, asRead = read) {
   const real = team[i];
   const out = [];
-  if (read.boxes?.ability === 'read' && toID(read.ability) !== toID(real.ability)) out.push(`ability ${real.ability}`);
-  if (read.boxes?.item === 'read' && toID(read.item) !== toID(real.item)) out.push(`item ${real.item || 'none'}`);
+  // Only the log's own read is fact: a forced disguise can leave the witness
+  // claiming an item or ability no line ever printed.
+  if (asRead.boxes?.ability === 'read' && toID(asRead.ability) !== toID(real.ability)) out.push(`ability ${real.ability}`);
+  if (asRead.boxes?.item === 'read' && toID(asRead.item) !== toID(real.item)) out.push(`item ${real.item || 'none'}`);
   const sp = dex.species.get(real.species);
   const names = new Set([real.name, real.species, sp.name, sp.baseSpecies].filter(Boolean));
   const realMoves = new Set((real.moves || []).map(m => toID(m)));
-  const have = new Set((read.moves || []).map(m => toID(m)));
+  const have = new Set([...(read.moves || []), ...(asRead.moves || [])].map(m => toID(m)));
   const transformed = new Set();
   // The moves shown in each position since its last switch-in, with the name
   // each was shown under, kept until it leaves or a `|replace|` names who
@@ -276,6 +279,15 @@ function closedMissed(lines, side, team, i, read, dex) {
     if (p[1] === 'switch' || p[1] === 'drag') { settle(pos); transformed.delete(pos); }
     if (p[1] === 'replace') settle(pos, name);
     if (p[1] === '-transform') transformed.add(pos);
+    if (p[1] === '-swap') {
+      const a = `${pos.slice(0, 2)}a`, b = `${pos.slice(0, 2)}b`;
+      const pa = pending.get(a), pb = pending.get(b);
+      if (pb === undefined) pending.delete(a); else pending.set(a, pb);
+      if (pa === undefined) pending.delete(b); else pending.set(b, pa);
+      const ta = transformed.has(a), tb = transformed.has(b);
+      if (tb) transformed.add(a); else transformed.delete(a);
+      if (ta) transformed.add(b); else transformed.delete(b);
+    }
     const shown = p[1] === 'move' ? p[3] : p[1] === 'cant' && p[4] && !/^ability: /.test(p[3] || '') ? p[4] : null;
     if (!shown || transformed.has(pos)) continue;
     const from = /\|\[from\]\s*([^|]*)/.exec(line)?.[1] || '';
@@ -371,9 +383,10 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       const { likely } = likelySpreads(usual, p.contains);
       const rank = usual.some(u => isReal(u.evs)) ? likely.findIndex(l => isReal(l.evs)) + 1 || null : undefined;
       // With a closed sheet the nature is unknown as well: the real spread must
-      // survive under the real nature, and what the log was read to show, in
-      // the sets the inference ended on, must be real.
-      const misread = closed ? closedMissed(replayed.channels[channel], `p${s + 1}`, truth[s], i, (inf.sets || sets)[s][i], dex) : [];
+      // survive under the real nature, and what the log was read to show must
+      // be real - its own read for items and abilities, either reading for
+      // moves, one of which a forced disguise can rewrite.
+      const misread = closed ? closedMissed(replayed.channels[channel], `p${s + 1}`, truth[s], i, (inf.sets || sets)[s][i], dex, sets[s][i]) : [];
       pokemon.push({
         id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && !misread.length, spreads: p.spreads,
         ...(misread.length ? { misread } : {}),
@@ -429,7 +442,9 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     }
     const sound = !rejectedTeam && pokemon.every(p => p.kept)
       && (!inf.complete || pokemon.every(p => p.witness)) && !certified?.outside.length;
-    const limitHit = limits.some(l => SEARCH_LIMITS.has(l));
+    // The closed search's own 'searches' marks readings left untried, so it
+    // tells a give-up there even though the open search's does not.
+    const limitHit = limits.some(l => SEARCH_LIMITS.has(l)) || !!(closed && limits.includes('searches'));
     const wrongCount = pokemon.find(p => p.miscounted);
     const result = !sound ? 'REMOVED' : wrongCount ? 'CRASH' : inf.complete ? 'PASS' : limitHit ? 'GAVE UP' : 'NO MATCH';
     return {

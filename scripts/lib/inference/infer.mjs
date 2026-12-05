@@ -647,7 +647,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
     const testSets = cloneTeamsWithBoxes(candSets, (s, i) => (s === sideIdx && i === monIdx ? patch : {}));
     if (announcedAbilityOf(reach, testSets, observed, formatid)) impossible = true;
   }
-  return { acted: acted || calledRelevant, logChanged, events, calledEvents, allyQueries, impossible, reach };
+  return { acted: acted || calledRelevant, allyQueries, impossible, reach };
 }
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
@@ -717,8 +717,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       parallel: null,
       noRestarts: extra.noRestarts ?? true,
       spend: freshSpend,
-      ...(extra.initialPins ? { initialPins: extra.initialPins } : {}),
-      ...(extra.initialPicks ? { initialPicks: extra.initialPicks } : {}),
     }));
     const out = !res.complete && announcedAbilityOf(res.built.report.diffs[0], candSets, observed, formatid);
     if (out) {
