@@ -98,7 +98,7 @@ import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
 import { spareThreads } from './lib/speculate.mjs';
 
 const require = createRequire(import.meta.url);
-const { BattleStream, Dex, Teams } = require('pokemon-showdown');
+const { BattleStream, Dex, Teams, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const { BATTLES } = require('./fixtures/benchmark.js');
 const { GAMES: PROBLEMS } = require('./fixtures/problems.js');
@@ -234,6 +234,51 @@ function miscount(p, key, natures = null) {
   return `counts ${p.spreads.toLocaleString('en')} spreads left, but ${hits} of ${COUNT_SAMPLES} spreads drawn at random are possible (about ${Math.round(expected)} expected)`;
 }
 
+/**
+ * What a closed sheet read off the log and got wrong for one Pokemon: an
+ * ability or item it read that is not the real one, and a real move the log
+ * showed it choose (with no `[from]`, or a lock) that the set does not carry.
+ * A move called through another (Sleep Talk, Metronome) or copied (Dancer) is
+ * not shown as its own; neither is one used while transformed, nor one shown
+ * under its name by a Pokemon that a `|replace|` later unmasks.
+ */
+function closedMissed(lines, side, team, i, read, dex) {
+  const real = team[i];
+  const out = [];
+  if (read.boxes?.ability === 'read' && toID(read.ability) !== toID(real.ability)) out.push(`ability ${real.ability}`);
+  if (read.boxes?.item === 'read' && toID(read.item) !== toID(real.item)) out.push(`item ${real.item || 'none'}`);
+  const sp = dex.species.get(real.species);
+  const names = new Set([real.name, real.species, sp.name, sp.baseSpecies].filter(Boolean));
+  const realMoves = new Set((real.moves || []).map(m => toID(m)));
+  const have = new Set((read.moves || []).map(m => toID(m)));
+  const transformed = new Set();
+  // The moves shown in each position since its last switch-in, kept until it
+  // leaves: a `|replace|` before then says another Pokemon showed them.
+  const pending = new Map();
+  const missing = new Set();
+  const settle = pos => { for (const m of pending.get(pos) || []) missing.add(m); pending.delete(pos); };
+  for (const line of lines) {
+    const p = String(line).split('|');
+    const who = String(p[2] || '');
+    if (!who.startsWith(side)) continue;
+    const pos = who.slice(0, 3);
+    const name = who.split(': ').slice(1).join(': ');
+    if (p[1] === 'switch' || p[1] === 'drag') { settle(pos); transformed.delete(pos); }
+    if (p[1] === 'replace') pending.delete(pos);
+    if (p[1] === '-transform') transformed.add(pos);
+    const shown = p[1] === 'move' ? p[3] : p[1] === 'cant' && p[4] && !/^ability: /.test(p[3] || '') ? p[4] : null;
+    if (!shown || !names.has(name) || transformed.has(pos)) continue;
+    const from = /\|\[from\]\s*([^|]*)/.exec(line)?.[1] || '';
+    if (from && from !== 'lockedmove') continue;
+    const move = toID(shown);
+    if (move === 'struggle' || !realMoves.has(move) || have.has(move)) continue;
+    if (!pending.has(pos)) pending.set(pos, []);
+    pending.get(pos).push(dex.moves.get(move).name);
+  }
+  for (const pos of [...pending.keys()]) settle(pos);
+  for (const m of missing) out.push(`move ${m}`);
+  return out;
+}
 /** One battle from one view, graded. */
 async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0 } = {}) {
   const started = Date.now();
@@ -316,13 +361,15 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       const { likely } = likelySpreads(usual, p.contains);
       const rank = usual.some(u => isReal(u.evs)) ? likely.findIndex(l => isReal(l.evs)) + 1 || null : undefined;
       // With a closed sheet the nature is unknown as well: the real spread must
-      // survive under the real nature, and the real ability must not be one the
-      // inference ruled out.
+      // survive under the real nature, the real ability must not be one the
+      // inference ruled out, and what the log was read to show must be real.
       const ability = closed ? dex.abilities.get(truth[s][i].ability).id : null;
       const abilityKept = !closed || !(inf.ruledOut?.[p.id] || []).includes(ability);
+      const misread = closed ? closedMissed(replayed.channels[channel], `p${s + 1}`, truth[s], i, sets[s][i], dex) : [];
       pokemon.push({
-        id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && abilityKept, spreads: p.spreads,
+        id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && abilityKept && !misread.length, spreads: p.spreads,
         ...(abilityKept ? {} : { abilityRemoved: truth[s][i].ability }),
+        ...(misread.length ? { misread } : {}),
         // The spread the rebuild used: when the rebuild reproduces the log, it is
         // a spread the log allows, so it must have survived too.
         witness: p.contains(p.used),
@@ -1414,7 +1461,7 @@ function printGrade(records, tier) {
   tally('broken proofs - case(s) by the line the first one broke on:', records.filter(r => r.brokenKind).map(r => [r.brokenKind, r]));
   tally('not rebuilt - case(s) by the line the rebuild stopped on:', records.filter(r => r.stoppedOn).map(r => [r.stoppedOn.kind, r]));
   for (const r of records.filter(x => x.result === 'REMOVED' || x.result === 'CRASH')) {
-    const lost = (r.pokemon || []).filter(p => !p.kept).map(p => `${p.id} ${p.species}${p.abilityRemoved ? ` (${p.abilityRemoved} ruled out)` : ''}`);
+    const lost = (r.pokemon || []).filter(p => !p.kept).map(p => `${p.id} ${p.species}${p.abilityRemoved ? ` (${p.abilityRemoved} ruled out)` : ''}${p.misread ? ` (read wrong: ${p.misread.join(', ')})` : ''}`);
     const witness = r.complete ? (r.pokemon || []).filter(p => !p.witness).map(p => `${p.id} ${p.species}`) : [];
     console.log(`  ${r.result} ${r.id} ${r.view}${lost.length ? `: real spread removed for ${lost.join(', ')}` : ''}` +
       `${witness.length ? `: the spread the rebuild used was removed for ${witness.join(', ')}` : ''}${r.error ? `: ${r.error}` : ''}`);
