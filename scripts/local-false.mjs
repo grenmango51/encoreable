@@ -11,14 +11,18 @@
  *   npm run false -- --tier quick --views both@spectator --shard 0/8 --out <file>
  *   npm run false -- --resume            a file already started, continued
  *   npm run false -- --oracle            bounded RNG enumeration for short fixtures
+ *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
  *
  * A link rejection contradicted by a matching replay is a soundness failure.
  * A pair the link allows and the battle's own dice do not replay may still
  * exist under other dice, so it is counted apart. This also checks whether
  * reapplying the links could narrow the reported knowledge further.
  *
+ * With --rebuild, the reconstruction search tries other dice and choices.
+ * A match is a witness. Any failed search leaves the candidate unresolved.
+ *
  * Flags: --tier quick|recordings --only <id>[,<id>...] --views <v>[,<v>...]
- *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle
+ *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle --rebuild [--probes <n>]
  */
 
 import fs from 'fs';
@@ -27,6 +31,7 @@ import { createRequire } from 'module';
 
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
+import { reconstruct, sampler } from './lib/reconstruct.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
 import { cloneKnowledge, containsSpread, fullEvs, spreadAt, spreadsLeft } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
@@ -122,7 +127,7 @@ function packTeams(truth, spreads) {
   })));
 }
 
-async function runCase(id, view, samples) {
+async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}) {
   const started = Date.now();
   const base = { id, view };
   const { infer, channel } = VIEWS[view];
@@ -159,16 +164,32 @@ async function runCase(id, view, samples) {
   const joints = inf.joints || [];
   const index = indexJoints(joints);
   const played = [];
+  const seed = sampler(1 ^ 0x5eed).seed();
+  const playerNames = players.map(p => p.name);
+  const rebuilt = async (packedTeams) => {
+    const built = await reconstruct({
+      formatid, packedTeams, playerNames, observed, channel, forced: inf.built?.forced, seed, sampleSeed: 1, maxProbes: probes, maxBacktracks: 2, threads: 1,
+    });
+    const { complete, limits = [], stop, diffs = [] } = built.report;
+    const d = diffs[0];
+    return {
+      rebuild: complete ? 'matched' : limits.length ? 'limited' : 'unmatched', limits, stop,
+      ...(d ? { rebuildAt: { turn: d.turn, index: d.index, expected: d.expected ?? null, actual: d.actual ?? null } } : {}),
+    };
+  };
   const compare = async (label, spreads) => {
-    const got = await replayPacked(inputLog, packTeams(truth, spreads));
+    const packed = packTeams(truth, spreads);
+    const got = await replayPacked(inputLog, packed);
     const want = text(observed);
     const have = text(got?.[channel]);
     const diff = got ? firstDivergence(want.split('\n'), have.split('\n')) : { index: 0, expected: want.split('\n')[0], actual: null };
+    const replay = !!got && !diff;
     played.push({
       label,
       link: linksAllow(index, spreads),
-      replay: !!got && !diff,
+      replay,
       ...(diff ? { at: diff.index, expected: diff.expected ?? null, actual: diff.actual ?? null } : {}),
+      ...(rebuild && !replay ? await rebuilt(packed) : {}),
     });
   };
   await compare('real', real);
@@ -206,7 +227,7 @@ async function runCase(id, view, samples) {
     }
     if (ok) await compare(`sample ${n + 1}`, spreads);
   }
-  const counterexamples = played.filter(p => !p.link && p.replay).map(p => p.label);
+  const counterexamples = played.filter(p => !p.link && (p.replay || p.rebuild === 'matched')).map(p => p.label);
   const sound = linksAllow(index, real) && (!inf.complete || linksAllow(index, witness)) && !counterexamples.length;
   const before = new Map([...inferred].map(pid => [pid, spreadsLeft(inf.knowledge.get(pid))]));
   const copy = cloneKnowledge(inf.knowledge);
@@ -225,7 +246,7 @@ async function runCase(id, view, samples) {
     ...base,
     complete: inf.complete,
     stop: inf.stop,
-    events: (inf.events || []).length,
+    events: inf.work.events,
     seconds: Number(((Date.now() - started) / 1000).toFixed(1)),
     sound,
     counterexamples,
@@ -235,10 +256,16 @@ async function runCase(id, view, samples) {
     pokemon,
     played,
     corners: corners.length,
-    cornersRejected: corners.filter(p => !p.link && !p.replay).length,
+    cornersRejected: corners.filter(p => !p.link && !p.replay && p.rebuild !== 'matched').length,
     cornersReplayFail: corners.filter(p => p.link && !p.replay).length,
-    samplesRejected: played.filter(p => p.label.startsWith('sample') && !p.link && !p.replay).length,
+    samplesRejected: played.filter(p => p.label.startsWith('sample') && !p.link && !p.replay && p.rebuild !== 'matched').length,
     samplesReplayFail: played.filter(p => p.label.startsWith('sample') && p.link && !p.replay).length,
+    ...(rebuild ? {
+      rebuildProbes: probes,
+      rebuilt: Object.fromEntries(['matched', 'unmatched', 'limited'].map(r => [
+        r, played.filter(p => p.link && !p.replay && p.rebuild === r).map(p => p.label),
+      ])),
+    } : {}),
   };
 }
 
@@ -267,10 +294,13 @@ const outPath = arg('out');
 const resume = flag('resume');
 const samples = Number(arg('samples', '6'));
 const oracle = flag('oracle');
+const rebuild = flag('rebuild');
+const probes = Number(arg('probes', '600'));
+if (rebuild && (!Number.isSafeInteger(probes) || probes < 1)) throw new Error('--probes needs a positive integer');
 const jobs = oracle ? [] : casesOf();
 let cases = [];
 if (!oracle && resume && outPath && fs.existsSync(outPath)) {
-  cases = (JSON.parse(fs.readFileSync(outPath, 'utf8')).cases || []).filter(c => Array.isArray(c.counterexamples));
+  cases = (JSON.parse(fs.readFileSync(outPath, 'utf8')).cases || []).filter(c => Array.isArray(c.counterexamples) && c.rebuildProbes === (rebuild ? probes : undefined));
 }
 const seen = new Set(cases.map(c => `${c.id} ${c.view}`));
 const save = () => {
@@ -299,14 +329,14 @@ if (oracle) {
     if (seen.has(`${job.id} ${job.view}`)) continue;
     let row;
     try {
-      row = await runCase(job.id, job.view, samples);
+      row = await runCase(job.id, job.view, samples, { rebuild, probes });
     } catch (err) {
       row = { ...job, error: String(err?.stack || err).split('\n')[0] };
     }
     cases.push(row);
     save();
     const tail = row.error ? `ERROR ${row.error}`
-      : `events ${row.events}  corners ${row.cornersRejected}/${row.corners} rejected  seed-fail ${row.cornersReplayFail}  samples ${row.samplesRejected} rejected ${row.samplesReplayFail} seed-fail  removed ${row.removed}  real ${row.realKept ? 'kept' : 'LOST'}  link ${row.sound ? 'sound' : 'UNSOUND'}  ${row.seconds}s`;
+      : `events ${row.events}  corners ${row.cornersRejected}/${row.corners} rejected  seed-fail ${row.cornersReplayFail}  samples ${row.samplesRejected} rejected ${row.samplesReplayFail} seed-fail  removed ${row.removed}  real ${row.realKept ? 'kept' : 'LOST'}  link ${row.sound ? 'sound' : 'UNSOUND'}${row.rebuilt ? `  link-legal misses rebuilt ${row.rebuilt.matched.length} unmatched ${row.rebuilt.unmatched.length} limited ${row.rebuilt.limited.length}` : ''}  ${row.seconds}s`;
     const verdict = row.error ? 'ERROR' : !row.sound || !row.realKept ? 'UNSOUND' : row.complete ? 'PASS' : 'GAVE UP';
     console.log(`${verdict}  ${row.id}  ${row.view}  ${tail}`);
     if (row.counterexamples?.length) console.error(`  links rejected matching replays: ${row.counterexamples.join(', ')}`);
@@ -319,6 +349,10 @@ if (oracle) {
     + `keys or values the links would drop ${sum(c => c.removed)}  `
     + `real spread lost ${ok.filter(c => c.realKept === false).length}  `
     + `unsound link ${ok.filter(c => c.sound === false).length}`);
+  if (rebuild) {
+    const n = r => sum(c => c.rebuilt?.[r]?.length);
+    console.log(`link-legal misses: ${n('matched')} rebuilt with other dice, ${n('unmatched')} unmatched, ${n('limited')} search-limited`);
+  }
   if (cases.some(c => c.error || !c.sound || !c.realKept)) process.exitCode = 1;
 }
 if (outPath) console.log(path.resolve(outPath));
