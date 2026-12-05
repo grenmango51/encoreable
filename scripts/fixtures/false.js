@@ -1,0 +1,55 @@
+'use strict';
+
+// Two ordinary hits from the same Pokémon, with a Speed floor from the order
+// of the moves. The defender's bulk can demand more Attack and Special Attack
+// together than the attacker can spend.
+const member = (species, ability, moves, evs = {}) => ({
+  name: species, species, ability, moves, evs, gender: 'M', nature: 'Hardy', level: 50,
+});
+const teams = [
+  [
+    member('Dragonite', 'Inner Focus', ['Dragon Claw', 'Dragon Pulse'], { atk: 25, spa: 25, spe: 16 }),
+    member('Torkoal', 'Shell Armor', ['Iron Defense']),
+    member('Pelipper', 'Keen Eye', ['Protect']),
+    member('Raichu', 'Static', ['Protect']),
+    member('Gengar', 'Cursed Body', ['Protect']),
+    member('Clefable', 'Cute Charm', ['Protect']),
+  ],
+  [
+    member('Arcanine', 'Justified', ['Sunny Day']),
+    member('Slowbro', 'Oblivious', ['Iron Defense']),
+    member('Gyarados', 'Moxie', ['Protect']),
+    member('Pikachu', 'Static', ['Protect']),
+    member('Alakazam', 'Inner Focus', ['Protect']),
+    member('Snorlax', 'Gluttony', ['Protect']),
+  ],
+];
+
+const mixedHits = {
+  id: 'mixed-hits',
+  teams,
+  turns: [
+    ['move 1 1, move 1', 'move 1, move 1'],
+    ['move 2 1, move 1', 'move 1, move 1'],
+  ],
+  // Change only one spread at a time around the planted teams.
+  candidates: [
+    { 'p1:0': { atk: 25, spa: 25, spe: 14 } },
+    { 'p1:0': { atk: 24, spa: 25, spe: 16 } },
+    { 'p1:0': { atk: 20, spa: 30, spe: 16 } },
+    { 'p1:0': { atk: 18, spa: 32, spe: 16 } },
+    { 'p2:0': { hp: 2, def: 2, spd: 2 } },
+    { 'p2:0': { hp: 0, def: 8, spd: 8 } },
+    { 'p2:0': { hp: 0, def: 16, spd: 16 } },
+  ],
+  // The key survives either hit by itself. With both, the attacker's
+  // Attack and Special Attack cannot fit beside the observed Speed.
+  excludedProjection: { 'p2:0': { def: 9, spd: 18 } },
+};
+
+module.exports = [mixedHits, {
+  id: 'special-hit',
+  teams,
+  turns: [['move 2 1, move 1', 'move 1, move 1']],
+  candidates: mixedHits.candidates,
+}];
