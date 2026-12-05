@@ -11,7 +11,7 @@
  */
 
 import {
-  FLAT, KEY_DEF, KEY_HP, KEY_SPD, aliveOf, containsSpread, keyOf, tighten,
+  BUDGET, FLAT, KEY_DEF, KEY_HP, KEY_SPD, KEY_SUM, aliveOf, containsSpread, keyOf, tieWords, tighten,
 } from './knowledge.mjs';
 
 const bit = (row, v) => (v < 32 ? (row[0] >>> v) & 1 : row[1] & 1) === 1;
@@ -44,10 +44,41 @@ export function linksAllow(index, spreads) {
   return true;
 }
 
-const overlaps = (row, alive) => {
-  for (let v = 0; v < 32; v++) if (alive[v] && ((row[0] >>> v) & 1)) return true;
-  return !!(alive[32] && (row[1] & 1));
-};
+const firstValue = (lo, hi) => lo ? 31 - Math.clz32(lo & -lo) : hi ? 32 : Infinity;
+
+/** A defender key needs one attacker that fits all its links in the same budget. */
+function applyLinkedBudget(A, B, links) {
+  const values = FLAT.map(s => aliveOf(A.dom[s]));
+  if (values.some(vs => !vs.length)) return 0;
+  const open = values.map(vs => vs[0]);
+  let base = Infinity;
+  for (let k = 0; k < A.keys.length && base; k++) {
+    if (A.keys[k] && KEY_SUM[k] < base) base = KEY_SUM[k];
+  }
+  if (!Number.isFinite(base)) return 0;
+  const bound = BUDGET - base - open.reduce((sum, value) => sum + value, 0);
+  const linked = links.map(j => ({ ...j, i: FLAT.indexOf(j.stat) }));
+  const maxExtra = linked.reduce((sum, { i }) => sum + values[i].at(-1) - open[i], 0);
+  if (maxExtra <= bound) return 0;
+  const domains = values.map(tieWords);
+  // Use only recorded rows. An unrecorded stat is free to use its domain minimum.
+  const costs = new Uint8Array(B.keys.length);
+  let removed = 0;
+  for (const { i, byKey } of linked) {
+    const [lo, hi] = domains[i];
+    for (const [k, row] of byKey) {
+      if (!B.keys[k]) continue;
+      const extra = firstValue(lo & row[0], hi & row[1]) - open[i];
+      if (costs[k] + extra > bound) {
+        B.keys[k] = 0;
+        removed++;
+      } else {
+        costs[k] += extra;
+      }
+    }
+  }
+  return removed;
+}
 
 /**
  * Drop spreads the links say nothing completes. Returns how many keys and
@@ -58,21 +89,24 @@ const overlaps = (row, alive) => {
  */
 export function applyJoints(knowledge, joints) {
   const index = indexJoints(joints);
+  const byPair = new Map();
+  for (const j of index) {
+    const pair = `${j.attacker}|${j.defender}`;
+    if (!byPair.has(pair)) byPair.set(pair, []);
+    byPair.get(pair).push(j);
+  }
+  const multiStat = [...byPair.values()].filter(links => links.length > 1
+    && new Set(links.map(j => j.stat)).size === links.length);
   let removed = 0;
   for (let round = 0; round < 8; round++) {
-    let moved = false;
+    const before = removed;
     for (const j of index) {
       const A = knowledge.get(j.attacker);
       const B = knowledge.get(j.defender);
       if (!A || !B || A.known || B.known || A.natures || B.natures) continue;
       const alive = A.dom?.[j.stat];
       if (!alive || !B.keys) continue;
-      for (let k = 0; k < B.keys.length; k++) {
-        if (!B.keys[k]) continue;
-        const row = j.byKey.get(k);
-        if (!row) continue;
-        if (!overlaps(row, alive)) { B.keys[k] = 0; moved = true; removed++; }
-      }
+      const [aliveLo, aliveHi] = tieWords(aliveOf(alive));
       let free = 0;
       let constrained = 0;
       let lo = 0;
@@ -81,16 +115,27 @@ export function applyJoints(knowledge, joints) {
         if (!B.keys[k]) continue;
         const row = j.byKey.get(k);
         if (!row) { free++; continue; }
+        if (!((row[0] & aliveLo) | (row[1] & aliveHi))) {
+          B.keys[k] = 0;
+          removed++;
+          continue;
+        }
         constrained++;
         lo |= row[0];
         hi |= row[1];
       }
       if (constrained && !free) {
-        for (let v = 0; v < 32; v++) if (alive[v] && !((lo >>> v) & 1)) { alive[v] = 0; moved = true; removed++; }
-        if (alive[32] && !(hi & 1)) { alive[32] = 0; moved = true; removed++; }
+        for (let v = 0; v < 32; v++) if (alive[v] && !((lo >>> v) & 1)) { alive[v] = 0; removed++; }
+        if (alive[32] && !(hi & 1)) { alive[32] = 0; removed++; }
       }
     }
-    if (!moved) break;
+    for (const links of multiStat) {
+      const A = knowledge.get(links[0].attacker);
+      const B = knowledge.get(links[0].defender);
+      if (!A || !B || A.known || B.known || A.natures || B.natures) continue;
+      removed += applyLinkedBudget(A, B, links);
+    }
+    if (removed === before) break;
     for (const kn of knowledge.values()) tighten(kn);
   }
   return removed;

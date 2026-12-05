@@ -11,17 +11,17 @@
  *   npm run false -- --only fuzz:101
  *   npm run false -- --tier quick --views both@spectator --shard 0/8 --out <file>
  *   npm run false -- --resume            a file already started, continued
+ *   npm run false -- --oracle            bounded RNG enumeration for short fixtures
  *
  * A corner the link rejects is a pair the ranges still print and the hit's
  * damage table does not connect: proved, without another search. A pair the
  * link allows and the battle's own dice do not replay may still exist under
- * other dice, so it is counted apart and not removed. `--joints` is not a
- * flag here. `inferSpreads({ joints: 'final' })` is what applies the links
- * on the final reading; this command reports how many spreads that would
- * drop, and refuses the drop when it would remove a real spread.
+ * other dice, so it is counted apart and not removed. Inference applies the
+ * links on its final reading. This audit checks whether applying them again
+ * drops more spreads and checks every recorded link against the real spreads.
  *
  * Flags: --tier quick|recordings --only <id>[,<id>...] --views <v>[,<v>...]
- *        --shard <i>/<n> --out <file> --resume --samples <n>
+ *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle
  */
 
 import fs from 'fs';
@@ -35,6 +35,7 @@ import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/infer
 import { cloneKnowledge, containsSpread, fullEvs, spreadAt, spreadsLeft } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
+import { oracleCases } from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams } = require('pokemon-showdown');
@@ -283,9 +284,10 @@ function casesOf() {
 const outPath = arg('out');
 const resume = flag('resume');
 const samples = Number(arg('samples', '6'));
-const jobs = casesOf();
+const oracle = flag('oracle');
+const jobs = oracle ? [] : casesOf();
 let cases = [];
-if (resume && outPath && fs.existsSync(outPath)) {
+if (!oracle && resume && outPath && fs.existsSync(outPath)) {
   cases = JSON.parse(fs.readFileSync(outPath, 'utf8')).cases || [];
 }
 const seen = new Set(cases.map(c => `${c.id} ${c.view}`));
@@ -295,26 +297,41 @@ const save = () => {
   fs.writeFileSync(outPath, JSON.stringify({ cases }, null, 2));
 };
 
-for (const job of jobs) {
-  if (seen.has(`${job.id} ${job.view}`)) continue;
-  let row;
-  try {
-    row = await runCase(job.id, job.view, samples);
-  } catch (err) {
-    row = { ...job, error: String(err?.stack || err).split('\n')[0] };
-  }
-  cases.push(row);
+if (oracle) {
+  cases = await oracleCases();
   save();
-  const tail = row.error ? `ERROR ${row.error}`
-    : `events ${row.events}  corners ${row.cornersRejected}/${row.corners} rejected  seed-fail ${row.cornersReplayFail}  samples ${row.samplesRejected} rejected ${row.samplesReplayFail} seed-fail  removed ${row.removed}  real ${row.realKept ? 'kept' : 'LOST'}  link ${row.sound ? 'sound' : 'UNSOUND'}  ${row.seconds}s`;
-  console.log(`${row.complete === false ? 'GAVE UP' : row.complete ? 'PASS' : '----'}  ${row.id}  ${row.view}  ${tail}`);
-}
+  for (const row of cases) {
+    const count = (oracle, kept) => row.played.filter(p => p.oracle === oracle && p.kept === kept).length;
+    const unresolved = row.played.filter(p => p.oracle === 'unresolved').length;
+    const missed = count('matched', false);
+    console.log(`${row.id}: ${count('matched', true)} matches kept, ${missed} lost, `
+      + `${count('excluded', true)} exclusions still kept, ${count('excluded', false)} rejected, `
+      + `${unresolved} unresolved, inference CPU ${row.inferenceCpuMs} ms`);
+    if (row.projectionRegression) console.error(`${row.id}: expected a simulator exclusion outside the reported spreads`);
+    if (!row.complete || row.played[0].oracle !== 'matched' || missed || row.projectionRegression) process.exitCode = 1;
+  }
+} else {
+  for (const job of jobs) {
+    if (seen.has(`${job.id} ${job.view}`)) continue;
+    let row;
+    try {
+      row = await runCase(job.id, job.view, samples);
+    } catch (err) {
+      row = { ...job, error: String(err?.stack || err).split('\n')[0] };
+    }
+    cases.push(row);
+    save();
+    const tail = row.error ? `ERROR ${row.error}`
+      : `events ${row.events}  corners ${row.cornersRejected}/${row.corners} rejected  seed-fail ${row.cornersReplayFail}  samples ${row.samplesRejected} rejected ${row.samplesReplayFail} seed-fail  removed ${row.removed}  real ${row.realKept ? 'kept' : 'LOST'}  link ${row.sound ? 'sound' : 'UNSOUND'}  ${row.seconds}s`;
+    console.log(`${row.complete === false ? 'GAVE UP' : row.complete ? 'PASS' : '----'}  ${row.id}  ${row.view}  ${tail}`);
+  }
 
-const ok = cases.filter(c => !c.error);
-const sum = (f) => ok.reduce((t, c) => t + (f(c) || 0), 0);
-console.log(`cases ${cases.length}  corners rejected ${sum(c => c.cornersRejected)} of ${sum(c => c.corners)}  `
-  + `link-legal corners the true dice miss ${sum(c => c.cornersReplayFail)}  `
-  + `spreads the links would drop ${sum(c => c.removed)}  `
-  + `real spread lost ${ok.filter(c => c.realKept === false).length}  `
-  + `unsound link ${ok.filter(c => c.sound === false).length}`);
+  const ok = cases.filter(c => !c.error);
+  const sum = (f) => ok.reduce((t, c) => t + (f(c) || 0), 0);
+  console.log(`cases ${cases.length}  corners rejected ${sum(c => c.cornersRejected)} of ${sum(c => c.corners)}  `
+    + `link-legal corners the true dice miss ${sum(c => c.cornersReplayFail)}  `
+    + `spreads the links would drop ${sum(c => c.removed)}  `
+    + `real spread lost ${ok.filter(c => c.realKept === false).length}  `
+    + `unsound link ${ok.filter(c => c.sound === false).length}`);
+}
 if (outPath) console.log(path.resolve(outPath));
