@@ -246,9 +246,7 @@ function handOn(built, rolls, coupled = Infinity) {
 
 // ------------------------------------------------------ closed-sheet hypotheses
 
-const SILENT_ITEM_CACHE = new Map();
-const ITEM_MOD_HOOK = /^on(?:Modify(?:Atk|Def|SpA|SpD|Spe|Damage|Weight|Secondaries|Accuracy|CritRatio|Move)|SourceModifyAccuracy|BasePower|FractionalPriority|TryHeal|Effectiveness|(?:Maybe)?TrapPokemon)/;
-const ITEM_SELF_ANNOUNCE = /\b(?:useItem|eatItem)\s*\(|\bthis\.add\s*\(/;
+const FORMAT_ITEMS = new Map();
 const PASSIVE_ABILITY_EVENTS = new Set(['Start', 'SwitchIn', 'AnySwitchIn', 'Update', 'Residual', 'End', 'Weather']);
 const SEARCH_LIMITS = new Set([
   'probes', 'redrawProbes', 'variants', 'choiceRounds', 'backtracks', 'dieBacktracks',
@@ -256,6 +254,8 @@ const SEARCH_LIMITS = new Set([
 ]);
 
 const setsIllusion = (dex, abil) => /\.illusion\s*=/.test(String(dex.abilities.get(abil).onBeforeSwitchIn || ''));
+const couldDisguise = (dex, set) => setsIllusion(dex, set.ability)
+  || (set.boxes?.ability === 'assumed' && Object.values(dex.species.get(set.species).abilities || {}).some(a => setsIllusion(dex, a)));
 
 function cloneSetWithBoxes(set, patch = {}) {
   const moves = set?.boxes && !set.moves?.length && set.boxes.fallbackMove ? [set.boxes.fallbackMove] : [...(set.moves || [])];
@@ -309,7 +309,7 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts) {
       }
     }
   }
-  const { itemClause } = silentItemsForFormat(formatid);
+  const { itemClause } = formatItems(formatid);
   return baseSets.map((team, s) => {
     if (known?.[s] || !team.some(x => x?.boxes)) return team;
     const ruledOut = {};
@@ -339,43 +339,43 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts) {
   });
 }
 
-function silentItemsForFormat(formatid) {
-  if (SILENT_ITEM_CACHE.has(formatid)) return SILENT_ITEM_CACHE.get(formatid);
+/**
+ * Every item there is, the format's validator, and whether the format has an
+ * item clause. Which items a hidden set could hold is the validator's call, and
+ * which of those could have done something the log does not name is the
+ * simulator's (`probeCandidate`): nothing is decided from an item's source.
+ */
+function formatItems(formatid) {
+  if (FORMAT_ITEMS.has(formatid)) return FORMAT_ITEMS.get(formatid);
   const dex = Dex.forFormat(formatid);
-  const validator = new TeamValidator(formatid);
   const ruleTable = dex.formats.getRuleTable(dex.formats.get(formatid));
-  const itemClause = ruleTable.has('itemclause') || Boolean(ruleTable.valueRules?.has('itemclause'));
-  const blankSet = (s, item = '') => ({
-    name: s.name, species: s.name, item, ability: s.abilities[0] || '', moves: [], nature: 'Serious', evs: {}, ivs: {}, level: 50,
-  });
-  const legalSpecies = dex.species.all().filter(s => s.exists && !s.battleOnly && !validator.checkSpecies(blankSet(s), s, s, {}));
-  const modifiers = [];
-  const hasItemOnlyIds = new Set();
-  let inertSeen = false;
-  for (const item of dex.items.all()) {
-    if (!item.exists || item.megaStone || item.isBerry) continue;
-    if (!legalSpecies.some(s => !validator.checkItem(blankSet(s, item.name), item, {}))) continue;
-    const fns = [
-      ...Object.entries(item).filter(([, v]) => typeof v === 'function'),
-      ...Object.entries(item.condition || {}).filter(([, v]) => typeof v === 'function'),
-    ];
-    const hasModProp = [...Object.keys(item), ...Object.keys(item.condition || {})].some(k => ITEM_MOD_HOOK.test(k));
-    if (!fns.length && !hasModProp) {
-      if (!item.itemUser?.length) {
-        modifiers.push(item);
-        if (inertSeen) hasItemOnlyIds.add(item.id);
-        inertSeen = true;
-      }
-      continue;
-    }
-    const src = fns.map(([, fn]) => fn.toString()).join('\n');
-    if (ITEM_SELF_ANNOUNCE.test(src)) continue;
-    if (hasModProp) modifiers.push(item);
-  }
-  const out = { modifiers, hasItemOnlyIds, validator, itemClause };
-  SILENT_ITEM_CACHE.set(formatid, out);
+  const out = {
+    items: dex.items.all().filter(item => item.exists),
+    validator: new TeamValidator(formatid),
+    itemClause: ruleTable.has('itemclause') || Boolean(ruleTable.valueRules?.has('itemclause')),
+  };
+  FORMAT_ITEMS.set(formatid, out);
   return out;
 }
+
+/**
+ * How far a battle log matches the replay on one channel: the first turn
+ * whose lines differ and the line within it, or Infinity where none differ.
+ */
+function reachOf(rawLog, observed, channel) {
+  const view = extractChannelMessages(rawLog.join('\n'), [channel])[channel] || [];
+  const want = splitTurns(observed.filter(l => typeof l === 'string'));
+  const got = splitTurns(view.map(l => (l.startsWith('|t:|') ? '|t:|' : l)));
+  for (let t = 0; t < want.length; t++) {
+    const a = battleLines(want[t]).filter(l => l.split('|')[1] !== 'player');
+    const b = battleLines(got[t] || []).filter(l => l.split('|')[1] !== 'player');
+    for (let k = 0; k < Math.max(a.length, b.length); k++) {
+      if (a[k] !== b[k]) return { turn: t, index: k, expected: a[k], actual: b[k] };
+    }
+  }
+  return { turn: Infinity, index: Infinity };
+}
+const reachedFurther = (a, b) => (a.turn !== b.turn ? a.turn > b.turn : a.index > b.index);
 
 function tagsOfLine(line) {
   return Object.fromEntries(String(line || '').split('|').slice(2)
@@ -403,6 +403,9 @@ function announcedAbilityOf(diff, candSets, observed, formatid) {
   const team = candSets[s];
   const i = team ? team.findIndex(x => (x.name || x.species) === m[2]) : -1;
   if (i < 0 || team[i].boxes?.ability !== 'assumed' || toID(team[i].ability) !== toID(ability)) return null;
+  // On a side that may hold an Illusion user, the Pokemon the rebuild sent in
+  // may have been it in disguise, and then the one it showed never entered.
+  if (team.some(x => couldDisguise(dex, x))) return null;
   const handler = dex.abilities.get(ability);
   if (!handler.onStart && !handler.onSwitchIn) return null;
   const turn = splitTurns(observed.filter(l => typeof l === 'string'))[diff.turn] || [];
@@ -430,7 +433,6 @@ function snapPlain(o) {
 
 async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, observed, channel, sideIdx, monIdx, patch) {
   const dex = Dex.forFormat(formatid);
-  const { hasItemOnlyIds } = silentItemsForFormat(formatid);
   const isAbility = patch.ability !== undefined;
   const effectObj = isAbility ? dex.abilities.get(patch.ability) : dex.items.get(patch.item);
   const events = new Set();
@@ -641,32 +643,17 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   const unavailableChoice = chunks.some(c => c.includes('|error|[Unavailable choice]') || c.includes('|error|[Invalid choice]'));
   const prefixMatches = candLines.length <= baseBattleLines.length && candLines.every((l, k) => l === baseBattleLines[k]);
   const logChanged = candLines.length !== baseBattleLines.length || !prefixMatches;
-  if (logChanged && !(!isAbility && hasItemOnlyIds.has(effectObj.id) && !events.has('hasItem'))) {
+  if (logChanged) {
     acted = true;
     events.add('log');
   }
   let impossible = baseBuilt.report.complete && !(baseBuilt.report.hidden || []).length && unavailableChoice && prefixMatches;
-  if (isAbility && (effectObj.onStart || effectObj.onSwitchIn) && rawLog.length) {
-    const view = extractChannelMessages(rawLog.join('\n'), [channel])[channel] || [];
-    const wantTurns = splitTurns(observed.filter(l => typeof l === 'string'));
-    const gotTurns = splitTurns(view.map(l => (l.startsWith('|t:|') ? '|t:|' : l)));
-    for (let t = 0; t < Math.min(wantTurns.length, gotTurns.length); t++) {
-      const a = battleLines(wantTurns[t]).filter(l => l.split('|')[1] !== 'player');
-      const b = battleLines(gotTurns[t]).filter(l => l.split('|')[1] !== 'player');
-      let diffIdx = -1;
-      for (let k = 0; k < Math.max(a.length, b.length); k++) {
-        if (a[k] !== b[k]) { diffIdx = k; break; }
-      }
-      if (diffIdx >= 0) {
-        const testSets = cloneTeamsWithBoxes(candSets, (s, i) => (s === sideIdx && i === monIdx ? patch : {}));
-        if (announcedAbilityOf({ turn: t, expected: a[diffIdx], actual: b[diffIdx] }, testSets, observed, formatid)) {
-          impossible = true;
-        }
-        break;
-      }
-    }
+  const reach = rawLog.length ? reachOf(rawLog, observed, channel) : { turn: -1, index: -1 };
+  if (isAbility && (effectObj.onStart || effectObj.onSwitchIn) && reach.turn >= 0 && reach.turn < Infinity) {
+    const testSets = cloneTeamsWithBoxes(candSets, (s, i) => (s === sideIdx && i === monIdx ? patch : {}));
+    if (announcedAbilityOf(reach, testSets, observed, formatid)) impossible = true;
   }
-  return { acted: acted || calledRelevant, logChanged, events, calledEvents, allyQueries, impossible };
+  return { acted: acted || calledRelevant, logChanged, events, calledEvents, allyQueries, impossible, reach };
 }
 
 function speOnlyRedundant(best, probe, bestSets, s, i) {
@@ -706,24 +693,23 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
-  const { modifiers: silentItems, validator, itemClause } = silentItemsForFormat(formatid);
+  const { items: allItems, validator, itemClause } = formatItems(formatid);
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
 
   let currentSets = cloneTeamsWithBoxes(options.sets);
   const fielded = [];
   const ruled = new Map();
+  const closedSides = [];
   for (const [s, team] of currentSets.entries()) {
     if (known?.[s] || !team.some(x => x?.boxes)) continue;
+    closedSides.push(s);
     const side = `p${s + 1}`;
     for (const [i, set] of team.entries()) {
       if (!set?.boxes) continue;
       const key = `${s}:${i}`;
       const rSet = new Set((set.boxes.ruledOut || []).map(r => toID(r.ability)));
       ruled.set(key, rSet);
-      const sp = dex.species.get(set.species);
-      const canDisguise = setsIllusion(dex, set.ability)
-        || (set.boxes?.ability === 'assumed' && Object.values(sp.abilities || {}).some(a => setsIllusion(dex, a)));
-      const entered = canDisguise || lines.some((l) => {
+      const entered = couldDisguise(dex, set) || lines.some((l) => {
         const p = l.split('|');
         return ['switch', 'drag', 'replace'].includes(p[1]) && identSide(p[2]) === side
           && (identName(p[2]) === (set.name || set.species) || baseOf(p[3]?.split(',')[0]) === baseOf(set.species));
@@ -741,24 +727,23 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     return list.length ? list : [set.ability];
   };
 
+  // Every item the validator lets this Pokemon hold, none included: which of
+  // them could have acted unseen is for the probes to say.
+  const legalItems = new Map();
   const candidateItems = (s, i) => {
     const set = currentSets[s][i];
     if (set.boxes?.item !== 'assumed') return [set.item || ''];
     const sp = dex.species.get(set.species);
+    if (!legalItems.has(sp.id)) {
+      const blankMon = item => ({
+        name: sp.name, species: sp.name, item, ability: set.ability || sp.abilities[0] || '', moves: [], nature: 'Serious', evs: {}, ivs: {}, level: set.level || 50,
+      });
+      legalItems.set(sp.id, allItems.filter(item => !validator.checkItem(blankMon(item.name), item, {})).map(item => item.name));
+    }
     const taken = new Set(itemClause
       ? currentSets[s].filter((m, j) => j !== i && m.boxes?.item === 'read' && m.item).map(m => toID(m.item))
       : []);
-    const blankMon = item => ({
-      name: sp.name, species: sp.name, item, ability: set.ability || sp.abilities[0] || '', moves: [], nature: 'Serious', evs: {}, ivs: {}, level: set.level || 50,
-    });
-    const out = [''];
-    for (const item of silentItems) {
-      if (taken.has(item.id)) continue;
-      if (item.itemUser?.length && !item.itemUser.some(u => toID(u) === sp.id || toID(u) === toID(sp.baseSpecies))) continue;
-      if (validator.checkItem(blankMon(item.name), item, {})) continue;
-      out.push(item.name);
-    }
-    return out;
+    return ['', ...legalItems.get(sp.id).filter(item => !taken.has(toID(item)))];
   };
 
   const setsSig = candSets => fielded.map(({ s, i }) => `${s}:${i}:${toID(candSets[s][i].ability)}:${toID(candSets[s][i].item)}`).join('|');
@@ -797,8 +782,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     return ra[0] !== rb[0] ? ra[0] > rb[0] : ra[1] > rb[1];
   };
 
-  // Phase A: run baseline, stepping past any entry-announced abilities that the
-  // replay did not print, then hill-climbing active hypotheses if incomplete.
+  // Phase A: a set of items and abilities that rebuilds the log, to read the
+  // evidence on. Only where the search looks: nothing here narrows anything.
+  // It steps past every entry-announced ability the replay did not print, then
+  // climbs, each step trying the changes whose probe on the last rebuild's
+  // choices and dice gets at least as far through the replay as that rebuild,
+  // furthest first: an item or ability that prints what the replay does not
+  // earlier on is not where the rebuild gets past its line.
   let bestSets = currentSets;
   let best;
   for (;;) {
@@ -816,58 +806,55 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
   for (let step = 0; !best.complete && step < 4 && Date.now() < deadline; step++) {
     const baseLines = battleLines(best.built.rawLog || []);
+    const baseReach = reachOf(best.built.rawLog || [], observed, channel);
     const candidates = [];
     const coupled = [];
     const activeAbilsBySlot = new Map();
     const activeItemsBySlot = new Map();
+    const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.reach);
     for (const { s, i, key } of fielded) {
-      const abils = legalAbilities(s, i);
-      const actA = [bestSets[s][i].ability];
-      for (const a of abils) {
+      const actA = [];
+      for (const a of legalAbilities(s, i)) {
         if (toID(a) === toID(bestSets[s][i].ability)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { ability: a });
         if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
-        if (pr.acted) {
+        if (promising(pr)) {
           actA.push(a);
-          candidates.push(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})));
+          candidates.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         }
         for (const q of pr.allyQueries) {
-          const allyAbils = legalAbilities(s, q.allyIndex);
-          const match = allyAbils.find(x => toID(x) === q.abilityId);
+          const match = legalAbilities(s, q.allyIndex).find(x => toID(x) === q.abilityId);
           if (match && toID(match) !== toID(bestSets[s][q.allyIndex].ability)) {
-            coupled.push(cloneTeamsWithBoxes(bestSets, (cs, ci) => (
+            coupled.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (
               cs === s && ci === i ? { ability: a } : cs === s && ci === q.allyIndex ? { ability: match } : {}
-            )));
+            )) });
           }
         }
       }
       activeAbilsBySlot.set(key, actA);
-      const actI = [bestSets[s][i].item || ''];
+      const actI = [];
       for (const item of candidateItems(s, i)) {
         if (toID(item) === toID(bestSets[s][i].item)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item });
-        if (!pr.impossible && pr.acted) {
+        if (promising(pr)) {
           actI.push(item);
-          candidates.push(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item } : {})));
+          candidates.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item } : {})) });
         }
       }
       activeItemsBySlot.set(key, actI);
     }
     candidates.push(...coupled);
     for (const { s, i, key } of fielded) {
-      const actA = activeAbilsBySlot.get(key) || [];
-      const actI = activeItemsBySlot.get(key) || [];
-      if (actA.length > 1 && actI.length > 1) {
-        for (const a of actA.slice(1)) {
-          for (const item of actI.slice(1)) {
-            candidates.push(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a, item } : {})));
-          }
+      for (const a of activeAbilsBySlot.get(key) || []) {
+        for (const item of activeItemsBySlot.get(key) || []) {
+          candidates.push({ reach: baseReach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a, item } : {})) });
         }
       }
     }
+    candidates.sort((x, y) => (reachedFurther(x.reach, y.reach) ? -1 : reachedFurther(y.reach, x.reach) ? 1 : 0));
     let nextBest = null;
     let nextSets = null;
-    for (const cand of candidates) {
+    for (const { cand } of candidates) {
       if (Date.now() >= deadline) break;
       const tried = await runHypothesis(cand);
       if (tried.ruledOutAbility) continue;
@@ -885,105 +872,21 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     if (furtherReach(full, best)) best = full;
   }
 
-  // Phase B: probe active abilities and items on the best scaffold, then union
-  // surviving spreads across all consistent hypotheses.
-  const baseLines = battleLines(best.built.rawLog || []);
-  const queue = [];
-  const seenQueue = new Set([setsSig(bestSets)]);
-  const enqueue = (cand) => {
-    const sig = setsSig(cand);
-    if (seenQueue.has(sig)) return;
-    seenQueue.add(sig);
-    queue.push(cand);
-  };
-
-  const CHANCE_ONLY_EVENTS = new Set(['ModifyAccuracy', 'SourceModifyAccuracy', 'ModifyCritRatio']);
-  const isNonChanceProbe = pr => pr.logChanged
-    || [...pr.events, ...(pr.calledEvents || [])].some(ev => !CHANCE_ONLY_EVENTS.has(ev));
-  const activeBySide = [[], []];
-  const cappedPairSlots = [];
-
-  for (const { s, i, key } of fielded) {
-    const actA = [bestSets[s][i].ability];
-    const statModA = new Set([toID(bestSets[s][i].ability)]);
-    for (const a of legalAbilities(s, i)) {
-      if (toID(a) === toID(bestSets[s][i].ability)) continue;
-      const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { ability: a });
-      if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
-      for (const q of pr.allyQueries) {
-        const match = legalAbilities(s, q.allyIndex).find(x => toID(x) === q.abilityId);
-        if (match) {
-          enqueue(cloneTeamsWithBoxes(bestSets, (cs, ci) => (
-            cs === s && ci === i ? { ability: a } : cs === s && ci === q.allyIndex ? { ability: match } : {}
-          )));
-        }
-      }
-      if (pr.acted && !speOnlyRedundant(best, pr, bestSets, s, i)) {
-        actA.push(a);
-        if (isNonChanceProbe(pr)) statModA.add(toID(a));
-      }
-    }
-    const actI = [bestSets[s][i].item || ''];
-    const statModI = new Set([toID(bestSets[s][i].item || '')]);
-    for (const item of candidateItems(s, i)) {
-      if (toID(item) === toID(bestSets[s][i].item)) continue;
-      if (item === '') { actI.push(''); statModI.add(''); continue; }
-      const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item });
-      if (!pr.impossible && pr.acted && !speOnlyRedundant(best, pr, bestSets, s, i)) {
-        actI.push(item);
-        if (isNonChanceProbe(pr)) statModI.add(toID(item));
-      }
-    }
-    const nonBase = [];
-    for (const a of actA) {
-      for (const item of actI) {
-        enqueue(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a, item } : {})));
-        if (toID(a) !== toID(actA[0]) || toID(item) !== toID(actI[0])) {
-          const changedA = toID(a) !== toID(actA[0]);
-          const changedI = toID(item) !== toID(actI[0]);
-          const statMod = (changedA && statModA.has(toID(a))) || (changedI && statModI.has(toID(item)));
-          nonBase.push({ ability: a, item, statMod });
-        }
-      }
-    }
-    if (nonBase.length) activeBySide[s]?.push({ s, i, nonBase });
-  }
-
-  const PAIR_CAP = 32 * budgetScale;
-  for (const s of [0, 1]) {
-    const slots = activeBySide[s] || [];
-    if (slots.length === 2) {
-      const [slotA, slotB] = slots;
-      const crossCands = [];
-      for (const pA of slotA.nonBase) {
-        for (const pB of slotB.nonBase) {
-          if (itemClause && pA.item && pB.item && toID(pA.item) === toID(pB.item)) continue;
-          crossCands.push({
-            prio: Number(pA.statMod) + Number(pB.statMod),
-            cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (
-              cs === s && ci === slotA.i ? { ability: pA.ability, item: pA.item }
-                : cs === s && ci === slotB.i ? { ability: pB.ability, item: pB.item }
-                  : {}
-            )),
-          });
-        }
-      }
-      crossCands.sort((x, y) => y.prio - x.prio);
-      for (const { cand } of crossCands.slice(0, PAIR_CAP)) enqueue(cand);
-      if (crossCands.length > PAIR_CAP) cappedPairSlots.push(slotA, slotB);
-    }
-  }
-
-  const sharedPins = best.complete && best.built?.pins ? {
-    subs: { ...best.built.pins.subs },
-    turns: { ...best.built.pins.turns },
-    variants: [...(best.built.pins.variants || [])],
-  } : null;
-
-  const uniteIntoBest = (fromKn) => {
-    for (const [s, team] of bestSets.entries()) {
-      if (known?.[s]) continue;
-      for (let i = 0; i < team.length; i++) {
+  // Phase B: what the rebuild's evidence left holds under its own items and
+  // abilities only. Every other item and ability the simulator shows doing
+  // something on that rebuild (`probeCandidate`) is a reading of its own, and
+  // one the simulator never consulted there plays the battle as the rebuild's
+  // does. A set changed in several Pokemon at once is not the sum of the sets
+  // changed in one: a Pokemon's spreads hang on its teammates' items and
+  // abilities through the hits, boosts and speed orders they share. So every
+  // combination is inferred and each Pokemon keeps what any of them left that
+  // the simulator did not prove impossible; with more combinations than
+  // PRODUCT_CAP, nothing is narrowed and every Pokemon of a closed side keeps
+  // every spread and nature. A rebuild that did not reproduce the log was
+  // probed only as far as it got, so nothing is narrowed then either.
+  const unite = (fromKn) => {
+    for (const s of closedSides) {
+      for (let i = 0; i < bestSets[s].length; i++) {
         const id = `p${s + 1}:${i}`;
         const kn = best.knowledge.get(id);
         const other = fromKn.get(id);
@@ -993,60 +896,95 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
     }
   };
-
   const isImpossibleKn = knMap => [...knMap.values()].some(kn => !kn.known && !kn.keys.includes(1));
-  for (const cand of queue) {
-    if (Date.now() >= deadline) {
-      limits.add('deadline');
-      uniteIntoBest(blank);
-      break;
-    }
-    let variant = await runHypothesis(cand, {
-      ...(sharedPins ? { initialPins: sharedPins } : {}),
-      ...(best.complete && best.picks ? { initialPicks: best.picks } : {}),
-    });
-    if (variant.ruledOutAbility || isImpossibleKn(variant.knowledge)) continue;
-    if (!variant.complete && variant.limits.some(l => SEARCH_LIMITS.has(l)) && !wide && start === 'default' && Date.now() < deadline) {
-      variant = await runHypothesis(cand, { noRestarts: false });
-      if (variant.ruledOutAbility || isImpossibleKn(variant.knowledge)) continue;
-    }
-    if (variant.complete) {
-      if (!best.complete) {
-        uniteKnowledgeMap(variant.knowledge, best.knowledge, known, bestSets);
-        best = variant;
-        bestSets = cand;
-      } else {
-        uniteIntoBest(variant.knowledge);
-      }
-    } else if (!best.complete) {
-      uniteIntoBest(variant.knowledge);
-    } else if (variant.limits.some(l => SEARCH_LIMITS.has(l))) {
-      uniteIntoBest(variant.knowledge);
-      for (const { s, i } of fielded) {
-        if (toID(cand[s][i].ability) !== toID(bestSets[s][i].ability)
-          || toID(cand[s][i].item) !== toID(bestSets[s][i].item)) {
-          const id = `p${s + 1}:${i}`;
-          const kn = best.knowledge.get(id);
-          const bkn = blank.get(id);
-          if (kn && bkn) {
-            uniteKnowledge(kn, bkn);
-            tighten(kn);
-          }
+  const PRODUCT_CAP = 16 * budgetScale;
+  const slots = [];
+  // The combinations so far: once past the cap, the slots left need no probe.
+  let size = 1;
+  if (best.complete) {
+    const baseLines = battleLines(best.built.rawLog || []);
+    const asked = new Map();
+    // The readings of one box: the rebuild's own value, every other the
+    // simulator shows acting on the rebuild, and, where the rebuild's own
+    // value acted, one that did not, which stands for every one that did not:
+    // a probe watches the value it puts in, so it sees nothing of what the
+    // value it takes out was doing.
+    const readingsOf = async (s, i, key, kind, own, values) => {
+      const probe = value => probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { [kind]: value });
+      const counts = pr => pr.acted && !speOnlyRedundant(best, pr, bestSets, s, i);
+      const out = [own];
+      let idle = null;
+      for (const value of values) {
+        if (toID(value) === toID(own)) continue;
+        const pr = await probe(value);
+        if (pr.impossible) {
+          if (kind === 'ability') ruled.get(key)?.add(toID(value));
+          continue;
         }
+        for (const q of pr.allyQueries) {
+          const k = `${s}:${q.allyIndex}`;
+          if (!asked.has(k)) asked.set(k, new Set());
+          asked.get(k).add(q.abilityId);
+        }
+        if (counts(pr)) out.push(value);
+        else idle ??= value;
+      }
+      if (idle !== null && own && counts(await probe(own))) out.push(idle);
+      return out;
+    };
+    for (const { s, i, key } of fielded) {
+      if (size - 1 > PRODUCT_CAP) break;
+      const actA = await readingsOf(s, i, key, 'ability', bestSets[s][i].ability, legalAbilities(s, i));
+      const actI = await readingsOf(s, i, key, 'item', bestSets[s][i].item || '', candidateItems(s, i));
+      slots.push({ s, i, key, actA, actI });
+      size *= actA.length * actI.length;
+    }
+    // An ability a teammate's handler asked about is a reading of its own.
+    for (const slot of slots) {
+      for (const id of asked.get(slot.key) || []) {
+        const match = legalAbilities(slot.s, slot.i).find(x => toID(x) === id);
+        if (match && !slot.actA.some(a => toID(a) === id)) slot.actA.push(match);
       }
     }
   }
-
-  if (cappedPairSlots.length) {
-    limits.add('searches');
-    for (const { s, i } of cappedPairSlots) {
-      const id = `p${s + 1}:${i}`;
-      const kn = best.knowledge.get(id);
-      const bkn = blank.get(id);
-      if (kn && bkn) {
-        uniteKnowledge(kn, bkn);
-        tighten(kn);
+  const combos = slots.map(({ actA, actI }) => actA.flatMap(ability => actI.map(item => ({ ability, item }))));
+  size = combos.reduce((n, c) => n * c.length, 1);
+  if (!best.complete || size - 1 > PRODUCT_CAP) {
+    if (best.complete) limits.add('searches');
+    unite(blank);
+  } else {
+    const sharedPins = best.built?.pins ? {
+      subs: { ...best.built.pins.subs },
+      turns: { ...best.built.pins.turns },
+      variants: [...(best.built.pins.variants || [])],
+    } : null;
+    for (let n = 1; n < size; n++) {
+      if (Date.now() >= deadline) {
+        limits.add('deadline');
+        unite(blank);
+        break;
       }
+      let rest = n;
+      const pick = combos.map((c) => { const k = rest % c.length; rest = Math.floor(rest / c.length); return c[k]; });
+      const items = new Map();
+      const clash = itemClause && slots.some(({ s }, k) => {
+        const item = toID(pick[k].item);
+        if (!item) return false;
+        if (items.has(`${s}:${item}`)) return true;
+        items.set(`${s}:${item}`, true);
+        return false;
+      });
+      if (clash || slots.some(({ key }, k) => ruled.get(key)?.has(toID(pick[k].ability)))) continue;
+      const cand = cloneTeamsWithBoxes(bestSets, (cs, ci) => {
+        const k = slots.findIndex(x => x.s === cs && x.i === ci);
+        return k >= 0 ? pick[k] : {};
+      });
+      const variant = await runHypothesis(cand, {
+        ...(sharedPins ? { initialPins: sharedPins } : {}),
+        ...(best.picks ? { initialPicks: best.picks } : {}),
+      });
+      if (variant.ruledOutAbility || isImpossibleKn(variant.knowledge)) continue;
+      unite(variant.knowledge);
     }
   }
 
@@ -1069,20 +1007,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     lost,
     limits: [...limits].sort(),
   });
-}
-
-function uniteKnowledgeMap(targetMap, otherMap, known, sets) {
-  for (const [s, team] of sets.entries()) {
-    if (known?.[s]) continue;
-    for (let i = 0; i < team.length; i++) {
-      const id = `p${s + 1}:${i}`;
-      const kn = targetMap.get(id);
-      const other = otherMap.get(id);
-      if (!kn || !other) continue;
-      uniteKnowledge(kn, other);
-      tighten(kn);
-    }
-  }
 }
 
 /**
