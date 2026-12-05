@@ -46,6 +46,15 @@ export function linksAllow(index, spreads) {
 
 const firstValue = (lo, hi) => lo ? 31 - Math.clz32(lo & -lo) : hi ? 32 : Infinity;
 
+function retainValues(alive, lo, hi) {
+  let removed = 0;
+  for (let v = 0; v < 32; v++) {
+    if (alive[v] && !((lo >>> v) & 1)) { alive[v] = 0; removed++; }
+  }
+  if (alive[32] && !(hi & 1)) { alive[32] = 0; removed++; }
+  return removed;
+}
+
 /** A defender key needs one attacker that fits all its links in the same budget. */
 function applyLinkedBudget(A, B, links) {
   const values = FLAT.map(s => aliveOf(A.dom[s]));
@@ -76,6 +85,26 @@ function applyLinkedBudget(A, B, links) {
         costs[k] += extra;
       }
     }
+  }
+  // A larger value of one stat must fit beside the minima of the other
+  // stats for at least one key. Unrecorded rows use the full stat domain.
+  for (const { i, byKey } of linked) {
+    const [domainLo, domainHi] = domains[i];
+    let supportedLo = 0;
+    let supportedHi = 0;
+    for (let k = 0; k < B.keys.length; k++) {
+      if (!B.keys[k]) continue;
+      const row = byKey.get(k);
+      const lo = row ? domainLo & row[0] : domainLo;
+      const hi = row ? domainHi & row[1] : domainHi;
+      if (!(lo | hi)) continue;
+      const cap = bound - costs[k] + firstValue(lo, hi);
+      if (cap >= 32) supportedHi |= hi;
+      const mask = cap >= 31 ? -1 : cap >= 0 ? (1 << (cap + 1)) - 1 : 0;
+      supportedLo |= lo & mask;
+      if ((supportedLo >>> 0) === domainLo && supportedHi === domainHi) break;
+    }
+    removed += retainValues(A.dom[FLAT[i]], supportedLo, supportedHi);
   }
   return removed;
 }
@@ -124,10 +153,7 @@ export function applyJoints(knowledge, joints) {
         lo |= row[0];
         hi |= row[1];
       }
-      if (constrained && !free) {
-        for (let v = 0; v < 32; v++) if (alive[v] && !((lo >>> v) & 1)) { alive[v] = 0; removed++; }
-        if (alive[32] && !(hi & 1)) { alive[32] = 0; removed++; }
-      }
+      if (constrained && !free) removed += retainValues(alive, lo, hi);
     }
     for (const links of multiStat) {
       const A = knowledge.get(links[0].attacker);
