@@ -1,5 +1,5 @@
 {
- "commit": "cbc471eb7c5a",
+ "commit": "53109957fb2c",
  "pool": "1e0b71cf750545f5",
  "usage": "52468dff24156b2b",
  "counts": {
@@ -18,19 +18,19 @@
    "REMOVED": 0
   },
   "exactShare": 0.009812579727210283,
-  "medianLog10Spreads": 7.5661290748755965,
-  "probes": 1076851,
+  "medianLog10Spreads": 7.565457746236988,
+  "probes": 1076653,
   "rebuilds": 8533,
   "passes": 44366,
-  "events": 977615039,
-  "cpu": 12818.360000000004,
+  "events": 980857499,
+  "cpu": 14525.500000000011,
   "broken": 0,
   "brokenCases": 0,
   "seconds": {
    "median": 4.9,
-   "p95": 42,
-   "p99": 72.4,
-   "max": 115.7
+   "p95": 65.1,
+   "p99": 137.9,
+   "max": 294.4
   },
   "perCase": {
    "probes": {
@@ -52,10 +52,10 @@
     "max": 26
    },
    "events": {
-    "median": 453164,
+    "median": 455555,
     "p95": 2124732,
-    "p99": 3984325,
-    "max": 18456297
+    "p99": 3989266,
+    "max": 18461493
    }
   },
   "ranked": 2330,
@@ -85,7 +85,7 @@
   "fuzz:1001 p1@p2": {
    "result": "PASS",
    "battle": "9c6576efec484698",
-   "events": 340000,
+   "events": 350000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 495205,
@@ -188,7 +188,7 @@
   "fuzz:1005 p2@p1": {
    "result": "PASS",
    "battle": "614c704ec19ac7a9",
-   "events": 960000,
+   "events": 970000,
    "spreads": {
     "p2:0": 37893599,
     "p2:1": 136663185,
@@ -201,7 +201,7 @@
   "fuzz:1007 both@spectator": {
    "result": "PASS",
    "battle": "d7f7f7415c585150",
-   "events": 1100000,
+   "events": 1200000,
    "spreads": {
     "p1:0": 17911710,
     "p1:1": 136663185,
@@ -233,7 +233,7 @@
   "fuzz:1007 p2@p1": {
    "result": "PASS",
    "battle": "d7f7f7415c585150",
-   "events": 460000,
+   "events": 470000,
    "spreads": {
     "p2:0": 692634,
     "p2:1": 136663185,
@@ -278,7 +278,7 @@
   "fuzz:1008 p2@p1": {
    "result": "PASS",
    "battle": "74c7c48be843111b",
-   "events": 620000,
+   "events": 630000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -291,7 +291,7 @@
   "fuzz:1009 both@spectator": {
    "result": "PASS",
    "battle": "73e9609285a9de7b",
-   "events": 710000,
+   "events": 720000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 24067418,
@@ -355,7 +355,7 @@
   "fuzz:101 p1@p2": {
    "result": "PASS",
    "battle": "0f0cc8dbdf6ce1e5",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -445,7 +445,7 @@
   "fuzz:1013 p1@p2": {
    "result": "PASS",
    "battle": "a95e7cd715386336",
-   "events": 970000,
+   "events": 980000,
    "spreads": {
     "p1:0": 8586972,
     "p1:1": 136663185,
@@ -638,7 +638,7 @@
   "fuzz:103 p2@p1": {
    "result": "PASS",
    "battle": "8b928aff4708ee3e",
-   "events": 130000,
+   "events": 140000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 130567564,
@@ -670,7 +670,7 @@
   "fuzz:104 p1@p2": {
    "result": "PASS",
    "battle": "939b666475cb4040",
-   "events": 920000,
+   "events": 930000,
    "spreads": {
     "p1:0": 33143707,
     "p1:1": 7063781,
@@ -760,7 +760,7 @@
   "fuzz:1042 p1@p2": {
    "result": "PASS",
    "battle": "dd6fe13c3700970b",
-   "events": 640000,
+   "events": 650000,
    "spreads": {
     "p1:0": 16909730,
     "p1:1": 136663185,
@@ -805,7 +805,7 @@
   "fuzz:1043 p1@p2": {
    "result": "PASS",
    "battle": "318a2b2df31481df",
-   "events": 410000,
+   "events": 420000,
    "spreads": {
     "p1:0": 329955,
     "p1:1": 136663185,
@@ -850,7 +850,7 @@
   "fuzz:105 p1@p2": {
    "result": "PASS",
    "battle": "f05c8048e74ea62f",
-   "events": 250000,
+   "events": 260000,
    "spreads": {
     "p1:0": 2434846,
     "p1:1": 136663185,
@@ -863,7 +863,7 @@
   "fuzz:105 p2@p1": {
    "result": "PASS",
    "battle": "f05c8048e74ea62f",
-   "events": 330000,
+   "events": 340000,
    "spreads": {
     "p2:0": 34096589,
     "p2:1": 136663185,
@@ -908,7 +908,7 @@
   "fuzz:1054 p2@p1": {
    "result": "PASS",
    "battle": "2de65c8a7f63916c",
-   "events": 410000,
+   "events": 420000,
    "spreads": {
     "p2:0": 6347930,
     "p2:1": 304589,
@@ -985,7 +985,7 @@
   "fuzz:1061 p1@p2": {
    "result": "PASS",
    "battle": "2825cd1be5a4391a",
-   "events": 460000,
+   "events": 470000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -1043,7 +1043,7 @@
   "fuzz:107 p2@p1": {
    "result": "PASS",
    "battle": "a2e198e14af0d7d0",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p2:0": 91654532,
     "p2:1": 53984568,
@@ -1075,7 +1075,7 @@
   "fuzz:1070 p1@p2": {
    "result": "PASS",
    "battle": "83f34923fde4fb82",
-   "events": 390000,
+   "events": 400000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 13761543,
@@ -1088,7 +1088,7 @@
   "fuzz:1070 p2@p1": {
    "result": "PASS",
    "battle": "83f34923fde4fb82",
-   "events": 240000,
+   "events": 250000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 5406789,
@@ -1165,7 +1165,7 @@
   "fuzz:1086 p1@p2": {
    "result": "PASS",
    "battle": "1b867a5939c4c0d9",
-   "events": 530000,
+   "events": 540000,
    "spreads": {
     "p1:0": 38293157,
     "p1:1": 136663185,
@@ -1191,7 +1191,7 @@
   "fuzz:109 both@spectator": {
    "result": "PASS",
    "battle": "aec666504cc82316",
-   "events": 660000,
+   "events": 670000,
    "spreads": {
     "p1:0": 128596009,
     "p1:1": 136663185,
@@ -1300,7 +1300,7 @@
   "fuzz:111 p1@p2": {
    "result": "PASS",
    "battle": "30b463b17c75e1d0",
-   "events": 970000,
+   "events": 980000,
    "spreads": {
     "p1:0": 4950502,
     "p1:1": 34990521,
@@ -1390,7 +1390,7 @@
   "fuzz:113 p1@p2": {
    "result": "PASS",
    "battle": "d3e3499fa44bec96",
-   "events": 660000,
+   "events": 670000,
    "spreads": {
     "p1:0": 49753884,
     "p1:1": 7155130,
@@ -1493,7 +1493,7 @@
   "fuzz:115 p2@p1": {
    "result": "PASS",
    "battle": "5d36372e7827879a",
-   "events": 310000,
+   "events": 320000,
    "spreads": {
     "p2:0": 14348223,
     "p2:1": 44277580,
@@ -1583,7 +1583,7 @@
   "fuzz:117 p2@p1": {
    "result": "PASS",
    "battle": "9fea7705f9606f1f",
-   "events": 380000,
+   "events": 390000,
    "spreads": {
     "p2:0": 8866670,
     "p2:1": 6456459,
@@ -1660,7 +1660,7 @@
   "fuzz:119 p1@p2": {
    "result": "PASS",
    "battle": "7ecb24fb0d55261e",
-   "events": 440000,
+   "events": 450000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 2973608,
@@ -1795,7 +1795,7 @@
   "fuzz:122 p1@p2": {
    "result": "PASS",
    "battle": "36bc58e77db65b90",
-   "events": 370000,
+   "events": 380000,
    "spreads": {
     "p1:0": 2932293,
     "p1:1": 114369958,
@@ -1930,7 +1930,7 @@
   "fuzz:125 p1@p2": {
    "result": "PASS",
    "battle": "c78f733af9b4b993",
-   "events": 200000,
+   "events": 210000,
    "spreads": {
     "p1:0": 7163302,
     "p1:1": 83456309,
@@ -1943,7 +1943,7 @@
   "fuzz:125 p2@p1": {
    "result": "PASS",
    "battle": "c78f733af9b4b993",
-   "events": 420000,
+   "events": 430000,
    "spreads": {
     "p2:0": 4402415,
     "p2:1": 25046431,
@@ -2020,7 +2020,7 @@
   "fuzz:127 p1@p2": {
    "result": "PASS",
    "battle": "382fe530506b5f03",
-   "events": 520000,
+   "events": 530000,
    "spreads": {
     "p1:0": 583354,
     "p1:1": 45788104,
@@ -2033,7 +2033,7 @@
   "fuzz:127 p2@p1": {
    "result": "PASS",
    "battle": "382fe530506b5f03",
-   "events": 700000,
+   "events": 710000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 12630482,
@@ -2091,7 +2091,7 @@
   "fuzz:129 both@spectator": {
    "result": "PASS",
    "battle": "27bcd2b9840e1fca",
-   "events": 1000000,
+   "events": 1100000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -2110,7 +2110,7 @@
   "fuzz:129 p1@p2": {
    "result": "PASS",
    "battle": "27bcd2b9840e1fca",
-   "events": 510000,
+   "events": 520000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -2155,7 +2155,7 @@
   "fuzz:130 p1@p2": {
    "result": "PASS",
    "battle": "13f19b13a99bec29",
-   "events": 520000,
+   "events": 530000,
    "spreads": {
     "p1:0": 30187641,
     "p1:1": 5429248,
@@ -2185,7 +2185,7 @@
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 96338830,
-    "p1:2": 2701131,
+    "p1:2": 2698920,
     "p1:3": 52191196,
     "p1:4": 136663185,
     "p1:5": 36378598,
@@ -2200,7 +2200,7 @@
   "fuzz:131 p1@p2": {
    "result": "PASS",
    "battle": "52016e4a078eee2c",
-   "events": 730000,
+   "events": 740000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 15136376,
@@ -2245,7 +2245,7 @@
   "fuzz:132 p1@p2": {
    "result": "PASS",
    "battle": "e0fddd3f28b92125",
-   "events": 220000,
+   "events": 230000,
    "spreads": {
     "p1:0": 10747478,
     "p1:1": 136663185,
@@ -2380,7 +2380,7 @@
   "fuzz:135 p1@p2": {
    "result": "PASS",
    "battle": "6c8f80e8b84e0b75",
-   "events": 450000,
+   "events": 460000,
    "spreads": {
     "p1:0": 27064103,
     "p1:1": 17718852,
@@ -2470,7 +2470,7 @@
   "fuzz:137 p1@p2": {
    "result": "PASS",
    "battle": "2f9f33f5c29187de",
-   "events": 740000,
+   "events": 750000,
    "spreads": {
     "p1:0": 8254680,
     "p1:1": 18449256,
@@ -2541,9 +2541,9 @@
   "fuzz:139 both@spectator": {
    "result": "PASS",
    "battle": "7067d6cc9d59cac4",
-   "events": 590000,
+   "events": 600000,
    "spreads": {
-    "p1:0": 86607767,
+    "p1:0": 80561709,
     "p1:1": 136663185,
     "p1:2": 109486248,
     "p1:3": 101559961,
@@ -2560,7 +2560,7 @@
   "fuzz:139 p1@p2": {
    "result": "PASS",
    "battle": "7067d6cc9d59cac4",
-   "events": 350000,
+   "events": 360000,
    "spreads": {
     "p1:0": 10483386,
     "p1:1": 136663185,
@@ -2573,7 +2573,7 @@
   "fuzz:139 p2@p1": {
    "result": "PASS",
    "battle": "7067d6cc9d59cac4",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p2:0": 80826384,
     "p2:1": 136663185,
@@ -2633,14 +2633,14 @@
    "battle": "82acd55a6258f7c4",
    "events": 4100000,
    "spreads": {
-    "p1:0": 11130774,
+    "p1:0": 10174164,
     "p1:1": 136663185,
     "p1:2": 54824105,
     "p1:3": 24421258,
     "p1:4": 214200,
     "p1:5": 136663185,
     "p2:0": 136663185,
-    "p2:1": 62229755,
+    "p2:1": 62105199,
     "p2:2": 55440423,
     "p2:3": 136663185,
     "p2:4": 52910556,
@@ -2663,7 +2663,7 @@
   "fuzz:141 p2@p1": {
    "result": "PASS",
    "battle": "82acd55a6258f7c4",
-   "events": 750000,
+   "events": 760000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 24345360,
@@ -2695,7 +2695,7 @@
   "fuzz:142 p1@p2": {
    "result": "PASS",
    "battle": "ed1c5dfa60c95f72",
-   "events": 660000,
+   "events": 670000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 25610765,
@@ -2708,7 +2708,7 @@
   "fuzz:142 p2@p1": {
    "result": "PASS",
    "battle": "ed1c5dfa60c95f72",
-   "events": 470000,
+   "events": 480000,
    "spreads": {
     "p2:0": 6070551,
     "p2:1": 136663185,
@@ -2965,7 +2965,7 @@
   "fuzz:148 p1@p2": {
    "result": "PASS",
    "battle": "44a9c847fa663120",
-   "events": 410000,
+   "events": 420000,
    "spreads": {
     "p1:0": 6857326,
     "p1:1": 11638321,
@@ -3136,7 +3136,7 @@
     "p1:5": 62352240,
     "p2:0": 136663185,
     "p2:1": 42099009,
-    "p2:2": 83887756,
+    "p2:2": 75267773,
     "p2:3": 136663185,
     "p2:4": 120096518,
     "p2:5": 9955290
@@ -3145,7 +3145,7 @@
   "fuzz:152 p1@p2": {
    "result": "PASS",
    "battle": "58ca46b3b6c41fd0",
-   "events": 260000,
+   "events": 270000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 37213625,
@@ -3158,7 +3158,7 @@
   "fuzz:152 p2@p1": {
    "result": "PASS",
    "battle": "58ca46b3b6c41fd0",
-   "events": 450000,
+   "events": 460000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 30025819,
@@ -3203,7 +3203,7 @@
   "fuzz:153 p2@p1": {
    "result": "PASS",
    "battle": "7798d5a961696baa",
-   "events": 350000,
+   "events": 360000,
    "spreads": {
     "p2:0": 5399051,
     "p2:1": 2367331,
@@ -3227,7 +3227,7 @@
     "p2:0": 136663185,
     "p2:1": 136663185,
     "p2:2": 92861341,
-    "p2:3": 55463058,
+    "p2:3": 55271983,
     "p2:4": 15519376,
     "p2:5": 58707284
    }
@@ -3235,7 +3235,7 @@
   "fuzz:154 p1@p2": {
    "result": "PASS",
    "battle": "1ebcf1b6b4c8bb4e",
-   "events": 450000,
+   "events": 460000,
    "spreads": {
     "p1:0": 71014233,
     "p1:1": 15404030,
@@ -3261,7 +3261,7 @@
   "fuzz:155 both@spectator": {
    "result": "PASS",
    "battle": "17317c72796b258a",
-   "events": 910000,
+   "events": 920000,
    "spreads": {
     "p1:0": 39830289,
     "p1:1": 136663185,
@@ -3306,7 +3306,7 @@
   "fuzz:156 both@spectator": {
    "result": "PASS",
    "battle": "e32cdcb52c7a9722",
-   "events": 1200000,
+   "events": 1300000,
    "spreads": {
     "p1:0": 61714028,
     "p1:1": 88043875,
@@ -3415,7 +3415,7 @@
   "fuzz:158 p1@p2": {
    "result": "PASS",
    "battle": "b95c48528a7c1273",
-   "events": 530000,
+   "events": 540000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 7976366,
@@ -3428,7 +3428,7 @@
   "fuzz:158 p2@p1": {
    "result": "PASS",
    "battle": "b95c48528a7c1273",
-   "events": 620000,
+   "events": 630000,
    "spreads": {
     "p2:0": 2486079,
     "p2:1": 10320333,
@@ -3460,7 +3460,7 @@
   "fuzz:159 p1@p2": {
    "result": "PASS",
    "battle": "5a91e906ceadd829",
-   "events": 440000,
+   "events": 450000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 16052807,
@@ -3473,7 +3473,7 @@
   "fuzz:159 p2@p1": {
    "result": "PASS",
    "battle": "5a91e906ceadd829",
-   "events": 380000,
+   "events": 390000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 22054957,
@@ -3497,7 +3497,7 @@
     "p2:0": 101797640,
     "p2:1": 136663185,
     "p2:2": 7109921,
-    "p2:3": 26132253,
+    "p2:3": 18307316,
     "p2:4": 136663185,
     "p2:5": 136663185
    }
@@ -3550,7 +3550,7 @@
   "fuzz:161 p1@p2": {
    "result": "PASS",
    "battle": "1f7f5914dd9f4c21",
-   "events": 220000,
+   "events": 230000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -3595,7 +3595,7 @@
   "fuzz:162 p1@p2": {
    "result": "PASS",
    "battle": "e6a1a941c89de725",
-   "events": 430000,
+   "events": 440000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 60285321,
@@ -3820,7 +3820,7 @@
   "fuzz:167 p1@p2": {
    "result": "PASS",
    "battle": "28e9092c5eac0fc9",
-   "events": 210000,
+   "events": 220000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 1581515,
@@ -3846,7 +3846,7 @@
   "fuzz:168 both@spectator": {
    "result": "PASS",
    "battle": "1072e79b0ce8d00e",
-   "events": 490000,
+   "events": 500000,
    "spreads": {
     "p1:0": 15864860,
     "p1:1": 102586339,
@@ -3865,7 +3865,7 @@
   "fuzz:168 p1@p2": {
    "result": "PASS",
    "battle": "1072e79b0ce8d00e",
-   "events": 330000,
+   "events": 340000,
    "spreads": {
     "p1:0": 7326927,
     "p1:1": 41022741,
@@ -4090,7 +4090,7 @@
   "fuzz:173 p1@p2": {
    "result": "PASS",
    "battle": "038cdd20fb2541a3",
-   "events": 540000,
+   "events": 550000,
    "spreads": {
     "p1:0": 3837127,
     "p1:1": 2350566,
@@ -4103,7 +4103,7 @@
   "fuzz:173 p2@p1": {
    "result": "PASS",
    "battle": "038cdd20fb2541a3",
-   "events": 340000,
+   "events": 350000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 41577077,
@@ -4270,7 +4270,7 @@
   "fuzz:177 p1@p2": {
    "result": "PASS",
    "battle": "0d4efc605293061e",
-   "events": 200000,
+   "events": 210000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 53395101,
@@ -4283,7 +4283,7 @@
   "fuzz:177 p2@p1": {
    "result": "PASS",
    "battle": "0d4efc605293061e",
-   "events": 190000,
+   "events": 200000,
    "spreads": {
     "p2:0": 61714028,
     "p2:1": 133124961,
@@ -4328,7 +4328,7 @@
   "fuzz:178 p2@p1": {
    "result": "PASS",
    "battle": "4524d5f47c92c450",
-   "events": 880000,
+   "events": 890000,
    "spreads": {
     "p2:0": 3058320,
     "p2:1": 136663185,
@@ -4360,7 +4360,7 @@
   "fuzz:179 p1@p2": {
    "result": "PASS",
    "battle": "b11fb69f0168d1b5",
-   "events": 340000,
+   "events": 350000,
    "spreads": {
     "p1:0": 9177533,
     "p1:1": 136663185,
@@ -4373,7 +4373,7 @@
   "fuzz:179 p2@p1": {
    "result": "PASS",
    "battle": "b11fb69f0168d1b5",
-   "events": 780000,
+   "events": 790000,
    "spreads": {
     "p2:0": 66855280,
     "p2:1": 150844,
@@ -4405,7 +4405,7 @@
   "fuzz:180 p1@p2": {
    "result": "PASS",
    "battle": "0cfd9430dfa60e0c",
-   "events": 550000,
+   "events": 560000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 1388403,
@@ -4431,7 +4431,7 @@
   "fuzz:181 both@spectator": {
    "result": "PASS",
    "battle": "7ca8674f5b51be2e",
-   "events": 590000,
+   "events": 600000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 131195988,
@@ -4450,7 +4450,7 @@
   "fuzz:181 p1@p2": {
    "result": "PASS",
    "battle": "7ca8674f5b51be2e",
-   "events": 290000,
+   "events": 300000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 111279308,
@@ -4463,7 +4463,7 @@
   "fuzz:181 p2@p1": {
    "result": "PASS",
    "battle": "7ca8674f5b51be2e",
-   "events": 310000,
+   "events": 320000,
    "spreads": {
     "p2:0": 5094307,
     "p2:1": 7938151,
@@ -4540,7 +4540,7 @@
   "fuzz:183 p1@p2": {
    "result": "PASS",
    "battle": "95ed421d812f9560",
-   "events": 210000,
+   "events": 220000,
    "spreads": {
     "p1:0": 80232464,
     "p1:1": 62327827,
@@ -4553,7 +4553,7 @@
   "fuzz:183 p2@p1": {
    "result": "PASS",
    "battle": "95ed421d812f9560",
-   "events": 220000,
+   "events": 230000,
    "spreads": {
     "p2:0": 88926567,
     "p2:1": 136663185,
@@ -4643,7 +4643,7 @@
   "fuzz:185 p2@p1": {
    "result": "PASS",
    "battle": "e238de5f40f4fd17",
-   "events": 260000,
+   "events": 270000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 125982027,
@@ -4675,7 +4675,7 @@
   "fuzz:186 p1@p2": {
    "result": "PASS",
    "battle": "6edbc99f0d59b3da",
-   "events": 500000,
+   "events": 510000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 2472852,
@@ -4733,7 +4733,7 @@
   "fuzz:187 p2@p1": {
    "result": "PASS",
    "battle": "3aa0f778077f4ab6",
-   "events": 700000,
+   "events": 710000,
    "spreads": {
     "p2:0": 38137709,
     "p2:1": 136663185,
@@ -4765,7 +4765,7 @@
   "fuzz:188 p1@p2": {
    "result": "PASS",
    "battle": "e990021d155fc3b1",
-   "events": 640000,
+   "events": 650000,
    "spreads": {
     "p1:0": 13384944,
     "p1:1": 8209445,
@@ -4823,7 +4823,7 @@
   "fuzz:189 p2@p1": {
    "result": "PASS",
    "battle": "cad8a98cfdb7d4b9",
-   "events": 420000,
+   "events": 430000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 14215706,
@@ -4868,7 +4868,7 @@
   "fuzz:190 p2@p1": {
    "result": "PASS",
    "battle": "fb31b6aaaa573b1f",
-   "events": 520000,
+   "events": 530000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -4945,7 +4945,7 @@
   "fuzz:192 p1@p2": {
    "result": "PASS",
    "battle": "68bcbce1bfe517fa",
-   "events": 380000,
+   "events": 390000,
    "spreads": {
     "p1:0": 133838837,
     "p1:1": 136663185,
@@ -5023,7 +5023,7 @@
     "p1:2": 10161983,
     "p1:3": 21471277,
     "p1:4": 55417173,
-    "p1:5": 67745729,
+    "p1:5": 61840447,
     "p2:0": 35543996,
     "p2:1": 136663185,
     "p2:2": 136663185,
@@ -5093,7 +5093,7 @@
   "fuzz:195 p2@p1": {
    "result": "PASS",
    "battle": "fef4bb9a9647d465",
-   "events": 200000,
+   "events": 210000,
    "spreads": {
     "p2:0": 39258205,
     "p2:1": 74568909,
@@ -5196,7 +5196,7 @@
   "fuzz:198 both@spectator": {
    "result": "PASS",
    "battle": "6ac897c11964ff5f",
-   "events": 980000,
+   "events": 990000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -5318,7 +5318,7 @@
   "fuzz:200 p2@p1": {
    "result": "PASS",
    "battle": "33e92b80d9b83910",
-   "events": 290000,
+   "events": 300000,
    "spreads": {
     "p2:0": 14131616,
     "p2:1": 136663185,
@@ -5363,7 +5363,7 @@
   "fuzz:201 p2@p1": {
    "result": "PASS",
    "battle": "f6e45253e8ac0f54",
-   "events": 580000,
+   "events": 590000,
    "spreads": {
     "p2:0": 7312682,
     "p2:1": 65889424,
@@ -5395,7 +5395,7 @@
   "fuzz:202 p1@p2": {
    "result": "PASS",
    "battle": "0025dcc30fbd2f67",
-   "events": 160000,
+   "events": 170000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 446881,
@@ -5453,7 +5453,7 @@
   "fuzz:203 p2@p1": {
    "result": "PASS",
    "battle": "8bb3d55f02fe4d69",
-   "events": 460000,
+   "events": 470000,
    "spreads": {
     "p2:0": 108631815,
     "p2:1": 136663185,
@@ -5498,7 +5498,7 @@
   "fuzz:204 p2@p1": {
    "result": "PASS",
    "battle": "7166c35bcf5b985a",
-   "events": 200000,
+   "events": 210000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 68632840,
@@ -5521,7 +5521,7 @@
     "p1:5": 8690357,
     "p2:0": 136663185,
     "p2:1": 136663185,
-    "p2:2": 41315647,
+    "p2:2": 36299262,
     "p2:3": 136663185,
     "p2:4": 113313745,
     "p2:5": 42552477
@@ -5588,7 +5588,7 @@
   "fuzz:206 p2@p1": {
    "result": "PASS",
    "battle": "3bf6cf401426a728",
-   "events": 790000,
+   "events": 800000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 4630247,
@@ -5723,7 +5723,7 @@
   "fuzz:209 p2@p1": {
    "result": "PASS",
    "battle": "21c11b9681f27ab9",
-   "events": 840000,
+   "events": 850000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 1635568,
@@ -5736,7 +5736,7 @@
   "fuzz:210 both@spectator": {
    "result": "PASS",
    "battle": "92ffde79df1da69b",
-   "events": 1200000,
+   "events": 1300000,
    "spreads": {
     "p1:0": 128198944,
     "p1:1": 136663185,
@@ -5755,7 +5755,7 @@
   "fuzz:210 p1@p2": {
    "result": "PASS",
    "battle": "92ffde79df1da69b",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p1:0": 30253630,
     "p1:1": 136663185,
@@ -5768,7 +5768,7 @@
   "fuzz:210 p2@p1": {
    "result": "PASS",
    "battle": "92ffde79df1da69b",
-   "events": 520000,
+   "events": 530000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 21791551,
@@ -5845,7 +5845,7 @@
   "fuzz:212 p1@p2": {
    "result": "PASS",
    "battle": "b8c5d9c2bbd214d8",
-   "events": 660000,
+   "events": 670000,
    "spreads": {
     "p1:0": 21124641,
     "p1:1": 136663185,
@@ -5858,7 +5858,7 @@
   "fuzz:212 p2@p1": {
    "result": "PASS",
    "battle": "b8c5d9c2bbd214d8",
-   "events": 660000,
+   "events": 670000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 98074925,
@@ -5903,7 +5903,7 @@
   "fuzz:213 p2@p1": {
    "result": "PASS",
    "battle": "48180b9ea7728ff6",
-   "events": 300000,
+   "events": 310000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 20154756,
@@ -5948,7 +5948,7 @@
   "fuzz:214 p2@p1": {
    "result": "PASS",
    "battle": "378074b95885f4e8",
-   "events": 490000,
+   "events": 500000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 44325360,
@@ -5980,7 +5980,7 @@
   "fuzz:215 p1@p2": {
    "result": "PASS",
    "battle": "b78a161e2fef0a73",
-   "events": 250000,
+   "events": 260000,
    "spreads": {
     "p1:0": 22978514,
     "p1:1": 547471,
@@ -6070,7 +6070,7 @@
   "fuzz:217 p1@p2": {
    "result": "PASS",
    "battle": "cb2de38ebdf575d7",
-   "events": 610000,
+   "events": 620000,
    "spreads": {
     "p1:0": 20306769,
     "p1:1": 136663185,
@@ -6115,7 +6115,7 @@
   "fuzz:218 p1@p2": {
    "result": "PASS",
    "battle": "8e91eaeef6f10c40",
-   "events": 160000,
+   "events": 170000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 9657266,
@@ -6218,7 +6218,7 @@
   "fuzz:220 p2@p1": {
    "result": "PASS",
    "battle": "553f9ff145862204",
-   "events": 120000,
+   "events": 130000,
    "spreads": {
     "p2:0": 53434839,
     "p2:1": 55834404,
@@ -6276,7 +6276,7 @@
   "fuzz:222 both@spectator": {
    "result": "PASS",
    "battle": "e8e15a904962d13b",
-   "events": 440000,
+   "events": 450000,
    "spreads": {
     "p1:0": 105232656,
     "p1:1": 136663185,
@@ -6295,7 +6295,7 @@
   "fuzz:222 p1@p2": {
    "result": "PASS",
    "battle": "e8e15a904962d13b",
-   "events": 290000,
+   "events": 300000,
    "spreads": {
     "p1:0": 10345228,
     "p1:1": 54604875,
@@ -6385,7 +6385,7 @@
   "fuzz:224 p1@p2": {
    "result": "PASS",
    "battle": "9336f67f9da6432b",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p1:0": 5911864,
     "p1:1": 136663185,
@@ -6533,7 +6533,7 @@
   "fuzz:227 p2@p1": {
    "result": "PASS",
    "battle": "3c03b6b20e1beb93",
-   "events": 710000,
+   "events": 720000,
    "spreads": {
     "p2:0": 21001979,
     "p2:1": 10698104,
@@ -6610,7 +6610,7 @@
   "fuzz:229 p1@p2": {
    "result": "PASS",
    "battle": "46f48ca18374dcec",
-   "events": 280000,
+   "events": 290000,
    "spreads": {
     "p1:0": 1571620,
     "p1:1": 136663185,
@@ -6655,7 +6655,7 @@
   "fuzz:230 p1@p2": {
    "result": "PASS",
    "battle": "176673e43d9ea139",
-   "events": 490000,
+   "events": 500000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 40357012,
@@ -6700,7 +6700,7 @@
   "fuzz:231 p1@p2": {
    "result": "PASS",
    "battle": "c14585b9b380363a",
-   "events": 680000,
+   "events": 690000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 36923499,
@@ -6803,7 +6803,7 @@
   "fuzz:233 p2@p1": {
    "result": "PASS",
    "battle": "50cb6925afd211fc",
-   "events": 410000,
+   "events": 420000,
    "spreads": {
     "p2:0": 5187534,
     "p2:1": 136663185,
@@ -6835,7 +6835,7 @@
   "fuzz:234 p1@p2": {
    "result": "PASS",
    "battle": "8ef65e8f16b6b0ce",
-   "events": 350000,
+   "events": 360000,
    "spreads": {
     "p1:0": 28044228,
     "p1:1": 48348701,
@@ -6848,7 +6848,7 @@
   "fuzz:234 p2@p1": {
    "result": "PASS",
    "battle": "8ef65e8f16b6b0ce",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p2:0": 35909202,
     "p2:1": 52963961,
@@ -6938,7 +6938,7 @@
   "fuzz:236 p2@p1": {
    "result": "PASS",
    "battle": "08c3cca553404073",
-   "events": 620000,
+   "events": 630000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 15609861,
@@ -6970,7 +6970,7 @@
   "fuzz:237 p1@p2": {
    "result": "PASS",
    "battle": "1dac7363a3044eb7",
-   "events": 1000000,
+   "events": 1100000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 25545273,
@@ -7105,7 +7105,7 @@
   "fuzz:240 p1@p2": {
    "result": "PASS",
    "battle": "6bc4d3b5a3d5888c",
-   "events": 240000,
+   "events": 250000,
    "spreads": {
     "p1:0": 114369958,
     "p1:1": 252588,
@@ -7118,7 +7118,7 @@
   "fuzz:240 p2@p1": {
    "result": "PASS",
    "battle": "6bc4d3b5a3d5888c",
-   "events": 160000,
+   "events": 170000,
    "spreads": {
     "p2:0": 20282247,
     "p2:1": 3791736,
@@ -7185,7 +7185,7 @@
     "p1:4": 35125301,
     "p1:5": 136663185,
     "p2:0": 129421333,
-    "p2:1": 56931343,
+    "p2:1": 51140341,
     "p2:2": 136663185,
     "p2:3": 114369958,
     "p2:4": 136663185,
@@ -7253,7 +7253,7 @@
   "fuzz:243 p2@p1": {
    "result": "PASS",
    "battle": "50ee7323c281caae",
-   "events": 660000,
+   "events": 670000,
    "spreads": {
     "p2:0": 34548333,
     "p2:1": 33650997,
@@ -7330,7 +7330,7 @@
   "fuzz:245 p1@p2": {
    "result": "PASS",
    "battle": "553df92be689c617",
-   "events": 390000,
+   "events": 400000,
    "spreads": {
     "p1:0": 1505249,
     "p1:1": 3619658,
@@ -7420,7 +7420,7 @@
   "fuzz:247 p1@p2": {
    "result": "PASS",
    "battle": "9dc57fa8b5e4dc87",
-   "events": 83000,
+   "events": 86000,
    "spreads": {
     "p1:0": 11580767,
     "p1:1": 136663185,
@@ -7450,7 +7450,7 @@
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 118233454,
-    "p1:2": 13178175,
+    "p1:2": 12399855,
     "p1:3": 71143054,
     "p1:4": 136663185,
     "p1:5": 58690472,
@@ -7465,7 +7465,7 @@
   "fuzz:248 p1@p2": {
    "result": "PASS",
    "battle": "7b73b32d66c05895",
-   "events": 1300000,
+   "events": 1400000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 2352344,
@@ -7491,7 +7491,7 @@
   "fuzz:249 both@spectator": {
    "result": "PASS",
    "battle": "4713f134f267ca39",
-   "events": 650000,
+   "events": 660000,
    "spreads": {
     "p1:0": 78215111,
     "p1:1": 120495015,
@@ -7510,7 +7510,7 @@
   "fuzz:249 p1@p2": {
    "result": "PASS",
    "battle": "4713f134f267ca39",
-   "events": 840000,
+   "events": 850000,
    "spreads": {
     "p1:0": 52253653,
     "p1:1": 24398341,
@@ -7568,7 +7568,7 @@
   "fuzz:250 p2@p1": {
    "result": "PASS",
    "battle": "ec36375b421f10ca",
-   "events": 610000,
+   "events": 620000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 1122836,
@@ -7600,7 +7600,7 @@
   "fuzz:251 p1@p2": {
    "result": "PASS",
    "battle": "0b6fd03af362336c",
-   "events": 330000,
+   "events": 340000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -7613,7 +7613,7 @@
   "fuzz:251 p2@p1": {
    "result": "PASS",
    "battle": "0b6fd03af362336c",
-   "events": 170000,
+   "events": 180000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 129203245,
@@ -7658,7 +7658,7 @@
   "fuzz:252 p2@p1": {
    "result": "PASS",
    "battle": "32774cff5dfa5c58",
-   "events": 570000,
+   "events": 580000,
    "spreads": {
     "p2:0": 23352478,
     "p2:1": 4164979,
@@ -7671,7 +7671,7 @@
   "fuzz:253 both@spectator": {
    "result": "PASS",
    "battle": "c43086ecc9befb3d",
-   "events": 460000,
+   "events": 470000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -7793,7 +7793,7 @@
   "fuzz:255 p2@p1": {
    "result": "PASS",
    "battle": "604f95704fff52bb",
-   "events": 740000,
+   "events": 750000,
    "spreads": {
     "p2:0": 29983879,
     "p2:1": 19347101,
@@ -7806,7 +7806,7 @@
   "fuzz:256 both@spectator": {
    "result": "PASS",
    "battle": "fc1f42571050f9e7",
-   "events": 740000,
+   "events": 750000,
    "spreads": {
     "p1:0": 15879851,
     "p1:1": 1838060,
@@ -7896,7 +7896,7 @@
   "fuzz:258 both@spectator": {
    "result": "PASS",
    "battle": "3c11935f831564cd",
-   "events": 1900000,
+   "events": 2000000,
    "spreads": {
     "p1:0": 81925868,
     "p1:1": 1428504,
@@ -7973,7 +7973,7 @@
   "fuzz:259 p2@p1": {
    "result": "PASS",
    "battle": "d4b72d8e9187ca20",
-   "events": 400000,
+   "events": 410000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 3217710,
@@ -8050,7 +8050,7 @@
   "fuzz:261 p1@p2": {
    "result": "PASS",
    "battle": "9fae2b4763549402",
-   "events": 340000,
+   "events": 350000,
    "spreads": {
     "p1:0": 6018801,
     "p1:1": 1987126,
@@ -8063,7 +8063,7 @@
   "fuzz:261 p2@p1": {
    "result": "PASS",
    "battle": "9fae2b4763549402",
-   "events": 440000,
+   "events": 450000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 2067479,
@@ -8095,7 +8095,7 @@
   "fuzz:262 p1@p2": {
    "result": "PASS",
    "battle": "d3a8fd4cf8659691",
-   "events": 300000,
+   "events": 310000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 3909168,
@@ -8121,7 +8121,7 @@
   "fuzz:263 both@spectator": {
    "result": "PASS",
    "battle": "a3758e6ee80f3233",
-   "events": 500000,
+   "events": 510000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 42966682,
@@ -8140,7 +8140,7 @@
   "fuzz:263 p1@p2": {
    "result": "PASS",
    "battle": "a3758e6ee80f3233",
-   "events": 330000,
+   "events": 340000,
    "spreads": {
     "p1:0": 74949157,
     "p1:1": 307690,
@@ -8211,7 +8211,7 @@
   "fuzz:265 both@spectator": {
    "result": "PASS",
    "battle": "533dfa99e756821e",
-   "events": 1100000,
+   "events": 1200000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -8423,7 +8423,7 @@
   "fuzz:269 p2@p1": {
    "result": "PASS",
    "battle": "91517204c8c5b5d9",
-   "events": 410000,
+   "events": 420000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 26387956,
@@ -8436,7 +8436,7 @@
   "fuzz:270 both@spectator": {
    "result": "PASS",
    "battle": "1204fcec82e15770",
-   "events": 2300000,
+   "events": 2400000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 49770941,
@@ -8513,7 +8513,7 @@
   "fuzz:271 p2@p1": {
    "result": "PASS",
    "battle": "2b088e962edf30ec",
-   "events": 410000,
+   "events": 420000,
    "spreads": {
     "p2:0": 133125226,
     "p2:1": 16745112,
@@ -8616,7 +8616,7 @@
   "fuzz:274 both@spectator": {
    "result": "PASS",
    "battle": "460c242334f0a980",
-   "events": 480000,
+   "events": 490000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 130402066,
@@ -8635,7 +8635,7 @@
   "fuzz:274 p1@p2": {
    "result": "PASS",
    "battle": "460c242334f0a980",
-   "events": 440000,
+   "events": 450000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 26770831,
@@ -8725,7 +8725,7 @@
   "fuzz:276 p1@p2": {
    "result": "PASS",
    "battle": "520f72f7ae8d3395",
-   "events": 250000,
+   "events": 260000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 27924360,
@@ -8796,7 +8796,7 @@
   "fuzz:278 both@spectator": {
    "result": "PASS",
    "battle": "ee30948cecc349c6",
-   "events": 920000,
+   "events": 930000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -8873,7 +8873,7 @@
   "fuzz:279 p2@p1": {
    "result": "PASS",
    "battle": "c18f648e8523ea6e",
-   "events": 320000,
+   "events": 330000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -8905,7 +8905,7 @@
   "fuzz:280 p1@p2": {
    "result": "PASS",
    "battle": "1d59ea6a51af471f",
-   "events": 490000,
+   "events": 500000,
    "spreads": {
     "p1:0": 11866313,
     "p1:1": 4549774,
@@ -9143,7 +9143,7 @@
   "fuzz:285 p2@p1": {
    "result": "PASS",
    "battle": "68003bdeed90da54",
-   "events": 240000,
+   "events": 250000,
    "spreads": {
     "p2:0": 62432878,
     "p2:1": 50800373,
@@ -9163,19 +9163,19 @@
     "p1:2": 8749865,
     "p1:3": 136663185,
     "p1:4": 78843594,
-    "p1:5": 22868764,
+    "p1:5": 21115012,
     "p2:0": 136663185,
     "p2:1": 37670162,
     "p2:2": 13715859,
     "p2:3": 136663185,
-    "p2:4": 25187355,
+    "p2:4": 24192006,
     "p2:5": 36860960
    }
   },
   "fuzz:286 p1@p2": {
    "result": "PASS",
    "battle": "00d63ad150566be7",
-   "events": 530000,
+   "events": 540000,
    "spreads": {
     "p1:0": 21944854,
     "p1:1": 136663185,
@@ -9220,7 +9220,7 @@
   "fuzz:287 p1@p2": {
    "result": "PASS",
    "battle": "5a5f06298d5f1b8f",
-   "events": 350000,
+   "events": 360000,
    "spreads": {
     "p1:0": 24862390,
     "p1:1": 48654567,
@@ -9233,7 +9233,7 @@
   "fuzz:287 p2@p1": {
    "result": "PASS",
    "battle": "5a5f06298d5f1b8f",
-   "events": 910000,
+   "events": 920000,
    "spreads": {
     "p2:0": 33977773,
     "p2:1": 30402743,
@@ -9294,7 +9294,7 @@
    "events": 1500000,
    "spreads": {
     "p1:0": 136663185,
-    "p1:1": 11439372,
+    "p1:1": 10918221,
     "p1:2": 88707111,
     "p1:3": 31355998,
     "p1:4": 107513452,
@@ -9323,7 +9323,7 @@
   "fuzz:289 p2@p1": {
    "result": "PASS",
    "battle": "b78555d429e62498",
-   "events": 430000,
+   "events": 440000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 783473,
@@ -9368,7 +9368,7 @@
   "fuzz:290 p2@p1": {
    "result": "PASS",
    "battle": "8f3831f72343d341",
-   "events": 390000,
+   "events": 400000,
    "spreads": {
     "p2:0": 7261085,
     "p2:1": 27980785,
@@ -9400,7 +9400,7 @@
   "fuzz:291 p1@p2": {
    "result": "PASS",
    "battle": "f513f47e4c913436",
-   "events": 900000,
+   "events": 910000,
    "spreads": {
     "p1:0": 2298898,
     "p1:1": 136663185,
@@ -9458,7 +9458,7 @@
   "fuzz:292 p2@p1": {
    "result": "PASS",
    "battle": "d66f48a0a77d368e",
-   "events": 530000,
+   "events": 540000,
    "spreads": {
     "p2:0": 32229218,
     "p2:1": 90942745,
@@ -9490,7 +9490,7 @@
   "fuzz:293 p1@p2": {
    "result": "PASS",
    "battle": "bf0b704eda876ffa",
-   "events": 330000,
+   "events": 340000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 36573654,
@@ -9616,7 +9616,7 @@
     "p1:5": 136663185,
     "p2:0": 136663185,
     "p2:1": 44606723,
-    "p2:2": 12908178,
+    "p2:2": 12676388,
     "p2:3": 18598404,
     "p2:4": 128207106,
     "p2:5": 136663185
@@ -9625,7 +9625,7 @@
   "fuzz:296 p1@p2": {
    "result": "PASS",
    "battle": "6b41c184c669c238",
-   "events": 800000,
+   "events": 810000,
    "spreads": {
     "p1:0": 14055850,
     "p1:1": 3540528,
@@ -9818,7 +9818,7 @@
   "fuzz:300 p2@p1": {
    "result": "PASS",
    "battle": "d11b3270ec602ec0",
-   "events": 550000,
+   "events": 560000,
    "spreads": {
     "p2:0": 57975563,
     "p2:1": 1496882,
@@ -9863,7 +9863,7 @@
   "fuzz:307 p2@p1": {
    "result": "PASS",
    "battle": "cee61b5e50f0654f",
-   "events": 450000,
+   "events": 460000,
    "spreads": {
     "p2:0": 3296431,
     "p2:1": 8767218,
@@ -9985,7 +9985,7 @@
   "fuzz:407 p1@p2": {
    "result": "PASS",
    "battle": "4a1cf541752cfe4a",
-   "events": 750000,
+   "events": 760000,
    "spreads": {
     "p1:0": 11387149,
     "p1:1": 11477464,
@@ -10075,7 +10075,7 @@
   "mimic:gen9championsvgc2026regmc-2702579306 p1@p2": {
    "result": "PASS",
    "battle": "9e33dd0069c4bf15",
-   "events": 390000,
+   "events": 400000,
    "spreads": {
     "p1:0": 176904,
     "p1:1": 21840,
@@ -10088,7 +10088,7 @@
   "mimic:gen9championsvgc2026regmc-2702579306 p2@p1": {
    "result": "PASS",
    "battle": "9e33dd0069c4bf15",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p2:0": 8415645,
     "p2:1": 2655896,
@@ -10178,7 +10178,7 @@
   "mimic:gen9championsvgc2026regmc-2707833650 p2@p1": {
    "result": "PASS",
    "battle": "80ecdbd6e4f43871",
-   "events": 85000,
+   "events": 89000,
    "spreads": {
     "p2:0": 6663393,
     "p2:1": 10681158,
@@ -10191,7 +10191,7 @@
   "mimic:gen9championsvgc2026regmc-2708661540 both@spectator": {
    "result": "PASS",
    "battle": "32305cfdb7305d0a",
-   "events": 850000,
+   "events": 860000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -10210,7 +10210,7 @@
   "mimic:gen9championsvgc2026regmc-2708661540 p1@p2": {
    "result": "PASS",
    "battle": "32305cfdb7305d0a",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p1:0": 10681158,
     "p1:1": 136663185,
@@ -10268,7 +10268,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2690914785 p2@p1": {
    "result": "PASS",
    "battle": "873799bc17eb9548",
-   "events": 97000,
+   "events": 99000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 594706,
@@ -10313,7 +10313,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2691851791 p2@p1": {
    "result": "PASS",
    "battle": "f886c868cca18658",
-   "events": 320000,
+   "events": 330000,
    "spreads": {
     "p2:0": 4976259,
     "p2:1": 360598,
@@ -10345,7 +10345,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2691905905 p1@p2": {
    "result": "PASS",
    "battle": "278255b4d4bb8012",
-   "events": 310000,
+   "events": 320000,
    "spreads": {
     "p1:0": 6003988,
     "p1:1": 103309589,
@@ -10358,7 +10358,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2691905905 p2@p1": {
    "result": "PASS",
    "battle": "278255b4d4bb8012",
-   "events": 500000,
+   "events": 510000,
    "spreads": {
     "p2:0": 45831930,
     "p2:1": 25353992,
@@ -10435,7 +10435,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2694712442 p1@p2": {
    "result": "PASS",
    "battle": "ad2bd1aff882b655",
-   "events": 300000,
+   "events": 310000,
    "spreads": {
     "p1:0": 2832786,
     "p1:1": 136663185,
@@ -10705,7 +10705,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2697078591 p1@p2": {
    "result": "PASS",
    "battle": "b27499370f696539",
-   "events": 89000,
+   "events": 90000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -10750,7 +10750,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2697644605 p1@p2": {
    "result": "PASS",
    "battle": "f0ffab53d04bbe57",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 237380,
@@ -10779,11 +10779,11 @@
    "events": 1200000,
    "spreads": {
     "p1:0": 127965826,
-    "p1:1": 117685237,
+    "p1:1": 114774034,
     "p1:2": 136663185,
     "p1:3": 71518078,
     "p1:4": 136663185,
-    "p1:5": 29937544,
+    "p1:5": 27017974,
     "p2:0": 104926521,
     "p2:1": 81200598,
     "p2:2": 136663185,
@@ -10795,7 +10795,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2698084073 p1@p2": {
    "result": "PASS",
    "battle": "e9a42ebb8278e5d2",
-   "events": 280000,
+   "events": 290000,
    "spreads": {
     "p1:0": 57088498,
     "p1:1": 50253234,
@@ -10956,7 +10956,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2699273348 both@spectator": {
    "result": "PASS",
    "battle": "7790a639cf17a7dc",
-   "events": 610000,
+   "events": 620000,
    "spreads": {
     "p1:0": 2017427,
     "p1:1": 14962317,
@@ -11168,7 +11168,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2701439305 p2@p1": {
    "result": "PASS",
    "battle": "07a3c5eeebdb67a7",
-   "events": 670000,
+   "events": 680000,
    "spreads": {
     "p2:0": 5091022,
     "p2:1": 136663185,
@@ -11200,7 +11200,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2701697350 p1@p2": {
    "result": "PASS",
    "battle": "cc52f2163ac0c1a2",
-   "events": 370000,
+   "events": 380000,
    "spreads": {
     "p1:0": 100417598,
     "p1:1": 1559331,
@@ -11213,7 +11213,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2701697350 p2@p1": {
    "result": "PASS",
    "battle": "cc52f2163ac0c1a2",
-   "events": 620000,
+   "events": 630000,
    "spreads": {
     "p2:0": 36745418,
     "p2:1": 550969,
@@ -11258,7 +11258,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2702518412 p2@p1": {
    "result": "PASS",
    "battle": "40d8aa0a3e158be1",
-   "events": 340000,
+   "events": 350000,
    "spreads": {
     "p2:0": 6104850,
     "p2:1": 9588382,
@@ -11271,7 +11271,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2703274968 both@spectator": {
    "result": "PASS",
    "battle": "57ddcea30de3bd37",
-   "events": 640000,
+   "events": 650000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 31599796,
@@ -11406,7 +11406,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2704557458 both@spectator": {
    "result": "PASS",
    "battle": "7cff3f1bbe90b827",
-   "events": 2600000,
+   "events": 2500000,
    "spreads": {
     "p1:0": 41219172,
     "p1:1": 136663185,
@@ -11462,7 +11462,7 @@
     "p2:0": 21569813,
     "p2:1": 136663185,
     "p2:2": 136663185,
-    "p2:3": 4618332,
+    "p2:3": 3634789,
     "p2:4": 136663185,
     "p2:5": 50369854
    }
@@ -11483,7 +11483,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2705100409 p2@p1": {
    "result": "PASS",
    "battle": "e1d9814922f0da0e",
-   "events": 210000,
+   "events": 220000,
    "spreads": {
     "p2:0": 11885085,
     "p2:1": 136663185,
@@ -11496,7 +11496,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2705120655 both@spectator": {
    "result": "PASS",
    "battle": "3f831a207889bcca",
-   "events": 490000,
+   "events": 500000,
    "spreads": {
     "p1:0": 62104,
     "p1:1": 136663185,
@@ -11515,7 +11515,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2705120655 p1@p2": {
    "result": "PASS",
    "battle": "3f831a207889bcca",
-   "events": 83000,
+   "events": 87000,
    "spreads": {
     "p1:0": 12650,
     "p1:1": 136663185,
@@ -11541,7 +11541,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2705400321 both@spectator": {
    "result": "PASS",
    "battle": "5a6445cea38b76af",
-   "events": 220000,
+   "events": 230000,
    "spreads": {
     "p1:0": 8630188,
     "p1:1": 136663185,
@@ -11573,7 +11573,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2705400321 p2@p1": {
    "result": "PASS",
    "battle": "5a6445cea38b76af",
-   "events": 120000,
+   "events": 130000,
    "spreads": {
     "p2:0": 3124,
     "p2:1": 134332064,
@@ -11663,7 +11663,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706503558 p2@p1": {
    "result": "PASS",
    "battle": "3aba75a0adeebce3",
-   "events": 640000,
+   "events": 650000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 65054873,
@@ -11766,7 +11766,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706511879 both@spectator": {
    "result": "PASS",
    "battle": "5d318259e78a91c7",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p1:0": 126152976,
     "p1:1": 136663185,
@@ -11785,7 +11785,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706511879 p1@p2": {
    "result": "PASS",
    "battle": "5d318259e78a91c7",
-   "events": 72000,
+   "events": 74000,
    "spreads": {
     "p1:0": 126152976,
     "p1:1": 14654022,
@@ -11830,7 +11830,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706513250 p1@p2": {
    "result": "PASS",
    "battle": "b61f5a84f3b361e9",
-   "events": 230000,
+   "events": 240000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 1178528,
@@ -11920,7 +11920,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706533381 p1@p2": {
    "result": "PASS",
    "battle": "2ea42f4fffb83567",
-   "events": 180000,
+   "events": 190000,
    "spreads": {
     "p1:0": 1717016,
     "p1:1": 34595,
@@ -11978,7 +11978,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706539114 p2@p1": {
    "result": "PASS",
    "battle": "71f9a4ca5d36411c",
-   "events": 320000,
+   "events": 330000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 6003436,
@@ -12010,7 +12010,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706540698 p1@p2": {
    "result": "PASS",
    "battle": "680733c12cfe932d",
-   "events": 62000,
+   "events": 65000,
    "spreads": {
     "p1:0": 3074151,
     "p1:1": 1209,
@@ -12068,7 +12068,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706540958 p2@p1": {
    "result": "PASS",
    "battle": "ffc7797f542d40d3",
-   "events": 69000,
+   "events": 71000,
    "spreads": {
     "p2:0": 7459940,
     "p2:1": 136663185,
@@ -12100,7 +12100,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706542953 p1@p2": {
    "result": "PASS",
    "battle": "168bf457b67bd56f",
-   "events": 71000,
+   "events": 73000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 724273,
@@ -12126,7 +12126,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706544797 both@spectator": {
    "result": "PASS",
    "battle": "534a3b5264e4ba39",
-   "events": 310000,
+   "events": 320000,
    "spreads": {
     "p1:0": 46699824,
     "p1:1": 45611817,
@@ -12145,7 +12145,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706544797 p1@p2": {
    "result": "PASS",
    "battle": "534a3b5264e4ba39",
-   "events": 91000,
+   "events": 94000,
    "spreads": {
     "p1:0": 970470,
     "p1:1": 1641288,
@@ -12190,7 +12190,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706558323 p1@p2": {
    "result": "PASS",
    "battle": "555030c86541450f",
-   "events": 550000,
+   "events": 560000,
    "spreads": {
     "p1:0": 11824804,
     "p1:1": 1423,
@@ -12203,7 +12203,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706558323 p2@p1": {
    "result": "PASS",
    "battle": "555030c86541450f",
-   "events": 160000,
+   "events": 170000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 10962765,
@@ -12216,7 +12216,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706560352 both@spectator": {
    "result": "PASS",
    "battle": "7420a37a6297a1aa",
-   "events": 280000,
+   "events": 290000,
    "spreads": {
     "p1:0": 62923750,
     "p1:1": 82151699,
@@ -12383,7 +12383,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706584453 p2@p1": {
    "result": "PASS",
    "battle": "e7120782897a376b",
-   "events": 640000,
+   "events": 650000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 5990723,
@@ -12428,7 +12428,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706608717 p2@p1": {
    "result": "PASS",
    "battle": "ad938148c2705654",
-   "events": 160000,
+   "events": 170000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 117162123,
@@ -12460,7 +12460,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706637790 p1@p2": {
    "result": "PASS",
    "battle": "685f1585d9f48691",
-   "events": 430000,
+   "events": 440000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 23647324,
@@ -12486,7 +12486,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706647431 both@spectator": {
    "result": "PASS",
    "battle": "d4653c4c155bafb7",
-   "events": 600000,
+   "events": 610000,
    "spreads": {
     "p1:0": 8824676,
     "p1:1": 136663185,
@@ -12531,7 +12531,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706653207 both@spectator": {
    "result": "PASS",
    "battle": "1307948037958453",
-   "events": 470000,
+   "events": 480000,
    "spreads": {
     "p1:0": 17816407,
     "p1:1": 4282848,
@@ -12550,7 +12550,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706653207 p1@p2": {
    "result": "PASS",
    "battle": "1307948037958453",
-   "events": 100000,
+   "events": 110000,
    "spreads": {
     "p1:0": 5665883,
     "p1:1": 261408,
@@ -12576,7 +12576,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706662656 both@spectator": {
    "result": "PASS",
    "battle": "7aaa8021480f05f7",
-   "events": 300000,
+   "events": 310000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 7790562,
@@ -12608,7 +12608,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706662656 p2@p1": {
    "result": "PASS",
    "battle": "7aaa8021480f05f7",
-   "events": 210000,
+   "events": 220000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -12640,7 +12640,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706670240 p1@p2": {
    "result": "PASS",
    "battle": "70b2835364fa8000",
-   "events": 80000,
+   "events": 82000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -12679,7 +12679,7 @@
     "p2:2": 136663185,
     "p2:3": 136663185,
     "p2:4": 14279837,
-    "p2:5": 19586789
+    "p2:5": 16689780
    }
   },
   "mimic:gen9championsvgc2026regmcbo3-2706680632 p1@p2": {
@@ -12698,7 +12698,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706680632 p2@p1": {
    "result": "PASS",
    "battle": "bce81af0e87a4934",
-   "events": 330000,
+   "events": 340000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -12743,7 +12743,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706680707 p2@p1": {
    "result": "PASS",
    "battle": "34db3a05efddd93b",
-   "events": 170000,
+   "events": 180000,
    "spreads": {
     "p2:0": 14654022,
     "p2:1": 67367637,
@@ -12775,7 +12775,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706684409 p1@p2": {
    "result": "PASS",
    "battle": "3ce246fc95139882",
-   "events": 64000,
+   "events": 67000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -12846,7 +12846,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706689647 both@spectator": {
    "result": "PASS",
    "battle": "02c451431d8afbab",
-   "events": 710000,
+   "events": 720000,
    "spreads": {
     "p1:0": 33846050,
     "p1:1": 509953,
@@ -12865,7 +12865,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706689647 p1@p2": {
    "result": "PASS",
    "battle": "02c451431d8afbab",
-   "events": 200000,
+   "events": 210000,
    "spreads": {
     "p1:0": 270341,
     "p1:1": 509953,
@@ -12891,7 +12891,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706698546 both@spectator": {
    "result": "PASS",
    "battle": "1259f081c37ba259",
-   "events": 170000,
+   "events": 180000,
    "spreads": {
     "p1:0": 58089596,
     "p1:1": 23393134,
@@ -12910,7 +12910,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706698546 p1@p2": {
    "result": "PASS",
    "battle": "1259f081c37ba259",
-   "events": 150000,
+   "events": 160000,
    "spreads": {
     "p1:0": 2260803,
     "p1:1": 4820603,
@@ -12923,7 +12923,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706698546 p2@p1": {
    "result": "PASS",
    "battle": "1259f081c37ba259",
-   "events": 81000,
+   "events": 84000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 11918940,
@@ -13045,7 +13045,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706717448 p1@p2": {
    "result": "PASS",
    "battle": "263c5ecf28f96bbb",
-   "events": 52000,
+   "events": 54000,
    "spreads": {
     "p1:0": 68632840,
     "p1:1": 136663185,
@@ -13058,7 +13058,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706717448 p2@p1": {
    "result": "PASS",
    "battle": "263c5ecf28f96bbb",
-   "events": 66000,
+   "events": 68000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 13322334,
@@ -13090,7 +13090,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706723174 p1@p2": {
    "result": "PASS",
    "battle": "c9c1450abc39ada4",
-   "events": 180000,
+   "events": 190000,
    "spreads": {
     "p1:0": 10537186,
     "p1:1": 136663185,
@@ -13135,7 +13135,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706727043 p1@p2": {
    "result": "PASS",
    "battle": "09a94099d4ce91c2",
-   "events": 91000,
+   "events": 93000,
    "spreads": {
     "p1:0": 9898212,
     "p1:1": 136663185,
@@ -13193,7 +13193,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706743441 p2@p1": {
    "result": "PASS",
    "battle": "230480babbbebce2",
-   "events": 120000,
+   "events": 130000,
    "spreads": {
     "p2:0": 48811004,
     "p2:1": 1370253,
@@ -13225,7 +13225,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706745137 p1@p2": {
    "result": "PASS",
    "battle": "1fe6a8c7da60fd33",
-   "events": 160000,
+   "events": 170000,
    "spreads": {
     "p1:0": 4983381,
     "p1:1": 136663185,
@@ -13251,7 +13251,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706750121 both@spectator": {
    "result": "PASS",
    "battle": "372a5033f9f9bd85",
-   "events": 720000,
+   "events": 730000,
    "spreads": {
     "p1:0": 124470753,
     "p1:1": 69716001,
@@ -13283,7 +13283,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706750121 p2@p1": {
    "result": "PASS",
    "battle": "372a5033f9f9bd85",
-   "events": 260000,
+   "events": 270000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 16778588,
@@ -13341,7 +13341,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706758304 both@spectator": {
    "result": "PASS",
    "battle": "7f253ed3b195ef31",
-   "events": 350000,
+   "events": 360000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -13418,7 +13418,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706767665 p2@p1": {
    "result": "PASS",
    "battle": "4fced15fb0839c06",
-   "events": 76000,
+   "events": 78000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 473172,
@@ -13441,7 +13441,7 @@
     "p1:5": 136663185,
     "p2:0": 133707204,
     "p2:1": 78753,
-    "p2:2": 1065166,
+    "p2:2": 455788,
     "p2:3": 136663185,
     "p2:4": 136663185,
     "p2:5": 136663185
@@ -13585,7 +13585,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706776573 p1@p2": {
    "result": "PASS",
    "battle": "d1f90cd4ee59a0e0",
-   "events": 55000,
+   "events": 58000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -13733,7 +13733,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706792032 p2@p1": {
    "result": "PASS",
    "battle": "4f4de5c28f407387",
-   "events": 200000,
+   "events": 210000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -13765,7 +13765,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706794900 p1@p2": {
    "result": "PASS",
    "battle": "283f7191bdd68fce",
-   "events": 140000,
+   "events": 150000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 4978,
@@ -13855,7 +13855,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706796211 p1@p2": {
    "result": "PASS",
    "battle": "70818f089b6388c6",
-   "events": 490000,
+   "events": 500000,
    "spreads": {
     "p1:0": 1646,
     "p1:1": 136663185,
@@ -13868,7 +13868,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706796211 p2@p1": {
    "result": "PASS",
    "battle": "70818f089b6388c6",
-   "events": 490000,
+   "events": 500000,
    "spreads": {
     "p2:0": 22761608,
     "p2:1": 136663185,
@@ -13958,7 +13958,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706811914 p2@p1": {
    "result": "PASS",
    "battle": "8d108fb63b0da57c",
-   "events": 96000,
+   "events": 98000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 8158242,
@@ -14093,7 +14093,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706827249 p2@p1": {
    "result": "PASS",
    "battle": "693097e62635ecf1",
-   "events": 170000,
+   "events": 180000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 8752204,
@@ -14106,7 +14106,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706843884 both@spectator": {
    "result": "PASS",
    "battle": "93da69311f6f927f",
-   "events": 110000,
+   "events": 120000,
    "spreads": {
     "p1:0": 16960242,
     "p1:1": 136663185,
@@ -14125,7 +14125,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706843884 p1@p2": {
    "result": "PASS",
    "battle": "93da69311f6f927f",
-   "events": 120000,
+   "events": 130000,
    "spreads": {
     "p1:0": 4877822,
     "p1:1": 136663185,
@@ -14138,7 +14138,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706843884 p2@p1": {
    "result": "PASS",
    "battle": "93da69311f6f927f",
-   "events": 67000,
+   "events": 70000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -14196,7 +14196,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706851242 both@spectator": {
    "result": "PASS",
    "battle": "e06ce052859245bd",
-   "events": 84000,
+   "events": 85000,
    "spreads": {
     "p1:0": 42324790,
     "p1:1": 136663185,
@@ -14215,7 +14215,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706851242 p1@p2": {
    "result": "PASS",
    "battle": "e06ce052859245bd",
-   "events": 65000,
+   "events": 66000,
    "spreads": {
     "p1:0": 2492974,
     "p1:1": 136663185,
@@ -14228,7 +14228,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706851242 p2@p1": {
    "result": "PASS",
    "battle": "e06ce052859245bd",
-   "events": 54000,
+   "events": 55000,
    "spreads": {
     "p2:0": 114367164,
     "p2:1": 136663185,
@@ -14260,7 +14260,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706895711 p1@p2": {
    "result": "PASS",
    "battle": "4b6e918884d3a693",
-   "events": 250000,
+   "events": 260000,
    "spreads": {
     "p1:0": 29352843,
     "p1:1": 220987,
@@ -14331,7 +14331,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706907659 both@spectator": {
    "result": "PASS",
    "battle": "a7f3a53008515ba8",
-   "events": 100000,
+   "events": 110000,
    "spreads": {
     "p1:0": 7459940,
     "p1:1": 9867407,
@@ -14350,7 +14350,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706907659 p1@p2": {
    "result": "PASS",
    "battle": "a7f3a53008515ba8",
-   "events": 60000,
+   "events": 62000,
    "spreads": {
     "p1:0": 7258956,
     "p1:1": 9867407,
@@ -14440,7 +14440,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706916493 p1@p2": {
    "result": "PASS",
    "battle": "02926af17938cf81",
-   "events": 310000,
+   "events": 320000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 99325307,
@@ -14485,7 +14485,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706916905 p1@p2": {
    "result": "PASS",
    "battle": "94a1073439130ef2",
-   "events": 730000,
+   "events": 740000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -14678,7 +14678,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706938927 p2@p1": {
    "result": "PASS",
    "battle": "aff6cf5046caa394",
-   "events": 130000,
+   "events": 140000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 45499490,
@@ -14723,7 +14723,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706943807 p2@p1": {
    "result": "PASS",
    "battle": "853721a5a478309e",
-   "events": 310000,
+   "events": 320000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 388777,
@@ -14794,7 +14794,7 @@
     "p2:2": 8880234,
     "p2:3": 15973040,
     "p2:4": 136663185,
-    "p2:5": 41886615
+    "p2:5": 30680935
    }
   },
   "mimic:gen9championsvgc2026regmcbo3-2706953767 p1@p2": {
@@ -14858,7 +14858,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706955285 p2@p1": {
    "result": "PASS",
    "battle": "6a9cb8a580c7a8c1",
-   "events": 380000,
+   "events": 390000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -15006,7 +15006,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706960648 both@spectator": {
    "result": "PASS",
    "battle": "cfe9a8d10032c6c4",
-   "events": 680000,
+   "events": 690000,
    "spreads": {
     "p1:0": 63240232,
     "p1:1": 96618523,
@@ -15025,7 +15025,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706960648 p1@p2": {
    "result": "PASS",
    "battle": "cfe9a8d10032c6c4",
-   "events": 250000,
+   "events": 260000,
    "spreads": {
     "p1:0": 33033595,
     "p1:1": 63388608,
@@ -15038,7 +15038,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706960648 p2@p1": {
    "result": "PASS",
    "battle": "cfe9a8d10032c6c4",
-   "events": 220000,
+   "events": 230000,
    "spreads": {
     "p2:0": 575727,
     "p2:1": 136663185,
@@ -15141,7 +15141,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706966975 both@spectator": {
    "result": "PASS",
    "battle": "a78af40379fd268f",
-   "events": 420000,
+   "events": 430000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 1278120,
@@ -15295,7 +15295,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706985744 p1@p2": {
    "result": "PASS",
    "battle": "d7277bd025d175b2",
-   "events": 100000,
+   "events": 110000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 8699,
@@ -15308,7 +15308,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706985744 p2@p1": {
    "result": "PASS",
    "battle": "d7277bd025d175b2",
-   "events": 300000,
+   "events": 310000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -15385,7 +15385,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706991186 p1@p2": {
    "result": "PASS",
    "battle": "66f4c23cdbbeb068",
-   "events": 96000,
+   "events": 99000,
    "spreads": {
     "p1:0": 33726949,
     "p1:1": 100335945,
@@ -15488,7 +15488,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2706998556 p2@p1": {
    "result": "PASS",
    "battle": "08c5658c23756e5d",
-   "events": 71000,
+   "events": 73000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 47925590,
@@ -15713,7 +15713,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2707006493 p2@p1": {
    "result": "PASS",
    "battle": "c8a074bc2798fc51",
-   "events": 420000,
+   "events": 430000,
    "spreads": {
     "p2:0": 1058325,
     "p2:1": 136663185,
@@ -15745,7 +15745,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2707007934 p1@p2": {
    "result": "PASS",
    "battle": "82c9a7dfe4174b61",
-   "events": 81000,
+   "events": 84000,
    "spreads": {
     "p1:0": 9757746,
     "p1:1": 4871739,
@@ -15790,7 +15790,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2707009294 p1@p2": {
    "result": "PASS",
    "battle": "3d8ac2ac8b43acda",
-   "events": 160000,
+   "events": 170000,
    "spreads": {
     "p1:0": 2632661,
     "p1:1": 44963,
@@ -15880,7 +15880,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2707014534 p1@p2": {
    "result": "PASS",
    "battle": "a8d1dbc7d00c0b36",
-   "events": 35000,
+   "events": 37000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -15925,7 +15925,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2707017405 p1@p2": {
    "result": "PASS",
    "battle": "b0f47f66cf7dcdbd",
-   "events": 96000,
+   "events": 99000,
    "spreads": {
     "p1:0": 22141334,
     "p1:1": 4054001,
@@ -16028,7 +16028,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2707018986 p2@p1": {
    "result": "PASS",
    "battle": "07d0daf65be8f349",
-   "events": 560000,
+   "events": 570000,
    "spreads": {
     "p2:0": 17320321,
     "p2:1": 136663185,
@@ -16285,7 +16285,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2708420838 p1@p2": {
    "result": "PASS",
    "battle": "f87a42fddad40f3f",
-   "events": 22000,
+   "events": 23000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 27310012,
@@ -16298,7 +16298,7 @@
   "mimic:gen9championsvgc2026regmcbo3-2708420838 p2@p1": {
    "result": "PASS",
    "battle": "f87a42fddad40f3f",
-   "events": 7100,
+   "events": 7600,
    "spreads": {
     "p2:0": 32134048,
     "p2:1": 136663185,
@@ -16433,7 +16433,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723091785 p2@p1": {
    "result": "PASS",
    "battle": "b558e4b6d45c1639",
-   "events": 86000,
+   "events": 89000,
    "spreads": {
     "p2:0": 14757392,
     "p2:1": 125982027,
@@ -16465,7 +16465,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723101740 p1@p2": {
    "result": "PASS",
    "battle": "4e4e3d98e9f486ac",
-   "events": 200000,
+   "events": 210000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 23409860,
@@ -16600,7 +16600,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723148976 p1@p2": {
    "result": "PASS",
    "battle": "337752e70ac84c61",
-   "events": 68000,
+   "events": 69000,
    "spreads": {
     "p1:0": 98074926,
     "p1:1": 136663185,
@@ -16613,7 +16613,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723148976 p2@p1": {
    "result": "PASS",
    "battle": "337752e70ac84c61",
-   "events": 66000,
+   "events": 67000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -16658,7 +16658,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723156102 p2@p1": {
    "result": "PASS",
    "battle": "179c834d1b7674ca",
-   "events": 110000,
+   "events": 120000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 8271,
@@ -16703,7 +16703,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723158964 p2@p1": {
    "result": "PASS",
    "battle": "483273e16e1c2f39",
-   "events": 550000,
+   "events": 560000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 27889950,
@@ -16780,7 +16780,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723288676 p1@p2": {
    "result": "PASS",
    "battle": "6a5194eeaca374be",
-   "events": 220000,
+   "events": 230000,
    "spreads": {
     "p1:0": 347011,
     "p1:1": 136663185,
@@ -16825,7 +16825,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723304710 p1@p2": {
    "result": "PASS",
    "battle": "1f0c266cb0f06d9c",
-   "events": 910000,
+   "events": 920000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 49871929,
@@ -16838,7 +16838,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723304710 p2@p1": {
    "result": "PASS",
    "battle": "1f0c266cb0f06d9c",
-   "events": 260000,
+   "events": 270000,
    "spreads": {
     "p2:0": 20198836,
     "p2:1": 19242500,
@@ -16851,7 +16851,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723324884 both@spectator": {
    "result": "PASS",
    "battle": "e0d0bd85a8c1d9cb",
-   "events": 810000,
+   "events": 820000,
    "spreads": {
     "p1:0": 40552424,
     "p1:1": 4877822,
@@ -17050,7 +17050,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723377705 p1@p2": {
    "result": "PASS",
    "battle": "e31f8f2d8f0e0f84",
-   "events": 54000,
+   "events": 56000,
    "spreads": {
     "p1:0": 4360940,
     "p1:1": 136663185,
@@ -17063,7 +17063,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723377705 p2@p1": {
    "result": "PASS",
    "battle": "e31f8f2d8f0e0f84",
-   "events": 73000,
+   "events": 75000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -17089,7 +17089,7 @@
     "p2:2": 61294311,
     "p2:3": 7179787,
     "p2:4": 136663185,
-    "p2:5": 55260568
+    "p2:5": 51639630
    }
   },
   "mimic:gen9championsvgc2026regmdbo3-2723383805 p1@p2": {
@@ -17140,7 +17140,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723387048 p1@p2": {
    "result": "PASS",
    "battle": "c9bf37b3ad6a854e",
-   "events": 430000,
+   "events": 440000,
    "spreads": {
     "p1:0": 41694651,
     "p1:1": 120,
@@ -17153,7 +17153,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723387048 p2@p1": {
    "result": "PASS",
    "battle": "c9bf37b3ad6a854e",
-   "events": 420000,
+   "events": 430000,
    "spreads": {
     "p2:0": 98928446,
     "p2:1": 136663185,
@@ -17198,7 +17198,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723389103 p2@p1": {
    "result": "PASS",
    "battle": "0117130a65afb3f9",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p2:0": 31154,
     "p2:1": 136663185,
@@ -17243,7 +17243,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723398531 p2@p1": {
    "result": "PASS",
    "battle": "55ae4232ed792ef1",
-   "events": 79000,
+   "events": 82000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 90652710,
@@ -17378,7 +17378,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723412788 p2@p1": {
    "result": "PASS",
    "battle": "dd146a9dbca84f18",
-   "events": 580000,
+   "events": 590000,
    "spreads": {
     "p2:0": 610379,
     "p2:1": 8628701,
@@ -17423,7 +17423,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723434176 p2@p1": {
    "result": "PASS",
    "battle": "2aa2992ac1062e36",
-   "events": 260000,
+   "events": 270000,
    "spreads": {
     "p2:0": 38074410,
     "p2:1": 101443,
@@ -17513,7 +17513,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723453148 p2@p1": {
    "result": "PASS",
    "battle": "56d2d27102bcdf95",
-   "events": 390000,
+   "events": 400000,
    "spreads": {
     "p2:0": 7315898,
     "p2:1": 1423,
@@ -17571,7 +17571,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723471021 both@spectator": {
    "result": "PASS",
    "battle": "26bbb4a7031049ef",
-   "events": 650000,
+   "events": 660000,
    "spreads": {
     "p1:0": 1904118,
     "p1:1": 122243960,
@@ -17725,7 +17725,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723496050 p1@p2": {
    "result": "PASS",
    "battle": "432fad2078c15a53",
-   "events": 680000,
+   "events": 690000,
    "spreads": {
     "p1:0": 1023314,
     "p1:1": 2251785,
@@ -17753,7 +17753,7 @@
    "battle": "0910b0926f653a8a",
    "events": 860000,
    "spreads": {
-    "p1:0": 59323199,
+    "p1:0": 59291734,
     "p1:1": 22288029,
     "p1:2": 85241449,
     "p1:3": 19438129,
@@ -17807,7 +17807,7 @@
     "p2:0": 136663185,
     "p2:1": 136663185,
     "p2:2": 11622,
-    "p2:3": 10354623,
+    "p2:3": 9585928,
     "p2:4": 53359620,
     "p2:5": 77270708
    }
@@ -17815,7 +17815,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723498604 p1@p2": {
    "result": "PASS",
    "battle": "af6a2c77e44ad01b",
-   "events": 160000,
+   "events": 170000,
    "spreads": {
     "p1:0": 14525360,
     "p1:1": 136663185,
@@ -17931,7 +17931,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723528291 both@spectator": {
    "result": "PASS",
    "battle": "ea1210ae3d536da8",
-   "events": 330000,
+   "events": 340000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 126719363,
@@ -17950,7 +17950,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723528291 p1@p2": {
    "result": "PASS",
    "battle": "ea1210ae3d536da8",
-   "events": 180000,
+   "events": 190000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 51619524,
@@ -17963,7 +17963,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723528291 p2@p1": {
    "result": "PASS",
    "battle": "ea1210ae3d536da8",
-   "events": 280000,
+   "events": 290000,
    "spreads": {
     "p2:0": 20400916,
     "p2:1": 17936758,
@@ -17976,7 +17976,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723528941 both@spectator": {
    "result": "PASS",
    "battle": "0a4782f3dafece79",
-   "events": 490000,
+   "events": 500000,
    "spreads": {
     "p1:0": 47722446,
     "p1:1": 136663185,
@@ -18040,7 +18040,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723547995 p1@p2": {
    "result": "PASS",
    "battle": "f7d948eed646bd2c",
-   "events": 150000,
+   "events": 160000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 136663185,
@@ -18053,7 +18053,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723547995 p2@p1": {
    "result": "PASS",
    "battle": "f7d948eed646bd2c",
-   "events": 400000,
+   "events": 410000,
    "spreads": {
     "p2:0": 2301336,
     "p2:1": 37812852,
@@ -18188,7 +18188,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723580492 p2@p1": {
    "result": "PASS",
    "battle": "5fed6333a1c433f3",
-   "events": 90000,
+   "events": 92000,
    "spreads": {
     "p2:0": 37395699,
     "p2:1": 66764985,
@@ -18246,7 +18246,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723585684 both@spectator": {
    "result": "PASS",
    "battle": "a41ac97374034b35",
-   "events": 710000,
+   "events": 720000,
    "spreads": {
     "p1:0": 45888547,
     "p1:1": 117720215,
@@ -18336,7 +18336,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723632742 both@spectator": {
    "result": "PASS",
    "battle": "a25e3e77baf4da6e",
-   "events": 68000,
+   "events": 70000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 6644487,
@@ -18355,7 +18355,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723632742 p1@p2": {
    "result": "PASS",
    "battle": "a25e3e77baf4da6e",
-   "events": 43000,
+   "events": 45000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 224638,
@@ -18368,7 +18368,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723632742 p2@p1": {
    "result": "PASS",
    "battle": "a25e3e77baf4da6e",
-   "events": 49000,
+   "events": 51000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 136663185,
@@ -18458,7 +18458,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723651992 p2@p1": {
    "result": "PASS",
    "battle": "648215dac8d3f905",
-   "events": 220000,
+   "events": 230000,
    "spreads": {
     "p2:0": 136663185,
     "p2:1": 19103997,
@@ -18503,7 +18503,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723652694 p2@p1": {
    "result": "PASS",
    "battle": "df042686a31f55b6",
-   "events": 350000,
+   "events": 360000,
    "spreads": {
     "p2:0": 86739632,
     "p2:1": 136663185,
@@ -18625,7 +18625,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723666036 p1@p2": {
    "result": "PASS",
    "battle": "2ea1d230f70615b1",
-   "events": 67000,
+   "events": 71000,
    "spreads": {
     "p1:0": 136663185,
     "p1:1": 39154096,
@@ -18638,7 +18638,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723666036 p2@p1": {
    "result": "PASS",
    "battle": "2ea1d230f70615b1",
-   "events": 370000,
+   "events": 380000,
    "spreads": {
     "p2:0": 86229251,
     "p2:1": 27783811,
@@ -18728,7 +18728,7 @@
   "recordings/local/branched/gen9championsvgc2026regmb-145.log.json p2@p1": {
    "result": "PASS",
    "battle": "eff6d4413c855782",
-   "events": 210000,
+   "events": 220000,
    "spreads": {
     "p2:0": 146664,
     "p2:1": 1896880,
@@ -18760,7 +18760,7 @@
   "recordings/local/branched/gen9championsvgc2026regmb-199.log.json p1@p2": {
    "result": "PASS",
    "battle": "10d96d4a54cd1b72",
-   "events": 270000,
+   "events": 280000,
    "spreads": {
     "p1:0": 46764755,
     "p1:1": 8755317,
@@ -18773,7 +18773,7 @@
   "recordings/local/branched/gen9championsvgc2026regmb-199.log.json p2@p1": {
    "result": "PASS",
    "battle": "10d96d4a54cd1b72",
-   "events": 180000,
+   "events": 190000,
    "spreads": {
     "p2:0": 86196,
     "p2:1": 136663185,
@@ -18908,7 +18908,7 @@
   "recordings/local/branched/gen9championsvgc2026regmb-69.log.json p2@p1": {
    "result": "PASS",
    "battle": "c30762197094bf9c",
-   "events": 84000,
+   "events": 86000,
    "spreads": {
     "p2:0": 146664,
     "p2:1": 10085093,
@@ -18953,7 +18953,7 @@
   "recordings/local/probes/gen9championsvgc2026regmc-1.log.json p2@p1": {
    "result": "PASS",
    "battle": "a02032ae361c9953",
-   "events": 100000,
+   "events": 110000,
    "spreads": {
     "p2:0": 111708,
     "p2:1": 233870,
@@ -18985,7 +18985,7 @@
   "recordings/local/probes/gen9championsvgc2026regmc-12.log.json p1@p2": {
    "result": "PASS",
    "battle": "2d4a2c7bb2468357",
-   "events": 150000,
+   "events": 160000,
    "spreads": {
     "p1:0": 250366,
     "p1:1": 84554997,
@@ -19075,7 +19075,7 @@
   "recordings/local/probes/gen9championsvgc2026regmc-281.log.json p1@p2": {
    "result": "PASS",
    "battle": "5f1dde4b22ea9042",
-   "events": 290000,
+   "events": 300000,
    "spreads": {
     "p1:0": 321093,
     "p1:1": 4114901,
@@ -19133,7 +19133,7 @@
   "recordings/local/probes/gen9championsvgc2026regmc-295.log.json p2@p1": {
    "result": "PASS",
    "battle": "d2ed0ff356fdedff",
-   "events": 390000,
+   "events": 400000,
    "spreads": {
     "p2:0": 40485665,
     "p2:1": 432293,
@@ -19268,7 +19268,7 @@
   "recordings/local/probes/gen9championsvgc2026regmc-303.log.json p2@p1": {
    "result": "PASS",
    "battle": "4e5a54fc46bcd3c6",
-   "events": 310000,
+   "events": 320000,
    "spreads": {
     "p2:0": 8957482,
     "p2:1": 11521687,
@@ -19313,7 +19313,7 @@
   "recordings/local/scripted/gen9championsvgc2026regmb-100.log.json p2@p1": {
    "result": "PASS",
    "battle": "e4c6a2d62f47a9f9",
-   "events": 120000,
+   "events": 130000,
    "spreads": {
     "p2:0": 1656026,
     "p2:1": 75,
@@ -19358,7 +19358,7 @@
   "recordings/local/scripted/gen9championsvgc2026regmb-111.log.json p2@p1": {
    "result": "PASS",
    "battle": "4379ad41af7a011c",
-   "events": 93000,
+   "events": 94000,
    "spreads": {
     "p2:0": 1656026,
     "p2:1": 7697470,
@@ -19390,7 +19390,7 @@
   "recordings/local/scripted/gen9championsvgc2026regmb-122.log.json p1@p2": {
    "result": "PASS",
    "battle": "e9b2f0cf64d63fd9",
-   "events": 550000,
+   "events": 560000,
    "spreads": {
     "p1:0": 172,
     "p1:1": 5550,
@@ -19583,7 +19583,7 @@
   "recordings/local/scripted/gen9championsvgc2026regmb-26.log.json p2@p1": {
    "result": "PASS",
    "battle": "03c78a64bba6709e",
-   "events": 11000,
+   "events": 12000,
    "spreads": {
     "p2:0": 8983869,
     "p2:1": 80826384,
@@ -19673,7 +19673,7 @@
   "recordings/local/scripted/gen9championsvgc2026regmb-48.log.json p2@p1": {
    "result": "PASS",
    "battle": "72e45154eb558dca",
-   "events": 9800,
+   "events": 10000,
    "spreads": {
     "p2:0": 8983869,
     "p2:1": 80826384,
@@ -19718,7 +19718,7 @@
   "recordings/local/scripted/gen9championsvgc2026regmb-70.log.json p2@p1": {
    "result": "PASS",
    "battle": "76b224d37c7836b9",
-   "events": 8500,
+   "events": 9100,
    "spreads": {
     "p2:0": 8983869,
     "p2:1": 80826384,
@@ -19763,7 +19763,7 @@
   "recordings/local/scripted/gen9championsvgc2026regmb-71.log.json p2@p1": {
    "result": "PASS",
    "battle": "a6a05512881ecb1d",
-   "events": 23000,
+   "events": 24000,
    "spreads": {
     "p2:0": 8983869,
     "p2:1": 80826384,
@@ -19825,7 +19825,7 @@
    "spreads": {
     "p1:0": 32056834,
     "p1:1": 515418,
-    "p1:2": 18044504,
+    "p1:2": 17861323,
     "p1:3": 136663185,
     "p1:4": 136663185,
     "p1:5": 136663185,
@@ -19840,7 +19840,7 @@
   "recordings/local/scripted/gen9championsvgc2026regmb-76.log.json p1@p2": {
    "result": "PASS",
    "battle": "e19a88546c2f704d",
-   "events": 260000,
+   "events": 270000,
    "spreads": {
     "p1:0": 8600727,
     "p1:1": 40481,
@@ -19853,7 +19853,7 @@
   "recordings/local/scripted/gen9championsvgc2026regmb-76.log.json p2@p1": {
    "result": "PASS",
    "battle": "e19a88546c2f704d",
-   "events": 58000,
+   "events": 60000,
    "spreads": {
     "p2:0": 8983869,
     "p2:1": 80826384,
@@ -19898,7 +19898,7 @@
   "recordings/local/scripted/gen9championsvgc2026regmb-78.log.json p2@p1": {
    "result": "PASS",
    "battle": "11710e232b86566a",
-   "events": 10000,
+   "events": 11000,
    "spreads": {
     "p2:0": 8983869,
     "p2:1": 80826384,
@@ -19943,7 +19943,7 @@
   "recordings/local/scripted/gen9championsvgc2026regmb-79.log.json p2@p1": {
    "result": "PASS",
    "battle": "43c752bdf2952b3a",
-   "events": 10000,
+   "events": 11000,
    "spreads": {
     "p2:0": 8983869,
     "p2:1": 80826384,
