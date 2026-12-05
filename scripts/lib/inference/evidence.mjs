@@ -11107,6 +11107,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (!later.size) continue;
             const gk = keyGroup(change, k);
             const hp = KEY_HP[k];
+            const M = maxHp(rec, hp);
+            // The printed percentage. A landing outside it did not produce the line.
+            const allow = token != null ? allowed(rec, M, token, survived) : null;
+            if (token != null && !allow) continue;
             let lo = 0;
             let hi = 0;
             let any = false;
@@ -11121,6 +11125,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 if (fatal && !fatal[j]) continue;
                 const packed = pairs[j];
                 const h2 = fatal ? 1 : packed % HP_BITS;
+                if (allow && (h2 < allow[0] || h2 > allow[1])) continue;
                 if (!later.has(h2)) continue;
                 const tag = Math.floor(packed / HP_BITS);
                 const v = tag % SPAN;
