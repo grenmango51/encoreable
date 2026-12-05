@@ -2216,6 +2216,20 @@ async function inferOnce({
       const upTo = dice.report.complete ? Math.max(t, 1) : t - 1;
       return stays(prefixPins(dice.pins, upTo), levelOf(activeDiceBudget), dice);
     }
+    // The round's new guess, where its own proof plays this turn as the replay
+    // has it and the old guess stops on it: one rebuild of it, with the dice
+    // the proof hands on through the turn, before a stat is moved.
+    if (reach(base)[0] >= t && proven?.exact?.has(t) && !sameTeam(start, proven.picks) && affordable()) {
+      const tried = await rebuild(proven.picks, budgets[0], { given: prefixPins(proven.pins, t), exact: exactBefore(proven.picks) });
+      const past = tried.report.complete || further(reach(tried), target);
+      count(past ? 'fallbacks a proved new guess got past' : 'fallbacks a proved new guess did not get past');
+      onProgress(`  fallback on turn ${t}: the new guess its proof plays through the turn ${past ? 'gets past the line' : `stops at ${reach(tried).join('.')}`}, ${clock()}`);
+      if (past) {
+        start = proven.picks;
+        const upTo = tried.report.complete ? Math.max(t, 1) : t - 1;
+        return stays(prefixPins(tried.pins, upTo), 0, tried);
+      }
+    }
     if (further(target, reach(base)) && !further(target, reach(dice))) {
       base = dice;
       budget = dice.report.backtracks > budgets[1].maxBacktracks ? activeDiceBudget : budgets[1];
