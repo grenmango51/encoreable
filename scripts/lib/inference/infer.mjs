@@ -950,6 +950,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   }
   const combos = slots.map(({ actA, actI }) => actA.flatMap(ability => actI.map(item => ({ ability, item }))));
   size = combos.reduce((n, c) => n * c.length, 1);
+  options.onProgress?.(`closed sheet: ${best.complete ? 'rebuilt' : 'not rebuilt'}; readings ${slots.map(({ s, i, actA, actI }) => `${bestSets[s][i].name || bestSets[s][i].species} ${actA.length}x${actI.length}`).join(', ') || 'none'}${slots.length < fielded.length ? `, ${fielded.length - slots.length} more not probed` : ''}: ${size} combination(s), cap ${PRODUCT_CAP}`);
   if (!best.complete || size - 1 > PRODUCT_CAP) {
     if (best.complete) limits.add('searches');
     unite(blank);

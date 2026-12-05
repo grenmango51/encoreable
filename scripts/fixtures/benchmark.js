@@ -7,9 +7,9 @@
 // battle here catches, with a word on what.
 //
 // `quick` is the slice an agent runs while it works; `full` is every battle,
-// run before a merge. `closed` battles are also graded with closed team sheets
-// when the closed views are named (`--views`): a closed view costs tens of
-// times an open one, and closed sheets wait until open ones are fast.
+// run before a merge. `closed` battles are also graded from each player's
+// screen with no team sheet (`p2@p1/closed`, `p1@p2/closed`) in the fast and
+// full tiers; the quick slice grades only the closed cases in CLOSED_QUICK.
 
 const QUICK = new Set([
   'recordings/local/probes/gen9championsvgc2026regmc-1.log.json',
@@ -30,6 +30,7 @@ const QUICK = new Set([
 ]);
 
 const CLOSED = new Set(['fuzz:101', 'fuzz:102', 'fuzz:150', 'fuzz:204', 'fuzz:250']);
+const CLOSED_QUICK = new Set(['fuzz:102 p1@p2/closed']);
 
 const RECORDINGS = [
   'recordings/local/branched/gen9championsvgc2026regmb-144.log.json',
@@ -308,6 +309,11 @@ const SWEPT = [
   'mimic:gen9championsvgc2026regmcbo3-2712822452', // 2026-11-12: a locked Electro Shot whose charge turn's dice change with its target
 ];
 
-const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...PLANTED, ...SWEPT].map(id => ({ id, quick: QUICK.has(id), closed: CLOSED.has(id) }));
+const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...PLANTED, ...SWEPT].map(id => ({
+  id,
+  quick: QUICK.has(id),
+  closed: CLOSED.has(id),
+  closedQuick: [...CLOSED_QUICK].filter(key => key.startsWith(`${id} `)).map(key => key.slice(id.length + 1)),
+}));
 
 module.exports = { BATTLES };

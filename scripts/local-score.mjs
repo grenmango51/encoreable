@@ -36,12 +36,13 @@
  *   p1@p2/closed    player 1's, from player 2's
  * In an open view the inferred side has its open team sheet: species, items,
  * abilities, moves and natures are known, Stat Points are not. In a closed view
- * its sets are what its log shows (`setsFromLog`), the rest assumed, and the real
- * nature and ability must be kept beside the real spread. A closed view costs
- * tens of times an open one, and closed team sheets wait until the open ones
- * are fast, so it runs only when `--views` names it
- * (`--views p2@p1/closed,p1@p2/closed`), in any tier, on the battles
- * `benchmark.js` marks `closed`. With `--only`, on any battle named.
+ * its sets are what its log shows (`setsFromLog`), the rest assumed. The closed
+ * views grade the battles `benchmark.js` marks `closed` - five fuzz battles,
+ * from both players' screens - in the fast and full tiers, and in the quick
+ * slice only the one case it names (`closedQuick`), the cheapest of them on a
+ * quick battle: a closed case costs a few times an open one, the slowest about
+ * a quarter of an hour. Another battle's closed views run when `--only` and
+ * `--views` both name them, and a sweep's when `--views` does.
  *
  * Each case is one battle from one view, and gets one result, the first that
  * applies:
@@ -49,7 +50,12 @@
  *             a Pokemon's count of spreads left disagrees with its membership
  *             test (`miscount`): the count is what precision is measured with
  *   REMOVED   a real spread is not among what the inference kept, for any
- *             Pokemon of an inferred side, seen or not - never allowed
+ *             Pokemon of an inferred side, seen or not - never allowed. With
+ *             no sheet, the real set must be kept whole: the real spread
+ *             under the real nature, the real ability not ruled out, and an
+ *             ability or item read off the log the real one, and every real
+ *             move the log showed the Pokemon choose itself on its set
+ *             (`closedMissed`)
  *   PASS      the rebuild reproduces the whole log
  *   GAVE UP   it does not, and a search limit left something untried
  *   NO MATCH  it does not, and no such limit was hit
@@ -490,10 +496,9 @@ function printCensus(records) {
 
 /** Every case of the tier, in list order, then view order. */
 function casesOf({ tier, only, views, mimicDir = null }) {
-  // A closed view tries one inference per reading of what the log's sets
-  // hide, tens of times an open view's cost. It grades nothing unless `--views`
-  // names some views: then the battles marked `closed`, and another battle
-  // only when `--only` names it too.
+  // A closed view grades the battles marked `closed` (in the quick slice,
+  // only the cases `closedQuick` names), another battle only when `--only`
+  // and `--views` both name it, and a sweep's games only when `--views` does.
   const picked = views.length < Object.keys(VIEWS).length;
   // Games outside the benchmark - a sample of the crawled corpus - are graded
   // from their own directory, all of them unless `only` names some. None has a
@@ -521,8 +526,9 @@ function casesOf({ tier, only, views, mimicDir = null }) {
   // ones take hours, while a player's view takes minutes and shows most of
   // what a change breaks; the full tier still grades everything before a
   // merge.
-  const shown = (b, view) => VIEWS[view].closed ? picked && (b.closed || !!only)
-    : tier !== 'fast' || only || VIEWS[view].infer.length === 1;
+  const shown = (b, view) => (VIEWS[view].closed
+    ? (tier === 'quick' && !only ? (b.closedQuick || []).includes(view) : b.closed || (picked && !!only))
+    : tier !== 'fast' || only || VIEWS[view].infer.length === 1);
   return battles.flatMap(b => views.filter(view => shown(b, view)).map(view => ({ id: b.id, view })));
 }
 
@@ -1496,10 +1502,10 @@ const baselineOf = records => Object.fromEntries(records.map(r => [keyOf(r), {
 
 /**
  * Every case that got worse than the baseline, and every one that got better.
- * A full run of the benchmark must carry every open case the baseline holds:
- * one dropped from the list is dropped only by accepting a new baseline. A
- * closed case runs only when named (`casesOf`). A case that plays another
- * battle than its baseline's is worse until accepted.
+ * A full run of the benchmark must carry every case the baseline holds: one
+ * dropped from the list is dropped only by accepting a new baseline. A case the
+ * run has and the baseline does not is compared with nothing. A case that plays
+ * another battle than its baseline's is worse until accepted.
  */
 function compare(records, baseline, { whole = false } = {}) {
   const worse = [];
@@ -1509,7 +1515,7 @@ function compare(records, baseline, { whole = false } = {}) {
   for (const [key, was] of Object.entries(baseline.cases)) {
     const r = now.get(key);
     if (!r) {
-      if (whole && !VIEWS[key.slice(key.lastIndexOf(' ') + 1)]?.closed) worse.push(`${key}: in the baseline but not in this run`);
+      if (whole) worse.push(`${key}: in the baseline but not in this run`);
       continue;
     }
     if (was.battle && r.battle && was.battle !== r.battle) worse.push(`${key}: plays another battle than its baseline (${was.battle} -> ${r.battle})`);
