@@ -446,8 +446,9 @@ export function illusionSheetsFromLog(lines, formatid, ruledOutBySide = {}) {
  * simulator has shown this log cannot have come from (`{ ability, why }`): the
  * ability assumed is then the first the species lists that is not among them.
  *
- * `standIn` gives a Pokemon that never used a move one move to choose
- * (`standInMove`), named in `boxes` as `standIn`, so a rebuild can play it.
+ * `standIn` gives a Pokemon with a move slot the log left empty one more move
+ * to choose (`standInMove`), named in `boxes` as `standIn`, so a rebuild can
+ * play a choice that never ran, or a Pokemon that never used a move any.
  */
 export function setsFromLog(lines, side, formatid, { ruledOut = {}, standIn = false } = {}) {
   const dex = Dex.forFormat(formatid);
@@ -798,9 +799,13 @@ export function setsFromLog(lines, side, formatid, { ruledOut = {}, standIn = fa
     let moves = [...mon.moves, ...extraMoves];
     const fallbackMove = !moves.length ? standInMove(dex, species) : null;
     let standInName = null;
-    if (!moves.length && standIn && fallbackMove) {
-      standInName = fallbackMove;
-      moves = [standInName];
+    // A choice that never ran may have been a move the log never showed, of
+    // any priority: a Pokemon with a slot left gets the stand-in beside what
+    // it showed, so an unseen priority-0 choice can play.
+    const spare = standIn && moves.length < 4 ? standInMove(dex, species) : null;
+    if (spare && !moves.some(m => toID(m) === toID(spare))) {
+      standInName = spare;
+      moves = [...moves, standInName];
     }
     boxes.push({
       item: mon.item === null ? 'assumed' : 'read',
@@ -821,7 +826,7 @@ export function setsFromLog(lines, side, formatid, { ruledOut = {}, standIn = fa
     notes.push('any nature');
     if (mon.moves.length < 4) notes.push(`${mon.moves.length} move${mon.moves.length === 1 ? '' : 's'} seen`);
     if (extraMoves.length) notes.push(`${extraMoves.join(', ')} seen under a possible Illusion`);
-    if (standInName) notes.push(`${standInName}, which it never used`);
+    if (standInName) notes.push(`${standInName}, which it never used, for a move it never showed`);
     const set = {
       name,
       species: species.name,
