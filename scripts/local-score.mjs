@@ -977,6 +977,8 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
   };
   let warned = 0;
   for (;;) {
+    // `done` is written after the last record: seen first, the records are read once more.
+    const ended = fs.existsSync(path.join(dir, 'done'));
     fresh('notes', line => console.error(line));
     fresh('records', (line) => {
       const record = JSON.parse(line);
@@ -986,7 +988,7 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
       onRecord?.(record);
       console.error(progress(++done, cases.length, record, started, record.host || ''));
     });
-    if (done === cases.length || fs.existsSync(path.join(dir, 'done'))) break;
+    if (done === cases.length || ended) break;
     let beat = 0;
     try { beat = fs.statSync(path.join(qdir, 'alive')).mtimeMs; } catch { /* none yet */ }
     if (Date.now() - beat > 120_000 && Date.now() - warned > 300_000) {
@@ -996,7 +998,7 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
     await new Promise(r => setTimeout(r, QUEUE_POLL_MS));
   }
   finished = true;
-  return out.map((r, i) => r || { ...cases[i], result: 'CRASH', error: 'the queue ended the run without it' });
+  return Array.from(out, (r, i) => r || { ...cases[i], result: 'CRASH', error: 'the queue ended the run without it' });
 }
 
 /**
