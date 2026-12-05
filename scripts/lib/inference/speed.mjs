@@ -299,6 +299,21 @@ export function attachSpeed(battle, {
     });
   }));
 
+  // Transform copies the moves, not the dynamaxLevel 0 a reading with moves
+  // unseen packs: whether the copy's pool is open is the source's, taken at
+  // the copy (a forme change after it leaves the copy as it was).
+  const copiedOpen = new WeakMap();
+  for (const side of battle.sides) {
+    for (const p of side.pokemon) {
+      const transformInto = p.transformInto;
+      override(p, 'transformInto', function (pokemon, ...rest) {
+        const out = transformInto.call(this, pokemon, ...rest);
+        if (out) copiedOpen.set(this, pokemon.dynamaxLevel === 0 || (!!pokemon.transformed && copiedOpen.get(pokemon) !== false));
+        return out;
+      });
+    }
+  }
+
   const queue = battle.queue;
   const origSort = queue.sort;
   let queueSorting = 0;
@@ -320,11 +335,8 @@ export function attachSpeed(battle, {
         list: this.list.map((a) => {
           const moves = a.choice === 'move' && a.pokemon ? movePriorities(a) : null;
           const p = a.pokemon || null;
-          // A reading that left moves unseen packs dynamaxLevel 0; Transform
-          // copies the moves, not the marker. Read both here, at the sort:
-          // switching out clears `transformed`.
-          const poolOpen = !!p && (p.dynamaxLevel === 0 || (p.transformed
-            && battle.sides.some(side => side.pokemon.some(q => q !== p && q.dynamaxLevel === 0 && q.species.id === p.species.id))));
+          // Read here, at the sort: switching out clears `transformed`.
+          const poolOpen = !!p && (p.dynamaxLevel === 0 || (!!p.transformed && copiedOpen.get(p) !== false));
           return {
             action: a, order: a.order, priority: a.priority || 0, pokemon: p,
             side: p?.side?.id ?? null, slot: p ? p.position : -1,
