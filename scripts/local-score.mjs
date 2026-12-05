@@ -1002,9 +1002,10 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
 /**
  * The shared queue's dispatcher: every run under `<qdir>/runs/` handed out
  * over the machines in `hosts` (`@<file>`, read again as it goes), started by
- * `remote` with `{host}` and `{commit}` and `node scripts/local-score.mjs
- * --serve` after it, in the run's commit; `prepare`, with `{commit}`, makes a
- * commit's checkout ready once, here, before any machine starts in it.
+ * `remote` with `{host}` and `{commit}` (its first 12 characters) and `node
+ * scripts/local-score.mjs --serve` after it, in the run's commit; `prepare`,
+ * with `{commit}`, makes a commit's checkout ready once, here, before any
+ * machine starts in it.
  *
  * Runs go in the order they came. A thread that asks takes a case of the
  * first run with cases left, the longest first (the shortest on a machine
@@ -1169,7 +1170,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     const m = machines.get(host);
     const expect = [...runs.values()].find(R => R.commit === commit)?.me;
     if (!expect) return;
-    const cmd = `exec ${remote.replaceAll('{host}', host).replaceAll('{commit}', commit)} node scripts/local-score.mjs --serve`;
+    const cmd = `exec ${remote.replaceAll('{host}', host).replaceAll('{commit}', commit.slice(0, 12))} node scripts/local-score.mjs --serve`;
     const child = spawn('sh', ['-c', cmd], { stdio: ['pipe', 'pipe', 'pipe'] });
     children.add(child);
     const s = { host, commit, hello: null, ended: false, retired: false, held: new Set(), send: msg => child.stdin.write(`${JSON.stringify(msg)}\n`), child };
@@ -1228,7 +1229,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     if (prepared.has(commit)) return;
     prepared.set(commit, 'preparing');
     console.error(`preparing ${commit}`);
-    const child = spawn('sh', ['-c', prepare.replaceAll('{commit}', commit)], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn('sh', ['-c', prepare.replaceAll('{commit}', commit.slice(0, 12))], { stdio: ['ignore', 'ignore', 'pipe'] });
     readline.createInterface({ input: child.stderr }).on('line', line => console.error(`[prepare ${commit}] ${line}`));
     child.on('close', (code) => {
       if (code === 0) { prepared.set(commit, 'ready'); console.error(`${commit} ready`); return; }
