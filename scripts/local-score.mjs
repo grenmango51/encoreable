@@ -279,14 +279,18 @@ function closedMissed(lines, side, team, i, read, dex, asRead = read) {
     if (p[1] === 'switch' || p[1] === 'drag') { settle(pos); transformed.delete(pos); }
     if (p[1] === 'replace') settle(pos, name);
     if (p[1] === '-transform') transformed.add(pos);
-    if (p[1] === '-swap') {
-      const a = `${pos.slice(0, 2)}a`, b = `${pos.slice(0, 2)}b`;
-      const pa = pending.get(a), pb = pending.get(b);
-      if (pb === undefined) pending.delete(a); else pending.set(a, pb);
-      if (pa === undefined) pending.delete(b); else pending.set(b, pa);
-      const ta = transformed.has(a), tb = transformed.has(b);
-      if (tb) transformed.add(a); else transformed.delete(a);
-      if (ta) transformed.add(b); else transformed.delete(b);
+    if (p[1] === 'swap') {
+      const from = 'abcd'.indexOf(String(p[2] || '')[2]);
+      const to = Number(p[3]);
+      if (from >= 0 && to >= 0) {
+        const a = `${side}${'abcd'[from]}`, b = `${side}${'abcd'[to]}`;
+        const pa = pending.get(a), pb = pending.get(b);
+        if (pb === undefined) pending.delete(a); else pending.set(a, pb);
+        if (pa === undefined) pending.delete(b); else pending.set(b, pa);
+        const ta = transformed.has(a), tb = transformed.has(b);
+        if (tb) transformed.add(a); else transformed.delete(a);
+        if (ta) transformed.add(b); else transformed.delete(b);
+      }
     }
     const shown = p[1] === 'move' ? p[3] : p[1] === 'cant' && p[4] && !/^ability: /.test(p[3] || '') ? p[4] : null;
     if (!shown || transformed.has(pos)) continue;

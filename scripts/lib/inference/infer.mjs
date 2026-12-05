@@ -429,8 +429,6 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   const dex = Dex.forFormat(formatid);
   const isAbility = patch.ability !== undefined;
   const effectObj = isAbility ? dex.abilities.get(patch.ability) : dex.items.get(patch.item);
-  const events = new Set();
-  const calledEvents = new Set();
   const allyQueries = [];
   let acted = false;
   let calledRelevant = false;
@@ -440,9 +438,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
     (ef.id === effectObj.id && (ef.effectType === effectObj.effectType || ef.effectType === 'Condition'))
     || holder?.volatiles?.[ef.id]?.sourceEffect?.id === effectObj.id
   ));
-  let inBasePower = 0;
   let ourDepth = 0;
-  const tagEvent = evName => (evName === 'ModifySpe' && inBasePower > 0 ? 'ModifySpeInMove' : evName);
 
   const stream = new BattleStream({ keepAlive: true });
   const chunks = [];
@@ -465,14 +461,6 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
       if (line.startsWith('>start')) {
         const battle = stream.battle;
         install(battle);
-        const origRunEvent = battle.runEvent;
-        battle.runEvent = function (eventid, ...rArgs) {
-          if (eventid === 'BasePower') {
-            inBasePower++;
-            try { return origRunEvent.call(this, eventid, ...rArgs); } finally { inBasePower--; }
-          }
-          return origRunEvent.call(this, eventid, ...rArgs);
-        };
         const origFind = battle.findEventHandlers;
         battle.findEventHandlers = function (...fArgs) {
           const list = origFind.apply(this, fArgs);
@@ -484,16 +472,11 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
             if (typeof h.callback !== 'function') {
               acted = true;
               calledRelevant = true;
-              events.add(tagEvent(evName));
               continue;
             }
             const origCb = h.callback;
             h.callback = function (...callArgs) {
-              const tagged = tagEvent(evName);
-              if (isAbility && !PASSIVE_ABILITY_EVENTS.has(evName)) {
-                calledRelevant = true;
-                calledEvents.add(tagged);
-              }
+              if (isAbility && !PASSIVE_ABILITY_EVENTS.has(evName)) calledRelevant = true;
               const modBefore = battle.event?.modifier;
               const logBefore = battle.log.length;
               const trapBefore = callArgs[0]?.side ? `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` : null;
@@ -503,16 +486,12 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               try { ret = origCb.apply(this, callArgs); } finally { ourDepth--; }
               if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore) {
                 acted = true;
-                events.add(tagged);
               } else if (ret !== undefined && (typeof ret === 'boolean' || ret === null || !callArgs.length || ret !== callArgs[0])) {
                 acted = true;
-                events.add(tagged);
               } else if (trapBefore !== null && `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` !== trapBefore) {
                 acted = true;
-                events.add(tagged);
               } else if (snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
                 acted = true;
-                events.add(tagged);
               }
               return ret;
             };
@@ -526,11 +505,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
           if (!hasHandler || !isOurs(effect, holder) || eventid === 'TakeItem') {
             return origSingle.call(this, eventid, effect, ...rest);
           }
-          const tagged = tagEvent(eventid);
-          if (isAbility && !PASSIVE_ABILITY_EVENTS.has(eventid)) {
-            calledRelevant = true;
-            calledEvents.add(tagged);
-          }
+          if (isAbility && !PASSIVE_ABILITY_EVENTS.has(eventid)) calledRelevant = true;
           const modBefore = battle.event?.modifier;
           const logBefore = battle.log.length;
           const trapBefore = rest[1]?.side ? `${rest[1].trapped}|${rest[1].maybeTrapped}` : null;
@@ -542,7 +517,6 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
             || ret !== expectedRet
             || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
             acted = true;
-            events.add(tagged);
           }
           return ret;
         };
@@ -560,7 +534,6 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               if (p === mon && isAbility && ids.includes(effectObj.id)) {
                 acted = true;
                 calledRelevant = true;
-                events.add('hasAbility');
               } else if (p !== mon && isAbility) {
                 for (const qid of ids) allyQueries.push({ allyIndex: idx, abilityId: qid });
               }
@@ -573,7 +546,6 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               const ids = Array.isArray(item) ? item.map(toID) : [toID(item)];
               if (ourDepth === 0 && ids.includes(effectObj.id)) {
                 acted = true;
-                events.add('hasItem');
               }
               return origHasItem.call(this, item);
             };
@@ -586,7 +558,6 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               this.item = saved;
               if (withItem !== withoutItem) {
                 acted = true;
-                events.add('isGrounded');
               }
               return withItem;
             };
@@ -639,7 +610,6 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   const logChanged = candLines.length !== baseBattleLines.length || !prefixMatches;
   if (logChanged) {
     acted = true;
-    events.add('log');
   }
   let impossible = baseBuilt.report.complete && !(baseBuilt.report.hidden || []).length && unavailableChoice && prefixMatches;
   const reach = rawLog.length ? reachOf(rawLog, observed, channel) : { turn: -1, index: -1 };
@@ -949,8 +919,6 @@ async function inferOnce({
   // already ruled out beside its partner.
   joints = 'final',
   hypotheses = true,
-  initialPins = null,
-  initialPicks = null,
   spend = { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() },
   parallel = null,
   // The spreads the battle was really played with, by Pokemon (`p2:0`), where
@@ -1055,7 +1023,7 @@ async function inferOnce({
     }
     return usual ? { ...usual.evs } : defaultSpread(dex, set, hp);
   }));
-  let picks = initialPicks ? initialPicks.map(team => team.map(e => ({ ...e }))) : firstGuesses(start);
+  let picks = firstGuesses(start);
   const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !noRestarts ? parallel.ahead(restarts()) : null;
 
   // Cross-round simulator cache: keyed by full battle-state + move/crit/draws
@@ -1457,11 +1425,7 @@ async function inferOnce({
   let floor = 0;
   let reached = null;
   let exact = null;
-  let pins = initialPins ? {
-    subs: { ...initialPins.subs },
-    turns: { ...initialPins.turns },
-    variants: [...(initialPins.variants || [])],
-  } : null;
+  let pins = null;
   const started = Date.now();
   // One seed for every round, so the dice a round hands on land on the same
   // generator: an ordinal nobody pinned draws the same value every time. When
@@ -3778,7 +3742,7 @@ async function inferOnce({
       if (stays.canExtend && !stays.canExtend(nextForced)) continue;
       onProgress(`reading the switch-in at line ${at} as the Illusion user`);
       const forcedSets = setsForForced(sets, known, lines, formatid, nextForced);
-      const other = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, initialPins: null, readings: false, fixedReadings: true }));
+      const other = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true }));
       triedReadings.set([...nextForced].sort((a, b) => a - b).join(','), other);
       if (!other.complete) continue;
       const plainImpossible = [...knowledge.values()].some(kn => !kn.known && emptied(kn));
@@ -4052,7 +4016,7 @@ async function inferOnce({
       const key = [...nextForced].sort((a, b) => a - b).join(',');
       if (memo.has(key)) return memo.get(key);
       const forcedSets = setsForForced(sets, known, lines, formatid, nextForced);
-      const out = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, initialPins: null, readings: false, fixedReadings: true }));
+      const out = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true }));
       memo.set(key, out);
       return out;
     };
