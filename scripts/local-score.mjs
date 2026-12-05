@@ -649,6 +649,8 @@ const MOST_BACK = 4;
 const NONE_UP_MS = 900_000;
 // How often a serving machine measures what others use of its cores.
 const LOAD_MS = 10_000;
+// A serving machine that leaves because another person uses it ends with this.
+const TAKEN_EXIT = 3;
 
 /**
  * This machine's threads, for a run handed out from elsewhere (`--hosts`): a
@@ -662,6 +664,13 @@ const LOAD_MS = 10_000;
  */
 async function serve(threads) {
   const say = msg => process.stdout.write(`${TAG}${JSON.stringify(msg)}\n`);
+  // A machine someone uses is left at once, not held idle: an idle session
+  // keeps one of its host's slots and its memory. The one that started it
+  // asks again later (`RETRY_MS`).
+  if (occupied()) {
+    console.error('another person uses this machine: not serving');
+    process.exit(TAKEN_EXIT);
+  }
   // How long one thread takes over a fixed loop: crude, but it tells a
   // machine slowed down - throttled, or busy with another's work - from one
   // that is not.
@@ -700,6 +709,11 @@ async function serve(threads) {
     const someone = occupied();
     if (someone !== taken) console.error(someone ? 'another person uses this machine: no case here' : 'this machine is free again');
     taken = someone;
+    // Every case here handed back and no thread waiting for one: nothing is lost by leaving.
+    if (taken && !running) {
+      console.error('another person uses this machine: leaving it');
+      process.exit(TAKEN_EXIT);
+    }
     open();
   }, LOAD_MS).unref();
   say({ hello: { host: os.hostname(), threads, pace, commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint() } });
@@ -1227,7 +1241,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     child.on('close', (code) => {
       children.delete(child);
       s.ended = true;
-      if (!s.hello || code !== 0) {
+      if (!s.closing && (!s.hello || code !== 0)) {
         m.next = Date.now() + (m.wrong ? RETRY_MOST_MS : m.delay);
         m.delay = Math.min(RETRY_MOST_MS, m.delay * 2);
       } else m.next = Date.now();
@@ -1269,6 +1283,16 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       }
     }
     for (const R of runs.values()) prepareCommit(R.commit);
+    // A machine serving a commit no run needs any longer is stopped: its
+    // threads may never ask again (a machine its user took back, a case of a
+    // cancelled run), and it holds one of its host's slots and keeps this
+    // dispatcher from ending.
+    for (const s of live()) {
+      if (s.closing || !s.hello || [...runs.values()].some(R => R.commit === s.commit)) continue;
+      s.closing = true;
+      console.error(`[${s.host} ${s.commit}] no run of its commit left: stopping it`);
+      s.child.stdin.end();
+    }
     if (Date.now() - lastRead >= 60_000) { readHosts(); lastRead = Date.now(); }
     const wanted = new Set(named);
     for (const host of wanted) if (!machines.has(host)) machines.set(host, { next: 0, delay: RETRY_MS });
