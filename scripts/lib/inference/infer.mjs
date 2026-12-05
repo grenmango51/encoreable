@@ -4000,9 +4000,18 @@ async function inferOnce({
   ).values()];
   orderSpeeds(final, finalOrders);
   for (const kn of final.values()) tighten(kn);
-  // The links were read on the final pass, before this last speed and budget
-  // cut. Applying them now drops a spread whose only partners that cut removed.
-  if (wantJoints && result.joints?.length) applyJoints(final, result.joints);
+  // The links were read before this speed and budget cut. A spread whose only
+  // partner that cut removed is gone, and a speed or budget cut that follows
+  // can remove the next one, until none of the three still moves.
+  if (wantJoints && result.joints?.length) {
+    for (let n = 0; n < 8; n++) {
+      const cut = applyJoints(final, result.joints);
+      const ordered = orderSpeeds(final, finalOrders);
+      let budget = false;
+      for (const kn of final.values()) budget = tighten(kn) || budget;
+      if (!cut && !ordered && !budget) break;
+    }
+  }
 
   const pokemon = [];
   for (const [s, team] of sets.entries()) {
