@@ -3,9 +3,8 @@
  *
  * A range is each stat's own ends. A hit between two unknown Pokémon ties one
  * Pokémon's HP to the other's Attack, and that pairing is dropped once each
- * side's list is saved. This runs the inference, asks the same evidence pass
- * for the pairing, and replays the corners of the two ranges with the battle's
- * own dice.
+ * side's list is saved. This reads the links returned by inference and replays
+ * the corners of the two ranges with the battle's own dice.
  *
  *   npm run false                         the quick slice, both sides, from a spectator
  *   npm run false -- --only fuzz:101
@@ -13,12 +12,10 @@
  *   npm run false -- --resume            a file already started, continued
  *   npm run false -- --oracle            bounded RNG enumeration for short fixtures
  *
- * A corner the link rejects is a pair the ranges still print and the hit's
- * damage table does not connect: proved, without another search. A pair the
- * link allows and the battle's own dice do not replay may still exist under
- * other dice, so it is counted apart and not removed. Inference applies the
- * links on its final reading. This audit checks whether applying them again
- * drops more spreads and checks every recorded link against the real spreads.
+ * A link rejection contradicted by a matching replay is a soundness failure.
+ * A pair the link allows and the battle's own dice do not replay may still
+ * exist under other dice, so it is counted apart. This also checks whether
+ * reapplying the links could narrow the reported knowledge further.
  *
  * Flags: --tier quick|recordings --only <id>[,<id>...] --views <v>[,<v>...]
  *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle
@@ -29,7 +26,6 @@ import path from 'path';
 import { createRequire } from 'module';
 
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
-import { evidencePass } from './lib/inference/evidence.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
 import { cloneKnowledge, containsSpread, fullEvs, spreadAt, spreadsLeft } from './lib/inference/knowledge.mjs';
@@ -160,29 +156,8 @@ async function runCase(id, view, samples) {
       witness.set(pid, fullEvs(inferred.has(pid) ? inf.picks[s][i] : team[i].evs));
     }
   }
-  // A recording's own log arms the dice with `>eval`. The evidence pass
-  // installs its own reader and that eval throws. The rebuild's log is the
-  // battle the inference read, and it reproduces the same lines.
-  const scaffold = inf.built?.inputLog;
-  if (!scaffold) throw new Error('the inference left no rebuilt log to read the links from');
-  const pass = await evidencePass({
-    inputLog: scaffold, observed, channel, knowledge: cloneKnowledge(inf.knowledge), cache: new Map(), joints: true,
-  });
-  const joints = pass.joints || [];
+  const joints = inf.joints || [];
   const index = indexJoints(joints);
-  const sound = linksAllow(index, real);
-  const before = new Map([...inferred].map(pid => [pid, spreadsLeft(inf.knowledge.get(pid))]));
-  let removed = 0;
-  let realKept = sound;
-  const after = new Map(before);
-  if (sound) {
-    const copy = cloneKnowledge(inf.knowledge);
-    removed = applyJoints(copy, joints);
-    for (const pid of inferred) {
-      after.set(pid, spreadsLeft(copy.get(pid)));
-      if (!containsSpread(copy.get(pid), real.get(pid))) realKept = false;
-    }
-  }
   const played = [];
   const compare = async (label, spreads) => {
     const got = await replayPacked(inputLog, packTeams(truth, spreads));
@@ -231,11 +206,17 @@ async function runCase(id, view, samples) {
     }
     if (ok) await compare(`sample ${n + 1}`, spreads);
   }
+  const counterexamples = played.filter(p => !p.link && p.replay).map(p => p.label);
+  const sound = linksAllow(index, real) && (!inf.complete || linksAllow(index, witness)) && !counterexamples.length;
+  const before = new Map([...inferred].map(pid => [pid, spreadsLeft(inf.knowledge.get(pid))]));
+  const copy = cloneKnowledge(inf.knowledge);
+  const removed = sound ? applyJoints(copy, joints) : 0;
+  const realKept = linksAllow(index, real) && [...inferred].every(pid => containsSpread(copy.get(pid), real.get(pid)));
   const pokemon = [...inferred].map(pid => {
     const p = inf.pokemon.find(x => x.id === pid);
     return {
       id: pid, species: p?.species, seen: !!p?.seen,
-      spreads: before.get(pid), after: after.get(pid),
+      spreads: before.get(pid), after: spreadsLeft(copy.get(pid)),
       ranges: p ? Object.fromEntries(STATS.map(s => [s, p.stats[s] ? `${p.stats[s].min}-${p.stats[s].max}` : null])) : null,
     };
   });
@@ -247,15 +228,16 @@ async function runCase(id, view, samples) {
     events: (inf.events || []).length,
     seconds: Number(((Date.now() - started) / 1000).toFixed(1)),
     sound,
+    counterexamples,
     realKept,
     removed,
     joints: joints.map(j => ({ attacker: j.attacker, defender: j.defender, stat: j.stat, keys: j.rows.length })),
     pokemon,
     played,
     corners: corners.length,
-    cornersRejected: corners.filter(p => !p.link).length,
+    cornersRejected: corners.filter(p => !p.link && !p.replay).length,
     cornersReplayFail: corners.filter(p => p.link && !p.replay).length,
-    samplesRejected: played.filter(p => p.label.startsWith('sample') && !p.link).length,
+    samplesRejected: played.filter(p => p.label.startsWith('sample') && !p.link && !p.replay).length,
     samplesReplayFail: played.filter(p => p.label.startsWith('sample') && p.link && !p.replay).length,
   };
 }
@@ -288,7 +270,7 @@ const oracle = flag('oracle');
 const jobs = oracle ? [] : casesOf();
 let cases = [];
 if (!oracle && resume && outPath && fs.existsSync(outPath)) {
-  cases = JSON.parse(fs.readFileSync(outPath, 'utf8')).cases || [];
+  cases = (JSON.parse(fs.readFileSync(outPath, 'utf8')).cases || []).filter(c => Array.isArray(c.counterexamples));
 }
 const seen = new Set(cases.map(c => `${c.id} ${c.view}`));
 const save = () => {
@@ -325,15 +307,18 @@ if (oracle) {
     save();
     const tail = row.error ? `ERROR ${row.error}`
       : `events ${row.events}  corners ${row.cornersRejected}/${row.corners} rejected  seed-fail ${row.cornersReplayFail}  samples ${row.samplesRejected} rejected ${row.samplesReplayFail} seed-fail  removed ${row.removed}  real ${row.realKept ? 'kept' : 'LOST'}  link ${row.sound ? 'sound' : 'UNSOUND'}  ${row.seconds}s`;
-    console.log(`${row.complete === false ? 'GAVE UP' : row.complete ? 'PASS' : '----'}  ${row.id}  ${row.view}  ${tail}`);
+    const verdict = row.error ? 'ERROR' : !row.sound || !row.realKept ? 'UNSOUND' : row.complete ? 'PASS' : 'GAVE UP';
+    console.log(`${verdict}  ${row.id}  ${row.view}  ${tail}`);
+    if (row.counterexamples?.length) console.error(`  links rejected matching replays: ${row.counterexamples.join(', ')}`);
   }
 
   const ok = cases.filter(c => !c.error);
   const sum = (f) => ok.reduce((t, c) => t + (f(c) || 0), 0);
   console.log(`cases ${cases.length}  corners rejected ${sum(c => c.cornersRejected)} of ${sum(c => c.corners)}  `
     + `link-legal corners the true dice miss ${sum(c => c.cornersReplayFail)}  `
-    + `spreads the links would drop ${sum(c => c.removed)}  `
+    + `keys or values the links would drop ${sum(c => c.removed)}  `
     + `real spread lost ${ok.filter(c => c.realKept === false).length}  `
     + `unsound link ${ok.filter(c => c.sound === false).length}`);
+  if (cases.some(c => c.error || !c.sound || !c.realKept)) process.exitCode = 1;
 }
 if (outPath) console.log(path.resolve(outPath));
