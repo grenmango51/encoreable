@@ -45,6 +45,7 @@ const mixedHits = {
   // The key survives either hit by itself. With both, the attacker's
   // Attack and Special Attack cannot fit beside the observed Speed.
   excludedProjection: { 'p2:0': { def: 9, spd: 18 } },
+  jointMatch: { 'p1:0': { atk: 24, spa: 25, spe: 16 }, 'p2:0': { hp: 2, def: 2, spd: 2 } },
 };
 
 module.exports = [mixedHits, {

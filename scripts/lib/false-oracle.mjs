@@ -1,7 +1,7 @@
 import { createRequire } from 'module';
 
 import { battleLines } from './protocol.mjs';
-import { containsSpread, fullEvs } from './inference/knowledge.mjs';
+import { BUDGET, SPAN, containsSpread, fullEvs } from './inference/knowledge.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
 
@@ -82,9 +82,30 @@ function classify(teams, turns, observed) {
   return { oracle: pending.length ? 'unresolved' : 'excluded', runs };
 }
 
+// All legal attacking allocations with the other four stats and both teams'
+// other sets fixed to the fixture. Even the oracle's exclusions are scoped
+// to this panel of spreads and the fixture's choices.
+function checkProjection(teams, turns, observed, defender) {
+  const attacker = fullEvs(teams[0][0].evs);
+  const fixed = attacker.hp + attacker.def + attacker.spd + attacker.spe;
+  const targets = teams[1].map((set, i) => i === 0 ? { ...set, evs: defender } : set);
+  let checked = 0;
+  let runs = 0;
+  for (let atk = 0; atk < SPAN; atk++) {
+    for (let spa = 0; spa < SPAN && fixed + atk + spa <= BUDGET; spa++) {
+      const probe = { ...teams[0][0], evs: { ...attacker, atk, spa } };
+      const check = classify([[probe, ...teams[0].slice(1)], targets], turns, observed);
+      checked++;
+      runs += check.runs;
+      if (check.oracle !== 'excluded') return { ...check, checked, runs };
+    }
+  }
+  return { oracle: 'excluded', checked, runs };
+}
+
 export async function oracleCases() {
   const cases = [];
-  for (const { id, teams, turns, candidates, excludedProjection } of fixtures) {
+  for (const { id, teams, turns, candidates, excludedProjection, jointMatch } of fixtures) {
     for (const team of teams) {
       const problems = TeamValidator.get(formatid).validateTeam(team.map(set => ({ ...set, evs: fullEvs(set.evs), moves: [...set.moves] })));
       if (problems) throw new Error(`${id}: ${problems.join(', ')}`);
@@ -92,12 +113,13 @@ export async function oracleCases() {
     const observed = play(teams, turns);
     if (!observed?.includes(`|turn|${turns.length + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
     const sets = teams.map(team => team.map(set => ({ ...set, evs: fullEvs() })));
+    const options = { formatid, sets, known: [false, false], playerNames, observed, channel, threads: 1 };
     const start = process.cpuUsage();
-    const inf = await inferSpreads({ formatid, sets, known: [false, false], playerNames, observed, channel, threads: 1 });
+    const inf = await inferSpreads(options);
     const cpu = process.cpuUsage(start);
     const inferenceCpuMs = Math.round((cpu.user + cpu.system) / 1000);
     const joints = indexJoints(inf.joints);
-    const probes = excludedProjection ? [...candidates, excludedProjection] : candidates;
+    const probes = jointMatch ? [jointMatch, ...candidates] : candidates;
     const played = [{}, ...probes].map(changes => {
       const spreads = new Map(teams.flatMap((team, s) => team.map((set, i) => {
         const pid = `p${s + 1}:${i}`;
@@ -108,10 +130,20 @@ export async function oracleCases() {
       const kept = projected && linksAllow(joints, spreads);
       return { changes, projected, kept, ...classify(candidate, turns, observed) };
     });
-    const expect = played.at(-1);
-    const projectionRegression = !!excludedProjection && (expect.projected || expect.oracle !== 'excluded');
+    let projection = null;
+    if (excludedProjection) {
+      const defender = fullEvs(excludedProjection['p2:0']);
+      const unlinked = await inferSpreads({ ...options, joints: false });
+      projection = {
+        ...checkProjection(teams, turns, observed, defender),
+        unlinked: containsSpread(unlinked.knowledge.get('p2:0'), defender),
+        linked: containsSpread(inf.knowledge.get('p2:0'), defender),
+      };
+    }
+    const projectionRegression = !!projection && (!projection.unlinked || projection.linked || projection.oracle !== 'excluded');
+    const jointMatchRegression = !!jointMatch && (played[1].oracle !== 'matched' || !played[1].kept);
     cases.push({
-      id, inferenceCpuMs, complete: inf.complete, work: inf.work, played, projectionRegression,
+      id, inferenceCpuMs, complete: inf.complete, work: inf.work, played, projection, projectionRegression, jointMatchRegression,
       pokemon: inf.pokemon.filter(p => p.seen).map(({ id, species, spreads }) => ({ id, species, spreads })),
     });
   }

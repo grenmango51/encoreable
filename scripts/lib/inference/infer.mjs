@@ -4006,6 +4006,7 @@ async function inferOnce({
       if (!other.complete) continue;
       const plainImpossible = [...knowledge.values()].some(kn => !kn.known && emptied(kn));
       if (plainValid && !plainImpossible) {
+        other.joints = [];
         for (const p of other.pokemon) {
           if (p.known) continue;
           const okn = other.knowledge.get(p.id);
@@ -4221,6 +4222,8 @@ async function inferOnce({
       return true;
     };
     const unite = (from, sides, spare = null) => {
+      // A link belongs to one reading. Another reading may allow that pair.
+      res.joints = [];
       for (const s of sides) {
         if (known[s]) continue;
         for (const [i, set] of sets[s].entries()) {
@@ -4325,10 +4328,6 @@ export function inferenceRecord(inf, inferred, certified = null) {
       .map(({ contains, known, ...rest }) => ({ ...rest, knowledge: packKnowledge(inf.knowledge.get(rest.id)) })),
     events: inf.events,
     checks: inf.checks,
-    // Which of one Pokémon's stat still reaches which of the other's HP,
-    // Defence and Special Defence. A pair the rows leave out cannot have
-    // produced the hit. Absent on a recording made before links were kept.
-    ...(inf.joints?.length ? { joints: inf.joints } : {}),
     ...(certified ? { certified } : {}),
   };
 }

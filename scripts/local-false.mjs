@@ -307,8 +307,10 @@ if (oracle) {
     console.log(`${row.id}: ${count('matched', true)} matches kept, ${missed} lost, `
       + `${count('excluded', true)} exclusions still kept, ${count('excluded', false)} rejected, `
       + `${unresolved} unresolved, inference CPU ${row.inferenceCpuMs} ms`);
-    if (row.projectionRegression) console.error(`${row.id}: expected a simulator exclusion outside the reported spreads`);
-    if (!row.complete || row.played[0].oracle !== 'matched' || missed || row.projectionRegression) process.exitCode = 1;
+    if (row.projection) console.log(`${row.id}: projected defender checked against ${row.projection.checked} legal Attack and Special Attack allocations`);
+    if (row.projectionRegression) console.error(`${row.id}: expected a simulator exclusion that survives with links off`);
+    if (row.jointMatchRegression) console.error(`${row.id}: expected both changed spreads to match together`);
+    if (!row.complete || row.played[0].oracle !== 'matched' || missed || row.projectionRegression || row.jointMatchRegression) process.exitCode = 1;
   }
 } else {
   for (const job of jobs) {
