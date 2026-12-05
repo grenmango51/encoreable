@@ -959,7 +959,7 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
   const cancel = () => { if (!finished) try { fs.writeFileSync(path.join(dir, 'cancel'), `${new Date().toISOString()}\n`); } catch { /* gone */ } };
   process.on('exit', cancel);
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(1));
-  const offsets = { records: 0, notes: 0 };
+  const offsets = { 'records.jsonl': 0, 'notes.log': 0 };
   const fresh = (name, each) => {
     const file = path.join(dir, name);
     let size;
@@ -979,8 +979,8 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
   for (;;) {
     // `done` is written after the last record: seen first, the records are read once more.
     const ended = fs.existsSync(path.join(dir, 'done'));
-    fresh('notes', line => console.error(line));
-    fresh('records', (line) => {
+    fresh('notes.log', line => console.error(line));
+    fresh('records.jsonl', (line) => {
       const record = JSON.parse(line);
       const i = at.get(keyOf(record));
       if (i === undefined || out[i]) return;
