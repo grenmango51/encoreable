@@ -75,11 +75,16 @@ const hiddenInForce = [];
 // counted as the simulator asking it (`attachInference`'s read watch).
 let ownReads = 0;
 // Where this program's own modules are (`scripts/lib/`): a read made there is
-// not the simulator's. Null where it cannot be told (a bundle).
+// not the simulator's. Null unless this module's own stack frames name it
+// there (a bundle names another place, or a made-up one).
 const OWN_DIR = (() => {
   try {
-    const url = new URL('..', import.meta.url);
-    return url.protocol === 'file:' ? [url.href, decodeURIComponent(url.pathname)] : null;
+    const here = import.meta.url;
+    const url = new URL('..', here);
+    if (url.protocol !== 'file:' || url.pathname === '/' || typeof Error.captureStackTrace !== 'function') return null;
+    const at = {};
+    Error.captureStackTrace(at);
+    return typeof at.stack === 'string' && at.stack.split('\n')[1]?.includes(here) ? [url.href] : null;
   } catch { return null; }
 })();
 function restoreItems(snap) {
@@ -3666,7 +3671,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     p[key] = id;
     p[stateKey] = battle.initEffectState({ id, target: p }, was[1]?.effectOrder ?? 0);
     if (was[1]?.[MOVED]) p[stateKey][MOVED] = true;
-    const entry = { p, key, stateKey, id, fresh: { ...p[stateKey] }, proto: Object.getPrototypeOf(p[stateKey]) };
+    const entry = { p, key, stateKey, id, was: was[0], fresh: { ...p[stateKey] }, proto: Object.getPrototypeOf(p[stateKey]) };
     hiddenInForce.push(entry);
     return () => {
       hiddenInForce.splice(hiddenInForce.lastIndexOf(entry), 1);
@@ -8478,7 +8483,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       .filter(x => x && typeof x === 'object' && !Object.isFrozen(x) && (isPlain(x) || x.effectType === 'Move'))
       .map(x => keep(x, 2));
     const formeNow = entered.holder ? snapForme(entered.holder) : null;
-    if (entered.holder) restoreForme(entered.holder, entered.forme);
+    if (entered.holder) {
+      // Under an ability asked in place of the rebuild's (`withHidden`), the
+      // frame runs again with it: the forme it was entered in, that ability
+      // kept. Entered with another, the answer is the rebuild's, and the pass
+      // proves nothing.
+      const asked = hiddenInForce.findLast(h => h.p === entered.holder && h.key === 'ability');
+      if (asked && toID(entered.forme.ability) !== toID(asked.was)) taint();
+      restoreForme(entered.holder, asked ? { ...entered.forme, ability: asked.id } : entered.forme);
+    }
     if (entered.stateSnap) putBack(entered.stateSnap);
     battle.effect = entered.effect;
     battle.effectState = entered.state;
