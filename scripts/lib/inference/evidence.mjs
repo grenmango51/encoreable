@@ -11116,7 +11116,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const continuation = nextStarts?.[k];
           const gk = keyGroup(change, k);
           const cached = groupMasks?.[gk];
-          if (cached && cached.before === hs && cached.after === next && cached.continuation === continuation) {
+          const reuse = cached && cached.before === hs && cached.after === next && cached.continuation === continuation;
+          if (reuse && !VERIFY_ROWS) {
             if (cached.perStart) starts[k] = cached.perStart;
             if (cached.reached) onRow(k, cached.lo, cached.hi);
             continue;
@@ -11165,6 +11166,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               else hi = 1;
             }
             if (perStart) perStart.set(h, fromHere);
+          }
+          if (reuse) {
+            const sameStarts = perStart ? perStart.size === cached.perStart?.size
+              && [...perStart].every(([h, mask]) => cached.perStart.get(h) === mask) : !cached.perStart;
+            if (lo !== cached.lo || hi !== cached.hi || reached !== cached.reached || !sameStarts) {
+              throw new Error(`grouped damage links differ for ${rec.id}, history entry ${i}, key ${k}`);
+            }
           }
           if (perStart) starts[k] = perStart;
           if (groupMasks) groupMasks[gk] = { before: hs, after: next, continuation, perStart, reached, lo, hi };

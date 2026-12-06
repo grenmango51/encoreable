@@ -218,7 +218,7 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
       await compare(tag, spreads);
     }
   }
-  const ids = inf.pokemon.filter(p => p.seen && inferred.has(p.id) && !p.known).map(p => p.id);
+  const ids = inf.pokemon.filter(p => p.seen && inferred.has(p.id) && !p.known && p.spreads > 1).map(p => p.id);
   for (let n = 0; n < samples && ids.length; n++) {
     const pid = ids[n % ids.length];
     const [one] = sampleSpreads(inf.knowledge.get(pid), 1, 1000 + n * 17);
