@@ -3997,7 +3997,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const isDim = x => x.stat === 'def' || x.stat === 'spd';
       const dims = [...vars.values()].filter(x => x.owner === T.id && isDim(x));
       const others = [...vars.values()].filter(x => !dims.includes(x));
-      const offVar = others.find(x => x.owner === S.id && (x.stat === 'atk' || x.stat === 'spa'))
+      // When two stored stats each depend on two spreads, keep the target's
+      // two inputs on the row axes. Both inputs to the other stored stat can
+      // then share a source state whenever they produce the same value.
+      const targetPair = dims.length === 1 && others.length === 3 && readList.find(r =>
+        r.who === 'target' && r.ds.length === 2 && r.ds.some(d => d.owner.id === T.id && d.stat === dims[0].stat));
+      const partner = targetPair && others.find(x => targetPair.ds.some(d => d.owner.id === x.owner && d.stat === x.stat));
+      const offVar = partner || others.find(x => x.owner === S.id && (x.stat === 'atk' || x.stat === 'spa'))
         || others.find(x => x.stat === 'atk' || x.stat === 'spa')
         || others.find(x => FLAT.includes(x.stat))
         || others[0] || null;
@@ -4180,10 +4186,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const targetStates = hit.targetHp ? [...tStates.values()] : [null];
     hit.sMembers = null;
     hit.sKeys = null;
-    if (hit.bpOnly && rawStates.length) {
+    // Compare the actual stored values passed to dryRow. If a reader also
+    // needs a row axis its value can change there, so keep its states apart.
+    const extraReaders = hit.readers.filter(r => r.bys.some(by => by.startsWith('x')));
+    const groupStats = !hit.sourceHp && hit.extras.length === 2 && extraReaders.length &&
+      extraReaders.every(r => r.bys.every(by => by.startsWith('x')));
+    const extraStats = groupStats && extraReaders.map(r => ({
+      dep: depOf(r.who === 'source' ? S : T, r.key),
+      cols: r.bys.map(by => 2 + Number(by.slice(1))),
+    }));
+    if ((hit.bpOnly || groupStats) && rawStates.length) {
       const groups = new Map();
       for (const tup of rawStates) {
-        const sig = memo(`bp|${ord}|${tup[2]}|${tup[3]}${passKey}`, () => bpSignature(hit, tup));
+        const sig = groupStats ? `stats|${extraStats.map(({ dep, cols }) => dep.at(...cols.map(c => tup[c]))).join(':')}`
+          : memo(`bp|${ord}|${tup[2]}|${tup[3]}${passKey}`, () => bpSignature(hit, tup));
         let g = groups.get(sig);
         if (!g) { g = { rep: tup, sig, members: [] }; groups.set(sig, g); }
         g.members.push(tup);
