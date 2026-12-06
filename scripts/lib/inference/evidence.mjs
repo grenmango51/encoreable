@@ -721,7 +721,8 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
         )) : empty;
         const hpPairs = covered && (lookups.length || sourceHp) ? new Float64Array(SPAN) : null;
         const extraPairs = covered && extras.length ? extras.map(() => new Float64Array(SPAN)) : empty;
-        let crossMasks = cross && covered && (reuse ? row.crossMasks : spendCross(1)) ? new Map() : null;
+        const crossMasks = cross && covered && (reuse ? row.crossMasks : spendCross(cross.members.length))
+          ? new Float64Array(cross.members.length) : null;
         const perStart = starts && covered ? new Map() : null;
         let mask = 0;
         let rawReached = false;
@@ -761,13 +762,9 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
         };
         const keep = crossMasks ? (h2, v, si, amount, dealt) => {
           const value = visit(h2, v, si, amount, dealt);
-          if (!crossMasks || !value) return;
-          if (!reuse && !spendCross(1)) {
-            crossMasks = null;
-            return;
-          }
+          if (!value) return;
           const bucket = cross.bucketOf[si];
-          if (bucket !== undefined) crossMasks.set(bucket, maskOr(crossMasks.get(bucket) || 0, value));
+          if (bucket !== undefined) crossMasks[bucket] = maskOr(crossMasks[bucket], value);
         } : visit;
         for (const h of before) {
           fromHere = 0;
@@ -782,7 +779,7 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
           const other = cached.row;
           if (mask !== other.mask || rawReached !== other.rawReached || amountCovered !== other.amountCovered
             || !sameMaskMap(perStart, other.perStart) || !samePair(hpPairs, other.hpPairs)
-            || !sameMaskMap(row.crossMasks, other.crossMasks)
+            || !samePair(row.crossMasks, other.crossMasks)
             || (amounts && (amounts.size !== other.amounts.size || [...amounts].some(x => !other.amounts.has(x))))
             || extraPairs.length !== other.extraPairs.length || extraPairs.some((p, j) => !samePair(p, other.extraPairs[j]))
             || pairs.length !== other.pairs.length || pairs.some((p, j) => !samePair(p, other.pairs[j]))) {
@@ -1169,10 +1166,10 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
             savePairs(link, 'hp', k, hpPairs);
           }
           for (let j = 0; j < extraPairs.length; j++) savePairs(link, extras[j].stat, k, extraPairs[j]);
-          if (crossMasks && spendCross(1)) {
+          if (crossMasks) {
             let keys = crossRows.get(crossMasks);
-            if (!keys) crossRows.set(crossMasks, keys = []);
-            keys.push(k);
+            if (!keys && spendCross(1)) crossRows.set(crossMasks, keys = []);
+            if (keys) keys.push(k);
           }
           for (const [j, pair] of pairs.entries()) {
             if (!pair) continue;
@@ -1189,7 +1186,8 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
           const { target, other, otherOnDefender, members } = cross;
           const grouped = new Map();
           for (const [masks, keys] of crossRows) {
-            const entries = [...masks].sort(([a], [b]) => a - b).flat();
+            const entries = [];
+            for (let b = 0; b < masks.length; b++) if (masks[b]) entries.push(b, masks[b]);
             const sig = entries.join(',');
             if (!grouped.has(sig)) grouped.set(sig, [[], entries]);
             const [group] = grouped.get(sig);
