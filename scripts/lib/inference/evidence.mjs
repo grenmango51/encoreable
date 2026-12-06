@@ -381,7 +381,8 @@ function verifiedPrefix(view, observed, beforeTurn = Infinity, lenient = false) 
       return { cutoffAt: next, observedLine: a[i] ?? null, observedAfter: a.slice(i + 1), turn: k, hpOnly };
     }
   }
-  return { cutoffAt: Infinity, observedLine: null, observedAfter: [], turn: null, hpOnly };
+  const verifiedAll = !hpOnly.size && got.slice(want.length).every(entries => !battleLines(entries.map(e => e.line)).length);
+  return { cutoffAt: Infinity, observedLine: null, observedAfter: [], turn: null, hpOnly, verifiedAll };
 }
 
 /** `line` showing the HP `observed` shows: the same kind of line, for the same Pokemon. */
@@ -11147,7 +11148,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // one amount. Index the later display by that amount and attacking value.
       // Keep every HP bucket for which the tables did not cover all live keys.
       const carried = new Map();
-      for (const rec of recs) {
+      // The tables and the surviving HP paths can both depend on how the
+      // cutoff line was read. Only join amounts on a fully verified pass.
+      for (const rec of prefix.verifiedAll ? recs : []) {
         if (!rec.chain) continue;
         for (const [i, { change, token, survived }] of rec.history.entries()) {
           const hit = change.victim;

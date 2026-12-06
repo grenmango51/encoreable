@@ -1,7 +1,8 @@
 import { createRequire } from 'module';
 
 import { battleLines } from './protocol.mjs';
-import { BUDGET, SPAN, containsSpread, fullEvs } from './inference/knowledge.mjs';
+import { BUDGET, SPAN, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
+import { evidencePass } from './inference/evidence.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
 
@@ -9,15 +10,14 @@ const require = createRequire(import.meta.url);
 const { Battle, PRNG, Teams, TeamValidator } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const fixtures = require('../fixtures/false.js');
-const formatid = 'gen9championsvgc2026regmc';
+const defaultFormat = 'gen9championsvgc2026regmc';
 const playerNames = ['Player 1', 'Player 2'];
 const seed = '1,2,3,4';
 const channel = 0;
-const limit = 512;
 
 const logOf = battle => battleLines(extractChannelMessages(battle.log.join('\n'), [channel])[channel]);
 
-function play(teams, turns, prng, observed = null) {
+function play(formatid, teams, turns, prng, observed = null) {
   const battle = new Battle({ formatid, seed, prng });
   try {
     for (const [s, team] of teams.entries()) {
@@ -45,7 +45,7 @@ const unsupported = Symbol('unsupported random draw');
 // any outcome independently. A hit is a simulator witness with forced draws.
 // Exhaustion rules a team out for these choices. Unknown draws or limits do
 // not rule anything out.
-function classify(teams, turns, observed) {
+function classify(formatid, teams, turns, observed, limit = 512) {
   const pending = [[]];
   let runs = 0;
   while (pending.length && runs < limit) {
@@ -71,7 +71,7 @@ function classify(teams, turns, observed) {
     };
     prng.clone = () => { throw unsupported; };
     try {
-      const got = play(teams, turns, prng, observed);
+      const got = play(formatid, teams, turns, prng, observed);
       if (got?.length === observed.length) return { oracle: 'matched', runs };
     } catch (error) {
       if (error === unsupported) return { oracle: 'unresolved', runs };
@@ -85,7 +85,7 @@ function classify(teams, turns, observed) {
 // All legal attacking allocations with the other four stats and both teams'
 // other sets fixed to the fixture. Even the oracle's exclusions are scoped
 // to this panel of spreads and the fixture's choices.
-function checkProjection(teams, turns, observed, defender) {
+function checkProjection(formatid, teams, turns, observed, defender) {
   const attacker = fullEvs(teams[0][0].evs);
   const fixed = attacker.hp + attacker.def + attacker.spd + attacker.spe;
   const targets = teams[1].map((set, i) => i === 0 ? { ...set, evs: defender } : set);
@@ -94,7 +94,7 @@ function checkProjection(teams, turns, observed, defender) {
   for (let atk = 0; atk < SPAN; atk++) {
     for (let spa = 0; spa < SPAN && fixed + atk + spa <= BUDGET; spa++) {
       const probe = { ...teams[0][0], evs: { ...attacker, atk, spa } };
-      const check = classify([[probe, ...teams[0].slice(1)], targets], turns, observed);
+      const check = classify(formatid, [[probe, ...teams[0].slice(1)], targets], turns, observed);
       checked++;
       runs += check.runs;
       if (check.oracle !== 'excluded') return { ...check, checked, runs };
@@ -103,14 +103,15 @@ function checkProjection(teams, turns, observed, defender) {
   return { oracle: 'excluded', checked, runs };
 }
 
-export async function oracleCases() {
+export async function oracleCases(only = null) {
   const cases = [];
-  for (const { id, teams, turns, candidates, excludedProjection, jointMatch } of fixtures) {
+  for (const { id, formatid = defaultFormat, teams, turns, candidates, excludedProjection, jointMatch, checkHealCutoff, drawLimit } of fixtures) {
+    if (only && !only.has(id)) continue;
     for (const team of teams) {
       const problems = TeamValidator.get(formatid).validateTeam(team.map(set => ({ ...set, evs: fullEvs(set.evs), moves: [...set.moves] })));
       if (problems) throw new Error(`${id}: ${problems.join(', ')}`);
     }
-    const observed = play(teams, turns);
+    const observed = play(formatid, teams, turns);
     if (!observed?.includes(`|turn|${turns.length + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
     const sets = teams.map(team => team.map(set => ({ ...set, evs: fullEvs() })));
     const options = { formatid, sets, known: [false, false], playerNames, observed, channel, threads: 1 };
@@ -128,22 +129,41 @@ export async function oracleCases() {
       const candidate = teams.map((team, s) => team.map((set, i) => ({ ...set, evs: spreads.get(`p${s + 1}:${i}`) })));
       const projected = [...spreads].every(([pid, evs]) => containsSpread(inf.knowledge.get(pid), evs));
       const kept = projected && linksAllow(joints, spreads);
-      return { changes, projected, kept, ...classify(candidate, turns, observed) };
+      return { changes, projected, kept, ...classify(formatid, candidate, turns, observed, drawLimit) };
     });
     let projection = null;
     if (excludedProjection) {
       const defender = fullEvs(excludedProjection['p2:0']);
       const unlinked = await inferSpreads({ ...options, joints: false });
       projection = {
-        ...checkProjection(teams, turns, observed, defender),
+        ...checkProjection(formatid, teams, turns, observed, defender),
         unlinked: containsSpread(unlinked.knowledge.get('p2:0'), defender),
         linked: containsSpread(inf.knowledge.get('p2:0'), defender),
       };
     }
     const projectionRegression = !!projection && (!projection.unlinked || projection.linked || projection.oracle !== 'excluded');
+    let cutoffRegression = false;
+    if (checkHealCutoff) {
+      // Keep the same Pokémon and HP token while changing the effect on the
+      // heal. That line can guide the old cutoff reader but cannot prove a link.
+      const at = observed.findIndex(line => line.startsWith('|-heal|') && line.includes('|[from]'));
+      if (at < 0 || !inf.complete) throw new Error(`${id}: fixture needs a verified heal to test the cutoff`);
+      const cutoff = observed.slice(0, at + 1);
+      cutoff[at] = cutoff[at].split('|[from]')[0] + '|[from] Wish';
+      const hasHpLink = rows => rows.some(j => j.stat === 'hp');
+      cutoffRegression = !hasHpLink(inf.joints);
+      const turnStart = observed.findIndex(line => line === '|turn|1') + 1;
+      for (const partial of [cutoff, observed.slice(0, turnStart)]) {
+        const pass = await evidencePass({
+          inputLog: inf.built.inputLog, observed: partial, channel, knowledge: cloneKnowledge(inf.knowledge),
+          cache: new Map(), joints: true,
+        });
+        cutoffRegression ||= hasHpLink(pass.joints);
+      }
+    }
     const jointMatchRegression = !!jointMatch && (played[1].oracle !== 'matched' || !played[1].kept);
     cases.push({
-      id, inferenceCpuMs, complete: inf.complete, work: inf.work, played, projection, projectionRegression, jointMatchRegression,
+      id, inferenceCpuMs, complete: inf.complete, work: inf.work, played, projection, projectionRegression, jointMatchRegression, cutoffRegression,
       pokemon: inf.pokemon.filter(p => p.seen).map(({ id, species, spreads }) => ({ id, species, spreads })),
     });
   }
