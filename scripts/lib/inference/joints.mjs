@@ -111,6 +111,54 @@ function applyLinkedBudget(A, B, links) {
   return removed;
 }
 
+// If they hit each other, the defending key must also afford the points
+// required by its own hit. For each value B could spend, find the cheapest
+// attack A needs against a B key that can afford it.
+function applyReciprocalBudget(A, B, outgoing, incoming) {
+  const budget = (kn, stat) => {
+    let spare = BUDGET;
+    for (const other of FLAT) {
+      if (other === stat) continue;
+      const min = kn.dom[other].indexOf(1);
+      if (min < 0) return -1;
+      spare -= min;
+    }
+    return spare;
+  };
+  const roomA = budget(A, outgoing.stat);
+  const roomB = budget(B, incoming.stat);
+  if (roomA < 0 || roomB < 0) return 0;
+  const [aLo, aHi] = tieWords(aliveOf(A.dom[outgoing.stat]));
+  const bValues = aliveOf(B.dom[incoming.stat]);
+  const [bLo, bHi] = tieWords(bValues);
+  const leastA = firstValue(aLo, aHi);
+  const leastB = firstValue(bLo, bHi);
+  if (!Number.isFinite(leastA + leastB)) return 0;
+
+  const need = new Uint8Array(SPAN).fill(SPAN);
+  for (let k = 0; k < B.keys.length; k++) {
+    if (!B.keys[k]) continue;
+    const spare = Math.min(bValues.at(-1), roomB - KEY_SUM[k]);
+    if (spare < leastB) continue;
+    const row = outgoing.byKey.get(k);
+    const cost = row ? firstValue(aLo & row[0], aHi & row[1]) : leastA;
+    if (cost === leastA && spare === bValues.at(-1)) return 0;
+    if (cost < need[spare]) need[spare] = cost;
+  }
+  for (let v = SPAN - 2; v >= leastB; v--) need[v] = Math.min(need[v], need[v + 1]);
+
+  let removed = 0;
+  for (const [k, row] of incoming.byKey) {
+    if (!A.keys[k]) continue;
+    const v = firstValue(bLo & row[0], bHi & row[1]);
+    if (v >= SPAN || need[v] >= SPAN || KEY_SUM[k] + need[v] > roomA) {
+      A.keys[k] = 0;
+      removed++;
+    }
+  }
+  return removed;
+}
+
 /**
  * Drop spreads the links say nothing completes. Returns how many keys and
  * flat values that removed. A defender key goes when its row shares nothing
@@ -128,6 +176,13 @@ export function applyJoints(knowledge, joints) {
   }
   const multiStat = [...byPair.values()].filter(links => links.length > 1
     && new Set(links.map(j => j.stat)).size === links.length);
+  const reciprocal = [];
+  for (const links of byPair.values()) {
+    const outgoing = links.find(j => j.stat !== 'hp');
+    if (!outgoing) continue;
+    const incoming = byPair.get(`${outgoing.defender}|${outgoing.attacker}`)?.find(j => j.stat !== 'hp');
+    if (incoming) reciprocal.push([outgoing, incoming]);
+  }
   let removed = 0;
   for (let round = 0; round < 8; round++) {
     const before = removed;
@@ -174,6 +229,12 @@ export function applyJoints(knowledge, joints) {
       const B = knowledge.get(links[0].defender);
       if (!A || !B || A.known || B.known || A.natures || B.natures) continue;
       removed += applyLinkedBudget(A, B, links);
+    }
+    for (const [outgoing, incoming] of reciprocal) {
+      const A = knowledge.get(outgoing.attacker);
+      const B = knowledge.get(outgoing.defender);
+      if (!A || !B || A.known || B.known || A.natures || B.natures) continue;
+      removed += applyReciprocalBudget(A, B, outgoing, incoming);
     }
     if (removed === before) break;
     for (const kn of knowledge.values()) tighten(kn);
