@@ -3890,10 +3890,8 @@ async function inferOnce({
   // With items or abilities the log never showed, the rounds read the evidence
   // under the sets given only: the final reading starts from nothing, reads
   // under every alternative (`hidden`), and takes no order the rounds read.
-  // A rebuild that did not reproduce the log narrows nothing there
-  // (`inferClosed` keeps every spread), so it is read under its sets only.
-  hidden = built.report.complete ? hiddenFinal : null;
-  const final = cloneKnowledge(hiddenFinal ? blank : knowledge);
+  hidden = hiddenFinal;
+  const final = cloneKnowledge(hidden ? blank : knowledge);
   watched = final;
   wantJoints = joints === true || joints === 'final';
   const finalCache = new Map();
@@ -4015,10 +4013,7 @@ async function inferOnce({
   if (kept === plain) await resolvePlainChecks(plain);
   let narrowed = false;
   for (const partner of starts) {
-    // Under hidden items or abilities only a rebuild of the whole log was
-    // read under every one of them (`hidden` above): a start that gave up
-    // read its sets only, and cuts nothing.
-    if (partner === kept || (hiddenFinal && !partner.complete)) continue;
+    if (partner === kept) continue;
     for (const p of kept.pokemon) {
       if (p.known) continue;
       const kn = kept.knowledge.get(p.id);
