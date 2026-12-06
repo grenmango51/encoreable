@@ -899,8 +899,13 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
     }
     const groups = steps.map(() => []);
     const hpSets = new WeakMap();
+    // A signature is built once per HP set, and charged for each value read.
     const hpSignature = set => {
-      if (!hpSets.has(set)) hpSets.set(set, hpList(set).toSorted((a, b) => a - b).join(','));
+      if (!hpSets.has(set)) {
+        const hps = hpList(set);
+        if (!spend(hps.length)) return null;
+        hpSets.set(set, hps.toSorted((a, b) => a - b).join(','));
+      }
       return hpSets.get(set);
     };
     return k => {
@@ -922,8 +927,16 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
         let bucket;
         if (!change.allow && cached
           && (cached.suffix !== suffix || !sameHps(cached.before, before) || !sameHps(cached.after, next))) {
-          group.variants ||= new Map([[`${hpSignature(cached.before)}|${hpSignature(cached.after)}`, new Map([[cached.suffix, cached]])]]);
-          const id = `${hpSignature(before)}|${hpSignature(next)}`;
+          if (!group.variants) {
+            const was = hpSignature(cached.before);
+            const wasAfter = was != null && hpSignature(cached.after);
+            if (wasAfter == null || wasAfter === false) return null;
+            group.variants = new Map([[`${was}|${wasAfter}`, new Map([[cached.suffix, cached]])]]);
+          }
+          const from = hpSignature(before);
+          const to = from != null && hpSignature(next);
+          if (to == null || to === false) return null;
+          const id = `${from}|${to}`;
           if (!group.variants.has(id)) group.variants.set(id, new Map());
           bucket = group.variants.get(id);
           cached = bucket.get(suffix);
