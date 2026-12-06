@@ -4397,10 +4397,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             // `--verify hidden`: the reads recorded here are this program's
             // reading of the simulator's; asked again under every ability
             // they leave out, it must answer alike, or a pin moved them.
+            // Every active Pokemon's hidden ability is asked, also one an
+            // assignment in force already moved off its set's (`liveSlots`
+            // passes those by).
             if (watching && verifyHidden() && !checkingIgnore) {
               checkingIgnore = true;
               try {
-                for (const slot of liveSlots()) {
+                const active = hiddenSlots.filter(s => s.rec.pokemon.isActive && !s.rec.pokemon.fainted);
+                for (const slot of [...active, ...liveSlots()]) {
                   if (slot.kind !== 'ability') continue;
                   for (const id of slot.ids) {
                     if (id === 'neutralizinggas' || (own && slot.rec.pokemon === this)) continue;

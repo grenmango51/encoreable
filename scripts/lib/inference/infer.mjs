@@ -3890,8 +3890,10 @@ async function inferOnce({
   // With items or abilities the log never showed, the rounds read the evidence
   // under the sets given only: the final reading starts from nothing, reads
   // under every alternative (`hidden`), and takes no order the rounds read.
-  hidden = hiddenFinal;
-  const final = cloneKnowledge(hidden ? blank : knowledge);
+  // A rebuild that did not reproduce the log narrows nothing there
+  // (`inferClosed` keeps every spread), so it is read under its sets only.
+  hidden = built.report.complete ? hiddenFinal : null;
+  const final = cloneKnowledge(hiddenFinal ? blank : knowledge);
   watched = final;
   wantJoints = joints === true || joints === 'final';
   const finalCache = new Map();
