@@ -8267,9 +8267,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * rebuild's hit left it standing without one. Nothing else may stand between.
    */
   function survivedLine(mine) {
-    for (const line of [prefix.observedLine, ...prefix.observedAfter]) {
+    for (const [offset, line] of [prefix.observedLine, ...prefix.observedAfter].entries()) {
       const hp = hpLine(line);
-      if (hp) return hp.side === mine.side && hp.name === mine.name && hp.kind === mine.kind ? hp : null;
+      if (hp) return hp.side === mine.side && hp.name === mine.name && hp.kind === mine.kind ? { ...hp, offset } : null;
       if (survivor(line) !== `${mine.side}:${mine.name}`) return null;
     }
     return null;
@@ -8340,7 +8340,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const shown = direct || (atCut && mine ? survivedLine(mine) : null);
       if (mine && shown && shown.side === mine.side && shown.name === mine.name && shown.kind === mine.kind) {
         const lethal = !direct || survived === `${mine.side}:${mine.name}`;
-        observe(mine, shown.token, entry.at, !direct, lethal);
+        // A survival line shifts the replay's HP line past the cutoff: key the
+        // hit by the observed line, not the scaffold's.
+        observe(mine, shown.token, entry.at, !direct, lethal, direct ? undefined : cutoffHitKey(shown.offset));
       }
       survived = mine ? null : survivor(entry.line) || survived;
       const outcome = subOutcome(atCut ? prefix.observedLine : entry.line);
