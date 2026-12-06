@@ -1213,7 +1213,13 @@ async function inferOnce({
           }))];
         })) : null;
         const keepBaseLinks = wantJoints && [...knowledge.values()].filter(jointSlice).length > 1;
-        const basePass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepBaseLinks ? 'deferred' : false });
+        const basePass = await evidencePass({
+          inputLog, observed: lines, channel, knowledge, cache, simCache, record: needRecord, beforeTurn, lenient,
+          joints: keepBaseLinks ? 'deferred' : false,
+          // Read the union once on the final scaffold. Earlier passes keep
+          // the existing per-nature search and witness selection.
+          natureHits: who === 'final' && needRecord,
+        });
         if (basePass.readJoints) {
           readJoints = basePass.readJoints;
           delete basePass.readJoints;

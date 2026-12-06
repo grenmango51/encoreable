@@ -118,6 +118,10 @@ saved replay is always S4.
 | `.github/workflows/check.yml` | GitHub Actions on every push: `npm run check`, one score case against the baseline, the extension check |
 | `recordings/video/`, `replays/`, `runtime/`, `vendor/`, `extension/dist/`, `.cache/<command>/` | Gitignored: generated or too big. Never hand-edited |
 
+The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
+one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
+prove a die roll. The score census tracks deferred and later-read hits by observed replay line.
+
 A new file goes in the row it fits. If it fits none, ask the owner first, naming the file. `.mjs`
 is a Node module. `.js` under `scripts/client/` and `extension/src/` is browser code; `.js` under
 `scripts/fixtures/` and `scripts/server/` is CommonJS. Scratch scripts live in the session

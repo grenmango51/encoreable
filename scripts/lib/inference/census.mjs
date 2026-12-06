@@ -46,13 +46,16 @@ export function bigHit(what, slots, dims) {
 
 /** A damage outcome, keyed by its line in the observed replay across passes. */
 export function damageReading(key, reading) {
-  const seen = damage.get(key) || { deferred: false, fixed: false, later: false };
+  const seen = damage.get(key) || { deferred: false, fixed: false, later: false, union: false };
   if (reading === 'deferred') {
     count('damage readings deferred for nature');
     seen.deferred = true;
-  } else {
+  } else if (reading === 'fixed') {
     seen.fixed = true;
     seen.later ||= seen.deferred;
+  } else {
+    count('damage readings with open natures');
+    seen.union = true;
   }
   damage.set(key, seen);
 }
@@ -69,7 +72,9 @@ export function takeCensus() {
   for (const [label, keep] of [
     ['distinct damage hits deferred for nature', h => h.deferred],
     ['distinct nature-deferred damage hits read later with fixed natures', h => h.later],
-    ['distinct nature-deferred damage hits never read', h => h.deferred && !h.fixed],
+    ['distinct damage hits read with open natures', h => h.union],
+    ['distinct damage hits read only with open natures', h => h.union && !h.fixed],
+    ['distinct nature-deferred damage hits never read', h => h.deferred && !h.fixed && !h.union],
   ]) {
     const n = [...damage.values()].filter(keep).length;
     if (n) sum.set(label, n);
