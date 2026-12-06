@@ -1113,12 +1113,19 @@ function serveBackground(threads) {
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-2000); });
     child.on('error', err => { error = err.message; });
-    child.on('exit', () => { if (jobs.has(at)) killGroup(child); });
+    // A process the command left running may still be writing: what is there is not the unit's.
+    let leftover = false;
+    child.on('exit', () => {
+      if (!jobs.has(at)) return;
+      try { process.kill(-child.pid, 0); leftover = true; } catch { /* the group is gone */ }
+      killGroup(child);
+    });
     child.on('close', (code, signal) => {
       if (!jobs.delete(at)) { fs.rmSync(output, { force: true }); return; }
       let record;
       try {
         if (code !== 0) throw new Error(error || `command exited with ${signal || code}${stderr.trim() ? `: ${stderr.trim()}` : ''}`);
+        if (leftover) throw new Error('the command exited with processes of its own still running');
         const data = fs.readFileSync(output, 'utf8');
         if (data && !data.endsWith('\n')) throw new Error('incomplete JSON line at the end of the output');
         record = { records: data.split('\n').slice(0, -1).map(line => JSON.parse(line)) };
@@ -1269,12 +1276,8 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
   const sessions = [];
   const wants = [];
   const prepared = new Map();
-  const backgroundPrep = new Map();
   const children = new Set();
-  process.on('exit', () => {
-    for (const child of children) child.kill();
-    for (const child of backgroundPrep.values()) killGroup(child);
-  });
+  process.on('exit', () => { for (const c of children) c.kill(); });
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(1));
   const note = (R, text) => {
     console.error(`[${R.id}] ${text}`);
@@ -1460,6 +1463,8 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       } else if (msg.want) {
         wants.push(s);
       } else if (msg.back) {
+        // A machine leaving (its user is back) is asked for nothing more.
+        if (background && msg.back === 'leave') s.closing = true;
         if (s.held.delete(msg.at)) {
           const c = cases.get(msg.at);
           cases.delete(msg.at);
@@ -1491,18 +1496,15 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       dispatch();
     });
   };
-  const prepareCommit = (commit, background = false) => {
+  // A preparation is never stopped, a background one included: a checkout cut
+  // short is a worktree run-branch.sh takes for a ready one.
+  const prepareCommit = (commit) => {
     if (prepared.has(commit)) return;
     prepared.set(commit, 'preparing');
     console.error(`preparing ${commit}`);
-    const child = spawn('sh', ['-c', prepare.replaceAll('{commit}', commit.slice(0, 12))], { detached: background, stdio: ['ignore', 'ignore', 'pipe'] });
-    if (background) backgroundPrep.set(commit, child);
+    const child = spawn('sh', ['-c', prepare.replaceAll('{commit}', commit.slice(0, 12))], { stdio: ['ignore', 'ignore', 'pipe'] });
     readline.createInterface({ input: child.stderr }).on('line', line => console.error(`[prepare ${commit}] ${line}`));
     child.on('close', (code) => {
-      if (background) {
-        if (backgroundPrep.get(commit) !== child) return;
-        backgroundPrep.delete(commit);
-      }
       if (code === 0) { prepared.set(commit, 'ready'); console.error(`${commit} ready`); return; }
       prepared.set(commit, 'failed');
       for (const R of runs.values()) if (R.commit === commit) end(R, `${commit} could not be made ready (${code})`);
@@ -1533,17 +1535,11 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       }
     }
     const score = foreground();
-    for (const [commit, child] of backgroundPrep) {
-      if (!score && [...runs.values()].some(R => R.background && R.commit === commit)) continue;
-      backgroundPrep.delete(commit);
-      prepared.delete(commit);
-      killGroup(child);
-    }
     if (score) {
       for (const R of runs.values()) if (!R.background) prepareCommit(R.commit);
     } else {
       const B = [...runs.values()].find(R => R.background && R.queue.length);
-      if (B) prepareCommit(B.commit, true);
+      if (B) prepareCommit(B.commit);
     }
     const F = first(!score);
     // A machine serving a commit no run needs any longer is stopped: its
