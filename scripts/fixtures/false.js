@@ -74,6 +74,19 @@ const keyedDamageTeams = [
     ...sharedDamageTeams[1].slice(2),
   ],
 ];
+const linkedDefenceTeams = [
+  [
+    { ...keyedDamageTeams[0][0], moves: ['Body Press', 'Facade'], evs: { atk: 25, def: 25, spe: 16 } },
+    { ...keyedDamageTeams[0][1], moves: ['Roost'] },
+    ...keyedDamageTeams[0].slice(2),
+  ],
+  [
+    keyedDamageTeams[1][0],
+    member('Garganacl', 'Purifying Salt', ['Iron Defense']),
+    ...keyedDamageTeams[1].slice(2),
+  ],
+];
+const firstDefenceTurn = ['move 1 1, move 1', 'move 1, move 1'];
 
 module.exports = [mixedHits, {
   id: 'special-hit',
@@ -123,22 +136,26 @@ module.exports = [mixedHits, {
 }, {
   id: 'linked-defence-budget',
   formatid: 'gen9championsvgc2026regmd',
-  teams: [
-    [
-      { ...keyedDamageTeams[0][0], moves: ['Body Press', 'Facade'], evs: { atk: 25, def: 25, spe: 16 } },
-      { ...keyedDamageTeams[0][1], moves: ['Roost'] },
-      ...keyedDamageTeams[0].slice(2),
-    ],
-    [
-      keyedDamageTeams[1][0],
-      member('Garganacl', 'Purifying Salt', ['Iron Defense']),
-      ...keyedDamageTeams[1].slice(2),
-    ],
-  ],
-  turns: [['move 1 1, move 1', 'move 1, move 1'], ['move 2 1, move 1', 'move 1, move 1']],
+  teams: linkedDefenceTeams,
+  turns: [firstDefenceTurn, ['move 2 1, move 1', 'move 1, move 1']],
   candidates: [],
   // Torkoal goes before Garganacl. This target forces more points into
   // Attack and Defence than Torkoal has left after Speed.
   excludedSpread: { 'p2:0': { hp: 8, def: 32 } },
+  drawLimit: 4096,
+}, {
+  id: 'consecutive-damage',
+  formatid: 'gen9championsvgc2026regmd',
+  teams: [
+    [{ ...linkedDefenceTeams[0][0], moves: ['Body Press'] }, ...linkedDefenceTeams[0].slice(1)],
+    linkedDefenceTeams[1],
+  ],
+  turns: [firstDefenceTurn, firstDefenceTurn],
+  candidates: [],
+  jointMatch: { 'p1:0': { spe: 16 }, 'p2:0': {} },
+  // Both hits are possible separately, but they require different exact HP
+  // values at the first display for this pair of spreads.
+  excludedPair: { 'p1:0': { spe: 16 }, 'p2:0': { hp: 32 } },
+  excludedBy: 'def',
   drawLimit: 4096,
 }];

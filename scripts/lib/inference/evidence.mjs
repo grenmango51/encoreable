@@ -11087,17 +11087,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         return [];
       };
       const acc = new Map();
+      const sourceValues = new Map();
+      const viaValues = (via) => {
+        if (!via?.dim) return viaAliveOf(via);
+        const key = `${via.rec.id}|${via.dim}`;
+        if (!sourceValues.has(key)) sourceValues.set(key, viaAliveOf(via));
+        return sourceValues.get(key);
+      };
       const save = (id, k, lo, hi) => {
         let masks = acc.get(id);
         if (!masks) { masks = new Map(); acc.set(id, masks); }
         const prev = masks.get(k);
         masks.set(k, prev ? [(prev[0] & lo) >>> 0, prev[1] & hi] : [lo >>> 0, hi]);
       };
-      const read = (rec, i, onRow, onAmount = null) => {
+      const read = (rec, i, onRow, { onAmount, starts, nextStarts } = {}) => {
         const { change, token, survived, pre } = rec.history[i];
         const after = rec.history[i + 1]?.pre ?? rec.chain;
         if (!after?.get || !pre) return;
-        const viaOk = viaAliveOf(change.via);
+        const viaOk = viaValues(change.via);
         const siOk = sourceMaskOf(change);
         const validTags = change.allowedTags ? change.allowedTags() : null;
         // KeyChain groups share their HP lists. Reuse a damage row only when
@@ -11106,10 +11113,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         for (const [k, hs] of pre) {
           if (!rec.chain.has(k)) continue;
           const next = after.get(k);
+          const continuation = nextStarts?.[k];
           const gk = keyGroup(change, k);
           const cached = groupMasks?.[gk];
-          if (cached && cached.before === hs && cached.after === next) {
-            if (cached.lo | cached.hi) onRow(k, cached.lo, cached.hi);
+          if (cached && cached.before === hs && cached.after === next && cached.continuation === continuation) {
+            if (cached.perStart) starts[k] = cached.perStart;
+            if (cached.reached) onRow(k, cached.lo, cached.hi);
             continue;
           }
           const later = new Set(hpList(next));
@@ -11121,13 +11130,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (token != null && !allow) continue;
           let lo = 0;
           let hi = 0;
-          for (const h of hpList(hs)) {
+          let reached = false;
+          const before = hpList(hs);
+          const perStart = starts && before.length > 1 ? new Map() : null;
+          for (const h of before) {
             const g = gk * HP_BITS + h;
             const pairs = change.table.get(g);
             if (!pairs) continue;
             const fatal = survived ? change.lethal?.get(g) : null;
             const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
             const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
+            let fromHere = 0;
             for (let j = 0; j < pairs.length; j++) {
               if (fatal && !fatal[j]) continue;
               const packed = pairs[j];
@@ -11143,13 +11156,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
               if (validTags && !validTags.has(tag)) continue;
               if (siOk && !siOk[si]) continue;
+              reached = true;
+              const support = continuation?.get(h2);
+              if (support !== undefined && !maskHas(support, v)) continue;
               if (onAmount) onAmount(k, v * HP_BITS + (amounts ? amounts[j] : h - h2));
+              if (perStart) fromHere = maskOr(fromHere, maskBit(v));
               if (v < 32) lo |= 1 << v;
               else hi = 1;
             }
+            if (perStart) perStart.set(h, fromHere);
           }
-          if (groupMasks) groupMasks[gk] = { before: hs, after: next, lo, hi };
-          if (lo | hi) onRow(k, lo, hi);
+          if (perStart) starts[k] = perStart;
+          if (groupMasks) groupMasks[gk] = { before: hs, after: next, continuation, perStart, reached, lo, hi };
+          if (reached) onRow(k, lo, hi);
         }
       };
       // The hit and any following HP change based on its damage must agree on
@@ -11169,13 +11188,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             || hit.via?.rec !== rec || hit.via.dim || hit.via.stat !== change.via.stat) continue;
           const byAmount = new Map();
           const seen = new Uint16Array(SPAN);
-          read(rec, i, k => { seen[KEY_HP[k]]++; }, (k, amount) => {
+          const onAmount = (k, amount) => {
             const hp = KEY_HP[k];
             let mask = byAmount.get(amount);
             if (!mask) { mask = [0, 0]; byAmount.set(amount, mask); }
             if (hp < 32) mask[0] |= 1 << hp;
             else mask[1] = 1;
-          });
+          };
+          read(rec, i, k => { seen[KEY_HP[k]]++; }, { onAmount });
           let unknownLo = 0;
           let unknownHi = 0;
           for (const k of rec.chain.keys()) {
@@ -11189,9 +11209,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           carried.get(hit).push({ byAmount, unknownLo, unknownHi });
         }
       }
+      // Consecutive direct hits from the same stat must use the same value
+      // and the same HP at the boundary. An unrecorded start stays possible.
+      const direct = (entry) => {
+        const c = entry?.change;
+        return c?.via && c.dealtBy && entry.token != null && !entry.survived
+          && c.table && !c.band && !c.byKey && !c.noDealt && !c.dealtOf && !c.subTrack
+          && !c.sourceStates && !c.unpinned && !c.uncertain;
+      };
       for (const rec of recs) {
         if (!rec.chain) continue;
-        for (const [i, { change, token, survived }] of rec.history.entries()) {
+        let nextStarts = null;
+        for (let i = rec.history.length - 1; i >= 0; i--) {
+          const continuation = nextStarts;
+          nextStarts = null;
+          const entry = rec.history[i];
+          const { change, token, survived } = entry;
           const via = change.via;
           if (token == null || !change.table || change.band || !via || via.rec === rec) continue;
           if (via.dim) {
@@ -11201,8 +11234,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const id = `${via.rec.id}|${via.dim || via.stat}|${rec.id}`;
           const lookups = survived ? [] : carried.get(change) || [];
           const hpId = `${via.rec.id}|hp|${rec.id}`;
+          const prior = rec.history[i - 1];
+          if (prefix.verifiedAll && direct(entry) && direct(prior)) {
+            const other = prior.change.via;
+            if (other.rec === via.rec && other.stat === via.stat && other.dim === via.dim) nextStarts = [];
+          }
           // Changes can constrain the same pair on more than one line.
           const hpMasks = lookups.map(() => [0, 0]);
+          const onAmount = lookups.length ? (_, amount) => {
+            for (const [j, { byAmount }] of lookups.entries()) {
+              const mask = byAmount.get(amount);
+              if (!mask) continue;
+              hpMasks[j][0] |= mask[0];
+              hpMasks[j][1] |= mask[1];
+            }
+          } : null;
           read(rec, i, (k, lo, hi) => {
             save(id, k, lo, hi);
             for (const [j, { unknownLo, unknownHi }] of lookups.entries()) {
@@ -11210,14 +11256,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               save(hpId, k, mask[0] | unknownLo, mask[1] | unknownHi);
               mask[0] = mask[1] = 0;
             }
-          }, lookups.length ? (_, amount) => {
-            for (const [j, { byAmount }] of lookups.entries()) {
-              const mask = byAmount.get(amount);
-              if (!mask) continue;
-              hpMasks[j][0] |= mask[0];
-              hpMasks[j][1] |= mask[1];
-            }
-          } : null);
+          }, { starts: nextStarts, nextStarts: continuation, onAmount });
         }
       }
       const out = [];
