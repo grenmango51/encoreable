@@ -435,6 +435,9 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
       if (!diff) return { verdict: 'witness', runs, choiceForks, drawForks };
       if (!battle.ended && got.length <= observed.length) throw unknownChoice;
       recordMismatch(diff.index, diff.actual);
+      // A finished path that differs ends like one cut short: its last choice
+      // gives way to the next, or the stack and the choices fall out of step.
+      throw diverged;
     } catch (error) {
       if (error instanceof NeedDraw) {
         drawForks++;
