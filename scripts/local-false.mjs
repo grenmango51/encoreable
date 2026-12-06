@@ -15,6 +15,7 @@
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   npm run false -- --oracle --fuzz 1-300 --turns 1 --shard 0/8 --out <file>
  *                                        enumerate short Reg M-D games from all three views
+ *   Paste emitted entries into module.exports.fuzz in fixtures/false.js and replay with --oracle --only <id>.
  *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
  *
  * A matching replay outside the returned spreads, links, or speed orders is a soundness failure.
@@ -308,8 +309,8 @@ function fuzzOutcome(rows) {
   return 'clean';
 }
 
-function printFuzzFindings(rows) {
-  for (const row of rows) for (const { outcome, mechanism, changes, diff, fixture } of row.findings) {
+function printFuzzFindings(row) {
+  for (const { outcome, mechanism, changes, diff, fixture } of row.findings) {
     const report = outcome === 'soundnessFailure' ? console.error : console.log;
     report(`  ${outcome === 'soundnessFailure' ? 'SOUNDNESS FAILURE' : 'false positive'} ${mechanism} ${JSON.stringify(changes)}`);
     if (diff) report(`  expected ${diff.expected ?? '(end)'}\n  got ${diff.actual ?? '(end)'}`);
@@ -330,7 +331,7 @@ async function runOracleFuzz(range, outPath, resume) {
   const cap = Number(arg('turns', '1'));
   if (!Number.isInteger(cap) || cap < 1 || cap > FUZZ_TURNS) throw new Error(`--turns needs an integer from 1 to ${FUZZ_TURNS}`);
   const views = [...new Set(arg('views', Object.keys(VIEWS).join(',')).split(','))];
-  for (const view of views) if (!VIEWS[view]) throw new Error(`unknown view ${view}`);
+  for (const view of views) if (!Object.hasOwn(VIEWS, view)) throw new Error(`unknown view ${view}`);
   const shard = arg('shard', '0/1');
   if (!/^\d+\/\d+$/.test(shard)) throw new Error('--shard <i>/<n>');
   const [i, n] = shard.split('/').map(Number);
@@ -342,39 +343,37 @@ async function runOracleFuzz(range, outPath, resume) {
   const done = new Map((saved?.cases || []).filter(row => !row.error).map(row => [row.number, row]));
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
-  const teams = fuzzTeams().teams;
   const selectedViews = Object.fromEntries(views.map(view => [view, VIEWS[view]]));
+  let teams;
   for (let number = first + i; number <= last; number += n) {
-    const previous = done.get(number);
-    if (previous) {
-      rows.push(previous);
-      continue;
-    }
-    const started = Date.now();
     const id = `fuzz:${number}`;
-    let row;
-    try {
-      const played = await playFuzz(fuzzRecipe(number, teams, cap));
-      const byView = await fuzzOracleBattle(id, played, selectedViews);
-      row = { id, number, outcome: fuzzOutcome(Object.values(byView)), byView };
-    } catch (error) {
-      row = { id, number, outcome: 'unresolved', error: error.message };
-      console.error(`${id} ERROR ${error.stack}`);
+    let row = done.get(number);
+    if (!row) {
+      const started = Date.now();
+      teams ||= fuzzTeams().teams;
+      try {
+        const played = await playFuzz(fuzzRecipe(number, teams, cap));
+        const byView = await fuzzOracleBattle(id, played, selectedViews);
+        row = { id, number, outcome: fuzzOutcome(Object.values(byView)), byView };
+      } catch (error) {
+        row = { id, number, outcome: 'unresolved', error: error.message };
+        console.error(`${id} ERROR ${error.stack}`);
+      }
+      row.seconds = (Date.now() - started) / 1000;
+      if (outPath) {
+        // Include resumed rows yet to be visited if the run is interrupted.
+        done.set(row.number, row);
+        fs.writeFileSync(`${outPath}.tmp`, JSON.stringify({ oracleFuzz: options, cases: [...done.values()] }, null, 2));
+        fs.renameSync(`${outPath}.tmp`, outPath);
+      }
     }
-    row.seconds = (Date.now() - started) / 1000;
     rows.push(row);
-    if (outPath) {
-      // Include resumed rows yet to be visited if the run is interrupted.
-      done.set(row.number, row);
-      fs.writeFileSync(`${outPath}.tmp`, JSON.stringify({ oracleFuzz: options, cases: [...done.values()] }, null, 2));
-      fs.renameSync(`${outPath}.tmp`, outPath);
-    }
     const counts = Object.values(row.byView || {}).map(v => v.counts);
     const sum = key => counts.reduce((total, c) => total + c[key], 0);
     const info = `${id} ${row.outcome} ${row.seconds.toFixed(2)}s, ${sum('matched')} matches kept, ${sum('rejected')} rejected, `
       + `${sum('falsePositive')} false positives, ${sum('soundnessFailure')} soundness failures, ${sum('unresolved')} unresolved probes`;
     console.log(info);
-    printFuzzFindings(Object.values(row.byView || {}));
+    for (const view of Object.values(row.byView || {})) printFuzzFindings(view);
   }
   const count = outcome => rows.filter(row => row.outcome === outcome).length;
   const average = rows.reduce((total, row) => total + row.seconds, 0) / (rows.length || 1);
@@ -419,7 +418,7 @@ if (oracle) {
     cases.push(row);
     const outcome = fuzzOutcome([row]);
     console.log(`${row.id} ${outcome}, ${row.runs} simulator runs`);
-    printFuzzFindings([row]);
+    printFuzzFindings(row);
     if (outcome === 'soundness failure') process.exitCode = 1;
     save();
   }

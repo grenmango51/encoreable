@@ -551,8 +551,14 @@ async function probeFuzzFixture(fixture) {
   const findings = new Map();
   let runs = 0;
   for (const candidate of fixture.candidates || fuzzCandidates(base, inf)) {
-    const changes = Object.fromEntries(Object.entries(candidate).filter(([pid, evs]) =>
-      STAT_IDS.some(stat => (evs[stat] || 0) !== base.get(pid)[stat])));
+    const changes = {};
+    for (const pid of Object.keys(candidate).sort()) {
+      const evs = fullEvs(candidate[pid]);
+      if (!base.has(pid) || known[Number(pid[1]) - 1] || !legalAllocation(evs)) {
+        throw new Error(`${fixture.id}: invalid candidate allocation for ${pid}`);
+      }
+      if (STAT_IDS.some(stat => evs[stat] !== base.get(pid)[stat])) changes[pid] = evs;
+    }
     const key = JSON.stringify(changes);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -613,7 +619,7 @@ export async function fuzzOracleBattle(id, played, views) {
     const fixture = { ...original, channel, known: [!infer.includes('p1'), !infer.includes('p2')] };
     const row = await probeFuzzFixture(fixture);
     let remaining = row.findings;
-    for (let n = 1; n < prefixes.length && remaining.length; n++) {
+    for (let n = 0; n < prefixes.length && remaining.length; n++) {
       const turns = prefixes.slice(0, n).flat();
       const retry = await probeFuzzFixture({ ...fixture, turns, candidates: remaining.map(f => f.changes) });
       for (const finding of remaining) {
