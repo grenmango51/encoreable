@@ -51,19 +51,50 @@ function applyLinkedBudget(A, B, links) {
   const values = FLAT.map(s => aliveOf(A.dom[s]));
   if (values.some(vs => !vs.length)) return 0;
   const open = values.map(vs => vs[0]);
+  const hpLink = links.find(j => j.stat === 'hp');
+  const baseByHp = hpLink ? new Uint8Array(SPAN).fill(BUDGET + 1) : null;
   let base = Infinity;
-  for (let k = 0; k < A.keys.length && base; k++) {
-    if (A.keys[k] && KEY_SUM[k] < base) base = KEY_SUM[k];
+  for (let k = 0; k < A.keys.length && (base || baseByHp); k++) {
+    if (!A.keys[k]) continue;
+    base = Math.min(base, KEY_SUM[k]);
+    if (baseByHp) {
+      const hp = KEY_HP[k];
+      baseByHp[hp] = Math.min(baseByHp[hp], KEY_SUM[k]);
+    }
   }
   if (!Number.isFinite(base)) return 0;
   const bound = BUDGET - base - open.reduce((sum, value) => sum + value, 0);
-  const linked = links.map(j => ({ ...j, i: FLAT.indexOf(j.stat) }));
+  const linked = links.filter(j => j !== hpLink).map(j => ({ ...j, i: FLAT.indexOf(j.stat) }));
   const maxExtra = linked.reduce((sum, { i }) => sum + values[i].at(-1) - open[i], 0);
-  if (maxExtra <= bound) return 0;
+  if (!hpLink && maxExtra <= bound) return 0;
   const domains = values.map(tieWords);
   // Use only recorded rows. An unrecorded stat is free to use its domain minimum.
   const costs = new Uint8Array(B.keys.length);
   let removed = 0;
+  if (hpLink) {
+    // A linked HP value spends the cheapest surviving defensive key with
+    // that HP. The same attacker must still be able to afford its attacks.
+    const hpCosts = new Map();
+    for (const [k, row] of hpLink.byKey) {
+      if (!B.keys[k]) continue;
+      const mask = row[0] + row[1] * 2 ** 32;
+      let extra = hpCosts.get(mask);
+      if (extra === undefined) {
+        let min = BUDGET + 1;
+        for (let hp = 0; hp < SPAN && min !== base; hp++) {
+          if (bit(row, hp)) min = Math.min(min, baseByHp[hp]);
+        }
+        extra = min - base;
+        hpCosts.set(mask, extra);
+      }
+      if (extra > bound) {
+        B.keys[k] = 0;
+        removed++;
+      } else {
+        costs[k] = extra;
+      }
+    }
+  }
   for (const { i, byKey } of linked) {
     const [lo, hi] = domains[i];
     for (const [k, row] of byKey) {
@@ -91,7 +122,6 @@ export function applyJoints(knowledge, joints) {
   const index = indexJoints(joints);
   const byPair = new Map();
   for (const j of index) {
-    if (j.stat === 'hp') continue;
     const pair = `${j.attacker}|${j.defender}`;
     if (!byPair.has(pair)) byPair.set(pair, []);
     byPair.get(pair).push(j);
