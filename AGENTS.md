@@ -24,7 +24,7 @@ next ones; Gen 9 VGC is not planned).
 - `git pull` first. Work on `main` or a short branch merged into it, and push what you finish:
   the owner works from several devices.
 - Node 22.18+ (`C:\Program Files\nodejs` on the Windows laptop), then `npm install` once.
-- Heavy runs never go on the laptop. They go to the Aalto workstations, as
+- Heavy runs never go on our devices. They go to the Aalto workstations, as
   `~/.agents/AALTO_COMPUTE.md` says (outside the repo, beside the global `AGENTS.md`).
 
 ## Hard rules
