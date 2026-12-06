@@ -84,7 +84,7 @@ next ones; Gen 9 VGC is not planned).
 
 | Command | What it does |
 |---|---|
-| `npm run check` | Checks the loopback binding, that the format loads, and that `speed.mjs` reads or deliberately ignores every action kind the simulator queues. About 10 s |
+| `npm run check` | Checks the loopback binding, that the format loads, that `speed.mjs` handles every queued action kind, and that a hit with an unshown move category keeps the real spread. About 10 s |
 | `npm run replay` | The determinism proof: play the fixture (or `--from <log.json>`), re-simulate, diff, and render a replay page. `--force` with `--at` and `--seed` replays with named dice forced |
 | `npm run live -- --at <turn>` | Restore a recording at a turn, playable from both sides in two windows |
 | `npm run battle` | Record a new battle in two windows |

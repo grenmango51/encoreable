@@ -383,7 +383,7 @@ function verifiedPrefix(view, observed, beforeTurn = Infinity, lenient = false, 
       if (a[i] === b[i]?.line) continue;
       if (lenient && a[i] !== undefined && b[i] && sameButHp(a[i], b[i].line)) { hpOnly.set(b[i].at, a[i]); continue; }
       const next = b[i]?.at ?? got[k + 1]?.[0]?.at ?? Infinity;
-      return { cutoffAt: next, observedLine: a[i] ?? null, observedAfter: a.slice(i + 1), turn: k, hpOnly };
+      return { cutoffAt: next, observedLine: a[i] ?? null, observedAfter: a.slice(i + 1), observedIndex: i, turn: k, hpOnly };
     }
   }
   const verifiedAll = !hpOnly.size && got.slice(want.length).every(entries => !battleLines(entries.map(e => e.line)).length);
@@ -3745,9 +3745,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const state = { ended: false, dry: 0, hold: 0, coupled: Infinity };
   const events = [];
   const pendingHits = new Map();
+  const unshownMoveChoices = new WeakMap();
   const hitReading = hit => hit?.supported ? (hit.natureUnion ? 'union' : 'fixed') : hit?.unresolvedNature?.length ? 'deferred' : null;
-  const reportHit = (at, reading) => {
-    const key = hitKeys?.get(at);
+  const cutoffHitKey = (offset = 0) => hitKeys && prefix.observedIndex !== undefined
+    ? `${prefix.turn}:${prefix.observedIndex + offset}` : undefined;
+  const reportHit = (key, reading) => {
     if (key !== undefined && reading) damageReading(key, reading);
   };
   // Hits on a Substitute, until the line says whether it broke, each tracked
@@ -4673,6 +4675,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     clone.willCrit = crit;
     if (!T.chain) initChain(T);
     const what = `${named(S)}'s ${clone.name} hit ${named(T)}`;
+    const unshown = unshownMoveChoices.get(move);
+    if (unshown) {
+      hit.unresolvedNature = unshown;
+      note(what, 'a stat-dependent move choice was not shown in the replay, so the hit was not used');
+      return hit;
+    }
 
     // Every row below is a dry calculation standing in for the real one. At the
     // stats this replay is running with, the two answer the same question, so
@@ -5452,6 +5460,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const pairPost = canSharePost || hit.pairShares;
       const slots = nTC * nSC * nAC * nDC;
       count('class row slots', slots);
+      let natureRowVisits = 0;
       count(`modifiers memoised ${pureSourcePost ? 'across source states' : pairPost ? 'per HP class pair' : 'per row'} (slots)`, slots);
       if (hit.targetHp) {
         const how = hit.tOnlyMod ? 'by modifier' : hit.tPureBp ? 'by base power' : 'declined: HP read elsewhere';
@@ -5767,6 +5776,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 const amounts = new Set();
                 for (const a of uA.variants || [uA]) {
                   for (const d of uD.variants || [uD]) {
+                    natureRowVisits++;
                     for (const damage of rowFor(a, d)) amounts.add(damage);
                   }
                 }
@@ -5781,6 +5791,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       } finally {
         rowRun = null;
       }
+      count('nature damage class row visits', natureRowVisits);
       const tIdxOf = hit.targetHp ? (hp, h) => (tIdxMap.get(hp * HP_BITS + h) ?? -1) : () => 0;
       // The check of the merged HP states: each state a class stands for, run
       // in full at its first and last stats, against the class's row.
@@ -6045,6 +6056,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let rs = new Uint8Array(cap);
       let fatal = new Uint8Array(cap);
       const rOff = hit.backShifted ? ROLLS : 0;
+      let natureOutcomesDecoded = 0;
+      let natureHpEntries = 0;
       for (const [g, [hp, d, h]] of groupsOf(T, hit.def)) {
         const mcKey = `${mcPrefix}|${g}`;
         const hitCached = !hit.natureUnion && cache.get(mcKey);
@@ -6094,6 +6107,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (!row) {
                 dec = null;
               } else {
+                if (hit.natureUnion) natureOutcomesDecoded += row.length;
                 const lefts = new Int32Array(row.length);
                 const fatals = new Uint8Array(row.length);
                 const firstRs = new Uint8Array(row.length);
@@ -6137,11 +6151,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         }
         const entry = { pairs: pairs.slice(0, n), rs: rs.slice(0, n), fatal: fatal.slice(0, n) };
-        if (!hit.natureUnion) cache.set(mcKey, entry);
+        if (hit.natureUnion) natureHpEntries += n;
+        else cache.set(mcKey, entry);
         table.set(g, entry.pairs);
         rolls.set(g, entry.rs);
         lethal.set(g, entry.fatal);
       }
+      count('nature damage outcomes decoded', natureOutcomesDecoded);
+      count('nature damage HP table entries', natureHpEntries);
     } else {
       // Without the target's HP in the calculation, a row depends on the
       // defence value alone: looked up once per value, not once per HP.
@@ -8073,7 +8090,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * read `ahead` of the cutoff is evidence but not a line of the scaffold's, so
    * it is never handed on as proved.
    */
-  function observe(line, token, at, ahead = false, survived = false) {
+  function observe(line, token, at, ahead = false, survived = false, hitKey = hitKeys?.get(at)) {
     const rec = recOf(line, at);
     if (!rec) return;
     const first = !rec.chain;
@@ -8083,7 +8100,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!due.length) due.push(band(line.kind === '-heal' ? 'up' : line.kind === '-damage' ? 'down' : 'any', `${line.kind} on ${named(rec)}`));
       for (const change of due.slice(0, -1)) apply(rec, change, null);
       const last = due[due.length - 1];
-      if (line.kind === '-damage') reportHit(at, last.hitReading);
+      if (line.kind === '-damage') reportHit(hitKey, last.hitReading);
       apply(rec, last, token, survived);
     } else {
       for (const change of due) apply(rec, change, null);
@@ -8304,7 +8321,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         const ca = critAwait;
         critAwait = null;
-        if (mine) observe(mine, ca.token, entry.at, true, ca.survived);
+        if (mine) observe(mine, ca.token, entry.at, true, ca.survived, ca.hitKey);
         state.ended = true;
         break;
       }
@@ -8312,7 +8329,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const mine = hpLine(entry.line);
         const want = awaited && hpLine(prefix.observedLine);
         if (mine && want && `${mine.side}:${mine.name}` === awaited && want.slot === mine.slot && want.kind === mine.kind) {
-          observe(mine, want.token, entry.at, true);
+          observe(mine, want.token, entry.at, true, false, cutoffHitKey());
         }
         state.ended = true;
         break;
@@ -8333,7 +8350,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const gate = rec && subGates.get(rec.pokemon);
         if (gate) {
           subGates.delete(rec.pokemon);
-          reportHit(entry.at, hitReading(gate.hit));
+          reportHit(atCut ? cutoffHitKey() : hitKeys?.get(entry.at), hitReading(gate.hit));
         }
         if (gate?.track) {
           gate.track.pending = 0;
@@ -8379,41 +8396,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (vi < 0 || view[vi].line !== `|-crit|${target}`) return null;
     if (view.some((e, idx) => idx > vi && e.at < to)) return null;
     const ident = `${identSide(String(target))}:${identName(String(target))}`;
-    const obs = [prefix.observedLine, ...prefix.observedAfter].filter(Boolean);
+    if (!prefix.observedLine) return null;
+    const obs = [prefix.observedLine, ...prefix.observedAfter];
     let vj = vi + 1;
     let oi = 0;
     while (vj < view.length && oi < obs.length) {
-      const mine = hpLine(view[vj].line);
+      const entry = view[vj];
+      const skipAt = survivor(entry.line) === ident ? entry.at : undefined;
+      const damage = skipAt === undefined ? entry : view[vj + 1];
+      const mine = hpLine(damage?.line);
       if (mine?.kind === '-damage' && `${mine.side}:${mine.name}` === ident) {
-        const want = hpLine(obs[oi]);
+        const survived = survivor(obs[oi]) === ident;
+        const damageIndex = survived ? oi + 1 : oi;
+        const want = hpLine(obs[damageIndex]);
         if (want?.kind === '-damage' && `${want.side}:${want.name}` === ident) {
-          return { from: prefix.cutoffAt, damageAt: view[vj].at, token: want.token, survived: false };
-        }
-        if (survivor(obs[oi]) === ident) {
-          const after = hpLine(obs[oi + 1]);
-          if (after?.kind === '-damage' && `${after.side}:${after.name}` === ident) {
-            return { from: prefix.cutoffAt, damageAt: view[vj].at, token: after.token, survived: true };
-          }
+          return {
+            from: prefix.cutoffAt, damageAt: damage.at, skipAt, token: want.token, survived,
+            hitKey: cutoffHitKey(damageIndex),
+          };
         }
         return null;
       }
-      if (survivor(view[vj].line) === ident) {
-        const mineAfter = hpLine(view[vj + 1]?.line);
-        if (mineAfter?.kind === '-damage' && `${mineAfter.side}:${mineAfter.name}` === ident) {
-          const want = hpLine(obs[oi]);
-          if (want?.kind === '-damage' && `${want.side}:${want.name}` === ident) {
-            return { from: prefix.cutoffAt, damageAt: view[vj + 1].at, skipAt: view[vj].at, token: want.token, survived: false };
-          }
-          if (survivor(obs[oi]) === ident) {
-            const after = hpLine(obs[oi + 1]);
-            if (after?.kind === '-damage' && `${after.side}:${after.name}` === ident) {
-              return { from: prefix.cutoffAt, damageAt: view[vj + 1].at, skipAt: view[vj].at, token: after.token, survived: true };
-            }
-          }
-          return null;
-        }
-      }
-      if (battleLines([view[vj].line])[0] !== obs[oi]) return null;
+      if (battleLines([entry.line])[0] !== obs[oi]) return null;
       vj++;
       oi++;
     }
@@ -9787,9 +9791,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return battleLines([swapped])[0] === prefix.observedLine ? 1 - real : -1;
   }
 
-  function readCategory(ord, move, copy, user, foe, reads, from) {
-    const want = categoryNamed(move, user, from);
-    if (want < 0) return;
+  function readCategory(ord, move, copy, user, foe, reads, want) {
     noTrace();
     const what = `${named(byPokemon.get(user))}'s ${move.name}`;
     const groups = [];
@@ -9923,6 +9925,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const copy = cloneMove(effect);
     const reads = [];
     const from = battle.log.length;
+    const draws = st.draws;
     const unwatch = watchStats(reads);
     let result;
     try {
@@ -9931,7 +9934,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       unwatch();
     }
     const ord = categoryOrdinal++;
-    if (!state.ended) readCategory(ord, effect, copy, target, source, reads, from);
+    if (state.ended || !reads.length) return result;
+    const want = categoryNamed(effect, target, from);
+    if (want >= 0) {
+      readCategory(ord, effect, copy, target, source, reads, want);
+    } else {
+      // getDamage starts after this handler. Patching the stats there cannot
+      // change the choice the scaffold already put on the active move.
+      const inputs = reads.map(([q, stat]) => [byPokemon.get(q), roomStat(stat)]);
+      const open = new Set(inputs.filter(([rec, stat]) => rec?.unpinned && stat !== 'hp' && plain(rec, stat)).map(([rec]) => label(rec)));
+      if (open.size || st.draws !== draws || inputs.some(([rec, stat]) => !rec || depOf(rec, stat) !== CONSTANT)) {
+        unshownMoveChoices.set(effect, [...open]);
+      }
+    }
     return result;
   };
 

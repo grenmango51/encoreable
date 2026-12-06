@@ -1,7 +1,13 @@
+import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
+import { evidencePass } from './lib/inference/evidence.mjs';
+import { containsSpread, freshKnowledge, intersectKnowledge } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
+import { battleLines } from './lib/protocol.mjs';
+import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
 import './provision-local-server.mjs';
@@ -12,6 +18,9 @@ const RUNTIME_DIR = path.join(process.cwd(), 'runtime');
 const configPath = path.join(RUNTIME_DIR, 'config', 'config.js');
 const QUEUE = 'runtime/sim/battle-queue.ts';
 const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
+const require = createRequire(import.meta.url);
+const { BattleStream, Teams } = require('pokemon-showdown');
+const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 /**
  * The kinds of action the simulator queues, read off its own source: the keys
@@ -114,8 +123,58 @@ function checkReseatingMoves(dir, dex) {
   }
 }
 
+// Two spreads can deal the same damage while choosing different categories.
+// The ally-targeted replay leaves that choice hidden.
+async function checkUnshownMoveCategory(dex, formatid) {
+  const member = (species, ability, moves = ['Protect'], nature = 'Serious', evs = {}) =>
+    ({ species, ability, moves, nature, evs, gender: 'M', level: 50 });
+  const real = member('Slowbro-Galar', 'Own Tempo', ['Shell Side Arm'], 'Modest', { spa: 32 });
+  const scaffold = { ...real, nature: 'Adamant', evs: { atk: 32 } };
+  const ally = member('Umbreon', 'Inner Focus', ['Moonlight'], 'Naughty', { def: 5, spd: 2 });
+  const bench = [member('Raichu', 'Static'), member('Gengar', 'Cursed Body'),
+    member('Torkoal', 'Shell Armor'), member('Pelipper', 'Keen Eye')];
+  const foes = [member('Dragonite', 'Inner Focus'), member('Snorlax', 'Immunity'), ...bench];
+  const player = (id, name, sets) => `>player ${id} ${JSON.stringify({ name, team: Teams.pack(sets) })}`;
+  const input = attacker => [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    player('p1', 'One', [attacker, ally, ...bench]),
+    player('p2', 'Two', foes),
+    '>p1 team 1234', '>p2 team 1234',
+    ...['nocrit', 'maxdmg'].map(rule => armLine(parseSpec(`${rule} p1:slowbrogalar shellsidearm p1:umbreon`))),
+    armLine(parseSpec('noproc any shellsidearm')),
+    '>p1 move 1 -2, move 1', '>p2 move 1, move 1',
+  ];
+  const play = async (inputLog, category) => {
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+    try {
+      await stream.write(inputLog.join('\n'));
+      const { battle } = stream;
+      assert.equal(battle.p1.active[0].lastMoveUsed.category, category);
+      return battleLines(extractChannelMessages(battle.log.join('\n'), [1])[1]);
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+  };
+  const observed = await play(input(real), 'Special');
+  const inputLog = input(scaffold);
+  assert.deepEqual(await play(inputLog, 'Physical'), observed);
+  assert(observed.includes('|move|p1a: Slowbro|Shell Side Arm|p1b: Umbreon'));
+  assert(observed.includes('|-damage|p1b: Umbreon|95/170'));
+
+  const hidden = freshKnowledge({ ...scaffold, nature: null }, false, false, dex);
+  const knowledge = new Map([['p1:0', hidden], ['p1:1', freshKnowledge(ally, true)]]);
+  const pass = await evidencePass({ inputLog, observed, channel: 1, knowledge, cache: new Map(), record: true, natureHits: true });
+  assert.equal(pass.cutoff, null);
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p1:0');
+  intersectKnowledge(hidden, keys, flat, ties);
+  assert(containsSpread(hidden, real.evs, real.nature), 'the hit removed the real Modest Slowbro-Galar spread');
+  console.log('PASS: an ally hit with an unshown move category keeps the real spread.');
+}
+
 // Test format loading dynamically from the provisioned runtime
-import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then((mod) => {
+import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (mod) => {
   const Dex = mod.default.Dex;
   const format = Dex.formats.get('gen9championsvgc2026regmd');
   if (!format.exists) {
@@ -125,8 +184,9 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then((mod) =
   checkReseatingMoves('', Dex);
   checkReseatingMoves(path.join('mods', format.mod), Dex.forFormat(format));
   console.log('PASS: loopback configuration and format verification successful.');
+  await checkUnshownMoveCategory(Dex.forFormat(format), format.id);
   process.exit(0);
 }).catch(err => {
-  console.error('Error verifying format:', err);
+  console.error('Error running checks:', err);
   process.exit(1);
 });
