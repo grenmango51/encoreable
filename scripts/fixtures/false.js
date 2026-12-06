@@ -255,6 +255,25 @@ const narrowBulk = turn('move 3', hit1, idle, firstAlly);
 const guardedGoodra = moves(goodra, 'Facade', 'Dragon Pulse', 'Protect');
 const shadeSetup = moves(nightShade, 'Night Shade', 'Nasty Plot');
 
+// Drought and both items are shown on p1. Timid Torkoal moves ahead of
+// Slowbro and its Attack nature also matters to the damage display.
+module.exports.closed = [
+  auditFixture('closed-revealed-fields',
+    [
+      [item({ ...member('Torkoal', 'Drought', ['Facade'], { atk: 22, spe: 8 }), nature: 'Timid' }, 'Life Orb'),
+        item({ ...member('Rotom-Wash', 'Levitate', ['Light Screen']), gender: 'N' }, 'Rocky Helmet')],
+      [moves(arcanine, 'Extreme Speed'), slowbro],
+    ],
+    [turn(hit1, idle, hit2)], null,
+    {
+      shows: [
+        /^\|-weather\|SunnyDay\|\[from\] ability: Drought\|/,
+        /^\|-damage\|p2a:.*\|\[from\] item: Rocky Helmet\|\[of\] p1b:/,
+        /^\|-damage\|p1a:.*\|\[from\] item: Life Orb$/,
+      ],
+    }),
+];
+
 module.exports.audit = [
   solo('solo-multi-turn', dragonite, arcanineSupport, repeated, { hp: null, def: [0, 16, 32] }, {
     excludedSpreads: [{ 'p2:0': { hp: 32, def: 32 } }],

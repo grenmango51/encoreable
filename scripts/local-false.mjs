@@ -12,6 +12,7 @@
  *   npm run false -- --resume            a file already started, continued
  *   npm run false -- --oracle            bounded RNG enumeration for regression fixtures
  *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
+ *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
  *
@@ -23,9 +24,11 @@
  * Random samples change one seen Pokémon at a time around the recorded team.
  * With --rebuild, the reconstruction search tries other dice and choices.
  * A match is a witness. Any failed search leaves the candidate unresolved.
+ * The closed oracle changes one fielded set at a time around the planted
+ * teams, with the other sets fixed. --audit also uses the wider fixture roster.
  *
  * Flags: --tier quick|recordings --only <id>[,<id>...] --views <v>[,<v>...]
- *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle [--audit | --verify-pruning] --rebuild [--probes <n>]
+ *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle [--audit | --verify-pruning] [--sheets closed] --rebuild [--probes <n>]
  */
 
 import fs from 'fs';
@@ -39,7 +42,7 @@ import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/infer
 import { cloneKnowledge, containsSpread, fullEvs, spreadAt, spreadsLeft } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
-import { oracleCases, ordersAllow } from './lib/false-oracle.mjs';
+import { closedOracleCases, oracleCases, ordersAllow } from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams } = require('pokemon-showdown');
@@ -304,6 +307,10 @@ const oracle = flag('oracle');
 const audit = flag('audit');
 const verifyPruning = flag('verify-pruning');
 if (!oracle && (audit || verifyPruning)) throw new Error('--audit and --verify-pruning require --oracle');
+const closedSheets = flag('sheets');
+if (closedSheets && (!oracle || arg('sheets') !== 'closed' || verifyPruning)) {
+  throw new Error('--sheets closed requires --oracle and cannot be combined with --verify-pruning');
+}
 const rebuild = flag('rebuild');
 const probes = Number(arg('probes', '600'));
 if (rebuild && (!Number.isSafeInteger(probes) || probes < 1)) throw new Error('--probes needs a positive integer');
@@ -320,7 +327,46 @@ const save = () => {
   fs.writeFileSync(outPath, JSON.stringify({ cases }, null, 2));
 };
 
-if (oracle) {
+if (closedSheets) {
+  const selection = name => arg(name) ? new Set(arg(name).split(',')) : null;
+  const mechanism = ({ divergence }) => {
+    const describe = line => {
+      const kind = line?.split('|')[1] || 'no line';
+      const source = /\|\[from\] ([^|]+)/.exec(line || '')?.[1];
+      return source ? `${kind} from ${source.split(': ')[0]}` : kind;
+    };
+    const { expected, actual } = divergence || {};
+    const a = describe(expected), b = describe(actual);
+    if (a !== b) return `${a} versus ${b}`;
+    if (a === 'move' && expected.split('|')[2] !== actual.split('|')[2]) return 'move order';
+    return a;
+  };
+  for await (const row of closedOracleCases({ only: selection('only'), views: selection('views'), audit })) {
+    cases.push(row);
+    const { soundnessErrors, falsePositives, unresolved, checked, runs, matched, rejected, seconds, inferenceMs } = row;
+    console.log(`${row.id} ${row.view}: ${checked} teams, ${runs} runs, ${matched} matches kept, ${rejected} rejected, `
+      + `${soundnessErrors.length} soundness failures, ${falsePositives.length} false positives, ${unresolved.length} unresolved, `
+      + `${seconds.toFixed(2)} s (inference ${(inferenceMs / 1000).toFixed(2)} s)`);
+    if (!row.complete) console.log(`  inference stopped at ${row.stop}`);
+    for (const probe of soundnessErrors) console.error(`  SOUNDNESS FAILURE ${JSON.stringify(probe)}`);
+    const counts = new Map();
+    for (const probe of falsePositives) {
+      probe.mechanism = mechanism(probe);
+      counts.set(probe.mechanism, (counts.get(probe.mechanism) || 0) + 1);
+      if (!outPath) console.log(`  false positive ${JSON.stringify(probe)}`);
+    }
+    for (const [kind, count] of counts) console.log(`  ${count} ruled out by ${kind}`);
+    const reasons = new Map();
+    for (const { reason } of unresolved) reasons.set(reason, (reasons.get(reason) || 0) + 1);
+    for (const [why, count] of reasons) console.log(`  ${count} unresolved (${why})`);
+    if (soundnessErrors.length) process.exitCode = 1;
+    save();
+  }
+  if (!cases.length) throw new Error('no matching closed oracle fixture views');
+  const total = field => cases.reduce((sum, row) => sum + row[field].length, 0);
+  console.log(`Closed oracle total: ${cases.length} fixture views, ${cases.reduce((sum, row) => sum + row.checked, 0)} teams, `
+    + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved`);
+} else if (oracle) {
   const only = arg('only');
   for await (const row of oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
     cases.push(row);
