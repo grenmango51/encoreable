@@ -1556,6 +1556,7 @@ export function attachSpeed(battle, {
     for (const rule of rules) {
       const before = record ? [measure(rule.fast), measure(rule.slow)] : null;
       bound(rule);
+      state.watchReal?.(`the order ${rule.what || ''} (turn ${rule.turn})`);
       if (before) {
         const cuts = [cutOf(rule.fast, before[0]), cutOf(rule.slow, before[1])].filter(Boolean);
         if (cuts.length) events.push({ turn: rule.turn, what: rule.what || `${label(rule.fast)} acted before ${label(rule.slow)}`, cuts });
@@ -1587,6 +1588,7 @@ export function attachSpeed(battle, {
         rec.flat.spe.set(speedMap.get(rec.id).dom.spe);
       }
     }
+    state.watchReal?.('every order at once');
     if (before) {
       const cuts = linked.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
       if (cuts.length) events.push({ turn: battle.turn, what: 'every speed order at once, each bound passed on to the Pokemon ordered against it', cuts });

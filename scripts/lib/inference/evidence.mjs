@@ -3241,6 +3241,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const k = (t.hp * SPAN + t.def) * SPAN + t.spd;
     return (rec.chain ? rec.chain.has(k) : rec.knKeys.includes(k)) && ['atk', 'spa', 'spe'].every(x => !!rec.flat[x][t[x]]);
   };
+  // A diagnosis (`ENCOREABLE_HIDDEN_DEBUG` with a grader's `truth`): where in
+  // the pass a real spread was first lost, told on stderr.
+  const realHeld = new Map();
+  state.watchReal = (where) => {
+    if (!HIDDEN_DEBUG || !truth) return;
+    for (const rec of recs) {
+      const held = holdsReal(rec);
+      if (held === null) continue;
+      if (realHeld.get(rec) !== false && !held) {
+        const t = truth[rec.id];
+        const lost = ['atk', 'spa', 'spe'].filter(x => !rec.flat[x][t[x]]);
+        process.stderr.write(`[real lost] ${rec.id} ${lost.join(',') || 'chain'} at ${where}, line ${battle.log.length}, turn ${battle.turn}: ${String(new Error().stack).split('\n').slice(2, 8).map(x => x.trim().replace(/^at /, '')).join(' < ')}\n`);
+      }
+      realHeld.set(rec, held);
+    }
+  };
   const sameRange = (a, b) => (a === null ? b === null : b !== null && a.min === b.min && a.max === b.max);
   const sameGrid = (a, b) => a.every((v, i) => v === b[i]);
   function cutOf(rec, before) {
@@ -3652,6 +3668,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       st.dry = dry;
       state.dry--;
+      if (!state.dry) state.watchReal('a dry run');
     }
   }
 
@@ -11582,6 +11599,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     },
     result() {
+      state.watchReal('the result');
       const packTables = by => (by ? Object.fromEntries(Object.entries(by).map(([n, t]) => [n, Array.from(t)])) : undefined);
       // A pass that asked a question an unshown item or ability bears on, or
       // read a cache one did, proves nothing: it hands back what it was given.
