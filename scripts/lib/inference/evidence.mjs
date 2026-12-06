@@ -4516,6 +4516,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (preparedBy) {
         hit.supported = false;
         count(`hits an unshown ${preparedBy.kind} could have readied otherwise`);
+        if (HIDDEN_DEBUG) {
+          const names = [...(readied.get(preparedBy.rec.pokemon) || [])];
+          const by = [...preparedBy.ids, toID(preparedBy.kind === 'item' ? preparedBy.rec.pokemon.item : preparedBy.rec.pokemon.ability)]
+            .filter(id => id && bearing(preparedBy, id, readied))
+            .map(id => `${id}(${names.filter(n => infoOf(preparedBy.kind, id).effect[n] != null).join(',')})`);
+          process.stderr.write(`[readied] ${hit.clone?.name} ${preparedBy.rec.id} ${preparedBy.kind}: ${by.join(' ')}\n`);
+        }
         note(what, 'an item or ability the log never showed could have readied the move otherwise, so it was not used');
         return hit;
       }
