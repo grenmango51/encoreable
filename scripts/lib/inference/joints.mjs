@@ -12,6 +12,9 @@
  * Exact rows store alternating first values and 33-bit masks of second
  * values. Missing pair rows are wildcards, including when a unary row is
  * missing. An empty exact row allows no pair.
+ * A cross row keeps source buckets for a hit that also read a defender flat
+ * stat. Each bucket has pairs of extra values and each key records the
+ * attacking values that reach it through those buckets.
  */
 
 import { count } from './census.mjs';
@@ -65,7 +68,44 @@ export function indexJoints(joints) {
         byKey: new Map(rows.map(([k, pairs]) => [k, pairTable(pairs, reverse)])),
       };
     }),
+    crossRows: j.crossRows?.map(({ target, other, otherOnDefender, members, rows }) => {
+      const byMember = new Map();
+      members.forEach((entries, bucket) => {
+        for (let i = 0; i < entries.length; i += 2) {
+          const mask = entries[i + 1];
+          for (const v of wordValues(mask | 0, mask >= 2 ** 32)) {
+            const id = entries[i] * SPAN + v;
+            let buckets = byMember.get(id);
+            if (!buckets) byMember.set(id, buckets = []);
+            buckets.push(bucket);
+          }
+        }
+      });
+      const fields = { via: fieldIndex[j.stat], target: fieldIndex[target], other: fieldIndex[other] ?? -1, otherOnDefender };
+      const byKey = new Map();
+      for (const [keys, entries] of rows) {
+        const masks = new Map();
+        for (let i = 0; i < entries.length; i += 2) {
+          const mask = entries[i + 1];
+          masks.set(entries[i], maskWords(mask, mask >= 2 ** 32));
+        }
+        const row = { ...fields, byMember, masks };
+        for (const k of keys) byKey.set(k, row);
+      }
+      return { ...fields, byKey };
+    }),
   }));
+}
+
+function crossAllows({ byMember, masks }, via, other, target, work) {
+  const buckets = byMember.get(other * SPAN + target);
+  // A pair the pass never had in a live source state is unread.
+  if (!buckets) return true;
+  if (work && (work.cross -= buckets.length) < 0) return false;
+  return buckets.some(bucket => {
+    const mask = masks.get(bucket);
+    return mask && bit(mask, via);
+  });
 }
 
 /**
@@ -87,6 +127,11 @@ export function linksAllow(index, spreads) {
     if (j.pairRows?.some(({ a, b, byKey }) => {
       const pairs = byKey.get(key);
       return pairs && !bit(pairs, atk[b], 2 * atk[a]);
+    })) return false;
+    if (j.crossRows?.some(({ target, other, otherOnDefender, byKey }) => {
+      const cross = byKey.get(key);
+      const x = other < 0 ? 0 : (otherOnDefender ? def : atk)[fields[other]];
+      return cross && !crossAllows(cross, atk[j.stat], x, def[fields[target]]);
     })) return false;
   }
   return true;
@@ -254,6 +299,7 @@ function applyLinkedBudget(A, B, links) {
 const MAX_CLASS_PAIRS = 200_000;
 const MAX_FLAT_PROFILES = 8_192;
 const MAX_FLAT_PAIRS = 600_000;
+const MAX_CROSS_TESTS = 600_000;
 // All focal Pokémon in one sweep share this smaller work budget.
 const MAX_STAR_CLASSES = 30_000;
 const MAX_STAR_KEYS = 140_000;
@@ -289,12 +335,13 @@ function wordValues(lo, hi) {
   return values;
 }
 
-function readRows(links) {
+function readRows(links, withCross) {
   const incoming = links.map(({ stat, byKey, minimumTotals, pairRows }) => ({
     byKey, i: fieldIndex[stat],
     totals: (minimumTotals || []).map(([s, rows]) => [fieldIndex[s], rows]),
     pairs: (pairRows || []).map(({ a, b, byKey }) => [fieldIndex[a], fieldIndex[b], byKey]),
   }));
+  const crossLinks = withCross && links.flatMap(j => (j.crossRows || []).map(({ byKey }) => [j.byKey, byKey]));
   const rows = new Map();
   let profiles = 0;
   const descend = (node, part) => {
@@ -320,6 +367,9 @@ function readRows(links) {
         for (const [, minimums] of totals) node = descend(node, (row && minimums.get(k)) || 0);
         for (const [, , byKey] of pairs) node = descend(node, (row && byKey.get(k)) || null);
       }
+    }
+    if (crossLinks) {
+      for (const [unary, byKey] of crossLinks) node = descend(node, (unary.has(k) && byKey.get(k)) || null);
     }
     if (node.profile) return node.profile;
     const words = allWords.slice();
@@ -367,7 +417,14 @@ function readRows(links) {
       flat = { words: flatWords, minimums, mixedPairs, linkedFlats };
       flatRows.set(flatSignature, flat);
     }
-    return node.profile = { id: profiles++, words: words.slice(6), keyedPairs, flat };
+    const profile = { id: profiles++, words: words.slice(6), keyedPairs, flat };
+    if (crossLinks) {
+      for (const [unary, byKey] of crossLinks) {
+        const cross = unary.has(k) && byKey.get(k);
+        if (cross) (profile.cross ||= []).push(cross);
+      }
+    }
+    return node.profile = profile;
   };
   if (incoming.length) return read;
   const open = read(0);
@@ -377,12 +434,21 @@ function readRows(links) {
 // Only incoming rows, linked key dimensions, local ties and the available
 // budget can distinguish keys here. Cache flat fits separately from the
 // incoming rows and from keyed values read only by a link's bit check.
-function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = null, arms = null) {
+function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = null, arms = null, withCross = false) {
   // Only a focal key needs a separate row profile for each neighbor.
-  const rowsAt = arms ? null : readRows(incoming);
+  const rowsAt = arms ? null : readRows(incoming, withCross);
   const armRowsAt = arms?.map(arm => arm.incoming.length ? readRows(arm.incoming) : null);
   const hasArmRows = armRowsAt?.some(Boolean);
   const fieldsUsed = outgoingFields(outgoing);
+  if (withCross) {
+    for (const j of incoming) for (const { target, other, otherOnDefender } of j.crossRows || []) {
+      fieldsUsed.add(fields[target]);
+      if (otherOnDefender) fieldsUsed.add(fields[other]);
+    }
+    for (const j of outgoing) for (const { other, otherOnDefender } of j.crossRows || []) {
+      if (other >= 0 && !otherOnDefender) fieldsUsed.add(fields[other]);
+    }
+  }
   const keyed = keyFields.map((_, i) => i).filter(i => fieldsUsed.has(fields[i + 3]));
   const keyedInFlatFits = new Set(outgoing.flatMap(j => (j.minimumTotals || []).flatMap(([s]) => [j.stat, s])));
   for (const j of outgoing) {
@@ -394,7 +460,7 @@ function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = nul
   const locallyTied = FLAT.map((s, i) => !!kn.ties?.[s]
     || flatPairs.some((p, j) => p.includes(i) && kn.ties?.[pairNames[j]]));
   const flatUsed = FLAT.map((s, i) => fieldsUsed.has(s) || locallyTied[i] || (i === 2 && hasOrders));
-  const usesPairs = outgoing.some(j => j.pairRows?.length);
+  const usesPairs = outgoing.some(j => j.pairRows?.length || (withCross && j.crossRows?.length));
   const tieToKey = incoming.length > 0 || hasArmRows || keyed.length > 0 || usesPairs;
   const keyTies = locallyTied.map((local, i) => local || (tieToKey && flatUsed[i]));
   const pairTies = flatPairs.map(([a, b]) => flatUsed[a] && flatUsed[b]);
@@ -729,6 +795,97 @@ function flatSupport(endpoint, fit, lo, hi, work, pairTies = endpoint.pairTies) 
   return support;
 }
 
+// Pack the flat fields a cross row can distinguish. The other fields are
+// existentially quantified by visitFlat, with all local ties and budgets.
+const flatFieldMask = i => i >= 0 && i < FLAT.length ? 63 << (6 * i) : 0;
+const flatSpeedMask = flatFieldMask(2);
+const flatValue = (code, i) => (code >>> (6 * i)) & 63;
+const crossValue = (code, key, i) => i < 0 ? 0 : i < FLAT.length ? flatValue(code, i) : keyFields[i - FLAT.length][key];
+
+function visitPatterns(endpoint, fit, mask, work, visit) {
+  const scanned = visitFlat(endpoint, fit, fit.lo, fit.hi, work, (atk, spa, lo, hi) => {
+    const base = (atk | (spa << 6)) & mask;
+    if (!(mask & flatSpeedMask)) {
+      if (--work.cross < 0) return true;
+      visit(base, atk, spa, lo, hi);
+    } else {
+      for (const spe of wordValues(lo, hi)) {
+        if (--work.cross < 0) return true;
+        visit(base | (spe << 12), atk, spa, spe < 32 ? 1 << spe : 0, +(spe === 32));
+      }
+    }
+  });
+  return scanned && work.cross >= 0;
+}
+
+function flatPatterns(endpoint, fit, mask, work) {
+  const cache = (fit.patterns ||= new Map());
+  if (cache.has(mask)) return cache.get(mask);
+  let patterns;
+  if (!mask) patterns = new Set([0]);
+  else if (mask === flatSpeedMask) patterns = new Set(wordValues(fit.lo, fit.hi).map(spe => spe << 12));
+  else {
+    patterns = new Set();
+    if (!visitPatterns(endpoint, fit, mask, work, code => patterns.add(code))) return null;
+  }
+  cache.set(mask, patterns);
+  return patterns;
+}
+
+function crossMatches(a, ca, fa, b, cb, fb, speeds, work) {
+  const ab = cb.rows.cross || [];
+  const ba = ca.rows.cross || [];
+  let aMask = speeds ? flatSpeedMask : 0;
+  let bMask = aMask;
+  for (const { via, other, otherOnDefender, target } of ab) {
+    aMask |= flatFieldMask(via) | (otherOnDefender ? 0 : flatFieldMask(other));
+    bMask |= flatFieldMask(target) | (otherOnDefender ? flatFieldMask(other) : 0);
+  }
+  for (const { via, other, otherOnDefender, target } of ba) {
+    bMask |= flatFieldMask(via) | (otherOnDefender ? 0 : flatFieldMask(other));
+    aMask |= flatFieldMask(target) | (otherOnDefender ? flatFieldMask(other) : 0);
+  }
+  const avs = flatPatterns(a, fa, aMask, work);
+  const bvs = avs && flatPatterns(b, fb, bMask, work);
+  if (!bvs) return false;
+  const aKey = ca.keys[0];
+  const bKey = cb.keys[0];
+  const allows = (rows, v, k, w, l) => rows.every(row => crossAllows(row, crossValue(v, k, row.via),
+    row.otherOnDefender ? crossValue(w, l, row.other) : crossValue(v, k, row.other),
+    crossValue(w, l, row.target), work));
+  const aKeep = new Set();
+  const bKeep = new Set();
+  for (const av of avs) {
+    for (const bv of bvs) {
+      if ((work.cross -= 1 + ab.length + ba.length) < 0) return false;
+      if (aKeep.has(av) && bKeep.has(bv)) continue;
+      if (speeds && !bit(speeds, flatValue(bv, 2), 2 * flatValue(av, 2))) continue;
+      if (!allows(ab, av, aKey, bv, bKey) || !allows(ba, bv, bKey, av, aKey)) continue;
+      aKeep.add(av);
+      bKeep.add(bv);
+      if (bKeep.size === bvs.size) break;
+    }
+  }
+  if (work.cross < 0) return false;
+  const project = (endpoint, group, fit, mask, patterns, keep) => {
+    if (!keep.size) return true;
+    if (keep.size === patterns.size) {
+      addMatch(group.matches, fit, fit.lo, fit.hi);
+      return true;
+    }
+    if (mask === flatSpeedMask) {
+      const [lo, hi] = tieWords([...keep].map(code => flatValue(code, 2)));
+      addMatch(group.matches, fit, lo | 0, hi);
+      return true;
+    }
+    const support = (group.crossSupport ||= new Uint32Array(projectionSize));
+    return visitPatterns(endpoint, fit, mask, work, (code, atk, spa, lo, hi) => {
+      if (keep.has(code)) addFlatSupport(support, endpoint.pairTies, atk, spa, lo, hi);
+    });
+  };
+  return project(a, ca, fa, aMask, avs, aKeep) && project(b, cb, fb, bMask, bvs, bKeep);
+}
+
 function missingWord(before, after, i) {
   return (before[i] & ~after[i]) | (before[i + 1] & ~after[i + 1]);
 }
@@ -742,8 +899,9 @@ function projectEndpoint(endpoint, work) {
   const support = new Uint32Array(projectionSize);
   const allSpeeds = new Map();
   for (const group of endpoint.groups) {
-    if (!group.matches.size) continue;
-    const own = new Uint32Array(6);
+    if (!group.matches.size && !group.crossSupport) continue;
+    const own = group.crossSupport?.slice(0, 6) ?? new Uint32Array(6);
+    if (group.crossSupport) for (let i = 0; i < support.length; i++) support[i] |= group.crossSupport[i];
     for (const [fit, [lo, hi]] of group.matches) {
       const full = lo === fit.lo && hi === fit.hi;
       let flat = full && allSpeeds.get(fit);
@@ -828,14 +986,15 @@ function applyProjection({ kn, groups }, { support, keyTies, pairTies }) {
   return removed;
 }
 
-function applyCommonSupport(A, B, ab, ba, rules, through) {
+function applyCommonSupport(A, B, ab, ba, rules, through, withCross = false) {
   const usesSpeed = rules.length > 0 || !!through;
-  const a = groupKeys(A, ba, ab, usesSpeed, MAX_CLASS_PAIRS);
+  const a = groupKeys(A, ba, ab, usesSpeed, MAX_CLASS_PAIRS, null, null, withCross);
   if (!a) return null;
-  const b = groupKeys(B, ab, ba, usesSpeed, Math.floor(MAX_CLASS_PAIRS / Math.max(1, a.groups.length)));
+  const b = groupKeys(B, ab, ba, usesSpeed, Math.floor(MAX_CLASS_PAIRS / Math.max(1, a.groups.length)), null, null, withCross);
   if (!b) return null;
   const speeds = compatibleSpeeds(rules, A, B, through);
   const work = { profiles: 0, flatPairs: 0 };
+  if (withCross) work.cross = MAX_CROSS_TESTS;
   for (const ca of a.groups) {
     for (const cb of b.groups) {
       if (!keyedAllow(a, ca, cb.rows) || !keyedAllow(b, cb, ca.rows)) continue;
@@ -845,7 +1004,9 @@ function applyCommonSupport(A, B, ab, ba, rules, through) {
       const fb = feasibleFlat(b, cb.local, ca.rows.flat, work);
       if (fb === undefined) return null;
       if (!fb) continue;
-      if (speeds) {
+      if (ca.rows.cross || cb.rows.cross) {
+        if (!crossMatches(a, ca, fa, b, cb, fb, speeds, work)) return null;
+      } else if (speeds) {
         const match = speedMatches(fa, fb, speeds);
         if (!match) continue;
         const [aLo, aHi, bLo, bHi] = match;
@@ -1383,7 +1544,9 @@ export function applyJoints(knowledge, index, orders = []) {
   for (const pair of byPair.values()) {
     const { A, B, a, b, ab, ba } = pair;
     pair.rules = speedRules(a, A, B, orderNeighbors.get(a)?.get(b) || []);
-    pair.withRelations = [...ab, ...ba].some(j => j.minimumTotals?.length || j.pairRows?.length);
+    const damage = [...ab, ...ba];
+    pair.withCross = damage.some(j => j.crossRows?.length);
+    pair.withRelations = pair.withCross || damage.some(j => j.minimumTotals?.length || j.pairRows?.length);
     if (!ab.length && !ba.length && !pair.rules.length) continue;
     addArm(A, { from: a, to: b, partner: B, outgoing: ab, incoming: ba, rules: pair.rules });
     addArm(B, { from: b, to: a, partner: A, outgoing: ba, incoming: ab,
@@ -1427,11 +1590,14 @@ export function applyJoints(knowledge, index, orders = []) {
     }
     let exact = false;
     const throughFor = sharedSpeedNeighbors(knowledge, orderNeighbors);
-    for (const { A, B, a, b, ab, ba, rules, withRelations } of pairs) {
+    for (const { A, B, a, b, ab, ba, rules, withRelations, withCross } of pairs) {
       const through = throughFor(a, b);
       if (ab.length + ba.length === 1 && !rules.length && !through && !withRelations
         && !Object.keys(A.ties || {}).length && !Object.keys(B.ties || {}).length) continue;
-      const cut = applyCommonSupport(A, B, ab, ba, rules, through);
+      // On a cross-row cutoff, retain the previous pair propagation.
+      const crossCut = withCross ? applyCommonSupport(A, B, ab, ba, rules, through, true) : null;
+      if (withCross && crossCut === null) count('joint cross support capped');
+      const cut = crossCut ?? applyCommonSupport(A, B, ab, ba, rules, through);
       if (cut !== null) {
         removed += cut;
         exact = true;
