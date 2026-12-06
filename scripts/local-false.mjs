@@ -113,13 +113,17 @@ async function battleOf(id) {
 async function replayPacked(inputLog, packed) {
   const lines = inputLog.map(l => String(l).trimEnd()).filter(l => l.startsWith('>'));
   const stream = new BattleStream({ keepAlive: true });
-  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  // An error the stream raises while draining is a replay that failed, as one thrown by a write is.
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })().catch(() => {});
   try {
     for (const raw of lines) {
       let line = raw;
       const m = /^>player (p([1-4])) (.*)$/.exec(line);
-      if (m && packed[Number(m[2]) - 1]) {
-        line = `>player ${m[1]} ${JSON.stringify({ ...JSON.parse(m[3]), team: packed[Number(m[2]) - 1] })}`;
+      // Only the command that brings a team gets the candidate's: a later
+      // `>player` (a new avatar) carries none, and the simulator refuses a second team.
+      const player = m && JSON.parse(m[3]);
+      if (player?.team && packed[Number(m[2]) - 1]) {
+        line = `>player ${m[1]} ${JSON.stringify({ ...player, team: packed[Number(m[2]) - 1] })}`;
       }
       await stream.write(line);
     }
@@ -549,7 +553,7 @@ function reportSamples(samples) {
     }
   }
   print('Total', [...rows.values()]);
-  if (groups.size > 1) console.log('The pooled Clopper–Pearson bound assumes a common resolved-sample exclusion probability across cases.');
+  if (groups.size > 1) console.log('The pooled bound is for the exclusion rate averaged over these cases and views, among resolved samples; unresolved samples, more common in long battles, are outside it.');
 }
 
 if (flag('sample-report')) {

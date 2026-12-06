@@ -351,6 +351,8 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     return { verdict: 'unresolved', runs: 0, reasons: [unknownInput] };
   }
   const start = JSON.parse(header.slice('>start '.length));
+  // Teams given in the header would be played instead of the candidate's.
+  if (start.p1 || start.p2) return { verdict: 'unresolved', runs: 0, reasons: [unknownInput] };
   const commands = lines.map(line => {
     const [, type, arg = ''] = /^>(\S+)(?: (.*))?$/.exec(line);
     if (type !== 'player') return { type, arg };
