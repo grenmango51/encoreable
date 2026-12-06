@@ -17,6 +17,7 @@
  */
 
 const counts = new Map();
+const damage = new Map();
 let hits = [];
 const HITS = 5;
 let events = () => 0;
@@ -43,12 +44,35 @@ export function bigHit(what, slots, dims) {
   if (hits.length > HITS) hits.length = HITS;
 }
 
+/** A damage outcome, keyed by its line in the observed replay across passes. */
+export function damageReading(key, reading) {
+  const seen = damage.get(key) || { deferred: false, fixed: false, later: false };
+  if (reading === 'deferred') {
+    count('damage readings deferred for nature');
+    seen.deferred = true;
+  } else {
+    seen.fixed = true;
+    seen.later ||= seen.deferred;
+  }
+  damage.set(key, seen);
+}
+
 /** Start over: an inference that is not inside another. */
 export function clearCensus() {
   counts.clear();
+  damage.clear();
   hits = [];
 }
 
 export function takeCensus() {
-  return { counts: Object.fromEntries([...counts].sort((a, b) => a[0].localeCompare(b[0]))), hits: hits.slice() };
+  const sum = new Map(counts);
+  for (const [label, keep] of [
+    ['distinct damage hits deferred for nature', h => h.deferred],
+    ['distinct nature-deferred damage hits read later with fixed natures', h => h.later],
+    ['distinct nature-deferred damage hits never read', h => h.deferred && !h.fixed],
+  ]) {
+    const n = [...damage.values()].filter(keep).length;
+    if (n) sum.set(label, n);
+  }
+  return { counts: Object.fromEntries([...sum].sort((a, b) => a[0].localeCompare(b[0]))), hits: hits.slice() };
 }

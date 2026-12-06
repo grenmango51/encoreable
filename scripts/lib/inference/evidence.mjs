@@ -42,7 +42,7 @@ import {
   supported, tieHas, tieWords, valuesOf,
 } from './knowledge.mjs';
 import { attachSpeed } from './speed.mjs';
-import { bigHit, count, costing, eventsNow } from './census.mjs';
+import { bigHit, count, costing, damageReading, eventsNow } from './census.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Side, toID } = require('pokemon-showdown');
@@ -354,7 +354,7 @@ function channelView(raw, channel) {
  * the real one did not, and a pass over it is a lookahead, never a proof
  * (`evidencePass`).
  */
-function verifiedPrefix(view, observed, beforeTurn = Infinity, lenient = false) {
+function verifiedPrefix(view, observed, beforeTurn = Infinity, lenient = false, hitKeys = null) {
   const hpOnly = new Map();
   const want = splitTurns(observed.filter(l => typeof l === 'string'));
   const got = [[]];
@@ -375,6 +375,9 @@ function verifiedPrefix(view, observed, beforeTurn = Infinity, lenient = false) 
       .map(e => ({ at: e.at, line: battleLines([e.line])[0] }))
       .filter(e => e.line !== undefined && !soft(e.line));
     for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      if (hitKeys && b[i] && a[i]?.startsWith('|-') && b[i].line.split('|')[1] === a[i].split('|')[1]) {
+        hitKeys.set(b[i].at, `${k}:${i}`);
+      }
       if (a[i] === b[i]?.line) continue;
       if (lenient && a[i] !== undefined && b[i] && sameButHp(a[i], b[i].line)) { hpOnly.set(b[i].at, a[i]); continue; }
       const next = b[i]?.at ?? got[k + 1]?.[0]?.at ?? Infinity;
@@ -3447,7 +3450,8 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   let pre = cache.get('raw');
   if (!pre) { pre = await replayRaw(lines); cache.set('raw', pre); }
   const view = channelView(pre, channel);
-  const prefix = verifiedPrefix(view, observed, beforeTurn, lenient);
+  const hitKeys = !lenient && !exact && [...knowledge.values()].some(kn => kn.natures || kn.nature) ? new Map() : null;
+  const prefix = verifiedPrefix(view, observed, beforeTurn, lenient, hitKeys);
   if (!record && !lenient && !truth) {
     const trace = cache.get(traceKey);
     if (trace && trace.pre === pre && trace.prefixCutoff === prefix.cutoffAt && trace.prefixObserved === prefix.observedLine
@@ -3460,7 +3464,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
         if (!VERIFY_TRACE || traceOnly) return replayed;
         const full = await evidencePassFull({
           lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
-          record, exact, truth, beforeTurn, lenient, recordTrace: false, joints,
+          record, exact, truth, beforeTurn, lenient, recordTrace: false, joints, hitKeys,
         });
         assertSamePassResult(replayed, full);
         return replayed;
@@ -3469,10 +3473,10 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   }
   if (traceOnly) return null;
   const recordTrace = !lenient && !truth && !cache.has(traceKey);
-  return evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints });
+  return evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints, hitKeys });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints = false }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints = false, hitKeys }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -3495,7 +3499,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
       if (thrown) throw thrown;
       if (ctx && stream.battle.turn >= beforeTurn) break;
       if (!ctx && /^>p[1-4] /.test(line)) {
-        ctx = attachInference(stream.battle, { view, prefix, channel, knowledge, cache, simCache, record, exact, truth, observed, lenient, recordTrace, joints });
+        ctx = attachInference(stream.battle, { view, prefix, channel, knowledge, cache, simCache, record, exact, truth, observed, lenient, recordTrace, joints, hitKeys });
       }
       await stream.write(line);
       // Draw ordinals count from installation, and `playThrough` installs right
@@ -3730,7 +3734,7 @@ function snapshotDiff(a, b) {
   return null;
 }
 
-function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, recordTrace = false, joints: keepJoints = false }) {
+function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, recordTrace = false, joints: keepJoints = false, hitKeys }) {
   const st = install(battle);
   const actions = battle.actions;
   // `coupled`: the first turn with a Pain Split between two Pokemon both shown
@@ -3739,6 +3743,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const state = { ended: false, dry: 0, hold: 0, coupled: Infinity };
   const events = [];
   const pendingHits = new Map();
+  const hitReading = hit => hit?.supported ? 'fixed' : hit?.unresolvedNature?.length ? 'deferred' : null;
+  const reportHit = (at, reading) => {
+    const key = hitKeys?.get(at);
+    if (key !== undefined && reading) damageReading(key, reading);
+  };
   // Hits on a Substitute, until the line says whether it broke, each tracked
   // Substitute's remaining HP across hits, and the last fresh one calculated
   // for `applyRecoilDamage` inside `onTryPrimaryHit`.
@@ -7284,6 +7293,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             : hit?.carried ? carriedChange(rec, hit, { ...ctx, effect })
               : band('down', `${effect.name} hit ${named(rec)}`);
         }
+        if (hitKeys) change.hitReading = hitReading(hit);
         change.hitsOn = hitsOn;
         if (src && !hit?.cutoff) src.moveHits.all.push({ victim: rec, dealt: info.dealt, change });
       } else {
@@ -7990,7 +8000,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (line.changes) {
       if (!due.length) due.push(band(line.kind === '-heal' ? 'up' : line.kind === '-damage' ? 'down' : 'any', `${line.kind} on ${named(rec)}`));
       for (const change of due.slice(0, -1)) apply(rec, change, null);
-      apply(rec, due[due.length - 1], token, survived);
+      const last = due[due.length - 1];
+      reportHit(at, last.hitReading);
+      apply(rec, last, token, survived);
     } else {
       for (const change of due) apply(rec, change, null);
       apply(rec, { same: true, what: first ? `${named(rec)} came in` : `${named(rec)} shown`, turn: battle.turn }, token);
@@ -8239,6 +8251,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const gate = rec && subGates.get(rec.pokemon);
         if (gate) {
           subGates.delete(rec.pokemon);
+          reportHit(entry.at, hitReading(gate.hit));
+        }
+        if (gate?.track) {
           gate.track.pending = 0;
           for (const change of rec.pending.splice(0)) apply(rec, change, null);
           if (!rec.chain) initChain(rec);
@@ -8431,6 +8446,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           track.ok = false;
           if (battle.log.length <= prefix.cutoffAt) unprovedAt = Math.min(unprovedAt, battle.log.length);
           subGates.delete(target);
+          if (hitKeys && !hit.supported && hitReading(hit)) subGates.set(target, { hit });
         }
       } else {
         pendingHits.set(target, hit);
