@@ -3608,40 +3608,55 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       rowRun = run;
     }
   };
-  // Whether the hit, under one assignment of unshown items and abilities,
-  // reads a stat its shape does not vary, or moves with an HP its shape holds.
-  const readsMore = (hit, alt, goingIn) => {
+  // Whether the hit, under some assignment of unshown items and abilities,
+  // reads a stat its shape does not vary, or an HP its shape holds that the
+  // rebuild's own calculation never read (Swarm, a pinch Berry): rows read at
+  // the rebuild's HP could miss what the other dealt at another Stat Point.
+  const readsMore = (hit, alts, goingIn) => {
     const { source, target } = hit;
+    const held = [[target, hit.targetHp], [source, hit.sourceHp]].filter(([, h]) => !h).map(([p]) => p);
+    const reading = () => {
+      const stats = [];
+      const hp = new Set();
+      const undo = [];
+      for (const p of new Set([source, target])) {
+        for (const m of ['calculateStat', 'getStat']) {
+          const orig = p[m];
+          p[m] = function (stat, ...rest) { stats.push([p, toID(stat)]); return orig.call(this, stat, ...rest); };
+          undo.push(() => { p[m] = orig; });
+        }
+      }
+      for (const p of held) {
+        for (const prop of ['hp', 'maxhp', 'baseMaxhp']) {
+          const desc = Object.getOwnPropertyDescriptor(p, prop);
+          if (!desc || !('value' in desc)) continue;
+          let cur = desc.value;
+          Object.defineProperty(p, prop, {
+            configurable: true, enumerable: desc.enumerable,
+            get() { if (calculating && !livenessDepth) hp.add(p); return cur; },
+            set(v) { cur = v; },
+          });
+          undo.push(() => Object.defineProperty(p, prop, { ...desc, value: cur }));
+        }
+      }
+      try { dryRow(hit, goingIn, new Map()); } finally { for (const u of undo.reverse()) u(); }
+      return { stats, hp };
+    };
     hiddenSafe++;
     try {
-      return withHidden(alt, () => {
-        const read = [];
-        const undo = [];
-        for (const p of new Set([source, target])) {
-          for (const m of ['calculateStat', 'getStat']) {
-            const orig = p[m];
-            p[m] = function (stat, ...rest) { read.push([p, toID(stat)]); return orig.call(this, stat, ...rest); };
-            undo.push(() => { p[m] = orig; });
-          }
-        }
-        let base;
-        try { base = dryRow(hit, goingIn, new Map()); } finally { for (const u of undo.reverse()) u(); }
-        for (const [p, id] of read) {
+      const own = reading();
+      return alts.some(alt => withHidden(alt, () => {
+        const { stats, hp } = reading();
+        if ([...hp].some(p => !own.hp.has(p))) return true;
+        for (const [p, id] of stats) {
           const who = p === source ? 'source' : 'target';
           const key = roomStat(id);
           if (hit.readers.some(r => r.who === who && r.key === key)) continue;
           const dep = depOf(byPokemon.get(p), key);
           if (!dep || depVars(dep).length) return true;
         }
-        for (const [p, held] of [[target, hit.targetHp], [source, hit.sourceHp]]) {
-          if (held) continue;
-          const hs = [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2), Math.floor(p.maxhp / 2),
-            Math.floor(p.maxhp / 3), Math.floor(p.maxhp / 4), 1])].filter(h => h >= 1);
-          for (const h of hs) if (!sameRow(dryRow(hit, [...goingIn, { pokemon: p, hp: h }], new Map()), base)) return true;
-          if (!sameRow(dryRow(hit, [...goingIn, { pokemon: p, maxhp: p.maxhp + 1 }], new Map()), base)) return true;
-        }
         return false;
-      });
+      }));
     } finally {
       hiddenSafe--;
     }
@@ -4653,7 +4668,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // The rows move only what the rebuild's own calculation read (`shape`):
       // HP or a stat only another reads (Swarm, a pinch Berry) would be read
       // at the rebuild's, so a hit where one does is set aside.
-      if (alts && alts.some(alt => readsMore(hit, alt, goingIn))) {
+      if (alts && readsMore(hit, alts, goingIn)) {
         hit.supported = false;
         count('hits an unshown item or ability reads more of');
         note(what, 'an item or ability the log never showed could have read an HP or a stat the rebuild did not, so it was not used');
@@ -4780,7 +4795,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       : hit.sKeys ? hit.sKeys.join(',')
         : hit.sStates.map(s => s.join(':')).join(',');
 
-    if (!hit.backSets && !hit.alts && hit.readers.every(r => r.bys.length === 1)) {
+    // `--verify hidden` reads every hit the reference way, where each row is checked.
+    if (!hit.backSets && !hit.alts && hit.readers.every(r => r.bys.length === 1) && !(verifyHidden() && hit.liveAt?.length)) {
       const hitSig = !hit.onReal ? memo(`hsig|${ord}`, () => internHitSig(buildHitSig(source, target, hit))) : null;
       const cacheSim = (key, make) => (!hit.onReal ? simMemo(`${hitSig}|${key}`, make) : memo(`row|${ord}|${key}`, make));
 
@@ -5507,6 +5523,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 const watched = watchBackSet(hit.backSets[bi], hit.backKnown[bi], hit.backClosed, rowTracker);
                 out.push(...dryRow(hit, [...patches, { pokemon: backPokemon, set: watched }], backPosts[bi]));
               }
+              for (const set of hit.backSets) verifyAlts(out, [...patches, { pokemon: backPokemon, set }]);
               return out;
             });
             if (rowTracker && (rowTracker.unsafe || [...rowTracker.props].some(p => !hit.backProps.includes(p)))) {
