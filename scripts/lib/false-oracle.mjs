@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'module';
 
 import { battleLines, firstDivergence } from './protocol.mjs';
-import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs, rangesOf } from './inference/knowledge.mjs';
+import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
+import { maskKeys, rangesOf } from './inference/knowledge.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
@@ -23,7 +24,6 @@ const disagrees = (lines, observed, offset = 0) => lines.some((line, i) => line 
 class NeedDraw {
   constructor(count) { this.count = count; }
 }
-class UnprovedChoice extends Error {}
 const unsupported = Symbol('unsupported random draw');
 const diverged = Symbol('immutable protocol differs');
 const rejectRandom = () => { throw unsupported; };
@@ -32,16 +32,14 @@ const rejectRandom = () => { throw unsupported; };
 // retargetLastMove can edit. attrLastMove can delete an animation, but a
 // |move| line stays one visible line in every channel. A raw split block
 // projects to its own channel before any offsets are compared.
-function checkPrefix(battle, observed, channel, onDivergence) {
+function checkPrefix(battle, observed, channel, recordMismatch) {
+  const { lastMoveLine, log } = battle;
   const check = (lines, offset = 0) => {
-    if (!disagrees(lines, observed, offset)) return;
-    if (onDivergence) {
-      const diff = firstDivergence(observed.slice(offset), lines);
-      onDivergence({ ...diff, index: diff.index + offset });
-    }
+    const i = lines.findIndex((line, at) => line !== observed[offset + at]);
+    if (i < 0) return;
+    recordMismatch?.(offset + i, lines[i]);
     throw diverged;
   };
-  const { lastMoveLine, log } = battle;
   if (lastMoveLine < 0) {
     check(channelLines(log, channel));
     return;
@@ -53,7 +51,7 @@ function checkPrefix(battle, observed, channel, onDivergence) {
   // Showdown only edits the target and attributes of this line.
   const identity = move.split('|', 4).join('|') + '|';
   if (!observed[prefix.length]?.startsWith(identity)) {
-    onDivergence?.({ index: prefix.length, expected: observed[prefix.length], actual: move });
+    recordMismatch?.(prefix.length, move);
     throw diverged;
   }
   check(channelLines(log.slice(lastMoveLine + 1), channel), prefix.length + 1);
@@ -62,8 +60,10 @@ function checkPrefix(battle, observed, channel, onDivergence) {
 // A fixture proof uses plain move choices, with each actor and each explicit
 // target visible in the selected channel. Check the request that Showdown
 // actually offered and the log it emitted, including actors forced to skip.
+class AmbiguousChoices extends Error {}
+
 function visibleChoices(battle, choices, id) {
-  const fail = why => { throw new UnprovedChoice(`${id}: turn ${battle.turn} does not prove its choices (${why})`); };
+  const fail = why => { throw new AmbiguousChoices(`${id}: turn ${battle.turn} does not prove its choices (${why})`); };
   return choices.flatMap((choice, side) => {
     const { active, activeRequest } = battle.sides[side];
     const moves = choice.split(',').map(part => /^move (\d+)(?: ([+-]?\d+))?$/.exec(part.trim()));
@@ -101,7 +101,7 @@ function guardChoiceEvents(battle, id) {
         : [source];
       if (this.findEventHandlers(actor, event, source).length
         || sources.some(other => other !== source && this.findEventHandlers(actor, event, other).length)) {
-        throw new UnprovedChoice(`${id}: turn ${this.turn} has an ambiguous choice (${event})`);
+        throw new AmbiguousChoices(`${id}: turn ${this.turn} has an ambiguous choice (${event})`);
       }
     }
     return runEvent.call(this, event, actor, source, move, ...rest);
@@ -117,7 +117,7 @@ function checkVisibleMoves(lines, expected, id, turn) {
     return toID(name) === move && (!target || shown === target) && !attrs.some(a => a.startsWith('[from]'));
   });
   const changedMons = lines.some(line => /^\|(switch|drag|replace|swap|faint)\|/.test(line));
-  if (!allVisible || changedMons) throw new UnprovedChoice(`${id}: turn ${turn} does not prove every actor's move and target`);
+  if (!allVisible || changedMons) throw new AmbiguousChoices(`${id}: turn ${turn} does not prove every actor's move and target`);
 }
 
 function createBattle(fixture, packedTeams, { setupPrng, proveChoices, snapshot } = {}) {
@@ -162,10 +162,10 @@ function teamPreviewSnapshot(fixture, packedTeams) {
   }
 }
 
-function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardChoices = proveChoices, snapshot, onDivergence } = {}) {
+function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardChoices = proveChoices, snapshot, recordMismatch } = {}) {
   const { turns, channel, id } = fixture;
   const battle = createBattle(fixture, packedTeams, { setupPrng, proveChoices: guardChoices, snapshot });
-  const check = () => { if (observed) checkPrefix(battle, observed, channel, onDivergence); };
+  const check = () => { if (observed) checkPrefix(battle, observed, channel, recordMismatch); };
   try {
     const startTurns = snapshot ? turns : [['team 1234', 'team 1234'], ...turns];
     for (const choices of startTurns) {
@@ -174,7 +174,7 @@ function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardCh
       const expected = guardChoices && turn ? visibleChoices(battle, choices, id) : null;
       for (const [s, choice] of choices.entries()) {
         if (!battle.sides[s].activeRequest || !battle.choose(`p${s + 1}`, choice)) {
-          if (guardChoices) throw new UnprovedChoice(`${id}: turn ${turn} cannot replay ${choice}`);
+          if (guardChoices) throw new AmbiguousChoices(`${id}: turn ${turn} cannot replay ${choice}`);
           return null;
         }
       }
@@ -183,7 +183,7 @@ function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardCh
     }
     return channelLines(battle.log, channel);
   } catch (error) {
-    if (error instanceof UnprovedChoice) check();
+    if (error instanceof AmbiguousChoices) check();
     throw error;
   } finally {
     battle.destroy();
@@ -223,9 +223,15 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
   const { channel, drawLimit: limit = 512 } = fixture;
   let divergence;
   // Of the disproved branches, show the first difference on one with the
-  // longest matching prefix. A different branch can fail earlier.
-  const onDivergence = choices && (diff => {
-    if (!divergence || diff.index > divergence.index) divergence = diff;
+  // longest matching prefix. At the same index, prefer the same kind of line
+  // so a spurious crit does not mask a damage mismatch on a noncritical roll.
+  const kind = line => line?.split('|')[1];
+  const recordMismatch = choices && ((index, actual) => {
+    const expected = observed[index] ?? null;
+    if (!divergence || index > divergence.index
+      || (index === divergence.index && kind(expected) === kind(actual) && kind(expected) !== kind(divergence.actual))) {
+      divergence = { index, expected, actual: actual ?? null };
+    }
   });
   const excluded = runs => ({ oracle: 'excluded', runs, ...(choices ? { divergence } : {}) });
   try {
@@ -237,7 +243,10 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
   if (choices?.unproved) return { oracle: 'unresolved', runs: 1, reason: choices.unproved };
   const snapped = prune ? teamPreviewSnapshot(fixture, packedTeams) : null;
   if (snapped && disagrees(snapped.startLog, observed)) {
-    onDivergence?.(firstDivergence(observed, snapped.startLog));
+    if (recordMismatch) {
+      const { index, actual } = firstDivergence(observed, snapped.startLog);
+      recordMismatch(index, actual);
+    }
     return excluded(1);
   }
   const snapshot = snapped?.snapshot || null;
@@ -253,7 +262,7 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
         if (!Number.isSafeInteger(count) || count < 1 || count > limit) throw unsupported;
         if (count === 1) return 0;
         if (at === draws.length) {
-          if (prune) checkPrefix(battle, observed, channel, onDivergence);
+          if (prune) checkPrefix(battle, observed, channel, recordMismatch);
           throw new NeedDraw(count);
         }
         return draws[at++];
@@ -271,12 +280,15 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
       };
     };
     try {
-      const got = play(fixture, packedTeams, { setupPrng: setup, observed, snapshot, guardChoices: !!choices, onDivergence });
+      const got = play(fixture, packedTeams, { setupPrng: setup, observed, snapshot, guardChoices: !!choices, recordMismatch });
       if (got?.length === observed.length && !disagrees(got, observed)) return { oracle: 'matched', runs };
-      if (got && onDivergence) onDivergence(firstDivergence(observed, got));
+      if (got && recordMismatch) {
+        const { index, actual } = firstDivergence(observed, got);
+        recordMismatch(index, actual);
+      }
     } catch (error) {
       if (error === diverged) continue;
-      if (error === unsupported || error instanceof UnprovedChoice) {
+      if (error === unsupported || error instanceof AmbiguousChoices) {
         unknown = error === unsupported ? 'unsupported draw' : error.message;
         continue;
       }
@@ -390,7 +402,7 @@ function* closedCandidates(dex, team, side, observed, knowledge) {
     }
     const base = new Map([[pid, fullEvs(set.evs)]]);
     for (const [nature, kn] of knowledge.get(pid)?.natures || []) {
-      const ranges = rangesOf(kn.keys, kn.dom, kn.spent, kn.ties);
+      const ranges = rangesOf(maskKeys(kn.keys), kn.dom, kn.spent, kn.ties);
       if (STAT_IDS.some(stat => !ranges[stat])) continue;
       const axes = Object.fromEntries(STAT_IDS.map(stat => [stat, [ranges[stat].min, ranges[stat].max]]));
       for (const corner of sliceSpreads(base, { [pid]: axes })) {
@@ -484,7 +496,7 @@ export async function* closedOracleCases({ only, views, audit }) {
       try {
         play(battle, packed, { proveChoices: true });
       } catch (error) {
-        if (!(error instanceof UnprovedChoice)) throw error;
+        if (!(error instanceof AmbiguousChoices)) throw error;
         choices.unproved = error.message;
       }
       const read = setsFromLog(observed, side, formatid, { standIn: true }).sets;
