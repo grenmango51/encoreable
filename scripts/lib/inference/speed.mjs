@@ -963,9 +963,11 @@ export function attachSpeed(battle, {
     // So did one the rebuild never ran whose user stood there unfainted as X
     // began and, before the cutoff and without acting, was forced out of it -
     // the switch cancels its action (`queue.cancelAction`) - or saw the
-    // battle end, which leaves the queue unrun. A side with Illusion can stand
-    // one Pokemon in a slot for another, so there that says nobody for certain.
-    // `ex` is X's run.
+    // battle end, which leaves the queue unrun - when the replay shows X using
+    // the very move the rebuild queued: X's line can be all its move shows, a
+    // confusion self-hit, and the move behind it can be one another effect put
+    // ahead (Round). A side with Illusion can stand one Pokemon in a slot for
+    // another, so there that says nobody for certain. `ex` is X's run.
     const faintedLater = (item, ex, unrun = false) => {
       if (item.action?.choice !== 'move' || !(item.slot >= 0)) return false;
       const rec = item.pokemon && byPokemon.get(item.pokemon);
@@ -1118,7 +1120,7 @@ export function attachSpeed(battle, {
         // Or it went past the cutoff, and the replay shows it using, later in
         // the turn, the very move the rebuild queued for it.
         const shownLater = () => y.action?.choice === 'move' && S.turn === prefix.turn && realLater(byPokemon.get(y.pokemon), y.action.move?.id);
-        const knockedOut = () => !movedAfter(y.action, S) && faintedLater(y, ex, later === undefined);
+        const knockedOut = () => !movedAfter(y.action, S) && faintedLater(y, ex, later === undefined && !!shown.get(ex.action)?.on);
         const atCut = S.turn === prefix.turn && cutIndex >= 0 && i < cutIndex && yo && y.action === yo.action && !movedAfter(yo.action, S);
         // A rebuild stops at the cutoff, so one the replay shows only past it
         // may never have run.
