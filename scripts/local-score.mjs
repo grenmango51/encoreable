@@ -21,12 +21,14 @@
  *   npm run score -- --tier problem --mimic-dir <dir> [--why REMOVED,CRASH]   the sweep's problem games (`fixtures/problems.js`)
  *   npm run score -- --tier fast --certify 20   one case in 20 also rebuilt one Stat Point outside every range it kept
  *   npm run score -- --merge <run.json> --census   a run's census: its work counted by kind, and the biggest hits
+ *   npm run score -- --tier fast --verify hidden   with no sheet, each hit's rows under every single hidden item and
+ *                                           ability checked to lie within what the reading under all of them kept
  *   npm run score -- --mimic-dir a,b,c --log <file>   one queue over several folders, in that order, each record
  *                                           added to <file> as it ends: run again to go on from where it stopped
  *
  * Flags: --tier quick|fast|full|problem --why <reason>[,<reason>...] --timings <run.json> --only <id>[,<id>...] --views <v>[,<v>...] --threads <n> --budget <n> --certify <n>
  *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...>|@<file> --remote <command> --queue <dir> --dispatch <dir> --prepare <command> --out <file> --merge <file>...
- *        --baseline <file> --accept --census
+ *        --baseline <file> --accept --census --verify hidden
  *
  * A view is who is inferred and from whose screen:
  *   p2@p1           player 2's Stat Points, from player 1's channel (p1 known)
@@ -36,9 +38,11 @@
  *   p1@p2/closed    player 1's, from player 2's
  * In an open view the inferred side has its open team sheet: species, items,
  * abilities, moves and natures are known, Stat Points are not. In a closed view
- * its sets are what its log shows (`setsFromLog`), the rest assumed. The closed
- * views grade the battles `benchmark.js` marks `closed` - five fuzz battles,
- * from both players' screens - in the fast and full tiers, and in the quick
+ * its sets are what its log shows (`setsFromLog`), the rest assumed, and what
+ * it keeps holds under every item and ability the log never ruled out. The
+ * closed views grade the battles `benchmark.js` marks `closed` - a probe, Reg
+ * M-D mimic battles and fuzz battles, from both players' screens - in the fast
+ * and full tiers, and in the quick
  * slice only the one case it names (`closedQuick`), the cheapest of them on a
  * quick battle: a closed case costs a few times an open one, the slowest about
  * a quarter of an hour. Another battle's closed views run when `--only` and
