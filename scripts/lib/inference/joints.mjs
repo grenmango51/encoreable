@@ -53,7 +53,7 @@ const keyDimensions = { hp: KEY_HP, ...KEY_DIM };
 
 // Project a linked stat pair back onto the attacker. For each value in the
 // attacker's key, union the flat values completed by any surviving defender.
-function projectAttacker(A, B, keyed, flat, [lo, hi]) {
+function projectAttacker(A, B, keyed, flat, [lo, hi], otherFlatCost) {
   const forward = keyed.minimumTotals?.find(([stat]) => stat === flat.stat)?.[1];
   const reverse = flat.minimumTotals?.find(([stat]) => stat === keyed.stat)?.[1];
   if ((!forward && !reverse) || !B.keys.includes(1)) return 0;
@@ -90,6 +90,9 @@ function projectAttacker(A, B, keyed, flat, [lo, hi]) {
     }
   }
   if (!pending) return 0;
+  // Avoid storing a tie if every unsupported pair is already over budget.
+  if (!live.some(v => firstValue(lo & ~supported[2 * v], hi & ~supported[2 * v + 1])
+    <= BUDGET - keyed.baseByValue[v] - otherFlatCost)) return 0;
   const before = A.ties?.[flat.stat];
   const tie = before || newTie();
   let changed = 0;
@@ -137,7 +140,8 @@ function applyLinkedBudget(A, B, links) {
     }
   }
   if (!Number.isFinite(base)) return 0;
-  const bound = BUDGET - base - open.reduce((sum, value) => sum + value, 0);
+  const flatFloor = open.reduce((sum, value) => sum + value, 0);
+  const bound = BUDGET - base - flatFloor;
   const linked = links.filter(j => !keyDimensions[j.stat]).map(j => ({ ...j, i: FLAT.indexOf(j.stat) }));
   const maxExtra = linked.reduce((sum, { i }) => sum + values[i].at(-1) - open[i], 0);
   if (!totals.length && !keyed.length && maxExtra <= bound) return 0;
@@ -196,7 +200,7 @@ function applyLinkedBudget(A, B, links) {
   }
   if (totals.length) {
     for (const field of keyed) {
-      for (const flat of linked) removed += projectAttacker(A, B, field, flat, domains[flat.i]);
+      for (const flat of linked) removed += projectAttacker(A, B, field, flat, domains[flat.i], flatFloor - open[flat.i]);
     }
   }
   return removed;
