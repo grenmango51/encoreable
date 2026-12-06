@@ -381,8 +381,7 @@ function verifiedPrefix(view, observed, beforeTurn = Infinity, lenient = false) 
       return { cutoffAt: next, observedLine: a[i] ?? null, observedAfter: a.slice(i + 1), turn: k, hpOnly };
     }
   }
-  const verifiedAll = !hpOnly.size && got.slice(want.length).every(entries => !battleLines(entries.map(e => e.line)).length);
-  return { cutoffAt: Infinity, observedLine: null, observedAfter: [], turn: null, hpOnly, verifiedAll };
+  return { cutoffAt: Infinity, observedLine: null, observedAfter: [], turn: null, hpOnly };
 }
 
 /** `line` showing the HP `observed` shows: the same kind of line, for the same Pokemon. */
@@ -11087,125 +11086,65 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         return [];
       };
       const acc = new Map();
-      const save = (id, k, lo, hi) => {
-        let masks = acc.get(id);
-        if (!masks) { masks = new Map(); acc.set(id, masks); }
-        const prev = masks.get(k);
-        masks.set(k, prev ? [(prev[0] & lo) >>> 0, prev[1] & hi] : [lo >>> 0, hi]);
-      };
-      const read = (rec, i, onRow, onAmount = null) => {
-        const { change, token, survived, pre } = rec.history[i];
-        const after = rec.history[i + 1]?.pre ?? rec.chain;
-        if (!after?.get || !pre) return;
-        const viaOk = viaAliveOf(change.via);
-        const siOk = sourceMaskOf(change);
-        const validTags = change.allowedTags ? change.allowedTags() : null;
-        for (const [k, hs] of pre) {
-          if (!rec.chain.has(k)) continue;
-          const later = new Set(hpList(after.get(k)));
-          if (!later.size) continue;
-          const gk = keyGroup(change, k);
-          const hp = KEY_HP[k];
-          const M = maxHp(rec, hp);
-          // The printed percentage. A landing outside it did not produce the line.
-          const allow = token != null ? allowed(rec, M, token, survived) : null;
-          if (token != null && !allow) continue;
-          let lo = 0;
-          let hi = 0;
-          let any = false;
-          for (const h of hpList(hs)) {
-            const g = gk * HP_BITS + h;
-            const pairs = change.table.get(g);
-            if (!pairs) continue;
-            const fatal = survived ? change.lethal?.get(g) : null;
-            const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
-            const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
-            for (let j = 0; j < pairs.length; j++) {
-              if (fatal && !fatal[j]) continue;
-              const packed = pairs[j];
-              const h2 = fatal ? 1 : packed % HP_BITS;
-              if (allow && (h2 < allow[0] || h2 > allow[1])) continue;
-              if (!later.has(h2)) continue;
-              const tag = Math.floor(packed / HP_BITS);
-              const v = tag % SPAN;
-              const si = Math.floor(tag / SPAN);
-              if (viaOk && !viaOk[v]) continue;
-              if (amounts && change.victim?.dealtOk && !change.victim.dealtOk.has(v * HP_BITS + amounts[j])) continue;
-              if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + (h - h2))) continue;
-              if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
-              if (validTags && !validTags.has(tag)) continue;
-              if (siOk && !siOk[si]) continue;
-              if (onAmount) onAmount(k, v * HP_BITS + (amounts ? amounts[j] : h - h2));
-              if (v < 32) lo |= 1 << v;
-              else hi = 1;
-              any = true;
-            }
-          }
-          if (any) onRow(k, lo, hi);
-        }
-      };
-      // The hit and any following HP change based on its damage must agree on
-      // one amount. Index the later display by that amount and attacking value.
-      // Keep every HP bucket for which the tables did not cover all live keys.
-      const carried = new Map();
-      // The tables and the surviving HP paths can both depend on how the
-      // cutoff line was read. Only join amounts on a fully verified pass.
-      for (const rec of prefix.verifiedAll ? recs : []) {
-        if (!rec.chain) continue;
-        for (const [i, { change, token, survived }] of rec.history.entries()) {
-          const hit = change.victim;
-          if (token == null || survived || !change.dealtOf || !change.table || change.band || change.uncertain || change.unpinned
-            || change.hurt === rec || !change.hurt?.chain || !hit?.table || hit.dealtOf || hit.subTrack || hit.band
-            || hit.uncertain || hit.unpinned
-            || !change.via || change.via.dim || change.via.rec !== rec
-            || hit.via?.rec !== rec || hit.via.dim || hit.via.stat !== change.via.stat) continue;
-          const byAmount = new Map();
-          const seen = new Uint16Array(SPAN);
-          read(rec, i, k => { seen[KEY_HP[k]]++; }, (k, amount) => {
-            const hp = KEY_HP[k];
-            let mask = byAmount.get(amount);
-            if (!mask) { mask = [0, 0]; byAmount.set(amount, mask); }
-            if (hp < 32) mask[0] |= 1 << hp;
-            else mask[1] = 1;
-          });
-          let unknownLo = 0;
-          let unknownHi = 0;
-          for (const k of rec.chain.keys()) {
-            const hp = KEY_HP[k];
-            if (seen[hp]) seen[hp]--;
-            else if (hp < 32) unknownLo |= 1 << hp;
-            else unknownHi = 1;
-          }
-          if (!byAmount.size) continue;
-          if (!carried.has(hit)) carried.set(hit, []);
-          carried.get(hit).push({ byAmount, unknownLo, unknownHi });
-        }
-      }
       for (const rec of recs) {
-        if (!rec.chain) continue;
-        for (const [i, { change, token, survived }] of rec.history.entries()) {
-          const via = change.via;
-          if (token == null || !change.table || change.band || !via || via.rec === rec || via.dim || !FLAT.includes(via.stat)) continue;
-          const id = `${via.rec.id}|${via.stat}|${rec.id}`;
-          const lookups = survived ? [] : carried.get(change) || [];
-          const hpId = `${via.rec.id}|hp|${rec.id}`;
-          // Changes can constrain the same pair on more than one line.
-          const hpMasks = lookups.map(() => [0, 0]);
-          read(rec, i, (k, lo, hi) => {
-            save(id, k, lo, hi);
-            for (const [j, { unknownLo, unknownHi }] of lookups.entries()) {
-              const mask = hpMasks[j];
-              save(hpId, k, mask[0] | unknownLo, mask[1] | unknownHi);
-              mask[0] = mask[1] = 0;
+        if (!rec.chain || !rec.history?.length) continue;
+        for (let i = 0; i < rec.history.length; i++) {
+          const { change, token, survived, pre } = rec.history[i];
+          if (token == null || !change?.table || !change.via || change.via.rec === rec || change.via.dim || change.band) continue;
+          const stat = change.via.stat;
+          if (!stat || !FLAT.includes(stat)) continue;
+          const id = `${change.via.rec.id}|${stat}|${rec.id}`;
+          let masks = acc.get(id);
+          if (!masks) { masks = new Map(); acc.set(id, masks); }
+          const after = i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
+          if (!after?.get || !pre) continue;
+          const viaOk = viaAliveOf(change.via);
+          const siOk = sourceMaskOf(change);
+          const validTags = change.allowedTags ? change.allowedTags() : null;
+          for (const [k, hs] of pre) {
+            if (!rec.chain.has(k)) continue;
+            const later = new Set(hpList(after.get(k)));
+            if (!later.size) continue;
+            const gk = keyGroup(change, k);
+            const hp = KEY_HP[k];
+            const M = maxHp(rec, hp);
+            // The printed percentage. A landing outside it did not produce the line.
+            const allow = token != null ? allowed(rec, M, token, survived) : null;
+            if (token != null && !allow) continue;
+            let lo = 0;
+            let hi = 0;
+            let any = false;
+            for (const h of hpList(hs)) {
+              const g = gk * HP_BITS + h;
+              const pairs = change.table.get(g);
+              if (!pairs) continue;
+              const fatal = survived ? change.lethal?.get(g) : null;
+              const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
+              const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
+              for (let j = 0; j < pairs.length; j++) {
+                if (fatal && !fatal[j]) continue;
+                const packed = pairs[j];
+                const h2 = fatal ? 1 : packed % HP_BITS;
+                if (allow && (h2 < allow[0] || h2 > allow[1])) continue;
+                if (!later.has(h2)) continue;
+                const tag = Math.floor(packed / HP_BITS);
+                const v = tag % SPAN;
+                const si = Math.floor(tag / SPAN);
+                if (viaOk && !viaOk[v]) continue;
+                if (amounts && change.victim?.dealtOk && !change.victim.dealtOk.has(v * HP_BITS + amounts[j])) continue;
+                if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + (h - h2))) continue;
+                if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
+                if (validTags && !validTags.has(tag)) continue;
+                if (siOk && !siOk[si]) continue;
+                if (v < 32) lo |= 1 << v;
+                else hi = 1;
+                any = true;
+              }
             }
-          }, lookups.length ? (_, amount) => {
-            for (const [j, { byAmount }] of lookups.entries()) {
-              const mask = byAmount.get(amount);
-              if (!mask) continue;
-              hpMasks[j][0] |= mask[0];
-              hpMasks[j][1] |= mask[1];
-            }
-          } : null);
+            if (!any) continue;
+            const prev = masks.get(k);
+            masks.set(k, prev ? [(prev[0] & lo) >>> 0, prev[1] & hi] : [lo >>> 0, hi]);
+          }
         }
       }
       const out = [];

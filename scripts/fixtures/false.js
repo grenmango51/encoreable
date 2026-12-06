@@ -48,30 +48,9 @@ const mixedHits = {
   jointMatch: { 'p1:0': { atk: 24, spa: 25, spe: 16 }, 'p2:0': { hp: 2, def: 2, spd: 2 } },
 };
 
-const sharedDamageTeams = [
-  [
-    member('Conkeldurr', 'Guts', ['Drain Punch'], { hp: 16, atk: 26, def: 8, spe: 16 }),
-    ...teams[0].slice(1),
-  ],
-  [
-    member('Arcanine', 'Justified', ['Extreme Speed'], { hp: 18, atk: 26, def: 20, spe: 2 }),
-    ...teams[1].slice(1),
-  ],
-];
-
 module.exports = [mixedHits, {
   id: 'special-hit',
   teams,
   turns: [['move 2 1, move 1', 'move 1, move 1']],
   candidates: mixedHits.candidates,
-}, {
-  id: 'shared-damage',
-  formatid: 'gen9championsvgc2026regmd',
-  teams: sharedDamageTeams,
-  turns: [['move 1 1, move 1', 'move 1 1, move 1']],
-  candidates: [],
-  checkHealCutoff: true,
-  // Each display separately allows this team. Their damage amounts disagree.
-  excludedPair: { 'p1:0': { hp: 12 }, 'p2:0': { def: 4 } },
-  drawLimit: 4096,
 }];
