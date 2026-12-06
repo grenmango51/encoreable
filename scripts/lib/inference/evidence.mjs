@@ -3418,37 +3418,34 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // The slots that can bear on a run right now: an active Pokemon's, while it
   // still holds the item it began with, and has the ability its set gives it
   // in a forme that could have another (a Mega Evolution has one).
-  // A Pokemon that took one of those abilities from its holder (Transform,
-  // Trace, Skill Swap: every copy is a `setAbility`) has whichever the holder
-  // had: `{ id, ids }` by copier, while it keeps it.
-  const copiedAbility = new Map();
-  const liveSlots = () => [...hiddenSlots.flatMap((slot) => {
-    const p = slot.rec.pokemon;
-    if (!p.isActive || p.fainted) return [];
-    if (slot.kind === 'item') return toID(p.item) === toID(p.set.item) ? [slot] : [];
-    if (p.transformed || toID(p.ability) !== toID(p.set.ability)) return [];
-    const now = new Set(Object.values(p.species.abilities || {}).map(a => toID(a)));
-    const ids = slot.ids.filter(a => now.has(a));
-    return ids.length > 1 ? [{ ...slot, ids }] : [];
-  }), ...[...copiedAbility].flatMap(([p, copy]) => (p.isActive && !p.fainted && toID(p.ability) === copy.id
-    ? [{ rec: byPokemon.get(p) || { pokemon: p, id: `${p.side.id}: ${p.name}` }, kind: 'ability', ids: copy.ids }] : []))];
-  if (hiddenSlots.length) {
+  // A Pokemon whose ability is no longer its own and is one a Pokemon the log
+  // never showed it for would have under the rebuild (Transform, Trace, Skill
+  // Swap, Role Play, however it moved): whichever of those holders it came
+  // from, it is one of theirs.
+  const liveSlots = () => {
+    const out = hiddenSlots.flatMap((slot) => {
+      const p = slot.rec.pokemon;
+      if (!p.isActive || p.fainted) return [];
+      if (slot.kind === 'item') return toID(p.item) === toID(p.set.item) ? [slot] : [];
+      if (p.transformed || toID(p.ability) !== toID(p.set.ability)) return [];
+      const now = new Set(Object.values(p.species.abilities || {}).map(a => toID(a)));
+      const ids = slot.ids.filter(a => now.has(a));
+      return ids.length > 1 ? [{ ...slot, ids }] : [];
+    });
     for (const side of battle.sides) {
-      for (const p of side.pokemon) {
-        const setAbility = p.setAbility;
-        override(p, 'setAbility', function (...args) {
-          if (state.dry) return setAbility.apply(this, args);
-          const held = liveSlots().filter(slot => slot.kind === 'ability' && slot.rec.pokemon !== this)
-            .map(slot => ({ id: toID(slot.rec.pokemon.ability), ids: slot.ids }));
-          const out = setAbility.apply(this, args);
-          const from = held.find(h => h.id === toID(this.ability));
-          if (from) copiedAbility.set(this, { id: from.id, ids: from.ids });
-          else copiedAbility.delete(this);
-          return out;
-        });
+      for (const p of side.active) {
+        if (!p || p.fainted || (!p.transformed && toID(p.ability) === toID(p.set.ability))) continue;
+        const ids = new Set();
+        for (const slot of hiddenSlots) {
+          if (slot.kind === 'ability' && slot.rec.pokemon !== p && toID(slot.rec.pokemon.set.ability) === toID(p.ability)) {
+            for (const id of slot.ids) ids.add(id);
+          }
+        }
+        if (ids.size > 1) out.push({ rec: byPokemon.get(p) || { pokemon: p, id: `${side.id}: ${p.name}` }, kind: 'ability', ids: [...ids] });
       }
     }
-  }
+    return out;
+  };
   // What each run looked up: per Pokemon, the handler names asked of it.
   let lookups = null;
   // The same, in the real battle, while a move is used up to its first damage
@@ -3477,6 +3474,32 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       return singleEvent.call(this, eventid, effect, effectState, target, ...rest);
     };
+    // A check of an item or ability by name (`hasItem`, `hasAbility`, Klutz
+    // in `ignoringItem`) asks no handler: it is recorded as one, `#item:<id>`.
+    // `ignoringAbility` reads every active Pokemon's ability: any of theirs.
+    const asked = (p, name) => {
+      const into = lookupsNow();
+      if (!into || !p || typeof p !== 'object') return;
+      let names = into.get(p);
+      if (!names) into.set(p, names = new Set());
+      names.add(name);
+    };
+    for (const side of battle.sides) {
+      for (const p of side.pokemon) {
+        for (const [method, kind] of [['hasItem', 'item'], ['hasAbility', 'ability']]) {
+          const orig = p[method];
+          p[method] = function (what) {
+            for (const id of Array.isArray(what) ? what : [what]) asked(this, `#${kind}:${toID(id)}`);
+            return orig.call(this, what);
+          };
+        }
+        const ignoringAbility = p.ignoringAbility;
+        p.ignoringAbility = function (...args) {
+          if (lookupsNow()) for (const q of battle.getAllActive()) asked(q, '#ability:*');
+          return ignoringAbility.apply(this, args);
+        };
+      }
+    }
     if (hiddenSlots.length) {
       const useMove = actions.useMove;
       actions.useMove = function (...args) {
@@ -3523,6 +3546,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!names || !id) return 0;
     const info = infoOf(slot.kind, id);
     let b = 0;
+    if (names.has(`#${slot.kind}:${id}`) || names.has(`#${slot.kind}:*`)) b = 1;
     for (const name of names) {
       // A handler is any value the simulator would take for one: a function,
       // or a constant it uses as the answer (Stall's fractional priority).
@@ -3551,9 +3575,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       p[stateKey] = was[1];
     };
   }
+  // A run of rows shares one snapshot (`rowRun`); one taken under another
+  // assignment holds that one's state, so none is shared across them.
   const withHidden = (assign, fn) => {
+    const run = rowRun;
+    rowRun = null;
     const undo = assign.map(([slot, id]) => swapHidden(slot, id));
-    try { return fn(); } finally { for (const u of undo.reverse()) u(); }
+    try { return fn(); } finally {
+      for (const u of undo.reverse()) u();
+      rowRun = run;
+    }
   };
   // Two answers of a dry question alike: plain values and arrays, maps, sets
   // and objects of them by content; anything of the battle's own (a Pokemon,
@@ -3631,27 +3662,44 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (hiddenSafe || !looked.size) return;
     const live = slotsAtStart || liveSlots();
     if (again) {
-      const slots = live;
-      const bear = [];
-      let blocked = false;
-      for (const slot of slots) {
-        const ids = [];
-        for (const id of slot.ids) {
-          if (!id) continue;
-          const b = bearing(slot, id, looked);
-          if (b === 2) blocked = true;
-          if (b) ids.push(id);
+      // Asked again under every assignment of those that bear on it, the
+      // lookups of each rerun added in: an alternative that takes another way
+      // through can bring in another that bears, until none is new.
+      const seen = new Map([...looked].map(([p, n]) => [p, new Set(n)]));
+      const tried = new Set();
+      let alike = true;
+      for (let round = 0; alike; round++) {
+        const bear = [];
+        let blocked = false;
+        for (const slot of live) {
+          const ids = [];
+          for (const id of slot.ids) {
+            const b = id ? bearing(slot, id, seen) : 0;
+            if (b === 2) blocked = true;
+            if (b) ids.push(id);
+          }
+          if (ids.length) bear.push({ slot, ids: ['', ...ids] });
         }
-        if (ids.length) bear.push({ slot, ids: ['', ...ids] });
+        if (!bear.length) return;
+        const combos = product(bear.map(b => b.ids));
+        if (blocked || combos.length > MAX_HIDDEN_COMBOS || round >= 4) { alike = false; break; }
+        const fresh = combos.filter(c => !tried.has(bear.map((b, k) => `${b.slot.rec.id}|${b.slot.kind}|${c[k]}`).join('/')));
+        if (!fresh.length) {
+          count('dry questions an unshown item or ability was asked on and answered alike');
+          return;
+        }
+        for (const c of fresh) {
+          tried.add(bear.map((b, k) => `${b.slot.rec.id}|${b.slot.kind}|${c[k]}`).join('/'));
+          const res = again(bear.map((b, k) => [b.slot, c[k]]));
+          for (const [p, n] of res.looked) { let s0 = seen.get(p); if (!s0) seen.set(p, s0 = new Set()); for (const x of n) s0.add(x); }
+          if (!res.same) { alike = false; break; }
+        }
       }
-      if (!bear.length) return;
-      // Every assignment, no item or ability among them: the rebuild's own
-      // may be the one handler asked, and the others answer as none would.
-      const combos = blocked ? [] : product(bear.map(b => b.ids));
-      if (!blocked && combos.length <= MAX_HIDDEN_COMBOS && combos.every(c => again(bear.map((b, k) => [b.slot, c[k]])))) {
-        count('dry questions an unshown item or ability was asked on and answered alike');
-        return;
-      }
+      // Answered otherwise, or not every way through asked: the pass proves
+      // nothing, whatever the first run looked up.
+      if (!taintSink) count('dry questions an unshown item or ability was asked on and answered otherwise');
+      taint();
+      return;
     }
     for (const slot of live) {
       const ids = [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)];
@@ -3712,11 +3760,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hiddenSafe++;
         try {
           const before = battle.log.length;
-          const alt = withHidden(assign, fn);
+          const { out: alt, looked: more } = recording(() => withHidden(assign, fn));
           const lines = battle.log.slice(before);
-          return sameAnswer(alt, out) && lines.length === printed.length && lines.every((l, k) => l === printed[k]);
+          return { same: sameAnswer(alt, out) && lines.length === printed.length && lines.every((l, k) => l === printed[k]), looked: more };
         } catch {
-          return false;
+          return { same: false, looked: new Map() };
         } finally {
           hiddenSafe--;
           restore();
@@ -4510,6 +4558,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // One that readied the move (Sheer Force, Pixilate, a Choice item) may
       // have readied it otherwise, and the rows start from the move as the
       // rebuild readied it.
+      // A hit no `useMove` readied (Future Sight's, a delayed one) was readied
+      // where nothing was recorded: any Pokemon in it with an item or ability
+      // the log never showed, on the field or not, sets it aside.
+      if (!hitPrep && [...hiddenSlots, ...liveSlots()].some(slot => slot.rec.pokemon === source || slot.rec.pokemon === target)) {
+        hit.supported = false;
+        count('hits readied outside a move used, with an unshown item or ability in them');
+        note(what, 'its move was readied where no item or ability it could have bore on was recorded, so it was not used');
+        return hit;
+      }
       const readied = hitPrep || new Map();
       const preparedBy = liveSlots().find(slot => (slot.rec.pokemon === source || slot.rec.pokemon === target)
         && [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)].some(id => bearing(slot, id, readied)));
