@@ -38,7 +38,7 @@ import {
 } from './knowledge.mjs';
 import { orderedNatures, usualSpreads } from './usage.mjs';
 import { SURVIVAL, evidencePass } from './evidence.mjs';
-import { applyJoints } from './joints.mjs';
+import { applyJoints, indexJoints } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
 const require = createRequire(import.meta.url);
@@ -3782,8 +3782,9 @@ async function inferOnce({
   // partner that cut removed is gone, and a speed or budget cut that follows
   // can remove the next one, until none of the three still moves.
   if (wantJoints && result.joints?.length) {
+    const index = indexJoints(result.joints);
     for (let n = 0; n < 8; n++) {
-      const cut = applyJoints(final, result.joints);
+      const cut = applyJoints(final, index);
       const ordered = orderSpeeds(final, finalOrders);
       let budget = false;
       for (const kn of final.values()) budget = tighten(kn) || budget;

@@ -11100,11 +11100,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const viaOk = viaAliveOf(change.via);
         const siOk = sourceMaskOf(change);
         const validTags = change.allowedTags ? change.allowedTags() : null;
+        // KeyChain groups share their HP lists. Reuse a damage row only when
+        // its table group and both lists are the same.
+        const groupMasks = change.byKey || onAmount ? null : [];
         for (const [k, hs] of pre) {
           if (!rec.chain.has(k)) continue;
-          const later = new Set(hpList(after.get(k)));
-          if (!later.size) continue;
+          const next = after.get(k);
           const gk = keyGroup(change, k);
+          const cached = groupMasks?.[gk];
+          if (cached && cached.before === hs && cached.after === next) {
+            if (cached.lo | cached.hi) onRow(k, cached.lo, cached.hi);
+            continue;
+          }
+          const later = new Set(hpList(next));
+          if (!later.size) continue;
           const hp = KEY_HP[k];
           const M = maxHp(rec, hp);
           // The printed percentage. A landing outside it did not produce the line.
@@ -11112,7 +11121,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (token != null && !allow) continue;
           let lo = 0;
           let hi = 0;
-          let any = false;
           for (const h of hpList(hs)) {
             const g = gk * HP_BITS + h;
             const pairs = change.table.get(g);
@@ -11138,10 +11146,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (onAmount) onAmount(k, v * HP_BITS + (amounts ? amounts[j] : h - h2));
               if (v < 32) lo |= 1 << v;
               else hi = 1;
-              any = true;
             }
           }
-          if (any) onRow(k, lo, hi);
+          if (groupMasks) groupMasks[gk] = { before: hs, after: next, lo, hi };
+          if (lo | hi) onRow(k, lo, hi);
         }
       };
       // The hit and any following HP change based on its damage must agree on
@@ -11185,8 +11193,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!rec.chain) continue;
         for (const [i, { change, token, survived }] of rec.history.entries()) {
           const via = change.via;
-          if (token == null || !change.table || change.band || !via || via.rec === rec || via.dim || !FLAT.includes(via.stat)) continue;
-          const id = `${via.rec.id}|${via.stat}|${rec.id}`;
+          if (token == null || !change.table || change.band || !via || via.rec === rec) continue;
+          if (via.dim) {
+            if (!prefix.verifiedAll || change.uncertain || change.unpinned || change.subTrack) continue;
+            if (via.dim !== 'hp' && !KEY_DIM[via.dim]) continue;
+          } else if (!FLAT.includes(via.stat)) continue;
+          const id = `${via.rec.id}|${via.dim || via.stat}|${rec.id}`;
           const lookups = survived ? [] : carried.get(change) || [];
           const hpId = `${via.rec.id}|hp|${rec.id}`;
           // Changes can constrain the same pair on more than one line.

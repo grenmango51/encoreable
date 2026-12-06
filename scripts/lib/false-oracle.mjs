@@ -105,7 +105,11 @@ function checkProjection(formatid, teams, turns, observed, defender) {
 
 export async function oracleCases(only = null) {
   const cases = [];
-  for (const { id, formatid = defaultFormat, teams, turns, candidates, excludedProjection, jointMatch, checkHealCutoff, excludedPair, excludedSpread, drawLimit } of fixtures) {
+  for (const fixture of fixtures) {
+    const {
+      id, formatid = defaultFormat, teams, turns, candidates, excludedProjection, jointMatch,
+      cutoffLink, excludedPair, excludedBy = 'hp', excludedSpread, drawLimit,
+    } = fixture;
     if (only && !only.has(id)) continue;
     for (const team of teams) {
       const problems = TeamValidator.get(formatid).validateTeam(team.map(set => ({ ...set, evs: fullEvs(set.evs), moves: [...set.moves] })));
@@ -131,9 +135,9 @@ export async function oracleCases(only = null) {
       const candidate = teams.map((team, s) => team.map((set, i) => ({ ...set, evs: spreads.get(`p${s + 1}:${i}`) })));
       const projected = [...spreads].every(([pid, evs]) => containsSpread(inf.knowledge.get(pid), evs));
       const kept = projected && linksAllow(joints, spreads);
-      const withoutSharedDamage = changes === excludedPair
-        ? linksAllow(indexJoints(inf.joints.filter(j => j.stat !== 'hp')), spreads) : undefined;
-      return { changes, projected, kept, withoutSharedDamage, ...classify(formatid, candidate, turns, observed, drawLimit) };
+      const withoutLink = changes === excludedPair
+        ? linksAllow(indexJoints(inf.joints.filter(j => j.stat !== excludedBy)), spreads) : undefined;
+      return { changes, projected, kept, withoutLink, ...classify(formatid, candidate, turns, observed, drawLimit) };
     });
     let projection = null;
     if (excludedProjection) {
@@ -147,26 +151,27 @@ export async function oracleCases(only = null) {
     }
     const projectionRegression = !!projection && (!projection.unlinked || projection.linked || projection.oracle !== 'excluded');
     let cutoffRegression = false;
-    if (checkHealCutoff) {
+    if (cutoffLink) {
       // Keep the same Pokémon and HP token while changing the effect on the
-      // heal. That line can guide the old cutoff reader but cannot prove a link.
-      const at = observed.findIndex(line => line.startsWith('|-heal|') && line.includes('|[from]'));
-      if (at < 0 || !inf.complete) throw new Error(`${id}: fixture needs a verified heal to test the cutoff`);
+      // display. A cutoff reading of that line cannot prove the link.
+      const at = observed.findIndex(line => line.startsWith(`|${cutoffLink.kind}|`));
+      if (at < 0 || !inf.complete) throw new Error(`${id}: fixture needs a verified display to test the cutoff`);
       const cutoff = observed.slice(0, at + 1);
+      const matching = cutoff.slice();
       cutoff[at] = cutoff[at].split('|[from]')[0] + '|[from] Wish';
-      const hasHpLink = rows => rows.some(j => j.stat === 'hp');
-      cutoffRegression = !hasHpLink(inf.joints);
+      const hasLink = rows => rows.some(j => j.stat === cutoffLink.stat);
+      cutoffRegression = !hasLink(inf.joints);
       const turnStart = observed.findIndex(line => line === '|turn|1') + 1;
-      for (const partial of [cutoff, observed.slice(0, turnStart)]) {
+      for (const partial of [cutoff, matching, observed.slice(0, turnStart)]) {
         const pass = await evidencePass({
           inputLog: inf.built.inputLog, observed: partial, channel, knowledge: cloneKnowledge(inf.knowledge),
           cache: new Map(), joints: true,
         });
-        cutoffRegression ||= hasHpLink(pass.joints);
+        cutoffRegression ||= hasLink(pass.joints);
       }
     }
     const pair = excludedPair && played.find(probe => probe.changes === excludedPair);
-    const excludedPairRegression = !!pair && !(pair.projected && pair.withoutSharedDamage && !pair.kept && pair.oracle === 'excluded');
+    const excludedPairRegression = !!pair && !(pair.projected && pair.withoutLink && !pair.kept && pair.oracle === 'excluded');
     const spread = excludedSpread && played.find(probe => probe.changes === excludedSpread);
     const excludedSpreadRegression = !!spread && (spread.projected || spread.oracle !== 'excluded');
     const jointMatchRegression = !!jointMatch && (played[1].oracle !== 'matched' || !played[1].kept);

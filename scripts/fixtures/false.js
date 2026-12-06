@@ -60,6 +60,20 @@ const sharedDamageTeams = [
 ];
 
 const sharedDamageTurn = [['move 1 1, move 1', 'move 1 1, move 1']];
+const metagross = { ...member('Metagross', 'Clear Body', ['Iron Defense']), gender: 'N' };
+const keyedDamageTeams = [
+  [
+    { ...sharedDamageTeams[0][1], moves: ['Body Press'], evs: { def: 26 } },
+    sharedDamageTeams[0][2],
+    sharedDamageTeams[0][0],
+    ...sharedDamageTeams[0].slice(3),
+  ],
+  [
+    { ...sharedDamageTeams[1][0], moves: ['Sunny Day'], evs: { hp: 15, def: 12 } },
+    metagross,
+    ...sharedDamageTeams[1].slice(2),
+  ],
+];
 
 module.exports = [mixedHits, {
   id: 'special-hit',
@@ -72,7 +86,7 @@ module.exports = [mixedHits, {
   teams: sharedDamageTeams,
   turns: sharedDamageTurn,
   candidates: [],
-  checkHealCutoff: true,
+  cutoffLink: { kind: '-heal', stat: 'hp' },
   // Each display separately allows this team. Their damage amounts disagree.
   excludedPair: { 'p1:0': { hp: 12 }, 'p2:0': { def: 4 } },
   drawLimit: 4096,
@@ -86,7 +100,7 @@ module.exports = [mixedHits, {
     ],
     [
       sharedDamageTeams[1][0],
-      { ...member('Metagross', 'Clear Body', ['Iron Defense']), gender: 'N' },
+      metagross,
       ...sharedDamageTeams[1].slice(2),
     ],
   ],
@@ -95,5 +109,36 @@ module.exports = [mixedHits, {
   // Conkeldurr moves ahead of Metagross. The target's bulk requires more
   // HP and Attack from Conkeldurr than it can spend beside that Speed.
   excludedSpread: { 'p2:0': { hp: 20, atk: 14, def: 30, spe: 2 } },
+  drawLimit: 4096,
+}, {
+  id: 'keyed-damage',
+  formatid: 'gen9championsvgc2026regmd',
+  teams: keyedDamageTeams,
+  turns: [['move 1 1, move 1', 'move 1, move 1']],
+  candidates: [],
+  cutoffLink: { kind: '-damage', stat: 'def' },
+  // Both spreads fit in isolation. Torkoal hits this Arcanine too hard.
+  excludedPair: { 'p1:0': { def: 32 }, 'p2:0': {} },
+  excludedBy: 'def',
+}, {
+  id: 'linked-defence-budget',
+  formatid: 'gen9championsvgc2026regmd',
+  teams: [
+    [
+      { ...keyedDamageTeams[0][0], moves: ['Body Press', 'Facade'], evs: { atk: 25, def: 25, spe: 16 } },
+      { ...keyedDamageTeams[0][1], moves: ['Roost'] },
+      ...keyedDamageTeams[0].slice(2),
+    ],
+    [
+      keyedDamageTeams[1][0],
+      member('Garganacl', 'Purifying Salt', ['Iron Defense']),
+      ...keyedDamageTeams[1].slice(2),
+    ],
+  ],
+  turns: [['move 1 1, move 1', 'move 1, move 1'], ['move 2 1, move 1', 'move 1, move 1']],
+  candidates: [],
+  // Torkoal goes before Garganacl. This target forces more points into
+  // Attack and Defence than Torkoal has left after Speed.
+  excludedSpread: { 'p2:0': { hp: 8, def: 32 } },
   drawLimit: 4096,
 }];

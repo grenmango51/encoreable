@@ -13,11 +13,12 @@
  *   npm run false -- --oracle            bounded RNG enumeration for short fixtures
  *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
  *
- * A link rejection contradicted by a matching replay is a soundness failure.
+ * A matching replay outside the returned spreads or links is a soundness failure.
  * A pair the link allows and the battle's own dice do not replay may still
  * exist under other dice, so it is counted apart. This also checks whether
  * reapplying the links could narrow the reported knowledge further.
  *
+ * Random samples change one seen Pokémon at a time around the recorded team.
  * With --rebuild, the reconstruction search tries other dice and choices.
  * A match is a witness. Any failed search leaves the candidate unresolved.
  *
@@ -186,6 +187,7 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
     const replay = !!got && !diff;
     played.push({
       label,
+      projected: [...inferred].every(pid => containsSpread(inf.knowledge.get(pid), spreads.get(pid))),
       link: linksAllow(index, spreads),
       replay,
       ...(diff ? { at: diff.index, expected: diff.expected ?? null, actual: diff.actual ?? null } : {}),
@@ -216,22 +218,21 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
       await compare(tag, spreads);
     }
   }
-  const ids = [...inferred].filter(pid => inf.knowledge.get(pid) && !inf.knowledge.get(pid).known);
-  for (let n = 0; n < samples; n++) {
-    const spreads = new Map(witness);
-    let ok = true;
-    for (const pid of ids) {
-      const [one] = sampleSpreads(inf.knowledge.get(pid), 1, 1000 + n * 17 + pid.length);
-      if (!one) { ok = false; break; }
-      spreads.set(pid, one);
-    }
-    if (ok) await compare(`sample ${n + 1}`, spreads);
+  const ids = inf.pokemon.filter(p => p.seen && inferred.has(p.id) && !p.known).map(p => p.id);
+  for (let n = 0; n < samples && ids.length; n++) {
+    const pid = ids[n % ids.length];
+    const [one] = sampleSpreads(inf.knowledge.get(pid), 1, 1000 + n * 17);
+    if (!one) continue;
+    const spreads = new Map(real);
+    spreads.set(pid, one);
+    await compare(`sample ${n + 1} ${pid}`, spreads);
   }
-  const counterexamples = played.filter(p => !p.link && (p.replay || p.rebuild === 'matched')).map(p => p.label);
-  const sound = linksAllow(index, real) && (!inf.complete || linksAllow(index, witness)) && !counterexamples.length;
+  const allowed = p => p.projected && p.link;
+  const counterexamples = played.filter(p => !allowed(p) && (p.replay || p.rebuild === 'matched')).map(p => p.label);
+  const sound = allowed(played[0]) && (!inf.complete || allowed(played[1])) && !counterexamples.length;
   const before = new Map([...inferred].map(pid => [pid, spreadsLeft(inf.knowledge.get(pid))]));
   const copy = cloneKnowledge(inf.knowledge);
-  const removed = sound ? applyJoints(copy, joints) : 0;
+  const removed = sound ? applyJoints(copy, index) : 0;
   const realKept = linksAllow(index, real) && [...inferred].every(pid => containsSpread(copy.get(pid), real.get(pid)));
   const pokemon = [...inferred].map(pid => {
     const p = inf.pokemon.find(x => x.id === pid);
@@ -300,7 +301,8 @@ if (rebuild && (!Number.isSafeInteger(probes) || probes < 1)) throw new Error('-
 const jobs = oracle ? [] : casesOf();
 let cases = [];
 if (!oracle && resume && outPath && fs.existsSync(outPath)) {
-  cases = (JSON.parse(fs.readFileSync(outPath, 'utf8')).cases || []).filter(c => Array.isArray(c.counterexamples) && c.rebuildProbes === (rebuild ? probes : undefined));
+  cases = (JSON.parse(fs.readFileSync(outPath, 'utf8')).cases || []).filter(c => Array.isArray(c.counterexamples)
+    && c.played?.every(p => typeof p.projected === 'boolean') && c.rebuildProbes === (rebuild ? probes : undefined));
 }
 const seen = new Set(cases.map(c => `${c.id} ${c.view}`));
 const save = () => {
@@ -324,8 +326,8 @@ if (oracle) {
     if (row.projection) console.log(`${row.id}: projected defender checked against ${row.projection.checked} legal Attack and Special Attack allocations`);
     if (row.projectionRegression) console.error(`${row.id}: expected a simulator exclusion that survives with links off`);
     if (row.jointMatchRegression) console.error(`${row.id}: expected both changed spreads to match together`);
-    if (row.cutoffRegression) console.error(`${row.id}: expected a shared HP link only for the verified heal`);
-    if (row.excludedPairRegression) console.error(`${row.id}: expected an exclusion proved only by the shared HP link`);
+    if (row.cutoffRegression) console.error(`${row.id}: expected the link only for a fully verified replay`);
+    if (row.excludedPairRegression) console.error(`${row.id}: expected an exclusion proved only by the tested link`);
     if (row.excludedSpreadRegression) console.error(`${row.id}: expected a simulator exclusion to be absent from the inferred spreads`);
     if (!row.complete || row.played[0].oracle !== 'matched' || missed || row.projectionRegression || row.jointMatchRegression
       || row.cutoffRegression || row.excludedPairRegression || row.excludedSpreadRegression) process.exitCode = 1;
@@ -345,7 +347,7 @@ if (oracle) {
       : `events ${row.events}  corners ${row.cornersRejected}/${row.corners} rejected  seed-fail ${row.cornersReplayFail}  samples ${row.samplesRejected} rejected ${row.samplesReplayFail} seed-fail  removed ${row.removed}  real ${row.realKept ? 'kept' : 'LOST'}  link ${row.sound ? 'sound' : 'UNSOUND'}${row.rebuilt ? `  link-legal misses rebuilt ${row.rebuilt.matched.length} unmatched ${row.rebuilt.unmatched.length} limited ${row.rebuilt.limited.length}` : ''}  ${row.seconds}s`;
     const verdict = row.error ? 'ERROR' : !row.sound || !row.realKept ? 'UNSOUND' : row.complete ? 'PASS' : 'GAVE UP';
     console.log(`${verdict}  ${row.id}  ${row.view}  ${tail}`);
-    if (row.counterexamples?.length) console.error(`  links rejected matching replays: ${row.counterexamples.join(', ')}`);
+    if (row.counterexamples?.length) console.error(`  inference rejected matching replays: ${row.counterexamples.join(', ')}`);
   }
 
   const ok = cases.filter(c => !c.error);
