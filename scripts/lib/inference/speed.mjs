@@ -379,7 +379,7 @@ export function attachSpeed(battle, {
   // Who stands in each active slot, keyed `p2a`, and the name the log shows
   // it by: its disguise's while Illusion holds.
   const standingNow = () => new Map(battle.sides.flatMap(side => side.active.filter(Boolean)
-    .map(p => [`${side.id}${'abcd'[p.position]}`, { pokemon: p, name: p.illusion ? p.illusion.name : p.name }])));
+    .map(p => [`${side.id}${'abcd'[p.position]}`, { pokemon: p, name: p.illusion ? p.illusion.name : p.name, fainted: p.fainted }])));
 
   const origRun = battle.runAction;
   battle.runAction = function (action) {
@@ -960,23 +960,29 @@ export function attachSpeed(battle, {
     };
     // A queued move whose user fainted in that slot before the cutoff, without
     // leaving it or acting, went after X when no move it has sorts below X's.
-    // So did one whose user still stood there, not having acted, when the
-    // battle ended before the cutoff: what the queue held then never ran. A
-    // side with Illusion can stand one Pokemon in a slot for another, so there
-    // the one still standing says nobody for certain.
-    const faintedLater = (item, from) => {
+    // So did one the rebuild never ran whose user stood there unfainted as X
+    // began and, before the cutoff and without acting, was forced out of it -
+    // the switch cancels its action (`queue.cancelAction`) - or saw the
+    // battle end, which leaves the queue unrun. A side with Illusion can stand
+    // one Pokemon in a slot for another, so there that says nobody for certain.
+    // `ex` is X's run.
+    const faintedLater = (item, ex, unrun = false) => {
       if (item.action?.choice !== 'move' || !(item.slot >= 0)) return false;
       const rec = item.pokemon && byPokemon.get(item.pokemon);
       if (!rec) return false;
       const slot = `${item.side}${'abcd'[item.slot]}`;
-      for (let j = firstAt(from); j < view.length && view[j].at < upTo; j++) {
+      const stood = ex.standing.get(slot);
+      let waiting = unrun && stood?.pokemon === item.pokemon && !stood.fainted && !disguisable(item.side);
+      for (let j = firstAt(ex.start); j < view.length && view[j].at < upTo; j++) {
         const parts = view[j].line.split('|');
         if (parts[1] === 'turn') return false;
-        if ((parts[1] === 'switch' || parts[1] === 'drag') && String(parts[2] || '').startsWith(`${slot}: `)) return false;
+        // Ally Switch moves it out of the slot it is followed in.
+        if (parts[1] === 'swap') waiting = false;
+        if ((parts[1] === 'switch' || parts[1] === 'drag') && String(parts[2] || '').startsWith(`${slot}: `)) return waiting;
         if (parts[1] === 'faint' && String(parts[2] || '').startsWith(`${slot}: `)) {
           return identName(parts[2]) === rec.name || settled(item.pokemon, slot, view[j].at);
         }
-        if (parts[1] === 'win' || parts[1] === 'tie') return !disguisable(item.side);
+        if (parts[1] === 'win' || parts[1] === 'tie') return waiting;
       }
       return false;
     };
@@ -1112,7 +1118,7 @@ export function attachSpeed(battle, {
         // Or it went past the cutoff, and the replay shows it using, later in
         // the turn, the very move the rebuild queued for it.
         const shownLater = () => y.action?.choice === 'move' && S.turn === prefix.turn && realLater(byPokemon.get(y.pokemon), y.action.move?.id);
-        const knockedOut = () => !movedAfter(y.action, S) && faintedLater(y, ex.start);
+        const knockedOut = () => !movedAfter(y.action, S) && faintedLater(y, ex, later === undefined);
         const atCut = S.turn === prefix.turn && cutIndex >= 0 && i < cutIndex && yo && y.action === yo.action && !movedAfter(yo.action, S);
         // A rebuild stops at the cutoff, so one the replay shows only past it
         // may never have run.
