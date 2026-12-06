@@ -112,7 +112,7 @@ async function battleOf(id) {
 /** The true input log played with `packed` teams instead of its own. */
 async function replayPacked(inputLog, packed) {
   const lines = inputLog.map(l => String(l).trimEnd()).filter(l => l.startsWith('>'));
-  const stream = new BattleStream({ keepAlive: true });
+  const stream = new BattleStream({ keepAlive: true, noCatch: true });
   // An error the stream raises while draining is a replay that failed, as one thrown by a write is.
   const drain = (async () => { for await (const chunk of stream) { /* discard */ } })().catch(() => {});
   try {
@@ -481,10 +481,10 @@ function readSamples(file) {
 
 // Invert Pr_p(X <= excluded) = 0.05, summing the binomial probabilities
 // in log space so the endpoints also work for large pools.
-function upper95(excluded, resolved) {
+function upper95(excluded, resolved, alpha = 0.05) {
   if (!resolved) return null;
   if (excluded === resolved) return 1;
-  if (!excluded) return -Math.expm1(Math.log(0.05) / resolved);
+  if (!excluded) return -Math.expm1(Math.log(alpha) / resolved);
   let logChoose = 0;
   for (let i = 1; i <= Math.min(excluded, resolved - excluded); i++) logChoose += Math.log((resolved - i + 1) / i);
   let low = excluded / resolved;
@@ -499,7 +499,7 @@ function upper95(excluded, resolved) {
       term += Math.log(k / (resolved - k + 1)) + odds;
       tail = Math.max(tail, term) + Math.log1p(Math.exp(-Math.abs(tail - term)));
     }
-    if (tail > Math.log(0.05)) low = p;
+    if (tail > Math.log(alpha)) low = p;
     else high = p;
   }
   return high;
@@ -553,7 +553,19 @@ function reportSamples(samples) {
     }
   }
   print('Total', [...rows.values()]);
-  if (groups.size > 1) console.log('The pooled bound is for the exclusion rate averaged over these cases and views, among resolved samples; unresolved samples, more common in long battles, are outside it.');
+  if (groups.size > 1) {
+    // Pooled counts weight a case by how many of its samples resolved, so the
+    // pooled bound above is descriptive only. The rate averaged over cases and
+    // views is bounded by the average of per-case bounds that hold together
+    // (each at 5% / cases); a case with nothing resolved counts as 100%.
+    const alpha = 0.05 / groups.size;
+    const bounds = [...groups.values()].map(batch => {
+      const excluded = batch.filter(row => row.verdict === 'excluded').length;
+      return upper95(excluded, excluded + batch.filter(row => row.verdict === 'witness').length, alpha) ?? 1;
+    });
+    const mean = bounds.reduce((a, b) => a + b, 0) / bounds.length;
+    console.log(`Averaged over the ${groups.size} cases and views, among resolved samples: excluded at most ${percent(Math.ceil(mean * 10_000), 10_000)} (95%, simultaneous per-case bounds). The pooled bound above is descriptive. Unresolved samples are outside both.`);
+  }
 }
 
 if (flag('sample-report')) {
