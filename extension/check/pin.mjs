@@ -4,17 +4,69 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { click, connect, declineConsent, launchChrome } from './harness.mjs';
-import { inferSpreads } from '../../scripts/lib/inference/infer.mjs';
+import { inferSpreads, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
 import {
-  STAT_IDS, fullEvs, intersectKnowledge, maskKeys, packKnowledge, unpackKnowledge,
+  STAT_IDS, containsSpread, fullEvs, intersectKnowledge, maskKeys, packKnowledge, pinKnowledge, unpackKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
-import { loadSource, maxHpFromLog, setsFromSheet, withLogIdentity } from '../../scripts/lib/replay-source.mjs';
+import { battleLines } from '../../scripts/lib/protocol.mjs';
+import { loadSource, maxHpFromLog, setsFromLog, setsFromSheet, withLogIdentity } from '../../scripts/lib/replay-source.mjs';
 
 const require = createRequire(import.meta.url);
-const { Teams } = require('pokemon-showdown');
+const { BattleStream, Teams, TeamValidator } = require('pokemon-showdown');
+const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const { TEAM_SETS } = require('../../scripts/fixtures/teams.js');
 
+async function checkIllusion() {
+  const formatid = 'gen9championsvgc2026regmd';
+  const playerNames = ['Open', 'Hidden'];
+  const teams = [Teams.import(TEAM_SETS.alt.p1), Teams.import(TEAM_SETS.alt.p2)];
+  const mon = (species, ability, item = '') => ({
+    species, ability, item, moves: ['Protect'], nature: 'Hardy', evs: fullEvs({}), level: 50,
+  });
+  teams[1].splice(0, 3,
+    mon('Zoroark', 'Illusion'), mon('Scizor', 'Technician'), mon('Persian-Alola', 'Technician', 'Air Balloon'));
+  const packed = teams.map(team => {
+    assert.equal(TeamValidator.get(formatid).validateTeam(team), null);
+    return Teams.pack(team);
+  });
+  const stream = new BattleStream({ keepAlive: true });
+  for (const line of [
+    `>start ${JSON.stringify({ formatid, seed: [1, 2, 3, 4] })}`,
+    ...packed.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: playerNames[i], team })}`),
+    '>p1 team 1342', '>p2 team 3241', '>forcelose p1',
+  ]) await stream.write(line);
+  assert(stream.battle.ended);
+  const observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [0])[0]);
+  stream.destroy();
+
+  const read = setsFromLog(observed, 'p2', formatid, { standIn: true }).sets;
+  for (const i of [0, 2]) {
+    assert.equal(read[i].boxes.item, 'assumed');
+    assert.equal(read[i].item, 'Air Balloon');
+  }
+  const pinned = { ...teams[1][2], name: read[2].name };
+  read[2] = pinned;
+  const options = {
+    formatid, playerNames, sets: [teams[0], read], known: [true, false], observed, channel: 0,
+    pin: { id: 'p2:2', evs: pinned.evs }, threads: 1,
+  };
+  const witness = await inferSpreads(options);
+  assert(witness.complete, 'The pinned Persian can be the only Air Balloon holder');
+  assert.equal(witness.sets[1][2].item, pinned.item);
+  assert(!itemClauseProblems(formatid, witness.sets[1])?.length);
+  assert.equal(read[0].item, 'Air Balloon', 'The original assumption is preserved');
+
+  // A settled item must survive hypothesis preparation, but it cannot certify an illegal team.
+  const conflicting = read.map((set, i) => i === 0 ? { ...set, boxes: { ...set.boxes, item: 'read' } } : set);
+  const invalid = await inferSpreads({ ...options, sets: [teams[0], conflicting], readings: false });
+  assert(invalid.built.report.complete, 'The simulator alone can replay the illegal team');
+  assert.equal(invalid.complete, false);
+  assert.equal(invalid.stop, 'item-clause');
+  console.log('  [PASS] the closed-sheet Illusion pin drops the conflicting guess and refuses an Item Clause violation');
+}
+
 export async function run({ root, dist, headful, screenshotDir }) {
+  await checkIllusion();
   const dir = path.join(root, 'recordings/showdown/full-sheets');
   const name = fs.readdirSync(dir).find(f => /hoaianhgianlan \(1\)\.html$/.test(f));
   const file = path.join(dir, name);
@@ -40,13 +92,22 @@ export async function run({ root, dist, headful, screenshotDir }) {
       const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
       fs.writeFileSync(path.join(screenshotDir, `${name}.png`), Buffer.from(data, 'base64'));
     };
+    const roomOnly = [
+      '|c:|123|+Spectator|room chat',
+      '|uhtml|next-game|<a href="/battle-fixture-privatepw">Join room</a>',
+      '|b|battle-fixture-privatepw|Player 1|Player 2',
+      '|tempnotify|next-game|Battle ready|Join room',
+      '|sentchoice|move 1 1',
+    ];
+    const noisy = [...observed, ...roomOnly];
     const browser = await page.evaluate(`encoreable.call('reconstructReplay', ${JSON.stringify({
-      source: { name, html: fs.readFileSync(file, 'utf8') },
+      source: { name, log: noisy.join('\n') },
       teams: [{ packed: supplied }, null], infer: 'p2', threads: 1,
     })})`);
     assert(browser.ok, 'The fixture replay should rebuild');
     const { recording: rec } = browser;
-    const observedInference = JSON.stringify(rec.inference);
+    assert.deepEqual(rec.inference.source.observed, battleLines(observed));
+    console.log('  [PASS] the saved inference input omits chat, room links, notifications, and pending choices');
     const original = new Map(rec.inference.pokemon.map(p => [p.id, p.knowledge]));
     const expected = [...node.knowledge].filter(([id]) => id !== pin.id).map(([id, kn]) => {
       if (original.has(id)) {
@@ -55,7 +116,9 @@ export async function run({ root, dist, headful, screenshotDir }) {
       }
       return { id, knowledge: packKnowledge(kn) };
     });
-    const ask = pin => page.evaluate(`encoreable.call('conditionReplay', ${observedInference}, ${JSON.stringify(pin)}, { threads: 1 })`);
+    const ask = (pin, inference = rec.inference, options = {}) => page.evaluate(
+      `encoreable.call('conditionReplay', ${JSON.stringify(inference)}, ${JSON.stringify(pin)}, ${JSON.stringify({ threads: 1, ...options })})`,
+    );
     const conditional = await ask(pin);
     assert.equal(conditional.status, 'witnessed');
     assert.deepEqual(conditional.pokemon.map(({ id, knowledge }) => ({ id, knowledge })), expected);
@@ -68,10 +131,30 @@ export async function run({ root, dist, headful, screenshotDir }) {
     assert(!contradicted.pokemon);
     console.log('  [PASS] an excluded spread returns a contradiction without ranges');
 
-    await page.evaluate(`encoreable.openBranch(${JSON.stringify({
+    const incomplete = structuredClone(rec.inference);
+    incomplete.complete = false;
+    const entry = incomplete.pokemon.find(p => p.id === pin.id);
+    const partial = unpackKnowledge(entry.knowledge);
+    pinKnowledge(partial, { ...pin.evs, hp: 0 });
+    assert(!containsSpread(partial, pin.evs));
+    entry.knowledge = packKnowledge(partial);
+    const retried = await ask(pin, incomplete);
+    assert.equal(retried.status, 'witnessed');
+    await assert.rejects(ask({ ...pin, evs: { ...pin.evs, hp: 33 } }, incomplete), /Stat Points total/);
+    await assert.rejects(ask({ ...pin, evs: fullEvs({ hp: 32, atk: 32, def: 3 }) }, incomplete), /Stat Points total/);
+    console.log('  [PASS] incomplete bounds cannot reject a valid pin and illegal points are still rejected');
+
+    const exhausted = await ask(pin, rec.inference, { maxProbes: 0 });
+    assert.equal(exhausted.status, 'unverified');
+    assert.match(exhausted.message, /search stopped/);
+    assert(!exhausted.pokemon);
+    console.log('  [PASS] the exhausted search is unverified and returns no ranges');
+
+    const openEditor = inference => page.evaluate(`encoreable.openBranch(${JSON.stringify({
       inputLog: rec.inputLog.join('\n'), turn: 3, source: 'Game 2 · cundangcap vs Hoaianhgianlan',
-      inference: rec.inference, teamEvidence: rec.teamEvidence, setup: true,
+      inference, teamEvidence: rec.teamEvidence, setup: true,
     })})`);
+    await openEditor(rec.inference);
     await click(page, '.enc-team-dialog [data-view=pin]');
     const board = 'document.querySelector(".enc-pin-panel table")';
     const before = await page.evaluate(`${board}.innerText`);
@@ -111,6 +194,21 @@ export async function run({ root, dist, headful, screenshotDir }) {
     const whole = await ask({ id: pin.id, text: fullSet });
     assert.deepEqual(whole, conditional);
     console.log('  [PASS] pinning the full published set reproduces the same conditional ranges');
+
+    await click(page, '.enc-team-dialog [data-action=cancel]');
+    await openEditor(incomplete);
+    await click(page, '.enc-team-dialog [data-view=pin]');
+    assert((await page.evaluate(`${board}.innerText`)).includes('Original (incomplete)'));
+    const hpOptions = await page.evaluate(`(() => {
+      const panel = document.querySelector('.enc-pin-panel');
+      const picker = panel.querySelector('[data-pin-pokemon]');
+      picker.value = ${JSON.stringify(pin.id)};
+      picker.dispatchEvent(new Event('change'));
+      return [...panel.querySelector('[data-stat=hp]').options].map(option => Number(option.value));
+    })()`);
+    assert(hpOptions.includes(pin.evs.hp));
+    await capture('incomplete-pin');
+    console.log('  [PASS] the picker labels the incomplete analysis and offers a value it excluded');
     page.close();
   } finally {
     await chrome.close();

@@ -344,13 +344,44 @@ function formatItems(formatid) {
   if (FORMAT_ITEMS.has(formatid)) return FORMAT_ITEMS.get(formatid);
   const dex = Dex.forFormat(formatid);
   const ruleTable = dex.formats.getRuleTable(dex.formats.get(formatid));
+  const itemClause = ruleTable.has('itemclause') || Boolean(ruleTable.valueRules?.has('itemclause'));
   const out = {
     items: dex.items.all().filter(item => item.exists),
     validator: new TeamValidator(formatid),
-    itemClause: ruleTable.has('itemclause') || Boolean(ruleTable.valueRules?.has('itemclause')),
+    itemClause,
+    validateItemClause: itemClause ? dex.formats.get('itemclause').onValidateTeam : null,
   };
   FORMAT_ITEMS.set(formatid, out);
   return out;
+}
+
+/** Run just Item Clause, since the inferred team can still contain stand-in moves. */
+export function itemClauseProblems(formatid, team) {
+  const { validator, validateItemClause } = formatItems(formatid);
+  return validateItemClause?.call(validator, team, validator.format, {});
+}
+
+/** Leave a pinned item in place when an initial or forced reading guesses it elsewhere. */
+function setsWithPinnedItem(sets, formatid, pin) {
+  const [side, index] = pin.id.split(':');
+  const s = Number(side[1]) - 1;
+  const team = sets[s];
+  const pinned = team?.[index];
+  if (!pinned?.item || pinned.boxes || !formatItems(formatid).itemClause) return sets;
+  const item = toID(pinned.item);
+  const holders = team.filter(set => set.boxes?.item !== 'assumed' && toID(set.item) === item);
+  const compatible = team.map(set => {
+    if (set.boxes?.item !== 'assumed' || toID(set.item) !== item) return set;
+    if (itemClauseProblems(formatid, [...holders, set])?.length) {
+      // Keep the ambiguous item reading for a later reading of the disguise.
+      const next = cloneSetWithBoxes(set);
+      next.item = '';
+      return next;
+    }
+    holders.push(set);
+    return set;
+  });
+  return sets.map((other, t) => t === s ? compatible : other);
 }
 
 /**
@@ -669,10 +700,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       });
       legalItems.set(sp.id, allItems.filter(item => !validator.checkItem(blankMon(item.name), item, {})).map(item => item.name));
     }
+    const team = currentSets[s];
     const taken = new Set(itemClause
-      ? currentSets[s].filter((m, j) => j !== i && m.item && (m.boxes?.item === 'read' ||
-        (!m.boxes && options.pin?.id === `p${s + 1}:${j}`))).map(m => toID(m.item))
+      ? team.filter((m, j) => j !== i && m.boxes?.item === 'read').map(m => toID(m.item))
       : []);
+    const pinned = team.find((m, j) => !m.boxes && options.pin?.id === `p${s + 1}:${j}`);
+    if (itemClause && pinned?.item) {
+      const item = toID(pinned.item);
+      const holders = team.filter((m, j) => j !== i && m.boxes?.item !== 'assumed' && toID(m.item) === item);
+      if (itemClauseProblems(formatid, [...holders, pinned])?.length) taken.add(item);
+    }
     return ['', ...legalItems.get(sp.id).filter(item => !taken.has(toID(item)))];
   };
 
@@ -974,7 +1011,8 @@ async function inferOnce({
   // one is reported (`lost`).
   truth = null,
 }) {
-  const options = { ...arguments[0], spend };
+  if (pin) sets = setsWithPinnedItem(sets, formatid, pin);
+  const options = { ...arguments[0], sets, spend };
   // `budgetScale` multiplies every search limit at once - probes, backtracks,
   // rounds, the fallback's rebuilds, guess tries, evidence passes and the
   // invisible choices walked - to price what the limits cost
@@ -1044,7 +1082,7 @@ async function inferOnce({
   for (const [s, team] of sets.entries()) {
     for (const [i, set] of team.entries()) {
       const id = `p${s + 1}:${i}`;
-      blank.set(id, freshKnowledge(set, known[s], allSpent, dex));
+      blank.set(id, freshKnowledge(set, known[s], allSpent && pin?.id !== id, dex));
       if (pin?.id === id) pinKnowledge(blank.get(id), pin.evs);
       if (!known[s] && !set.nature) natureOrder.set(id, orderedNatures(usage, dex, set));
     }
@@ -3920,8 +3958,9 @@ async function inferOnce({
     return res;
   };
 
+  const itemConflict = pin && built.report.complete && sets.some(team => itemClauseProblems(formatid, team)?.length);
   const plain = await spareDisguises({
-    complete: built.report.complete,
+    complete: built.report.complete && !itemConflict,
     rounds,
     seconds: Number(((Date.now() - started) / 1000).toFixed(1)),
     built,
@@ -3938,7 +3977,7 @@ async function inferOnce({
     work,
     warnings,
     lost,
-    stop,
+    stop: itemConflict ? 'item-clause' : stop,
   }, triedReadings);
 
   // Where the search starts decides, more than anything, whether a hard battle
@@ -3959,7 +3998,7 @@ async function inferOnce({
   // as `--budget` widens them, and no wider after that: a battle any earlier
   // start rebuilds never gets there.
   const provedImpossible = plain.stop === 'impossible' && [...plain.knowledge.values()].some(kn => !kn.known && emptied(kn));
-  if (plain.complete || provedImpossible || noRestarts || wide || readAhead || start !== 'default' || Date.now() >= deadline) {
+  if (plain.complete || itemConflict || provedImpossible || noRestarts || wide || readAhead || start !== 'default' || Date.now() >= deadline) {
     ahead?.cancel();
     if (plain.complete || (!wide && !readAhead && start === 'default' && readings)) await resolvePlainChecks(plain);
     return plain;
@@ -4174,6 +4213,8 @@ export function inferenceRecord(inf, inferred, certified = null, source = null) 
     ...(certified ? { certified } : {}),
     ...(source ? { source: {
       ...source,
+      // The room log can contain chat and links to private games in the set.
+      observed: battleLines(source.observed),
       sets: source.sets.map(team => team.map(set => ({ ...set, ...(set.boxes ? { boxes: set.boxes } : {}) }))),
     } } : {}),
   };
