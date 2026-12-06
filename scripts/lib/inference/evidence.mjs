@@ -11115,7 +11115,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!rec.chain.has(k)) continue;
           const next = after.get(k);
           const continuation = nextStarts?.[k];
-          const sum = onSum && continuation;
           const gk = keyGroup(change, k);
           const cached = groupMasks?.[gk];
           const reuse = cached && cached.before === hs && cached.after === next && cached.continuation === continuation;
@@ -11139,6 +11138,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           let minNext = SPAN;
           let minSum = 2 * SPAN;
           const before = hpList(hs);
+          // A partial table cannot rule out joining through a missing row.
+          const joined = continuation && before.every(h => change.table.has(gk * HP_BITS + h)) ? continuation : null;
+          const sum = onSum && joined;
           const perStart = starts && before.length > 1 ? new Map() : null;
           for (const h of before) {
             const g = gk * HP_BITS + h;
@@ -11164,7 +11166,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (validTags && !validTags.has(tag)) continue;
               if (siOk && !siOk[si]) continue;
               reached = true;
-              const support = continuation?.get(h2);
+              const support = joined?.get(h2);
               if (support !== undefined && (!support || (!sum && !maskHas(support, v)))) continue;
               if (sum) {
                 // An unrecorded next step can use any value, including zero.
