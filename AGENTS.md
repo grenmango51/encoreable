@@ -24,7 +24,7 @@ next ones; Gen 9 VGC is not planned).
 - `git pull` first. Work on `main` or a short branch merged into it, and push what you finish:
   the owner works from several devices.
 - Node 22.18+ (`C:\Program Files\nodejs` on the Windows laptop), then `npm install` once.
-- Heavy runs never go on the laptop. They go to the Aalto workstations, as
+- Heavy runs never go on our devices. They go to the Aalto workstations, as
   `~/.agents/AALTO_COMPUTE.md` says (outside the repo, beside the global `AGENTS.md`).
 
 ## Hard rules
@@ -62,7 +62,11 @@ next ones; Gen 9 VGC is not planned).
   Every tier grades closed team sheets too (the battles `benchmark.js` marks `closed`, from each
   player's screen; the quick slice one case of them), and a closed case is REMOVED when the real
   set is not kept whole: its spread under its nature, an item or ability read off the log,
-  every move the log showed it choose.
+  every move the log showed it choose. With no sheet, the search runs under one set of items
+  and abilities; only the final reading narrows, under every item and ability the log never
+  ruled out: each hit's damage and each speed as the union over them, and a pass where one
+  would have answered any other question differently narrows nothing. After changing that,
+  run the closed cases with `--verify hidden`.
   A score run fails on any removed possibility, any crash, any case whose result got worse,
   any Pokémon left with more spreads than the baseline (`scripts/fixtures/score-baseline.json`),
   any case breaking more of the proofs it was handed than the baseline (a turn the evidence
@@ -107,7 +111,7 @@ saved replay is always S4.
 |---|---|
 | `scripts/local-<name>.mjs` | One per command, with a `package.json` script and a root `<name>.bat` |
 | `scripts/lib/` | Shared Node machinery. `reconstruct.mjs` rebuilds a battle. `replay-source.mjs` reads any source, and its `setsFromLog` reads a replay with no sheet. `protocol.mjs` is the one log filter and diff. `rng-control.mjs` and `truncate.mjs` are the dice and the cut. `fuzz.mjs` plays a fuzz battle from its number; `mimic.mjs` plays a real game again with planted Stat Points, making each real choice while it is legal. `speculate.mjs` runs the starts a search that gives up runs next on threads to spare, taken in order only if needed |
-| `scripts/lib/inference/` | `infer.mjs`: rounds of guess, rebuild, evidence; with one side guessed (with both, in a start of its own once the others give up), a round that stops on an HP figure reads on past lines that differ only in HP, which steers the next guess and never narrows anything. `knowledge.mjs`: what is still possible. `evidence.mjs`: the simulator hooked at every hit, HP change and item check; a later pass of the same input on narrower knowledge replays the first pass's recorded trace instead of simulating again. Dry probes of stored-stat writes restore off-field recipients too. The census distinguishes unresolved natures from unmapped writes. Each shortcut (`ENCOREABLE_VERIFY_TRACE`, `_ROWS`, and `_TARGETS` in `reconstruct.mjs`) also runs the slow way under its switch and throws on any difference: run the fast tier with all three after changing one. `speed.mjs`: order, read from every speed sort. `usage.mjs`: what people run, which orders what survives and is where a search starts. `census.mjs`: the work an inference did, counted by kind, kept in every score record. `joints.mjs`: damage stars share a partner's attack and Speed support across equivalent keys, then check every key when projecting it back |
+| `scripts/lib/inference/` | `infer.mjs`: rounds of guess, rebuild, evidence; with one side guessed (with both, in a start of its own once the others give up), a round that stops on an HP figure reads on past lines that differ only in HP, which steers the next guess and never narrows anything. `knowledge.mjs`: what is still possible. `evidence.mjs`: the simulator hooked at every hit, HP change and item check; a later pass of the same input on narrower knowledge replays the first pass's recorded trace instead of simulating again. Dry probes of stored-stat writes restore off-field recipients too. The census distinguishes unresolved natures from unmapped writes. Each shortcut (`ENCOREABLE_VERIFY_TRACE`, `_ROWS`, and `_TARGETS` in `reconstruct.mjs`) also runs the slow way under its switch and throws on any difference: run the fast tier with all three after changing one. `ENCOREABLE_VERIFY_HIDDEN` (`npm run score -- --verify hidden`) checks each hit's rows under every single hidden item and ability lie within the union, and `ENCOREABLE_HIDDEN_DEBUG` tells on stderr which questions an unshown one bore on and, with a grader's truth, where a pass first lost a real spread. `speed.mjs`: order, read from every speed sort. `usage.mjs`: what people run, which orders what survives and is where a search starts. `census.mjs`: the work an inference did, counted by kind, kept in every score record. `joints.mjs`: damage stars share a partner's attack and Speed support across equivalent keys, then check every key when projecting it back |
 | `scripts/server/` | Runs inside the Showdown server: CommonJS, copied into `runtime/config/`. `rng-command.js` is the one RNG interceptor |
 | `scripts/client/` | Browser scripts served over HTTP |
 | `scripts/fixtures/` | CommonJS. `teams.js` holds the owner's teams as export text; `catalog.js` holds the catalog's cast and hand-set battles; `benchmark.js` the battles `npm run score` grades; `problems.js` the sweep's problem games and control. `score-baseline.json` is written by `npm run score -- --accept`, and `usage-spreads.json` by `npm run crawl -- --usage`, never by hand |

@@ -25,12 +25,14 @@
  *   npm run score -- --tier problem --mimic-dir <dir> [--why REMOVED,CRASH]   the sweep's problem games (`fixtures/problems.js`)
  *   npm run score -- --tier fast --certify 20   one case in 20 also rebuilt one Stat Point outside every range it kept
  *   npm run score -- --merge <run.json> --census   a run's census: its work counted by kind, and the biggest hits
+ *   npm run score -- --tier fast --verify hidden   with no sheet, each hit's rows under every single hidden item and
+ *                                           ability checked to lie within what the reading under all of them kept
  *   npm run score -- --mimic-dir a,b,c --log <file>   one queue over several folders, in that order, each record
  *                                           added to <file> as it ends: run again to go on from where it stopped
  *
  * Flags: --tier quick|fast|full|problem --why <reason>[,<reason>...] --timings <run.json> --only <id>[,<id>...] --views <v>[,<v>...] --threads <n> --budget <n> --certify <n>
  *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...>|@<file> --remote <command> --queue <dir> --dispatch <dir> --prepare <command> --background <units-file> --commit <sha> --out <file> --merge <file>...
- *        --baseline <file> --accept --census
+ *        --baseline <file> --accept --census --verify hidden
  *
  * A view is who is inferred and from whose screen:
  *   p2@p1           player 2's Stat Points, from player 1's channel (p1 known)
@@ -40,9 +42,11 @@
  *   p1@p2/closed    player 1's, from player 2's
  * In an open view the inferred side has its open team sheet: species, items,
  * abilities, moves and natures are known, Stat Points are not. In a closed view
- * its sets are what its log shows (`setsFromLog`), the rest assumed. The closed
- * views grade the battles `benchmark.js` marks `closed` - five fuzz battles,
- * from both players' screens - in the fast and full tiers, and in the quick
+ * its sets are what its log shows (`setsFromLog`), the rest assumed, and what
+ * it keeps holds under every item and ability the log never ruled out. The
+ * closed views grade the battles `benchmark.js` marks `closed` - a probe, Reg
+ * M-D mimic battles and fuzz battles, from both players' screens - in the fast
+ * and full tiers, and in the quick
  * slice only the one case it names (`closedQuick`), the cheapest of them on a
  * quick battle: a closed case costs a few times an open one, the slowest about
  * a quarter of an hour. Another battle's closed views run when `--only` and
@@ -310,8 +314,18 @@ function closedMissed(lines, side, team, i, read, dex, asRead = read) {
   return out;
 }
 /** One battle from one view, graded. */
-async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0 } = {}) {
+// The shortcuts `--verify` can check the slow way in a fleet run, by the name
+// of their switch (`ENCOREABLE_VERIFY_<NAME>`): those read when they are asked.
+const VERIFIABLE = ['hidden'];
+
+async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [] } = {}) {
   const started = Date.now();
+  // A shortcut checked the slow way as the case runs (`--verify`): read where
+  // it is asked, so a worker that serves many cases takes each job's own.
+  for (const name of VERIFIABLE) {
+    if (verify.includes(name)) process.env[`ENCOREABLE_VERIFY_${name.toUpperCase()}`] = '1';
+    else delete process.env[`ENCOREABLE_VERIFY_${name.toUpperCase()}`];
+  }
   const base = { id, view };
   try {
     const { infer, channel, closed } = VIEWS[view];
@@ -1931,7 +1945,7 @@ async function main() {
     const tiers = new Set(parts.map(p => p.tier));
     if (parts.some(p => p.dirty !== false)) throw new Error('--merge: a share from a checkout with uncommitted changes, or one that does not say, cannot be told apart from another at its commit');
     if (tiers.size !== 1) throw new Error(`--merge: shares of different tiers (${[...tiers].join(', ')})`);
-    for (const k of ['commit', 'pool', 'usage', 'only', 'views', 'budget', 'mimicDir']) {
+    for (const k of ['commit', 'pool', 'usage', 'only', 'views', 'budget', 'mimicDir', 'verify']) {
       if (new Set(parts.map(p => JSON.stringify(p[k]))).size !== 1) throw new Error(`--merge: shares of different ${k}`);
     }
     const records = parts.flatMap(p => p.records);
@@ -1965,11 +1979,17 @@ async function main() {
     if (!(Number.isInteger(budget) && budget >= 1)) throw new Error('--budget <n>: a whole number, at least 1');
     const certify = Number(opt('--certify', '0'));
     if (!(Number.isInteger(certify) && certify >= 0)) throw new Error('--certify <n>: one case in n, a whole number');
-    const job = { budget, trace: flag('--trace'), mimicDir, certify };
+    const verify = opt('--verify') ? opt('--verify').split(',').filter(Boolean) : [];
+    const unknown = verify.filter(v => !VERIFIABLE.includes(v));
+    if (unknown.length) throw new Error(`--verify ${unknown.join(',')}: only ${VERIFIABLE.join(', ')} can be checked here`);
+    const job = { budget, trace: flag('--trace'), mimicDir, certify, verify };
+    // What a run checked the slow way is part of what it is: a log or a share
+    // that did not check it cannot stand in for one that did.
+    const verified = verify.length ? [...new Set(verify)].sort() : undefined;
     const hosts = opt('--hosts') ? opt('--hosts').split(/[\s,]+/).filter(Boolean) : null;
     if (hosts && !opt('--remote')) throw new Error('--hosts needs --remote <command>, {host} the machine');
     const logFile = opt('--log') ? path.resolve(opt('--log')) : null;
-    const logged = logFile ? readLog(logFile, { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir }) : new Map();
+    const logged = logFile ? readLog(logFile, { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified }) : new Map();
     const todo = cases.filter(c => !logged.has(keyOf(c)));
     const onRecord = logFile ? record => fs.appendFileSync(logFile, `${JSON.stringify(record)}\n`) : null;
     console.error(`score: ${todo.length} case(s)${logged.size ? ` (${cases.length - todo.length} more already in ${logFile})` : ''} on ${hosts ? (hosts[0].startsWith('@') ? `the machines in ${hosts[0].slice(1)}` : `${hosts.length} machine(s)`) : `${threads} thread(s)`}`);
@@ -1979,10 +1999,10 @@ async function main() {
       : hosts ? await runHosts(todo, hosts, opt('--remote'), job, onRecord, cost) : await runCases(todo, threads, job, onRecord);
     const now = new Map(fresh.map(r => [keyOf(r), r]));
     const records = cases.map(c => now.get(keyOf(c)) || logged.get(keyOf(c)));
-    run = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, host: os.hostname(), ...(hosts ? { hosts } : {}), ...(queue ? { queue } : {}), records };
+    run = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified, host: os.hostname(), ...(hosts ? { hosts } : {}), ...(queue ? { queue } : {}), records };
   }
 
-  const out = opt('--out') || path.join(OUT_DIR, `${run.tier}-${run.commit || 'local'}${run.budget > 1 ? `-budget${run.budget}` : ''}.json`);
+  const out = opt('--out') || path.join(OUT_DIR, `${run.tier}-${run.commit || 'local'}${run.budget > 1 ? `-budget${run.budget}` : ''}${run.verify?.length ? `-verify-${run.verify.join('+')}` : ''}.json`);
   fs.mkdirSync(path.dirname(path.resolve(ROOT, out)), { recursive: true });
   writeRun(path.resolve(ROOT, out), run);
   console.error(`wrote ${out}`);
