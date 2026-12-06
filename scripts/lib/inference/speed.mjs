@@ -194,7 +194,18 @@ export function attachSpeed(battle, {
       if (rec.kn.nature) {
         const multi = memo(`${prefixKey}|${rec.id}|*`, () => undefined);
         const nat = canonicalNatureName(rec.kn.nature);
-        if (multi?.tables?.[nat]) return { owner: rec.id, table: multi.tables[nat], ownSpeed: multi.ownSpeed };
+        if (multi?.tables?.[nat]) {
+          // Under every hidden item and ability, the nature's highest and
+          // lowest go with it (`hi`, `lo`), or the table is not used.
+          const one = { owner: rec.id, table: multi.tables[nat], ownSpeed: multi.ownSpeed };
+          if (!multi.hi && !multi.lo) return one;
+          if (!multi.hi?.tables?.[nat] || !multi.lo?.tables?.[nat]) return null;
+          return {
+            ...one,
+            hi: { owner: multi.hi.owner, table: multi.hi.tables[nat] },
+            lo: { owner: multi.lo.owner, table: multi.lo.tables[nat] },
+          };
+        }
       }
       const key = `${prefixKey}|${rec.id}|${rec.kn.nature ? canonicalNatureName(rec.kn.nature) : (rec.kn.natures ? '*' : '')}`;
       return memo(key, () => speedsUnder(rec, read));

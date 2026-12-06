@@ -2656,8 +2656,10 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   const prefix = verifiedPrefix(view, observed, beforeTurn, lenient);
   const traceKey = `trace|${channel}|${beforeTurn}`;
   // A trace has no damage tables, so a pass that records the cross-Pokémon
-  // links cannot be replayed from one.
-  if (!record && !lenient && !truth && !joints) {
+  // links cannot be replayed from one; nor the reads under every hidden item
+  // and ability, so a pass with any is never replayed or recorded.
+  const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
+  if (!record && !lenient && !truth && !joints && !hiddenAny) {
     const trace = cache.get(traceKey);
     if (trace && trace.pre === pre && trace.prefixCutoff === prefix.cutoffAt && trace.prefixObserved === prefix.observedLine
       && isSubsetKnowledge(knowledge, trace.baseKnowledge)) {
@@ -2671,7 +2673,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
       }
     }
   }
-  const recordTrace = !lenient && !truth && !cache.has(traceKey);
+  const recordTrace = !lenient && !truth && !hiddenAny && !cache.has(traceKey);
   return evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints, hidden });
 }
 

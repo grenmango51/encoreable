@@ -1092,6 +1092,9 @@ async function inferOnce({
     let afterFirst = null;
     let passes = 0;
     const keptOrders = beforeTurn < Infinity ? kept.filter(o => !(o.turn >= beforeTurn)) : kept;
+    // The orders the rounds read under the sets given only, none of them in a
+    // reading under every hidden item and ability.
+    const roundOrders = () => (hidden ? [] : [...orders.values()]);
     // The real spreads still possible, watched in what the rounds keep and in
     // the final reading: a guess picker's knowledge is pinned to a guess.
     const watch = truth && (knowledge === watched || record);
@@ -1119,7 +1122,7 @@ async function inferOnce({
             by = [{ what: flat.length ? `no event: ${flat.join(', ')} lost the real value` : 'no event: the chained stats lost the real spread' }];
           }
         } else if (step === 'orders') {
-          const named = [...orders.values()].filter(o => o.fast === id || o.slow === id);
+          const named = roundOrders().filter(o => o.fast === id || o.slow === id);
           by = named.filter(o => (o.strict
             ? speedOf(o.fast, o.tf, Math.max) <= speedOf(o.slow, o.ts, Math.min)
             : speedOf(o.fast, o.tf, Math.max) < speedOf(o.slow, o.ts, Math.min)));
@@ -1131,7 +1134,7 @@ async function inferOnce({
       was = now;
     };
     if (!learn && !record) {
-      const allOrders = [...orders.values(), ...keptOrders];
+      const allOrders = [...roundOrders(), ...keptOrders];
       for (let pre = true; pre;) {
         pre = false;
         for (const kn of knowledge.values()) if (!kn.known) pre = tighten(kn) || pre;
@@ -1157,7 +1160,7 @@ async function inferOnce({
         for (const r of pass.recs) moved = intersectKnowledge(knowledge.get(r.id), r.keys, r.flat, r.ties) || moved;
         if (watch) await report('evidence', before);
         if (learn) for (const o of pass.orders || []) orders.set(`${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.tf}|${o.ts}`, o);
-        moved = orderSpeeds(knowledge, [...orders.values(), ...(learn ? [] : (pass.orders || [])), ...keptOrders]) || moved;
+        moved = orderSpeeds(knowledge, [...roundOrders(), ...(learn ? [] : (pass.orders || [])), ...keptOrders]) || moved;
         if (watch) await report('orders');
         for (const kn of knowledge.values()) moved = tighten(kn) || moved;
         if (watch) await report('budget');
@@ -1207,7 +1210,7 @@ async function inferOnce({
         let baseMoved = false;
         for (const r of basePass.recs) baseMoved = intersectKnowledge(knowledge.get(r.id), r.keys, r.flat, r.ties) || baseMoved;
         if (learn) for (const o of basePass.orders || []) orders.set(`${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.turn}|${o.tf}|${o.ts}`, o);
-        const passOrders = [...orders.values(), ...(learn ? [] : (basePass.orders || [])), ...keptOrders];
+        const passOrders = [...roundOrders(), ...(learn ? [] : (basePass.orders || [])), ...keptOrders];
         baseMoved = orderSpeeds(knowledge, passOrders) || baseMoved;
         for (const kn of knowledge.values()) baseMoved = tighten(kn) || baseMoved;
 
