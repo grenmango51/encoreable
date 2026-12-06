@@ -4308,6 +4308,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // its own. Any other read (Acrobatics' `pokemon.item`, Iron Ball in
     // `isGrounded`, `getItem()` in a move) could tell any two apart: `#item:*`.
     let dispatching = 0;
+    let checkingIgnore = false;
     // A read made by this program's own code (a snapshot, a slot's id) is
     // bookkeeping, told by where it was made; one that cannot be placed counts.
     const readHere = (getter) => {
@@ -4382,13 +4383,39 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         const ignoringAbility = p.ignoringAbility;
         p.ignoringAbility = function (...args) {
-          if (lookupsNow() && this.isActive) {
+          const watching = lookupsNow() && this.isActive;
+          let own = false;
+          if (watching) {
             const active = battle.getAllActive();
             for (const q of active) asked(q, '#ability:neutralizinggas');
-            if (this.transformed || this.volatiles['gastroacid'] || active.some(q => q.ability === 'neutralizinggas')) asked(this, '#ability:*');
+            own = !!(this.transformed || this.volatiles['gastroacid'] || active.some(q => q.ability === 'neutralizinggas'));
+            if (own) asked(this, '#ability:*');
           }
           dispatching++;
-          try { return ignoringAbility.apply(this, args); } finally { dispatching--; }
+          try {
+            const out = ignoringAbility.apply(this, args);
+            // `--verify hidden`: the reads recorded here are this program's
+            // reading of the simulator's; asked again under every ability
+            // they leave out, it must answer alike, or a pin moved them.
+            if (watching && verifyHidden() && !checkingIgnore) {
+              checkingIgnore = true;
+              try {
+                for (const slot of liveSlots()) {
+                  if (slot.kind !== 'ability') continue;
+                  for (const id of slot.ids) {
+                    if (id === 'neutralizinggas' || (own && slot.rec.pokemon === this)) continue;
+                    const again = withHidden([[slot, id]], () => ignoringAbility.apply(this, args));
+                    if (again !== out) throw new Error(`ignoringAbility: ${slot.rec.id}'s ability ${id || 'none'} answers otherwise, and no read of it was recorded`);
+                  }
+                }
+              } finally {
+                checkingIgnore = false;
+              }
+            }
+            return out;
+          } finally {
+            dispatching--;
+          }
         };
         const setAbility = p.setAbility;
         p.setAbility = function (ability, source, sourceEffect, isFromFormeChange = false, isTransform = false) {
@@ -5550,8 +5577,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       hit.liveAt = liveSlots();
       const readied = hitPrep || new Map();
-      const preparedBy = liveSlots().find(slot => (slot.rec.pokemon === source || slot.rec.pokemon === target)
-        && [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)].some(id => bearing(slot, id, readied)));
+      // Any Pokemon's, not only the user's or the target's: a third one's
+      // ability can decide the weather Weather Ball is readied in.
+      const preparedBy = liveSlots().find(slot => [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)]
+        .some(id => bearing(slot, id, readied)));
       if (preparedBy) {
         hit.supported = false;
         count(`hits an unshown ${preparedBy.kind} could have readied otherwise`);
@@ -12744,7 +12773,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         return {
           recs: recs.map(rec => ({
             id: rec.id,
-            keys: rec.knKeys,
+            keys: maskKeys(rec.kn.keys),
             flat: rec.kn.known ? rec.flat : { atk: rec.kn.dom.atk.slice(), spa: rec.kn.dom.spa.slice(), spe: rec.kn.dom.spe.slice() },
             ties: Object.fromEntries(Object.entries(rec.kn.ties || {}).map(([x, t]) => [x, t.slice()])),
             seen: !!rec.chain,
