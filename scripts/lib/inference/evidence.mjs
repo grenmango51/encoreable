@@ -4796,12 +4796,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const shaped = source !== target && clone.overrideDefensivePokemon !== 'source';
       const vars = new Map();
       const readList = [];
-      const unmapped = new Set();
+      const moved = new Set();
+      const unresolvedNature = new Set();
       for (const [p, s, afterBp] of reads) {
         const rec = byPokemon.get(p);
         const key = roomStat(s);
         const dep = depOf(rec, key);
-        if (!dep) { unmapped.add(label(rec)); continue; }
+        if (!dep) {
+          (rec.unmapped.has(key) ? moved : unresolvedNature).add(label(rec));
+          continue;
+        }
         const ds = depVars(dep);
         if (!ds.length) continue;
         for (const d of ds) {
@@ -4821,7 +4825,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         || others.find(x => FLAT.includes(x.stat))
         || others[0] || null;
       const extraVars = others.filter(x => x !== offVar);
-      const supported = shaped && !unmapped.size && dims.length <= 1 && others.length <= 3
+      const supported = shaped && !moved.size && !unresolvedNature.size && dims.length <= 1 && others.length <= 3
         && (!offVar || FLAT.includes(offVar.stat) || offVar.owner !== T.id);
       const def = dims[0]?.stat || roomStat(wantDef);
       const off = offVar ? offVar.stat : null;
@@ -4915,7 +4919,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return {
         off, offOwner: offVar?.owner ?? null, extras,
         def, readers, supported: supported && !carried && !backBlocked, carried,
-        moved: [...unmapped], targetHp, sourceHp, back: backBlocked,
+        moved: [...moved], unresolvedNature: [...unresolvedNature], targetHp, sourceHp, back: backBlocked,
         backSlot, backSets, backKnown, backClosed, backProps, backGroupMasks, backShifted, bpOnly,
         usesModify, sHasAtk, sPurePre, modReadsSourceOrStat, tOnlyMod, tPureBp,
         // No stat a row is handed is read but where the attacking and defending
@@ -4939,6 +4943,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!String(bpSignature(hit, null)).startsWith('bp|')) hit.bpOnly = false;
     }
     if (hit.moved.length) note(what, `${hit.moved.join(' and ')} had a stat it read moved where no one candidate value says what it became, so it was not used`);
+    if (hit.unresolvedNature.length) note(what, `${hit.unresolvedNature.join(' and ')} had an unresolved nature, so this pass did not read the hit`);
     if (hit.back) note(what, 'its power was read off a Pokemon in the back of the party, whose place there the replay does not show, so it was not used');
     if (!hit.supported) return hit;
 
@@ -9311,6 +9316,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   };
   let writeOrdinal = 0;
   function askWrites(involved, run) {
+    // A volatile can write the incoming Pokemon's stats before it is active.
+    // Snapshot that recipient too, including on probes without any patches.
+    const extra = involved.map(rec => rec.pokemon).filter(p => !p.side.active.includes(p));
     const runRaw = patches => guarded(() => {
       const undo = patchAll(patches);
       try {
@@ -9319,7 +9327,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       } finally {
         undo();
       }
-    });
+    }, extra);
     const runAt = (picked) => {
       const valOf = d => picked.get(`${d.owner.id}|${d.stat}`) ?? ownValue(d);
       return runRaw(involved.map((rec) => {

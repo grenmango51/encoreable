@@ -256,6 +256,25 @@ const guardedGoodra = moves(goodra, 'Facade', 'Dragon Pulse', 'Protect');
 const shadeSetup = moves(nightShade, 'Night Shade', 'Nasty Plot');
 
 module.exports.audit = [
+  {
+    id: 'solo-copied-stat-write',
+    formatid: 'gen9championsvgc2026regmd',
+    known: [true, false],
+    channel: 1,
+    teams: [
+      [withEvs(samurott, { spe: 32 }), arcanineSupport, ...teams[0].slice(2)],
+      [
+        member('Medicham', 'Pure Power', ['Power Trick', 'Baton Pass']),
+        moves(teams[1][3], 'Nasty Plot'),
+        withEvs(moves(torkoal, 'Facade'), { def: 32 }),
+        slowbro, teams[1][2], teams[1][4],
+      ],
+    ],
+    turns: [turn(idle), turn(idle, idle, 'move 2'), [null, 'switch 3'], turn(idle, idle, hit1)],
+    auditSlice: { 'p2:2': { atk: [0, 16, 32], def: null } },
+    excludedSpreads: [{ 'p2:2': {} }],
+    shows: [/^\|-start\|p2a: Medicham\|Power Trick$/, /^\|switch\|p2a: Torkoal\|/, /^\|move\|p2a: Torkoal\|Facade\|p1a:/],
+  },
   solo('solo-multi-turn', dragonite, arcanineSupport, repeated, { hp: null, def: [0, 16, 32] }, {
     excludedSpreads: [{ 'p2:0': { hp: 32, def: 32 } }],
   }),
