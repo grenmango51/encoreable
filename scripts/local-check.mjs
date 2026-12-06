@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { ACTION_KINDS } from './lib/inference/speed.mjs';
+import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 
 // 1. Provision to ensure config exists
 import './provision-local-server.mjs';
@@ -94,6 +94,41 @@ if (kindFailures.length) {
 }
 console.log(`PASS: every action kind the simulator queues is read (${ACTION_KINDS.read.length}) or ignored with a reason (${Object.keys(ACTION_KINDS.ignored).length}) by the order reader.`);
 
+/**
+ * Every place the simulator's data reseats the action queue by hand: a
+ * `prioritizeAction` call, or a write to an action's `order`. Behind such a
+ * move the order reader (speed.mjs) runs it again dry with another move
+ * swapped onto each queued action, so a reorder that turns on the queued
+ * move cannot read as speed. That sees call sites in a move's own data. One
+ * anywhere else - an ability, an item, a condition - it cannot see, and the
+ * pin upgrade that brought it has to be read by hand.
+ */
+function reseatingMoves() {
+  const SITE = /prioritizeAction\s*\(|\.order\s*=[^=]/;
+  for (const name of ['abilities', 'items', 'conditions']) {
+    const file = path.join(RUNTIME_DIR, 'data', `${name}.ts`);
+    const hit = fs.readFileSync(file, 'utf-8').split('\n')
+      .find(line => SITE.test(line.replace(/\/\/.*$/, '')));
+    if (hit) return { error: `data/${name}.ts reseats the action queue: ${hit.trim()} The order reader's dry probe only watches moves. Read what this does and teach speed.mjs.` };
+  }
+  const keys = new Set();
+  let current = null;
+  for (const line of fs.readFileSync(path.join(RUNTIME_DIR, 'data', 'moves.ts'), 'utf-8').split('\n')) {
+    const key = /^\t([a-z0-9]+): \{/.exec(line);
+    if (key) current = key[1];
+    if (SITE.test(line.replace(/\/\/.*$/, ''))) keys.add(current);
+  }
+  return { keys };
+}
+
+// Every queue-reseating call site in the simulator's data sits in a move the
+// order reader's scan flags
+const reseating = reseatingMoves();
+if (reseating.error) {
+  console.error(`FAIL: ${reseating.error}`);
+  process.exit(1);
+}
+
 // Test format loading dynamically from the provisioned runtime
 import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then((mod) => {
   const Dex = mod.default.Dex;
@@ -102,6 +137,13 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then((mod) =
     console.error('FAIL: Format gen9championsvgc2026regmd not found in the simulator.');
     process.exit(1);
   }
+  for (const key of reseating.keys) {
+    if (!moveReseatsQueue(Dex.moves.get(key))) {
+      console.error(`FAIL: data/moves.ts reseats the action queue in '${key}', which the order reader's scan (moveReseatsQueue in speed.mjs) does not flag. The simulator changed: find how the handlers hide it and fix the scan.`);
+      process.exit(1);
+    }
+  }
+  console.log(`PASS: every queue-reseating call site in the simulator's data sits in one of ${reseating.keys.size} moves the order reader watches.`);
   console.log('PASS: loopback configuration and format verification successful.');
   process.exit(0);
 }).catch(err => {
