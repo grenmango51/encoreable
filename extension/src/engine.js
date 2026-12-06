@@ -18,9 +18,9 @@ import fs from './node/fs.js';
 import { truncateAtTurn, inputLogLines } from '../../scripts/lib/truncate.mjs';
 import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
 import { reconstruct, unpackTeams } from '../../scripts/lib/reconstruct.mjs';
-import { combineGames, inferSpreads, inferenceRecord } from '../../scripts/lib/inference/infer.mjs';
+import { combineGames, inferSpreads, inferenceRecord, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
 import {
-  STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, maskKeys, packKnowledge, rangesOfValues, sameSpread,
+  BUDGET, SPAN, STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
   spreadAt, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
 import {
@@ -706,7 +706,6 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
   const i = Number(id.split(':')[1]);
   const original = source.sets[s][i];
   const { formatid } = source;
-  const dex = Dex.forFormat(formatid);
   const contradicted = message => ({ status: 'contradicted', message });
   let sets = source.sets;
   let nature = null;
@@ -726,15 +725,13 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
       certainMoves.some(m => !moves.has(Dex.toID(m))) || (!boxes && moves.size !== certainMoves.length)) {
       return contradicted('The set conflicts with the original team evidence.');
     }
-    const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
-    if (set.item && rules.has('itemclause') && sets[s].some((other, j) => i !== j &&
-      (!other.boxes || other.boxes.item === 'read') && Dex.toID(other.item) === Dex.toID(set.item))) {
-      return contradicted('A teammate already holds that item in the replay evidence.');
-    }
+    const fixed = sets[s].filter((other, j) => i !== j && other.boxes?.item !== 'assumed');
+    const itemProblems = itemClauseProblems(formatid, [...fixed, set]);
+    if (itemProblems?.length) return contradicted(itemProblems.join(' '));
     sets = sets.map((team, t) => t === s ? team.map((other, j) => j === i ? set : other) : team);
   }
-  if (!STAT_IDS.every(stat => Number.isInteger(evs?.[stat]))) throw new Error('Choose an integer for each Stat Point value.');
-  if (!containsSpread(unpackKnowledge(entry.knowledge), evs, nature)) {
+  if (!legalSpread(evs)) throw new Error(`Choose whole numbers from 0 to ${SPAN - 1} with at most ${BUDGET} Stat Points total.`);
+  if (inference.complete && !containsSpread(unpackKnowledge(entry.knowledge), evs, nature)) {
     return contradicted('This spread is outside the original analysis’s kept possibilities.');
   }
 

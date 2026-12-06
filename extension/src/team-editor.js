@@ -1,5 +1,5 @@
 /** Two Showdown-style team exports, shared by setup and Edit teams in a branch. */
-const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
+import { BUDGET, SPAN, STAT_IDS as STATS } from '../../scripts/lib/inference/knowledge.mjs';
 const LABELS = ['HP', 'Atk', 'Def', 'SpA', 'SpD', 'Spe'];
 
 const CSS = `
@@ -46,7 +46,8 @@ const CSS = `
 
 function setupPins(dialog, b, model, call) {
   const team = b.panel?.pokemon || [];
-  const candidates = model.sets && team.filter(p => p.inferred && STATS.every(stat => p.values?.[stat].length));
+  const complete = b.inference?.complete;
+  const candidates = model.sets && team.filter(p => p.values && (!complete || STATS.every(stat => p.values[stat].length)));
   if (!candidates?.length) return false;
   const panel = dialog.querySelector('.enc-pin-panel');
   panel.innerHTML = `<fieldset>
@@ -104,16 +105,22 @@ function setupPins(dialog, b, model, call) {
     clear.disabled = true;
     showRanges();
   }
-  function prepare() {
-    const p = selected();
-    spread = b.sliders?.[p.id]?.spread || (p.usedFits ? p.used : p.spread);
-    const [side, i] = p.id.split(':');
-    area.value = model.sets[Number(side[1]) - 1][Number(i)];
+  function showStats() {
+    const remaining = BUDGET - STATS.reduce((total, stat) => total + spread[stat], 0);
     for (const select of selectors) {
       const stat = select.dataset.stat;
-      select.replaceChildren(...p.values[stat].map(value => new Option(value, value)));
+      const values = complete ? selected().values[stat]
+        : Array.from({ length: Math.min(SPAN, spread[stat] + remaining + 1) }, (_, value) => value);
+      select.replaceChildren(...values.map(value => new Option(value, value)));
       select.value = spread[stat];
     }
+  }
+  function prepare() {
+    const p = selected();
+    spread = complete ? b.sliders?.[p.id]?.spread || (p.usedFits ? p.used : p.spread) : p.used;
+    const [side, i] = p.id.split(':');
+    area.value = model.sets[Number(side[1]) - 1][Number(i)];
+    showStats();
     resetResult();
   }
   picker.addEventListener('change', prepare);
@@ -126,8 +133,13 @@ function setupPins(dialog, b, model, call) {
     resetResult();
   });
   stats.addEventListener('change', async ({ target }) => {
-    fieldset.disabled = run.disabled = true;
     resetResult();
+    if (!complete) {
+      spread = { ...spread, [target.dataset.stat]: Number(target.value) };
+      showStats();
+      return;
+    }
+    fieldset.disabled = run.disabled = true;
     try {
       const found = await call('spreadMove', b.panel.handle, picker.value, target.dataset.stat, target.value, spread);
       if (found) spread = found.spread;
