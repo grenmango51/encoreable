@@ -361,6 +361,8 @@ function readRows(links, withCross, flatDomains) {
   };
   const unary = incoming.every(({ totals, pairs }) => !totals.length && !pairs.length);
   const unaryProfiles = unary && flatDomains ? new Map() : null;
+  const reads = flatDomains && outgoingFields(links);
+  const readFlats = reads ? FLAT.map(stat => reads.has(stat)) : null;
   const read = k => {
     let node = rows;
     if (unary) {
@@ -416,7 +418,10 @@ function readRows(links, withCross, flatDomains) {
       }
     }
     const flatWords = words.slice(0, 6);
-    if (flatDomains) for (let i = 0; i < flatWords.length; i++) flatWords[i] &= flatDomains[i];
+    // Star arms use zero for an unused stat when joining the other flats.
+    if (readFlats) for (let i = 0; i < flatWords.length; i++) {
+      if (readFlats[i >> 1]) flatWords[i] &= flatDomains[i];
+    }
     const flatSignature = `${flatWords.map((word, i) => i % 2 ? word : word >>> 0)}|${minimums}${pairSignature}`;
     let flat = flatRows.get(flatSignature);
     if (!flat) {
