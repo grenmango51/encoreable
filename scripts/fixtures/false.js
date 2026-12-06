@@ -142,6 +142,10 @@ module.exports = [mixedHits, {
   // Torkoal goes before Garganacl. This target forces more points into
   // Attack and Defence than Torkoal has left after Speed.
   excludedSpread: { 'p2:0': { hp: 8, def: 32 } },
+  // The individual Attack and Defence minima require different HP values
+  // between the two hits.
+  excludedPair: { 'p1:0': { atk: 12, def: 9, spe: 16 }, 'p2:0': { hp: 16, def: 16 } },
+  excludedBy: 'def',
   drawLimit: 4096,
 }, {
   id: 'consecutive-damage',

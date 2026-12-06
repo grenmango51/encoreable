@@ -8,6 +8,7 @@
  *
  * A row is one defender key and the attacker values that still reach it:
  * two words, values 0-31 and 32. A key with no row is not constrained.
+ * A pair of successive hits can also leave a minimum total for two stats.
  */
 
 import {
@@ -23,6 +24,7 @@ export function indexJoints(joints) {
     defender: j.defender,
     stat: j.stat,
     byKey: new Map((j.rows || []).map(([k, lo, hi]) => [k, [lo >>> 0, hi & 1]])),
+    minimumTotals: j.minimumTotals?.map(([other, rows]) => [other, new Map(rows)]),
   }));
 }
 
@@ -37,9 +39,11 @@ export function linksAllow(index, spreads) {
     const def = spreads.get(j.defender);
     const atk = spreads.get(j.attacker);
     if (!def || !atk) continue;
-    const row = j.byKey.get(keyOf(def.hp, def.def, def.spd));
+    const key = keyOf(def.hp, def.def, def.spd);
+    const row = j.byKey.get(key);
     if (!row) continue;
     if (!bit(row, atk[j.stat])) return false;
+    if (j.minimumTotals?.some(([other, totals]) => atk[j.stat] + atk[other] < (totals.get(key) || 0))) return false;
   }
   return true;
 }

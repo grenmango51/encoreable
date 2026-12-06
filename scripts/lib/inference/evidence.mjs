@@ -11087,6 +11087,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         return [];
       };
       const acc = new Map();
+      const sums = new Map();
       const sourceValues = new Map();
       const viaValues = (via) => {
         if (!via?.dim) return viaAliveOf(via);
@@ -11100,7 +11101,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const prev = masks.get(k);
         masks.set(k, prev ? [(prev[0] & lo) >>> 0, prev[1] & hi] : [lo >>> 0, hi]);
       };
-      const read = (rec, i, onRow, { onAmount, starts, nextStarts } = {}) => {
+      const read = (rec, i, onRow, { onAmount, starts, nextStarts, onSum } = {}) => {
         const { change, token, survived, pre } = rec.history[i];
         const after = rec.history[i + 1]?.pre ?? rec.chain;
         if (!after?.get || !pre) return;
@@ -11114,12 +11115,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!rec.chain.has(k)) continue;
           const next = after.get(k);
           const continuation = nextStarts?.[k];
+          const sum = onSum && continuation;
           const gk = keyGroup(change, k);
           const cached = groupMasks?.[gk];
           const reuse = cached && cached.before === hs && cached.after === next && cached.continuation === continuation;
           if (reuse && !VERIFY_ROWS) {
             if (cached.perStart) starts[k] = cached.perStart;
             if (cached.reached) onRow(k, cached.lo, cached.hi);
+            if (cached.minimum) onSum(k, cached.minimum);
             continue;
           }
           const later = new Set(hpList(next));
@@ -11132,6 +11135,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           let lo = 0;
           let hi = 0;
           let reached = false;
+          let minHere = SPAN;
+          let minNext = SPAN;
+          let minSum = 2 * SPAN;
           const before = hpList(hs);
           const perStart = starts && before.length > 1 ? new Map() : null;
           for (const h of before) {
@@ -11159,7 +11165,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (siOk && !siOk[si]) continue;
               reached = true;
               const support = continuation?.get(h2);
-              if (support !== undefined && !maskHas(support, v)) continue;
+              if (support !== undefined && (!support || (!sum && !maskHas(support, v)))) continue;
+              if (sum) {
+                // An unrecorded next step can use any value, including zero.
+                const lowerWord = low(support || 0);
+                const b = lowerWord ? 31 - Math.clz32(lowerWord & -lowerWord) : support ? 32 : 0;
+                minHere = Math.min(minHere, v);
+                minNext = Math.min(minNext, b);
+                minSum = Math.min(minSum, v + b);
+              }
               if (onAmount) onAmount(k, v * HP_BITS + (amounts ? amounts[j] : h - h2));
               if (perStart) fromHere = maskOr(fromHere, maskBit(v));
               if (v < 32) lo |= 1 << v;
@@ -11167,16 +11181,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
             if (perStart) perStart.set(h, fromHere);
           }
+          const minimum = minSum > minHere + minNext ? minSum : 0;
           if (reuse) {
             const sameStarts = perStart ? perStart.size === cached.perStart?.size
               && [...perStart].every(([h, mask]) => cached.perStart.get(h) === mask) : !cached.perStart;
-            if (lo !== cached.lo || hi !== cached.hi || reached !== cached.reached || !sameStarts) {
+            if (lo !== cached.lo || hi !== cached.hi || reached !== cached.reached || minimum !== cached.minimum || !sameStarts) {
               throw new Error(`grouped damage links differ for ${rec.id}, history entry ${i}, key ${k}`);
             }
           }
           if (perStart) starts[k] = perStart;
-          if (groupMasks) groupMasks[gk] = { before: hs, after: next, continuation, perStart, reached, lo, hi };
+          if (groupMasks) groupMasks[gk] = { before: hs, after: next, continuation, perStart, reached, lo, hi, minimum };
           if (reached) onRow(k, lo, hi);
+          if (minimum) onSum(k, minimum);
         }
       };
       // The hit and any following HP change based on its damage must agree on
@@ -11217,8 +11233,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           carried.get(hit).push({ byAmount, unknownLo, unknownHi });
         }
       }
-      // Consecutive direct hits from the same stat must use the same value
-      // and the same HP at the boundary. An unrecorded start stays possible.
+      // Consecutive direct hits must share the HP at the boundary. Two hits
+      // using one stat agree on its value. With two stats, keep a lower
+      // bound on the points that reach the same boundary.
       const direct = (entry) => {
         const c = entry?.change;
         return c?.via && c.dealtBy && entry.token != null && !entry.survived
@@ -11227,10 +11244,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       };
       for (const rec of recs) {
         if (!rec.chain) continue;
-        let nextStarts = null;
+        let nextStep = null;
         for (let i = rec.history.length - 1; i >= 0; i--) {
-          const continuation = nextStarts;
-          nextStarts = null;
+          const continuation = nextStep;
+          nextStep = null;
           const entry = rec.history[i];
           const { change, token, survived } = entry;
           const via = change.via;
@@ -11239,14 +11256,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (!prefix.verifiedAll || change.uncertain || change.unpinned || change.subTrack) continue;
             if (via.dim !== 'hp' && !KEY_DIM[via.dim]) continue;
           } else if (!FLAT.includes(via.stat)) continue;
-          const id = `${via.rec.id}|${via.dim || via.stat}|${rec.id}`;
+          const stat = via.dim || via.stat;
+          const id = `${via.rec.id}|${stat}|${rec.id}`;
           const lookups = survived ? [] : carried.get(change) || [];
           const hpId = `${via.rec.id}|hp|${rec.id}`;
           const prior = rec.history[i - 1];
           if (prefix.verifiedAll && direct(entry) && direct(prior)) {
             const other = prior.change.via;
-            if (other.rec === via.rec && other.stat === via.stat && other.dim === via.dim) nextStarts = [];
+            if (other.rec === via.rec) nextStep = { stat, starts: [] };
           }
+          const onSum = continuation && continuation.stat !== stat ? (k, minimum) => {
+            if (!sums.has(id)) sums.set(id, new Map());
+            const other = sums.get(id);
+            if (!other.has(continuation.stat)) other.set(continuation.stat, new Map());
+            const rows = other.get(continuation.stat);
+            rows.set(k, Math.max(rows.get(k) || 0, minimum));
+          } : null;
           // Changes can constrain the same pair on more than one line.
           const hpMasks = lookups.map(() => [0, 0]);
           const onAmount = lookups.length ? (_, amount) => {
@@ -11264,7 +11289,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               save(hpId, k, mask[0] | unknownLo, mask[1] | unknownHi);
               mask[0] = mask[1] = 0;
             }
-          }, { starts: nextStarts, nextStarts: continuation, onAmount });
+          }, { starts: nextStep?.starts, nextStarts: continuation?.starts, onAmount, onSum });
         }
       }
       const out = [];
@@ -11272,7 +11297,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const [attacker, stat, defender] = id.split('|');
         const rows = [];
         for (const [k, [lo, hi]] of masks) rows.push([k, lo >>> 0, hi & 1]);
-        if (rows.length) out.push({ attacker, defender, stat, rows });
+        if (rows.length) {
+          const link = { attacker, defender, stat, rows };
+          if (sums.has(id)) link.minimumTotals = [...sums.get(id)].map(([other, totals]) => [other, [...totals]]);
+          out.push(link);
+        }
       }
       return out;
     },
