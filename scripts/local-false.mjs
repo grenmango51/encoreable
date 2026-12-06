@@ -356,11 +356,15 @@ async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
     let sampled;
     for (; proposals < 10_000;) {
       const spreads = new Map(real);
-      for (const [pid, roll] of draw) spreads.set(pid, roll(pick));
-      if ([...spreads.values()].some(spread => !spread)) {
-        result = { verdict: 'unresolved', runs: 0, reasons: ['spread proposal limit'] };
-        break;
+      for (const [pid, roll] of draw) {
+        const spread = roll(pick);
+        if (!spread) {
+          result = { verdict: 'unresolved', runs: 0, reasons: ['spread proposal limit'] };
+          break;
+        }
+        spreads.set(pid, spread);
       }
+      if (result) break;
       proposals++;
       if (linksAllow(index, spreads) && ordersAllow(inf.orders, spreads, inf.knowledge)) {
         sampled = spreads;
@@ -378,14 +382,13 @@ async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
       } else {
         result = replayOracle(inputLog, packed, lines, channel, nodeLimit);
         if (result.verdict === 'excluded') {
-          const first = diff ?? { index: 0 };
+          const atTurn = ({ index, expected, actual }) => ({
+            turn: Number(lines.slice(0, index + 1).findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0,
+            index, expected: expected ?? null, actual: actual ?? null,
+          });
           details = {
-            trueDiceAt: {
-              turn: Number(lines.slice(0, first.index + 1).findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0,
-              index: first.index,
-              expected: first.expected ?? null,
-              actual: first.actual ?? null,
-            },
+            divergence: atTurn(result.divergence),
+            trueDiceAt: diff && atTurn(diff),
             changes: [...draw.keys()].flatMap(pid => {
               const from = real.get(pid);
               const to = sampled.get(pid);
@@ -534,14 +537,15 @@ function reportSamples(samples) {
     const upper = upper95(counts.excluded, resolved);
     console.log(`${name}  ${counts.witness} witnesses, ${counts.excluded} excluded, ${counts.unresolved} unresolved (${percent(counts.unresolved, n)})  `
       + `joint rejection ${rejected}/${proposals} (${percent(rejected, proposals)})  `
-      + `excluded among resolved ${percent(counts.excluded, resolved)}, one-sided 95% CP upper ${upper === null ? 'n/a' : percent(upper, 1)}  `
+      + `excluded among resolved ${percent(counts.excluded, resolved)}, one-sided 95% CP upper ${upper === null ? 'n/a' : percent(Math.ceil(upper * 10_000), 10_000)}  `
       + `${n ? (nodes / n).toFixed(1) : 0} nodes/sample, ${(n ? seconds / n : 0).toFixed(3)}s/sample after inference`);
     if (reasons.size) console.log(`  unresolved limits  ${[...reasons].map(([reason, count]) => `${reason} ${count}`).join(', ')}`);
   };
   for (const [name, batch] of groups) {
     print(`${name} (${batch[0].turns} turns)`, batch);
     for (const row of batch.filter(row => row.verdict === 'excluded')) {
-      console.log(`  sample ${row.sample} seed ${row.sampleSeed}  true-dice divergence ${JSON.stringify(row.trueDiceAt)}  changes ${JSON.stringify(row.changes)}`);
+      console.log(`  sample ${row.sample} seed ${row.sampleSeed}  closest searched path first divergence ${JSON.stringify(row.divergence)}  `
+        + `true-dice divergence ${JSON.stringify(row.trueDiceAt)}  changes ${JSON.stringify(row.changes)}`);
     }
   }
   print('Total', [...rows.values()]);
@@ -556,6 +560,7 @@ if (flag('sample-report')) {
   const [first, count = 1] = jointSamples.split(':').map(Number);
   if (!Number.isSafeInteger(first + count - 1)) throw new Error('--joint-samples index out of range');
   const sampleSeed = arg('sample-seed', '1');
+  if (!sampleSeed || sampleSeed.startsWith('--')) throw new Error('--sample-seed needs a value');
   const nodeLimit = Number(arg('node-limit', '512'));
   if (!Number.isSafeInteger(nodeLimit) || nodeLimit < 1) throw new Error('--node-limit needs a positive integer');
   const [shard, shards] = shardOf();

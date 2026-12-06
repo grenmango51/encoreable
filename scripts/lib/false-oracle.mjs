@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'module';
 
-import { battleLines } from './protocol.mjs';
+import { battleLines, firstDivergence } from './protocol.mjs';
 import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
 import { evidencePass } from './inference/evidence.mjs';
@@ -20,7 +20,10 @@ const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.jo
 const disagrees = (lines, observed, offset = 0) => lines.some((line, i) => line !== observed[offset + i]);
 
 class NeedDraw {
-  constructor(count) { this.count = count; }
+  constructor(count, preferred = 0) {
+    this.count = count;
+    this.preferred = Number.isInteger(preferred) && preferred >= 0 && preferred < count ? preferred : 0;
+  }
 }
 const unsupported = Symbol('unsupported random draw');
 const diverged = Symbol('immutable protocol differs');
@@ -30,20 +33,29 @@ const rejectRandom = () => { throw unsupported; };
 // retargetLastMove can edit. attrLastMove can delete an animation, but a
 // |move| line stays one visible line in every channel. A raw split block
 // projects to its own channel before any offsets are compared.
-function checkPrefix(battle, observed, channel) {
+function checkPrefix(battle, observed, channel, recordMismatch) {
   const { lastMoveLine, log } = battle;
+  const check = (lines, offset = 0) => {
+    const i = lines.findIndex((line, at) => line !== observed[offset + at]);
+    if (i < 0) return;
+    recordMismatch?.(offset + i, lines[i]);
+    throw diverged;
+  };
   if (lastMoveLine < 0) {
-    if (disagrees(channelLines(log, channel), observed)) throw diverged;
+    check(channelLines(log, channel));
     return;
   }
   const prefix = channelLines(log.slice(0, lastMoveLine), channel);
-  if (disagrees(prefix, observed)) throw diverged;
+  check(prefix);
   const move = log[lastMoveLine];
   if (!move.startsWith('|move|')) return;
   // Showdown only edits the target and attributes of this line.
   const identity = move.split('|', 4).join('|') + '|';
-  if (!observed[prefix.length]?.startsWith(identity)
-    || disagrees(channelLines(log.slice(lastMoveLine + 1), channel), observed, prefix.length + 1)) throw diverged;
+  if (!observed[prefix.length]?.startsWith(identity)) {
+    recordMismatch?.(prefix.length, move);
+    throw diverged;
+  }
+  check(channelLines(log.slice(lastMoveLine + 1), channel), prefix.length + 1);
 }
 
 // A fixture proof uses plain move choices, with each actor and each explicit
@@ -180,7 +192,7 @@ const rollLadders = new Map();
 // The pinned randomizer only returns a number from the input, truncation
 // and one draw. Enumerate it directly and branch on distinct return values.
 // A changed or overridden implementation falls back to individual draws.
-function groupDamageRolls(battle, next) {
+function groupDamageRolls(battle, next, prefer) {
   if (!pureRandomizer || battle.randomizer !== randomizer || battle.trunc !== trunc) return;
   battle.randomizer = baseDamage => {
     let outcomes = rollLadders.get(baseDamage);
@@ -193,21 +205,26 @@ function groupDamageRolls(battle, next) {
       outcomes = [...unique];
       rollLadders.set(baseDamage, outcomes);
     }
-    return outcomes[next(outcomes.length)];
+    const preferred = prefer && outcomes.indexOf(randomizer.call({ trunc, random: n => prefer.random(n) }, baseDamage));
+    return outcomes[next(outcomes.length, preferred)];
   };
 }
 
-function enumerateDraws(prng, battle, next, prune = true) {
-  if (prune) groupDamageRolls(battle, next);
+function enumerateDraws(prng, battle, next, prune = true, prefer) {
+  if (prune) groupDamageRolls(battle, next, prefer);
   prng.random = (from, to) => {
     if (!Number.isSafeInteger(from) || (to !== undefined && !Number.isSafeInteger(to))) throw unsupported;
-    return to ? from + next(to - from) : next(from);
+    const offset = to ? from : 0;
+    const preferred = prefer ? prefer.random(from, to) - offset : undefined;
+    return offset + next(to ? to - from : from, preferred);
   };
   prng.randomChance = (numerator, denominator) => {
-    if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator <= 0) throw unsupported;
+    if (!Number.isFinite(numerator) || !Number.isSafeInteger(denominator)
+      || denominator <= 0 || denominator > 2 ** 32) throw unsupported;
+    const preferred = prefer ? Number(!prefer.randomChance(numerator, denominator)) : undefined;
     if (numerator <= 0) return false;
-    if (numerator >= denominator) return true;
-    return next(2) === 0;
+    if (numerator > denominator - 1) return true;
+    return next(2, preferred) === 0;
   };
 }
 
@@ -330,6 +347,9 @@ const unknownChoice = 'unmodelled choice request';
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
 export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit) {
   const [header, ...lines] = inputLogLines(inputLog);
+  if (!header?.startsWith('>start ') || lines.some(line => !/^>(player|p[12]|rng|reseed|forcelose|forcewin|forcetie|chat|chat-inputlogonly)(?: |$)/.test(line))) {
+    return { verdict: 'unresolved', runs: 0, reasons: [unknownInput] };
+  }
   const start = JSON.parse(header.slice('>start '.length));
   const commands = lines.map(line => {
     const [, type, arg = ''] = /^>(\S+)(?: (.*))?$/.exec(line);
@@ -343,19 +363,28 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   const stack = [];
   const unknown = new Set();
   let runs = 0;
+  let drawForks = 0;
+  let choiceForks = 0;
+  let divergence;
+  const recordMismatch = (index, actual) => {
+    if (!divergence || index > divergence.index) divergence = { index, expected: observed[index] ?? null, actual: actual ?? null };
+  };
   do {
     runs++;
     let at = 0;
+    // The recorded seed orders the branches. Every other outcome is queued
+    // as well, even after a reseed or a different sequence of draws.
+    const prefer = new PRNG(start.seed);
     const take = need => {
       if (at === choices.length) throw need;
       return choices[at++];
     };
-    const setupPrng = (prng, battle) => enumerateDraws(prng, battle, count => {
+    const setupPrng = (prng, battle) => enumerateDraws(prng, battle, (count, preferred) => {
       if (!Number.isSafeInteger(count) || count < 1 || count > 2 ** 32) throw unsupported;
       if (count === 1) return 0;
-      if (at === choices.length) checkPrefix(battle, observed, channel);
-      return take(new NeedDraw(count));
-    });
+      if (at === choices.length) checkPrefix(battle, observed, channel, recordMismatch);
+      return take(new NeedDraw(count, preferred));
+    }, true, prefer);
     let battle;
     try {
       battle = createBattle({ start, seed: start.seed }, [], { setupPrng });
@@ -367,8 +396,10 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
           battle.setPlayer(side, player);
           break;
         case 'rng':
-        case 'reseed':
           // Every ordinal can take every supported outcome in this search.
+          break;
+        case 'reseed':
+          prefer.setSeed(arg);
           break;
         case 'p1':
         case 'p2': {
@@ -377,6 +408,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
           if (!following.delete(type) || arg === 'undo') throw unknownChoice;
           const req = current.activeRequest;
           if (!req?.side || (!req.teamPreview && (req.active || req.forceSwitch)?.length !== 2)
+            || (req.teamPreview && battle.ruleTable.onChooseTeam?.length)
             || req.active?.some(slot => slot?.canDynamax || slot?.maxMoves || slot?.canZMove)) throw unknownChoice;
           if (at === choices.length) throw new NeedChoice(choiceOptions(current, arg));
           const choice = choices[at++];
@@ -395,24 +427,29 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
         case 'chat':
         case 'chat-inputlogonly':
           break;
-        default:
-          throw unknownInput;
         }
-        checkPrefix(battle, observed, channel);
+        checkPrefix(battle, observed, channel, recordMismatch);
       }
       const got = channelLines(battle.log, channel);
-      if (got.length === observed.length && !disagrees(got, observed)) return { verdict: 'witness', runs };
-      if (!battle.ended && got.length < observed.length) throw unknownChoice;
+      const diff = firstDivergence(observed, got);
+      if (!diff) return { verdict: 'witness', runs, choiceForks, drawForks };
+      if (!battle.ended && got.length <= observed.length) throw unknownChoice;
+      recordMismatch(diff.index, diff.actual);
     } catch (error) {
       if (error instanceof NeedDraw) {
-        const { count } = error;
-        stack.push((function* () { for (let i = 0; i < count; i++) yield i; })());
+        drawForks++;
+        const { count, preferred } = error;
+        stack.push((function* () {
+          yield preferred;
+          for (let i = 0; i < count; i++) if (i !== preferred) yield i;
+        })());
       } else if (error instanceof NeedChoice) {
+        choiceForks++;
         stack.push(error.options);
       } else {
         choices.pop();
         if (error === unsupported) unknown.add('unsupported draw');
-        else if (error === unknownChoice || error === unknownInput) unknown.add(error);
+        else if (error === unknownChoice) unknown.add(error);
         else if (error !== diverged) throw error;
       }
     } finally {
@@ -429,8 +466,9 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     }
   } while (stack.length && runs < nodeLimit);
   if (stack.length) unknown.add('node limit');
-  if (unknown.size) return { verdict: 'unresolved', runs, reasons: [...unknown] };
-  return { verdict: 'excluded', runs };
+  const work = { runs, choiceForks, drawForks };
+  if (unknown.size || !divergence) return { verdict: 'unresolved', ...work, reasons: unknown.size ? [...unknown] : [unknownChoice] };
+  return { verdict: 'excluded', ...work, divergence };
 }
 
 export function ordersAllow(orders, spreads, knowledge) {
