@@ -35,6 +35,7 @@ import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
 
+import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
 import { reconstruct, sampler } from './lib/reconstruct.mjs';
@@ -42,7 +43,7 @@ import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/infer
 import { cloneKnowledge, containsSpread, fullEvs, spreadAt, spreadsLeft } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
-import { fuzzOracleBattle, fuzzOracleFixtures, oracleCases, ordersAllow } from './lib/false-oracle.mjs';
+import { oracleCases, ordersAllow } from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams } = require('pokemon-showdown');
@@ -331,8 +332,9 @@ async function runOracleFuzz(range, outPath, resume) {
   const views = [...new Set(arg('views', Object.keys(VIEWS).join(',')).split(','))];
   for (const view of views) if (!VIEWS[view]) throw new Error(`unknown view ${view}`);
   const shard = arg('shard', '0/1');
+  if (!/^\d+\/\d+$/.test(shard)) throw new Error('--shard <i>/<n>');
   const [i, n] = shard.split('/').map(Number);
-  if (!/^\d+\/\d+$/.test(shard) || !Number.isSafeInteger(i) || !Number.isSafeInteger(n) || i >= n) throw new Error('--shard <i>/<n>');
+  if (!Number.isSafeInteger(i) || !Number.isSafeInteger(n) || i >= n) throw new Error('--shard <i>/<n>');
   if (resume && !outPath) throw new Error('--resume requires --out');
   const options = { range, cap, views, shard };
   const saved = resume && fs.existsSync(outPath) ? JSON.parse(fs.readFileSync(outPath, 'utf8')) : null;
@@ -363,7 +365,7 @@ async function runOracleFuzz(range, outPath, resume) {
     rows.push(row);
     if (outPath) {
       // Include resumed rows yet to be visited if the run is interrupted.
-      for (const result of rows) done.set(result.number, result);
+      done.set(row.number, row);
       fs.writeFileSync(`${outPath}.tmp`, JSON.stringify({ oracleFuzz: options, cases: [...done.values()] }, null, 2));
       fs.renameSync(`${outPath}.tmp`, outPath);
     }
@@ -407,11 +409,12 @@ const save = () => {
   fs.writeFileSync(outPath, JSON.stringify({ cases }, null, 2));
 };
 
-if (oracleFuzz) {
-  if (audit || verifyPruning || flag('only')) throw new Error('--fuzz takes a battle range in place of fixture selection');
-  await runOracleFuzz(arg('fuzz', ''), outPath, resume);
-} else if (oracle) {
+if (oracle) {
   const only = arg('only');
+  if (oracleFuzz) {
+    if (audit || verifyPruning || flag('only')) throw new Error('--fuzz takes a battle range in place of fixture selection');
+    await runOracleFuzz(arg('fuzz', ''), outPath, resume);
+  }
   if (only) for await (const row of fuzzOracleFixtures(new Set(only.split(',')))) {
     cases.push(row);
     const outcome = fuzzOutcome([row]);
@@ -420,7 +423,7 @@ if (oracleFuzz) {
     if (outcome === 'soundness failure') process.exitCode = 1;
     save();
   }
-  for await (const row of oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
+  for await (const row of oracleFuzz ? [] : oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
     cases.push(row);
     const count = (oracle, kept) => row.played.filter(p => p.oracle === oracle && p.kept === kept).length;
     const unresolved = row.played.filter(p => p.oracle === 'unresolved').length;
@@ -456,7 +459,7 @@ if (oracleFuzz) {
       || row.cutoffRegression || row.excludedPairRegression || row.excludedSpreadRegression) process.exitCode = 1;
     save();
   }
-  if (!cases.length) throw new Error('no matching oracle fixtures');
+  if (!oracleFuzz && !cases.length) throw new Error('no matching oracle fixtures');
   const sweeps = cases.map(row => row.audit).filter(Boolean);
   if (sweeps.length) {
     const total = field => sweeps.reduce((sum, sweep) => sum + sweep[field].length, 0);

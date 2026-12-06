@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'module';
 
-import { battleLines, firstDivergence } from './protocol.mjs';
-import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs, spreadAt } from './inference/knowledge.mjs';
+import { battleLines } from './protocol.mjs';
+import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
+import { spreadAt } from './inference/knowledge.mjs';
+import { firstDivergence as firstFuzzDivergence } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, Dex, PRNG, Teams, TeamValidator, toID } = require('pokemon-showdown');
@@ -501,7 +503,7 @@ function* fuzzCandidates(base, inf) {
     yield* sliceSpreads(base, { [pid]: axes });
   }
   for (const { attacker, defender, stat } of inf.joints) {
-    if (attacker === defender || !seen.has(attacker) || !seen.has(defender)) continue;
+    if (attacker === defender || !seen.get(attacker)?.stats[stat] || !seen.get(defender)?.stats.hp) continue;
     const axis = (pid, field) => {
       const { min, max } = seen.get(pid).stats[field];
       return [...new Set([base.get(pid)[field], min, max])];
@@ -511,7 +513,7 @@ function* fuzzCandidates(base, inf) {
 }
 
 function fuzzDivergence(observed, actual) {
-  const diff = firstDivergence(observed, actual || []);
+  const diff = firstFuzzDivergence(observed, actual || []);
   if (!diff) return null;
   const expected = diff.expected ?? null;
   const [, kind, , value] = (expected || diff.actual || '').split('|');
@@ -531,7 +533,7 @@ async function probeFuzzFixture(fixture) {
   ])));
   const sets = teams.map((team, s) => known[s] ? team : team.map(set => ({ ...set, evs: fullEvs() })));
   const usage = Object.fromEntries(teams.flatMap((team, s) => known[s] ? [] : team.map(set => [
-    set.species, [[set.nature, STAT_IDS.map(stat => set.evs[stat] || 0).join('/'), 1]],
+    set.species, [[set.nature, STAT_IDS.map(stat => set.evs?.[stat] || 0).join('/'), 1]],
   ])));
   const inf = await inferSpreads({ formatid, sets, known, playerNames: names, observed, channel, threads: 1, usage });
   const joints = indexJoints(inf.joints);
@@ -605,23 +607,28 @@ export async function fuzzOracleBattle(id, played, views) {
   const battle = { id, formatid: start.formatid, seed: start.seed, names: players.map(p => p.name), teams, preview: choicesByTurn.get(0)?.[0] };
   const original = { ...battle, turns: prefixes.flat() };
   const reproduced = play({ ...original, channel: 1 }, players.map(p => p.team));
-  if (!reproduced || firstDivergence(battleLines(played.ch1), reproduced)) throw new Error(`${id}: the fuzz choices do not replay`);
+  if (!reproduced || firstFuzzDivergence(battleLines(played.ch1), reproduced)) throw new Error(`${id}: the fuzz choices do not replay`);
   const result = {};
   for (const [view, { channel, infer }] of Object.entries(views)) {
     const fixture = { ...original, channel, known: [!infer.includes('p1'), !infer.includes('p2')] };
     const row = await probeFuzzFixture(fixture);
-    for (const finding of row.findings) {
-      const candidate = { ...fixture, candidates: [finding.changes] };
-      for (let n = 1; n < prefixes.length; n++) {
-        const shorter = { ...candidate, turns: prefixes.slice(0, n).flat() };
-        const retry = await probeFuzzFixture(shorter);
-        if (retry.findings.some(f => f.outcome === finding.outcome && f.mechanism === finding.mechanism)) {
-          candidate.turns = shorter.turns;
-          break;
-        }
+    let remaining = row.findings;
+    for (let n = 1; n < prefixes.length && remaining.length; n++) {
+      const turns = prefixes.slice(0, n).flat();
+      const retry = await probeFuzzFixture({ ...fixture, turns, candidates: remaining.map(f => f.changes) });
+      for (const finding of remaining) {
+        const shorter = retry.findings.find(f => f.outcome === finding.outcome && f.mechanism === finding.mechanism);
+        if (shorter) Object.assign(finding, shorter, { turns });
       }
-      candidate.id = `${id.replace(':', '-')}-${view.replace('@', '-')}-${finding.mechanism}`;
-      finding.fixture = candidate;
+      remaining = remaining.filter(f => !f.turns);
+    }
+    for (const finding of row.findings) {
+      const { turns = fixture.turns, ...rest } = finding;
+      finding.fixture = {
+        ...fixture, turns, id: `${id.replace(':', '-')}-${view.replace('@', '-')}-${rest.mechanism}`,
+        candidates: [rest.changes],
+      };
+      delete finding.turns;
     }
     result[view] = row;
   }
