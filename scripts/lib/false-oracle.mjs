@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'module';
 
 import { battleLines } from './protocol.mjs';
+import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { inferSpreads } from './inference/infer.mjs';
@@ -107,7 +108,7 @@ function checkVisibleMoves(lines, expected, id, turn) {
 }
 
 function createBattle(fixture, packedTeams, { setupPrng, proveChoices, snapshot } = {}) {
-  const { formatid, seed, id } = fixture;
+  const { formatid, seed, id, start = { formatid, seed } } = fixture;
   const prng = setupPrng && new PRNG(seed);
   if (prng) {
     // Constructor-time randomness would also be outside the draw search.
@@ -117,7 +118,7 @@ function createBattle(fixture, packedTeams, { setupPrng, proveChoices, snapshot 
     prng.setSeed = rejectRandom;
     prng.clone = rejectRandom;
   }
-  const battle = snapshot ? Battle.fromJSON(JSON.parse(snapshot)) : new Battle({ formatid, seed, prng });
+  const battle = snapshot ? Battle.fromJSON(JSON.parse(snapshot)) : new Battle({ ...start, prng });
   if (proveChoices) guardChoiceEvents(battle, id);
   if (prng) {
     battle.resetRNG = rejectRandom;
@@ -196,6 +197,20 @@ function groupDamageRolls(battle, next) {
   };
 }
 
+function enumerateDraws(prng, battle, next, prune = true) {
+  if (prune) groupDamageRolls(battle, next);
+  prng.random = (from, to) => {
+    if (!Number.isSafeInteger(from) || (to !== undefined && !Number.isSafeInteger(to))) throw unsupported;
+    return to ? from + next(to - from) : next(from);
+  };
+  prng.randomChance = (numerator, denominator) => {
+    if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator <= 0) throw unsupported;
+    if (numerator <= 0) return false;
+    if (numerator >= denominator) return true;
+    return next(2) === 0;
+  };
+}
+
 // Explore a superset of Showdown's RNG streams, giving each draw any
 // outcome independently. Unknown draws or limits do not prove exclusions.
 function classify(fixture, packedTeams, observed, prune = true) {
@@ -226,17 +241,7 @@ function classify(fixture, packedTeams, observed, prune = true) {
         }
         return draws[at++];
       };
-      if (prune) groupDamageRolls(battle, next);
-      prng.random = (from, to) => {
-        if (!Number.isSafeInteger(from) || (to !== undefined && !Number.isSafeInteger(to))) throw unsupported;
-        return to ? from + next(to - from) : next(from);
-      };
-      prng.randomChance = (numerator, denominator) => {
-        if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator <= 0) throw unsupported;
-        if (numerator <= 0) return false;
-        if (numerator >= denominator) return true;
-        return next(2) === 0;
-      };
+      enumerateDraws(prng, battle, next, prune);
     };
     try {
       const got = play(fixture, packedTeams, { setupPrng: setup, observed, snapshot });
@@ -253,6 +258,179 @@ function classify(fixture, packedTeams, observed, prune = true) {
   }
   if (pending.length || unknown) return { oracle: 'unresolved', runs, reason: pending.length ? 'draw limit' : 'unsupported draw' };
   return { oracle: 'excluded', runs };
+}
+
+class NeedChoice {
+  constructor(options) { this.options = options; }
+}
+
+function* previewChoices(pool, remaining, order = []) {
+  if (!remaining) {
+    yield `team [${order.join(',')}]`;
+    return;
+  }
+  for (const slot of pool) {
+    yield* previewChoices(pool.filter(other => other !== slot), remaining - 1, [...order, slot]);
+  }
+}
+
+// Keep even disabled moves and unavailable switches in this list. Showdown
+// checks the choice against its live state, including hidden locks and traps.
+function choiceOptions(side, recorded) {
+  const request = side.activeRequest;
+  const slots = request.side.pokemon.map((_, i) => i + 1);
+  if (request.teamPreview) {
+    const size = side.pickedTeamSize();
+    return (function* () {
+      yield recorded;
+      yield* previewChoices(slots, size);
+    })();
+  }
+  const switches = slots.map(i => `switch ${i}`);
+  const actions = (request.active || request.forceSwitch).map((slot, i) => {
+    if (!slot) return ['pass'];
+    const options = ['pass', ...switches];
+    if (request.forceSwitch) return options;
+    const actor = side.active[i];
+    if (!actor || actor.fainted) return ['pass'];
+    options.push('move'); // The simulator may supply the target for an automatic selection.
+    const modes = [''];
+    if (slot.canMegaEvo) modes.push(' mega');
+    if (slot.canMegaEvoX) modes.push(' megax');
+    if (slot.canMegaEvoY) modes.push(' megay');
+    if (slot.canUltraBurst) modes.push(' ultra');
+    if (slot.canTerastallize) modes.push(' terastallize');
+    for (const [j, move] of slot.moves.entries()) {
+      const { battle } = side;
+      const base = `move ${j + 1}`;
+      const targets = battle.actions.targetTypeChoices(move.target)
+        ? [-2, -1, 1, 2].filter(loc => battle.validTargetLoc(loc, actor, move.target))
+        : [0];
+      for (const loc of targets) for (const mode of modes) options.push(base + (loc ? ` ${loc}` : '') + mode);
+      if (!move.target && battle.actions.targetTypeChoices('normal')) {
+        for (const loc of [-2, -1, 1, 2].filter(loc => battle.validTargetLoc(loc, actor, 'normal'))) {
+          for (const mode of modes) options.push(`move ${move.id} ${loc}${mode}`);
+        }
+      }
+    }
+    return options;
+  });
+  return (function* () {
+    yield recorded;
+    for (const a of actions[0]) for (const b of actions[1]) {
+      const choice = `${a}, ${b}`;
+      if (choice !== recorded) yield choice;
+    }
+  })();
+}
+
+const unknownInput = 'unsupported input log command';
+const unknownChoice = 'unmodelled choice request';
+
+/** Search a recorded game's choice windows, branching on Showdown requests and dice. */
+export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit) {
+  const [header, ...lines] = inputLogLines(inputLog);
+  const start = JSON.parse(header.slice('>start '.length));
+  const commands = lines.map(line => {
+    const [, type, arg = ''] = /^>(\S+)(?: (.*))?$/.exec(line);
+    if (type !== 'player') return { type, arg };
+    const [, side, json] = /^(p[12]) (.*)$/.exec(arg);
+    const player = JSON.parse(json);
+    if (player.team) player.team = packedTeams[Number(side[1]) - 1];
+    return { type, side, player };
+  });
+  const choices = [];
+  const stack = [];
+  const unknown = new Set();
+  let runs = 0;
+  do {
+    runs++;
+    let at = 0;
+    const take = need => {
+      if (at === choices.length) throw need;
+      return choices[at++];
+    };
+    const setupPrng = (prng, battle) => enumerateDraws(prng, battle, count => {
+      if (!Number.isSafeInteger(count) || count < 1 || count > 2 ** 32) throw unsupported;
+      if (count === 1) return 0;
+      if (at === choices.length) checkPrefix(battle, observed, channel);
+      return take(new NeedDraw(count));
+    });
+    let battle;
+    try {
+      battle = createBattle({ start, seed: start.seed }, [], { setupPrng });
+      if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
+      let following = new Set();
+      for (const { type, arg, side, player } of commands) {
+        switch (type) {
+        case 'player':
+          battle.setPlayer(side, player);
+          break;
+        case 'rng':
+        case 'reseed':
+          // Every ordinal can take every supported outcome in this search.
+          break;
+        case 'p1':
+        case 'p2': {
+          const current = battle.sides[Number(type[1]) - 1];
+          if (!following.size) following = new Set(battle.sides.filter(s => s.requestState).map(s => s.id));
+          if (!following.delete(type) || arg === 'undo') throw unknownChoice;
+          const req = current.activeRequest;
+          if (!req?.side || (!req.teamPreview && (req.active || req.forceSwitch)?.length !== 2)
+            || req.active?.some(slot => slot?.canDynamax || slot?.maxMoves || slot?.canZMove)) throw unknownChoice;
+          if (at === choices.length) throw new NeedChoice(choiceOptions(current, arg));
+          const choice = choices[at++];
+          if (!battle.choose(type, choice)) throw diverged;
+          break;
+        }
+        case 'forcelose':
+        case 'forcewin':
+        case 'forcetie': {
+          const prefix = channelLines(battle.log, channel);
+          if (prefix.length !== observed.length - 1) throw unknownChoice;
+          if (type === 'forcelose') battle.lose(arg);
+          else battle.win(arg || null);
+          break;
+        }
+        case 'chat':
+        case 'chat-inputlogonly':
+          break;
+        default:
+          throw unknownInput;
+        }
+        checkPrefix(battle, observed, channel);
+      }
+      const got = channelLines(battle.log, channel);
+      if (got.length === observed.length && !disagrees(got, observed)) return { verdict: 'witness', runs };
+      if (!battle.ended && got.length < observed.length) throw unknownChoice;
+    } catch (error) {
+      if (error instanceof NeedDraw) {
+        const { count } = error;
+        stack.push((function* () { for (let i = 0; i < count; i++) yield i; })());
+      } else if (error instanceof NeedChoice) {
+        stack.push(error.options);
+      } else {
+        choices.pop();
+        if (error === unsupported) unknown.add('unsupported draw');
+        else if (error === unknownChoice || error === unknownInput) unknown.add(error);
+        else if (error !== diverged) throw error;
+      }
+    } finally {
+      battle?.destroy();
+    }
+    while (stack.length) {
+      const next = stack.at(-1).next();
+      if (!next.done) {
+        choices.push(next.value);
+        break;
+      }
+      stack.pop();
+      choices.pop();
+    }
+  } while (stack.length && runs < nodeLimit);
+  if (stack.length) unknown.add('node limit');
+  if (unknown.size) return { verdict: 'unresolved', runs, reasons: [...unknown] };
+  return { verdict: 'excluded', runs };
 }
 
 export function ordersAllow(orders, spreads, knowledge) {

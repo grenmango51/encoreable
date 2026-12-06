@@ -14,6 +14,8 @@
  *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
+ *   npm run false -- --joint-samples 0:4 --only fuzz:101 --views p2@p1 --out samples.jsonl
+ *   npm run false -- --sample-report part-0.jsonl,part-1.jsonl
  *
  * A matching replay outside the returned spreads, links, or speed orders is a soundness failure.
  * A pair the link allows and the battle's own dice do not replay may still
@@ -24,22 +26,32 @@
  * With --rebuild, the reconstruction search tries other dice and choices.
  * A match is a witness. Any failed search leaves the candidate unresolved.
  *
- * Flags: --tier quick|recordings --only <id>[,<id>...] --views <v>[,<v>...]
+ * --joint-samples <first>[:<count>] samples whole teams, conditional on the links
+ * and orders. Indices start at 0. It defaults to all three open-sheet views.
+ * The true dice get the first try, then a simulator tree explores choices and
+ * dice. --sample-seed <seed> defaults to 1, --node-limit <n> to 512 per sample.
+ * --out appends one JSON line per sample. --resume skips matching sample units.
+ * --shard i/n partitions sample units. --sample-report reads and pools JSONL.
+ *
+ * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
  *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle [--audit | --verify-pruning] --rebuild [--probes <n>]
  */
 
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'module';
 
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
 import { reconstruct, sampler } from './lib/reconstruct.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
-import { cloneKnowledge, containsSpread, fullEvs, spreadAt, spreadsLeft } from './lib/inference/knowledge.mjs';
+import {
+  FLAT, KEY_DEF, KEY_HP, KEY_SPD, aliveOf, cloneKnowledge, containsSpread, fullEvs, maskKeys, spreadAt, spreadsLeft,
+} from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
-import { oracleCases, ordersAllow } from './lib/false-oracle.mjs';
+import { oracleCases, ordersAllow, replayOracle } from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams } = require('pokemon-showdown');
@@ -131,12 +143,10 @@ function packTeams(truth, spreads) {
   })));
 }
 
-async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}) {
-  const started = Date.now();
-  const base = { id, view };
+async function inferCase(id, view) {
   const { infer, channel } = VIEWS[view];
   const { inputLog, replayed, same } = await battleOf(id);
-  if (!same) return { ...base, error: 'the input log does not replay the battle' };
+  if (!same) throw new Error('the input log does not replay the battle');
   const observed = replayed.channels[channel];
   const start = inputLog.find(l => l.startsWith('>start '));
   const formatid = JSON.parse(start.slice(start.indexOf('{'))).formatid;
@@ -155,6 +165,14 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
     sampleSeed: 1, threads: 1, usage,
     truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
   });
+  return { inputLog, observed, formatid, players, truth, known, inf };
+}
+
+async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}) {
+  const started = Date.now();
+  const base = { id, view };
+  const { channel } = VIEWS[view];
+  const { inputLog, observed, formatid, players, truth, known, inf } = await inferCase(id, view);
   const inferred = new Set(truth.flatMap((team, s) => (known[s] ? [] : team.map((_, i) => `p${s + 1}:${i}`))));
   const real = new Map();
   const witness = new Map();
@@ -276,25 +294,142 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
   };
 }
 
-function casesOf() {
+// The joint sampler uses independent uniform proposals over the existing
+// key and flat domains. The membership check also enforces every local tie.
+function spreadSampler(knowledge, nature) {
+  const keys = maskKeys(knowledge.keys);
+  const flats = FLAT.map(stat => aliveOf(knowledge.dom[stat]));
+  return pick => {
+    if (!keys.length || flats.some(domain => !domain.length)) return null;
+    for (let attempt = 0; attempt < 10_000; attempt++) {
+      const key = keys[pick(keys.length)];
+      const [atk, spa, spe] = flats.map(domain => domain[pick(domain.length)]);
+      const spread = { hp: KEY_HP[key], atk, def: KEY_DEF[key], spa, spd: KEY_SPD[key], spe, nature };
+      if (containsSpread(knowledge, spread, nature)) return spread;
+    }
+    return null;
+  };
+}
+
+function samplePicker(parts) {
+  const key = JSON.stringify(parts);
+  let block = Buffer.alloc(0);
+  let at = 0;
+  let counter = 0;
+  return n => {
+    if (n === 1) return 0;
+    const end = 2 ** 32 - (2 ** 32 % n);
+    for (;;) {
+      if (at === block.length) {
+        block = createHash('sha256').update(key).update(String(counter++)).digest();
+        at = 0;
+      }
+      const value = block.readUInt32LE(at);
+      at += 4;
+      if (value < end) return value % n;
+    }
+  };
+}
+
+async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
+  const started = performance.now();
+  const { inputLog, observed, truth, known, inf } = await inferCase(id, view);
+  const { channel } = VIEWS[view];
+  const lines = battleLines(observed);
+  const turns = Number(lines.findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0;
+  const index = indexJoints(inf.joints || []);
+  const real = new Map();
+  const draw = new Map();
+  for (const [s, team] of truth.entries()) for (const [i, set] of team.entries()) {
+    const pid = `p${s + 1}:${i}`;
+    const spread = withNature(set.evs, set.nature);
+    real.set(pid, spread);
+    if (!known[s]) draw.set(pid, spreadSampler(inf.knowledge.get(pid), spread.nature));
+  }
+  const inferenceSeconds = (performance.now() - started) / 1000;
+  for (const sample of indices) {
+    const start = performance.now();
+    const pick = samplePicker([id, view, sample, sampleSeed]);
+    let proposals = 0;
+    let rejected = 0;
+    let result;
+    let sampled;
+    for (; proposals < 10_000;) {
+      const spreads = new Map(real);
+      for (const [pid, roll] of draw) spreads.set(pid, roll(pick));
+      if ([...spreads.values()].some(spread => !spread)) {
+        result = { verdict: 'unresolved', runs: 0, reasons: ['spread proposal limit'] };
+        break;
+      }
+      proposals++;
+      if (linksAllow(index, spreads) && ordersAllow(inf.orders, spreads, inf.knowledge)) {
+        sampled = spreads;
+        break;
+      }
+      rejected++;
+    }
+    let details;
+    if (sampled) {
+      const packed = packTeams(truth, sampled);
+      const got = await replayPacked(inputLog, packed);
+      const diff = firstDivergence(lines, battleLines(got?.[channel] || []));
+      if (got && !diff) {
+        result = { verdict: 'witness', runs: 0 };
+      } else {
+        result = replayOracle(inputLog, packed, lines, channel, nodeLimit);
+        if (result.verdict === 'excluded') {
+          const first = diff ?? { index: 0 };
+          details = {
+            trueDiceAt: {
+              turn: Number(lines.slice(0, first.index + 1).findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0,
+              index: first.index,
+              expected: first.expected ?? null,
+              actual: first.actual ?? null,
+            },
+            changes: [...draw.keys()].flatMap(pid => {
+              const from = real.get(pid);
+              const to = sampled.get(pid);
+              const stats = STATS.filter(stat => from[stat] !== to[stat]).map(stat => ({ stat, witness: from[stat], sampled: to[stat] }));
+              return stats.length ? [{ pid, species: truth[Number(pid[1]) - 1][Number(pid.slice(3))].species, stats }] : [];
+            }),
+          };
+        }
+      }
+    }
+    yield {
+      id, view, sample, sampleSeed, nodeLimit, turns, proposals, rejected,
+      ...(result ?? { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] }),
+      inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
+      seconds: (performance.now() - start) / 1000,
+      ...(sampled ? { spreads: Object.fromEntries([...draw.keys()].map(pid => [pid, sampled.get(pid)])) } : {}),
+      ...details,
+    };
+  }
+}
+
+function shardOf() {
+  const shard = arg('shard');
+  if (!shard) return [0, 1];
+  const [i, n] = shard.split('/').map(Number);
+  if (!Number.isInteger(i) || !Number.isInteger(n) || n < 1 || i < 0 || i >= n) throw new Error('--shard <i>/<n>');
+  return [i, n];
+}
+
+function casesOf(joint = false) {
   const tier = arg('tier', 'quick');
   const only = arg('only');
-  let cases = BATTLES.filter(b => (tier === 'recordings' ? b.quick && !b.id.includes(':') : tier === 'quick' ? b.quick : false));
-  if (tier !== 'quick' && tier !== 'recordings') throw new Error('--tier quick|recordings');
+  let cases = BATTLES.filter(b => tier === 'full' || (b.quick && (tier === 'quick' || !b.id.includes(':'))));
+  if (!['quick', 'recordings', 'full'].includes(tier)) throw new Error('--tier quick|recordings|full');
   if (only) {
     const ids = new Set(only.split(','));
     cases = BATTLES.filter(b => ids.has(b.id));
   }
-  const views = (arg('views', 'both@spectator')).split(',');
+  const views = (arg('views', joint ? Object.keys(VIEWS).join(',') : 'both@spectator')).split(',');
   for (const v of views) if (!VIEWS[v]) throw new Error(`unknown view ${v}`);
-  let jobs = cases.flatMap(b => views.map(view => ({ id: b.id, view })));
-  const shard = arg('shard');
-  if (shard) {
-    const [i, n] = shard.split('/').map(Number);
-    if (!Number.isInteger(i) || !Number.isInteger(n) || n < 1 || i < 0 || i >= n) throw new Error('--shard <i>/<n>');
-    jobs = jobs.filter((_, idx) => idx % n === i);
-  }
-  return jobs;
+  const jobs = cases.flatMap(b => views.map(view => ({ id: b.id, view })));
+  if (joint) return jobs;
+  const [i, n] = shardOf();
+  return jobs.filter((_, idx) => idx % n === i);
 }
 
 const outPath = arg('out');
@@ -307,9 +442,15 @@ if (!oracle && (audit || verifyPruning)) throw new Error('--audit and --verify-p
 const rebuild = flag('rebuild');
 const probes = Number(arg('probes', '600'));
 if (rebuild && (!Number.isSafeInteger(probes) || probes < 1)) throw new Error('--probes needs a positive integer');
-const jobs = oracle ? [] : casesOf();
+const jointSamples = arg('joint-samples');
+const sampleReport = arg('sample-report');
+const sampleMode = flag('joint-samples') || flag('sample-report');
+if (sampleMode && (oracle || rebuild || (flag('joint-samples') && flag('sample-report')))) {
+  throw new Error('choose one of --joint-samples, --sample-report, --oracle or --rebuild');
+}
+const jobs = oracle || sampleMode ? [] : casesOf();
 let cases = [];
-if (!oracle && resume && outPath && fs.existsSync(outPath)) {
+if (!oracle && !sampleMode && resume && outPath && fs.existsSync(outPath)) {
   cases = (JSON.parse(fs.readFileSync(outPath, 'utf8')).cases || []).filter(c => Array.isArray(c.counterexamples)
     && c.played?.every(p => typeof p.projected === 'boolean' && typeof p.order === 'boolean') && c.rebuildProbes === (rebuild ? probes : undefined));
 }
@@ -320,7 +461,128 @@ const save = () => {
   fs.writeFileSync(outPath, JSON.stringify({ cases }, null, 2));
 };
 
-if (oracle) {
+const sampleKey = ({ id, view, sample, sampleSeed }) => JSON.stringify([id, view, sample, sampleSeed]);
+
+function readSamples(file) {
+  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => {
+    const row = JSON.parse(line);
+    if (!row.id || !VIEWS[row.view] || !Number.isSafeInteger(row.sample) || !row.sampleSeed
+      || !['witness', 'excluded', 'unresolved'].includes(row.verdict)) throw new Error(`${file}: expected a sample record`);
+    return row;
+  });
+}
+
+// Invert Pr_p(X <= excluded) = 0.05, summing the binomial probabilities
+// in log space so the endpoints also work for large pools.
+function upper95(excluded, resolved) {
+  if (!resolved) return null;
+  if (excluded === resolved) return 1;
+  if (!excluded) return -Math.expm1(Math.log(0.05) / resolved);
+  let logChoose = 0;
+  for (let i = 1; i <= Math.min(excluded, resolved - excluded); i++) logChoose += Math.log((resolved - i + 1) / i);
+  let low = excluded / resolved;
+  let high = 1;
+  for (let step = 0; step < 53; step++) {
+    const p = (low + high) / 2;
+    if (p === low || p === high) break;
+    const odds = Math.log1p(-p) - Math.log(p);
+    let term = logChoose + excluded * Math.log(p) + (resolved - excluded) * Math.log1p(-p);
+    let tail = term;
+    for (let k = excluded; k > 0; k--) {
+      term += Math.log(k / (resolved - k + 1)) + odds;
+      tail = Math.max(tail, term) + Math.log1p(Math.exp(-Math.abs(tail - term)));
+    }
+    if (tail > Math.log(0.05)) low = p;
+    else high = p;
+  }
+  return high;
+}
+
+function reportSamples(samples) {
+  const rows = new Map();
+  for (const row of samples) {
+    const key = sampleKey(row);
+    const previous = rows.get(key);
+    if (previous && previous.nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits for the same sample`);
+    if (previous && previous.verdict !== row.verdict) throw new Error(`${key}: conflicting results for the same sample`);
+    rows.set(key, row);
+  }
+  const groups = new Map();
+  for (const row of rows.values()) {
+    const key = `${row.id} ${row.view}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  const percent = (n, d) => d ? `${(100 * n / d).toFixed(2)}%` : 'n/a';
+  const print = (name, batch) => {
+    const counts = { witness: 0, excluded: 0, unresolved: 0 };
+    const reasons = new Map();
+    let proposals = 0;
+    let rejected = 0;
+    let nodes = 0;
+    let seconds = 0;
+    for (const row of batch) {
+      counts[row.verdict]++;
+      proposals += row.proposals;
+      rejected += row.rejected;
+      nodes += row.runs;
+      seconds += row.seconds;
+      for (const reason of row.reasons || []) reasons.set(reason, (reasons.get(reason) || 0) + 1);
+    }
+    const resolved = counts.witness + counts.excluded;
+    const n = batch.length;
+    const upper = upper95(counts.excluded, resolved);
+    console.log(`${name}  ${counts.witness} witnesses, ${counts.excluded} excluded, ${counts.unresolved} unresolved (${percent(counts.unresolved, n)})  `
+      + `joint rejection ${rejected}/${proposals} (${percent(rejected, proposals)})  `
+      + `excluded among resolved ${percent(counts.excluded, resolved)}, one-sided 95% CP upper ${upper === null ? 'n/a' : percent(upper, 1)}  `
+      + `${n ? (nodes / n).toFixed(1) : 0} nodes/sample, ${(n ? seconds / n : 0).toFixed(3)}s/sample after inference`);
+    if (reasons.size) console.log(`  unresolved limits  ${[...reasons].map(([reason, count]) => `${reason} ${count}`).join(', ')}`);
+  };
+  for (const [name, batch] of groups) {
+    print(`${name} (${batch[0].turns} turns)`, batch);
+    for (const row of batch.filter(row => row.verdict === 'excluded')) {
+      console.log(`  sample ${row.sample} seed ${row.sampleSeed}  true-dice divergence ${JSON.stringify(row.trueDiceAt)}  changes ${JSON.stringify(row.changes)}`);
+    }
+  }
+  print('Total', [...rows.values()]);
+  if (groups.size > 1) console.log('The pooled Clopper–Pearson bound assumes a common resolved-sample exclusion probability across cases.');
+}
+
+if (flag('sample-report')) {
+  if (!sampleReport) throw new Error('--sample-report needs one or more JSONL paths');
+  reportSamples(sampleReport.split(',').flatMap(readSamples));
+} else if (flag('joint-samples')) {
+  if (!/^\d+(?::[1-9]\d*)?$/.test(jointSamples || '')) throw new Error('--joint-samples <first>[:<count>]');
+  const [first, count = 1] = jointSamples.split(':').map(Number);
+  if (!Number.isSafeInteger(first + count - 1)) throw new Error('--joint-samples index out of range');
+  const sampleSeed = arg('sample-seed', '1');
+  const nodeLimit = Number(arg('node-limit', '512'));
+  if (!Number.isSafeInteger(nodeLimit) || nodeLimit < 1) throw new Error('--node-limit needs a positive integer');
+  const [shard, shards] = shardOf();
+  const previous = resume && outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
+  const seen = new Map(previous.map(row => [sampleKey(row), row]));
+  const rows = [];
+  const jobs = casesOf(true);
+  if (!jobs.length) throw new Error('no matching benchmark cases');
+  if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+  for (const [i, job] of jobs.entries()) {
+    const indices = [];
+    for (let offset = 0; offset < count; offset++) {
+      const sample = first + offset;
+      if ((sample % shards + i % shards) % shards !== shard) continue;
+      const row = seen.get(sampleKey({ ...job, sample, sampleSeed }));
+      if (row && row.nodeLimit !== nodeLimit) throw new Error('resume requires the original --node-limit');
+      if (row) rows.push(row);
+      else indices.push(sample);
+    }
+    if (!indices.length) continue;
+    for await (const row of sampleCase(job, indices, sampleSeed, nodeLimit)) {
+      rows.push(row);
+      if (outPath) fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
+    }
+  }
+  reportSamples(rows);
+} else if (oracle) {
   const only = arg('only');
   for await (const row of oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
     cases.push(row);
