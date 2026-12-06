@@ -34,7 +34,7 @@ import { createRequire } from 'module';
 import { battleLines, firstDivergence } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
-  HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, hpRank, identName, identSide, override, restoreItems, restoreMove, sameButHp,
+  HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, hpRank, identName, identSide, override, restoreItems as restoreItemsAsTaken, restoreMove, sameButHp,
   saveLog, snapItems, splitTurns, withDice,
 } from '../reconstruct.mjs';
 import {
@@ -67,6 +67,19 @@ const HP_BITS = 4096;
 const VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
 // Where an unshown item or ability bore on a dry question outside the reads
 // that ask under each (`hiddenTaint`), told on stderr: a diagnosis, never a verdict.
+// The hidden items and abilities a dry run is being asked under right now
+// (`withHidden`): putting a Pokemon's items back as a snapshot took them puts
+// the one asked under back, fresh, not the rebuild's.
+const hiddenInForce = [];
+function restoreItems(snap) {
+  restoreItemsAsTaken(snap);
+  for (const h of hiddenInForce) {
+    if (!snap.some(([p]) => p === h.p)) continue;
+    h.p[h.key] = h.id;
+    h.p[h.stateKey] = Object.assign(Object.create(h.proto), h.fresh);
+  }
+}
+
 const HIDDEN_DEBUG = !!globalThis.process?.env?.ENCOREABLE_HIDDEN_DEBUG;
 // A check of the hidden alternatives' shortcut, never a verdict: every row read
 // under the alternatives that bore on it is checked to hold what each item and
@@ -2972,6 +2985,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // under the rebuild's own items and abilities only. Kept with the caches,
   // since an answer cached here is handed to every later pass that shares them.
   let hiddenTaint = 0;
+  // What readied the move of the hit being read (`prepLooked`), by Pokemon.
+  let hitPrep = null;
   let hiddenSafe = 0;
   // Where a caller asks only whether a question was one (`tainted`), and
   // drops what it read instead: the pass goes on.
@@ -3403,7 +3418,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // The slots that can bear on a run right now: an active Pokemon's, while it
   // still holds the item it began with, and has the ability its set gives it
   // in a forme that could have another (a Mega Evolution has one).
-  const liveSlots = () => hiddenSlots.flatMap((slot) => {
+  // A Pokemon that took one of those abilities from its holder (Transform,
+  // Trace, Skill Swap: every copy is a `setAbility`) has whichever the holder
+  // had: `{ id, ids }` by copier, while it keeps it.
+  const copiedAbility = new Map();
+  const liveSlots = () => [...hiddenSlots.flatMap((slot) => {
     const p = slot.rec.pokemon;
     if (!p.isActive || p.fainted) return [];
     if (slot.kind === 'item') return toID(p.item) === toID(p.set.item) ? [slot] : [];
@@ -3411,28 +3430,62 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const now = new Set(Object.values(p.species.abilities || {}).map(a => toID(a)));
     const ids = slot.ids.filter(a => now.has(a));
     return ids.length > 1 ? [{ ...slot, ids }] : [];
-  });
+  }), ...[...copiedAbility].flatMap(([p, copy]) => (p.isActive && !p.fainted && toID(p.ability) === copy.id
+    ? [{ rec: byPokemon.get(p) || { pokemon: p, id: `${p.side.id}: ${p.name}` }, kind: 'ability', ids: copy.ids }] : []))];
+  if (hiddenSlots.length) {
+    for (const side of battle.sides) {
+      for (const p of side.pokemon) {
+        const setAbility = p.setAbility;
+        override(p, 'setAbility', function (...args) {
+          if (state.dry) return setAbility.apply(this, args);
+          const held = liveSlots().filter(slot => slot.kind === 'ability' && slot.rec.pokemon !== this)
+            .map(slot => ({ id: toID(slot.rec.pokemon.ability), ids: slot.ids }));
+          const out = setAbility.apply(this, args);
+          const from = held.find(h => h.id === toID(this.ability));
+          if (from) copiedAbility.set(this, { id: from.id, ids: from.ids });
+          else copiedAbility.delete(this);
+          return out;
+        });
+      }
+    }
+  }
   // What each run looked up: per Pokemon, the handler names asked of it.
   let lookups = null;
+  // The same, in the real battle, while a move is used up to its first damage
+  // calculation (`useMove`): what readied the move - its type, its flags, its
+  // hits - which a hit's dry rows, starting from the readied move, never ask.
+  let prepLooked = null;
+  const lookupsNow = () => lookups || (prepLooked && !prepLooked.frozen && !state.dry ? prepLooked.names : null);
   {
     const getCallback = battle.getCallback;
     battle.getCallback = function (target, effect, callbackName) {
-      if (lookups && target && typeof target === 'object') {
-        let names = lookups.get(target);
-        if (!names) lookups.set(target, names = new Set());
+      const into = lookupsNow();
+      if (into && target && typeof target === 'object') {
+        let names = into.get(target);
+        if (!names) into.set(target, names = new Set());
         names.add(callbackName);
       }
       return getCallback.call(this, target, effect, callbackName);
     };
     const singleEvent = battle.singleEvent;
     battle.singleEvent = function (eventid, effect, effectState, target, ...rest) {
-      if (lookups && target && typeof target === 'object' && (effect?.effectType === 'Item' || effect?.effectType === 'Ability')) {
-        let names = lookups.get(target);
-        if (!names) lookups.set(target, names = new Set());
+      const into = lookupsNow();
+      if (into && target && typeof target === 'object' && (effect?.effectType === 'Item' || effect?.effectType === 'Ability')) {
+        let names = into.get(target);
+        if (!names) into.set(target, names = new Set());
         names.add(`on${eventid}`);
       }
       return singleEvent.call(this, eventid, effect, effectState, target, ...rest);
     };
+    if (hiddenSlots.length) {
+      const useMove = actions.useMove;
+      actions.useMove = function (...args) {
+        if (state.dry) return useMove.apply(this, args);
+        const outer = prepLooked;
+        prepLooked = { names: new Map(), frozen: false };
+        try { return useMove.apply(this, args); } finally { prepLooked = outer; }
+      };
+    }
   }
   const recording = (fn) => {
     const saved = lookups;
@@ -3471,12 +3524,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const info = infoOf(slot.kind, id);
     let b = 0;
     for (const name of names) {
+      // A handler is any value the simulator would take for one: a function,
+      // or a constant it uses as the answer (Stall's fractional priority).
       const fn = info.effect[name];
-      if (typeof fn === 'function') {
-        if (STATEFUL.test(String(fn))) return 2;
+      if (fn !== undefined && fn !== null) {
+        if (typeof fn === 'function' && STATEFUL.test(String(fn))) return 2;
         b = 1;
       }
-      if (info.conds.some(c => typeof c?.[name] === 'function')) return 2;
+      if (info.conds.some(c => c?.[name] != null)) return 2;
     }
     if (b && info.unknownCond) return 2;
     return b;
@@ -3488,7 +3543,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const was = [p[key], p[stateKey]];
     p[key] = id;
     p[stateKey] = battle.initEffectState({ id, target: p }, was[1]?.effectOrder ?? 0);
-    return () => { p[key] = was[0]; p[stateKey] = was[1]; };
+    const entry = { p, key, stateKey, id, fresh: { ...p[stateKey] }, proto: Object.getPrototypeOf(p[stateKey]) };
+    hiddenInForce.push(entry);
+    return () => {
+      hiddenInForce.splice(hiddenInForce.lastIndexOf(entry), 1);
+      p[key] = was[0];
+      p[stateKey] = was[1];
+    };
   }
   const withHidden = (assign, fn) => {
     const undo = assign.map(([slot, id]) => swapHidden(slot, id));
@@ -3566,10 +3627,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // an assignment: an item or ability that answers it as the rebuild's own
   // did, printing the same lines, bears on nothing here. Any difference, or
   // one that reads a state it builds up, and the pass proves nothing.
-  function taintCheck(looked, again = null) {
+  function taintCheck(looked, again = null, slotsAtStart = null) {
     if (hiddenSafe || !looked.size) return;
+    const live = slotsAtStart || liveSlots();
     if (again) {
-      const slots = liveSlots();
+      const slots = live;
       const bear = [];
       let blocked = false;
       for (const slot of slots) {
@@ -3583,22 +3645,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (ids.length) bear.push({ slot, ids: ['', ...ids] });
       }
       if (!bear.length) return;
-      const combos = blocked ? [] : product(bear.map(b => b.ids)).filter(c => c.some(Boolean));
+      // Every assignment, no item or ability among them: the rebuild's own
+      // may be the one handler asked, and the others answer as none would.
+      const combos = blocked ? [] : product(bear.map(b => b.ids));
       if (!blocked && combos.length <= MAX_HIDDEN_COMBOS && combos.every(c => again(bear.map((b, k) => [b.slot, c[k]])))) {
         count('dry questions an unshown item or ability was asked on and answered alike');
         return;
       }
     }
-    for (const slot of liveSlots()) {
+    for (const slot of live) {
       const ids = [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)];
       const by = ids.find(id => bearing(slot, id, looked));
       if (by !== undefined) {
         if (!taintSink) {
-          const names = [...(looked.get(slot.rec.pokemon) || [])].filter(n => typeof infoOf(slot.kind, by).effect[n] === 'function');
+          const names = [...(looked.get(slot.rec.pokemon) || [])].filter(n => infoOf(slot.kind, by).effect[n] != null);
           count(`unshown ${slot.kind} bore on a dry question: ${names.join(',') || '(a condition it adds)'}`);
         }
         if (HIDDEN_DEBUG && !taintSink) {
-          const names = [...(looked.get(slot.rec.pokemon) || [])].filter(n => typeof infoOf(slot.kind, by).effect[n] === 'function');
+          const names = [...(looked.get(slot.rec.pokemon) || [])].filter(n => infoOf(slot.kind, by).effect[n] != null);
           process.stderr.write(`[hidden] ${slot.rec.id} ${slot.kind} ${by} ${names.join(',')} at ${String(new Error().stack).split('\n').slice(3, 6).map(x => x.trim().replace(/^at /, '')).join(' < ')}\n`);
         }
         taint();
@@ -3637,6 +3701,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!watch) return fn();
       const roll = st.dry.roll;
       const from = battle.log.length;
+      const slotsAtStart = liveSlots();
       const { out, looked } = recording(fn);
       const printed = battle.log.slice(from);
       // The same question from the same start under an assignment: the same
@@ -3658,7 +3723,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           st.dry.roll = roll;
         }
       };
-      taintCheck(looked, again);
+      taintCheck(looked, again, slotsAtStart);
       return out;
     } finally {
       // Handed back while still dry, so no hook reads the restore as a write.
@@ -4442,6 +4507,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // hit is read under each that could have changed it (`hiddenAlternatives`),
     // every row the union of theirs.
     if (hiddenSlots.length) {
+      // One that readied the move (Sheer Force, Pixilate, a Choice item) may
+      // have readied it otherwise, and the rows start from the move as the
+      // rebuild readied it.
+      const readied = hitPrep || new Map();
+      const preparedBy = liveSlots().find(slot => (slot.rec.pokemon === source || slot.rec.pokemon === target)
+        && [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)].some(id => bearing(slot, id, readied)));
+      if (preparedBy) {
+        hit.supported = false;
+        count(`hits an unshown ${preparedBy.kind} could have readied otherwise`);
+        note(what, 'an item or ability the log never showed could have readied the move otherwise, so it was not used');
+        return hit;
+      }
       const alts = hiddenAlternatives(() => dryRow(hit, goingIn, new Map()));
       if (alts === false || (alts && hit.backSets)) {
         hit.supported = false;
@@ -7879,6 +7956,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     sync();
     if (state.ended || critAwait) return origGetDamage.call(this, source, target, move, suppress);
+    // What readied the move, up to its first damage calculation.
+    if (prepLooked) prepLooked.frozen = true;
+    hitPrep = prepLooked ? prepLooked.names : null;
     const clone = cloneMove(move);
     const pre = snapItems([source, target]);
     const hpBefore = new Map([[source, source.hp], [target, target.hp]]);
@@ -9689,6 +9769,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Speed and priority under items and abilities the log never showed
   // (`speed.mjs`): each read under every one that bears on it.
   const hiddenForSpeed = !hiddenSlots.length ? null : {
+    // Whether an item or ability the log never showed is on `p` right now.
+    live: p => liveSlots().some(slot => slot.rec.pokemon === p),
     // The speeds `compute` gives under each, as the highest and the lowest at
     // each Stat Point (`hi`, `lo`), beside the rebuild's own: null where one
     // gives none, or bears on it in a way a dry run cannot ask.

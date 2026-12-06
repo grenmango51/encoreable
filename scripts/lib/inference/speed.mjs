@@ -274,7 +274,12 @@ export function attachSpeed(battle, {
           if (!activeLock) shownLock.delete(rec);
           const unseen = unseenCount.get(rec) || 0;
           let ids;
-          if (!unseen) {
+          // An unshown item or ability can lock, disable or free a move (a
+          // Choice item, an Assault Vest): every move it has is offered, beside
+          // Struggle, unless a move of its own locked it.
+          if (hidden?.live(p) && !locked) {
+            ids = [...new Set([...p.moveSlots.map(m => m.id), 'struggle'])];
+          } else if (!unseen) {
             if (locked) {
               ids = [battle.dex.moves.get(locked).id];
             } else {

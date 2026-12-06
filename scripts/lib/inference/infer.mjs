@@ -646,11 +646,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
   }
 
-  const legalAbilities = (s, i) => {
+  // Every ability the species has, less those a failed rebuild announced
+  // where the replay did not (`ruled`): an order for the search to try them in,
+  // never a proof, so the final reading reads under all of them (`hiddenOf`).
+  const legalAbilities = (s, i, all = false) => {
     const set = currentSets[s][i];
     if (set.boxes?.ability !== 'assumed') return [set.ability];
     const sp = dex.species.get(set.species);
-    const rSet = ruled.get(`${s}:${i}`) || new Set();
+    const rSet = all ? new Set() : ruled.get(`${s}:${i}`) || new Set();
     const list = [...new Set(Object.values(sp.abilities || {}).filter(Boolean))].filter(a => !rSet.has(toID(a)));
     return list.length ? list : [set.ability];
   };
@@ -658,7 +661,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   // Every item the validator lets this Pokemon hold, none included: which of
   // them could have acted unseen is for the probes to say.
   const legalItems = new Map();
-  const ruledItems = new Map();
   const candidateItems = (s, i, teams = currentSets) => {
     const set = teams[s][i];
     if (set.boxes?.item !== 'assumed') return [set.item || ''];
@@ -672,8 +674,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const taken = new Set(itemClause
       ? teams[s].filter((m, j) => j !== i && m.boxes?.item === 'read' && m.item).map(m => toID(m.item))
       : []);
-    const out = ruledItems.get(`${s}:${i}`) || new Set();
-    return ['', ...legalItems.get(sp.id).filter(item => !taken.has(toID(item)))].filter(item => !out.has(toID(item)));
+    return ['', ...legalItems.get(sp.id).filter(item => !taken.has(toID(item)))];
   };
   // What each inferred Pokemon could hold, or have, where the log never showed
   // it: every item and ability no probe proved impossible. The evidence reads
@@ -686,7 +687,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const [i, set] of team.entries()) {
         if (!set?.boxes) continue;
         const items = set.boxes.item === 'assumed' ? candidateItems(s, i, teams) : null;
-        const abilities = set.boxes.ability === 'assumed' ? legalAbilities(s, i) : null;
+        const abilities = set.boxes.ability === 'assumed' ? legalAbilities(s, i, true) : null;
         if ((items && items.length > 1) || (abilities && abilities.length > 1)) {
           out[`p${s + 1}:${i}`] = {
             ...(items && items.length > 1 ? { items } : {}),
@@ -784,11 +785,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const item of candidateItems(s, i)) {
         if (toID(item) === toID(bestSets[s][i].item)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item });
-        if (pr.impossible) {
-          if (!ruledItems.has(key)) ruledItems.set(key, new Set());
-          ruledItems.get(key).add(toID(item));
-          continue;
-        }
         if (promising(pr)) {
           actI.push(item);
           candidates.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item } : {})) });
