@@ -381,7 +381,8 @@ function verifiedPrefix(view, observed, beforeTurn = Infinity, lenient = false) 
       return { cutoffAt: next, observedLine: a[i] ?? null, observedAfter: a.slice(i + 1), turn: k, hpOnly };
     }
   }
-  return { cutoffAt: Infinity, observedLine: null, observedAfter: [], turn: null, hpOnly };
+  const verifiedAll = !hpOnly.size && got.slice(want.length).every(entries => !battleLines(entries.map(e => e.line)).length);
+  return { cutoffAt: Infinity, observedLine: null, observedAfter: [], turn: null, hpOnly, verifiedAll };
 }
 
 /** `line` showing the HP `observed` shows: the same kind of line, for the same Pokemon. */
@@ -486,8 +487,805 @@ function isSubsetKnowledge(sub, base) {
 // impossible: what else it narrowed on the way says nothing.
 const leavesNothing = res => res.recs.some(r => (r.keys && r.keys.length === 0) || FLAT.some(x => !r.flat[x].some(Boolean)));
 
+const gridAt = (grid, k) => grid.dims.reduce((x, s) => x * SPAN + KEY_DIM[s][k], 0);
+const dimAllowed = (change, k) => (!change.allowDims || change.allowDims.values.has(KEY_DIM[change.allowDims.dim][k]))
+  && (!change.allowGrid || change.allowGrid.ok[gridAt(change.allowGrid, k)] === 1);
+const keyGroup = (change, k) => (change.byKey ? k : KEY_HP[k] * SPAN + (change.dim ? KEY_DIM[change.dim][k] : 0));
+
+function snapshotJointResult(joints, recs, verifiedAll, allowed, viaAliveOf, sourceMaskOf, subJoints) {
+  if (!joints) return {};
+  const read = () => buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskOf, subJoints);
+  return joints === 'deferred' ? { readJoints: read } : { joints: read() };
+}
+
+const MAX_WINDOW = 4;
+const MAX_SUB_JOINT_WORK = 400_000;
+const MAX_CARRIED_WORK = 1_000_000;
+const MAX_CROSS_WORK = 400_000;
+const hpList = hs => hs instanceof Map ? [...hs.keys()] : hs || [];
+const sameHps = (a, b) => {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a instanceof Map && b instanceof Map) {
+    if (a.size !== b.size) return false;
+    for (const h of a.keys()) if (!b.has(h)) return false;
+    return true;
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+  return false;
+};
+const exactHpChange = c => !c.band && !c.uncertain && !c.unpinned && !c.subTrack;
+const jointStat = via => via?.dim || via?.stat;
+const carriedAmount = (c, si, dealt) => c.dealtOf ? dealt : c.totals[si] - (c.rest || 0);
+const directJointHit = ({ change: c, token, survived }) => token != null && !survived && c.table && c.via && c.dealtBy
+  && !c.byKey && !c.noDealt && !c.dealtOf && !c.sourceStates && exactHpChange(c);
+
+// Every remainder carries the values that can reach the last observed outcome.
+function repeatedSubSupport(groupedAt, reach, broke, s0) {
+  let support = null;
+  for (let q = groupedAt.length - 1; q >= 0; q--) {
+    const before = new Float64Array(s0 + 1);
+    for (const [damage, values] of groupedAt[q]) {
+      for (const rem of reach[q]) {
+        const after = rem - damage;
+        const allowed = support ? (support[after] || 0) : (after <= 0) === broke ? ALL_VALUES : 0;
+        before[rem] = maskOr(before[rem], maskAnd(values, allowed));
+      }
+    }
+    support = before;
+  }
+  return support[s0];
+}
+
+// Walk the already verified HP transitions and keep cross-Pokémon links. An
+// unread key or boundary is a wildcard. Even an empty recorded row is proof
+// only when we had transitions to test against the extra constraint.
+function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskOf, subJoints = []) {
+  const links = new Map();
+  const empty = [];
+  const sourceValues = new Map();
+  const viaValues = via => {
+    if (!via?.dim) return viaAliveOf(via);
+    const id = `${via.rec.id}|${via.dim}`;
+    if (!sourceValues.has(id)) sourceValues.set(id, viaAliveOf(via));
+    return sourceValues.get(id);
+  };
+  const idOf = (via, stat, defender) => `${via.rec.id}|${stat}|${defender.id}`;
+  const linkOf = id => {
+    if (!links.has(id)) links.set(id, { masks: new Map(), pairs: new Map(), sums: new Map() });
+    return links.get(id);
+  };
+  const save = ({ masks }, k, mask) => masks.set(k, maskAnd(masks.get(k) ?? ALL_VALUES, mask));
+  const otherRows = (map, stat) => {
+    if (!map.has(stat)) map.set(stat, new Map());
+    return map.get(stat);
+  };
+  const intersections = new WeakMap();
+  const savePairs = (link, stat, k, row) => {
+    const rows = otherRows(link.pairs, stat);
+    const had = rows.get(k);
+    if (!had || had === row) {
+      rows.set(k, row);
+      return;
+    }
+    let byRow = intersections.get(had);
+    if (!byRow) { byRow = new WeakMap(); intersections.set(had, byRow); }
+    if (!byRow.has(row)) byRow.set(row, had.map((mask, v) => maskAnd(mask, row[v])));
+    rows.set(k, byRow.get(row));
+  };
+  const memoOf = new WeakMap();
+  const context = (rec, i) => {
+    const entry = rec.history[i];
+    const { change } = entry;
+    let memo = memoOf.get(change);
+    if (!memo) {
+      memo = {
+        values: change.table ? viaValues(change.via) : null,
+        source: change.table ? sourceMaskOf(change) : null,
+        tags: change.allowedTags?.(),
+      };
+      memoOf.set(change, memo);
+    }
+    return { ...entry, ...memo, after: rec.history[i + 1]?.pre ?? rec.chain };
+  };
+  const bounds = (rec, { token, survived }, k) => token == null ? null : allowed(rec, rec.hpTable[KEY_HP[k]], token, survived);
+  const complete = (change, gk, before) => before.every(h => change.table.has(gk * HP_BITS + h));
+  const sameHp = (change, M, h, k, later, allow) => later.has(h) && (!allow || (h >= allow[0] && h <= allow[1]))
+    && (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h, k));
+  const sourceDomains = (change, via) => change.extras.map(({ owner, stat }) => {
+    const rec = owner === via.rec.id ? via.rec : recs.find(r => r.id === owner);
+    return rec && (KEY_DIM[stat] ? viaValues({ rec, dim: stat }) : FLAT.includes(stat) ? viaValues({ rec, stat }) : null);
+  });
+  const liveMember = (member, gateSet, domains) => (
+    (!gateSet || member[0] == null || gateSet.has(member[0] * HP_BITS + member[1]))
+    && domains.every((domain, j) => !domain || member[2 + j] == null || domain[member[2 + j]])
+  );
+  const sourceExtrasOf = ({ change, survived }) => {
+    if (!verifiedAll || survived || !exactHpChange(change) || !change.sourceStates?.length || !change.extras?.length) return empty;
+    const { via } = change;
+    const gateSet = change.sourceGate?.allowSet || null;
+    const domains = sourceDomains(change, via);
+    return change.extras.flatMap(({ owner, stat }, i) => {
+      if (owner !== via.rec.id || stat === jointStat(via) || !domains[i]) return empty;
+      const masks = change.sourceStates.map((state, si) => {
+        const members = change.sourceMembers ? change.sourceMembers[si] : [state];
+        if (!members?.length) return null;
+        let mask = 0;
+        for (const member of members) {
+          const v = member?.[2 + i];
+          if (!Number.isInteger(v) || v < 0 || v >= SPAN) return null;
+          // A cached bucket can contain more members than a fresh one. Test
+          // each member against the live gate and domains before keeping its extra.
+          if (!liveMember(member, gateSet, domains)) continue;
+          mask = maskOr(mask, maskBit(v));
+        }
+        return mask;
+      });
+      // Values absent from the source buckets are unread. Outside the live
+      // domain, use the same wildcard in full passes and broader cached rows.
+      const represented = masks.reduce((all, mask) => maskOr(all, mask ?? 0), 0);
+      const open = ALL_VALUES - represented;
+      return open === ALL_VALUES ? empty : [{ stat, masks: masks.map(mask => mask === null ? ALL_VALUES : maskOr(mask, open)) }];
+    });
+  };
+
+  let crossWork = MAX_CROSS_WORK;
+  const spendCross = n => {
+    if (crossWork < 0) return false;
+    crossWork -= n;
+    if (crossWork >= 0) return true;
+    count('cross damage rows capped');
+    return false;
+  };
+  const defenderExtrasOf = (rec, { change, survived }) => {
+    if (!verifiedAll || survived || !exactHpChange(change) || !change.sourceStates?.length || !change.extras?.length) return null;
+    const d = change.extras.findIndex(ex => ex.owner === rec.id && FLAT.includes(ex.stat));
+    if (d < 0 || !spendCross(change.sourceStates.length)) return null;
+    const { via } = change;
+    const domains = sourceDomains(change, via);
+    const x = change.extras.findIndex(({ owner, stat }, i) => i !== d && domains[i]
+      && (owner === rec.id || (owner === via.rec.id && stat !== jointStat(via))));
+    const gate = change.sourceGate?.allowSet;
+    const bySignature = new Map();
+    const buckets = [];
+    for (const [si, state] of change.sourceStates.entries()) {
+      const members = change.sourceMembers ? change.sourceMembers[si] : [state];
+      if (!members?.length || !spendCross(members.length)) return null;
+      const masks = [];
+      for (const member of members) {
+        const dv = member?.[2 + d];
+        const xv = x < 0 ? 0 : member?.[2 + x];
+        if (!Number.isInteger(dv) || dv < 0 || dv >= SPAN || !Number.isInteger(xv) || xv < 0 || xv >= SPAN) return null;
+        if (liveMember(member, gate, domains)) masks[xv] = maskOr(masks[xv] || 0, maskBit(dv));
+      }
+      const pairs = [];
+      masks.forEach((mask, v) => pairs.push(v, mask));
+      if (!pairs.length) continue;
+      const sig = pairs.join(',');
+      if (!bySignature.has(sig)) bySignature.set(sig, pairs);
+      buckets[si] = sig;
+    }
+    if (!bySignature.size) return null;
+    // Drop cached members outside the live domains and number the remaining
+    // buckets by their contents so the full pass and the trace agree.
+    const signatures = [...bySignature.keys()].sort();
+    const ids = new Map(signatures.map((sig, i) => [sig, i]));
+    return {
+      target: change.extras[d].stat, other: change.extras[x]?.stat ?? null,
+      otherOnDefender: change.extras[x]?.owner === rec.id,
+      members: signatures.map(sig => bySignature.get(sig)),
+      bucketOf: buckets.map(sig => ids.get(sig)),
+    };
+  };
+
+  const visitRow = (step, k, gk, h, later, allow, visit) => {
+    const { change, survived, values, tags, source } = step;
+    const g = gk * HP_BITS + h;
+    const packs = change.table.get(g);
+    if (!packs) return;
+    const fatal = survived ? change.lethal?.get(g) : null;
+    const amounts = change.dealtOf?.get(g);
+    const byHp = change.dealtByHp?.get(KEY_HP[k]);
+    const victimOk = change.victim?.dealtOk;
+    for (let j = 0; j < packs.length; j++) {
+      if (fatal && !fatal[j]) continue;
+      const packed = packs[j];
+      const h2 = fatal ? 1 : packed % HP_BITS;
+      if ((allow && (h2 < allow[0] || h2 > allow[1])) || !later.has(h2)) continue;
+      const tag = Math.floor(packed / HP_BITS);
+      const v = tag % SPAN;
+      const si = Math.floor(tag / SPAN);
+      const amount = h - h2;
+      if ((values && !values[v]) || (tags && !tags.has(tag)) || (source && !source[si])) continue;
+      if (amounts && victimOk && !victimOk.has(v * HP_BITS + amounts[j])) continue;
+      if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + amount)) continue;
+      if (change.dealtByHp && !byHp?.has(amount)) continue;
+      visit(h2, v, si, amount, amounts?.[j]);
+    }
+  };
+
+  const sameMaskMap = (a, b) => a === b || (a && b && a.size === b.size && [...a].every(([h, m]) => b.get(h) === m));
+  const read = (rec, i, onRow, { onAmount, starts, windows = empty, lookups = empty, sourceHp, extras = empty, cross } = {}) => {
+    const step = context(rec, i);
+    const { change, token, pre, after } = step;
+    if (!after?.get || !pre) return;
+    const groupMasks = change.byKey ? null : [];
+    for (const [k, hs] of pre) {
+      if (!rec.chain.has(k) || !dimAllowed(change, k)) continue;
+      const next = after.get(k);
+      const gk = keyGroup(change, k);
+      const continuations = windows.length ? windows.map(w => w.starts[k]) : empty;
+      const cached = groupMasks?.[gk];
+      const reuse = cached && sameHps(cached.before, hs) && sameHps(cached.after, next)
+        && continuations.every((c, j) => c === cached.continuations[j]);
+      let row = cached?.row;
+      if (!reuse || VERIFY_ROWS) {
+        const later = new Set(hpList(next));
+        const allow = bounds(rec, step, k);
+        if (!later.size || (token != null && !allow)) continue;
+        const before = hpList(hs);
+        const covered = (onAmount || windows.length || starts || lookups.length || sourceHp || extras.length || cross)
+          && complete(change, gk, before);
+        const joined = covered ? continuations : empty;
+        const pairs = joined.length ? joined.map((c, j) => (
+          c && windows[j].stat !== jointStat(change.via) ? new Float64Array(SPAN) : null
+        )) : empty;
+        const hpPairs = covered && (lookups.length || sourceHp) ? new Float64Array(SPAN) : null;
+        const extraPairs = covered && extras.length ? extras.map(() => new Float64Array(SPAN)) : empty;
+        const crossMasks = cross && covered && (reuse ? row.crossMasks : spendCross(cross.members.length))
+          ? new Float64Array(cross.members.length) : null;
+        const perStart = starts && covered ? new Map() : null;
+        let mask = 0;
+        let rawReached = false;
+        let amountCovered = covered;
+        const amounts = onAmount ? new Set() : null;
+        let fromHere = 0;
+        const visit = (h2, v, si, amount, dealt) => {
+          rawReached = true;
+          if (onAmount) {
+            const d = carriedAmount(change, si, dealt);
+            if (!Number.isInteger(d) || d < 0 || d >= HP_BITS) amountCovered = false;
+            else amounts.add(v * HP_BITS + d);
+          }
+          for (let j = 0; j < joined.length; j++) {
+            const support = joined[j]?.get(h2);
+            if (support !== undefined && (!support || (!pairs[j] && !maskHas(support, v)))) return;
+          }
+          if (hpPairs) {
+            let hpMask = sourceHp ? sourceHp[si] : ALL_VALUES;
+            for (const { byAmount, unknown } of lookups) {
+              const known = amount >= 0 && amount < HP_BITS ? byAmount.get(v * HP_BITS + amount) : 0;
+              hpMask = maskAnd(hpMask, maskOr(known || 0, unknown));
+            }
+            if (!hpMask) return;
+            hpPairs[v] = maskOr(hpPairs[v], hpMask);
+          }
+          for (let j = 0; j < pairs.length; j++) {
+            if (pairs[j]) pairs[j][v] = maskOr(pairs[j][v], joined[j].get(h2) ?? ALL_VALUES);
+          }
+          for (let j = 0; j < extraPairs.length; j++) {
+            extraPairs[j][v] = maskOr(extraPairs[j][v], extras[j].masks[si] ?? ALL_VALUES);
+          }
+          const value = maskBit(v);
+          if (perStart) fromHere = maskOr(fromHere, value);
+          mask = maskOr(mask, value);
+          return value;
+        };
+        const keep = crossMasks ? (h2, v, si, amount, dealt) => {
+          const value = visit(h2, v, si, amount, dealt);
+          if (!value) return;
+          const bucket = cross.bucketOf[si];
+          if (bucket !== undefined) crossMasks[bucket] = maskOr(crossMasks[bucket], value);
+        } : visit;
+        for (const h of before) {
+          fromHere = 0;
+          visitRow(step, k, gk, h, later, allow, keep);
+          if (perStart) perStart.set(h, fromHere);
+        }
+        const hpMask = hpPairs?.reduce(maskOr, 0);
+        row = { mask, rawReached, amountCovered, perStart, pairs, hpMask, hpPairs, extraPairs, amounts };
+        if (crossMasks) row.crossMasks = crossMasks;
+        if (reuse) {
+          const samePair = (a, b) => a === b || (a && b && a.every((m, v) => m === b[v]));
+          const other = cached.row;
+          if (mask !== other.mask || rawReached !== other.rawReached || amountCovered !== other.amountCovered
+            || !sameMaskMap(perStart, other.perStart) || !samePair(hpPairs, other.hpPairs)
+            || !samePair(row.crossMasks, other.crossMasks)
+            || (amounts && (amounts.size !== other.amounts.size || [...amounts].some(x => !other.amounts.has(x))))
+            || extraPairs.length !== other.extraPairs.length || extraPairs.some((p, j) => !samePair(p, other.extraPairs[j]))
+            || pairs.length !== other.pairs.length || pairs.some((p, j) => !samePair(p, other.pairs[j]))) {
+            throw new Error(`grouped damage links differ for ${rec.id}, history entry ${i}, key ${k}`);
+          }
+          row = other;
+        }
+        if (groupMasks) groupMasks[gk] = { before: hs, after: next, continuations, row };
+      }
+      if (row.perStart) starts[k] = row.perStart;
+      if (row.amounts) onAmount(k, row.amounts);
+      if (row.rawReached) onRow(k, row);
+    }
+  };
+
+  // Carry the later hit's allowed stat values back through a complete HP step.
+  // Any valid exit we did not read leaves the corresponding start unrestricted.
+  const compose = (rec, i, starts) => {
+    const step = context(rec, i);
+    const { change, pre, after, token } = step;
+    const result = [];
+    if (!pre || !after?.get || !exactHpChange(change) || !(change.same || change.table)) return result;
+    const groups = change.allow ? null : [];
+    for (const [k, hs] of pre) {
+      const continuation = starts[k];
+      if (!continuation || !rec.chain.has(k) || !dimAllowed(change, k)) continue;
+      const next = after.get(k);
+      if (!next) continue;
+      const gk = keyGroup(change, k);
+      const cached = groups?.[gk];
+      const reuse = cached && sameHps(cached.before, hs) && sameHps(cached.after, next) && cached.continuation === continuation;
+      if (reuse && !VERIFY_ROWS) {
+        result[k] = cached.composed;
+        continue;
+      }
+      const before = hpList(hs);
+      const allow = bounds(rec, step, k);
+      if ((token != null && !allow) || (!change.same && !complete(change, gk, before))) continue;
+      const later = new Set(hpList(next));
+      const M = rec.hpTable[KEY_HP[k]];
+      const composed = new Map();
+      for (const h of before) {
+        if (change.same) {
+          if (sameHp(change, M, h, k, later, allow)) {
+            const support = continuation.get(h);
+            if (support !== undefined) composed.set(h, support);
+          } else composed.set(h, 0);
+          continue;
+        }
+        let mask = 0;
+        let unknown = false;
+        visitRow(step, k, gk, h, later, allow, h2 => {
+          const support = continuation.get(h2);
+          if (support === undefined) unknown = true;
+          else mask = maskOr(mask, support);
+        });
+        if (!unknown) composed.set(h, mask);
+      }
+      if (reuse && !sameMaskMap(composed, cached.composed)) {
+        throw new Error(`grouped HP window differs for ${rec.id}, history entry ${i}, key ${k}`);
+      }
+      result[k] = reuse ? cached.composed : composed;
+      if (groups) groups[gk] = { before: hs, after: next, continuation, composed: result[k] };
+    }
+    return result;
+  };
+
+  // Read two damage amounts along one HP path. A label at an intermediate
+  // boundary lists the later hit's damage amounts by stat value, so the first
+  // endpoint only reads the bucket for its own stat value.
+  let carriedWork = MAX_CARRIED_WORK;
+  const spend = n => {
+    carriedWork -= n;
+    if (carriedWork >= 0) return true;
+    count('carried joins capped');
+    return false;
+  };
+  const unmetered = () => true;
+  const sameSet = (a, b) => !!b && a.size === b.size && [...a].every(x => b.has(x));
+  const sameMap = (a, b, same) => !!b && a.size === b.size && [...a].every(([k, v]) => same(v, b.get(k)));
+  const sameResult = (a, b) => a === b || (a && (a instanceof Set
+    ? sameSet(a, b) : sameMap(a, b, (x, y) => sameMap(x, y, sameSet))));
+  const mergeTails = (tails, charge) => {
+    if (tails.size === 1) return tails.values().next().value;
+    const merged = new Map();
+    for (const tail of tails) for (const [v, amounts] of tail) {
+      if (!charge(amounts.size)) return null;
+      if (!merged.has(v)) merged.set(v, new Set());
+      const bucket = merged.get(v);
+      for (const d of amounts) bucket.add(d);
+    }
+    return merged;
+  };
+  const amountPairsOf = (rec, first, last, amountOf, wanted) => {
+    const steps = [];
+    for (let i = first; i <= last; i++) {
+      const step = context(rec, i);
+      const c = step.change;
+      if (!exactHpChange(c) || c.noDealt || c.pair || !(c.same || c.table)
+        || (c.same && (i === first || i === last))) return null;
+      steps.push(step);
+    }
+    const groups = steps.map(() => []);
+    return k => {
+      // The window has a fixed maximum length. Charge one lookup per key;
+      // cache misses pay separately for the HP states and transitions read.
+      if (!spend(1)) return null;
+      let suffix = null;
+      for (let j = steps.length - 1; j >= 0; j--) {
+        const step = steps[j];
+        const { change, pre, after, token } = step;
+        const before = pre?.get(k);
+        const next = after?.get(k);
+        if (!before || !next || !dimAllowed(change, k)) return null;
+        const gk = keyGroup(change, k);
+        const cached = groups[j][gk];
+        const reuse = !change.allow && cached && sameHps(cached.before, before) && sameHps(cached.after, next) && cached.suffix === suffix;
+        if (reuse && !VERIFY_ROWS) {
+          suffix = cached.result;
+          continue;
+        }
+        const charge = reuse ? unmetered : spend;
+        const build = () => {
+          const allow = bounds(rec, step, k);
+          if (token != null && !allow) return null;
+          const M = rec.hpTable[KEY_HP[k]];
+          const later = new Set(hpList(next));
+          // Check every incoming row, including those with no allowed exits.
+          const starts = hpList(before);
+          if (!charge(starts.length + later.size)) return null;
+          const result = j === 0 ? new Set() : new Map();
+          for (const h of starts) {
+            if (change.same) {
+              const labels = suffix.get(h);
+              if (labels && sameHp(change, M, h, k, later, allow)) result.set(h, labels);
+              continue;
+            }
+            const packs = change.table.get(gk * HP_BITS + h);
+            if (!packs || !charge(packs.length)) return null;
+            let labels;
+            const tails = j > 0 && suffix ? new Set() : null;
+            let covered = true;
+            visitRow(step, k, gk, h, later, allow, (h2, v, si, amount, dealt) => {
+              if (!covered) return;
+              if (tails) {
+                const tail = suffix.get(h2);
+                if (tail) tails.add(tail);
+                return;
+              }
+              const d = amountOf(change, si, amount, dealt);
+              if (!Number.isInteger(d) || d < 0 || d >= HP_BITS) { covered = false; return; }
+              const label = d * SPAN + v;
+              if (!suffix) {
+                if (wanted && !wanted.last.has(label)) return;
+                labels ||= new Map();
+                if (!labels.has(v)) labels.set(v, new Set());
+                labels.get(v).add(d);
+                return;
+              }
+              const tail = suffix.get(h2)?.get(v);
+              const want = wanted?.first.get(label);
+              if (!tail || (wanted && !want)) return;
+              const amounts = want && want.size < tail.size ? want : tail;
+              const other = amounts === tail ? want : tail;
+              if (!charge(amounts.size)) { covered = false; return; }
+              for (const last of amounts) if (!other || other.has(last)) result.add(label * HP_BITS + last);
+            });
+            if (!covered) return null;
+            if (tails?.size) {
+              labels = mergeTails(tails, charge);
+              if (!labels) return null;
+            }
+            if (labels) result.set(h, labels);
+          }
+          return result;
+        };
+        const result = build();
+        if (reuse && !sameResult(result, cached.result)) {
+          throw new Error(`grouped carried HP window differs for ${rec.id}, history entry ${first + j}, key ${k}`);
+        }
+        if (!result) return null;
+        groups[j][gk] = { before, after: next, suffix, result: reuse ? cached.result : result };
+        suffix = groups[j][gk].result;
+      }
+      return suffix;
+    };
+  };
+
+  const joinCarried = (rec, victim, first, last, firstHit, lastHit, via) => {
+    count('carried joins tried');
+    const wanted = { first: new Map(), last: new Set() };
+    const hitPairs = amountPairsOf(victim, firstHit, lastHit, (c, si, amount) => amount);
+    const sourcePairs = amountPairsOf(rec, first, last, (c, si, amount, dealt) => carriedAmount(c, si, dealt), wanted);
+    if (!sourcePairs || !hitPairs) return;
+
+    // The defender's fixed key admits few damage pairs. Ask the attacker's
+    // much wider recoil or drain rows only about pairs some defender can take.
+    const pending = new Map();
+    const rows = new Map();
+    for (const k of victim.chain.keys()) {
+      const pairs = hitPairs(k);
+      if (carriedWork < 0) return;
+      if (!pairs) continue;
+      if (!rows.has(pairs)) {
+        // The two linear scans of each defender row share one charge.
+        if (!spend(pairs.size)) return;
+        for (const pair of pairs) {
+          const label = Math.floor(pair / HP_BITS);
+          const d = pair % HP_BITS;
+          if (!wanted.first.has(label)) wanted.first.set(label, new Set());
+          wanted.first.get(label).add(d);
+          wanted.last.add(d * SPAN + label % SPAN);
+        }
+        rows.set(pairs, new Float64Array(SPAN));
+      }
+      pending.set(k, rows.get(pairs));
+    }
+    if (!wanted.first.size) return;
+
+    // The defender's key stays fixed. On the attacker, union over the other
+    // key dimensions. An unread key leaves its entire HP bucket open.
+    const source = new Map();
+    const seen = Array.from({ length: SPAN }, () => new Set());
+    let unknown = 0;
+    for (const k of rec.chain.keys()) {
+      if (!spend(1)) return;
+      const hp = KEY_HP[k];
+      if (maskHas(unknown, hp)) continue;
+      const pairs = sourcePairs(k);
+      if (carriedWork < 0) return;
+      if (!pairs) {
+        unknown = maskOr(unknown, maskBit(hp));
+        continue;
+      }
+      if (seen[hp].has(pairs)) continue;
+      seen[hp].add(pairs);
+      if (!spend(pairs.size)) return;
+      for (const pair of pairs) source.set(pair, maskOr(source.get(pair) || 0, maskBit(hp)));
+    }
+    if (!seen.some((sets, hp) => sets.size && !maskHas(unknown, hp))) return;
+    for (const [pairs, row] of rows) {
+      row.fill(unknown);
+      for (const pair of pairs) {
+        const hp = source.get(pair);
+        if (!hp) continue;
+        const v = Math.floor(pair / HP_BITS) % SPAN;
+        row[v] = maskOr(row[v], hp);
+      }
+    }
+    // Publish only after the join finishes within its budget.
+    const link = linkOf(idOf(via, via.stat, victim));
+    for (const [k, row] of pending) savePairs(link, 'hp', k, row);
+    count('carried joins published');
+  };
+
+  // Drain and single-hit totals link an amount on the victim to the HP of
+  // the user. An HP bucket needs every live key covered to rule out an amount.
+  const carried = new Map();
+  const hitOwners = new Map();
+  if (verifiedAll) for (const rec of recs) {
+    if (!rec.chain) continue;
+    for (const [i, { change }] of rec.history.entries()) {
+      if (change.dealtBy) hitOwners.set(change, { rec, i });
+    }
+  }
+  if (verifiedAll) for (const rec of recs) {
+    if (!rec.chain) continue;
+    const earlier = new Map();
+    for (const [i, { change, token, survived }] of rec.history.entries()) {
+      if (token == null || survived || !change.table || !exactHpChange(change)
+        || change.via?.rec !== rec || change.via.dim) continue;
+      const singleTotal = change.totals && change.hits?.length === 1 && change.perA && !change.spanVictim;
+      const hit = change.dealtOf ? change.victim : singleTotal ? change.hits[0] : null;
+      const owner = hitOwners.get(hit);
+      const victim = change.dealtOf ? change.hurt : owner?.rec;
+      // The hit's history owner is used for totals, whose `dealtBy` is the user.
+      if (!hit?.table || hit.dealtOf || !exactHpChange(hit)
+        || hit.via?.rec !== rec || hit.via.dim || hit.via.stat !== change.via.stat
+        || !victim?.chain || victim === rec) continue;
+      const byAmount = new Map();
+      const seen = new Uint16Array(SPAN);
+      const indexed = Array.from({ length: SPAN }, () => new Set());
+      read(rec, i, (k, row) => { if (row.amountCovered) seen[KEY_HP[k]]++; }, {
+        onAmount(k, amounts) {
+          const hp = KEY_HP[k];
+          if (indexed[hp].has(amounts)) return;
+          indexed[hp].add(amounts);
+          const bit = maskBit(hp);
+          for (const amount of amounts) byAmount.set(amount, maskOr(byAmount.get(amount) || 0, bit));
+        },
+      });
+      if (!byAmount.size) continue;
+      let unknown = 0;
+      for (const k of rec.chain.keys()) {
+        const hp = KEY_HP[k];
+        if (seen[hp]) seen[hp]--;
+        else unknown = maskOr(unknown, maskBit(hp));
+      }
+      if (!carried.has(hit)) carried.set(hit, []);
+      carried.get(hit).push({ byAmount, unknown });
+      if (carriedWork <= 0 || owner?.rec !== victim || !FLAT.includes(change.via.stat)
+        || !directJointHit(victim.history[owner.i])) continue;
+      const id = idOf(change.via, change.via.stat, victim);
+      const prev = earlier.get(id);
+      if (prev?.hit === owner.i) continue;
+      earlier.set(id, { i, hit: owner.i });
+      if (prev && prev.hit < owner.i && i - prev.i <= MAX_WINDOW + 1 && owner.i - prev.hit <= MAX_WINDOW + 1
+        && rec.history[prev.i].seq < victim.history[owner.i].seq) {
+        joinCarried(rec, victim, prev.i, i, prev.hit, owner.i, change.via);
+      }
+    }
+  }
+
+  const sourceHpOf = (rec, { change, survived }) => {
+    const S = change.dealtBy;
+    if (!verifiedAll || survived || !exactHpChange(change) || !change.sourceStates?.length
+      || S !== change.via.rec || S === rec || change.via.dim || !FLAT.includes(change.via.stat)
+      || !S.chain || change.sourceStates[0]?.[0] == null) return null;
+    const gate = change.sourceGate;
+    const pre = gate && S.history.find(e => e.change === gate)?.pre;
+    if (!pre) return null;
+    const hpByMax = new Map();
+    for (const k of S.chain.keys()) {
+      if (!pre.has(k)) return null;
+      const hp = KEY_HP[k];
+      const M = S.hpTable[hp];
+      hpByMax.set(M, maskOr(hpByMax.get(M) || 0, maskBit(hp)));
+    }
+    const masks = new Float64Array(change.sourceStates.length);
+    for (let si = 0; si < masks.length; si++) {
+      const members = change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]];
+      if (!members?.length || members.some(m => m?.[0] == null)) return null;
+      for (const [M] of members) masks[si] = maskOr(masks[si], hpByMax.get(M) || 0);
+    }
+    return masks;
+  };
+
+  const firstValue = mask => low(mask) ? 31 - Math.clz32(low(mask) & -low(mask)) : 32;
+  const minimums = new WeakMap();
+  const extraMinimum = pair => {
+    if (minimums.has(pair)) return minimums.get(pair);
+    let a = SPAN, b = SPAN, sum = 2 * SPAN;
+    for (let v = 0; v < SPAN; v++) {
+      if (!pair[v]) continue;
+      const w = firstValue(pair[v]);
+      a = Math.min(a, v);
+      b = Math.min(b, w);
+      sum = Math.min(sum, v + w);
+    }
+    const minimum = sum > a + b ? sum : 0;
+    minimums.set(pair, minimum);
+    return minimum;
+  };
+
+  for (const rec of recs) {
+    if (!rec.chain) continue;
+    let windows = [];
+    const attacks = rec.history.map(entry => verifiedAll && directJointHit(entry) ? entry.change.via.rec : null);
+    for (let i = rec.history.length - 1; i >= 0; i--) {
+      const entry = rec.history[i];
+      const { change, token, survived } = entry;
+      const via = change.via;
+      const stat = jointStat(via);
+      let newWindow = null;
+      if (token != null && change.table && !change.band && via && via.rec !== rec
+        && (via.dim ? verifiedAll && exactHpChange(change) && (stat === 'hp' || KEY_DIM[stat]) : FLAT.includes(stat))) {
+        const windowsHere = attacks[i] ? windows.filter(w => w.attacker === via.rec) : empty;
+        let earliest = i;
+        for (let j = i - 1; attacks[i] && j >= Math.max(0, i - MAX_WINDOW - 1); j--) {
+          if (attacks[j] === via.rec) earliest = j;
+        }
+        if (earliest !== i) newWindow = { attacker: via.rec, stat, starts: [], earliest };
+        const id = idOf(via, stat, rec);
+        const hpId = idOf(via, 'hp', rec);
+        const lookups = survived ? [] : carried.get(change) || [];
+        const extras = sourceExtrasOf(entry);
+        const cross = defenderExtrasOf(rec, entry);
+        const crossRows = cross && new Map();
+        read(rec, i, (k, { mask, hpMask, hpPairs, pairs, extraPairs, crossMasks }) => {
+          const link = linkOf(id);
+          save(link, k, mask);
+          if (hpPairs) {
+            save(linkOf(hpId), k, hpMask);
+            savePairs(link, 'hp', k, hpPairs);
+          }
+          for (let j = 0; j < extraPairs.length; j++) savePairs(link, extras[j].stat, k, extraPairs[j]);
+          if (crossMasks) {
+            let keys = crossRows.get(crossMasks);
+            if (!keys && spendCross(1)) crossRows.set(crossMasks, keys = []);
+            if (keys) keys.push(k);
+          }
+          for (const [j, pair] of pairs.entries()) {
+            if (!pair) continue;
+            const other = windowsHere[j].stat;
+            savePairs(link, other, k, pair);
+            const minimum = extraMinimum(pair);
+            if (minimum) {
+              const rows = otherRows(link.sums, other);
+              rows.set(k, Math.max(rows.get(k) || 0, minimum));
+            }
+          }
+        }, { starts: newWindow?.starts, windows: windowsHere, lookups, sourceHp: sourceHpOf(rec, entry), extras, cross });
+        if (crossRows?.size) {
+          const { target, other, otherOnDefender, members } = cross;
+          const grouped = new Map();
+          for (const [masks, keys] of crossRows) {
+            const entries = [];
+            for (let b = 0; b < masks.length; b++) if (masks[b]) entries.push(b, masks[b]);
+            const sig = entries.join(',');
+            if (!grouped.has(sig)) grouped.set(sig, [[], entries]);
+            const [group] = grouped.get(sig);
+            for (const k of keys) group.push(k);
+          }
+          (linkOf(id).crossRows ||= []).push({ target, other, otherOnDefender, members, rows: [...grouped.values()] });
+        }
+      }
+      if (windows.length) windows = windows.filter(w => i > w.earliest)
+        .map(w => ({ ...w, starts: compose(rec, i, w.starts) }))
+        .filter(w => w.starts.length);
+      if (newWindow?.starts.length) windows.unshift(newWindow);
+      if (windows.length > MAX_WINDOW) windows.length = MAX_WINDOW;
+    }
+  }
+
+  if (verifiedAll) for (const { via, holder, masks } of subJoints) {
+    const stat = jointStat(via);
+    if (!stat || (!FLAT.includes(stat) && !KEY_DIM[stat])) continue;
+    const link = linkOf(idOf(via, stat, holder));
+    for (const [k, mask] of masks) if (holder.chain.has(k)) save(link, k, mask);
+  }
+
+  const out = [];
+  for (const [id, { masks, pairs, sums, crossRows }] of links) {
+    if (!masks.size) continue;
+    const [attacker, stat, defender] = id.split('|');
+    const rows = [...masks].map(([k, mask]) => [k, low(mask), +(mask >= WORD)]);
+    const link = { attacker, defender, stat, rows };
+    if (crossRows) link.crossRows = crossRows;
+    if (sums.size) link.minimumTotals = [...sums].map(([other, totals]) => [other, [...totals]]);
+    for (const [other, byKey] of pairs) {
+      const otherMasks = links.get(`${attacker}|${other}|${defender}`)?.masks;
+      const pairRows = [];
+      const encoded = new WeakMap();
+      for (const [k, row] of byKey) {
+        const a = masks.get(k) ?? ALL_VALUES;
+        const b = otherMasks?.get(k) ?? ALL_VALUES;
+        if (!(a && b)) continue;
+        let variants = encoded.get(row);
+        if (!variants) { variants = new Map(); encoded.set(row, variants); }
+        const sig = `${a}|${b}`;
+        if (!variants.has(sig)) {
+          const entries = [];
+          let tighter = false;
+          for (const v of maskValues(a)) {
+            const m = maskAnd(row[v], b);
+            if (m !== b) tighter = true;
+            if (m) entries.push(v, m);
+          }
+          variants.set(sig, tighter ? entries : null);
+        }
+        const entries = variants.get(sig);
+        if (entries) pairRows.push([k, entries]);
+      }
+      if (pairRows.length) (link.pairRows ||= []).push([other, pairRows]);
+    }
+    out.push(link);
+  }
+  return out;
+}
+
 function assertSamePassResult(got, want) {
+  const jointSignatures = result => {
+    const byKey = rows => rows.slice().sort(([a], [b]) => a - b);
+    const byStat = groups => groups?.map(([stat, rows]) => [stat, byKey(rows)]).sort(([a], [b]) => a.localeCompare(b));
+    const links = result.readJoints?.() ?? result.joints;
+    return links && new Map(links.map(j => [
+      `${j.attacker}|${j.stat}|${j.defender}`,
+      JSON.stringify([byKey(j.rows), byStat(j.minimumTotals), byStat(j.pairRows), j.crossRows?.map(({ rows, ...fields }) => ({
+        ...fields, rows: byKey(rows.flatMap(([keys, entries]) => keys.map(k => [k, entries]))),
+      }))]),
+    ]));
+  };
   if (got.recs.length !== want.recs.length) throw new Error(`trace recs length ${got.recs.length} !== ${want.recs.length}`);
+  const gotJoints = jointSignatures(got);
+  const wantJoints = jointSignatures(want);
+  if (!!gotJoints !== !!wantJoints || gotJoints?.size !== wantJoints?.size) {
+    throw new Error(`trace joints mismatch: ${gotJoints?.size} vs ${wantJoints?.size} links`);
+  }
+  for (const [id, rows] of gotJoints || []) {
+    if (rows !== wantJoints.get(id)) throw new Error(`trace joints mismatch on ${id}`);
+  }
   if (leavesNothing(got) && leavesNothing(want)) return;
   for (let i = 0; i < got.recs.length; i++) {
     const a = got.recs[i];
@@ -566,7 +1364,7 @@ const maskSig = (m) => {
  * without starting a Showdown BattleStream. Returns null if any cached display
  * interval is missing, letting the caller fall back to a full pass.
  */
-function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTurn = Infinity }) {
+function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTurn = Infinity, joints = false }) {
   const { recMeta, traceSteps, orders, scaffoldOrders, cutoffSpeeds, checks, cutoff, coupled, reach, hpOnly, unprovedAt, pre: tracePre, prefix: tracePrefix } = trace;
   const recs = recMeta.map((m, idx) => {
     const kn = knowledge.get(m.id);
@@ -2635,11 +3433,14 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
     coupled: outCoupled,
     reach,
     hpOnly,
+    ...snapshotJointResult(joints, recs, trace.prefixVerifiedAll, allowed, viaAliveOf, sourceMaskOf),
   };
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, joints = false }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, joints = false, traceOnly = false }) {
   if (lenient && (exact || record)) throw new Error('a lenient pass is a lookahead: it proves nothing and records nothing');
+  const traceKey = `trace|${channel}|${beforeTurn}`;
+  if (traceOnly && (record || lenient || truth || !cache.has(traceKey) || !cache.has('raw'))) return null;
   const lines = (Array.isArray(inputLog) ? inputLog : String(inputLog).split('\n'))
     .map(l => String(l).trimEnd())
     .filter(l => l.startsWith('>'));
@@ -2647,23 +3448,26 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   if (!pre) { pre = await replayRaw(lines); cache.set('raw', pre); }
   const view = channelView(pre, channel);
   const prefix = verifiedPrefix(view, observed, beforeTurn, lenient);
-  const traceKey = `trace|${channel}|${beforeTurn}`;
-  // A trace has no damage tables, so a pass that records the cross-Pokémon
-  // links cannot be replayed from one.
-  if (!record && !lenient && !truth && !joints) {
+  if (!record && !lenient && !truth) {
     const trace = cache.get(traceKey);
     if (trace && trace.pre === pre && trace.prefixCutoff === prefix.cutoffAt && trace.prefixObserved === prefix.observedLine
-      && isSubsetKnowledge(knowledge, trace.baseKnowledge)) {
-      const replayed = replayEvidenceTrace(trace, { knowledge, cache, exact, beforeTurn });
+      && trace.prefixVerifiedAll === !!prefix.verifiedAll && isSubsetKnowledge(knowledge, trace.baseKnowledge)) {
+      const replayed = replayEvidenceTrace(trace, { knowledge, cache, exact, beforeTurn, joints });
       if (replayed) {
         count('evidence passes replayed from trace');
-        if (!VERIFY_TRACE) return replayed;
-        const full = await evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace: false });
+        // Feedback uses the already recorded trace even under verification.
+        // Ordinary joint passes exercise the full comparison.
+        if (!VERIFY_TRACE || traceOnly) return replayed;
+        const full = await evidencePassFull({
+          lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
+          record, exact, truth, beforeTurn, lenient, recordTrace: false, joints,
+        });
         assertSamePassResult(replayed, full);
         return replayed;
       }
     }
   }
+  if (traceOnly) return null;
   const recordTrace = !lenient && !truth && !cache.has(traceKey);
   return evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints });
 }
@@ -2941,6 +3745,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const subGates = new Map();
   const subTracks = new WeakMap();
   const allSubTracks = [];
+  const subJoints = [];
   let subHit = null;
   const damageContext = new Map();
   const healContext = new Map();
@@ -3768,7 +4573,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const undoPatch = patchAll([sp, tp]);
       const DONE = {};
+      const RNG = {};
       let got = null;
+      const origPrngRandom = battle.prng.random;
+      const undoRng = override(battle.prng, 'random', function (...args) {
+        if (calculating) throw RNG;
+        return origPrngRandom.apply(this, args);
+      });
       const origRunEvent = battle.runEvent;
       const undoRun = override(battle, 'runEvent', function (eventid, ...args) {
         const res = origRunEvent.call(this, eventid, ...args);
@@ -3794,9 +4605,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         return `early|${out}`;
       } catch (e) {
         if (e === DONE) return got;
+        if (e === RNG) return 'rng';
         throw e;
       } finally {
         undoRun();
+        undoRng();
         undoPatch();
         restoreItems(hit.items);
       }
@@ -3872,6 +4685,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const undo = [];
       let pastBp = false;
       let sawBp = false;
+      let dryExtraDraw = false;
+      const origPrngRandom = battle.prng.random;
+      undo.push(override(battle.prng, 'random', function (from, to) {
+        if (calculating && st.dry && !(from === ROLLS && to === undefined)) dryExtraDraw = true;
+        return origPrngRandom.call(this, from, to);
+      }));
       const origHitGetDamage = hit.getDamage;
       undo.push(override(hit, 'getDamage', function (s, t, m, sup) {
         const un = wrapBp(m, () => stage, v => { stage = v; });
@@ -4089,7 +4908,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const backBlocked = back.size > 0 && !backSets;
       const bpOnly = supported && !carried && !back.size && extras.length === 2 && !targetHp && !sourceHp
         && sawBp && !clone.damageCallback && !clone.ohko && !clone.damage
-        && !draws.some(d => d.from !== ROLLS)
+        && !dryExtraDraw && draws.filter(d => d.from === ROLLS).length <= 1
         && extraVars.every(x => !x.postBp)
         && (!offVar || !offVar.preBp)
         && dims.every(x => !x.preBp);
@@ -4194,17 +5013,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }));
     if ((hit.bpOnly || groupStats) && rawStates.length) {
       const groups = new Map();
+      let ok = true;
       for (const tup of rawStates) {
         const sig = groupStats ? `stats|${extraStats.map(({ dep, cols }) => dep.at(...cols.map(c => tup[c]))).join(':')}`
           : memo(`bp|${ord}|${tup[2]}|${tup[3]}${passKey}`, () => bpSignature(hit, tup));
+        if (!groupStats && !String(sig).startsWith('bp|')) { ok = false; break; }
         let g = groups.get(sig);
         if (!g) { g = { rep: tup, sig, members: [] }; groups.set(sig, g); }
         g.members.push(tup);
       }
-      const list = [...groups.values()];
-      hit.sStates = list.map(g => g.rep);
-      hit.sMembers = list.map(g => g.members);
-      hit.sKeys = list.map(g => g.sig);
+      if (ok) {
+        const list = [...groups.values()];
+        hit.sStates = list.map(g => g.rep);
+        hit.sMembers = list.map(g => g.members);
+        hit.sKeys = list.map(g => g.sig);
+      } else {
+        hit.bpOnly = false;
+        hit.sStates = rawStates;
+      }
     } else {
       hit.sStates = rawStates.length ? rawStates : [null];
     }
@@ -6490,16 +7316,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * only if some candidate reached the display through it.
    */
   /**
-   * Whether a key survives a change that allows only some values of one key
-   * dimension (`allowDims`), or only some combinations of its Defence and
-   * Special Defence (`allowGrid`: `ok` indexed by the values of `dims`).
-   */
-  const gridAt = (grid, k) => grid.dims.reduce((x, s) => x * SPAN + KEY_DIM[s][k], 0);
-  const dimAllowed = (change, k) => (!change.allowDims || change.allowDims.values.has(KEY_DIM[change.allowDims.dim][k]))
-    && (!change.allowGrid || change.allowGrid.ok[gridAt(change.allowGrid, k)] === 1);
-  const keyGroup = (change, k) => (change.byKey ? k : KEY_HP[k] * SPAN + (change.dim ? KEY_DIM[change.dim][k] : 0));
-
-  /**
    * The flat stat a change reads of the very Pokemon it moves - its own Attack
    * in its recoil, its drain, a Foul Play on it or its confusion self-hit - or
    * null. Such a change says which values of that stat go with which key.
@@ -6539,9 +7355,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   function apply(rec, change, token, survived = false) {
     if (traceable && !change._fromSourceOk) {
+      // Key-specific rows and closures other than reconstructed totals need
+      // their original pass. Source gates are rebuilt from their hit's tags.
       if (change.byKey || change.perKey || change.pair || change.backMasks || change.maker
         || change.allowDims || change.allowGrid || change.subTrack
-        || (change.after && !change._traceTotal)
+        || ((change.after || change.allowedTags) && !change._traceTotal)
         || (change.sourceStates && (change.extras || []).some(ex => ex.owner === rec.id && FLAT.includes(ex.stat)))) {
         noTrace();
       } else {
@@ -10434,7 +11252,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * sequence of Substitute remainders starts at `hold`, stays positive after
    * every hit that held and reaches the final hit's outcome.
    */
-  function subBackward(cutRecs) {
+  function subBackward(cutRecs, keepLinks) {
     let moved = false;
     for (const track of allSubTracks) {
       if (track.steps.length < 2) continue;
@@ -10470,17 +11288,38 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           pairCache: new Map(),
         };
       });
+      // Reuse a mask for keys with the same initial remainder and the same
+      // damage rows. Key-specific HP reads and ties use the ordinary walk.
+      let joint;
+      if (keepLinks && !T.unpinned && steps.every(({ hit, change, histIndex }, q) => !hit.targetHp && !change.uncertain
+        && !change.unpinned && T.history[histIndex]?.change === change && !meta[q].heldTie && !meta[q].heldExtra)) {
+        const ids = steps.map(({ change: { via } }) => via && via.rec !== T && !via.rec.unpinned ? `${via.rec.id}|${jointStat(via)}` : null);
+        const repeated = ids.find((id, q) => id && ids.indexOf(id) !== q);
+        if (repeated) {
+          const first = ids.indexOf(repeated);
+          const live = maskOf(meta[first].viaAllow);
+          const tracked = ids.map(id => id === repeated);
+          const covered = steps.reduce((mask, { hit }, q) => tracked[q]
+            ? maskAnd(mask, hit.aVals.reduce((values, v) => maskOr(values, maskBit(v)), 0)) : mask, live);
+          if (covered) joint = { via: steps[first].change.via, live, unread: live - covered, tracked, masks: new Map() };
+        }
+      }
+      const jointCache = joint ? new Map() : null;
+      const def = joint && track.dims.has('def') ? KEY_DIM.def : null;
+      const spd = joint && track.dims.has('spd') ? KEY_DIM.spd : null;
+      let jointWork = MAX_SUB_JOINT_WORK;
       const stepPairs = (q, k, hp) => {
         const st = steps[q];
         const { hit } = st;
         const info = meta[q];
         const d = KEY_DIM[hit.def][k];
         const hs = hit.targetHp ? (T.history[st.histIndex]?.pre.get(k) || []) : [null];
-        if (!hs.length) return [];
+        if (!hs.length) return { pairs: [], covered: false };
         const ck = !hit.targetHp && !info.heldTie && !info.heldExtra ? d : null;
         if (ck !== null && info.pairCache.has(ck)) return info.pairCache.get(ck);
         const out = [];
         const seen = new Set();
+        let covered = true;
         for (const a of hit.aVals) {
           if (info.viaAllow && !info.viaAllow[a]) continue;
           if (info.heldTie && !tieHas(info.heldTie, k, a)) continue;
@@ -10489,7 +11328,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (info.heldExtra && !info.siExtraVals[si].some(ev => tieHas(info.heldExtra, k, ev))) continue;
             for (const h of hs) {
               const row = hit.rowAt(a, d, hit.targetHp ? hp : null, h, si);
-              if (!row) continue;
+              if (!row) { covered = false; continue; }
               for (const value of row) {
                 const x = subDmgOf(value);
                 const key = a * HP_BITS + (x === null ? HP_BITS - 1 : Math.min(HP_BITS - 2, x));
@@ -10500,8 +11339,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
         }
-        if (ck !== null) info.pairCache.set(ck, out);
-        return out;
+        const result = { pairs: out, covered };
+        if (ck !== null) info.pairCache.set(ck, result);
+        return result;
       };
       for (const k of [...T.chain.keys()]) {
         const hp = KEY_HP[k];
@@ -10510,9 +11350,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const reach = new Array(m);
         reach[0] = [s0];
         const pairsAt = new Array(m);
+        let covered = true;
         let dead = false;
         for (let q = 0; q < m; q++) {
-          const pairs = stepPairs(q, k, hp);
+          const row = stepPairs(q, k, hp);
+          const pairs = row.pairs;
+          covered &&= row.covered;
           pairsAt[q] = pairs;
           if (q < m - 1) {
             const prev = reach[q];
@@ -10539,6 +11382,26 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           cutRecs.add(T);
           moved = true;
           continue;
+        }
+        if (joint && covered) {
+          const key = (s0 * SPAN + (def?.[k] ?? 0)) * SPAN + (spd?.[k] ?? 0);
+          let mask = jointCache.get(key);
+          if (mask === undefined && jointWork > 0) {
+            const groupedAt = pairsAt.map((pairs, q) => {
+              const byDamage = new Map();
+              for (const [v, damage] of pairs) {
+                const d = damage ?? 0;
+                byDamage.set(d, joint.tracked[q] ? maskOr(byDamage.get(d) || 0, maskBit(v)) : ALL_VALUES);
+              }
+              return [...byDamage];
+            });
+            jointWork -= groupedAt.reduce((cost, pairs, q) => cost + pairs.length * reach[q].length, 0);
+            if (jointWork >= 0) {
+              mask = maskOr(joint.unread, repeatedSubSupport(groupedAt, reach, steps[m - 1].broke, s0));
+              jointCache.set(key, mask);
+            }
+          }
+          if (mask !== undefined && mask !== joint.live) joint.masks.set(k, mask);
         }
         let needBefore = new Uint8Array(s0 + 1);
         {
@@ -10572,6 +11435,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         }
       }
+      if (joint?.masks.size) subJoints.push({ via: joint.via, holder: T, masks: joint.masks });
       for (let q = 0; q < m; q++) {
         if (meta[q].okVia && narrowVia(steps[q].change.via, meta[q].okVia)) moved = true;
       }
@@ -10591,7 +11455,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     for (let pass = 0; pass < 16; pass++) {
       if (pass > 0) pruneForward();
       const cutRecs = new Set();
-      const subMoved = subBackward(cutRecs);
+      const subMoved = subBackward(cutRecs, pass === 0 && keepJoints && prefix.verifiedAll);
       const { moved, diedMidway } = backward();
       for (const rec of recs) {
         if (!rec.chain) continue;
@@ -11070,6 +11934,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return {
         pre: preRaw,
         prefix: prefixObj,
+        prefixVerifiedAll: !!prefixObj.verifiedAll,
         prefixCutoff: prefixObj.cutoffAt,
         prefixObserved: prefixObj.observedLine,
         unprovedAt,
@@ -11085,88 +11950,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         reach: out.reach,
         hpOnly: out.hpOnly,
       };
-    },
-    // Which attacker values still reach each defender key, read off the tables
-    // the walk already filtered. A key the scan never connects is left out,
-    // not marked impossible: a missed row must not remove a spread.
-    snapshotJoints() {
-      if (!keepJoints) return [];
-      const hpList = (hs) => {
-        if (!hs) return [];
-        if (hs instanceof Map) return [...hs.keys()];
-        if (typeof hs.length === 'number') return hs;
-        return [];
-      };
-      const acc = new Map();
-      for (const rec of recs) {
-        if (!rec.chain || !rec.history?.length) continue;
-        for (let i = 0; i < rec.history.length; i++) {
-          const { change, token, survived, pre } = rec.history[i];
-          if (token == null || !change?.table || !change.via || change.via.rec === rec || change.via.dim || change.band) continue;
-          const stat = change.via.stat;
-          if (!stat || !FLAT.includes(stat)) continue;
-          const id = `${change.via.rec.id}|${stat}|${rec.id}`;
-          let masks = acc.get(id);
-          if (!masks) { masks = new Map(); acc.set(id, masks); }
-          const after = i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
-          if (!after?.get || !pre) continue;
-          const viaOk = viaAliveOf(change.via);
-          const siOk = sourceMaskOf(change);
-          const validTags = change.allowedTags ? change.allowedTags() : null;
-          for (const [k, hs] of pre) {
-            if (!rec.chain.has(k)) continue;
-            const later = new Set(hpList(after.get(k)));
-            if (!later.size) continue;
-            const gk = keyGroup(change, k);
-            const hp = KEY_HP[k];
-            const M = maxHp(rec, hp);
-            // The printed percentage. A landing outside it did not produce the line.
-            const allow = token != null ? allowed(rec, M, token, survived) : null;
-            if (token != null && !allow) continue;
-            let lo = 0;
-            let hi = 0;
-            let any = false;
-            for (const h of hpList(hs)) {
-              const g = gk * HP_BITS + h;
-              const pairs = change.table.get(g);
-              if (!pairs) continue;
-              const fatal = survived ? change.lethal?.get(g) : null;
-              const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
-              const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
-              for (let j = 0; j < pairs.length; j++) {
-                if (fatal && !fatal[j]) continue;
-                const packed = pairs[j];
-                const h2 = fatal ? 1 : packed % HP_BITS;
-                if (allow && (h2 < allow[0] || h2 > allow[1])) continue;
-                if (!later.has(h2)) continue;
-                const tag = Math.floor(packed / HP_BITS);
-                const v = tag % SPAN;
-                const si = Math.floor(tag / SPAN);
-                if (viaOk && !viaOk[v]) continue;
-                if (amounts && change.victim?.dealtOk && !change.victim.dealtOk.has(v * HP_BITS + amounts[j])) continue;
-                if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + (h - h2))) continue;
-                if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
-                if (validTags && !validTags.has(tag)) continue;
-                if (siOk && !siOk[si]) continue;
-                if (v < 32) lo |= 1 << v;
-                else hi = 1;
-                any = true;
-              }
-            }
-            if (!any) continue;
-            const prev = masks.get(k);
-            masks.set(k, prev ? [(prev[0] & lo) >>> 0, prev[1] & hi] : [lo >>> 0, hi]);
-          }
-        }
-      }
-      const out = [];
-      for (const [id, masks] of acc) {
-        const [attacker, stat, defender] = id.split('|');
-        const rows = [];
-        for (const [k, [lo, hi]] of masks) rows.push([k, lo >>> 0, hi & 1]);
-        if (rows.length) out.push({ attacker, defender, stat, rows });
-      }
-      return out;
     },
     finish() {
       sync();
@@ -11224,7 +12007,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         events: events.map(e => ({ ...e, ...unmark(e.what) })),
         checks: checks.map(c => ({ ...c, ...unmark(c.what) })),
         cutoff: prefix.cutoffAt === Infinity ? null : { turn: prefix.turn, observed: prefix.observedLine },
-        ...(keepJoints ? { joints: this.snapshotJoints() } : {}),
+        ...snapshotJointResult(keepJoints, recs, prefix.verifiedAll, allowed, viaAliveOf, sourceMaskOf, subJoints),
       };
     },
   };
