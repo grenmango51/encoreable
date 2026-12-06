@@ -238,7 +238,7 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
   const sound = allowed(played[0]) && (!inf.complete || allowed(played[1])) && !counterexamples.length;
   const before = new Map([...inferred].map(pid => [pid, spreadsLeft(inf.knowledge.get(pid))]));
   const copy = cloneKnowledge(inf.knowledge);
-  const removed = sound ? applyJoints(copy, index) : 0;
+  const removed = sound ? applyJoints(copy, index, inf.orders) : 0;
   const realKept = allowed(played[0]) && [...inferred].every(pid => containsSpread(copy.get(pid), real.get(pid), real.get(pid).nature));
   const pokemon = [...inferred].map(pid => {
     const p = inf.pokemon.find(x => x.id === pid);

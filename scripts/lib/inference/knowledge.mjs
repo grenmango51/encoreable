@@ -1271,6 +1271,7 @@ export function containsSpread(kn, evs, nature = null) {
     return false;
   }
   const e = fullEvs(evs);
+  if (!STAT_IDS.every(x => Number.isInteger(e[x]) && e[x] >= 0 && e[x] < SPAN)) return false;
   const sum = STAT_IDS.reduce((t, x) => t + e[x], 0);
   if (kn.spent ? sum !== BUDGET : sum > BUDGET) return false;
   const k = keyOf(e.hp, e.def, e.spd);

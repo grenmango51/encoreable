@@ -831,6 +831,27 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   });
 }
 
+const orderKey = o => `${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.turn}|${o.tf}|${o.ts}`;
+
+function commonOrders(first = [], other = []) {
+  if (!first.length || !other.length) return [];
+  const natureKey = tables => Object.keys(tables || {}).sort().map(n => `${n}:${tables[n]}`).join(';');
+  const key = o => `${orderKey(o)}|${natureKey(o.tfByNature)}|${natureKey(o.tsByNature)}`;
+  const proved = new Set(other.map(key));
+  return first.filter(o => proved.has(key(o)));
+}
+
+function settleJointSupport(knowledge, joints, orders) {
+  const index = indexJoints(joints);
+  for (let n = 0; n < 8; n++) {
+    const cut = index.length && applyJoints(knowledge, index, orders);
+    const ordered = orderSpeeds(knowledge, orders);
+    let budget = false;
+    for (const kn of knowledge.values()) budget = tighten(kn) || budget;
+    if (!cut && !ordered && !budget) break;
+  }
+}
+
 /**
  * Infer the Stat Points of every side marked unknown from a replay.
  *
@@ -1051,6 +1072,10 @@ async function inferOnce({
   const settleOnce = async (inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient, onePass) => {
     const counts = () => new Map([...knowledge].map(([id, kn]) => [id, spreadsLeft(kn)]));
     let readJoints = null;
+    const passOrdersRead = new Map();
+    const keepOrders = pass => {
+      for (const o of pass.orders || []) passOrdersRead.set(orderKey(o), o);
+    };
     const initial = record ? counts() : null;
     let first = null;
     let afterFirst = null;
@@ -1113,6 +1138,7 @@ async function inferOnce({
           readJoints = pass.readJoints;
           delete pass.readJoints;
         }
+        keepOrders(pass);
         passes++;
         work.passes++;
         let moved = false;
@@ -1164,6 +1190,8 @@ async function inferOnce({
           }))];
         })) : null;
         const basePass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: needRecord, beforeTurn, lenient });
+        // A nature subpass proves its orders only under that nature.
+        keepOrders(basePass);
         passes++;
         work.passes++;
         let baseMoved = false;
@@ -1392,7 +1420,7 @@ async function inferOnce({
     }
     return {
       events: first.events,
-      orders: first.orders || [],
+      orders: [...passOrdersRead.values()],
       checks: first.checks,
       cutoff: first.cutoff,
       scaffoldOrders: first.scaffoldOrders || [],
@@ -3754,6 +3782,7 @@ async function inferOnce({
       const plainImpossible = [...knowledge.values()].some(kn => !kn.known && emptied(kn));
       if (plainValid && !plainImpossible) {
         other.joints = [];
+        other.orders = commonOrders(other.orders, [...orders.values()]);
         for (const p of other.pokemon) {
           if (p.known) continue;
           const okn = other.knowledge.get(p.id);
@@ -3780,23 +3809,14 @@ async function inferOnce({
   const result = await settle(built.inputLog, final, new Map(), true, false, [], Infinity, 'final');
   const finalOrders = [...new Map(
     [...orders.values(), ...(result.orders || [])]
-      .map(o => [`${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.turn}|${o.tf}|${o.ts}`, o]),
+      .map(o => [orderKey(o), o]),
   ).values()];
   orderSpeeds(final, finalOrders);
   for (const kn of final.values()) tighten(kn);
   // The links were read before this speed and budget cut. A spread whose only
   // partner that cut removed is gone, and a speed or budget cut that follows
   // can remove the next one, until none of the three still moves.
-  if (wantJoints && result.joints?.length) {
-    const index = indexJoints(result.joints);
-    for (let n = 0; n < 8; n++) {
-      const cut = applyJoints(final, index);
-      const ordered = orderSpeeds(final, finalOrders);
-      let budget = false;
-      for (const kn of final.values()) budget = tighten(kn) || budget;
-      if (!cut && !ordered && !budget) break;
-    }
-  }
+  if (wantJoints && result.joints?.length) settleJointSupport(final, result.joints, finalOrders);
 
   const pokemon = [];
   for (const [s, team] of sets.entries()) {
@@ -3885,6 +3905,7 @@ async function inferOnce({
   ahead?.cancel();
   const kept = starts.find(r => r.complete) || plain;
   if (kept === plain) await resolvePlainChecks(plain);
+  let narrowed = false;
   for (const partner of starts) {
     if (partner === kept) continue;
     for (const p of kept.pokemon) {
@@ -3892,8 +3913,14 @@ async function inferOnce({
       const kn = kept.knowledge.get(p.id);
       const other = partner.knowledge.get(p.id);
       if (!kn || !other) continue;
-      intersectKnowledge(kn, maskKeys(other.keys), other.dom, other.ties, other.natures);
-      tighten(kn);
+      narrowed = intersectKnowledge(kn, maskKeys(other.keys), other.dom, other.ties, other.natures) || narrowed;
+    }
+  }
+  if (narrowed) {
+    settleJointSupport(kept.knowledge, kept.joints, kept.orders);
+    for (const p of kept.pokemon) {
+      if (p.known) continue;
+      const kn = kept.knowledge.get(p.id);
       Object.assign(p, summarise(kn), { contains: (evs, nature = null) => containsSpread(kn, evs, nature) });
     }
   }
@@ -3990,7 +4017,8 @@ async function inferOnce({
     const unsettled = unsettledDisguises(formatid, packed, channel, observed, guessed).filter(x => !base.includes(x.at));
     const open = [...chosen, ...unsettled.map(x => x.at)];
     let seeded = !stays.valid || stays.valid(base);
-    const merge = (from, sides, spare = null) => {
+    const merge = (from, sides, fromOrders = [], spare = null) => {
+      res.orders = seeded ? commonOrders(res.orders, fromOrders) : fromOrders.slice();
       if (!seeded) {
         for (const s of sides) {
           if (known[s]) continue;
@@ -4040,8 +4068,7 @@ async function inferOnce({
         const other = late() ? null : await read(ats);
         const otherImpossible = other && [...other.knowledge.values()].some(kn => !kn.known && emptied(kn));
         if (!otherImpossible) {
-          merge(other ? other.knowledge : blank, [0, 1]);
-          if (other?.orders?.length) res.orders = [...(res.orders || []), ...other.orders];
+          merge(other ? other.knowledge : blank, [0, 1], other?.orders);
         }
         if (other?.complete && !res.complete) {
           Object.assign(res, { complete: true, built: other.built, sets: other.sets, picks: other.picks, stop: other.stop });
