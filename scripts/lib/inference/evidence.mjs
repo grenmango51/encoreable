@@ -499,7 +499,7 @@ function snapshotJointResult(joints, recs, verifiedAll, allowed, viaAliveOf, sou
 }
 
 const MAX_WINDOW = 4;
-const MAX_SUB_JOINT_WORK = 100_000;
+const MAX_SUB_JOINT_WORK = 400_000;
 const hpList = hs => hs instanceof Map ? [...hs.keys()] : hs || [];
 const exactHpChange = c => !c.band && !c.uncertain && !c.unpinned && !c.subTrack;
 const jointStat = via => via?.dim || via?.stat;
@@ -507,14 +507,13 @@ const directJointHit = ({ change: c, token, survived }) => token != null && !sur
   && !c.byKey && !c.noDealt && !c.dealtOf && !c.sourceStates && exactHpChange(c);
 
 // Every remainder carries the values that can reach the last observed outcome.
-function repeatedSubSupport(pairsAt, reach, tracked, broke, s0) {
+function repeatedSubSupport(groupedAt, reach, broke, s0) {
   let support = null;
-  for (let q = pairsAt.length - 1; q >= 0; q--) {
+  for (let q = groupedAt.length - 1; q >= 0; q--) {
     const before = new Float64Array(s0 + 1);
-    for (const [v, damage] of pairsAt[q]) {
-      const values = tracked[q] ? maskBit(v) : ALL_VALUES;
+    for (const [damage, values] of groupedAt[q]) {
       for (const rem of reach[q]) {
-        const after = rem - (damage ?? 0);
+        const after = rem - damage;
         const allowed = support ? (support[after] || 0) : (after <= 0) === broke ? ALL_VALUES : 0;
         before[rem] = maskOr(before[rem], maskAnd(values, allowed));
       }
@@ -4266,7 +4265,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const undoPatch = patchAll([sp, tp]);
       const DONE = {};
+      const RNG = {};
       let got = null;
+      const origPrngRandom = battle.prng.random;
+      const undoRng = override(battle.prng, 'random', function (...args) {
+        if (calculating) throw RNG;
+        return origPrngRandom.apply(this, args);
+      });
       const origRunEvent = battle.runEvent;
       const undoRun = override(battle, 'runEvent', function (eventid, ...args) {
         const res = origRunEvent.call(this, eventid, ...args);
@@ -4292,9 +4297,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         return `early|${out}`;
       } catch (e) {
         if (e === DONE) return got;
+        if (e === RNG) return 'rng';
         throw e;
       } finally {
         undoRun();
+        undoRng();
         undoPatch();
         restoreItems(hit.items);
       }
@@ -4370,6 +4377,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const undo = [];
       let pastBp = false;
       let sawBp = false;
+      let dryExtraDraw = false;
+      const origPrngRandom = battle.prng.random;
+      undo.push(override(battle.prng, 'random', function (from, to) {
+        if (calculating && st.dry && !(from === ROLLS && to === undefined)) dryExtraDraw = true;
+        return origPrngRandom.call(this, from, to);
+      }));
       const origHitGetDamage = hit.getDamage;
       undo.push(override(hit, 'getDamage', function (s, t, m, sup) {
         const un = wrapBp(m, () => stage, v => { stage = v; });
@@ -4587,7 +4600,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const backBlocked = back.size > 0 && !backSets;
       const bpOnly = supported && !carried && !back.size && extras.length === 2 && !targetHp && !sourceHp
         && sawBp && !clone.damageCallback && !clone.ohko && !clone.damage
-        && !draws.some(d => d.from !== ROLLS)
+        && !dryExtraDraw && draws.filter(d => d.from === ROLLS).length <= 1
         && extraVars.every(x => !x.postBp)
         && (!offVar || !offVar.preBp)
         && dims.every(x => !x.preBp);
@@ -4680,16 +4693,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hit.sKeys = null;
     if (hit.bpOnly && rawStates.length) {
       const groups = new Map();
+      let ok = true;
       for (const tup of rawStates) {
         const sig = memo(`bp|${ord}|${tup[2]}|${tup[3]}${passKey}`, () => bpSignature(hit, tup));
+        if (!String(sig).startsWith('bp|')) { ok = false; break; }
         let g = groups.get(sig);
         if (!g) { g = { rep: tup, sig, members: [] }; groups.set(sig, g); }
         g.members.push(tup);
       }
-      const list = [...groups.values()];
-      hit.sStates = list.map(g => g.rep);
-      hit.sMembers = list.map(g => g.members);
-      hit.sKeys = list.map(g => g.sig);
+      if (ok) {
+        const list = [...groups.values()];
+        hit.sStates = list.map(g => g.rep);
+        hit.sMembers = list.map(g => g.members);
+        hit.sKeys = list.map(g => g.sig);
+      } else {
+        hit.bpOnly = false;
+        hit.sStates = rawStates;
+      }
     } else {
       hit.sStates = rawStates.length ? rawStates : [null];
     }
@@ -11047,9 +11067,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const key = (s0 * SPAN + (def?.[k] ?? 0)) * SPAN + (spd?.[k] ?? 0);
           let mask = jointCache.get(key);
           if (mask === undefined && jointWork > 0) {
-            jointWork -= pairsAt.reduce((cost, pairs, q) => cost + pairs.length * reach[q].length, 0);
+            const groupedAt = pairsAt.map((pairs, q) => {
+              const byDamage = new Map();
+              for (const [v, damage] of pairs) {
+                const d = damage ?? 0;
+                byDamage.set(d, joint.tracked[q] ? maskOr(byDamage.get(d) || 0, maskBit(v)) : ALL_VALUES);
+              }
+              return [...byDamage];
+            });
+            jointWork -= groupedAt.reduce((cost, pairs, q) => cost + pairs.length * reach[q].length, 0);
             if (jointWork >= 0) {
-              mask = maskOr(joint.unread, repeatedSubSupport(pairsAt, reach, joint.tracked, steps[m - 1].broke, s0));
+              mask = maskOr(joint.unread, repeatedSubSupport(groupedAt, reach, steps[m - 1].broke, s0));
               jointCache.set(key, mask);
             }
           }
