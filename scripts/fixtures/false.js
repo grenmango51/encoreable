@@ -408,4 +408,108 @@ module.exports.audit = [
     [withEvs(torkoal, { hp: 16, def: 16, spd: 16 }), nightShade], [turn(hit1, idle, idle, hit1), turn(secondHit, idle, idle, hit1)],
     { 'p1:0': { hp: [0, 12, 24, 32], atk: [0, 16, 24, 32], spa: [0, 16, 24, 32] } },
     { drawLimit: 2048, shows: [/^\|-damage\|p1a:.*\|\[from\] Recoil$/, /^\|-heal\|p1a:.*\|\[from\] drain/] }),
+  // The next turn's special hit must start at the exact HP left by another
+  // attacker's physical hit. Neither turn restores the target to full.
+  both('spectator-double-target',
+    [withEvs(moves(dragonite, 'Dragon Claw', 'Roost'), { atk: 25, spe: 16 }),
+      withEvs(moves(goodra, 'Dragon Pulse', 'Protect'), { spa: 24, spe: 8 })],
+    [withEvs(samurott, { hp: 16, def: 16, spd: 16 }), slowbro],
+    [turn(hit1, 'move 2'), turn('move 2', hit1)],
+    { 'p1:0': { atk: [0, 24, 25, 32] }, 'p1:1': { spa: [0, 23, 24, 32] }, 'p2:0': { hp: [0, 15, 16, 32] } },
+    { drawLimit: 2048, shows: [/^\|move\|p1a:.*\|Dragon Claw\|p2a:/, /^\|move\|p1b:.*\|Dragon Pulse\|p2a:/, /^\|-damage\|p2a:/] }),
+  // Speed on either side can change the power. The attacker's Attack and
+  // Speed must be supported by the same defender Speed and damage roll.
+  both('spectator-gyro-ball-pair-rows',
+    [withEvs(moves(torkoal, 'Gyro Ball'), { atk: 24, spe: 2 }), roost],
+    [withEvs(falinks, { hp: 16, def: 16, spe: 18 }), slowbro], [turn()],
+    { 'p1:0': { atk: [21, 24, 27, 30], spe: [0, 2, 4, 6, 8] }, 'p2:0': { spe: [14, 18, 22] } },
+    { drawLimit: 2048, shows: [/^\|move\|p1a:.*\|Gyro Ball\|p2a:/, /^\|-damage\|p2a:/] }),
+  // Goodra acts between 99-Speed Falinks and 102-Speed Samurott in both
+  // orders. It has to pay for that Speed alongside both attacking stats.
+  both('spectator-trick-room-flip',
+    [withEvs(goodra, { atk: 25, spa: 21, spe: 20 }), moves(slowbro, 'Trick Room', 'Iron Defense')],
+    [withEvs(falinks, { def: 14, spd: 16, spe: 4 }), withEvs(samurott, { spe: 12 })],
+    [turn(), turn(secondHit, 'move 2')],
+    { 'p1:0': { atk: [21, 25], spa: [18, 21], spe: [16, 18, 20, 21, 24, 26] }, 'p2:0': { spe: [2, 4, 8] } },
+    { drawLimit: 2048, shows: [/^\|-fieldstart\|move: Trick Room\|/, /^\|move\|p1a:.*\|Facade\|p2a:/, /^\|move\|p1a:.*\|Dragon Pulse\|p2a:/] }),
+  // Night Shade fixes the holder's missing HP before Facade. The Bell
+  // heal and the target's damage display must use the same damage amount.
+  both('spectator-shell-bell',
+    [item(withEvs(moves(goodra, 'Facade'), { hp: 16, atk: 24, spe: 2 }), 'Shell Bell'), roost],
+    [withEvs(falinks, { hp: 16, def: 16 }), nightShade], [turn(hit1, idle, idle, hit1)],
+    { 'p1:0': { hp: [14, 15, 16, 17], atk: [21, 24, 27, 30] }, 'p2:0': { hp: [12, 16, 20, 24] } },
+    { drawLimit: 4096, shows: [/^\|-damage\|p1a:/, /^\|-damage\|p2a:/, /^\|-heal\|p1a:.*\|\[from\] item: Shell Bell(?:\||$)/] }),
+  // Leftovers advances the source's HP between two drains, including on
+  // the turn without a hit. Neither Pokémon starts the second drain at full.
+  both('spectator-nonconsecutive-drain-leftovers',
+    [item(member('Venusaur', 'Overgrow', ['Giga Drain', 'Sunny Day'], { hp: 16, spa: 24 }), 'Leftovers'), slowbro],
+    [withEvs(torkoal, { hp: 16, spd: 16 }), shadeSetup],
+    [turn(hit1, idle, idle, hit1), turn('move 2', idle, idle, 'move 2'), turn(hit1, idle, idle, 'move 2')],
+    { 'p1:0': { hp: [12, 14, 16, 18], spa: [20, 22, 24, 26] }, 'p2:0': { spd: [12, 14, 16, 18] } },
+    { drawLimit: 4096, shows: [/^\|-heal\|p1a:.*\|\[from\] drain/, /^\|-heal\|p1a:.*\|\[from\] item: Leftovers$/, /^\|move\|p1a:.*\|Sunny Day\|/] }),
+  // Fixed damage brackets the split. Both resulting buckets must contain
+  // the same post-split HP, with neither participant capped at max HP.
+  both('spectator-pain-split',
+    [{ ...member('Rotom-Wash', 'Levitate', ['Light Screen', 'Pain Split'], { hp: 16, spe: 25 }), gender: 'N' }, nightShade],
+    [withEvs(torkoal, { hp: 16 }), slowbro], [turn(idle, hit1), turn(secondHit, hit1)],
+    { 'p1:0': { hp: [8, 12, 14, 15, 16, 17, 18, 20] }, 'p2:0': { hp: [8, 12, 14, 15, 16, 17, 18, 20] } },
+    { drawLimit: 2048, shows: [/^\|-sethp\|p1a:.*\|\[from\] move: Pain Split/, /^\|-sethp\|p2a:.*\|\[from\] move: Pain Split/, /^\|-damage\|p2a:/] }),
+  // The second hit must start from the first hit's actual HP bucket
+  // witness. Shell Armor keeps both damage rolls free of critical hits.
+  both('spectator-twin-beam',
+    [member('Farigiraf', 'Armor Tail', ['Twin Beam'], { spa: 24, spe: 14 }), roost],
+    [samurott, slowbro], [turn()],
+    { 'p1:0': { spa: [18, 22, 24, 26] }, 'p2:0': { hp: [12, 14, 16, 19], spd: [12, 14, 16, 20] } },
+    { drawLimit: 4096, shows: [/^\|move\|p1a:.*\|Twin Beam\|p2a:/, /^\|-hitcount\|p2a:.*\|2$/] }),
+  // Defense serves as bulk and attack on the Falinks arm. Dragon Pulse
+  // sets Eruption's power on the Torkoal arm. Eruption must also start
+  // from the exact Goodra HP that Brick Break left on the other arm.
+  both('spectator-two-stat-coupled-star',
+    [withEvs(moves(goodra, 'Body Press', 'Dragon Pulse'), { hp: 12, def: 16, spa: 18, spd: 3, spe: 17 }),
+      moves(roost, 'Roost', 'Protect')],
+    [withEvs(moves(falinks, 'Brick Break', 'Sunny Day'), { atk: 2, def: 12, spe: 4 }),
+      withEvs(moves(torkoal, 'Iron Defense', 'Eruption'), { hp: 16, spa: 2, spd: 16 })],
+    [turn(hit1, idle, hit1), turn('move 2 2', 'move 2', 'move 2', 'move 2')],
+    {
+      'p1:0': { hp: [12, 32], def: [0, 16, 32], spa: [0, 18], spd: [0, 3] },
+      'p2:0': { atk: [2, 16] }, 'p2:1': { spa: [2, 16] },
+    },
+    {
+      drawLimit: 4096,
+      shows: [
+        /^\|move\|p2a:.*\|Brick Break\|p1a:/, /^\|move\|p1a:.*\|Body Press\|p2a:/,
+        /^\|move\|p1a:.*\|Dragon Pulse\|p2b:/, /^\|move\|p2b:.*\|Eruption\|/,
+        /^\|-activate\|p1b:.*\|move: Protect$/,
+      ],
+    }),
+  // The first hit must put Samurott at or below half HP. The same max HP
+  // determines the Berry heal and the HP the second hit starts from.
+  both('spectator-sitrus-berry',
+    [member('Venusaur', 'Overgrow', ['Seed Bomb'], { atk: 24 }), torkoal],
+    [item(withEvs(samurott, { hp: 16, def: 16 }), 'Sitrus Berry'), slowbro], repeated,
+    { 'p1:0': { atk: [0, 20, 24, 32] }, 'p2:0': { hp: [0, 16, 32], def: [0, 15, 16, 17, 32] } },
+    {
+      drawLimit: 4096,
+      shows: [
+        /^\|move\|p1a:.*\|Seed Bomb\|p2a:/, /^\|-enditem\|p2a:.*\|Sitrus Berry\|\[eat\]$/,
+        /^\|-heal\|p2a:.*\|\[from\] item: Sitrus Berry(?:\||$)/,
+      ],
+    }),
+  // Both items take a different fraction of the same attacker max HP.
+  // The second contact hit continues both Pokémon's HP histories.
+  both('spectator-life-orb-rocky-helmet',
+    [item(withEvs(moves(dragonite, 'Dragon Claw'), { hp: 16, atk: 24 }), 'Life Orb'), roost],
+    [item(withEvs(moves(torkoal, 'Amnesia'), { hp: 16, def: 16 }), 'Rocky Helmet'), slowbro], repeated,
+    {
+      'p1:0': { hp: [0, 16, 32], atk: [0, 24, 32] },
+      'p2:0': { hp: [0, 16, 32], def: [0, 16] },
+    },
+    {
+      drawLimit: 4096,
+      shows: [
+        /^\|move\|p1a:.*\|Dragon Claw\|p2a:/, /^\|-damage\|p2a:/,
+        /^\|-damage\|p1a:.*\|\[from\] item: Rocky Helmet\|\[of\] p2a:/,
+        /^\|-damage\|p1a:.*\|\[from\] item: Life Orb$/,
+      ],
+    }),
 ];
