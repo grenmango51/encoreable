@@ -1109,9 +1109,12 @@ export function attachSpeed(battle, {
     // Each action against those its last sort had after it at the same order,
     // as that sort had them - never the order an effect wrote on the action
     // since, as Quash does - unless it was moved to the front after that sort.
+    // Only an action the replay pins to the move the rebuild queued: a flinch,
+    // a full paralysis or a confusion self-hit shows no move, and the one
+    // really chosen could be one an earlier move put first (Round).
     for (const [i, ex] of executed.entries()) {
       const S = ex.sort;
-      if (!S || tainted.has(S.turn) || movedAfter(ex.action, S) || !shown.get(ex.action)?.seen) continue;
+      if (!S || tainted.has(S.turn) || movedAfter(ex.action, S) || !shown.get(ex.action)?.on) continue;
       const at = S.list.findIndex(item => item.action === ex.action);
       if (at < 0) continue;
       const x = S.list[at];
@@ -1122,7 +1125,7 @@ export function attachSpeed(battle, {
         // Or it went past the cutoff, and the replay shows it using, later in
         // the turn, the very move the rebuild queued for it.
         const shownLater = () => y.action?.choice === 'move' && S.turn === prefix.turn && realLater(byPokemon.get(y.pokemon), y.action.move?.id);
-        const knockedOut = () => !movedAfter(y.action, S) && faintedLater(y, ex, later === undefined && !!shown.get(ex.action)?.on);
+        const knockedOut = () => !movedAfter(y.action, S) && faintedLater(y, ex, later === undefined);
         const atCut = S.turn === prefix.turn && cutIndex >= 0 && i < cutIndex && yo && y.action === yo.action && !movedAfter(yo.action, S);
         // A rebuild stops at the cutoff, so one the replay shows only past it
         // may never have run.
@@ -1133,7 +1136,8 @@ export function attachSpeed(battle, {
         }
       }
     }
-    if (yo && cutSort && !tainted.has(cutSort.turn) && !movedAfter(yo.action, cutSort)) {
+    // P's move, too, only when the replay shows the one P chose.
+    if (yo && (was.kind !== 'move' || chosenMove) && cutSort && !tainted.has(cutSort.turn) && !movedAfter(yo.action, cutSort)) {
       if (cutItem && cutItem !== yo && ofKind(cutItem.action, got.kind) && cutItem.pokemon && cutItem.pokemon !== yo.pokemon
         && cutItem.order === yo.order && !movedAfter(cutItem.action, cutSort)) {
         pairs.push({ u: yo, v: cutItem, S: cutSort, atCutoff: true });
