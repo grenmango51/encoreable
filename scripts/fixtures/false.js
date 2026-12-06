@@ -71,5 +71,7 @@ module.exports = [mixedHits, {
   turns: [['move 1 1, move 1', 'move 1 1, move 1']],
   candidates: [],
   checkHealCutoff: true,
+  // Each display separately allows this team. Their damage amounts disagree.
+  excludedPair: { 'p1:0': { hp: 12 }, 'p2:0': { def: 4 } },
   drawLimit: 4096,
 }];

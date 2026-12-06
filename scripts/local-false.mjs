@@ -325,7 +325,8 @@ if (oracle) {
     if (row.projectionRegression) console.error(`${row.id}: expected a simulator exclusion that survives with links off`);
     if (row.jointMatchRegression) console.error(`${row.id}: expected both changed spreads to match together`);
     if (row.cutoffRegression) console.error(`${row.id}: expected a shared HP link only for the verified heal`);
-    if (!row.complete || row.played[0].oracle !== 'matched' || missed || row.projectionRegression || row.jointMatchRegression || row.cutoffRegression) process.exitCode = 1;
+    if (row.excludedPairRegression) console.error(`${row.id}: expected an exclusion proved only by the shared HP link`);
+    if (!row.complete || row.played[0].oracle !== 'matched' || missed || row.projectionRegression || row.jointMatchRegression || row.cutoffRegression || row.excludedPairRegression) process.exitCode = 1;
   }
 } else {
   for (const job of jobs) {
