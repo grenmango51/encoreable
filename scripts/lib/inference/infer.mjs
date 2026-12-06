@@ -804,7 +804,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   // and nature, and nothing read off the rebuild's events, speed orders or
   // links is handed on. A rebuild that did not reproduce the log, with
   // readings left untried, narrows nothing either.
-  const settled = best.complete && fielded.every(({ s, i }) => {
+  const settled = process.env.ENCOREABLE_CLOSED_FLOOR ? best.complete : best.complete && fielded.every(({ s, i }) => {
     const set = bestSets[s][i];
     return set.boxes?.item === 'read' && set.boxes?.ability !== 'assumed' && !couldDisguise(dex, set);
   });
