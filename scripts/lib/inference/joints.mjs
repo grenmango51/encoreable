@@ -890,7 +890,7 @@ function crossMatches(a, ca, fa, b, cb, fb, speeds, work) {
       addMatch(group.matches, fit, lo | 0, hi);
       return true;
     }
-    const support = (group.crossSupport ||= new Uint32Array(projectionSize));
+    const support = (group.flatSupport ||= new Uint32Array(projectionSize));
     return visitPatterns(endpoint, fit, mask, work, (code, atk, spa, lo, hi) => {
       if (keep.has(code)) addFlatSupport(support, endpoint.pairTies, atk, spa, lo, hi);
     });
@@ -911,9 +911,9 @@ function projectEndpoint(endpoint, work) {
   const support = new Uint32Array(projectionSize);
   const allSpeeds = new Map();
   for (const group of endpoint.groups) {
-    if (!group.matches.size && !group.crossSupport) continue;
-    const own = group.crossSupport?.slice(0, 6) ?? new Uint32Array(6);
-    if (group.crossSupport) for (let i = 0; i < support.length; i++) support[i] |= group.crossSupport[i];
+    if (!group.matches.size && !group.flatSupport) continue;
+    const own = group.flatSupport?.slice(0, 6) ?? new Uint32Array(6);
+    if (group.flatSupport) for (let i = 0; i < group.flatSupport.length; i++) support[i] |= group.flatSupport[i];
     for (const [fit, [lo, hi]] of group.matches) {
       const full = lo === fit.lo && hi === fit.hi;
       let flat = full && allSpeeds.get(fit);
@@ -1083,9 +1083,10 @@ function starArm(a, { partner, outgoing, incoming, rules, through }, work) {
   const domains = [atkStride ? a.domains[0] : 1, atkStride ? a.domains[1] : 0,
     spaStride ? a.domains[2] : 1, spaStride ? a.domains[3] : 0, ...a.domains.slice(4)];
   const partnerReads = outgoingFields(incoming);
-  const unary = !keyOnly && !partner.spent && !b.pairWords.some(Boolean)
+  let unary = !keyOnly && !partner.spent && !b.pairWords.some(Boolean)
     ? FLAT.slice(0, 2).findIndex(stat => partnerReads.has(stat)
       && FLAT.every(other => other === stat || !partnerReads.has(other))) : -1;
+  if (unary >= 0 && b.pairTies.some((needed, i) => needed && i !== unary + 1)) unary = -1;
   return {
     b, keyOnly, speeds, keyed, keyedInFits, buckets, domains, atkStride, spaStride, unary,
     readsSpeed: !!speeds || reads.has('spe'),
@@ -1371,9 +1372,8 @@ function projectUnaryPartners(arm, work) {
       values[1] |= valueHi;
     }
   }
-  // For each Speed, union the incoming masks from all the focal rows that
-  // can use it. Project the bucket back through every key's local constraints.
-  const rows = new Map();
+  // Project the bucket back through every key's local constraints.
+  const byMask = new Map();
   for (const { words, groups, reverse } of arm.partnerFits.values()) {
     if (!reverse.size) continue;
     const live = new Uint32Array(2 * SPAN);
@@ -1385,40 +1385,53 @@ function projectUnaryPartners(arm, work) {
         if (speed >= 2 ** 32) live[2 * v + 1] |= words[2 * v + 1];
       }
     }
-    let flats = [openRow];
-    if (words.some((word, i) => word & ~live[i])) {
-      const bySpeed = transposeStarMask(live, work);
-      if (!bySpeed) return false;
-      const slices = new Map();
-      for (let speed = 0; speed < SPAN; speed++) {
-        const lo = bySpeed[2 * speed], hi = bySpeed[2 * speed + 1];
-        if (!(lo | hi)) continue;
-        const id = lo + hi * 2 ** 32;
-        if (!slices.has(id)) slices.set(id, [0, 0]);
-        slices.get(id)[speed >>> 5] |= 1 << (speed & 31);
-      }
-      flats = [];
-      for (const [id, speeds] of slices) {
-        const key = `${id}|${speeds}`;
-        let flat = rows.get(key);
-        if (!flat) {
-          const words = allWords.slice();
-          words[2 * arm.unary] = id | 0;
-          words[2 * arm.unary + 1] = +(id >= 2 ** 32);
-          [words[4], words[5]] = speeds;
-          rows.set(key, flat = { words, minimums: [] });
-        }
-        flats.push(flat);
-      }
-    }
-    for (const group of groups) for (const flat of flats) {
+    const full = !words.some((word, i) => word & ~live[i]);
+    const id = full ? '' : live.join(',');
+    let projections = byMask.get(id);
+    if (!projections) byMask.set(id, projections = new Map());
+    for (const group of groups) {
       if (!spendStar(work, 'classes')) return false;
-      const fit = feasibleFlat(arm.b, group.local, flat, work);
-      if (fit === undefined) return false;
-      if (fit) addMatch(group.matches, fit, fit.lo, fit.hi);
+      if (!projections.has(group.local)) {
+        const support = projectUnaryPartner(arm, group.local, full ? null : live, work);
+        if (!support) return false;
+        projections.set(group.local, support);
+      }
+      const support = projections.get(group.local);
+      if (support[4] | support[5]) group.flatSupport = support;
     }
   }
   return true;
+}
+
+function projectUnaryPartner(arm, local, live, work) {
+  const pair = arm.unary + 1;
+  const at = 2 * arm.unary, other = 2 - at;
+  const allowed = local.words;
+  const otherMin = firstValue(allowed[other], allowed[other + 1]);
+  const support = new Uint32Array(arm.b.pairTies[pair] ? projectionSize : 6);
+  const values = wordValues(allowed[at], allowed[at + 1]);
+  if (!spendStar(work, 'flat', values.length)) return null;
+  let otherMax = -1;
+  for (const v of values) {
+    const left = local.room - v;
+    const max = left - otherMin;
+    const lo = allowed[4] & (live ? live[2 * v] : -1) & lowWordThrough(max);
+    const hi = max >= 32 ? allowed[5] & (live ? live[2 * v + 1] : 1) : 0;
+    if (!(lo | hi)) continue;
+    support[at + (v >>> 5)] |= 1 << (v & 31);
+    support[4] |= lo;
+    support[5] |= hi;
+    if (arm.b.pairTies[pair]) {
+      support[pairOffset(pair, v)] = lo;
+      support[pairOffset(pair, v) + 1] = hi;
+    }
+    // The other attacking stat is free apart from the budget. Its highest
+    // possible value uses the cheapest supported Speed for this value.
+    otherMax = Math.max(otherMax, left - firstValue(lo, hi));
+  }
+  support[other] = allowed[other] & lowWordThrough(otherMax);
+  support[other + 1] = otherMax >= 32 ? allowed[other + 1] : 0;
+  return support;
 }
 
 // When every focal key sees the same arm masks, their common unary support
