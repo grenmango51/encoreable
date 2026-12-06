@@ -1,5 +1,5 @@
 {
- "commit": "a41d9419a46e",
+ "commit": "8c69a7a767c3",
  "pool": "1e0b71cf750545f5",
  "usage": "52468dff24156b2b",
  "counts": {
@@ -22,15 +22,15 @@
   "probes": 1104575,
   "rebuilds": 8812,
   "passes": 62495,
-  "events": 1095038869,
-  "cpu": 15749.070000000009,
+  "events": 1095238068,
+  "cpu": 15260.28000000001,
   "broken": 0,
   "brokenCases": 0,
   "seconds": {
-   "median": 5.3,
-   "p95": 59.4,
-   "p99": 139.9,
-   "max": 923.5
+   "median": 4.8,
+   "p95": 47.4,
+   "p99": 120,
+   "max": 874.3
   },
   "perCase": {
    "probes": {
@@ -19276,7 +19276,7 @@
   "recordings/local/probes/gen9championsvgc2026regmc-296.log.json both@spectator": {
    "result": "PASS",
    "battle": "051258bb7822434a",
-   "events": 550000,
+   "events": 750000,
    "spreads": {
     "p1:0": 123963233,
     "p1:1": 107962102,
@@ -19287,7 +19287,7 @@
     "p2:0": 24016600,
     "p2:1": 107451004,
     "p2:2": 45689406,
-    "p2:3": 128396817,
+    "p2:3": 97430775,
     "p2:4": 136663185,
     "p2:5": 136663185
    }

@@ -84,6 +84,13 @@ export const ACTION_KINDS = Object.freeze({
   }),
 });
 
+// A handler that can change another action's order can do so conditionally
+// on a choice the replay never shows. Read this from the simulator's moves.
+export function moveReseatsQueue(move) {
+  return [move, move.condition].some(obj => obj && Object.values(obj).some(fn =>
+    typeof fn === 'function' && /prioritizeAction|\.order\s*=[^=]/.test(String(fn))));
+}
+
 const HP_AT = { '-damage': 3, '-heal': 3, '-sethp': 3 };
 
 /**
@@ -402,6 +409,23 @@ export function attachSpeed(battle, {
   // place in `S` is not where it ran.
   const movedAfter = (action, S) => (prioritized.get(action) ?? -1) > S.ordinal;
 
+  // If a move can rewrite the queue, even a *different* Pokemon's hidden
+  // choice can decide who was promoted. Two moves already shown in their
+  // original order through the start of the first such action still raced.
+  // setActiveMove sees called moves as well as the one that called them.
+  const firstReorder = new Map();
+  const reorderable = new Map();
+  const watchMove = move => {
+    if (!move || state.dry || state.ended) return;
+    if (!reorderable.has(move.id)) reorderable.set(move.id, moveReseatsQueue(battle.dex.moves.get(move.id)));
+    if (reorderable.get(move.id) && !firstReorder.has(battle.turn)) firstReorder.set(battle.turn, executed.length);
+  };
+  const setActiveMove = battle.setActiveMove;
+  override(battle, 'setActiveMove', function (move, ...rest) {
+    watchMove(move);
+    return setActiveMove.call(this, move, ...rest);
+  });
+
   // Who stands in each active slot, keyed `p2a`, and the name the log shows
   // it by: its disguise's while Illusion holds.
   const standingNow = () => new Map(battle.sides.flatMap(side => side.active.filter(Boolean)
@@ -416,6 +440,8 @@ export function attachSpeed(battle, {
     const standing = standingNow();
     const p = action.pokemon || null;
     const wasFainted = Boolean(p?.fainted);
+    // A queued preparation can install a reorder handler before any move runs.
+    if (action.choice === 'priorityChargeMove' || action.choice === 'beforeTurnMove') watchMove(action.move);
     try {
       return origRun.call(this, action);
     } finally {
@@ -1005,10 +1031,9 @@ export function attachSpeed(battle, {
     // So did one the rebuild never ran whose user stood there unfainted as X
     // began and, before the cutoff and without acting, was forced out of it -
     // the switch cancels its action (`queue.cancelAction`) - or saw the
-    // battle end, which leaves the queue unrun - when the replay shows X using
-    // the very move the rebuild queued: X's line can be all its move shows, a
-    // confusion self-hit, and the move behind it can be one another effect put
-    // ahead (Round). A side with Illusion can stand one Pokemon in a slot for
+    // battle end, which leaves the queue unrun. An unrun action is never
+    // compared on a turn whose move could have reordered the queue.
+    // A side with Illusion can stand one Pokemon in a slot for
     // another, so there that says nobody for certain. `ex` is X's run.
     const faintedLater = (item, ex, unrun = false) => {
       if (item.action?.choice !== 'move' || !(item.slot >= 0)) return false;
@@ -1082,7 +1107,7 @@ export function attachSpeed(battle, {
     const cutItem = cutSort?.list.find(item => item.action === cutEx.action) || null;
     const chosenMove = diverged && was.kind === 'move' ? chosen() : null;
     const yo = (() => {
-      if (!diverged || !cutSort || tainted.has(cutSort.turn)) return null;
+      if (!diverged || !cutSort || tainted.has(cutSort.turn) || firstReorder.has(cutSort.turn)) return null;
       if (was.kind === 'switch') {
         return cutSort.list.find(it => it !== cutItem && ofKind(it.action, 'switch') && !movedAfter(it.action, cutSort)
           && it.side === identSide(was.ident) && it.slot === 'abcd'.indexOf(String(was.ident)[2])) || null;
@@ -1157,14 +1182,16 @@ export function attachSpeed(battle, {
       const at = S.list.findIndex(item => item.action === ex.action);
       if (at < 0) continue;
       const x = S.list[at];
+      const reorder = firstReorder.get(S.turn);
       for (const y of S.list.slice(at + 1)) {
         if (!y.pokemon || y.pokemon === x.pokemon || y.order !== x.order) continue;
         const later = order.get(y.action);
         const second = shown.get(y.action);
+        if (reorder !== undefined && !(shown.get(ex.action).on && second?.on && i < later && later <= reorder)) continue;
         // Or it went past the cutoff, and the replay shows it using, later in
         // the turn, the very move the rebuild queued for it.
         const shownLater = () => y.action?.choice === 'move' && S.turn === prefix.turn && realLater(byPokemon.get(y.pokemon), y.action.move?.id);
-        const knockedOut = () => !movedAfter(y.action, S) && faintedLater(y, ex, later === undefined && !!shown.get(ex.action)?.on);
+        const knockedOut = () => !movedAfter(y.action, S) && faintedLater(y, ex, later === undefined);
         const atCut = S.turn === prefix.turn && cutIndex >= 0 && i < cutIndex && yo && y.action === yo.action && !movedAfter(yo.action, S);
         // A rebuild stops at the cutoff, so one the replay shows only past it
         // may never have run.

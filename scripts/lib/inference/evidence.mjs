@@ -4509,10 +4509,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const targetStates = hit.targetHp ? [...tStates.values()] : [null];
     hit.sMembers = null;
     hit.sKeys = null;
-    if (hit.bpOnly && rawStates.length) {
+    const combinations = n => n * Math.max(1, hit.aVals.length) * Math.max(1, dVals.size)
+      * targetStates.length * Math.max(1, hit.backSets?.length || 1);
+    const limit = 131072;
+    // For hits over budget, compare the actual stored values passed to dryRow. If a reader also
+    // needs a row axis its value can change there, so keep its states apart.
+    const extraReaders = hit.readers.filter(r => r.bys.some(by => by.startsWith('x')));
+    const groupStats = !hit.bpOnly && combinations(rawStates.length) > limit && !hit.sourceHp && hit.extras.length === 2 && extraReaders.length &&
+      extraReaders.every(r => r.bys.every(by => by.startsWith('x')));
+    const extraStats = groupStats && extraReaders.map(r => ({
+      dep: depOf(r.who === 'source' ? S : T, r.key),
+      cols: r.bys.map(by => 2 + Number(by.slice(1))),
+    }));
+    if ((hit.bpOnly || groupStats) && rawStates.length) {
       const groups = new Map();
       for (const tup of rawStates) {
-        const sig = memo(`bp|${ord}|${tup[2]}|${tup[3]}${passKey}`, () => bpSignature(hit, tup));
+        const sig = groupStats ? `stats|${extraStats.map(({ dep, cols }) => dep.at(...cols.map(c => tup[c]))).join(':')}`
+          : memo(`bp|${ord}|${tup[2]}|${tup[3]}${passKey}`, () => bpSignature(hit, tup));
         let g = groups.get(sig);
         if (!g) { g = { rep: tup, sig, members: [] }; groups.set(sig, g); }
         g.members.push(tup);
@@ -4525,9 +4538,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       hit.sStates = rawStates.length ? rawStates : [null];
     }
     if (hit.extras.length >= 2) {
-      const combos = hit.sStates.length * Math.max(1, hit.aVals.length) * Math.max(1, dVals.size)
-        * targetStates.length * Math.max(1, hit.backSets?.length || 1);
-      if (combos > 131072) {
+      const combos = combinations(hit.sStates.length);
+      if (combos > limit) {
         hit.supported = false;
         note(what, `it depends on ${combos} combinations of Stat Points, more than are run, so it was not used`);
         return hit;

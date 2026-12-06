@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { ACTION_KINDS } from './lib/inference/speed.mjs';
+import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 
 // 1. Provision to ensure config exists
 import './provision-local-server.mjs';
@@ -94,6 +94,26 @@ if (kindFailures.length) {
 }
 console.log(`PASS: every action kind the simulator queues is read (${ACTION_KINDS.read.length}) or ignored with a reason (${Object.keys(ACTION_KINDS.ignored).length}) by the order reader.`);
 
+// A queue rewrite outside a move would bypass the order reader's move hook.
+// Check the base data and the format's overrides independently on pin changes.
+function checkReseatingMoves(dir, dex) {
+  const site = /prioritizeAction\s*\(|\.order\s*=[^=]/;
+  for (const name of ['abilities', 'items', 'conditions', 'moves']) {
+    const file = path.join(RUNTIME_DIR, 'data', dir, `${name}.ts`);
+    if (!fs.existsSync(file) && dir) continue;
+    let key;
+    for (const raw of fs.readFileSync(file, 'utf8').split('\n')) {
+      const line = raw.replace(/\/\/.*$/, '');
+      const entry = /^\t([a-z0-9]+): \{/.exec(line);
+      if (entry) key = entry[1];
+      if (!site.test(line)) continue;
+      if (name !== 'moves' || !key || !moveReseatsQueue(dex.moves.get(key))) {
+        throw new Error(`The order reader cannot identify the queue rewrite in ${file}: ${line.trim()}`);
+      }
+    }
+  }
+}
+
 // Test format loading dynamically from the provisioned runtime
 import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then((mod) => {
   const Dex = mod.default.Dex;
@@ -102,6 +122,8 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then((mod) =
     console.error('FAIL: Format gen9championsvgc2026regmd not found in the simulator.');
     process.exit(1);
   }
+  checkReseatingMoves('', Dex);
+  checkReseatingMoves(path.join('mods', format.mod), Dex.forFormat(format));
   console.log('PASS: loopback configuration and format verification successful.');
   process.exit(0);
 }).catch(err => {
