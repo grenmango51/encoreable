@@ -974,12 +974,14 @@ export function attachSpeed(battle, {
       if (!rec) return false;
       const slot = `${item.side}${'abcd'[item.slot]}`;
       const stood = ex.standing.get(slot);
-      let waiting = unrun && stood?.pokemon === item.pokemon && !stood.fainted && !disguisable(item.side);
+      // An Encore begun on it this turn can have queued its move again, at a
+      // priority the rebuild's guess never had.
+      let waiting = unrun && stood?.pokemon === item.pokemon && !stood.fainted && !disguisable(item.side) && !encoredBefore(rec, ex.start);
       for (let j = firstAt(ex.start); j < view.length && view[j].at < upTo; j++) {
         const parts = view[j].line.split('|');
         if (parts[1] === 'turn') return false;
         // Ally Switch moves it out of the slot it is followed in.
-        if (parts[1] === 'swap') waiting = false;
+        if (parts[1] === 'swap' || encore(view[j].line, rec)) waiting = false;
         if ((parts[1] === 'switch' || parts[1] === 'drag') && String(parts[2] || '').startsWith(`${slot}: `)) return waiting;
         if (parts[1] === 'faint' && String(parts[2] || '').startsWith(`${slot}: `)) {
           return identName(parts[2]) === rec.name || settled(item.pokemon, slot, view[j].at);
