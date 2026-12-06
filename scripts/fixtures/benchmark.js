@@ -29,10 +29,13 @@ const QUICK = new Set([
   'mimic:gen9championsvgc2026regmdbo3-2723496050',
 ]);
 
-const CLOSED = new Set(['fuzz:101', 'fuzz:102', 'fuzz:150', 'fuzz:204', 'fuzz:250']);
+const CLOSED = new Set([
+  'recordings/local/probes/gen9championsvgc2026regmd-901.log.json',
+  'fuzz:101', 'fuzz:102', 'fuzz:150', 'fuzz:204', 'fuzz:250']);
 const CLOSED_QUICK = new Set(['fuzz:102 p1@p2/closed']);
 
 const RECORDINGS = [
+  'recordings/local/probes/gen9championsvgc2026regmd-901.log.json', // a Transform copy flinched with its source's unseen +1 move queued, the source Mega Evolving after the copy
   'recordings/local/branched/gen9championsvgc2026regmb-144.log.json',
   'recordings/local/branched/gen9championsvgc2026regmb-145.log.json',
   'recordings/local/branched/gen9championsvgc2026regmb-199.log.json',
