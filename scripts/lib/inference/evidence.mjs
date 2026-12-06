@@ -74,6 +74,14 @@ const hiddenInForce = [];
 // Reads of a Pokemon's item or ability made here, not by the simulator: never
 // counted as the simulator asking it (`attachInference`'s read watch).
 let ownReads = 0;
+// Where this program's own modules are (`scripts/lib/`): a read made there is
+// not the simulator's. Null where it cannot be told (a bundle).
+const OWN_DIR = (() => {
+  try {
+    const url = new URL('..', import.meta.url);
+    return url.protocol === 'file:' ? [url.href, decodeURIComponent(url.pathname)] : null;
+  } catch { return null; }
+})();
 function restoreItems(snap) {
   ownReads++;
   try {
@@ -2843,6 +2851,10 @@ const isPlain = v => v !== null && typeof v === 'object'
  * identity. `shallow` names fields kept by identity only.
  */
 function keep(obj, depth, shallow = null) {
+  ownReads++;
+  try { return keepNow(obj, depth, shallow); } finally { ownReads--; }
+}
+function keepNow(obj, depth, shallow) {
   const subs = [];
   if (Array.isArray(obj)) {
     const vals = obj.slice();
@@ -2859,7 +2871,11 @@ function keep(obj, depth, shallow = null) {
   return { obj, keys, vals, subs };
 }
 
-function putBack({ obj, keys, vals, subs }) {
+function putBack(kept) {
+  ownReads++;
+  try { putBackNow(kept); } finally { ownReads--; }
+}
+function putBackNow({ obj, keys, vals, subs }) {
   if (!keys) {
     if (obj.length !== vals.length) obj.length = vals.length;
     for (let i = 0; i < vals.length; i++) if (obj[i] !== vals[i]) obj[i] = vals[i];
@@ -3471,6 +3487,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // calculation (`useMove`): what readied the move - its type, its flags, its
   // hits - which a hit's dry rows, starting from the readied move, never ask.
   let prepLooked = null;
+  // The handler a recorded name resolves to on an effect, as the simulator
+  // resolves it (`onSwitchIn` is an item's or ability's `onStart`).
+  let resolveCallback = (p, effect, name) => effect[name];
   const lookupsNow = () => lookups || (prepLooked && !prepLooked.frozen && !state.dry ? prepLooked.names : null);
   if (hiddenSlots.length) {
     // The simulator's own look-ups of a handler or a name, each recorded as
@@ -3478,12 +3497,25 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // its own. Any other read (Acrobatics' `pokemon.item`, Iron Ball in
     // `isGrounded`, `getItem()` in a move) could tell any two apart: `#item:*`.
     let dispatching = 0;
+    // A read made by this program's own code (a snapshot, a slot's id) is
+    // bookkeeping, told by where it was made; one that cannot be placed counts.
+    const readHere = (getter) => {
+      if (!OWN_DIR || typeof Error.captureStackTrace !== 'function') return false;
+      const limit = Error.stackTraceLimit;
+      const at = {};
+      Error.stackTraceLimit = 1;
+      try { Error.captureStackTrace(at, getter); } finally { Error.stackTraceLimit = limit; }
+      const frame = typeof at.stack === 'string' ? at.stack.split('\n')[1] || '' : '';
+      return OWN_DIR.some(dir => frame.includes(dir));
+    };
     const dispatch = fn => function (...args) {
       dispatching++;
       try { return fn.apply(this, args); } finally { dispatching--; }
     };
     battle.findPokemonEventHandlers = dispatch(battle.findPokemonEventHandlers);
-    const getCallback = dispatch(battle.getCallback);
+    const rawGetCallback = battle.getCallback;
+    resolveCallback = (p, effect, name) => rawGetCallback.call(battle, p, effect, name);
+    const getCallback = dispatch(rawGetCallback);
     battle.getCallback = function (target, effect, callbackName) {
       const into = lookupsNow();
       if (into && target && typeof target === 'object') {
@@ -3522,7 +3554,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           let cur = desc.value;
           Object.defineProperty(p, prop, {
             configurable: true, enumerable: desc.enumerable,
-            get() { if (!dispatching && !ownReads) asked(this, `#${kind}:*`); return cur; },
+            get: function get() {
+              if (!dispatching && !ownReads && lookupsNow() && !readHere(get)) asked(this, `#${kind}:*`);
+              return cur;
+            },
             set(v) { cur = v; },
           });
         }
@@ -3609,7 +3644,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     for (const name of names) {
       // A handler is any value the simulator would take for one: a function,
       // or a constant it uses as the answer (Stall's fractional priority).
-      const fn = info.effect[name];
+      const fn = resolveCallback(slot.rec.pokemon, info.effect, name);
       if (fn !== undefined && fn !== null) {
         if (typeof fn === 'function' && STATEFUL.test(String(fn))) return 2;
         b = 1;
@@ -3721,7 +3756,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const kb = Object.keys(b);
     return ka.length === kb.length && ka.every(k => Object.hasOwn(b, k) && sameAnswer(a[k], b[k], seen));
   };
-  const product = lists => lists.reduce((acc, list) => acc.flatMap(a => list.map(x => [...a, x])), [[]]);
+  // Every assignment of `lists`, or null past MAX_HIDDEN_COMBOS: counted
+  // before one is built.
+  const product = (lists) => {
+    if (lists.reduce((n, list) => n * list.length, 1) > MAX_HIDDEN_COMBOS) return null;
+    return lists.reduce((acc, list) => acc.flatMap(a => list.map(x => [...a, x])), [[]]);
+  };
   const MAX_HIDDEN_COMBOS = 256;
   // The assignments of hidden items and abilities `run` is to be read under,
   // each `[[slot, id], ...]`: null where none on the field bears on it, false
@@ -3739,7 +3779,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     try {
       for (;;) {
         const combos = product(slots.map((_, k) => ['', ...rel[k]]));
-        if (combos.length > MAX_HIDDEN_COMBOS) return false;
+        if (!combos) return false;
         let grew = false;
         for (const combo of combos) {
           const sig = combo.join('|');
@@ -3764,7 +3804,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (rel.every(r => !r.size)) return null;
     const choices = slots.map((sl, k) => [...(sl.ids.some(id => !rel[k].has(id)) ? [''] : []), ...rel[k]]);
     const combos = product(choices);
-    if (combos.length > MAX_HIDDEN_COMBOS) return false;
+    if (!combos) return false;
     return combos.map(combo => slots.map((sl, k) => [sl, combo[k]]));
   }
   // A dry question asked outside a hit's rows: whether an item or ability the
@@ -3798,7 +3838,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         if (!bear.length) return;
         const combos = product(bear.map(b => b.ids));
-        if (blocked || combos.length > MAX_HIDDEN_COMBOS || round >= 4) { alike = false; break; }
+        if (blocked || !combos || round >= 4) { alike = false; break; }
         const fresh = combos.filter(c => !tried.has(bear.map((b, k) => `${b.slot.rec.id}|${b.slot.kind}|${c[k]}`).join('/')));
         if (!fresh.length) {
           count('dry questions an unshown item or ability was asked on and answered alike');
