@@ -12,7 +12,7 @@
  */
 
 import {
-  BUDGET, FLAT, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, containsSpread, keyOf, tieWords, tighten,
+  BUDGET, FLAT, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, containsSpread, keyOf, newTie, tieWords, tighten,
 } from './knowledge.mjs';
 
 const bit = (row, v) => (v < 32 ? (row[0] >>> v) & 1 : row[1] & 1) === 1;
@@ -50,6 +50,62 @@ export function linksAllow(index, spreads) {
 
 const firstValue = (lo, hi) => lo ? 31 - Math.clz32(lo & -lo) : hi ? 32 : Infinity;
 const keyDimensions = { hp: KEY_HP, ...KEY_DIM };
+
+// Project a linked stat pair back onto the attacker. For each value in the
+// attacker's key, union the flat values completed by any surviving defender.
+function projectAttacker(A, B, keyed, flat, [lo, hi]) {
+  const forward = keyed.minimumTotals?.find(([stat]) => stat === flat.stat)?.[1];
+  const reverse = flat.minimumTotals?.find(([stat]) => stat === keyed.stat)?.[1];
+  if ((!forward && !reverse) || !B.keys.includes(1)) return 0;
+  const live = [];
+  for (let v = 0; v < SPAN; v++) if (keyed.baseByValue[v] <= BUDGET) live.push(v);
+  const supported = new Uint32Array(SPAN * 2);
+  let pending = live.length;
+  let prevKeyLo, prevKeyHi, prevFlatLo, prevFlatHi, prevMinimum;
+  for (let k = 0; k < B.keys.length && pending; k++) {
+    if (!B.keys[k]) continue;
+    const keyRow = keyed.byKey.get(k);
+    const row = flat.byKey.get(k);
+    const rowLo = row ? row[0] & lo : lo;
+    const rowHi = row ? row[1] & hi : hi;
+    const minimum = Math.max(forward?.get(k) || 0, reverse?.get(k) || 0);
+    // Keys differing only in an unread defensive stat often share both rows.
+    const keyLo = keyRow?.[0] ?? 0xFFFFFFFF;
+    const keyHi = keyRow?.[1] ?? 1;
+    if (keyLo === prevKeyLo && keyHi === prevKeyHi && rowLo === prevFlatLo && rowHi === prevFlatHi && minimum === prevMinimum) continue;
+    prevKeyLo = keyLo;
+    prevKeyHi = keyHi;
+    prevFlatLo = rowLo;
+    prevFlatHi = rowHi;
+    prevMinimum = minimum;
+    for (const v of live) {
+      const i = 2 * v;
+      if (supported[i] === lo && supported[i + 1] === hi) continue;
+      if (keyRow && !bit(keyRow, v)) continue;
+      const floor = Math.max(0, minimum - v);
+      if (floor >= SPAN) continue;
+      supported[i] |= floor < 32 ? rowLo & (-1 << floor) : 0;
+      supported[i + 1] |= rowHi;
+      if (supported[i] === lo && supported[i + 1] === hi) pending--;
+    }
+  }
+  if (!pending) return 0;
+  const before = A.ties?.[flat.stat];
+  const tie = before || newTie();
+  let changed = 0;
+  for (let k = 0; k < A.keys.length; k++) {
+    if (!A.keys[k]) continue;
+    const i = 2 * k;
+    const from = 2 * keyed.dim[k];
+    const oldLo = before ? before[i] : lo;
+    const oldHi = before ? before[i + 1] : hi;
+    tie[i] = oldLo & supported[from];
+    tie[i + 1] = oldHi & supported[from + 1];
+    if (tie[i] !== oldLo || tie[i + 1] !== oldHi) changed++;
+  }
+  if (changed) (A.ties ||= {})[flat.stat] = tie;
+  return changed;
+}
 
 /** A defender key needs one attacker that fits all its links in the same budget. */
 function applyLinkedBudget(A, B, links) {
@@ -138,12 +194,17 @@ function applyLinkedBudget(A, B, links) {
       }
     }
   }
+  if (totals.length) {
+    for (const field of keyed) {
+      for (const flat of linked) removed += projectAttacker(A, B, field, flat, domains[flat.i]);
+    }
+  }
   return removed;
 }
 
 /**
  * Drop spreads the links say nothing completes. Returns how many keys and
- * flat values that removed. A defender key goes when its row shares nothing
+ * flat values or rows it narrowed. A defender key goes when its row shares nothing
  * with the attacker's remaining values. An attacker value goes only when
  * every remaining defender key has a row and none of them allow it: a key
  * the pass did not record stays a partner, so the value stays too.

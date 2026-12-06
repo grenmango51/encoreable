@@ -141,7 +141,12 @@ module.exports = [mixedHits, {
   candidates: [],
   // Torkoal goes before Garganacl. Both targets require more points than
   // Torkoal has left after Speed. At 9 HP, the separate minima still fit.
-  excludedSpreads: [{ 'p2:0': { hp: 8, def: 32 } }, { 'p2:0': { hp: 9, def: 32 } }],
+  excludedSpreads: [
+    { 'p2:0': { hp: 8, def: 32 } },
+    { 'p2:0': { hp: 9, def: 32 } },
+    // Neither hit alone rules this out. No defender key completes both.
+    { 'p1:0': { def: 30, spe: 16 } },
+  ],
   // The individual Attack and Defence minima require different HP values
   // between the two hits.
   excludedPair: { 'p1:0': { atk: 12, def: 9, spe: 16 }, 'p2:0': { hp: 16, def: 16 } },
