@@ -68,6 +68,10 @@ const VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
 // Where an unshown item or ability bore on a dry question outside the reads
 // that ask under each (`hiddenTaint`), told on stderr: a diagnosis, never a verdict.
 const HIDDEN_DEBUG = !!globalThis.process?.env?.ENCOREABLE_HIDDEN_DEBUG;
+// A check of the hidden alternatives' shortcut, never a verdict: every row read
+// under the alternatives that bore on it is checked to hold what each item and
+// ability that could have been there, one slot at a time, deals.
+const verifyHidden = () => !!globalThis.process?.env?.ENCOREABLE_VERIFY_HIDDEN;
 // A check of trace-replayed passes against a full BattleStream pass.
 const VERIFY_TRACE = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TRACE;
 // Which (HP, value) pairs a row being decoded has had, marked with that
@@ -4034,7 +4038,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hit.realFace = faces.length === 1 ? faces[0].value : null;
     const fits = row => (faces.length === 1 ? row[faces[0].value] === real : row.includes(real));
     const goingIn = [...hpBefore].filter(([p, hp]) => p.hp !== hp).map(([pokemon, hp]) => ({ pokemon, hp }));
-    const check = memo(`check|${ord}`, () => {
+    // Whether a dry run stands in for this hit, and what it reads, is asked of
+    // the rebuild's own items and abilities: what any other would have dealt
+    // is asked below, under each (`hiddenAlternatives`).
+    hiddenSafe++;
+    let check;
+    try {
+    check = memo(`check|${ord}`, () => {
       if (fits(dryRow(hit, goingIn, new Map()))) return 'copy';
       hit.onReal = true;
       try {
@@ -4043,6 +4053,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hit.onReal = false;
       }
     });
+    } finally {
+      hiddenSafe--;
+    }
     if (check === 'none') {
       note(what, 'no dry calculation reproduced the real damage, so the hit was not used');
       return hit;
@@ -4063,7 +4076,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return () => { m.basePowerCallback = cb; };
     };
 
-    const shape = memo(`hit|${ord}${passKey}`, () => {
+    hiddenSafe++;
+    let shape;
+    try {
+    shape = memo(`hit|${ord}${passKey}`, () => {
       // Which stats and HP stages the calculation reads, observed rather than
       // assumed: Body Press, Foul Play and Psyshock read something else, and
       // Wonder Room swaps.
@@ -4321,9 +4337,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           && !statStages.a.has('other') && !statStages.d.has('other'),
       };
     });
+    } finally {
+      hiddenSafe--;
+    }
     Object.assign(hit, shape);
     if (hit.bpOnly) {
-      if (!String(bpSignature(hit, null)).startsWith('bp|')) hit.bpOnly = false;
+      hiddenSafe++;
+      try {
+        if (!String(bpSignature(hit, null)).startsWith('bp|')) hit.bpOnly = false;
+      } finally {
+        hiddenSafe--;
+      }
     }
     if (hit.moved.length) note(what, `${hit.moved.join(' and ')} had a stat it read moved where no one candidate value says what it became, so it was not used`);
     if (hit.back) note(what, 'its power was read off a Pokemon in the back of the party, whose place there the replay does not show, so it was not used');
@@ -5143,6 +5167,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 hiddenSafe++;
                 try {
                   for (let ai = 0; ai < hit.alts.length; ai++) out.push(...withHidden(hit.alts[ai], () => dryRow(hit, patches, altPosts[ai])));
+                  if (verifyHidden()) {
+                    const have = new Set(out);
+                    for (const [slot] of hit.alts[0]) {
+                      for (const id of slot.ids) {
+                        const got = withHidden([[slot, id]], () => dryRow(hit, patches, new Map()));
+                        const miss = got.find(x => !have.has(x));
+                        if (miss !== undefined) throw new Error(`${what}: ${slot.rec.id}'s ${slot.kind} ${id || 'none'} deals ${miss}, outside the rows read under the hidden alternatives`);
+                      }
+                    }
+                  }
                 } finally {
                   hiddenSafe--;
                 }

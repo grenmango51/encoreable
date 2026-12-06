@@ -306,8 +306,18 @@ function closedMissed(lines, side, team, i, read, dex, asRead = read) {
   return out;
 }
 /** One battle from one view, graded. */
-async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0 } = {}) {
+// The shortcuts `--verify` can check the slow way in a fleet run, by the name
+// of their switch (`ENCOREABLE_VERIFY_<NAME>`): those read when they are asked.
+const VERIFIABLE = ['hidden'];
+
+async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [] } = {}) {
   const started = Date.now();
+  // A shortcut checked the slow way as the case runs (`--verify`): read where
+  // it is asked, so a worker that serves many cases takes each job's own.
+  for (const name of VERIFIABLE) {
+    if (verify.includes(name)) process.env[`ENCOREABLE_VERIFY_${name.toUpperCase()}`] = '1';
+    else delete process.env[`ENCOREABLE_VERIFY_${name.toUpperCase()}`];
+  }
   const base = { id, view };
   try {
     const { infer, channel, closed } = VIEWS[view];
@@ -1751,7 +1761,10 @@ async function main() {
     if (!(Number.isInteger(budget) && budget >= 1)) throw new Error('--budget <n>: a whole number, at least 1');
     const certify = Number(opt('--certify', '0'));
     if (!(Number.isInteger(certify) && certify >= 0)) throw new Error('--certify <n>: one case in n, a whole number');
-    const job = { budget, trace: flag('--trace'), mimicDir, certify };
+    const verify = opt('--verify') ? opt('--verify').split(',').filter(Boolean) : [];
+    const unknown = verify.filter(v => !VERIFIABLE.includes(v));
+    if (unknown.length) throw new Error(`--verify ${unknown.join(',')}: only ${VERIFIABLE.join(', ')} can be checked here`);
+    const job = { budget, trace: flag('--trace'), mimicDir, certify, verify };
     const hosts = opt('--hosts') ? opt('--hosts').split(/[\s,]+/).filter(Boolean) : null;
     if (hosts && !opt('--remote')) throw new Error('--hosts needs --remote <command>, {host} the machine');
     const logFile = opt('--log') ? path.resolve(opt('--log')) : null;
