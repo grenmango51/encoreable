@@ -3417,27 +3417,30 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   }
   // The slots that can bear on a run right now: an active Pokemon's, while it
   // still holds the item it began with, and has the ability its set gives it
-  // in a forme that could have another (a Mega Evolution has one).
-  // A Pokemon whose ability is no longer its own and is one a Pokemon the log
-  // never showed it for would have under the rebuild (Transform, Trace, Skill
-  // Swap, Role Play, however it moved): whichever of those holders it came
-  // from, it is one of theirs.
+  // in a forme that could have another (a Mega Evolution has one, fixed).
+  // A Pokemon whose ability moved to it (Transform, or any ability the
+  // simulator set other than by a forme change: Trace, Skill Swap, Role Play)
+  // holds whatever the Pokemon it came from held, even when the rebuild moved
+  // the same name (ally Skill Swap shows neither): one of the abilities of
+  // every Pokemon whose set has that name under the rebuild, its own too.
+  const MOVED = Symbol('ability moved here');
+  const moved = p => p.transformed || !!p.abilityState?.[MOVED];
   const liveSlots = () => {
     const out = hiddenSlots.flatMap((slot) => {
       const p = slot.rec.pokemon;
       if (!p.isActive || p.fainted) return [];
       if (slot.kind === 'item') return toID(p.item) === toID(p.set.item) ? [slot] : [];
-      if (p.transformed || toID(p.ability) !== toID(p.set.ability)) return [];
+      if (moved(p) || toID(p.ability) !== toID(p.set.ability)) return [];
       const now = new Set(Object.values(p.species.abilities || {}).map(a => toID(a)));
       const ids = slot.ids.filter(a => now.has(a));
       return ids.length > 1 ? [{ ...slot, ids }] : [];
     });
     for (const side of battle.sides) {
       for (const p of side.active) {
-        if (!p || p.fainted || (!p.transformed && toID(p.ability) === toID(p.set.ability))) continue;
+        if (!p || p.fainted || !moved(p)) continue;
         const ids = new Set();
         for (const slot of hiddenSlots) {
-          if (slot.kind === 'ability' && slot.rec.pokemon !== p && toID(slot.rec.pokemon.set.ability) === toID(p.ability)) {
+          if (slot.kind === 'ability' && toID(slot.rec.pokemon.set.ability) === toID(p.ability)) {
             for (const id of slot.ids) ids.add(id);
           }
         }
@@ -3453,7 +3456,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // hits - which a hit's dry rows, starting from the readied move, never ask.
   let prepLooked = null;
   const lookupsNow = () => lookups || (prepLooked && !prepLooked.frozen && !state.dry ? prepLooked.names : null);
-  {
+  if (hiddenSlots.length) {
     const getCallback = battle.getCallback;
     battle.getCallback = function (target, effect, callbackName) {
       const into = lookupsNow();
@@ -3476,7 +3479,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
     // A check of an item or ability by name (`hasItem`, `hasAbility`, Klutz
     // in `ignoringItem`) asks no handler: it is recorded as one, `#item:<id>`.
-    // `ignoringAbility` reads every active Pokemon's ability: any of theirs.
+    // `ignoringAbility` asks whether any active Pokemon holds Neutralizing
+    // Gas, and the asker's own ability only once something could suppress it.
     const asked = (p, name) => {
       const into = lookupsNow();
       if (!into || !p || typeof p !== 'object') return;
@@ -3495,20 +3499,37 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         const ignoringAbility = p.ignoringAbility;
         p.ignoringAbility = function (...args) {
-          if (lookupsNow()) for (const q of battle.getAllActive()) asked(q, '#ability:*');
+          if (lookupsNow() && this.isActive) {
+            const active = battle.getAllActive();
+            for (const q of active) asked(q, '#ability:neutralizinggas');
+            if (this.transformed || this.volatiles['gastroacid'] || active.some(q => q.ability === 'neutralizinggas')) asked(this, '#ability:*');
+          }
           return ignoringAbility.apply(this, args);
+        };
+        const setAbility = p.setAbility;
+        p.setAbility = function (ability, source, sourceEffect, isFromFormeChange = false, isTransform = false) {
+          const was = this.abilityState;
+          const out = setAbility.call(this, ability, source, sourceEffect, isFromFormeChange, isTransform);
+          if (!isFromFormeChange && this.abilityState !== was) this.abilityState[MOVED] = true;
+          return out;
         };
       }
     }
-    if (hiddenSlots.length) {
-      const useMove = actions.useMove;
-      actions.useMove = function (...args) {
-        if (state.dry) return useMove.apply(this, args);
-        const outer = prepLooked;
-        prepLooked = { names: new Map(), frozen: false };
-        try { return useMove.apply(this, args); } finally { prepLooked = outer; }
-      };
-    }
+    const skillSwap = battle.skillSwap;
+    battle.skillSwap = function (source, target) {
+      const was = [source.abilityState, target.abilityState];
+      const out = skillSwap.call(this, source, target);
+      if (source.abilityState !== was[0]) source.abilityState[MOVED] = true;
+      if (target.abilityState !== was[1]) target.abilityState[MOVED] = true;
+      return out;
+    };
+    const useMove = actions.useMove;
+    actions.useMove = function (...args) {
+      if (state.dry) return useMove.apply(this, args);
+      const outer = prepLooked;
+      prepLooked = { names: new Map(), frozen: false };
+      try { return useMove.apply(this, args); } finally { prepLooked = outer; }
+    };
   }
   const recording = (fn) => {
     const saved = lookups;
@@ -3567,6 +3588,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const was = [p[key], p[stateKey]];
     p[key] = id;
     p[stateKey] = battle.initEffectState({ id, target: p }, was[1]?.effectOrder ?? 0);
+    if (was[1]?.[MOVED]) p[stateKey][MOVED] = true;
     const entry = { p, key, stateKey, id, fresh: { ...p[stateKey] }, proto: Object.getPrototypeOf(p[stateKey]) };
     hiddenInForce.push(entry);
     return () => {
