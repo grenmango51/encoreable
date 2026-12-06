@@ -242,8 +242,18 @@ const garganacl = linkedDefenceTeams[1][1];
 const water = member('Blastoise', 'Torrent', ['Water Spout', 'Muddy Water'], { hp: 16, spa: 32, spe: 18 });
 const gleam = member('Clefable', 'Cute Charm', ['Dazzling Gleam'], { spa: 32, spe: 18 });
 const shellPartner = member('Torkoal', 'Shell Armor', ['Iron Defense']);
+const samurott = member('Samurott', 'Shell Armor', ['Swords Dance'], { hp: 16, def: 16, spd: 16 });
 const waterTarget = withEvs(dragonite, { hp: 16, atk: 16, spd: 16 });
 const sandSetter = moves(torkoal, 'Sandstorm');
+const goodra = member('Goodra-Hisui', 'Shell Armor', ['Facade', 'Dragon Pulse']);
+const falinks = { ...member('Falinks', 'Battle Armor', ['Sunny Day']), gender: 'N' };
+const nightShade = moves(teams[0][4], 'Night Shade');
+const healPulse = moves(slowbro, 'Heal Pulse', 'Calm Mind');
+const roost = moves(teams[0][2], 'Roost');
+const firstAlly = 'move 1 -1';
+const narrowBulk = turn('move 3', hit1, idle, firstAlly);
+const guardedGoodra = moves(goodra, 'Facade', 'Dragon Pulse', 'Protect');
+const shadeSetup = moves(nightShade, 'Night Shade', 'Nasty Plot');
 
 module.exports.audit = [
   solo('solo-multi-turn', dragonite, arcanineSupport, repeated, { hp: null, def: [0, 16, 32] }, {
@@ -273,8 +283,8 @@ module.exports.audit = [
     arcanineSupport, mixed, bulk, { shows: [/^\|-sethp\|p2a:.*\|\[from\] move: Pain Split/] }),
   auditFixture('solo-water-spout', [[water, torkoal], [moves(waterTarget, 'Extreme Speed'), moves(slowbro, 'Protect')]],
     [turn(idle, idle, hit1, idle)], { 'p2:0': spreadBulk }, { drawLimit: 4096 }),
-  auditFixture('solo-spread-move', [[gleam, slowbro], [moves(waterTarget, 'Roost'), shellPartner]],
-    [turn(idle)], { 'p2:0': spreadBulk }, { drawLimit: 2048, shows: [/^\|-damage\|p2b:/] }),
+  auditFixture('solo-spread-move', [[gleam, slowbro], [samurott, shellPartner]],
+    [turn(idle)], { 'p2:0': spreadBulk }, { drawLimit: 16384, shows: [/^\|-damage\|p2a:/, /^\|-damage\|p2b:/] }),
   solo('solo-stat-boost', dragonite, arcanineSupport, [turn('move 3'), turn()], bulk),
   solo('solo-speed-budget', withEvs(dragonite, { atk: 32, spe: 16 }), arcanineSupport, repeated,
     { hp: grid, def: [0, 16, 32], spe: grid }),
@@ -309,4 +319,93 @@ module.exports.audit = [
     [turn(), turn(hit2), turn(secondHit)], { 'p1:0': { atk: budgetGrid, def: budgetGrid }, 'p2:0': { hp: [0, 16, 32] } }),
   both('spectator-substitute', [dragonite, torkoal], [substitute, slowbro],
     [turn(), turn(secondHit, idle, 'move 2')], { 'p1:0': { atk: budgetGrid }, 'p2:0': bulkCorners }),
+  // Night Shade narrows Samurott's max HP. Heal Pulse fills it after Facade
+  // so the two outgoing links share a defender key across a full-HP boundary.
+  both('spectator-reciprocal-projection',
+    [withEvs(guardedGoodra, { atk: 32, spa: 32 }), shadeSetup],
+    [withEvs(moves(samurott, 'Rain Dance', 'Brick Break'), { hp: 16, def: 16, spd: 16, atk: 16 }), healPulse],
+    [narrowBulk, turn(hit1, 'move 2', secondHit, firstAlly), turn(secondHit, 'move 2', idle, 'move 2')],
+    { 'p1:0': { atk: [0, 24, 32], spa: [0, 24, 32] }, 'p2:0': { def: [0, 16, 32], spd: [0, 16] } },
+    { drawLimit: 4096, shows: [/^\|-heal\|p2a:.*\|100\/100/] }),
+  // Goodra must go before Falinks and find enough points for both hits. A
+  // faster and bulkier Falinks forces Hasty Goodra to spe >= 30 (121 vs 120),
+  // leaving at most 36 points for both offenses with zero speed ties.
+  both('spectator-speed-damage-coupling',
+    [{ ...withEvs(guardedGoodra, { atk: 23, spa: 23, spe: 20 }), nature: 'Hasty' }, shadeSetup],
+    [withEvs(falinks, { spe: 12 }), healPulse],
+    [narrowBulk, turn(hit1, 'move 2', idle, firstAlly), turn(secondHit, 'move 2', idle, 'move 2')],
+    { 'p1:0': { atk: [8, 14, 23, 32], spa: [14, 23, 32], spe: [20, 30, 32] }, 'p2:0': { spe: [12, 18, 25] } },
+    {
+      drawLimit: 2048,
+      excludedSpreads: [{ 'p2:0': { hp: 2, def: 12, spd: 16, spe: 25 } }],
+      partnerSlices: { 'p2:0': { 'p1:0': { atk: [0, 14, 23, 32], spa: [0, 14, 23, 32], spe: [20, 29, 30, 32] } } },
+    }),
+  // Gardevoir heals before Falinks sets sun. Goodra attacks before Gardevoir
+  // on the next two turns, when Falinks uses Helping Hand at higher priority.
+  // A faster Falinks (120) forces Hasty Goodra to spe >= 30 (121) through
+  // Gardevoir, leaving too few points for both hits against the bulkier spread.
+  both('spectator-shared-speed-witness',
+    [{ ...withEvs(guardedGoodra, { atk: 23, spa: 23, spe: 20 }), nature: 'Hasty' }, shadeSetup],
+    [withEvs(moves(falinks, 'Sunny Day', 'Helping Hand'), { spe: 12 }),
+      member('Gardevoir', 'Synchronize', ['Heal Pulse', 'Calm Mind'], { spe: 9 })],
+    [narrowBulk, turn(hit1, 'move 2', 'move 2 -2', firstAlly), turn(secondHit, 'move 2', 'move 2 -2', 'move 2')],
+    {
+      'p1:0': { atk: [0, 23, 32], spa: [0, 14, 23], spe: [20, 32] },
+      'p2:0': { spe: [12, 25] },
+      'p2:1': { spe: [9, 22] },
+    },
+    {
+      drawLimit: 2048,
+      excludedSpreads: [{ 'p2:0': { hp: 2, def: 12, spd: 16, spe: 25 } }],
+      partnerSlices: {
+        'p2:0': {
+          'p1:0': { atk: [0, 14, 23, 32], spa: [0, 14, 23, 32], spe: [20, 30, 32] },
+          'p2:1': { spe: [9, 22, 24] },
+        },
+      },
+      shows: [/^\|-heal\|p2a:.*\|100\/100/, /^\|move\|p2a:.*\|Helping Hand\|p2b:/],
+    }),
+  // The damage displays share an HP path through an intervening item heal.
+  both('spectator-leftovers-window', [dragonite, roost],
+    [item(withEvs(torkoal, { hp: 16, def: 16 }), 'Leftovers'), slowbro], repeated,
+    { 'p1:0': { atk: [0, 16, 24, 25, 26] }, 'p2:0': bulkCorners },
+    { drawLimit: 2048, shows: [/^\|-heal\|p2a:.*\|\[from\] item: Leftovers$/] }),
+  // Night Shade gives Eruption a source-HP gate. Protect keeps the second
+  // target from adding another damage roll.
+  both('spectator-source-hp-eruption', [withEvs(moves(torkoal, 'Eruption'), { hp: 16, spa: 24 }), nightShade],
+    [withEvs(moves(goodra, 'Sunny Day'), { hp: 8, spd: 16 }), moves(slowbro, 'Protect')],
+    [turn(idle, firstAlly)], { 'p1:0': { hp: [0, 12, 16, 17, 20, 32], spa: [0, 24, 32] }, 'p2:0': { spd: [0, 16, 32] } },
+    { drawLimit: 4096, shows: [/^\|-damage\|p1a:/, /^\|-damage\|p2a:/, /^\|-activate\|p2b:.*\|move: Protect$/] }),
+  // The planted Spe is at the four-times threshold. One point less changes
+  // the base power, so projecting Special Attack and Speed separately is lossy.
+  both('spectator-electro-ball-pair-rows', [withEvs(moves(teams[0][3], 'Electro Ball'), { spa: 24, spe: 30 }), roost],
+    [withEvs(torkoal, { hp: 16, spd: 26 }), slowbro], [turn()],
+    { 'p1:0': { spa: [0, 20, 24, 32], spe: [0, 28, 29, 30, 31, 32] }, 'p2:0': { spe: [0, 1, 16] } }, { drawLimit: 512 }),
+  // Two low-Attack Brick Breaks cannot break this Substitute. Either hit
+  // could be the low roll in a chain with a stronger hit from another spread.
+  both('spectator-repeated-substitute',
+    [withEvs(moves(teams[0][3], 'Brick Break', 'Light Screen'), { atk: 24 }), roost],
+    [withEvs(moves(torkoal, 'Substitute', 'Amnesia'), { hp: 24, def: 16 }), slowbro],
+    [turn('move 2'), turn(hit1, idle, 'move 2'), turn(hit1, idle, 'move 2')],
+    { 'p1:0': { atk: [0, 8, 16, 24, 32] }, 'p2:0': { hp: [0, 16, 24, 32], def: [0, 16, 32] } },
+    {
+      drawLimit: 2048, excludedPair: { 'p1:0': {}, 'p2:0': { hp: 32, def: 32 } }, excludedBy: 'atk',
+      shows: [/^\|-activate\|p2a:.*\|move: Substitute\|\[damage\]$/, /^\|-end\|p2a:.*\|Substitute$/],
+    }),
+  // Both defenders draw from the same Attack, Special Attack and Speed
+  // budget. The bulkier corners ask for more of that budget on both arms.
+  both('spectator-outgoing-star', [withEvs(goodra, { atk: 20, spa: 19, spe: 27 }), torkoal],
+    [withEvs(falinks, { spe: 10 }), withEvs(samurott, {})], [turn(), turn('move 2 2')],
+    { 'p1:0': { atk: [12, 20, 27], spa: [12, 19, 27] }, 'p2:0': { def: [0, 8, 16] }, 'p2:1': { spd: [0, 8, 16] } },
+    {
+      drawLimit: 2048, shows: [/^\|-damage\|p2a:/, /^\|-damage\|p2b:/],
+      candidates: [{ 'p2:0': { hp: 8, def: 8, spe: 10 }, 'p2:1': { hp: 8, spd: 8 } }],
+    }),
+  // Venusaur's own HP history depends on physical recoil and special
+  // drain, with a fixed-damage hit before each.
+  both('spectator-multi-stat-backward',
+    [member('Venusaur', 'Chlorophyll', ['Double-Edge', 'Giga Drain'], { hp: 12, atk: 24, spa: 24 }), slowbro],
+    [withEvs(torkoal, { hp: 16, def: 16, spd: 16 }), nightShade], [turn(hit1, idle, idle, hit1), turn(secondHit, idle, idle, hit1)],
+    { 'p1:0': { hp: [0, 12, 24, 32], atk: [0, 16, 24, 32], spa: [0, 16, 24, 32] } },
+    { drawLimit: 2048, shows: [/^\|-damage\|p1a:.*\|\[from\] Recoil$/, /^\|-heal\|p1a:.*\|\[from\] drain/] }),
 ];
