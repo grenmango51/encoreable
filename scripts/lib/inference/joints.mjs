@@ -11,7 +11,7 @@
  */
 
 import {
-  BUDGET, FLAT, KEY_DEF, KEY_HP, KEY_SPD, KEY_SUM, aliveOf, containsSpread, keyOf, tieWords, tighten,
+  BUDGET, FLAT, KEY_DEF, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, containsSpread, keyOf, tieWords, tighten,
 } from './knowledge.mjs';
 
 const bit = (row, v) => (v < 32 ? (row[0] >>> v) & 1 : row[1] & 1) === 1;
@@ -91,6 +91,7 @@ export function applyJoints(knowledge, joints) {
   const index = indexJoints(joints);
   const byPair = new Map();
   for (const j of index) {
+    if (j.stat === 'hp') continue;
     const pair = `${j.attacker}|${j.defender}`;
     if (!byPair.has(pair)) byPair.set(pair, []);
     byPair.get(pair).push(j);
@@ -104,8 +105,10 @@ export function applyJoints(knowledge, joints) {
       const A = knowledge.get(j.attacker);
       const B = knowledge.get(j.defender);
       if (!A || !B || A.known || B.known || A.natures || B.natures) continue;
-      const alive = A.dom?.[j.stat];
+      const hp = j.stat === 'hp';
+      const alive = hp ? new Uint8Array(SPAN) : A.dom?.[j.stat];
       if (!alive || !B.keys) continue;
+      if (hp) for (let k = 0; k < A.keys.length; k++) if (A.keys[k]) alive[KEY_HP[k]] = 1;
       const [aliveLo, aliveHi] = tieWords(aliveOf(alive));
       let free = 0;
       let constrained = 0;
@@ -125,8 +128,15 @@ export function applyJoints(knowledge, joints) {
         hi |= row[1];
       }
       if (constrained && !free) {
-        for (let v = 0; v < 32; v++) if (alive[v] && !((lo >>> v) & 1)) { alive[v] = 0; removed++; }
-        if (alive[32] && !(hi & 1)) { alive[32] = 0; removed++; }
+        if (hp) {
+          const supported = [lo, hi];
+          for (let k = 0; k < A.keys.length; k++) {
+            if (A.keys[k] && !bit(supported, KEY_HP[k])) { A.keys[k] = 0; removed++; }
+          }
+        } else {
+          for (let v = 0; v < 32; v++) if (alive[v] && !((lo >>> v) & 1)) { alive[v] = 0; removed++; }
+          if (alive[32] && !(hi & 1)) { alive[32] = 0; removed++; }
+        }
       }
     }
     for (const links of multiStat) {
