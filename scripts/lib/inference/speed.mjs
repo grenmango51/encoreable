@@ -960,6 +960,10 @@ export function attachSpeed(battle, {
     };
     // A queued move whose user fainted in that slot before the cutoff, without
     // leaving it or acting, went after X when no move it has sorts below X's.
+    // So did one whose user still stood there, not having acted, when the
+    // battle ended before the cutoff: what the queue held then never ran. A
+    // side with Illusion can stand one Pokemon in a slot for another, so there
+    // the one still standing says nobody for certain.
     const faintedLater = (item, from) => {
       if (item.action?.choice !== 'move' || !(item.slot >= 0)) return false;
       const rec = item.pokemon && byPokemon.get(item.pokemon);
@@ -972,6 +976,7 @@ export function attachSpeed(battle, {
         if (parts[1] === 'faint' && String(parts[2] || '').startsWith(`${slot}: `)) {
           return identName(parts[2]) === rec.name || settled(item.pokemon, slot, view[j].at);
         }
+        if (parts[1] === 'win' || parts[1] === 'tie') return !disguisable(item.side);
       }
       return false;
     };
