@@ -12,10 +12,11 @@ const ROOM_ONLY = new Set([
   ':', 't:', 'uhtml', 'uhtmlchange', 'html', 'raw', 'expire', 'askreg', 'inactive',
   'inactiveoff', 'n', 'N', 'name', 'unlink', 'notify', 'seed', 'message', 'error',
   'debug', 'bigerror', 'chatmsg', 'chatmsg-raw', 'controlshtml', 'fieldhtml',
+  'battle', 'b', 'tournament', 'pm', 'popup',
   // `request` rides the channel-1 stream, which the omniscient log never carried.
   // `tempnotify` and `tempnotifyoff` are how a Bo3 room asks for the next game -
   // room furniture that arrives after `|win|` and that no simulator emits.
-  'request', 'tempnotify', 'tempnotifyoff',
+  'request', 'sentchoice', 'cantleave', 'allowleave', 'tempnotify', 'tempnotifyoff',
 ]);
 
 /**

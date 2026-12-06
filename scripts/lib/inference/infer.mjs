@@ -274,7 +274,7 @@ function cloneTeamsWithBoxes(sets, mut = null) {
   return sets.map((team, s) => team.map((set, i) => cloneSetWithBoxes(set, mut?.(s, i, set) || {})));
 }
 
-function setsForForced(baseSets, known, lines, formatid, forcedAts) {
+function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned) {
   if (!forcedAts?.length || !baseSets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))) return baseSets;
   const dex = Dex.forFormat(formatid);
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
@@ -319,6 +319,7 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts) {
       : []);
     return rebuilt.map((rSet, i) => {
       const orig = team[i];
+      if (pinned && `p${s + 1}:${i}` === pinned && orig && !orig.boxes) return orig;
       if (!orig) return rSet;
       const patch = {};
       if (rSet.boxes?.ability === 'assumed' && orig.ability) {
@@ -343,13 +344,44 @@ function formatItems(formatid) {
   if (FORMAT_ITEMS.has(formatid)) return FORMAT_ITEMS.get(formatid);
   const dex = Dex.forFormat(formatid);
   const ruleTable = dex.formats.getRuleTable(dex.formats.get(formatid));
+  const itemClause = ruleTable.has('itemclause') || Boolean(ruleTable.valueRules?.has('itemclause'));
   const out = {
     items: dex.items.all().filter(item => item.exists),
     validator: new TeamValidator(formatid),
-    itemClause: ruleTable.has('itemclause') || Boolean(ruleTable.valueRules?.has('itemclause')),
+    itemClause,
+    validateItemClause: itemClause ? dex.formats.get('itemclause').onValidateTeam : null,
   };
   FORMAT_ITEMS.set(formatid, out);
   return out;
+}
+
+/** Run just Item Clause, since the inferred team can still contain stand-in moves. */
+export function itemClauseProblems(formatid, team) {
+  const { validator, validateItemClause } = formatItems(formatid);
+  return validateItemClause?.call(validator, team, validator.format, {});
+}
+
+/** Leave a pinned item in place when an initial or forced reading guesses it elsewhere. */
+function setsWithPinnedItem(sets, formatid, pin) {
+  const [side, index] = pin.id.split(':');
+  const s = Number(side[1]) - 1;
+  const team = sets[s];
+  const pinned = team?.[index];
+  if (!pinned?.item || pinned.boxes || !formatItems(formatid).itemClause) return sets;
+  const item = toID(pinned.item);
+  const holders = team.filter(set => set.boxes?.item !== 'assumed' && toID(set.item) === item);
+  const compatible = team.map(set => {
+    if (set.boxes?.item !== 'assumed' || toID(set.item) !== item) return set;
+    if (itemClauseProblems(formatid, [...holders, set])?.length) {
+      // Keep the ambiguous item reading for a later reading of the disguise.
+      const next = cloneSetWithBoxes(set);
+      next.item = '';
+      return next;
+    }
+    holders.push(set);
+    return set;
+  });
+  return sets.map((other, t) => t === s ? compatible : other);
 }
 
 /**
@@ -668,9 +700,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       });
       legalItems.set(sp.id, allItems.filter(item => !validator.checkItem(blankMon(item.name), item, {})).map(item => item.name));
     }
+    const team = currentSets[s];
     const taken = new Set(itemClause
-      ? currentSets[s].filter((m, j) => j !== i && m.boxes?.item === 'read' && m.item).map(m => toID(m.item))
+      ? team.filter((m, j) => j !== i && m.boxes?.item === 'read').map(m => toID(m.item))
       : []);
+    const pinned = team.find((m, j) => !m.boxes && options.pin?.id === `p${s + 1}:${j}`);
+    if (itemClause && pinned?.item) {
+      const item = toID(pinned.item);
+      const holders = team.filter((m, j) => j !== i && m.boxes?.item !== 'assumed' && toID(m.item) === item);
+      if (itemClauseProblems(formatid, [...holders, pinned])?.length) taken.add(item);
+    }
     return ['', ...legalItems.get(sp.id).filter(item => !taken.has(toID(item)))];
   };
 
@@ -962,6 +1001,9 @@ async function inferOnce({
   // already ruled out beside its partner.
   joints = 'final',
   hypotheses = true,
+  // One inferred Pokémon's fixed Stat Points. Its nature is still read from
+  // the set or inferred, just as it would be without the pin.
+  pin = null,
   spend = { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() },
   parallel = null,
   // The spreads the battle was really played with, by Pokemon (`p2:0`), where
@@ -969,7 +1011,8 @@ async function inferOnce({
   // one is reported (`lost`).
   truth = null,
 }) {
-  const options = { ...arguments[0], spend };
+  if (pin) sets = setsWithPinnedItem(sets, formatid, pin);
+  const options = { ...arguments[0], sets, spend };
   // `budgetScale` multiplies every search limit at once - probes, backtracks,
   // rounds, the fallback's rebuilds, guess tries, evidence passes and the
   // invisible choices walked - to price what the limits cost
@@ -1039,7 +1082,8 @@ async function inferOnce({
   for (const [s, team] of sets.entries()) {
     for (const [i, set] of team.entries()) {
       const id = `p${s + 1}:${i}`;
-      blank.set(id, freshKnowledge(set, known[s], allSpent, dex));
+      blank.set(id, freshKnowledge(set, known[s], allSpent && pin?.id !== id, dex));
+      if (pin?.id === id) pinKnowledge(blank.get(id), pin.evs);
       if (!known[s] && !set.nature) natureOrder.set(id, orderedNatures(usage, dex, set));
     }
   }
@@ -1054,12 +1098,15 @@ async function inferOnce({
   // nature boosts. Real sets are mostly the common ones, so the first guess is
   // often right and a round that guesses right is one fewer. A guess is only
   // where the search begins.
-  const firstGuesses = from => sets.map((team, s) => team.map((set) => {
+  const firstGuesses = from => sets.map((team, s) => team.map((set, i) => {
     if (known[s]) return fullEvs(set.evs);
     const max = exactHp.get(`p${s + 1}:${set.name || set.species}`);
     const base = dex.species.get(set.species || set.name).baseStats.hp;
     const hp = max ? max - base - 75 : undefined;
     const usual = from !== 'plain' ? usualSpreads(usage, dex, set).find(u => hp === undefined || u.evs.hp === hp) : null;
+    if (pin?.id === `p${s + 1}:${i}`) {
+      return { ...pin.evs, ...(set.nature ? {} : { nature: canonicalNatureName(usual?.nature) }) };
+    }
     if (!set.nature) {
       if (usual) return { ...usual.evs, nature: canonicalNatureName(usual.nature) };
       return { ...defaultSpread(dex, set, hp), nature: 'Serious' };
@@ -3283,7 +3330,7 @@ async function inferOnce({
       }
       return true;
     };
-    if (sets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))
+    if ((pin || sets.some((team, s) => !known?.[s] && team.some(x => x?.boxes)))
       && [...knowledge.values()].some(kn => !kn.known && emptied(kn))) {
       stop = 'impossible';
       break;
@@ -3816,7 +3863,7 @@ async function inferOnce({
       const nextForced = [...given, at];
       if (stays.canExtend && !stays.canExtend(nextForced)) continue;
       onProgress(`reading the switch-in at line ${at} as the Illusion user`);
-      const forcedSets = setsForForced(sets, known, lines, formatid, nextForced);
+      const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id);
       const other = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true }));
       triedReadings.set([...nextForced].sort((a, b) => a - b).join(','), other);
       if (!other.complete) continue;
@@ -3911,8 +3958,9 @@ async function inferOnce({
     return res;
   };
 
+  const itemConflict = pin && built.report.complete && sets.some(team => itemClauseProblems(formatid, team)?.length);
   const plain = await spareDisguises({
-    complete: built.report.complete,
+    complete: built.report.complete && !itemConflict,
     rounds,
     seconds: Number(((Date.now() - started) / 1000).toFixed(1)),
     built,
@@ -3929,7 +3977,7 @@ async function inferOnce({
     work,
     warnings,
     lost,
-    stop,
+    stop: itemConflict ? 'item-clause' : stop,
   }, triedReadings);
 
   // Where the search starts decides, more than anything, whether a hard battle
@@ -3950,7 +3998,7 @@ async function inferOnce({
   // as `--budget` widens them, and no wider after that: a battle any earlier
   // start rebuilds never gets there.
   const provedImpossible = plain.stop === 'impossible' && [...plain.knowledge.values()].some(kn => !kn.known && emptied(kn));
-  if (plain.complete || provedImpossible || noRestarts || wide || readAhead || start !== 'default' || Date.now() >= deadline) {
+  if (plain.complete || itemConflict || provedImpossible || noRestarts || wide || readAhead || start !== 'default' || Date.now() >= deadline) {
     ahead?.cancel();
     if (plain.complete || (!wide && !readAhead && start === 'default' && readings)) await resolvePlainChecks(plain);
     return plain;
@@ -4109,7 +4157,7 @@ async function inferOnce({
       const nextForced = [...given, ...ats];
       const key = [...nextForced].sort((a, b) => a - b).join(',');
       if (memo.has(key)) return memo.get(key);
-      const forcedSets = setsForForced(sets, known, lines, formatid, nextForced);
+      const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id);
       const out = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true }));
       memo.set(key, out);
       return out;
@@ -4153,7 +4201,7 @@ async function inferOnce({
  * what survives for it, every event that narrowed one and every check, so a
  * recording opened later shows what the replay showed.
  */
-export function inferenceRecord(inf, inferred, certified = null) {
+export function inferenceRecord(inf, inferred, certified = null, source = null) {
   return {
     inferred,
     complete: inf.complete,
@@ -4163,6 +4211,12 @@ export function inferenceRecord(inf, inferred, certified = null) {
     events: inf.events,
     checks: inf.checks,
     ...(certified ? { certified } : {}),
+    ...(source ? { source: {
+      ...source,
+      // The room log can contain chat and links to private games in the set.
+      observed: battleLines(source.observed),
+      sets: source.sets.map(team => team.map(set => ({ ...set, ...(set.boxes ? { boxes: set.boxes } : {}) }))),
+    } } : {}),
   };
 }
 
