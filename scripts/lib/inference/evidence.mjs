@@ -3608,6 +3608,44 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       rowRun = run;
     }
   };
+  // Whether the hit, under one assignment of unshown items and abilities,
+  // reads a stat its shape does not vary, or moves with an HP its shape holds.
+  const readsMore = (hit, alt, goingIn) => {
+    const { source, target } = hit;
+    hiddenSafe++;
+    try {
+      return withHidden(alt, () => {
+        const read = [];
+        const undo = [];
+        for (const p of new Set([source, target])) {
+          for (const m of ['calculateStat', 'getStat']) {
+            const orig = p[m];
+            p[m] = function (stat, ...rest) { read.push([p, toID(stat)]); return orig.call(this, stat, ...rest); };
+            undo.push(() => { p[m] = orig; });
+          }
+        }
+        let base;
+        try { base = dryRow(hit, goingIn, new Map()); } finally { for (const u of undo.reverse()) u(); }
+        for (const [p, id] of read) {
+          const who = p === source ? 'source' : 'target';
+          const key = roomStat(id);
+          if (hit.readers.some(r => r.who === who && r.key === key)) continue;
+          const dep = depOf(byPokemon.get(p), key);
+          if (!dep || depVars(dep).length) return true;
+        }
+        for (const [p, held] of [[target, hit.targetHp], [source, hit.sourceHp]]) {
+          if (held) continue;
+          const hs = [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2), Math.floor(p.maxhp / 2),
+            Math.floor(p.maxhp / 3), Math.floor(p.maxhp / 4), 1])].filter(h => h >= 1);
+          for (const h of hs) if (!sameRow(dryRow(hit, [...goingIn, { pokemon: p, hp: h }], new Map()), base)) return true;
+          if (!sameRow(dryRow(hit, [...goingIn, { pokemon: p, maxhp: p.maxhp + 1 }], new Map()), base)) return true;
+        }
+        return false;
+      });
+    } finally {
+      hiddenSafe--;
+    }
+  };
   // Two answers of a dry question alike: plain values and arrays, maps, sets
   // and objects of them by content; anything of the battle's own (a Pokemon,
   // a side, an effect) only as the same object.
@@ -4589,6 +4627,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         note(what, 'its move was readied where no item or ability it could have bore on was recorded, so it was not used');
         return hit;
       }
+      hit.liveAt = liveSlots();
       const readied = hitPrep || new Map();
       const preparedBy = liveSlots().find(slot => (slot.rec.pokemon === source || slot.rec.pokemon === target)
         && [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)].some(id => bearing(slot, id, readied)));
@@ -4609,6 +4648,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (alts === false || (alts && hit.backSets)) {
         hit.supported = false;
         note(what, 'an item or ability the log never showed could have changed it in a way a dry run cannot ask, so it was not used');
+        return hit;
+      }
+      // The rows move only what the rebuild's own calculation read (`shape`):
+      // HP or a stat only another reads (Swarm, a pinch Berry) would be read
+      // at the rebuild's, so a hit where one does is set aside.
+      if (alts && alts.some(alt => readsMore(hit, alt, goingIn))) {
+        hit.supported = false;
+        count('hits an unshown item or ability reads more of');
+        note(what, 'an item or ability the log never showed could have read an HP or a stat the rebuild did not, so it was not used');
         return hit;
       }
       hit.alts = alts;
@@ -5387,6 +5435,26 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
     const rows = new Map();
     const posts = new Map();
+    // `--verify hidden`: every row under each single item or ability any
+    // Pokemon on the field could hold instead, whether or not the lookups
+    // found it bearing, must be among the rows read.
+    const verifyAlts = (out, patches) => {
+      if (!verifyHidden() || !hit.liveAt?.length) return out;
+      const have = new Set(out);
+      hiddenSafe++;
+      try {
+        for (const slot of hit.liveAt) {
+          for (const id of slot.ids) {
+            const got = withHidden([[slot, id]], () => dryRow(hit, patches, new Map()));
+            const miss = got.find(x => !have.has(x));
+            if (miss !== undefined) throw new Error(`${what}: ${slot.rec.id}'s ${slot.kind} ${id || 'none'} deals ${miss}, outside the rows read under the hidden alternatives`);
+          }
+        }
+      } finally {
+        hiddenSafe--;
+      }
+      return out;
+    };
     const readerDeps = hit.readers.map(r => depOf(byPokemon.get(r.who === 'source' ? source : target), r.key));
     const readerVars = readerDeps.map(depVars);
     const rowTracker = hit.backSets ? { props: new Set(), unsafe: false } : null;
@@ -5427,22 +5495,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 hiddenSafe++;
                 try {
                   for (let ai = 0; ai < hit.alts.length; ai++) out.push(...withHidden(hit.alts[ai], () => dryRow(hit, patches, altPosts[ai])));
-                  if (verifyHidden()) {
-                    const have = new Set(out);
-                    for (const [slot] of hit.alts[0]) {
-                      for (const id of slot.ids) {
-                        const got = withHidden([[slot, id]], () => dryRow(hit, patches, new Map()));
-                        const miss = got.find(x => !have.has(x));
-                        if (miss !== undefined) throw new Error(`${what}: ${slot.rec.id}'s ${slot.kind} ${id || 'none'} deals ${miss}, outside the rows read under the hidden alternatives`);
-                      }
-                    }
-                  }
                 } finally {
                   hiddenSafe--;
                 }
+                verifyAlts(out, patches);
                 return out;
               }
-              if (!hit.backSets) return dryRow(hit, patches, post);
+              if (!hit.backSets) return verifyAlts(dryRow(hit, patches, post), patches);
               const out = [];
               for (let bi = 0; bi < hit.backSets.length; bi++) {
                 const watched = watchBackSet(hit.backSets[bi], hit.backKnown[bi], hit.backClosed, rowTracker);

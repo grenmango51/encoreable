@@ -262,7 +262,7 @@ export function attachSpeed(battle, {
     if (state.dry || state.ended || battle.requestState !== 'move') return;
     choosableTurn = battle.turn;
     const safe = hidden ? hidden.safe : fn => fn();
-    choosableByRec = memo(`choosable|${battle.turn}`, () => safe(() => guarded(() => {
+    choosableByRec = memo(`choosable|${battle.turn}`, () => safe(() => withFracs(guarded(() => {
       const out = new Map();
       for (const side of battle.sides) {
         for (const p of side.active) {
@@ -299,7 +299,22 @@ export function attachSpeed(battle, {
         }
       }
       return out;
-    })));
+    }))));
+  };
+  // With items and abilities unshown, each move's fractional priority under
+  // every one that bears on it, asked here, when the queue asks it (Stall,
+  // Quick Claw): a sort later reuses the one it was queued with, whatever the
+  // Pokemon holds by then. Null where one cannot be asked dry.
+  const withFracs = (out) => {
+    if (!hidden || !(out instanceof Map)) return out;
+    for (const [id, entry] of out) {
+      const p = byId.get(id)?.pokemon;
+      const each = p ? hidden.each(() => guarded(() => entry.ids.map(m => detFractionalPriority(p, battle.dex.getActiveMove(m))))) : null;
+      entry.fracsUnder = each && each.every(Array.isArray)
+        ? new Map(entry.ids.map((m, k) => [m, [...new Set(each.map(r => r[k]))]]))
+        : null;
+    }
+    return out;
   };
   const origMakeRequest = battle.makeRequest;
   override(battle, 'makeRequest', function (...args) {
@@ -321,18 +336,30 @@ export function attachSpeed(battle, {
     const offered = rec && choosableTurn === battle.turn ? choosableByRec?.get(rec.id) : null;
     const base = offered ? offered.ids : [...a.pokemon.moveSlots.map(slot => slot.id), 'struggle'];
     const ids = [...new Set([...base, ...(a.move?.id ? [a.move.id] : [])])];
-    const ask = own => ids.map((id) => {
+    const ask = () => ids.map((id) => {
       const move = battle.dex.getActiveMove(id);
       const fractionalPriority = a.fractionalPriority > 0 ? a.fractionalPriority
-        : own && offered?.fracs.has(id) ? offered.fracs.get(id)
+        : offered?.fracs.has(id) ? offered.fracs.get(id)
           : detFractionalPriority(a.pokemon, move);
       const asked = { ...a, move, fractionalPriority };
       battle.getActionSpeed(asked);
       return { id, priority: asked.priority || 0 };
     });
-    if (!hidden) return guarded(() => ask(true));
-    const each = hidden.each(() => guarded(() => ask(false)));
-    if (!each) return null;
+    if (!hidden) return guarded(ask);
+    // Under each that bears on it now, beside every fractional priority it
+    // could have been queued with (`withFracs`); none known, none read.
+    const fracs = offered?.fracsUnder;
+    if (!(a.fractionalPriority > 0) && (!fracs || ids.some(id => !fracs.has(id)))) return null;
+    const askEach = () => ids.flatMap((id) => {
+      const move = battle.dex.getActiveMove(id);
+      return (a.fractionalPriority > 0 ? [a.fractionalPriority] : fracs.get(id)).map((fractionalPriority) => {
+        const asked = { ...a, move, fractionalPriority };
+        battle.getActionSpeed(asked);
+        return { id, priority: asked.priority || 0 };
+      });
+    });
+    const each = hidden.each(() => guarded(askEach));
+    if (!each || !each.every(Array.isArray)) return null;
     const seen = new Set();
     return each.flat().filter(m => !seen.has(`${m.id}|${m.priority}`) && seen.add(`${m.id}|${m.priority}`));
   });
