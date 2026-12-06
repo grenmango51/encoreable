@@ -18,9 +18,10 @@ import fs from './node/fs.js';
 import { truncateAtTurn, inputLogLines } from '../../scripts/lib/truncate.mjs';
 import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
 import { reconstruct, unpackTeams } from '../../scripts/lib/reconstruct.mjs';
-import { combineGames, inferSpreads, inferenceRecord } from '../../scripts/lib/inference/infer.mjs';
+import { combineGames, inferSpreads, inferenceRecord, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
 import {
-  STAT_IDS, containsSpread, rangesOfValues, spreadAt, typicalSpread, unpackKnowledge, valuesOfKnowledge,
+  BUDGET, SPAN, STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
+  spreadAt, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
 import {
   alignSpeciesToSheet, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
@@ -415,6 +416,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
     const started = Date.now();
     let built;
     let inference = null;
+    let inferenceSource = null;
     const readOffLog = [false, false];
     if (inferred.length) {
       const sets = [0, 1].map((i) => {
@@ -423,10 +425,11 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         if (source.sheets?.[i]) return withLogIdentity(setsFromSheet(source.sheets[i]), observed, `p${i + 1}`, source.formatid);
         return setsFromLog(observed, `p${i + 1}`, source.formatid, { standIn: true }).sets;
       });
-      inference = await inferSpreads({
+      inferenceSource = {
         formatid: source.formatid, sets, known: [supplied(0), supplied(1)], playerNames: source.players,
-        observed, channel, sampleSeed, maxProbes, allSpent: false, threads, deadline: started + INFER_MS,
-      });
+        observed, channel, sampleSeed,
+      };
+      inference = await inferSpreads({ ...inferenceSource, maxProbes, threads, deadline: started + INFER_MS });
       built = inference.built;
       packedTeams = (inference.sets || sets).map((team, s) => Teams.pack(team.map((set, i) => ({
         ...set, ...(set.nature ? {} : { nature: inference.picks[s][i]?.nature || 'Serious' }), evs: inference.picks[s][i],
@@ -479,7 +482,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         bestOf: bestOfFromLog(observed, input.replay || source.replayId) || undefined,
         p1team,
         p2team,
-        inference: inference ? inferenceRecord(inference, inferred) : undefined,
+        inference: inference ? inferenceRecord(inference, inferred, null, inferenceSource) : undefined,
         teamEvidence,
         inputLog: built.inputLog,
         log: built.log,
@@ -646,12 +649,13 @@ export function teamEditor(key, inference = null, evidence = null, read = null) 
   return {
     turn: s.battle.turn, players: s.battle.sides.map(side => side.name), formatid: s.battle.format.id,
     token: s.battle.inputLog.join('\n'), teams: teams.map(teamText),
+    ...(inference?.source ? { sets: teams.map(team => team.map(set => teamText([set]))) } : {}),
     evidence: evidence || evidenceText(teams, inference, read),
   };
 }
 
 /** Reject range syntax before Teams.import can silently truncate it with parseInt. */
-function editedTeam(text, original, formatid, side) {
+function parseEditedTeam(text, original, side) {
   // Teams.import splits a stat on one literal space and expects ': '. Give it
   // exactly that syntax after accepting user whitespace, never a lossy variant.
   const normalized = String(text).replace(/\r/g, '').split('\n').map(raw => {
@@ -683,9 +687,79 @@ function editedTeam(text, original, formatid, side) {
     set.species !== original[i].species || (set.name || set.species) !== (original[i].name || original[i].species))) {
     throw new Error(`${side}: keep the same Pokémon, nicknames and team order; edit their sets.`);
   }
+  return team;
+}
+
+function editedTeam(text, original, formatid, side) {
+  const team = parseEditedTeam(text, original, side);
   const problems = new TeamValidator(formatid).validateTeam(team);
   if (problems?.length) throw new Error(`${side}: ${problems.join('\n')}`);
   return Teams.pack(team);
+}
+
+export async function conditionReplay(inference, { id, evs, text }, { threads = 2, maxProbes = 4000 } = {}) {
+  const { source } = inference;
+  const entry = inference.pokemon.find(p => p.id === id);
+  if (!source || !entry?.knowledge) throw new Error('This analysis has no replay inputs for that Pokémon.');
+  const side = entry.side;
+  const s = Number(side[1]) - 1;
+  const i = Number(id.split(':')[1]);
+  const original = source.sets[s][i];
+  const { formatid } = source;
+  const contradicted = message => ({ status: 'contradicted', message });
+  let sets = source.sets;
+  let nature = null;
+  if (text !== undefined) {
+    const [set] = parseEditedTeam(text, [original], side);
+    const problems = new TeamValidator(formatid).validateSet(set, {});
+    if (problems?.length) throw new Error(problems.join('\n'));
+    evs = fullEvs(set.evs);
+    nature = canonicalNatureName(set.nature);
+    const boxes = original.boxes;
+    const certainMoves = original.moves.filter(m => ![boxes?.standIn, ...(boxes?.assumedMoves || [])].some(x => Dex.toID(x) === Dex.toID(m)));
+    const moves = new Set(set.moves.map(Dex.toID));
+    const differs = stat => Dex.toID(set[stat]) !== Dex.toID(original[stat]);
+    if (((!boxes || boxes.item === 'read') && differs('item')) ||
+      ((!boxes || boxes.ability !== 'assumed') && differs('ability')) ||
+      (original.nature && nature !== canonicalNatureName(original.nature)) ||
+      certainMoves.some(m => !moves.has(Dex.toID(m))) || (!boxes && moves.size !== certainMoves.length)) {
+      return contradicted('The set conflicts with the original team evidence.');
+    }
+    const fixed = sets[s].filter((other, j) => i !== j && other.boxes?.item !== 'assumed');
+    const itemProblems = itemClauseProblems(formatid, [...fixed, set]);
+    if (itemProblems?.length) return contradicted(itemProblems.join(' '));
+    sets = sets.map((team, t) => t === s ? team.map((other, j) => j === i ? set : other) : team);
+  }
+  if (!legalSpread(evs)) throw new Error(`Choose whole numbers from 0 to ${SPAN - 1} with at most ${BUDGET} Stat Points total.`);
+  if (inference.complete && !containsSpread(unpackKnowledge(entry.knowledge), evs, nature)) {
+    return contradicted('This spread is outside the original analysis’s kept possibilities.');
+  }
+
+  const started = Date.now();
+  const result = await inferSpreads({
+    ...source, sets, pin: { id, evs }, threads, maxProbes, deadline: started + INFER_MS,
+  });
+  if (!result.complete) {
+    if (result.stop === 'impossible' && result.pokemon.some(p => !p.spreads)) {
+      return contradicted('The simulator’s evidence rules out this pin.');
+    }
+    return { status: 'unverified', message: `No replay witness found. The search stopped at ${result.stop}.` };
+  }
+  if (!sameSpread(result.picks[s][i], evs)) throw new Error('The replay witness did not keep the pinned spread.');
+  const originals = new Map(inference.pokemon.map(p => [p.id, p]));
+  const pokemon = result.pokemon.filter(p => p.id !== id).map(p => {
+    const kn = result.knowledge.get(p.id);
+    const original = originals.get(p.id)?.knowledge;
+    if (original && inference.complete) {
+      const base = unpackKnowledge(original);
+      intersectKnowledge(kn, maskKeys(base.keys), base.dom, base.ties, base.natures);
+    }
+    return { id: p.id, ranges: rangesOfValues(valuesOfKnowledge(kn).values), knowledge: packKnowledge(kn) };
+  });
+  if (pokemon.some(p => STAT_IDS.some(stat => !p.ranges[stat]))) {
+    return contradicted('This pin leaves no spread consistent with the original evidence for another Pokémon.');
+  }
+  return { status: 'witnessed', pokemon };
 }
 
 // A changed team sheet is expected; every battle event still has to match.
@@ -747,5 +821,5 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
 export const methods = {
   resim, open, branch, choose, undo, forfeit, view, exportLog, close, reconstructReplay, rngCommand,
   combineSet, spreadPanel, spreadMove, spreadReach, spreadPanelClose,
-  teamEditor, editTeams,
+  teamEditor, editTeams, conditionReplay,
 };

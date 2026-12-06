@@ -369,6 +369,7 @@ async function runOne({
   const started = Date.now();
   let built;
   let inference = null;
+  let inferenceSource = null;
   const inferenceWork = {};
   const inferenceWarnings = [];
   const inferenceLimits = new Set();
@@ -398,7 +399,7 @@ async function runOne({
       }
       return Teams.unpack(packedTeams[i]).map(s => ({ ...s, evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 } }));
     });
-    inference = await inferSpreads({
+    inferenceSource = {
       formatid: source.formatid,
       sets,
       known: [supplied(0), supplied(1)],
@@ -406,8 +407,11 @@ async function runOne({
       observed,
       channel,
       sampleSeed,
-      maxProbes,
       allSpent,
+    };
+    inference = await inferSpreads({
+      ...inferenceSource,
+      maxProbes,
       threads,
       usage: usageSpreads()?.spreads || null,
       onProgress: chatty,
@@ -601,7 +605,7 @@ async function runOne({
       bestOf: bestOf || undefined,
       p1team: unpackTeams(packedTeams)[0],
       p2team: unpackTeams(packedTeams)[1],
-      inference: inference ? inferenceRecord(inference, inferred, certified) : undefined,
+      inference: inference ? inferenceRecord(inference, inferred, certified, inferenceSource) : undefined,
       inputLog: built.inputLog,
       log: built.log,
       format: source.formatid,

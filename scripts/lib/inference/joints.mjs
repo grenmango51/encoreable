@@ -318,6 +318,10 @@ const openRow = { words: allWords, minimums: [] };
 const outgoingFields = links => new Set(links.flatMap(j => [
   j.stat, ...(j.minimumTotals || []).map(([s]) => s), ...(j.pairRows || []).flatMap(({ a, b }) => [a, b]),
 ]));
+const keyedFitFields = links => new Set(links.flatMap(j => [
+  ...(j.minimumTotals || []).flatMap(([s]) => [j.stat, s]),
+  ...(j.pairRows || []).filter(({ b }) => fieldIndex[b] < 3).map(({ a }) => a),
+]));
 
 function spendStar(work, kind, n = 1) {
   if (work[kind] < n) {
@@ -335,7 +339,7 @@ function wordValues(lo, hi) {
   return values;
 }
 
-function readRows(links, withCross) {
+function readRows(links, withCross, flatDomains) {
   const incoming = links.map(({ stat, byKey, minimumTotals, pairRows }) => ({
     byKey, i: fieldIndex[stat],
     totals: (minimumTotals || []).map(([s, rows]) => [fieldIndex[s], rows]),
@@ -356,6 +360,9 @@ function readRows(links, withCross) {
     return tableIds.get(table);
   };
   const unary = incoming.every(({ totals, pairs }) => !totals.length && !pairs.length);
+  const unaryProfiles = unary && flatDomains ? new Map() : null;
+  const reads = flatDomains && outgoingFields(links);
+  const readFlats = reads ? FLAT.map(stat => reads.has(stat)) : null;
   const read = k => {
     let node = rows;
     if (unary) {
@@ -411,13 +418,21 @@ function readRows(links, withCross) {
       }
     }
     const flatWords = words.slice(0, 6);
+    // Star arms use zero for an unused stat when joining the other flats.
+    if (readFlats) for (let i = 0; i < flatWords.length; i++) {
+      if (readFlats[i >> 1]) flatWords[i] &= flatDomains[i];
+    }
     const flatSignature = `${flatWords.map((word, i) => i % 2 ? word : word >>> 0)}|${minimums}${pairSignature}`;
     let flat = flatRows.get(flatSignature);
     if (!flat) {
       flat = { words: flatWords, minimums, mixedPairs, linkedFlats };
       flatRows.set(flatSignature, flat);
     }
-    const profile = { id: profiles++, words: words.slice(6), keyedPairs, flat };
+    const keyedWords = words.slice(6);
+    const signature = unaryProfiles && `${flatSignature}|${keyedWords}`;
+    if (unaryProfiles?.has(signature)) return node.profile = unaryProfiles.get(signature);
+    const profile = { id: profiles++, words: keyedWords, keyedPairs, flat };
+    if (unaryProfiles) unaryProfiles.set(signature, profile);
     if (crossLinks) {
       for (const [unary, byKey] of crossLinks) {
         const cross = unary.has(k) && byKey.get(k);
@@ -434,10 +449,12 @@ function readRows(links, withCross) {
 // Only incoming rows, linked key dimensions, local ties and the available
 // budget can distinguish keys here. Cache flat fits separately from the
 // incoming rows and from keyed values read only by a link's bit check.
-function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = null, arms = null, withCross = false) {
+const flatDomainsOf = kn => FLAT.map(s => tieWords(aliveOf(kn.dom[s]))).flat();
+
+function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = null, arms = null, withCross = false, rowDomains) {
   // Only a focal key needs a separate row profile for each neighbor.
-  const rowsAt = arms ? null : readRows(incoming, withCross);
-  const armRowsAt = arms?.map(arm => arm.incoming.length ? readRows(arm.incoming) : null);
+  const rowsAt = arms ? null : readRows(incoming, withCross, rowDomains);
+  const armRowsAt = arms?.map(arm => arm.incoming.length ? readRows(arm.incoming, false, flatDomainsOf(arm.partner)) : null);
   const hasArmRows = armRowsAt?.some(Boolean);
   const fieldsUsed = outgoingFields(outgoing);
   if (withCross) {
@@ -450,12 +467,7 @@ function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = nul
     }
   }
   const keyed = keyFields.map((_, i) => i).filter(i => fieldsUsed.has(fields[i + 3]));
-  const keyedInFlatFits = new Set(outgoing.flatMap(j => (j.minimumTotals || []).flatMap(([s]) => [j.stat, s])));
-  for (const j of outgoing) {
-    for (const { a, b } of j.pairRows || []) {
-      if (fieldIndex[a] >= 3 && fieldIndex[b] < 3) keyedInFlatFits.add(a);
-    }
-  }
+  const keyedInFlatFits = keyedFitFields(outgoing);
   const totalDims = keyed.filter(i => keyedInFlatFits.has(fields[i + 3]));
   const locallyTied = FLAT.map((s, i) => !!kn.ties?.[s]
     || flatPairs.some((p, j) => p.includes(i) && kn.ties?.[pairNames[j]]));
@@ -468,7 +480,7 @@ function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = nul
     const tie = kn.ties?.[name];
     return tie && Array.from({ length: SPAN }, (_, v) => tieWords(aliveOf(tie.subarray(v * SPAN, (v + 1) * SPAN))));
   });
-  const domains = FLAT.map(s => tieWords(aliveOf(kn.dom[s]))).flat();
+  const domains = flatDomainsOf(kn);
   const flatTies = FLAT.map(s => kn.ties?.[s]);
   const hasKeyTies = flatTies.some(Boolean);
   const locals = new Map();
@@ -878,7 +890,7 @@ function crossMatches(a, ca, fa, b, cb, fb, speeds, work) {
       addMatch(group.matches, fit, lo | 0, hi);
       return true;
     }
-    const support = (group.crossSupport ||= new Uint32Array(projectionSize));
+    const support = (group.flatSupport ||= new Uint32Array(projectionSize));
     return visitPatterns(endpoint, fit, mask, work, (code, atk, spa, lo, hi) => {
       if (keep.has(code)) addFlatSupport(support, endpoint.pairTies, atk, spa, lo, hi);
     });
@@ -899,9 +911,9 @@ function projectEndpoint(endpoint, work) {
   const support = new Uint32Array(projectionSize);
   const allSpeeds = new Map();
   for (const group of endpoint.groups) {
-    if (!group.matches.size && !group.crossSupport) continue;
-    const own = group.crossSupport?.slice(0, 6) ?? new Uint32Array(6);
-    if (group.crossSupport) for (let i = 0; i < support.length; i++) support[i] |= group.crossSupport[i];
+    if (!group.matches.size && !group.flatSupport) continue;
+    const own = group.flatSupport?.slice(0, 6) ?? new Uint32Array(6);
+    if (group.flatSupport) for (let i = 0; i < group.flatSupport.length; i++) support[i] |= group.flatSupport[i];
     for (const [fit, [lo, hi]] of group.matches) {
       const full = lo === fit.lo && hi === fit.hi;
       let flat = full && allSpeeds.get(fit);
@@ -1042,7 +1054,7 @@ function starArm(a, { partner, outgoing, incoming, rules, through }, work) {
     // it offers A. Keep every live key as a candidate and let tighten check
     // whether it still has a legal spread.
     b = { kn: partner, keyed: [] };
-    const read = readRows(outgoing);
+    const read = readRows(outgoing, false, a.domains);
     for (let k = 0; k < partner.keys.length; k++) {
       if (!partner.keys[k]) continue;
       if (!spendStar(work, 'keys')) return null;
@@ -1052,7 +1064,7 @@ function starArm(a, { partner, outgoing, incoming, rules, through }, work) {
       bucket[0].keys.push(k);
     }
   } else {
-    b = groupKeys(partner, outgoing, incoming, !!speeds, work.classes, work);
+    b = groupKeys(partner, outgoing, incoming, !!speeds, work.classes, work, null, false, a.domains);
     if (!b) return null;
     for (const group of b.groups) {
       const id = keyedSignature(b.keyed, group.keys[0], group.rows.id);
@@ -1064,15 +1076,100 @@ function starArm(a, { partner, outgoing, incoming, rules, through }, work) {
   // or local ties in this union, it is shared by every matching focal key.
   const reads = outgoingFields(outgoing);
   const keyed = a.keyed.filter(i => reads.has(fields[i + 3]));
+  const fitFields = keyedFitFields(outgoing);
+  const keyedInFits = keyed.filter(i => fitFields.has(fields[i + 3]));
   const atkStride = reads.has('atk') ? (reads.has('spa') ? 2 * SPAN : 2) : 0;
   const spaStride = reads.has('spa') ? 2 : 0;
   const domains = [atkStride ? a.domains[0] : 1, atkStride ? a.domains[1] : 0,
     spaStride ? a.domains[2] : 1, spaStride ? a.domains[3] : 0, ...a.domains.slice(4)];
+  const partnerReads = outgoingFields(incoming);
+  let unary = !keyOnly && !partner.spent && !b.pairWords.some(Boolean)
+    ? FLAT.slice(0, 2).findIndex(stat => partnerReads.has(stat)
+      && FLAT.every(other => other === stat || !partnerReads.has(other))) : -1;
+  if (unary >= 0 && b.pairTies.some((needed, i) => needed && i !== unary + 1)) unary = -1;
   return {
-    b, keyOnly, speeds, keyed, buckets, domains, atkStride, spaStride,
+    b, keyOnly, speeds, keyed, keyedInFits, buckets, domains, atkStride, spaStride, unary,
     readsSpeed: !!speeds || reads.has('spe'),
-    partnerFits: new Map(), options: new Map(), matches: new Map(),
+    partnerFits: new Map(), options: new Map(), matches: new Map(), focalFits: new Map(), speedSupport: new Map(),
+    unaryMasks: new Map(), backByKey: incoming.length && keyed.length ? new Map() : null, backProfiles: new Map(),
   };
+}
+
+// A unary attacking-stat row reads only that value and the speed relation.
+// Each bucket offers the same row back to the focal Pokémon. Union its
+// unconditional attack/Speed support once, before reading any focal row.
+function unaryPartnerFits(arm, groups, work) {
+  let support = arm.partnerFits.get(groups);
+  if (support) return support;
+  const widest = new Map();
+  for (const { local } of groups) {
+    if (!spendStar(work, 'classes')) return null;
+    const id = local.words.join(',');
+    if ((widest.get(id)?.room ?? -1) < local.room) widest.set(id, local);
+  }
+  const words = new Uint32Array(2 * SPAN);
+  for (const local of widest.values()) {
+    const fit = feasibleFlat(arm.b, local, openRow, work);
+    if (fit === undefined) return null;
+    if (!fit) continue;
+    const choices = arm.unary === 0 ? fit.atks : fit.spas;
+    const other = (arm.unary === 0 ? fit.spas : fit.atks)[0];
+    if (!spendStar(work, 'flat', choices.length)) return null;
+    for (const v of choices) {
+      const max = local.room - other - v;
+      words[2 * v] |= fit.lo & lowWordThrough(max);
+      if (max >= 32) words[2 * v + 1] |= fit.hi;
+    }
+  }
+  let nested = true;
+  let beforeLo = -1, beforeHi = 1;
+  let valueLo = 0, valueHi = 0;
+  if (!spendStar(work, 'flat', SPAN)) return null;
+  for (let v = 0; v < SPAN; v++) {
+    const lo = words[2 * v], hi = words[2 * v + 1];
+    if (!(lo | hi)) continue;
+    if ((lo & ~beforeLo) || (hi & ~beforeHi)) nested = false;
+    beforeLo = lo;
+    beforeHi = hi;
+    if (v === 32) valueHi = 1;
+    else valueLo |= 1 << v;
+  }
+  support = { words, groups, nested, valueLo, valueHi, reverse: new Map() };
+  arm.partnerFits.set(groups, support);
+  return support;
+}
+
+function unaryStarOption(arm, groups, flat, work) {
+  const support = unaryPartnerFits(arm, groups, work);
+  if (!support) return null;
+  const at = 2 * arm.unary;
+  let loMask = flat.words[at], hiMask = flat.words[at + 1];
+  if (flat.minimums.length || flat.mixedPairs?.length) {
+    let masks = arm.unaryMasks.get(flat);
+    if (!masks) arm.unaryMasks.set(flat, masks = new Map());
+    const key = groups[0].keys[0];
+    const id = keyedSignature(arm.b.keyed, key, 0);
+    if (!masks.has(id)) {
+      if (!spendStar(work, 'profiles')) return null;
+      const fit = flatChoices({ key, room: BUDGET, words: arm.b.domains }, flat, arm.b.domains);
+      masks.set(id, fit ? tieWords(arm.unary === 0 ? fit.atks : fit.spas) : [0, 0]);
+    }
+    [loMask, hiMask] = masks.get(id);
+  }
+  const valueLo = loMask & support.valueLo;
+  const valueHi = hiMask & support.valueHi;
+  if (!(valueLo | valueHi)) return { lo: 0, hi: 0 };
+  if (support.nested) {
+    const v = firstValue(valueLo, valueHi);
+    return { lo: support.words[2 * v], hi: support.words[2 * v + 1], valueLo, valueHi, support };
+  }
+  let lo = 0, hi = 0;
+  for (const v of wordValues(valueLo, valueHi)) {
+    if (!spendStar(work, 'flat')) return null;
+    lo |= support.words[2 * v];
+    hi |= support.words[2 * v + 1];
+  }
+  return { lo, hi, valueLo, valueHi, support };
 }
 
 function starPartnerFits(arm, groups, flat, work) {
@@ -1097,13 +1194,15 @@ function starOptions(arm, rows, work) {
   if (arm.options.has(rows)) return arm.options.get(rows);
   const options = [];
   work.phase = 'partner fits';
-  for (const groups of arm.buckets.values()) {
+  for (const [bucket, groups] of arm.buckets) {
     if (!spendStar(work, 'classes')) return null;
     const [group] = groups;
     if (rows && !keyedAllow(arm.b, group, rows)) continue;
-    const fit = arm.keyOnly ? { lo: -1, hi: 0 } : starPartnerFits(arm, groups, rows?.flat || openRow, work);
+    const flat = rows?.flat || openRow;
+    const fit = arm.keyOnly ? { lo: -1, hi: 0 } : arm.unary >= 0
+      ? unaryStarOption(arm, groups, flat, work) : starPartnerFits(arm, groups, flat, work);
     if (!fit) return null;
-    if (fit.lo | fit.hi) options.push({ group, ...fit, keptLo: 0, keptHi: 0 });
+    if (fit.lo | fit.hi) options.push({ group, bucket, ...fit, keptLo: 0, keptHi: 0 });
   }
   arm.options.set(rows, options);
   return options;
@@ -1111,9 +1210,51 @@ function starOptions(arm, rows, work) {
 
 const freeFlats = { kn: {}, pairWords: [] };
 
+function transposeStarMask(words, work) {
+  // Rows with the same Speed mask share a single visit to each Speed.
+  const groups = new Map();
+  for (let v = 0; v < SPAN; v++) {
+    const lo = words[2 * v], hi = words[2 * v + 1];
+    if (!(lo | hi)) continue;
+    const id = lo + hi * 2 ** 32;
+    let values = groups.get(id);
+    if (!values) groups.set(id, values = [0, 0]);
+    values[v >>> 5] |= 1 << (v & 31);
+  }
+  if (!spendStar(work, 'flat', SPAN)) return null;
+  const transposed = new Uint32Array(2 * SPAN);
+  for (const [id, [lo, hi]] of groups) {
+    const speeds = wordValues(id | 0, +(id >= 2 ** 32));
+    if (!spendStar(work, 'flat', speeds.length)) return null;
+    for (const speed of speeds) {
+      transposed[2 * speed] |= lo;
+      transposed[2 * speed + 1] |= hi;
+    }
+  }
+  return transposed;
+}
+
 function matchStarArm(a, ca, arm, rows, work) {
   const key = ca.keys[0];
-  const id = keyedSignature(arm.keyed, key, rows ? rows.id + 1 : 0);
+  const keyId = keyedSignature(arm.keyed, key, 0);
+  const fitKey = keyedSignature(arm.keyedInFits, key, 0);
+  let back;
+  if (arm.backByKey) {
+    back = arm.backByKey.get(keyId);
+    if (!back) {
+      const allowed = new Set();
+      if (!spendStar(work, 'classes', arm.buckets.size)) return null;
+      for (const [i, [group]] of arm.buckets) {
+        if (keyedAllow(a, ca, group.rows)) allowed.add(i);
+      }
+      const signature = `${fitKey}|${[...allowed]}`;
+      back = arm.backProfiles.get(signature);
+      if (!back) arm.backProfiles.set(signature, back = { id: arm.backProfiles.size, allowed });
+      arm.backByKey.set(keyId, back);
+    }
+  }
+  const prefix = rows ? rows.id + 1 : 0;
+  const id = back ? prefix * SPAN ** arm.keyed.length + back.id : keyedSignature(arm.keyed, key, prefix);
   if (arm.matches.has(id)) return arm.matches.get(id);
   const options = starOptions(arm, rows, work);
   if (!options || !spendStar(work, 'planes')) return null;
@@ -1121,19 +1262,31 @@ function matchStarArm(a, ca, arm, rows, work) {
   const words = new Uint32Array(size);
   const live = new Uint32Array(size);
   const local = { key, room: 3 * (SPAN - 1), words: arm.domains };
-  const byRow = new Map();
+  let byRow = arm.focalFits.get(fitKey);
+  if (!byRow) arm.focalFits.set(fitKey, byRow = new Map());
   const fits = new Map();
   const partners = [];
   for (const option of options) {
     if (!spendStar(work, 'classes')) return null;
-    const back = option.group.rows;
-    if (!keyedAllow(a, ca, back)) continue;
-    if (!byRow.has(back.flat)) byRow.set(back.flat, flatChoices(local, back.flat, arm.domains));
-    const fit = byRow.get(back.flat);
+    const row = option.group.rows;
+    if (back ? !back.allowed.has(option.bucket) : !keyedAllow(a, ca, row)) continue;
+    if (!byRow.has(row.flat)) byRow.set(row.flat, flatChoices(local, row.flat, arm.domains));
+    const fit = byRow.get(row.flat);
     if (!fit) continue;
-    const match = speedMatches({ lo: fit.speedLo, hi: fit.speedHi }, option, arm.speeds);
-    if (!match || !(match[0] | match[1])) continue;
-    addMatch(fits, fit, match[0], match[1]);
+    let lo = fit.speedLo, hi = fit.speedHi;
+    if (arm.speeds) {
+      const id = (option.lo >>> 0) + option.hi * 2 ** 32;
+      let speed = arm.speedSupport.get(id);
+      if (!speed) {
+        if (!spendStar(work, 'speed tests', SPAN)) return null;
+        const match = speedMatches({ lo: arm.domains[4] | 0, hi: arm.domains[5] }, option, arm.speeds);
+        arm.speedSupport.set(id, speed = match ? match.slice(0, 2) : [0, 0]);
+      }
+      lo &= speed[0];
+      hi &= speed[1];
+    }
+    if (!(lo | hi)) continue;
+    addMatch(fits, fit, lo, hi);
     partners.push([option, fit]);
   }
   let any = false;
@@ -1154,14 +1307,8 @@ function matchStarArm(a, ca, arm, rows, work) {
   const stat = arm.atkStride ? 0 : 1;
   if (size === 2 * SPAN && wordValues(support[2 * stat], support[2 * stat + 1])
     .some(v => words[2 * v] !== support[4] || words[2 * v + 1] !== support[5])) {
-    bySpeed = new Uint32Array(2 * SPAN);
-    for (let v = 0; v < SPAN; v++) {
-      const speeds = wordValues(words[2 * v], words[2 * v + 1]);
-      if (!spendStar(work, 'flat', speeds.length)) return null;
-      for (const speed of speeds) {
-        bySpeed[2 * speed + (v >>> 5)] |= 1 << (v & 31);
-      }
-    }
+    bySpeed = transposeStarMask(words, work);
+    if (!bySpeed) return null;
   }
   if (!arm.atkStride) support.set(a.domains.slice(0, 2), 0);
   if (!arm.spaStride) support.set(a.domains.slice(2, 4), 2);
@@ -1197,6 +1344,7 @@ function projectStarArm(arm, work) {
       }
     }
   }
+  if (arm.unary >= 0) return projectUnaryPartners(arm, work);
   if (!arm.keyOnly) {
     for (const options of arm.options.values()) {
       for (const { fits, keptLo, keptHi } of options) {
@@ -1210,6 +1358,80 @@ function projectStarArm(arm, work) {
     }
   }
   return true;
+}
+
+function projectUnaryPartners(arm, work) {
+  work.phase = 'partner projection';
+  for (const options of arm.options.values()) {
+    for (const { support, valueLo, valueHi, keptLo, keptHi } of options) {
+      if (!(keptLo | keptHi)) continue;
+      const id = (keptLo >>> 0) + keptHi * 2 ** 32;
+      let values = support.reverse.get(id);
+      if (!values) support.reverse.set(id, values = [0, 0]);
+      values[0] |= valueLo;
+      values[1] |= valueHi;
+    }
+  }
+  // Project the bucket back through every key's local constraints.
+  const byMask = new Map();
+  for (const { words, groups, reverse } of arm.partnerFits.values()) {
+    if (!reverse.size) continue;
+    const live = new Uint32Array(2 * SPAN);
+    for (const [speed, [lo, hi]] of reverse) {
+      const values = wordValues(lo, hi);
+      if (!spendStar(work, 'flat', values.length)) return false;
+      for (const v of values) {
+        live[2 * v] |= speed & words[2 * v];
+        if (speed >= 2 ** 32) live[2 * v + 1] |= words[2 * v + 1];
+      }
+    }
+    const full = !words.some((word, i) => word & ~live[i]);
+    const id = full ? '' : live.join(',');
+    let projections = byMask.get(id);
+    if (!projections) byMask.set(id, projections = new Map());
+    for (const group of groups) {
+      if (!spendStar(work, 'classes')) return false;
+      if (!projections.has(group.local)) {
+        const support = projectUnaryPartner(arm, group.local, full ? null : live, work);
+        if (!support) return false;
+        projections.set(group.local, support);
+      }
+      const support = projections.get(group.local);
+      if (support[4] | support[5]) group.flatSupport = support;
+    }
+  }
+  return true;
+}
+
+function projectUnaryPartner(arm, local, live, work) {
+  const pair = arm.unary + 1;
+  const at = 2 * arm.unary, other = 2 - at;
+  const allowed = local.words;
+  const otherMin = firstValue(allowed[other], allowed[other + 1]);
+  const support = new Uint32Array(arm.b.pairTies[pair] ? projectionSize : 6);
+  const values = wordValues(allowed[at], allowed[at + 1]);
+  if (!spendStar(work, 'flat', values.length)) return null;
+  let otherMax = -1;
+  for (const v of values) {
+    const left = local.room - v;
+    const max = left - otherMin;
+    const lo = allowed[4] & (live ? live[2 * v] : -1) & lowWordThrough(max);
+    const hi = max >= 32 ? allowed[5] & (live ? live[2 * v + 1] : 1) : 0;
+    if (!(lo | hi)) continue;
+    support[at + (v >>> 5)] |= 1 << (v & 31);
+    support[4] |= lo;
+    support[5] |= hi;
+    if (arm.b.pairTies[pair]) {
+      support[pairOffset(pair, v)] = lo;
+      support[pairOffset(pair, v) + 1] = hi;
+    }
+    // The other attacking stat is free apart from the budget. Its highest
+    // possible value uses the cheapest supported Speed for this value.
+    otherMax = Math.max(otherMax, left - firstValue(lo, hi));
+  }
+  support[other] = allowed[other] & lowWordThrough(otherMax);
+  support[other + 1] = otherMax >= 32 ? allowed[other + 1] : 0;
+  return support;
 }
 
 // When every focal key sees the same arm masks, their common unary support

@@ -822,7 +822,7 @@ export function sampler(sampleSeed) {
 // ----------------------------------------------------------------- the driver
 
 /** Relative target location: positive for a foe, negative for an ally. */
-function targetLoc(actorSide, actorSlot, targetIdent) {
+function targetLoc(actorSide, targetIdent) {
   const side = identSide(targetIdent);
   const slot = identSlot(targetIdent);
   if (slot < 0) return null;
@@ -848,11 +848,16 @@ function targetLoc(actorSide, actorSlot, targetIdent) {
  * None of the three is recoverable from a replay, so all of them are search
  * variables. `preferred` goes first because it is right most of the time.
  */
-function targetOptions(side, actorSlot, moveTarget, preferred = null) {
+function targetOptions(side, actorSlot, moveTarget, observedLoc = null) {
   // A locked move is offered with NO target field at all (`sim/pokemon.ts:965`
   // returns just `{move, id}`), and naming a target for it is rejected outright:
   // the simulator reuses the target stored when the move was first chosen.
   if (!moveTarget || !CHOOSABLE_TARGETS.has(moveTarget)) return [''];
+
+  // The target type may have changed between the request and execution.
+  const actor = side.active[actorSlot];
+  const preferred = observedLoc !== null && actor && side.battle.validTargetLoc(observedLoc, actor, moveTarget)
+    ? ` ${observedLoc > 0 ? '+' : ''}${observedLoc}` : null;
 
   // Naming no target is not an option in doubles: `sim/side.ts:663` rejects a
   // choosable-target move with no target outright. A recorded log CAN still
@@ -1101,8 +1106,7 @@ function choiceFor(side, plan, state, notes) {
         }
         if (minPrio > maxPrio) { minPrio = -Infinity; maxPrio = Infinity; }
       }
-      const loc = action?.recovered && action.target ? targetLoc(sideId, i, action.target) : null;
-      const preferred = loc === null ? null : ` ${loc > 0 ? '+' : ''}${loc}`;
+      const loc = action?.recovered && action.target ? targetLoc(sideId, action.target) : null;
       const usable = slot.moves
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
@@ -1117,8 +1121,7 @@ function choiceFor(side, plan, state, notes) {
           || a.j - b.j);
       const options = [];
       for (const m of usable) {
-        const pref = preferred && (!side.active[i] || battle.validTargetLoc(loc, side.active[i], m.target)) ? preferred : null;
-        for (const suffix of targetOptions(side, i, m.target, pref)) {
+        for (const suffix of targetOptions(side, i, m.target, loc)) {
           const target = suffix && /^ [+-]\d+$/.test(suffix) ? suffix : null;
           options.push({ str: `move ${m.j + 1}${suffix}${mega}`, base: `move ${m.j + 1}${mega}`, target, prio: m.prio, miss: m.miss });
         }
@@ -1149,10 +1152,9 @@ function choiceFor(side, plan, state, notes) {
       // the chosen target had already left the field, so there is no slot to
       // read. Where the log does name a slot, that is only where the move
       // *landed*, which is the best guess and not a fact.
-      const loc = action.target ? targetLoc(sideId, i, action.target) : null;
-      const preferred = loc === null ? null : ` ${loc > 0 ? '+' : ''}${loc}`;
-      const options = targetOptions(side, i, moveTarget, preferred);
-      const specOpts = state.recordDigits && options.length > 1
+      const loc = action.target ? targetLoc(sideId, action.target) : null;
+      const options = targetOptions(side, i, moveTarget, loc);
+      const specOpts = options.length > 1
         ? options.map(s => ({ str: `move ${at + 1}${s}${mega}`, base: `move ${at + 1}${mega}`, target: s && /^ [+-]\d+$/.test(s) ? s : null }))
         : null;
       suffix = options[state.nextVariantDigit(options.length, false, `${sideId}:${i}`, specOpts)];
@@ -2474,6 +2476,35 @@ function restoreSnapshot(snap, subs) {
   return battle;
 }
 
+/** Probe alternative explicit targets on the installed resolver without drawing. */
+function priorityTargetCanChange(battle, resolve, pokemon, move, target, alternatives) {
+  const abort = () => { throw new Error('target probe reached fallback or RNG'); };
+  const restoreFallback = override(battle, 'getRandomTarget', abort);
+  // Showdown's sample, shuffle and randomChance all draw through prng.random.
+  const restoreRandom = override(battle.prng, 'random', abort);
+  try {
+    const targets = new Set([target]);
+    for (const loc of alternatives) {
+      const alternative = resolve.call(battle, pokemon, move, loc);
+      if (alternative !== null && alternative?.battle !== battle) return true;
+      targets.add(alternative);
+    }
+    // A different direct target matters if it can reach a priority callback.
+    // getActionSpeed passes it as the source in both priority events.
+    if (targets.size === 1) return false;
+    if (move.onModifyPriority !== undefined) return true;
+    for (const source of targets) {
+      if (battle.findEventHandlers(pokemon, 'ModifyPriority', source).length) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  } finally {
+    restoreRandom();
+    restoreFallback();
+  }
+}
+
 /**
  * Replay the whole battle under a given set of per-turn seeds.
  *
@@ -2578,63 +2609,74 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // the turn. Two variants that differ only in a slot's explicit target that
   // was never read at or before the failing line execute identically up to it.
   let curTargetRead = null;
-  let inPureActionSpeed = false;
+  let targetsWatched = false;
+  const targetVariants = new Map();
+  // Ignore only the action's targetLoc read that supplies priority resolution.
+  // Once the resolver is called, priority callbacks can read the queue as usual.
+  let readingSpeedTarget = null;
+  const noteTargetRead = (reads, slotKey, logAt = battle.log.length) => {
+    const prev = reads.get(slotKey);
+    if (prev === undefined || logAt < prev) reads.set(slotKey, logAt);
+  };
   const origGetActionSpeed = battle.getActionSpeed;
   battle.getActionSpeed = function (action) {
     if (!curTargetRead || action.choice !== 'move' || !action.pokemon) {
       return origGetActionSpeed.call(this, action);
     }
     const slotKey = `${action.pokemon.side.id}:${action.pokemon.position}`;
-    const drawsBefore = battle.__rng?.draws;
-    let anyFainted = false;
-    let hasSourceModPrio = false;
-    for (const side of battle.sides) {
-      for (const p of side.active) {
-        if (!p || p.fainted) { anyFainted = true; break; }
-        if (battle.findPokemonEventHandlers(p, 'onSourceModifyPriority').length) { hasSourceModPrio = true; break; }
-      }
-      if (anyFainted || hasSourceModPrio) break;
+    const logBefore = battle.log.length;
+    if (curTargetRead.get(slotKey) <= logBefore) return origGetActionSpeed.call(this, action);
+    const variant = targetVariants.get(slotKey);
+    if (!variant || action.zmove || action.maxMove) {
+      noteTargetRead(curTargetRead, slotKey, logBefore);
+      return origGetActionSpeed.call(this, action);
     }
-    const pure = !anyFainted && !hasSourceModPrio
-      && !action.move?.onModifyPriority
-      && !battle.findEventHandlers(action.pokemon, 'ModifyPriority').length;
-    const prev = inPureActionSpeed;
-    inPureActionSpeed = pure;
+    const drawsBefore = battle.__rng?.draws;
+    const resolve = battle.getTarget;
+    const prev = readingSpeedTarget;
+    readingSpeedTarget = action;
+    let read = true;
+    const restoreTarget = override(battle, 'getTarget', function (pokemon, move, loc, ...rest) {
+      const forSpeed = readingSpeedTarget === action;
+      if (forSpeed) readingSpeedTarget = null;
+      const target = resolve.call(this, pokemon, move, loc, ...rest);
+      if (forSpeed && pokemon === action.pokemon && move === action.move && loc === variant.loc && !rest.length
+        && (target === null || target?.battle === battle) && battle.__rng?.draws === drawsBefore) {
+        read = priorityTargetCanChange(battle, resolve, pokemon, move, target, variant.alternatives);
+      }
+      return target;
+    });
     try {
       return origGetActionSpeed.call(this, action);
     } finally {
-      inPureActionSpeed = prev;
-      if (battle.__rng && battle.__rng.draws !== drawsBefore) {
-        const cur = battle.log.length;
-        const p = curTargetRead.get(slotKey);
-        if (p === undefined || cur < p) curTargetRead.set(slotKey, cur);
-      }
+      restoreTarget();
+      readingSpeedTarget = prev;
+      // Initial priority is resolved before the queue is sorted and its
+      // action fields are wrapped.
+      if (read || battle.__rng?.draws !== drawsBefore) noteTargetRead(curTargetRead, slotKey, logBefore);
     }
   };
   const origQueueSort = battle.queue.sort;
   battle.queue.sort = function () {
-    if (at.k >= 1 && !curTargetRead) {
-      curTargetRead = new Map();
+    if (curTargetRead && !targetsWatched) {
+      targetsWatched = true;
       const targetRead = curTargetRead;
       for (const action of this.list) {
         if ((action.choice === 'move' || action.choice === 'beforeTurnMove') && action.pokemon && action.targetLoc) {
           const slotKey = `${action.pokemon.side.id}:${action.pokemon.position}`;
           let tl = action.targetLoc;
           let ot = action.originalTarget;
-          const touch = () => {
-            if (inPureActionSpeed) return;
-            const cur = battle.log.length;
-            const prev = targetRead.get(slotKey);
-            if (prev === undefined || cur < prev) targetRead.set(slotKey, cur);
-          };
           Object.defineProperty(action, 'targetLoc', {
             configurable: true, enumerable: true,
-            get() { touch(); return tl; },
+            get() {
+              if (readingSpeedTarget !== action) noteTargetRead(targetRead, slotKey);
+              return tl;
+            },
             set(v) { tl = v; },
           });
           Object.defineProperty(action, 'originalTarget', {
             configurable: true, enumerable: true,
-            get() { touch(); return ot; },
+            get() { noteTargetRead(targetRead, slotKey); return ot; },
             set(v) { ot = v; },
           });
         }
@@ -2734,7 +2776,9 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     at.k = k;
     at.logAt = logAt;
     starts[k] = logAt;
-    curTargetRead = null;
+    curTargetRead = k >= 1 ? new Map() : null;
+    targetsWatched = false;
+    targetVariants.clear();
     if (k >= 1 && reseeds[k]) await sendLine(`>reseed ${reseeds[k]}`);
 
     // `variant` is a mixed-radix counter over every undetermined target in the
@@ -2774,13 +2818,21 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
         }
         this.variantWidth *= radix;
         if (hidden) this.unseenWidth *= radix;
+        let digit;
         if (hidden && unseen) {
-          const digit = low % radix;
+          digit = low % radix;
           low = Math.floor(low / radix);
-          return digit;
+        } else {
+          digit = high % radix;
+          high = Math.floor(high / radix);
         }
-        const digit = high % radix;
-        high = Math.floor(high / radix);
+        const picked = specOpts?.[digit];
+        if (curTargetRead && this.guard === 1 && picked?.target) {
+          const alternatives = specOpts
+            .filter(o => o.base === picked.base && o.target && o.target !== picked.target)
+            .map(o => Number(o.target));
+          if (alternatives.length) targetVariants.set(slotKey, { loc: Number(picked.target), alternatives });
+        }
         return digit;
       },
     };
@@ -2856,11 +2908,11 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (diff) {
       diffs.push({ turn: k, ...diff });
       badTurn = k;
-      targetRead = curTargetRead ? [...curTargetRead.entries()] : null;
+      targetRead = targetsWatched ? [...curTargetRead.entries()] : null;
       if (!tolerant) break;
     }
     if (stopAt !== undefined && k >= stopAt) {
-      if (targetRead === null && curTargetRead) targetRead = [...curTargetRead.entries()];
+      if (targetRead === null && targetsWatched) targetRead = [...curTargetRead.entries()];
       break;
     }
   }
@@ -4688,11 +4740,6 @@ async function reconstructOnce({
         variants[t] = v;
         holdFrom(base.subs, base.subTurn);
         let probe = await runTo(common, subs, t);
-        if (probe.badTurn === null || probe.badTurn > t) {
-          if (rHit && VERIFY_TARGETS) throw new Error(`VERIFY_TARGETS rewalk mismatch: v=${v} solved while matched v0=${rHit.v} did not`);
-          solved = true;
-          break;
-        }
         let score = scoreOf(probe, t);
         let heldSubs = base.subs;
         let heldSubTurn = base.subTurn;
@@ -4725,7 +4772,6 @@ async function reconstructOnce({
             }
             holdFrom(prunedSubs, prunedSubTurn);
             const retry = await runTo(common, subs, t);
-            if (retry.badTurn === null || retry.badTurn > t) { solved = true; break; }
             const retryScore = scoreOf(retry, t);
             if (outranks(retryScore, score)) {
               probe = retry;
@@ -4734,6 +4780,11 @@ async function reconstructOnce({
               heldSubTurn = prunedSubTurn;
             }
           }
+        }
+        if (probe.badTurn === null || probe.badTurn > t) {
+          if (rHit && VERIFY_TARGETS) throw new Error(`VERIFY_TARGETS rewalk mismatch on turn ${t}: v=${v} solved while matched v0=${rHit.v} did not`);
+          solved = true;
+          break;
         }
         if (rHit && VERIFY_TARGETS) {
           if (score[0] !== rHit.score[0] || score[1] !== rHit.score[1] || score[2] !== rHit.score[2]) {

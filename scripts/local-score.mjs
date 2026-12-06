@@ -12,7 +12,11 @@
  *   npm run score -- --tier full --queue <dir>   the cases handed to the shared queue's dispatcher: runs of any commit wait
  *                                           in one line, each case going out as a thread frees up, and the records come back here
  *   npm run score -- --dispatch <dir> --hosts @<file> --remote 'ssh {host} ... {commit}' --prepare '... {commit}'
- *                                           the shared queue's dispatcher, serving every run under <dir>/runs/ in order
+ *                                           the shared queue's dispatcher, serving score runs before background runs
+ *   npm run score -- --queue <dir> --background <units-file> --commit <sha>
+ *                                           one Bash command per nonblank line, run in that commit on idle machines
+ *                                           each command writes JSON lines to "$ENCOREABLE_OUT"
+ *                                           background/<id>/records.jsonl has one {unit, records, host} per successful unit
  *   npm run score -- --merge <file>...       saved runs put together, graded and compared
  *   npm run score -- --tier full --accept    write this run as the new baseline
  *   npm run score -- --tier full --budget 10  every search limit ten times as wide: what the limits cost
@@ -21,12 +25,14 @@
  *   npm run score -- --tier problem --mimic-dir <dir> [--why REMOVED,CRASH]   the sweep's problem games (`fixtures/problems.js`)
  *   npm run score -- --tier fast --certify 20   one case in 20 also rebuilt one Stat Point outside every range it kept
  *   npm run score -- --merge <run.json> --census   a run's census: its work counted by kind, and the biggest hits
+ *   npm run score -- --tier fast --verify hidden   with no sheet, each hit's rows under every single hidden item and
+ *                                           ability checked to lie within what the reading under all of them kept
  *   npm run score -- --mimic-dir a,b,c --log <file>   one queue over several folders, in that order, each record
  *                                           added to <file> as it ends: run again to go on from where it stopped
  *
  * Flags: --tier quick|fast|full|problem --why <reason>[,<reason>...] --timings <run.json> --only <id>[,<id>...] --views <v>[,<v>...] --threads <n> --budget <n> --certify <n>
- *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...>|@<file> --remote <command> --queue <dir> --dispatch <dir> --prepare <command> --out <file> --merge <file>...
- *        --baseline <file> --accept --census
+ *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...>|@<file> --remote <command> --queue <dir> --dispatch <dir> --prepare <command> --background <units-file> --commit <sha> --out <file> --merge <file>...
+ *        --baseline <file> --accept --census --verify hidden
  *
  * A view is who is inferred and from whose screen:
  *   p2@p1           player 2's Stat Points, from player 1's channel (p1 known)
@@ -36,9 +42,11 @@
  *   p1@p2/closed    player 1's, from player 2's
  * In an open view the inferred side has its open team sheet: species, items,
  * abilities, moves and natures are known, Stat Points are not. In a closed view
- * its sets are what its log shows (`setsFromLog`), the rest assumed. The closed
- * views grade the battles `benchmark.js` marks `closed` - five fuzz battles,
- * from both players' screens - in the fast and full tiers, and in the quick
+ * its sets are what its log shows (`setsFromLog`), the rest assumed, and what
+ * it keeps holds under every item and ability the log never ruled out. The
+ * closed views grade the battles `benchmark.js` marks `closed` - a probe, Reg
+ * M-D mimic battles and fuzz battles, from both players' screens - in the fast
+ * and full tiers, and in the quick
  * slice only the one case it names (`closedQuick`), the cheapest of them on a
  * quick battle: a closed case costs a few times an open one, the slowest about
  * a quarter of an hour. Another battle's closed views run when `--only` and
@@ -306,8 +314,18 @@ function closedMissed(lines, side, team, i, read, dex, asRead = read) {
   return out;
 }
 /** One battle from one view, graded. */
-async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0 } = {}) {
+// The shortcuts `--verify` can check the slow way in a fleet run, by the name
+// of their switch (`ENCOREABLE_VERIFY_<NAME>`): those read when they are asked.
+const VERIFIABLE = ['hidden'];
+
+async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [] } = {}) {
   const started = Date.now();
+  // A shortcut checked the slow way as the case runs (`--verify`): read where
+  // it is asked, so a worker that serves many cases takes each job's own.
+  for (const name of VERIFIABLE) {
+    if (verify.includes(name)) process.env[`ENCOREABLE_VERIFY_${name.toUpperCase()}`] = '1';
+    else delete process.env[`ENCOREABLE_VERIFY_${name.toUpperCase()}`];
+  }
   const base = { id, view };
   try {
     const { infer, channel, closed } = VIEWS[view];
@@ -724,6 +742,7 @@ const NONE_UP_MS = 900_000;
 const LOAD_MS = 10_000;
 // A serving machine that leaves because another person uses it ends with this.
 const TAKEN_EXIT = 3;
+const cpuBusy = () => os.cpus().reduce((sum, c) => sum + c.times.user + c.times.nice + c.times.sys + c.times.irq, 0);
 
 /**
  * This machine's threads, for a run handed out from elsewhere (`--hosts`): a
@@ -756,9 +775,8 @@ async function serve(threads) {
   process.stdin.on('close', () => process.exit(1));
   // Others' cores: every core's busy time less this process's, over the last LOAD_MS.
   const cores = os.availableParallelism();
-  const busyOf = () => os.cpus().reduce((sum, c) => sum + c.times.user + c.times.nice + c.times.sys + c.times.irq, 0);
   let others = 0;
-  let last = { at: Date.now(), busy: busyOf(), mine: process.cpuUsage() };
+  let last = { at: Date.now(), busy: cpuBusy(), mine: process.cpuUsage() };
   const gated = [];
   let running = 0;
   let shown = Math.max(1, cores - 1);
@@ -766,7 +784,7 @@ async function serve(threads) {
   const room = () => !taken && running < Math.max(1, cores - 1 - Math.round(others)) && memAvailable() >= MEM_ROOM;
   const open = () => { while (gated.length && room()) { running++; gated.shift()(); } };
   setInterval(() => {
-    const now = { at: Date.now(), busy: busyOf(), mine: process.cpuUsage() };
+    const now = { at: Date.now(), busy: cpuBusy(), mine: process.cpuUsage() };
     const ms = now.at - last.at;
     const mine = (now.mine.user + now.mine.system - last.mine.user - last.mine.system) / 1000;
     // The limit moves only when others' use moves by a whole core: a load
@@ -1029,10 +1047,133 @@ async function runHosts(cases, hosts, remote, job, onRecord = null, cost = () =>
 // in the order they came, whatever their commit, and touches `<dir>/alive`
 // while it runs.
 const QUEUE_POLL_MS = 2_000;
+// A severed SSH connection may not deliver EOF promptly.
+const BACKGROUND_LEASE_MS = 4 * QUEUE_POLL_MS;
 // A dispatcher with no run and no machine left this long ends.
 const QUEUE_IDLE_MS = 600_000;
 // Machines serving at once per host: one winding down, one starting.
 const SESSIONS_PER_HOST = 2;
+
+function killGroup(child) {
+  if (!child.pid) return;
+  try { process.kill(-child.pid, 'SIGKILL'); } catch (err) { if (err.code !== 'ESRCH') throw err; }
+}
+
+/** CPU time of this SSH session, including its commands and their children. */
+function sessionCpu() {
+  try {
+    const group = /^0::(\/.+)$/m.exec(fs.readFileSync('/proc/self/cgroup', 'utf8'))?.[1];
+    if (group?.endsWith('.scope')) {
+      const stat = `/sys/fs/cgroup${group}/cpu.stat`;
+      return () => Number(/^usage_usec (\d+)$/m.exec(fs.readFileSync(stat, 'utf8'))[1]) / 1000;
+    }
+  } catch { /* use total host CPU time on hosts without session accounting */ }
+  return () => 0;
+}
+
+/** One command per idle slot, under the nice level inherited from run-branch.sh. */
+function serveBackground(threads) {
+  if (occupied()) process.exit(TAKEN_EXIT);
+  const say = msg => process.stdout.write(`${TAG}${JSON.stringify(msg)}\n`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-background-'));
+  const jobs = new Map();
+  const stop = (at, back) => {
+    const child = jobs.get(at);
+    if (!child) return;
+    jobs.delete(at);
+    killGroup(child);
+    if (back) say({ at, back });
+  };
+  process.on('exit', () => {
+    for (const at of jobs.keys()) stop(at);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(1));
+  process.stdout.on('error', () => process.exit(1));
+
+  const cores = os.availableParallelism();
+  const cpu = sessionCpu();
+  const snapshot = () => ({ at: Date.now(), busy: cpuBusy(), mine: cpu() });
+  let last = snapshot();
+  let capacity = 0;
+  let waiting = 0;
+  let lastCheck = Date.now();
+  let lastMessage = Date.now();
+  let calm = 0;
+  const room = () => jobs.size < capacity && memAvailable() >= MEM_ROOM;
+  const ask = () => {
+    if (memAvailable() < MEM_ROOM) return;
+    while (jobs.size + waiting < capacity) { waiting++; say({ want: true }); }
+  };
+  const input = readline.createInterface({ input: process.stdin });
+  input.on('close', () => process.exit(0));
+  input.on('line', line => {
+    lastMessage = Date.now();
+    const job = JSON.parse(line);
+    if (job?.beat) return;
+    waiting--;
+    if (!job) return;
+    const { at, command } = job;
+    if (!room()) { say({ at, back: 'room' }); return; }
+    const output = path.join(dir, `${at}.jsonl`);
+    const child = spawn('bash', ['-c', command], {
+      detached: true,
+      env: { ...process.env, ENCOREABLE_OUT: output },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    jobs.set(at, child);
+    let stderr = '';
+    let error = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-2000); });
+    child.on('error', err => { error = err.message; });
+    // A process the command left running may still be writing: what is there is not the unit's.
+    let leftover = false;
+    child.on('exit', () => {
+      if (!jobs.has(at)) return;
+      try { process.kill(-child.pid, 0); leftover = true; } catch { /* the group is gone */ }
+      killGroup(child);
+    });
+    child.on('close', (code, signal) => {
+      if (!jobs.delete(at)) { fs.rmSync(output, { force: true }); return; }
+      let record;
+      try {
+        if (code !== 0) throw new Error(error || `command exited with ${signal || code}${stderr.trim() ? `: ${stderr.trim()}` : ''}`);
+        if (leftover) throw new Error('the command exited with processes of its own still running');
+        const data = fs.readFileSync(output, 'utf8');
+        if (data && !data.endsWith('\n')) throw new Error('incomplete JSON line at the end of the output');
+        record = { records: data.split('\n').slice(0, -1).map(line => JSON.parse(line)) };
+      } catch (err) {
+        record = { result: 'CRASH', error: err.message };
+      }
+      fs.rmSync(output, { force: true });
+      say({ at, record });
+      ask();
+    });
+  });
+  setInterval(() => {
+    const now = snapshot();
+    if (now.at - lastMessage >= BACKGROUND_LEASE_MS) process.exit(0);
+    if (now.at - lastCheck >= LOAD_MS) {
+      lastCheck = now.at;
+      if (occupied()) {
+        for (const at of jobs.keys()) stop(at, 'leave');
+        input.pause();
+        process.stdout.write('', () => process.exit(TAKEN_EXIT));
+        return;
+      }
+    }
+    const others = Math.max(0, (now.busy - last.busy - (now.mine - last.mine)) / (now.at - last.at));
+    last = now;
+    capacity = others >= cores / 2 ? 0 : Math.min(threads, Math.max(1, cores - 1 - Math.round(others)));
+    if (jobs.size && memAvailable() < MEM_FLOOR && now.at >= calm) {
+      stop([...jobs.keys()].at(-1), 'memory');
+      calm = now.at + 10 * MEM_MS;
+    }
+    ask();
+  }, MEM_MS).unref();
+  say({ hello: { commit: commitOf(), dirty: dirtyOf() } });
+}
 
 /**
  * The cases run by the shared queue's dispatcher (`dispatchQueue`), on the
@@ -1045,18 +1186,29 @@ const SESSIONS_PER_HOST = 2;
 async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
   const me = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint() };
   if (me.dirty !== false || !me.commit) throw new Error('--queue: the machines run the commit, and this checkout has changes it does not name');
-  const id = `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}-${os.hostname()}-${process.pid}`;
-  const dir = path.join(qdir, 'runs', id);
-  fs.mkdirSync(dir, { recursive: true });
-  const spec = { ...me, job, submitted: Date.now(), cases: cases.map(c => ({ id: c.id, view: c.view, cost: cost(c) })) };
-  fs.writeFileSync(path.join(dir, 'spec.tmp'), JSON.stringify(spec));
-  fs.renameSync(path.join(dir, 'spec.tmp'), path.join(dir, 'spec.json'));
-  console.error(`queued as ${dir}`);
   const at = new Map(cases.map((c, i) => [keyOf(c), i]));
   const out = new Array(cases.length);
   let done = 0;
-  let finished = false;
   const started = Date.now();
+  const spec = { ...me, job, cases: cases.map(c => ({ id: c.id, view: c.view, cost: cost(c) })) };
+  await submitQueue(qdir, 'runs', spec, record => {
+    const i = at.get(keyOf(record));
+    if (i === undefined || out[i]) return;
+    out[i] = record;
+    onRecord?.(record);
+    console.error(progress(++done, cases.length, record, started, record.host || ''));
+  }, () => done === cases.length);
+  return Array.from(out, (r, i) => r || { ...cases[i], result: 'CRASH', error: 'the queue ended the run without it' });
+}
+
+async function submitQueue(qdir, lane, spec, onRecord, complete = () => false) {
+  const id = `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}-${os.hostname()}-${process.pid}`;
+  const dir = path.join(qdir, lane, id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'spec.tmp'), JSON.stringify({ ...spec, submitted: Date.now() }));
+  fs.renameSync(path.join(dir, 'spec.tmp'), path.join(dir, 'spec.json'));
+  console.error(`queued as ${dir}`);
+  let finished = false;
   const cancel = () => { if (!finished) try { fs.writeFileSync(path.join(dir, 'cancel'), `${new Date().toISOString()}\n`); } catch { /* gone */ } };
   process.on('exit', cancel);
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(1));
@@ -1079,17 +1231,14 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
   let warned = 0;
   for (;;) {
     // `done` is written after the last record: seen first, the records are read once more.
-    const ended = fs.existsSync(path.join(dir, 'done'));
+    const done = path.join(dir, 'done');
+    const ended = fs.existsSync(done);
     fresh('notes.log', line => console.error(line));
-    fresh('records.jsonl', (line) => {
-      const record = JSON.parse(line);
-      const i = at.get(keyOf(record));
-      if (i === undefined || out[i]) return;
-      out[i] = record;
-      onRecord?.(record);
-      console.error(progress(++done, cases.length, record, started, record.host || ''));
-    });
-    if (done === cases.length || ended) break;
+    fresh('records.jsonl', line => onRecord?.(JSON.parse(line)));
+    if (ended || complete()) {
+      finished = true;
+      return lane === 'background' ? JSON.parse(fs.readFileSync(done, 'utf8')) : null;
+    }
     let beat = 0;
     try { beat = fs.statSync(path.join(qdir, 'alive')).mtimeMs; } catch { /* none yet */ }
     if (Date.now() - beat > 120_000 && Date.now() - warned > 300_000) {
@@ -1098,8 +1247,6 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
     }
     await new Promise(r => setTimeout(r, QUEUE_POLL_MS));
   }
-  finished = true;
-  return Array.from(out, (r, i) => r || { ...cases[i], result: 'CRASH', error: 'the queue ended the run without it' });
 }
 
 /**
@@ -1124,6 +1271,7 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
  */
 async function dispatchQueue(qdir, hosts, remote, prepare) {
   const runsDir = path.join(qdir, 'runs');
+  const backgroundDir = path.join(qdir, 'background');
   fs.mkdirSync(runsDir, { recursive: true });
   const runs = new Map();
   const cases = new Map();
@@ -1137,6 +1285,8 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
   };
   readHosts();
   const machines = new Map();
+  const backgroundMachines = new Map();
+  const machine = (host, background) => (background ? backgroundMachines : machines).get(host);
   const sessions = [];
   const wants = [];
   const prepared = new Map();
@@ -1147,30 +1297,40 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     console.error(`[${R.id}] ${text}`);
     try { fs.appendFileSync(path.join(R.dir, 'notes.log'), `${text}\n`); } catch { /* gone */ }
   };
-  const load = () => {
+  const load = (laneDir, background) => {
     let names;
-    try { names = fs.readdirSync(runsDir).sort(); } catch { return; }
+    try { names = fs.readdirSync(laneDir).sort(); } catch { return; }
     for (const name of names) {
-      if (seen.has(name)) continue;
-      const dir = path.join(runsDir, name);
-      if (fs.existsSync(path.join(dir, 'done'))) { seen.add(name); continue; }
+      const dir = path.join(laneDir, name);
+      if (seen.has(dir)) continue;
+      if (fs.existsSync(path.join(dir, 'done'))) { seen.add(dir); continue; }
       let spec;
       try { spec = JSON.parse(fs.readFileSync(path.join(dir, 'spec.json'), 'utf8')); } catch { continue; }
-      seen.add(name);
-      const have = new Set();
-      if (fs.existsSync(path.join(dir, 'records.jsonl'))) for (const line of linesOf(path.join(dir, 'records.jsonl'))) {
-        try { have.add(keyOf(JSON.parse(line))); } catch { /* a line cut short */ }
+      seen.add(dir);
+      const have = new Map();
+      const file = path.join(dir, 'records.jsonl');
+      if (fs.existsSync(file)) {
+        let bytes = 0;
+        for (const line of linesOf(file, background)) {
+          bytes += Buffer.byteLength(line) + 1;
+          try {
+            const record = JSON.parse(line);
+            have.set(background ? record.unit : keyOf(record), background && record.result === 'CRASH' ? record : true);
+          } catch { /* a line cut short */ }
+        }
+        if (background && bytes < fs.statSync(file).size) fs.truncateSync(file, bytes);
       }
       const R = {
-        id: name, dir, me: { commit: spec.commit, dirty: spec.dirty, pool: spec.pool, usage: spec.usage }, commit: spec.commit,
+        id: name, dir, background, me: background ? { commit: spec.commit, dirty: false } : { commit: spec.commit, dirty: spec.dirty, pool: spec.pool, usage: spec.usage }, commit: spec.commit,
         job: spec.job, cases: spec.cases, out: new Array(spec.cases.length), queue: [], running: new Map(), lost: new Map(),
         done: 0, started: Date.now(), cancelled: false,
       };
       spec.cases.forEach((c, at) => {
-        if (have.has(keyOf(c))) { R.out[at] = true; R.done++; } else R.queue.push(at);
+        const record = have.get(background ? c.unit : keyOf(c));
+        if (record) { R.out[at] = record; R.done++; } else R.queue.push(at);
       });
-      runs.set(name, R);
-      note(R, `${R.queue.length} case(s) of ${R.commit} to run${R.done ? `, ${R.done} already recorded` : ''}`);
+      runs.set(dir, R);
+      note(R, `${R.queue.length} ${background ? 'unit' : 'case'}(s) of ${R.commit} to run${R.done ? `, ${R.done} already recorded` : ''}`);
       if (R.done === R.cases.length) end(R);
     }
   };
@@ -1180,31 +1340,38 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     return k;
   };
   const end = (R, why = null) => {
-    if (!runs.has(R.id)) return;
-    runs.delete(R.id);
-    for (const s of sessions) for (const k of [...s.held]) if (cases.get(k)?.R === R) s.held.delete(k);
+    if (!runs.delete(R.dir)) return;
+    for (const s of sessions) for (const k of [...s.held]) if (cases.get(k)?.R === R) {
+      s.held.delete(k);
+      cases.delete(k);
+    }
     const crashed = R.out.filter(r => r && r !== true && r.result === 'CRASH').length;
-    fs.writeFileSync(path.join(R.dir, 'done'), `${JSON.stringify({ at: new Date().toISOString(), why, crashed, seconds: (Date.now() - R.started) / 1000 })}\n`);
-    note(R, why ? `ended: ${why}` : `all ${R.cases.length} case(s) recorded`);
+    fs.writeFileSync(path.join(R.dir, 'done.tmp'), `${JSON.stringify({ at: new Date().toISOString(), why, crashed, seconds: (Date.now() - R.started) / 1000 })}\n`);
+    fs.renameSync(path.join(R.dir, 'done.tmp'), path.join(R.dir, 'done'));
+    note(R, why ? `ended: ${why}` : `all ${R.cases.length} ${R.background ? 'unit' : 'case'}(s) recorded`);
   };
   const finish = (R, at, record, host) => {
     if (R.out[at]) return;
-    R.out[at] = record;
-    for (const s of R.running.get(at)?.on || []) for (const k of [...s.held]) if (cases.get(k)?.R === R && cases.get(k).at === at) s.held.delete(k);
+    R.out[at] = R.background && record.result !== 'CRASH' ? true : record;
+    for (const s of R.running.get(at)?.on || []) for (const k of [...s.held]) if (cases.get(k)?.R === R && cases.get(k).at === at) {
+      s.held.delete(k);
+      cases.delete(k);
+    }
     R.running.delete(at);
-    fs.appendFileSync(path.join(R.dir, 'records.jsonl'), `${JSON.stringify({ ...record, host })}\n`);
+    fs.appendFileSync(path.join(R.dir, 'records.jsonl'), `${JSON.stringify({ ...record, ...(R.background ? { unit: R.cases[at].unit } : {}), host })}\n`);
     R.done++;
     if (R.done === R.cases.length) end(R);
   };
   const live = () => sessions.filter(s => !s.ended);
   const ready = R => prepared.get(R.commit) === 'ready';
   // The first run with a case left whose commit is ready: what free threads take.
-  const first = () => [...runs.values()].find(R => !R.cancelled && R.queue.length && ready(R)) || null;
+  const foreground = () => [...runs.values()].some(R => !R.background);
+  const first = (background) => [...runs.values()].find(R => R.background === background && R.queue.length && ready(R)) || null;
   const straggler = (s) => {
     let best = null;
     let most = 0;
     for (const R of runs.values()) {
-      if (R.commit !== s.commit || R.cancelled) continue;
+      if (R.background || R.commit !== s.commit || R.cancelled) continue;
       for (const [at, r] of R.running) {
         if (r.on.size >= 3 || [...r.on].some(o => o.host === s.host)) continue;
         const before = R.cases[at].cost || 0;
@@ -1222,31 +1389,36 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     r.latest = Date.now();
     r.on.add(s);
     R.running.set(at, r);
-    s.send({ at: k, ...R.job, id: R.cases[at].id, view: R.cases[at].view });
+    const c = R.cases[at];
+    s.send(R.background ? { at: k, command: c.command } : { at: k, ...R.job, id: c.id, view: c.view });
   };
   const dispatch = () => {
-    const fastest = Math.min(...live().filter(s => s.hello).map(s => s.hello.pace));
-    for (let j = wants.length; j--;) if (wants[j].ended) wants.splice(j, 1);
-    const up = live().filter(x => x.hello).length;
+    const score = foreground();
+    const quickest = live().filter(s => !s.background && s.hello);
+    const fastest = Math.min(...quickest.map(s => s.hello.pace));
+    for (let j = wants.length; j--;) if (wants[j].ended || wants[j].closing) wants.splice(j, 1);
     const parked = [];
     while (wants.length) {
       let k = 0;
       for (let j = 1; j < wants.length; j++) if (wants[j].held.size < wants[k].held.size) k = j;
       const [s] = wants.splice(k, 1);
+      if (s.background && score) continue;
       if (s.retired) { s.send(null); continue; }
-      const F = first();
+      const F = first(s.background);
       if (F && F.commit === s.commit) {
+        const up = s.background ? live().filter(x => x.background && x.hello).length : quickest.length;
         const fits = (at) => { const on = F.lost.get(at)?.backOn; return !on?.has(s.host) || on.size >= up; };
         const q = s.hello.pace > 2 * fastest ? F.queue.findLastIndex(fits) : F.queue.findIndex(fits);
         if (q >= 0) { give(s, F, F.queue.splice(q, 1)[0]); continue; }
       }
+      if (s.background) { parked.push(s); continue; }
       // Another commit's run is first: this machine's thread lets go, so
       // its machine can serve that commit instead.
       if (F) { s.send(null); continue; }
       const copy = s.hello.pace > 2 * fastest ? null : straggler(s);
       if (copy) { give(s, copy.R, copy.at); continue; }
       // A thread waits for a copy to take only while its commit has a run going.
-      if (s.held.size || ![...runs.values()].some(R => R.commit === s.commit)) s.send(null);
+      if (s.held.size || ![...runs.values()].some(R => !R.background && R.commit === s.commit)) s.send(null);
       else parked.push(s);
     }
     wants.push(...parked);
@@ -1256,33 +1428,38 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     r?.on.delete(s);
     if (r?.on.size || R.out[at]) return;
     R.running.delete(at);
+    if (why === 'room' || why === 'preempted') { R.queue.unshift(at); return; }
+    const c = R.cases[at];
+    const label = R.background ? `unit ${c.unit}` : `${c.id} ${c.view}`;
+    const crash = error => finish(R, at, { ...(R.background ? {} : c), result: 'CRASH', error, seconds: 0 }, s.host);
     const l = R.lost.get(at) || { died: 0, gone: 0 };
     R.lost.set(at, l);
     if (why === 'memory' || why === 'leave') {
       if (why === 'memory') { l.back = (l.back || 0) + 1; (l.backOn ||= new Set()).add(s.host); }
-      note(R, `[${s.host}] handed back ${R.cases[at].id} ${R.cases[at].view}: ${why === 'memory' ? `memory low (${l.back} time(s))` : 'machine in use'}`);
+      note(R, `[${s.host}] handed back ${label}: ${why === 'memory' ? `memory low (${l.back} time(s))` : 'machine in use'}`);
       if ((l.back || 0) < MOST_BACK) R.queue.unshift(at);
-      else finish(R, at, { ...R.cases[at], result: 'CRASH', error: `handed back ${l.back} times for memory, last on ${s.host}`, seconds: 0 }, s.host);
+      else crash(`handed back ${l.back} times for memory, last on ${s.host}`);
       return;
     }
     if (why === 255) l.gone++; else l.died++;
     if (l.died < 2 && l.gone < 6) { R.queue.push(at); R.queue.sort((a, b) => a - b); }
-    else finish(R, at, { ...R.cases[at], result: 'CRASH', error: `lost ${l.died + l.gone} times, last on ${s.host}`, seconds: 0 }, s.host);
+    else crash(`lost ${l.died + l.gone} times, last on ${s.host}`);
   };
-  const start = (host, commit) => {
-    const m = machines.get(host);
-    const expect = [...runs.values()].find(R => R.commit === commit)?.me;
-    if (!expect) return;
-    const cmd = `exec ${remote.replaceAll('{host}', host).replaceAll('{commit}', commit.slice(0, 12))} node scripts/local-score.mjs --serve`;
+  const start = (host, { commit, background, me: expect }) => {
+    const m = machine(host, background);
+    // The audit commit need not know the worker protocol. The controller's
+    // script is also on the shared home filesystem, and runs in the audit checkout.
+    const script = background ? `'${fileURLToPath(import.meta.url).replaceAll("'", "'\\''")}' --serve-background` : 'scripts/local-score.mjs --serve';
+    const cmd = `exec ${remote.replaceAll('{host}', host).replaceAll('{commit}', commit.slice(0, 12))} node ${script}`;
     const child = spawn('sh', ['-c', cmd], { stdio: ['pipe', 'pipe', 'pipe'] });
     children.add(child);
-    const s = { host, commit, hello: null, ended: false, retired: false, held: new Set(), send: msg => child.stdin.write(`${JSON.stringify(msg)}\n`), child };
+    const s = { host, commit, background, hello: null, ended: false, retired: false, held: new Set(), send: msg => child.stdin.write(`${JSON.stringify(msg)}\n`), child };
     sessions.push(s);
     m.next = Date.now() + RETRY_MS;
     child.stdin.on('error', () => {});
     readline.createInterface({ input: child.stderr }).on('line', line => console.error(`[${host} ${commit}] ${line}`));
     readline.createInterface({ input: child.stdout }).on('line', (line) => {
-      if (!line.startsWith(TAG)) return;
+      if (!line.startsWith(TAG) || (background && s.closing)) return;
       let msg;
       try { msg = JSON.parse(line.slice(TAG.length)); } catch { return; }
       if (msg.hello) {
@@ -1296,18 +1473,22 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
         s.hello = msg.hello;
         m.delay = RETRY_MS;
         m.next = Date.now();
-        console.error(`[${host} ${commit}] ${s.hello.threads} thread(s), pace ${s.hello.pace.toFixed(0)} ms`);
+        console.error(background ? `[${host} ${commit}] serving background units` : `[${host} ${commit}] ${s.hello.threads} thread(s), pace ${s.hello.pace.toFixed(0)} ms`);
       } else if (msg.want) {
         wants.push(s);
       } else if (msg.back) {
+        // A machine leaving (its user is back) is asked for nothing more.
+        if (background && msg.back === 'leave') s.closing = true;
         if (s.held.delete(msg.at)) {
           const c = cases.get(msg.at);
-          if (c && runs.has(c.R.id)) lose(c.R, c.at, s, msg.back);
+          cases.delete(msg.at);
+          if (c && runs.has(c.R.dir)) lose(c.R, c.at, s, msg.back);
         }
       } else if (msg.record) {
         const c = cases.get(msg.at);
+        cases.delete(msg.at);
         s.held.delete(msg.at);
-        if (c && runs.has(c.R.id)) finish(c.R, c.at, msg.record, host);
+        if (c && runs.has(c.R.dir)) finish(c.R, c.at, msg.record, host);
       }
       dispatch();
     });
@@ -1320,7 +1501,8 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       } else m.next = Date.now();
       for (const k of s.held) {
         const c = cases.get(k);
-        if (c && runs.has(c.R.id)) lose(c.R, c.at, s, code === 255 ? 255 : 'died');
+        cases.delete(k);
+        if (c && runs.has(c.R.dir)) lose(c.R, c.at, s, background && (s.closing || code === TAKEN_EXIT) ? 'preempted' : code === 255 ? 255 : 'died');
       }
       if (s.held.size) console.error(`[${host} ${commit}] stopped (${code}) holding ${s.held.size} case(s)`);
       s.held.clear();
@@ -1328,6 +1510,8 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       dispatch();
     });
   };
+  // A preparation is never stopped, a background one included: a checkout cut
+  // short is a worktree run-branch.sh takes for a ready one.
   const prepareCommit = (commit) => {
     if (prepared.has(commit)) return;
     prepared.set(commit, 'preparing');
@@ -1341,53 +1525,81 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       prepared.delete(commit);
     });
   };
+  const closeSession = (s, why) => {
+    s.closing = true;
+    console.error(`[${s.host} ${s.commit}] ${why}: stopping ${s.background ? `background session with ${s.held.size} unit(s)` : 'it'}`);
+    s.child.stdin.end();
+  };
   let idleSince = Date.now();
   let upAt = Date.now();
   let lastRead = 0;
   console.error(`dispatching ${runsDir} (pid ${process.pid})`);
   for (;;) {
-    try { fs.writeFileSync(path.join(qdir, 'alive'), `${JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString(), runs: runs.size, sessions: live().length })}\n`); } catch { /* next tick */ }
-    load();
+    try { fs.writeFileSync(path.join(qdir, 'alive'), `${JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString(), runs: runs.size, sessions: live().length, background: true })}\n`); } catch { /* next tick */ }
+    load(runsDir, false);
+    load(backgroundDir, true);
     for (const R of [...runs.values()]) {
       if (!R.cancelled && fs.existsSync(path.join(R.dir, 'cancel'))) {
         R.cancelled = true;
         R.queue.length = 0;
+        if (R.background) for (const s of live()) {
+          if (!s.closing && [...s.held].some(k => cases.get(k)?.R === R)) closeSession(s, 'background run cancelled');
+        }
         end(R, 'cancelled');
       }
     }
-    for (const R of runs.values()) prepareCommit(R.commit);
+    const score = foreground();
+    if (score) {
+      for (const R of runs.values()) if (!R.background) prepareCommit(R.commit);
+    } else {
+      const B = [...runs.values()].find(R => R.background && R.queue.length);
+      if (B) prepareCommit(B.commit);
+    }
+    const F = first(!score);
     // A machine serving a commit no run needs any longer is stopped: its
     // threads may never ask again (a machine its user took back, a case of a
     // cancelled run), and it holds one of its host's slots and keeps this
     // dispatcher from ending.
     for (const s of live()) {
-      if (s.closing || !s.hello || [...runs.values()].some(R => R.commit === s.commit)) continue;
-      s.closing = true;
-      console.error(`[${s.host} ${s.commit}] no run of its commit left: stopping it`);
-      s.child.stdin.end();
+      if (s.closing) continue;
+      if (s.background && score) { closeSession(s, 'foreground work arrived'); continue; }
+      if (s.background && F && s.commit !== F.commit && !s.held.size) {
+        closeSession(s, 'background commit changed');
+        continue;
+      }
+      if ((s.background || s.hello) && ![...runs.values()].some(R => R.commit === s.commit && R.background === s.background)) {
+        closeSession(s, 'no run of its commit left');
+        continue;
+      }
+      if (s.background) s.send({ beat: true });
     }
     if (Date.now() - lastRead >= 60_000) { readHosts(); lastRead = Date.now(); }
     const wanted = new Set(named);
-    for (const host of wanted) if (!machines.has(host)) machines.set(host, { next: 0, delay: RETRY_MS });
+    for (const host of wanted) for (const lane of [machines, backgroundMachines]) {
+      if (!lane.has(host)) lane.set(host, { next: 0, delay: RETRY_MS });
+    }
     for (const s of live()) {
       const off = !wanted.has(s.host);
       if (off && !s.retired) console.error(`[${s.host}] taken out of the host list`);
       s.retired = off;
+      if (off && s.background && !s.closing) closeSession(s, 'taken out of the host list');
     }
     // Machines to start, for the first run's commit. Copies of straggling
     // cases go to machines already serving their commit.
-    const F = first();
     if (F) {
       for (const host of wanted) {
-        const m = machines.get(host);
-        const mine = live().filter(s => s.host === host);
+        const m = machine(host, F.background);
+        const onHost = live().filter(s => s.host === host);
+        const mine = onHost.filter(s => s.background === F.background);
+        if (F.background && onHost.length) continue;
         if (Date.now() < m.next || mine.some(s => s.commit === F.commit) || mine.length >= SESSIONS_PER_HOST) continue;
-        start(host, F.commit);
+        start(host, F);
       }
     }
-    if (live().some(s => s.hello) || !runs.size) upAt = Date.now();
+    if (live().some(s => !s.background && s.hello) || !score) upAt = Date.now();
     else if (Date.now() - upAt > NONE_UP_MS) {
       for (const R of [...runs.values()]) {
+        if (R.background) continue;
         for (const at of R.queue) finish(R, at, { ...R.cases[at], result: 'CRASH', error: 'no machine ran this case', seconds: 0 }, null);
         R.queue.length = 0;
       }
@@ -1396,7 +1608,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     dispatch();
     if (runs.size || live().length) idleSince = Date.now();
     else if (Date.now() - idleSince > QUEUE_IDLE_MS) break;
-    await new Promise(r => setTimeout(r, TICK_MS));
+    await new Promise(r => setTimeout(r, QUEUE_POLL_MS));
   }
   console.error('no run left: the dispatcher ends');
   try { fs.unlinkSync(path.join(qdir, 'alive')); } catch { /* gone */ }
@@ -1667,7 +1879,7 @@ function readLog(file, head) {
 }
 
 /** A file's lines, read a block at a time; the last is what follows the last newline. */
-function* linesOf(file) {
+function* linesOf(file, complete = false) {
   const fd = fs.openSync(file, 'r');
   const buf = Buffer.alloc(1 << 24);
   const decoder = new StringDecoder('utf8');
@@ -1681,7 +1893,7 @@ function* linesOf(file) {
   } finally {
     fs.closeSync(fd);
   }
-  yield rest + decoder.end();
+  if (!complete) yield rest + decoder.end();
 }
 
 /** A run as JSON, one record at a time: one string of a sweep of a few hundred thousand cases is longer than V8 holds. */
@@ -1701,9 +1913,25 @@ function writeRun(file, run) {
 async function main() {
   const threads = Number(opt('--threads', String(Math.max(1, os.availableParallelism() - 1))));
   if (flag('--serve')) return serve(threads);
+  if (flag('--serve-background')) return serveBackground(threads);
   if (opt('--dispatch')) {
     if (!opt('--hosts') || !opt('--remote') || !opt('--prepare')) throw new Error('--dispatch <dir> needs --hosts, --remote <command> ({host}, {commit}) and --prepare <command> ({commit})');
     return dispatchQueue(path.resolve(opt('--dispatch')), opt('--hosts').split(/[\s,]+/).filter(Boolean), opt('--remote'), opt('--prepare'));
+  }
+  if (flag('--background')) {
+    const ref = opt('--commit') || '';
+    if (!opt('--queue') || !opt('--background') || !/^[0-9a-f]{12,40}$/.test(ref)) {
+      throw new Error('--background <units-file> needs --queue <dir> and --commit <sha> (at least 12 hex digits)');
+    }
+    const commands = fs.readFileSync(opt('--background'), 'utf8').split(/\r?\n/).filter(line => line.trim());
+    if (!commands.length) throw new Error('--background: the units file is empty');
+    const ids = commands.map((command, i) => ({ unit: i + 1, command }));
+    const done = await submitQueue(path.resolve(opt('--queue')), 'background', { commit: ref.slice(0, 12), cases: ids }, record => {
+      if (record.result === 'CRASH') console.error(`unit ${record.unit} on ${record.host}: ${record.error}`);
+    });
+    console.error(`${commands.length} unit(s), ${done.crashed} crashed${done.why ? `: ${done.why}` : ''}`);
+    if (done.crashed || done.why) process.exitCode = 1;
+    return;
   }
   let merge = null;
   if (flag('--merge')) {
@@ -1717,7 +1945,7 @@ async function main() {
     const tiers = new Set(parts.map(p => p.tier));
     if (parts.some(p => p.dirty !== false)) throw new Error('--merge: a share from a checkout with uncommitted changes, or one that does not say, cannot be told apart from another at its commit');
     if (tiers.size !== 1) throw new Error(`--merge: shares of different tiers (${[...tiers].join(', ')})`);
-    for (const k of ['commit', 'pool', 'usage', 'only', 'views', 'budget', 'mimicDir']) {
+    for (const k of ['commit', 'pool', 'usage', 'only', 'views', 'budget', 'mimicDir', 'verify']) {
       if (new Set(parts.map(p => JSON.stringify(p[k]))).size !== 1) throw new Error(`--merge: shares of different ${k}`);
     }
     const records = parts.flatMap(p => p.records);
@@ -1751,11 +1979,17 @@ async function main() {
     if (!(Number.isInteger(budget) && budget >= 1)) throw new Error('--budget <n>: a whole number, at least 1');
     const certify = Number(opt('--certify', '0'));
     if (!(Number.isInteger(certify) && certify >= 0)) throw new Error('--certify <n>: one case in n, a whole number');
-    const job = { budget, trace: flag('--trace'), mimicDir, certify };
+    const verify = opt('--verify') ? opt('--verify').split(',').filter(Boolean) : [];
+    const unknown = verify.filter(v => !VERIFIABLE.includes(v));
+    if (unknown.length) throw new Error(`--verify ${unknown.join(',')}: only ${VERIFIABLE.join(', ')} can be checked here`);
+    const job = { budget, trace: flag('--trace'), mimicDir, certify, verify };
+    // What a run checked the slow way is part of what it is: a log or a share
+    // that did not check it cannot stand in for one that did.
+    const verified = verify.length ? [...new Set(verify)].sort() : undefined;
     const hosts = opt('--hosts') ? opt('--hosts').split(/[\s,]+/).filter(Boolean) : null;
     if (hosts && !opt('--remote')) throw new Error('--hosts needs --remote <command>, {host} the machine');
     const logFile = opt('--log') ? path.resolve(opt('--log')) : null;
-    const logged = logFile ? readLog(logFile, { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir }) : new Map();
+    const logged = logFile ? readLog(logFile, { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified }) : new Map();
     const todo = cases.filter(c => !logged.has(keyOf(c)));
     const onRecord = logFile ? record => fs.appendFileSync(logFile, `${JSON.stringify(record)}\n`) : null;
     console.error(`score: ${todo.length} case(s)${logged.size ? ` (${cases.length - todo.length} more already in ${logFile})` : ''} on ${hosts ? (hosts[0].startsWith('@') ? `the machines in ${hosts[0].slice(1)}` : `${hosts.length} machine(s)`) : `${threads} thread(s)`}`);
@@ -1765,10 +1999,10 @@ async function main() {
       : hosts ? await runHosts(todo, hosts, opt('--remote'), job, onRecord, cost) : await runCases(todo, threads, job, onRecord);
     const now = new Map(fresh.map(r => [keyOf(r), r]));
     const records = cases.map(c => now.get(keyOf(c)) || logged.get(keyOf(c)));
-    run = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, host: os.hostname(), ...(hosts ? { hosts } : {}), ...(queue ? { queue } : {}), records };
+    run = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified, host: os.hostname(), ...(hosts ? { hosts } : {}), ...(queue ? { queue } : {}), records };
   }
 
-  const out = opt('--out') || path.join(OUT_DIR, `${run.tier}-${run.commit || 'local'}${run.budget > 1 ? `-budget${run.budget}` : ''}.json`);
+  const out = opt('--out') || path.join(OUT_DIR, `${run.tier}-${run.commit || 'local'}${run.budget > 1 ? `-budget${run.budget}` : ''}${run.verify?.length ? `-verify-${run.verify.join('+')}` : ''}.json`);
   fs.mkdirSync(path.dirname(path.resolve(ROOT, out)), { recursive: true });
   writeRun(path.resolve(ROOT, out), run);
   console.error(`wrote ${out}`);

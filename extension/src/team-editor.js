@@ -1,4 +1,7 @@
 /** Two Showdown-style team exports, shared by setup and Edit teams in a branch. */
+import { BUDGET, SPAN, STAT_IDS as STATS } from '../../scripts/lib/inference/knowledge.mjs';
+const LABELS = ['HP', 'Atk', 'Def', 'SpA', 'SpD', 'Spe'];
+
 const CSS = `
 .enc-team-dialog { width:min(1160px,calc(100vw - 48px)); max-height:calc(100vh - 48px); padding:0; border:1px solid #888; border-radius:6px; background:#f5f5f5; color:#222; box-shadow:0 6px 30px #0005; font:13px Verdana,sans-serif; }
 .enc-team-dialog::backdrop { background:#0005; }
@@ -18,13 +21,163 @@ const CSS = `
 .enc-team-dialog .enc-team-status { flex:1; white-space:pre-wrap; max-height:100px; overflow:auto; line-height:1.5; }
 .enc-team-dialog .enc-team-error { color:#9b2323; }
 .enc-team-toolbar { position:sticky; top:0; z-index:2; padding:6px 8px; text-align:left; border-bottom:1px solid #ccc; background:#f5f5f5; }
+.enc-team-dialog [hidden] { display:none; }
+.enc-team-toolbar button + button { margin-left:6px; }
+.enc-pin-panel { padding:0 18px 14px; }
+.enc-pin-panel fieldset { display:flex; flex-wrap:wrap; align-items:end; gap:8px; border:0; margin:0; padding:0; }
+.enc-pin-panel label { margin:0; }
+.enc-pin-panel select { display:block; margin-top:4px; font:inherit; }
+.enc-pin-panel .enc-pin-stats { display:flex; gap:6px; }
+.enc-pin-panel textarea { height:145px; min-height:0; margin-top:8px; }
+.enc-pin-panel .enc-pin-actions { display:flex; gap:8px; margin:8px 0; }
+.enc-pin-panel table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:left; font-size:12px; }
+.enc-pin-panel th,.enc-pin-panel td { padding:4px 6px; border-bottom:1px solid #8885; }
+.enc-pin-panel th:first-child { width:19%; }
+.enc-pin-panel thead,.enc-pin-panel tbody th[colspan] { background:#8882; }
+.enc-pin-panel td.enc-pin-narrowed { color:#145394; font-weight:bold; }
 .dark .enc-team-dialog { color:#ddd; background:#252525; }
 .dark .enc-team-dialog header,.dark .enc-team-dialog footer,.dark .enc-team-toolbar { background:#333; border-color:#555; }
 .dark .enc-team-dialog textarea { color:#eee; background:#171717; border-color:#666; }
 .dark .enc-team-dialog textarea[readonly] { background:#222; }
 .dark .enc-team-dialog .enc-team-source { color:#bbb; }
+.dark .enc-pin-panel td.enc-pin-narrowed { color:#a3ceff; }
 @media(max-width:650px) { .enc-team-dialog { width:calc(100vw - 20px); max-height:calc(100vh - 20px); } .enc-team-dialog .enc-team-panes { grid-template-columns:1fr; } .enc-team-dialog textarea { height:220px; } .enc-team-dialog footer { flex-wrap:wrap; } .enc-team-dialog .enc-team-status { flex-basis:100%; } }
 `;
+
+function setupPins(dialog, b, model, call) {
+  const team = b.panel?.pokemon || [];
+  const complete = b.inference?.complete;
+  const candidates = model.sets && team.filter(p => p.inferred && p.values &&
+    (!complete || STATS.every(stat => p.values[stat].length)));
+  if (!candidates?.length) return false;
+  const panel = dialog.querySelector('.enc-pin-panel');
+  panel.innerHTML = `<fieldset>
+    <label>Pokémon<select data-pin-pokemon></select></label>
+    <label>Assumption<select data-pin-mode><option value="spread">Stat Points</option><option value="set">Whole set</option></select></label>
+    <div class="enc-pin-stats">${STATS.map((stat, i) => `<label>${LABELS[i]}<select data-stat="${stat}"></select></label>`).join('')}</div>
+    </fieldset><textarea aria-label="Set to pin" spellcheck="false" hidden></textarea>
+    <div class="enc-pin-actions"><button type="button" class="button" data-pin-run>Check pin</button>
+    <button type="button" class="button" data-pin-clear disabled>Clear pin</button></div>
+    <p role="status" aria-live="polite"></p><table aria-label="Stat Point ranges"></table>`;
+  const picker = panel.querySelector('[data-pin-pokemon]');
+  for (const p of candidates) picker.add(new Option(`${p.name} · ${model.players[Number(p.side[1]) - 1]}`, p.id));
+  const mode = panel.querySelector('[data-pin-mode]');
+  const stats = panel.querySelector('.enc-pin-stats');
+  const selectors = [...stats.querySelectorAll('select')];
+  const area = panel.querySelector('textarea');
+  const run = panel.querySelector('[data-pin-run]');
+  const clear = panel.querySelector('[data-pin-clear]');
+  const status = panel.querySelector('[role=status]');
+  const table = panel.querySelector('table');
+  const fieldset = panel.querySelector('fieldset');
+  const selected = () => candidates.find(p => p.id === picker.value);
+  let spread;
+  const rangeText = ranges => STATS.map((stat, i) => {
+    const r = ranges[stat];
+    return `${r ? r.min === r.max ? r.min : `${r.min}–${r.max}` : '?'} ${LABELS[i]}`;
+  }).join(' / ');
+  const row = (parent, cells) => {
+    const tr = parent.insertRow();
+    for (const [tag, value] of cells) {
+      const el = document.createElement(tag);
+      el.textContent = value;
+      tr.append(el);
+    }
+    return tr;
+  };
+  function showRanges(result) {
+    table.replaceChildren();
+    row(table.createTHead(), [['th', 'Pokémon'], ['th', complete ? 'Unconditioned' : 'Original (incomplete)'],
+      ...(result ? [['th', 'With pin']] : [])]);
+    for (const [s, player] of model.players.entries()) {
+      const body = table.createTBody();
+      row(body, [['th', player]]).cells[0].colSpan = result ? 3 : 2;
+      for (const p of team.filter(p => p.side === `p${s + 1}`)) {
+        const base = rangeText(p.ranges || (p.unrecorded ? {} :
+          Object.fromEntries(STATS.map(stat => [stat, { min: p.used[stat], max: p.used[stat] }]))));
+        const ranges = result?.pokemon.find(other => other.id === p.id)?.ranges;
+        const conditioned = ranges ? rangeText(ranges) : 'Pinned';
+        const tr = row(body, [['th', p.name], ['td', base], ...(result ? [['td', conditioned]] : [])]);
+        if (complete && ranges && conditioned !== base) tr.cells[2].className = 'enc-pin-narrowed';
+      }
+    }
+  }
+  function resetResult() {
+    status.textContent = '';
+    clear.disabled = true;
+    showRanges();
+  }
+  function showStats() {
+    const remaining = BUDGET - STATS.reduce((total, stat) => total + spread[stat], 0);
+    for (const select of selectors) {
+      const stat = select.dataset.stat;
+      const values = complete ? selected().values[stat]
+        : Array.from({ length: Math.min(SPAN, spread[stat] + remaining + 1) }, (_, value) => value);
+      select.replaceChildren(...values.map(value => new Option(value, value)));
+      select.value = spread[stat];
+    }
+  }
+  function prepare() {
+    const p = selected();
+    spread = complete ? b.sliders?.[p.id]?.spread || (p.usedFits ? p.used : p.spread) : p.used;
+    const [side, i] = p.id.split(':');
+    area.value = model.sets[Number(side[1]) - 1][Number(i)];
+    showStats();
+    resetResult();
+  }
+  picker.addEventListener('change', prepare);
+  mode.addEventListener('change', () => {
+    stats.hidden = mode.value === 'set';
+    area.hidden = mode.value !== 'set';
+    if (mode.value === 'set') {
+      area.value = area.value.replace(/^EVs: .*$/m, `EVs: ${STATS.map((stat, i) => `${spread[stat]} ${LABELS[i]}`).join(' / ')}`);
+    }
+    resetResult();
+  });
+  stats.addEventListener('change', async ({ target }) => {
+    resetResult();
+    if (!complete) {
+      spread = { ...spread, [target.dataset.stat]: Number(target.value) };
+      showStats();
+      return;
+    }
+    fieldset.disabled = run.disabled = true;
+    try {
+      const found = await call('spreadMove', b.panel.handle, picker.value, target.dataset.stat, target.value, spread);
+      if (found) spread = found.spread;
+    } catch (err) {
+      status.textContent = err.message;
+    } finally {
+      for (const select of selectors) select.value = spread[select.dataset.stat];
+      fieldset.disabled = run.disabled = false;
+    }
+  });
+  area.addEventListener('input', resetResult);
+  clear.addEventListener('click', resetResult);
+  run.addEventListener('click', async () => {
+    fieldset.disabled = run.disabled = area.disabled = true;
+    resetResult();
+    status.textContent = `Checking ${selected().name} against the original replay…`;
+    try {
+      const pin = { id: picker.value, ...(mode.value === 'set' ? { text: area.value } : { evs: spread }) };
+      const result = await call('conditionReplay', b.inference, pin);
+      if (result.status === 'witnessed') {
+        showRanges(result);
+        status.textContent = `Replay witness found for ${selected().name}.` +
+          (b.inference.combined ? ' The ranges also keep the original bounds from the other games.' : '');
+      } else {
+        status.textContent = (result.status === 'contradicted' ? 'Contradicted. ' : 'Unverified. ') + result.message;
+      }
+    } catch (err) {
+      status.textContent = (err.message || String(err)).replace(/\n\s+at[\s\S]*$/, '').replace(/^Error:\s*/, '');
+    } finally {
+      clear.disabled = false;
+      fieldset.disabled = run.disabled = area.disabled = false;
+    }
+  });
+  prepare();
+  return true;
+}
 
 /** DOM text and textarea.value keep team exports out of HTML interpolation. */
 export function installTeamEditor({ call, apply }) {
@@ -34,7 +187,7 @@ export function installTeamEditor({ call, apply }) {
   style.textContent = CSS;
   (document.head || document.documentElement).append(style);
 
-  async function open(b) {
+  async function open(b, initialView = 'sets') {
     if (active) { active.focus(); return; }
     const model = await call('teamEditor', b.key, b.inference, b.evidence);
     if (active) { active.focus(); return; }
@@ -47,36 +200,45 @@ export function installTeamEditor({ call, apply }) {
       <p class="enc-team-source"></p><nav aria-label="Team view">
       <button type="button" class="button" data-view="sets" aria-pressed="true">Sets to test</button>
       <button type="button" class="button" data-view="evidence" aria-pressed="false">Replay evidence</button>
+      <button type="button" class="button" data-view="pin" aria-pressed="false" hidden>Pin a Pokémon</button>
       </nav></header><p class="enc-team-help"></p><div class="enc-team-panes">
       <section><label for="enc-team-p1"></label><textarea id="enc-team-p1" spellcheck="false" wrap="off"></textarea></section>
       <section><label for="enc-team-p2"></label><textarea id="enc-team-p2" spellcheck="false" wrap="off"></textarea></section>
-      </div><footer><span class="enc-team-status" role="status" aria-live="polite"></span>
+      </div><section class="enc-pin-panel" hidden></section><footer><span class="enc-team-status" role="status" aria-live="polite"></span>
       <button type="button" class="button" data-action="reset">Reset edits</button>
       <button type="button" class="button" data-action="cancel">Back to battle</button>
       <button type="button" class="button" data-action="apply"><strong>Apply and resume</strong></button></footer>`;
     dialog.querySelector('.enc-team-source').textContent = b.source || 'Encoreable analysis';
-    const areas = [...dialog.querySelectorAll('textarea')];
-    const labels = [...dialog.querySelectorAll('label')];
+    const panes = dialog.querySelector('.enc-team-panes');
+    const areas = [...panes.querySelectorAll('textarea')];
+    const labels = [...panes.querySelectorAll('label')];
+    const canPin = setupPins(dialog, b, model, call);
+    dialog.querySelector('[data-view=pin]').hidden = !canPin;
     labels.forEach((label, i) => { label.textContent = `${i ? 'Right' : 'Left'} team · ${model.players[i]}`; });
     const saved = drafts.get(b.n);
     let edited = saved?.token === model.token ? saved.teams.slice() : model.teams.slice();
-    let view = 'sets';
+    let view = initialView === 'pin' && canPin ? 'pin' : 'sets';
     let busy = false;
     let applied = false;
     const status = dialog.querySelector('.enc-team-status');
     const applyButton = dialog.querySelector('[data-action=apply]');
+    const resetButton = dialog.querySelector('[data-action=reset]');
     const remember = () => {
       if (view === 'sets') edited = areas.map(area => area.value);
       drafts.set(b.n, { token: model.token, teams: edited.slice() });
     };
     const render = () => {
+      panes.hidden = view === 'pin';
+      dialog.querySelector('.enc-pin-panel').hidden = view !== 'pin';
       areas.forEach((area, i) => { area.value = (view === 'sets' ? edited : model.evidence)[i]; area.readOnly = view !== 'sets'; area.wrap = view === 'sets' ? 'off' : 'soft'; });
       dialog.querySelectorAll('[data-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === view)));
       dialog.querySelector('.enc-team-help').textContent = view === 'sets'
         ? 'Edit stats, moves, item, ability or nature in Showdown export format. EVs are Champions Stat Points; IVs stay 31. Apply opens a new branch with the same visible history.'
-        : 'Original replay evidence. Ranges assume its original items, abilities and natures; not every combination fits. Unknown stays unknown when you test a set.';
+        : view === 'pin' ? 'Hold one Pokémon fixed and check what the replay leaves possible for the others.'
+          : 'Original replay evidence. Ranges assume its original items, abilities and natures; not every combination fits. Unknown stays unknown when you test a set.';
       applyButton.disabled = view !== 'sets' || busy;
-      dialog.querySelector('[data-action=reset]').disabled = view !== 'sets' || busy;
+      resetButton.disabled = view !== 'sets' || busy;
+      status.hidden = applyButton.hidden = resetButton.hidden = view === 'pin';
     };
     dialog.addEventListener('click', async event => {
       const button = event.target.closest('button');
@@ -116,7 +278,7 @@ export function installTeamEditor({ call, apply }) {
     document.body.append(dialog);
     render();
     dialog.showModal();
-    areas[0].focus();
+    (view === 'pin' ? dialog.querySelector('[data-pin-pokemon]') : areas[0]).focus();
     areas[0].setSelectionRange(0, 0);
     areas.forEach(area => { area.scrollTop = 0; });
   }
@@ -132,6 +294,14 @@ export function installTeamEditor({ call, apply }) {
       button.title = err.message; console.error('[encoreable] team editor:', err);
     }));
     bar.append(button);
+    if (b.inference?.source && b.panel?.pokemon.some(p => p.inferred && STATS.every(stat => p.values?.[stat].length))) {
+      const pin = document.createElement('button');
+      pin.type = 'button'; pin.className = 'button'; pin.textContent = 'Pin a Pokémon';
+      pin.addEventListener('click', () => open(b, 'pin').catch(err => {
+        pin.title = err.message; console.error('[encoreable] team editor:', err);
+      }));
+      bar.append(pin);
+    }
     const log = room.el.querySelector('.battle-log');
     (log || room.el).prepend(bar);
   }

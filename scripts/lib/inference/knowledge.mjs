@@ -1276,6 +1276,12 @@ export function aimFor(kn, prev, q = 0.5) {
 
 // ------------------------------------------------------------ one spread
 
+export function legalSpread(evs, spent = false) {
+  if (!STAT_IDS.every(s => Number.isInteger(evs?.[s]) && evs[s] >= 0 && evs[s] < SPAN)) return false;
+  const sum = STAT_IDS.reduce((total, s) => total + evs[s], 0);
+  return spent ? sum === BUDGET : sum <= BUDGET;
+}
+
 /** Whether `evs` is one of the spreads `kn` still allows. */
 export function containsSpread(kn, evs, nature = null) {
   if (kn.natures) {
@@ -1287,9 +1293,7 @@ export function containsSpread(kn, evs, nature = null) {
     return false;
   }
   const e = fullEvs(evs);
-  if (!STAT_IDS.every(x => Number.isInteger(e[x]) && e[x] >= 0 && e[x] < SPAN)) return false;
-  const sum = STAT_IDS.reduce((t, x) => t + e[x], 0);
-  if (kn.spent ? sum !== BUDGET : sum > BUDGET) return false;
+  if (!legalSpread(e, kn.spent)) return false;
   const k = keyOf(e.hp, e.def, e.spd);
   return kn.keys[k] === 1
     && FLAT.every(x => kn.dom[x][e[x]] === 1 && (!kn.ties?.[x] || tieHas(kn.ties[x], k, e[x])))
