@@ -518,6 +518,9 @@ function reportSamples(samples) {
   for (const row of rows.values()) {
     const key = `${row.id} ${row.view}`;
     if (!groups.has(key)) groups.set(key, []);
+    // The node limit decides which samples resolve, so a case's resolved
+    // samples share one exclusion rate only under one limit.
+    if (groups.get(key)[0] && groups.get(key)[0].nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits in one case and view`);
     groups.get(key).push(row);
   }
   const percent = (n, d) => d ? `${(100 * n / d).toFixed(2)}%` : 'n/a';
