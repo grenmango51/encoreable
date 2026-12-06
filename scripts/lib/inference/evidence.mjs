@@ -503,6 +503,21 @@ const MAX_SUB_JOINT_WORK = 400_000;
 const MAX_CARRIED_WORK = 1_000_000;
 const MAX_CROSS_WORK = 400_000;
 const hpList = hs => hs instanceof Map ? [...hs.keys()] : hs || [];
+const sameHps = (a, b) => {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a instanceof Map && b instanceof Map) {
+    if (a.size !== b.size) return false;
+    for (const h of a.keys()) if (!b.has(h)) return false;
+    return true;
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+  return false;
+};
 const exactHpChange = c => !c.band && !c.uncertain && !c.unpinned && !c.subTrack;
 const jointStat = via => via?.dim || via?.stat;
 const carriedAmount = (c, si, dealt) => c.dealtOf ? dealt : c.totals[si] - (c.rest || 0);
@@ -705,7 +720,7 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
       const gk = keyGroup(change, k);
       const continuations = windows.length ? windows.map(w => w.starts[k]) : empty;
       const cached = groupMasks?.[gk];
-      const reuse = cached && cached.before === hs && cached.after === next
+      const reuse = cached && sameHps(cached.before, hs) && sameHps(cached.after, next)
         && continuations.every((c, j) => c === cached.continuations[j]);
       let row = cached?.row;
       if (!reuse || VERIFY_ROWS) {
@@ -810,7 +825,7 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
       if (!next) continue;
       const gk = keyGroup(change, k);
       const cached = groups?.[gk];
-      const reuse = cached && cached.before === hs && cached.after === next && cached.continuation === continuation;
+      const reuse = cached && sameHps(cached.before, hs) && sameHps(cached.after, next) && cached.continuation === continuation;
       if (reuse && !VERIFY_ROWS) {
         result[k] = cached.composed;
         continue;
@@ -896,7 +911,7 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
         if (!before || !next || !dimAllowed(change, k)) return null;
         const gk = keyGroup(change, k);
         const cached = groups[j][gk];
-        const reuse = !change.allow && cached && cached.before === before && cached.after === next && cached.suffix === suffix;
+        const reuse = !change.allow && cached && sameHps(cached.before, before) && sameHps(cached.after, next) && cached.suffix === suffix;
         if (reuse && !VERIFY_ROWS) {
           suffix = cached.result;
           continue;
