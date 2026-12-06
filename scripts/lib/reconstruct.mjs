@@ -2483,7 +2483,20 @@ function priorityTargetCanChange(battle, resolve, pokemon, move, target, alterna
   // Showdown's sample, shuffle and randomChance all draw through prng.random.
   const restoreRandom = override(battle.prng, 'random', abort);
   try {
-    return alternatives.some(loc => resolve.call(battle, pokemon, move, loc) !== target);
+    const targets = new Set([target]);
+    for (const loc of alternatives) {
+      const alternative = resolve.call(battle, pokemon, move, loc);
+      if (alternative !== null && alternative?.battle !== battle) return true;
+      targets.add(alternative);
+    }
+    // A different direct target matters if it can reach a priority callback.
+    // getActionSpeed passes it as the source in both priority events.
+    if (targets.size === 1) return false;
+    if (move.onModifyPriority !== undefined) return true;
+    for (const source of targets) {
+      if (battle.findEventHandlers(pokemon, 'ModifyPriority', source).length) return true;
+    }
+    return false;
   } catch {
     return true;
   } finally {
@@ -2614,7 +2627,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     const logBefore = battle.log.length;
     if (curTargetRead.get(slotKey) <= logBefore) return origGetActionSpeed.call(this, action);
     const variant = targetVariants.get(slotKey);
-    if (!variant) {
+    if (!variant || action.zmove || action.maxMove) {
       noteTargetRead(curTargetRead, slotKey, logBefore);
       return origGetActionSpeed.call(this, action);
     }
