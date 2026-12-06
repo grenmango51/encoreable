@@ -3997,13 +3997,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const isDim = x => x.stat === 'def' || x.stat === 'spd';
       const dims = [...vars.values()].filter(x => x.owner === T.id && isDim(x));
       const others = [...vars.values()].filter(x => !dims.includes(x));
-      // When two stored stats each depend on two spreads, keep the target's
-      // two inputs on the row axes. Both inputs to the other stored stat can
-      // then share a source state whenever they produce the same value.
-      const targetPair = dims.length === 1 && others.length === 3 && readList.find(r =>
-        r.who === 'target' && r.ds.length === 2 && r.ds.some(d => d.owner.id === T.id && d.stat === dims[0].stat));
-      const partner = targetPair && others.find(x => targetPair.ds.some(d => d.owner.id === x.owner && d.stat === x.stat));
-      const offVar = partner || others.find(x => x.owner === S.id && (x.stat === 'atk' || x.stat === 'spa'))
+      const offVar = others.find(x => x.owner === S.id && (x.stat === 'atk' || x.stat === 'spa'))
         || others.find(x => x.stat === 'atk' || x.stat === 'spa')
         || others.find(x => FLAT.includes(x.stat))
         || others[0] || null;
@@ -4186,10 +4180,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const targetStates = hit.targetHp ? [...tStates.values()] : [null];
     hit.sMembers = null;
     hit.sKeys = null;
-    // Compare the actual stored values passed to dryRow. If a reader also
+    const combinations = n => n * Math.max(1, hit.aVals.length) * Math.max(1, dVals.size)
+      * targetStates.length * Math.max(1, hit.backSets?.length || 1);
+    const limit = 131072;
+    // For hits over budget, compare the actual stored values passed to dryRow. If a reader also
     // needs a row axis its value can change there, so keep its states apart.
     const extraReaders = hit.readers.filter(r => r.bys.some(by => by.startsWith('x')));
-    const groupStats = !hit.sourceHp && hit.extras.length === 2 && extraReaders.length &&
+    const groupStats = !hit.bpOnly && combinations(rawStates.length) > limit && !hit.sourceHp && hit.extras.length === 2 && extraReaders.length &&
       extraReaders.every(r => r.bys.every(by => by.startsWith('x')));
     const extraStats = groupStats && extraReaders.map(r => ({
       dep: depOf(r.who === 'source' ? S : T, r.key),
@@ -4212,9 +4209,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       hit.sStates = rawStates.length ? rawStates : [null];
     }
     if (hit.extras.length >= 2) {
-      const combos = hit.sStates.length * Math.max(1, hit.aVals.length) * Math.max(1, dVals.size)
-        * targetStates.length * Math.max(1, hit.backSets?.length || 1);
-      if (combos > 131072) {
+      const combos = combinations(hit.sStates.length);
+      if (combos > limit) {
         hit.supported = false;
         note(what, `it depends on ${combos} combinations of Stat Points, more than are run, so it was not used`);
         return hit;
