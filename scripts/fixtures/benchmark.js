@@ -18,12 +18,6 @@ const QUICK = new Set([
   'recordings/local/scripted/gen9championsvgc2026regmb-25.log.json',
   'recordings/local/scripted/gen9championsvgc2026regmb-79.log.json',
   'recordings/local/branched/gen9championsvgc2026regmb-199.log.json',
-  'mimic:gen9championsvgc2026regmdbo3-2723324884',
-  'mimic:gen9championsvgc2026regmdbo3-2723148976',
-  'mimic:gen9championsvgc2026regmdbo3-2723572696',
-  'mimic:gen9championsvgc2026regmdbo3-2723580492',
-  'mimic:gen9championsvgc2026regmdbo3-2723585684',
-  'mimic:gen9championsvgc2026regmdbo3-2723402906',
   'fuzz:101', 'fuzz:102', 'fuzz:103', 'fuzz:104', 'fuzz:105',
   'fuzz:106', 'fuzz:107', 'fuzz:108', 'fuzz:109', 'fuzz:110',
   'fuzz:1005', 'fuzz:1009', 'fuzz:1016',
@@ -37,7 +31,14 @@ const QUICK = new Set([
 
 const CLOSED = new Set([
   'recordings/local/probes/gen9championsvgc2026regmd-901.log.json',
-  'fuzz:101', 'fuzz:102', 'fuzz:150', 'fuzz:204', 'fuzz:250']);
+  'mimic:gen9championsvgc2026regmdbo3-2723324884',
+  'mimic:gen9championsvgc2026regmdbo3-2723148976',
+  'mimic:gen9championsvgc2026regmdbo3-2723572696',
+  'mimic:gen9championsvgc2026regmdbo3-2723580492',
+  'mimic:gen9championsvgc2026regmdbo3-2723585684',
+  'mimic:gen9championsvgc2026regmdbo3-2723402906',
+  'fuzz:101', 'fuzz:102', 'fuzz:150', 'fuzz:204', 'fuzz:250',
+]);
 const CLOSED_QUICK = new Set(['fuzz:102 p1@p2/closed']);
 
 const RECORDINGS = [
