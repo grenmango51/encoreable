@@ -119,6 +119,22 @@ function checkVisibleMoves(lines, expected, id, turn) {
   if (!allVisible || changedMons) throw new Error(`${id}: turn ${turn} does not prove every actor's move and target`);
 }
 
+function visibleReplacements(battle, choices, id) {
+  return choices.flatMap((choice, i) => {
+    const side = battle.sides[i];
+    if (choice === null && side.activeRequest?.wait) return [];
+    const slots = side.activeRequest?.forceSwitch || [];
+    const match = /^switch (\d+)$/.exec(choice);
+    const slot = slots.indexOf(true);
+    const entrant = match && side.pokemon[Number(match[1]) - 1];
+    if (slot < 0 || slot !== slots.lastIndexOf(true) || !entrant || entrant.isActive || entrant.fainted
+      || side.pokemon.filter(p => p.name === entrant.name).length !== 1) {
+      throw new Error(`${id}: turn ${battle.turn} does not prove its replacement choice`);
+    }
+    return [`|switch|${side.active[slot].getSlot()}: ${entrant.name}|`];
+  });
+}
+
 function createBattle(fixture, packedTeams, { setupPrng, proveChoices, snapshot } = {}) {
   const { formatid, seed, id, start = { formatid, seed } } = fixture;
   const prng = setupPrng && new PRNG(seed);
@@ -169,11 +185,24 @@ function play(fixture, packedTeams, { setupPrng, observed, proveChoices, snapsho
     for (const choices of startTurns) {
       const turn = battle.turn;
       const at = battle.log.length;
-      const expected = proveChoices && turn ? visibleChoices(battle, choices, id) : null;
+      const replacing = battle.requestState === 'switch';
+      const expected = proveChoices && turn
+        ? (replacing ? visibleReplacements(battle, choices, id) : visibleChoices(battle, choices, id)) : null;
       for (const [s, choice] of choices.entries()) {
-        if (!battle.sides[s].activeRequest || !battle.choose(`p${s + 1}`, choice)) return null;
+        const request = battle.sides[s].activeRequest;
+        if (choice === null ? !request?.wait : !request || !battle.choose(`p${s + 1}`, choice)) return null;
       }
-      if (expected) checkVisibleMoves(channelLines(battle.log.slice(at), channel), expected, id, turn);
+      if (expected) {
+        const lines = channelLines(battle.log.slice(at), channel);
+        if (replacing) {
+          const seen = lines.filter(line => /^\|(switch|drag|replace|swap|faint|move)\|/.test(line));
+          if (seen.length !== expected.length || !expected.every(prefix => seen.some(line => line.startsWith(prefix)))) {
+            throw new Error(`${id}: turn ${turn} does not show every selected replacement`);
+          }
+        } else {
+          checkVisibleMoves(lines, expected, id, turn);
+        }
+      }
       if (observed) checkPrefix(battle, observed, channel);
     }
     return channelLines(battle.log, channel);
@@ -578,7 +607,8 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
     for (const required of fixture.shows || []) {
       if (!observed?.some(line => required.test(line))) throw new Error(`${id}: missing expected protocol ${required}`);
     }
-    if (!observed?.includes(`|turn|${turns.length + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
+    const moveTurns = turns.filter(choices => choices.some(choice => choice?.startsWith('move '))).length;
+    if (!observed?.includes(`|turn|${moveTurns + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
     const base = new Map(teams.flatMap((team, s) => team.map((set, i) => [
       `p${s + 1}:${i}`, { ...fullEvs(set.evs), nature: set.nature },
     ])));
