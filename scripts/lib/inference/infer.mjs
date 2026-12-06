@@ -1110,6 +1110,14 @@ async function inferOnce({
           by = cuts.filter(c => c.real);
           if (!by.length) by = cuts;
           by = by.map(({ real, ...c }) => c);
+          // No event's cut: say which part of the knowledge lost it, a flat
+          // stat's values or the chained ones.
+          if (!by.length) {
+            const kn = knowledge.get(id);
+            const real = fullEvs(truth[id]);
+            const flat = FLAT.filter(x => !kn.dom[x]?.[real[x]]);
+            by = [{ what: flat.length ? `no event: ${flat.join(', ')} lost the real value` : 'no event: the chained stats lost the real spread' }];
+          }
         } else if (step === 'orders') {
           const named = [...orders.values()].filter(o => o.fast === id || o.slow === id);
           by = named.filter(o => (o.strict
