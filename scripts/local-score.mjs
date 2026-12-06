@@ -1488,7 +1488,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       for (const k of s.held) {
         const c = cases.get(k);
         cases.delete(k);
-        if (c && runs.has(c.R.dir)) lose(c.R, c.at, s, background && s.closing ? 'preempted' : code === 255 ? 255 : 'died');
+        if (c && runs.has(c.R.dir)) lose(c.R, c.at, s, background && (s.closing || code === TAKEN_EXIT) ? 'preempted' : code === 255 ? 255 : 'died');
       }
       if (s.held.size) console.error(`[${host} ${commit}] stopped (${code}) holding ${s.held.size} case(s)`);
       s.held.clear();
