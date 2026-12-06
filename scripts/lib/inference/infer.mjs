@@ -955,10 +955,14 @@ async function inferOnce({
   // With a closed sheet, what each inferred Pokemon could hold or have in
   // place of an item or ability the log never showed: `{ [id]: { items,
   // abilities } }`, null for one the log showed. The evidence reads each hit
-  // and speed under every one of them (`evidencePass`).
+  // and speed under every one of them (`evidencePass`), in the final reading
+  // only: the rounds search for a rebuild under the sets given, and what they
+  // narrow holds under those sets alone.
   hidden = null,
 }) {
   const options = { ...arguments[0], spend };
+  const hiddenFinal = hidden && Object.keys(hidden).length ? hidden : null;
+  hidden = null;
   // `budgetScale` multiplies every search limit at once - probes, backtracks,
   // rounds, the fallback's rebuilds, guess tries, evidence passes and the
   // invisible choices walked - to price what the limits cost
@@ -3800,12 +3804,16 @@ async function inferOnce({
   // ruled out by a line the battle printed as the replay did: what the whole
   // log rules out on top is the same from there as from nothing, and reading
   // only what is left costs a pass less.
-  const final = cloneKnowledge(knowledge);
+  // With items or abilities the log never showed, the rounds read the evidence
+  // under the sets given only: the final reading starts from nothing, reads
+  // under every alternative (`hidden`), and takes no order the rounds read.
+  hidden = hiddenFinal;
+  const final = cloneKnowledge(hidden ? blank : knowledge);
   watched = final;
   wantJoints = joints === true || joints === 'final';
   const result = await settle(built.inputLog, final, new Map(), true, false, [], Infinity, 'final');
   const finalOrders = [...new Map(
-    [...orders.values(), ...(result.orders || [])]
+    [...(hidden ? [] : orders.values()), ...(result.orders || [])]
       .map(o => [`${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.turn}|${o.tf}|${o.ts}`, o]),
   ).values()];
   orderSpeeds(final, finalOrders);

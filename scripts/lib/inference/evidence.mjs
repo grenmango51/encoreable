@@ -3476,6 +3476,25 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const undo = assign.map(([slot, id]) => swapHidden(slot, id));
     try { return fn(); } finally { for (const u of undo.reverse()) u(); }
   };
+  // Two answers of a dry question alike: plain values and arrays, maps, sets
+  // and objects of them by content; anything of the battle's own (a Pokemon,
+  // a side, an effect) only as the same object.
+  const sameAnswer = (a, b, seen = new Map()) => {
+    if (Object.is(a, b)) return true;
+    if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+    if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+    if (seen.get(a) === b) return true;
+    seen.set(a, b);
+    if (a instanceof Map) return a.size === b.size && [...a].every(([k, v]) => b.has(k) && sameAnswer(v, b.get(k), seen));
+    if (a instanceof Set) return a.size === b.size && [...a].every(v => b.has(v));
+    if (Array.isArray(a)) return a.length === b.length && a.every((v, k) => sameAnswer(v, b[k], seen));
+    if (ArrayBuffer.isView(a)) return a.length === b.length && a.every((v, k) => v === b[k]);
+    const proto = Object.getPrototypeOf(a);
+    if (proto !== Object.prototype && proto !== null) return false;
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    return ka.length === kb.length && ka.every(k => Object.hasOwn(b, k) && sameAnswer(a[k], b[k], seen));
+  };
   const product = lists => lists.reduce((acc, list) => acc.flatMap(a => list.map(x => [...a, x])), [[]]);
   const MAX_HIDDEN_COMBOS = 256;
   // The assignments of hidden items and abilities `run` is to be read under,
@@ -3525,8 +3544,33 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A dry question asked outside a hit's rows: whether an item or ability the
   // log never showed bears on it. Then its answer holds under the rebuild's
   // own items and abilities only, and the pass proves nothing.
-  function taintCheck(looked) {
+  // `again`, when given, runs the question again from where it began, under
+  // an assignment: an item or ability that answers it as the rebuild's own
+  // did, printing the same lines, bears on nothing here. Any difference, or
+  // one that reads a state it builds up, and the pass proves nothing.
+  function taintCheck(looked, again = null) {
     if (hiddenSafe || !looked.size) return;
+    if (again) {
+      const slots = liveSlots();
+      const bear = [];
+      let blocked = false;
+      for (const slot of slots) {
+        const ids = [];
+        for (const id of slot.ids) {
+          if (!id) continue;
+          const b = bearing(slot, id, looked);
+          if (b === 2) blocked = true;
+          if (b) ids.push(id);
+        }
+        if (ids.length) bear.push({ slot, ids: ['', ...ids] });
+      }
+      if (!bear.length) return;
+      const combos = blocked ? [] : product(bear.map(b => b.ids)).filter(c => c.some(Boolean));
+      if (!blocked && combos.length <= MAX_HIDDEN_COMBOS && combos.every(c => again(bear.map((b, k) => [b.slot, c[k]])))) {
+        count('dry questions an unshown item or ability was asked on and answered alike');
+        return;
+      }
+    }
     for (const slot of liveSlots()) {
       const ids = [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)];
       const by = ids.find(id => bearing(slot, id, looked));
@@ -3573,8 +3617,30 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const watch = state.dry === 1 && hiddenSlots.length && !hiddenSafe;
     try {
       if (!watch) return fn();
+      const roll = st.dry.roll;
+      const from = battle.log.length;
       const { out, looked } = recording(fn);
-      taintCheck(looked);
+      const printed = battle.log.slice(from);
+      // The same question from the same start under an assignment: the same
+      // answer and the same lines. Its own dry state is handed back after.
+      const again = (assign) => {
+        restore();
+        st.dry.roll = roll;
+        hiddenSafe++;
+        try {
+          const before = battle.log.length;
+          const alt = withHidden(assign, fn);
+          const lines = battle.log.slice(before);
+          return sameAnswer(alt, out) && lines.length === printed.length && lines.every((l, k) => l === printed[k]);
+        } catch {
+          return false;
+        } finally {
+          hiddenSafe--;
+          restore();
+          st.dry.roll = roll;
+        }
+      };
+      taintCheck(looked, again);
       return out;
     } finally {
       // Handed back while still dry, so no hook reads the restore as a write.
