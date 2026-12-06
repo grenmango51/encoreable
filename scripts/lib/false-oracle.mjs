@@ -105,7 +105,7 @@ function checkProjection(formatid, teams, turns, observed, defender) {
 
 export async function oracleCases(only = null) {
   const cases = [];
-  for (const { id, formatid = defaultFormat, teams, turns, candidates, excludedProjection, jointMatch, checkHealCutoff, excludedPair, drawLimit } of fixtures) {
+  for (const { id, formatid = defaultFormat, teams, turns, candidates, excludedProjection, jointMatch, checkHealCutoff, excludedPair, excludedSpread, drawLimit } of fixtures) {
     if (only && !only.has(id)) continue;
     for (const team of teams) {
       const problems = TeamValidator.get(formatid).validateTeam(team.map(set => ({ ...set, evs: fullEvs(set.evs), moves: [...set.moves] })));
@@ -122,6 +122,7 @@ export async function oracleCases(only = null) {
     const joints = indexJoints(inf.joints);
     const probes = jointMatch ? [jointMatch, ...candidates] : [...candidates];
     if (excludedPair) probes.push(excludedPair);
+    if (excludedSpread) probes.push(excludedSpread);
     const played = [{}, ...probes].map(changes => {
       const spreads = new Map(teams.flatMap((team, s) => team.map((set, i) => {
         const pid = `p${s + 1}:${i}`;
@@ -164,11 +165,13 @@ export async function oracleCases(only = null) {
         cutoffRegression ||= hasHpLink(pass.joints);
       }
     }
-    const pair = excludedPair && played.at(-1);
+    const pair = excludedPair && played.find(probe => probe.changes === excludedPair);
     const excludedPairRegression = !!pair && !(pair.projected && pair.withoutSharedDamage && !pair.kept && pair.oracle === 'excluded');
+    const spread = excludedSpread && played.find(probe => probe.changes === excludedSpread);
+    const excludedSpreadRegression = !!spread && (spread.projected || spread.oracle !== 'excluded');
     const jointMatchRegression = !!jointMatch && (played[1].oracle !== 'matched' || !played[1].kept);
     cases.push({
-      id, inferenceCpuMs, complete: inf.complete, work: inf.work, played, projection, projectionRegression, jointMatchRegression, cutoffRegression, excludedPairRegression,
+      id, inferenceCpuMs, complete: inf.complete, work: inf.work, played, projection, projectionRegression, jointMatchRegression, cutoffRegression, excludedPairRegression, excludedSpreadRegression,
       pokemon: inf.pokemon.filter(p => p.seen).map(({ id, species, spreads }) => ({ id, species, spreads })),
     });
   }

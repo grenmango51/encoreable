@@ -59,6 +59,8 @@ const sharedDamageTeams = [
   ],
 ];
 
+const sharedDamageTurn = [['move 1 1, move 1', 'move 1 1, move 1']];
+
 module.exports = [mixedHits, {
   id: 'special-hit',
   teams,
@@ -68,10 +70,30 @@ module.exports = [mixedHits, {
   id: 'shared-damage',
   formatid: 'gen9championsvgc2026regmd',
   teams: sharedDamageTeams,
-  turns: [['move 1 1, move 1', 'move 1 1, move 1']],
+  turns: sharedDamageTurn,
   candidates: [],
   checkHealCutoff: true,
   // Each display separately allows this team. Their damage amounts disagree.
   excludedPair: { 'p1:0': { hp: 12 }, 'p2:0': { def: 4 } },
   drawLimit: 4096,
+}, {
+  id: 'linked-hp-budget',
+  formatid: 'gen9championsvgc2026regmd',
+  teams: [
+    [
+      { ...sharedDamageTeams[0][0], evs: { hp: 15, atk: 26, spe: 25 } },
+      ...sharedDamageTeams[0].slice(1),
+    ],
+    [
+      sharedDamageTeams[1][0],
+      { ...member('Metagross', 'Clear Body', ['Iron Defense']), gender: 'N' },
+      ...sharedDamageTeams[1].slice(2),
+    ],
+  ],
+  turns: sharedDamageTurn,
+  candidates: [],
+  // Conkeldurr moves ahead of Metagross. The target's bulk requires more
+  // HP and Attack from Conkeldurr than it can spend beside that Speed.
+  excludedSpread: { 'p2:0': { hp: 14, atk: 12, def: 31, spe: 2 } },
+  drawLimit: 8192,
 }];
