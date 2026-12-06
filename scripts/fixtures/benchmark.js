@@ -35,7 +35,6 @@ const CLOSED = new Set([
   'mimic:gen9championsvgc2026regmdbo3-2723148976',
   'mimic:gen9championsvgc2026regmdbo3-2723572696',
   'mimic:gen9championsvgc2026regmdbo3-2723580492',
-  'mimic:gen9championsvgc2026regmdbo3-2723585684',
   'mimic:gen9championsvgc2026regmdbo3-2723402906',
   'fuzz:101', 'fuzz:102', 'fuzz:150', 'fuzz:204', 'fuzz:250',
 ]);
