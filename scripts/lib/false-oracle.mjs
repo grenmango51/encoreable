@@ -113,7 +113,7 @@ export async function oracleCases(only = null) {
   for (const fixture of fixtures) {
     const {
       id, formatid = defaultFormat, teams, turns, candidates, excludedProjection, jointMatch,
-      cutoffLink, excludedPair, excludedBy = 'hp', excludedSpread, drawLimit,
+      cutoffLink, excludedPair, excludedBy = 'hp', excludedSpreads = [], drawLimit,
     } = fixture;
     if (only && !only.has(id)) continue;
     for (const team of teams) {
@@ -131,7 +131,7 @@ export async function oracleCases(only = null) {
     const joints = indexJoints(inf.joints);
     const probes = jointMatch ? [jointMatch, ...candidates] : [...candidates];
     if (excludedPair) probes.push(excludedPair);
-    if (excludedSpread) probes.push(excludedSpread);
+    probes.push(...excludedSpreads);
     const played = [{}, ...probes].map(changes => {
       const spreads = new Map(teams.flatMap((team, s) => team.map((set, i) => {
         const pid = `p${s + 1}:${i}`;
@@ -177,8 +177,8 @@ export async function oracleCases(only = null) {
     }
     const pair = excludedPair && played.find(probe => probe.changes === excludedPair);
     const excludedPairRegression = !!pair && !(pair.projected && pair.withoutLink && !pair.kept && pair.oracle === 'excluded');
-    const spread = excludedSpread && played.find(probe => probe.changes === excludedSpread);
-    const excludedSpreadRegression = !!spread && (spread.projected || spread.oracle !== 'excluded');
+    const excludedSpreadRegression = played.some(probe => excludedSpreads.includes(probe.changes)
+      && (probe.projected || probe.oracle !== 'excluded'));
     const jointMatchRegression = !!jointMatch && (played[1].oracle !== 'matched' || !played[1].kept);
     cases.push({
       id, inferenceCpuMs, complete: inf.complete, work: inf.work, played, projection, projectionRegression, jointMatchRegression, cutoffRegression, excludedPairRegression, excludedSpreadRegression,

@@ -121,7 +121,7 @@ module.exports = [mixedHits, {
   candidates: [],
   // Conkeldurr moves ahead of Metagross. The target's bulk requires more
   // HP and Attack from Conkeldurr than it can spend beside that Speed.
-  excludedSpread: { 'p2:0': { hp: 20, atk: 14, def: 30, spe: 2 } },
+  excludedSpreads: [{ 'p2:0': { hp: 20, atk: 14, def: 30, spe: 2 } }],
   drawLimit: 4096,
 }, {
   id: 'keyed-damage',
@@ -139,9 +139,9 @@ module.exports = [mixedHits, {
   teams: linkedDefenceTeams,
   turns: [firstDefenceTurn, ['move 2 1, move 1', 'move 1, move 1']],
   candidates: [],
-  // Torkoal goes before Garganacl. This target forces more points into
-  // Attack and Defence than Torkoal has left after Speed.
-  excludedSpread: { 'p2:0': { hp: 8, def: 32 } },
+  // Torkoal goes before Garganacl. Both targets require more points than
+  // Torkoal has left after Speed. At 9 HP, the separate minima still fit.
+  excludedSpreads: [{ 'p2:0': { hp: 8, def: 32 } }, { 'p2:0': { hp: 9, def: 32 } }],
   // The individual Attack and Defence minima require different HP values
   // between the two hits.
   excludedPair: { 'p1:0': { atk: 12, def: 9, spe: 16 }, 'p2:0': { hp: 16, def: 16 } },

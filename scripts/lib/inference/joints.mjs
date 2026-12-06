@@ -59,24 +59,48 @@ function applyLinkedBudget(A, B, links) {
   const keyed = links.filter(j => keyDimensions[j.stat]).map(j => ({
     ...j, dim: keyDimensions[j.stat], baseByValue: new Uint8Array(SPAN).fill(BUDGET + 1),
   }));
+  const totals = links.flatMap(j => (j.minimumTotals || []).map(([other, byKey]) => ({
+    byKey,
+    dims: [keyDimensions[j.stat], keyDimensions[other]].filter(Boolean),
+    flatCost: open.reduce((sum, v, i) => sum + (FLAT[i] === j.stat || FLAT[i] === other ? 0 : v), 0),
+    keyCost: Infinity,
+  })));
+  const keyedTotals = totals.filter(total => total.dims.length);
   let base = Infinity;
-  for (let k = 0; k < A.keys.length && (base || keyed.length); k++) {
+  for (let k = 0; k < A.keys.length && (base || keyed.length || keyedTotals.length); k++) {
     if (!A.keys[k]) continue;
     base = Math.min(base, KEY_SUM[k]);
     for (const { dim, baseByValue } of keyed) {
       const value = dim[k];
       baseByValue[value] = Math.min(baseByValue[value], KEY_SUM[k]);
     }
+    for (const total of keyedTotals) {
+      let cost = KEY_SUM[k];
+      for (const dim of total.dims) cost -= dim[k];
+      total.keyCost = Math.min(total.keyCost, cost);
+    }
   }
   if (!Number.isFinite(base)) return 0;
   const bound = BUDGET - base - open.reduce((sum, value) => sum + value, 0);
   const linked = links.filter(j => !keyDimensions[j.stat]).map(j => ({ ...j, i: FLAT.indexOf(j.stat) }));
   const maxExtra = linked.reduce((sum, { i }) => sum + values[i].at(-1) - open[i], 0);
-  if (!keyed.length && maxExtra <= bound) return 0;
+  if (!totals.length && !keyed.length && maxExtra <= bound) return 0;
   const domains = values.map(tieWords);
   // Use only recorded rows. An unrecorded stat is free to use its domain minimum.
   const costs = new Uint8Array(B.keys.length);
   let removed = 0;
+  // Each pair's minimum has to fit beside the cheapest allocation for the
+  // stats outside it. Check it on its own because it overlaps the row costs.
+  for (const { byKey, dims, flatCost, keyCost } of totals) {
+    const spare = BUDGET - (dims.length ? keyCost : base) - flatCost;
+    if (spare >= 2 * (SPAN - 1)) continue;
+    for (const [k, minimum] of byKey) {
+      if (B.keys[k] && minimum > spare) {
+        B.keys[k] = 0;
+        removed++;
+      }
+    }
+  }
   for (const { byKey, baseByValue } of keyed) {
     // The attacker's key must fit all the linked dimensions. The largest
     // minimum across those dimensions is a lower bound on what it costs.
@@ -132,7 +156,7 @@ export function applyJoints(knowledge, index) {
     byPair.get(pair).push(j);
   }
   const multiStat = [...byPair.values()].filter(links => links.length > 1
-    && links.some(j => FLAT.includes(j.stat))
+    && links.some(j => FLAT.includes(j.stat) || j.minimumTotals?.length)
     && new Set(links.map(j => j.stat)).size === links.length);
   let removed = 0;
   for (let round = 0; round < 8; round++) {
