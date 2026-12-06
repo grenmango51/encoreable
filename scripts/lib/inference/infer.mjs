@@ -1050,7 +1050,7 @@ async function inferOnce({
   };
   const settleOnce = async (inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient, onePass) => {
     const counts = () => new Map([...knowledge].map(([id, kn]) => [id, spreadsLeft(kn)]));
-    let heldJoints = null;
+    let readJoints = null;
     const initial = record ? counts() : null;
     let first = null;
     let afterFirst = null;
@@ -1104,9 +1104,15 @@ async function inferOnce({
     if (!multiIds.length) {
       while (passes < 8 * S) {
         if (passes > 0 && Date.now() >= deadline) { limits.add('deadline'); break; }
+        // Only the last pass supplies links. Release the previous pass's
+        // tables before running another simulation.
+        readJoints = null;
         const before = watch ? cloneKnowledge(knowledge) : null;
-        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient, joints: wantJoints });
-        if (wantJoints && pass.joints) heldJoints = pass.joints;
+        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient, joints: wantJoints ? 'deferred' : false });
+        if (pass.readJoints) {
+          readJoints = pass.readJoints;
+          delete pass.readJoints;
+        }
         passes++;
         work.passes++;
         let moved = false;
@@ -1399,7 +1405,7 @@ async function inferOnce({
       passes,
       reach: first.reach,
       hpOnly: first.hpOnly || 0,
-      joints: heldJoints,
+      joints: readJoints?.() ?? null,
     };
   };
 

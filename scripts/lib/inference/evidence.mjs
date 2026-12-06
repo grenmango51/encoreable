@@ -11285,7 +11285,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         events: events.map(e => ({ ...e, ...unmark(e.what) })),
         checks: checks.map(c => ({ ...c, ...unmark(c.what) })),
         cutoff: prefix.cutoffAt === Infinity ? null : { turn: prefix.turn, observed: prefix.observedLine },
-        ...(keepJoints ? { joints: this.snapshotJoints() } : {}),
+        ...(keepJoints === 'deferred' ? { readJoints: () => this.snapshotJoints() }
+          : keepJoints ? { joints: this.snapshotJoints() } : {}),
       };
     },
   };

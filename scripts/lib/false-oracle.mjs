@@ -17,11 +17,11 @@ const channel = 0;
 
 const logOf = battle => battleLines(extractChannelMessages(battle.log.join('\n'), [channel])[channel]);
 
-function play(formatid, teams, turns, prng, observed = null) {
+function play(formatid, packedTeams, turns, prng, observed = null) {
   const battle = new Battle({ formatid, seed, prng });
   try {
-    for (const [s, team] of teams.entries()) {
-      battle.setPlayer(`p${s + 1}`, { name: playerNames[s], team: Teams.pack(team) });
+    for (const [s, team] of packedTeams.entries()) {
+      battle.setPlayer(`p${s + 1}`, { name: playerNames[s], team });
     }
     for (const choices of [['team 1234', 'team 1234'], ...turns]) {
       for (const [s, choice] of choices.entries()) {
@@ -46,6 +46,11 @@ const unsupported = Symbol('unsupported random draw');
 // Exhaustion rules a team out for these choices. Unknown draws or limits do
 // not rule anything out.
 function classify(formatid, teams, turns, observed, limit = 512) {
+  const packedTeams = teams.map(team => Teams.pack(team));
+  // The fixture's seed is a valid witness. Only enumerate when it misses.
+  if (play(formatid, packedTeams, turns, undefined, observed)?.length === observed.length) {
+    return { oracle: 'matched', runs: 1 };
+  }
   const pending = [[]];
   let runs = 0;
   while (pending.length && runs < limit) {
@@ -71,15 +76,15 @@ function classify(formatid, teams, turns, observed, limit = 512) {
     };
     prng.clone = () => { throw unsupported; };
     try {
-      const got = play(formatid, teams, turns, prng, observed);
-      if (got?.length === observed.length) return { oracle: 'matched', runs };
+      const got = play(formatid, packedTeams, turns, prng, observed);
+      if (got?.length === observed.length) return { oracle: 'matched', runs: runs + 1 };
     } catch (error) {
-      if (error === unsupported) return { oracle: 'unresolved', runs };
+      if (error === unsupported) return { oracle: 'unresolved', runs: runs + 1 };
       if (!(error instanceof NeedDraw)) throw error;
       for (let i = error.count - 1; i >= 0; i--) pending.push([...draws, i]);
     }
   }
-  return { oracle: pending.length ? 'unresolved' : 'excluded', runs };
+  return { oracle: pending.length ? 'unresolved' : 'excluded', runs: runs + 1 };
 }
 
 // All legal attacking allocations with the other four stats and both teams'
@@ -115,7 +120,7 @@ export async function oracleCases(only = null) {
       const problems = TeamValidator.get(formatid).validateTeam(team.map(set => ({ ...set, evs: fullEvs(set.evs), moves: [...set.moves] })));
       if (problems) throw new Error(`${id}: ${problems.join(', ')}`);
     }
-    const observed = play(formatid, teams, turns);
+    const observed = play(formatid, teams.map(team => Teams.pack(team)), turns);
     if (!observed?.includes(`|turn|${turns.length + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
     const sets = teams.map(team => team.map(set => ({ ...set, evs: fullEvs() })));
     const options = { formatid, sets, known: [false, false], playerNames, observed, channel, threads: 1 };

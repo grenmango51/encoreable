@@ -257,14 +257,14 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
     pokemon,
     played,
     corners: corners.length,
-    cornersRejected: corners.filter(p => !p.link && !p.replay && p.rebuild !== 'matched').length,
-    cornersReplayFail: corners.filter(p => p.link && !p.replay).length,
-    samplesRejected: played.filter(p => p.label.startsWith('sample') && !p.link && !p.replay && p.rebuild !== 'matched').length,
-    samplesReplayFail: played.filter(p => p.label.startsWith('sample') && p.link && !p.replay).length,
+    cornersRejected: corners.filter(p => !allowed(p) && !p.replay && p.rebuild !== 'matched').length,
+    cornersReplayFail: corners.filter(p => allowed(p) && !p.replay).length,
+    samplesRejected: played.filter(p => p.label.startsWith('sample') && !allowed(p) && !p.replay && p.rebuild !== 'matched').length,
+    samplesReplayFail: played.filter(p => p.label.startsWith('sample') && allowed(p) && !p.replay).length,
     ...(rebuild ? {
       rebuildProbes: probes,
       rebuilt: Object.fromEntries(['matched', 'unmatched', 'limited'].map(r => [
-        r, played.filter(p => p.link && !p.replay && p.rebuild === r).map(p => p.label),
+        r, played.filter(p => allowed(p) && !p.replay && p.rebuild === r).map(p => p.label),
       ])),
     } : {}),
   };
