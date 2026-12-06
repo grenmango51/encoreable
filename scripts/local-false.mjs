@@ -13,6 +13,8 @@
  *   npm run false -- --oracle            bounded RNG enumeration for regression fixtures
  *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
+ *   npm run false -- --oracle --fuzz 1-300 --turns 1 --shard 0/8 --out <file>
+ *                                        enumerate short Reg M-D games from all three views
  *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
  *
  * A matching replay outside the returned spreads, links, or speed orders is a soundness failure.
@@ -26,6 +28,7 @@
  *
  * Flags: --tier quick|recordings --only <id>[,<id>...] --views <v>[,<v>...]
  *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle [--audit | --verify-pruning] --rebuild [--probes <n>]
+ *        --oracle --fuzz <first-last> [--turns <n>] (default 1; --views, --shard, --out, --resume supported)
  */
 
 import fs from 'fs';
@@ -39,7 +42,7 @@ import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/infer
 import { cloneKnowledge, containsSpread, fullEvs, spreadAt, spreadsLeft } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
-import { oracleCases, ordersAllow } from './lib/false-oracle.mjs';
+import { fuzzOracleBattle, fuzzOracleFixtures, oracleCases, ordersAllow } from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams } = require('pokemon-showdown');
@@ -297,10 +300,94 @@ function casesOf() {
   return jobs;
 }
 
+function fuzzOutcome(rows) {
+  if (rows.some(row => row.counts.soundnessFailure)) return 'soundness failure';
+  if (rows.some(row => row.counts.falsePositive)) return 'false positive';
+  if (rows.some(row => row.counts.unresolved || row.reasons.length)) return 'unresolved';
+  return 'clean';
+}
+
+function printFuzzFindings(rows) {
+  for (const row of rows) for (const { outcome, mechanism, changes, diff, fixture } of row.findings) {
+    const report = outcome === 'soundnessFailure' ? console.error : console.log;
+    report(`  ${outcome === 'soundnessFailure' ? 'SOUNDNESS FAILURE' : 'false positive'} ${mechanism} ${JSON.stringify(changes)}`);
+    if (diff) report(`  expected ${diff.expected ?? '(end)'}\n  got ${diff.actual ?? '(end)'}`);
+    if (fixture) {
+      const { teams, turns, candidates, ...fields } = fixture;
+      const lines = Object.entries(fields).map(([field, value]) => `  ${field}: ${JSON.stringify(value)},`);
+      const sides = teams.map(team => `    [\n${team.map(set => `      ${JSON.stringify(set)},`).join('\n')}\n    ],`);
+      report(['{', ...lines, '  teams: [', ...sides, '  ],', `  turns: ${JSON.stringify(turns)},`,
+        `  candidates: ${JSON.stringify(candidates)},`, '},'].join('\n'));
+    }
+  }
+}
+
+async function runOracleFuzz(range, outPath, resume) {
+  if (!/^\d+-\d+$/.test(range)) throw new Error('--fuzz needs an inclusive first-last range');
+  const [first, last] = range.split('-').map(Number);
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first > last) throw new Error('--fuzz needs an inclusive first-last range');
+  const cap = Number(arg('turns', '1'));
+  if (!Number.isInteger(cap) || cap < 1 || cap > FUZZ_TURNS) throw new Error(`--turns needs an integer from 1 to ${FUZZ_TURNS}`);
+  const views = [...new Set(arg('views', Object.keys(VIEWS).join(',')).split(','))];
+  for (const view of views) if (!VIEWS[view]) throw new Error(`unknown view ${view}`);
+  const shard = arg('shard', '0/1');
+  const [i, n] = shard.split('/').map(Number);
+  if (!/^\d+\/\d+$/.test(shard) || !Number.isSafeInteger(i) || !Number.isSafeInteger(n) || i >= n) throw new Error('--shard <i>/<n>');
+  if (resume && !outPath) throw new Error('--resume requires --out');
+  const options = { range, cap, views, shard };
+  const saved = resume && fs.existsSync(outPath) ? JSON.parse(fs.readFileSync(outPath, 'utf8')) : null;
+  if (saved && JSON.stringify(saved.oracleFuzz) !== JSON.stringify(options)) throw new Error('--resume requires the original fuzz range, turns, views and shard');
+  const done = new Map((saved?.cases || []).filter(row => !row.error).map(row => [row.number, row]));
+  const rows = [];
+  if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+  const teams = fuzzTeams().teams;
+  const selectedViews = Object.fromEntries(views.map(view => [view, VIEWS[view]]));
+  for (let number = first + i; number <= last; number += n) {
+    const previous = done.get(number);
+    if (previous) {
+      rows.push(previous);
+      continue;
+    }
+    const started = Date.now();
+    const id = `fuzz:${number}`;
+    let row;
+    try {
+      const played = await playFuzz(fuzzRecipe(number, teams, cap));
+      const byView = await fuzzOracleBattle(id, played, selectedViews);
+      row = { id, number, outcome: fuzzOutcome(Object.values(byView)), byView };
+    } catch (error) {
+      row = { id, number, outcome: 'unresolved', error: error.message };
+      console.error(`${id} ERROR ${error.stack}`);
+    }
+    row.seconds = (Date.now() - started) / 1000;
+    rows.push(row);
+    if (outPath) {
+      // Include resumed rows yet to be visited if the run is interrupted.
+      for (const result of rows) done.set(result.number, result);
+      fs.writeFileSync(`${outPath}.tmp`, JSON.stringify({ oracleFuzz: options, cases: [...done.values()] }, null, 2));
+      fs.renameSync(`${outPath}.tmp`, outPath);
+    }
+    const counts = Object.values(row.byView || {}).map(v => v.counts);
+    const sum = key => counts.reduce((total, c) => total + c[key], 0);
+    const info = `${id} ${row.outcome} ${row.seconds.toFixed(2)}s, ${sum('matched')} matches kept, ${sum('rejected')} rejected, `
+      + `${sum('falsePositive')} false positives, ${sum('soundnessFailure')} soundness failures, ${sum('unresolved')} unresolved probes`;
+    console.log(info);
+    printFuzzFindings(Object.values(row.byView || {}));
+  }
+  const count = outcome => rows.filter(row => row.outcome === outcome).length;
+  const average = rows.reduce((total, row) => total + row.seconds, 0) / (rows.length || 1);
+  console.log(`Oracle fuzz total: ${rows.length} battles, ${count('clean')} clean, ${count('false positive')} false positive, `
+    + `${count('soundness failure')} soundness failure, ${count('unresolved')} unresolved, ${average.toFixed(2)}s/battle`);
+  if (count('soundness failure') || rows.some(row => row.error)) process.exitCode = 1;
+}
+
 const outPath = arg('out');
 const resume = flag('resume');
 const samples = Number(arg('samples', '6'));
 const oracle = flag('oracle');
+const oracleFuzz = flag('fuzz');
+if ((oracleFuzz || flag('turns')) && !oracle) throw new Error('--fuzz and --turns require --oracle');
+if (flag('turns') && !oracleFuzz) throw new Error('--turns requires --fuzz');
 const audit = flag('audit');
 const verifyPruning = flag('verify-pruning');
 if (!oracle && (audit || verifyPruning)) throw new Error('--audit and --verify-pruning require --oracle');
@@ -320,8 +407,19 @@ const save = () => {
   fs.writeFileSync(outPath, JSON.stringify({ cases }, null, 2));
 };
 
-if (oracle) {
+if (oracleFuzz) {
+  if (audit || verifyPruning || flag('only')) throw new Error('--fuzz takes a battle range in place of fixture selection');
+  await runOracleFuzz(arg('fuzz', ''), outPath, resume);
+} else if (oracle) {
   const only = arg('only');
+  if (only) for await (const row of fuzzOracleFixtures(new Set(only.split(',')))) {
+    cases.push(row);
+    const outcome = fuzzOutcome([row]);
+    console.log(`${row.id} ${outcome}, ${row.runs} simulator runs`);
+    printFuzzFindings([row]);
+    if (outcome === 'soundness failure') process.exitCode = 1;
+    save();
+  }
   for await (const row of oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
     cases.push(row);
     const count = (oracle, kept) => row.played.filter(p => p.oracle === oracle && p.kept === kept).length;

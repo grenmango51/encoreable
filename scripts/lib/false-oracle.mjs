@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'module';
 
-import { battleLines } from './protocol.mjs';
-import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
+import { battleLines, firstDivergence } from './protocol.mjs';
+import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs, spreadAt } from './inference/knowledge.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
@@ -14,6 +14,7 @@ const fixtures = require('../fixtures/false.js');
 const defaultFormat = 'gen9championsvgc2026regmc';
 const playerNames = ['Player 1', 'Player 2'];
 const seed = '1,2,3,4';
+const preview = ['team 1234', 'team 1234'];
 
 const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);
 const disagrees = (lines, observed, offset = 0) => lines.some((line, i) => line !== observed[offset + i]);
@@ -48,11 +49,13 @@ function checkPrefix(battle, observed, channel) {
 // A fixture proof uses plain move choices, with each actor and each explicit
 // target visible in the selected channel. Check the request that Showdown
 // actually offered and the log it emitted, including actors forced to skip.
+class AmbiguousChoices extends Error {}
+
 function visibleChoices(battle, choices, id) {
-  const fail = why => { throw new Error(`${id}: turn ${battle.turn} does not prove its choices (${why})`); };
+  const fail = why => { throw new AmbiguousChoices(`${id}: turn ${battle.turn} does not prove its choices (${why})`); };
   return choices.flatMap((choice, side) => {
     const { active, activeRequest } = battle.sides[side];
-    const moves = choice.split(',').map(part => /^move (\d+)(?: ([+-]?\d+))?$/.exec(part.trim()));
+    const moves = choice?.split(',').map(part => /^move (\d+)(?: ([+-]?\d+))?$/.exec(part.trim())) || [];
     if (moves.length !== active.length) fail('missing active Pokémon');
     return active.map((pokemon, slot) => {
       const match = moves[slot];
@@ -87,7 +90,7 @@ function guardChoiceEvents(battle, id) {
         : [source];
       if (this.findEventHandlers(actor, event, source).length
         || sources.some(other => other !== source && this.findEventHandlers(actor, event, other).length)) {
-        throw new Error(`${id}: turn ${this.turn} has an ambiguous choice (${event})`);
+        throw new AmbiguousChoices(`${id}: turn ${this.turn} has an ambiguous choice (${event})`);
       }
     }
     return runEvent.call(this, event, actor, source, move, ...rest);
@@ -103,7 +106,7 @@ function checkVisibleMoves(lines, expected, id, turn) {
     return toID(name) === move && (!target || shown === target) && !attrs.some(a => a.startsWith('[from]'));
   });
   const changedMons = lines.some(line => /^\|(switch|drag|replace|swap|faint)\|/.test(line));
-  if (!allVisible || changedMons) throw new Error(`${id}: turn ${turn} does not prove every actor's move and target`);
+  if (!allVisible || changedMons) throw new AmbiguousChoices(`${id}: turn ${turn} does not prove every actor's move and target`);
 }
 
 function createBattle(fixture, packedTeams, { setupPrng, proveChoices, snapshot } = {}) {
@@ -126,7 +129,7 @@ function createBattle(fixture, packedTeams, { setupPrng, proveChoices, snapshot 
   }
   if (!snapshot) {
     for (const [s, team] of packedTeams.entries()) {
-      battle.setPlayer(`p${s + 1}`, { name: playerNames[s], team });
+      battle.setPlayer(`p${s + 1}`, { name: (fixture.names || playerNames)[s], team });
     }
   }
   return battle;
@@ -136,7 +139,7 @@ function teamPreviewSnapshot(fixture, packedTeams) {
   const { channel } = fixture;
   const battle = createBattle(fixture, packedTeams, { setupPrng: () => {} });
   try {
-    for (const [s, choice] of ['team 1234', 'team 1234'].entries()) {
+    for (const [s, choice] of (fixture.preview || preview).entries()) {
       if (!battle.sides[s].activeRequest || !battle.choose(`p${s + 1}`, choice)) return null;
     }
     return { snapshot: JSON.stringify(battle.toJSON()), startLog: channelLines(battle.log, channel) };
@@ -152,12 +155,13 @@ function play(fixture, packedTeams, { setupPrng, observed, proveChoices, snapsho
   const { turns, channel, id } = fixture;
   const battle = createBattle(fixture, packedTeams, { setupPrng, proveChoices, snapshot });
   try {
-    const startTurns = snapshot ? turns : [['team 1234', 'team 1234'], ...turns];
+    const startTurns = snapshot ? turns : [fixture.preview || preview, ...turns];
     for (const choices of startTurns) {
       const turn = battle.turn;
       const at = battle.log.length;
       const expected = proveChoices && turn ? visibleChoices(battle, choices, id) : null;
       for (const [s, choice] of choices.entries()) {
+        if (choice === null) continue;
         if (!battle.sides[s].activeRequest || !battle.choose(`p${s + 1}`, choice)) return null;
       }
       if (expected) checkVisibleMoves(channelLines(battle.log.slice(at), channel), expected, id, turn);
@@ -469,5 +473,163 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
       projectionRegression, jointMatchRegression, cutoffRegression, excludedPairRegression, excludedSpreadRegression,
       pokemon: inf.pokemon.filter(p => p.seen).map(({ id, species, spreads }) => ({ id, species, spreads })),
     };
+  }
+}
+
+// Probe complete assignments. A partner slice can show that a particular
+// combination is impossible, while partners outside that slice may still
+// complete the same individual spread.
+function* fuzzCandidates(base, inf) {
+  const seen = new Map(inf.pokemon.filter(p => p.seen && !p.known).map(p => [p.id, p]));
+  yield {};
+  for (const [pid, mon] of seen) {
+    const evs = base.get(pid);
+    const stats = STAT_IDS.filter(stat => mon.stats[stat]);
+    for (const stat of stats) {
+      const { min, max } = mon.stats[stat];
+      for (const value of new Set([min, max])) {
+        const corner = spreadAt(inf.knowledge.get(pid), stat, value, evs);
+        if (corner) yield { [pid]: fullEvs(corner) };
+      }
+    }
+    // Cross nearby values on the two most constrained axes, including
+    // allocations just outside their surviving ranges.
+    const width = stat => mon.stats[stat].max - mon.stats[stat].min;
+    const axes = Object.fromEntries(stats.sort((a, b) => width(a) - width(b)).slice(0, 2).map(stat => [
+      stat, [evs[stat], evs[stat] - 1, evs[stat] + 1].filter(value => value >= 0 && value < SPAN),
+    ]));
+    yield* sliceSpreads(base, { [pid]: axes });
+  }
+  for (const { attacker, defender, stat } of inf.joints) {
+    if (attacker === defender || !seen.has(attacker) || !seen.has(defender)) continue;
+    const axis = (pid, field) => {
+      const { min, max } = seen.get(pid).stats[field];
+      return [...new Set([base.get(pid)[field], min, max])];
+    };
+    yield* sliceSpreads(base, { [attacker]: { [stat]: axis(attacker, stat) }, [defender]: { hp: axis(defender, 'hp') } });
+  }
+}
+
+function fuzzDivergence(observed, actual) {
+  const diff = firstDivergence(observed, actual || []);
+  if (!diff) return null;
+  const expected = diff.expected ?? null;
+  const [, kind, , value] = (expected || diff.actual || '').split('|');
+  const effect = (expected || '').split('|[from] ')[1]?.split('|')[0];
+  const lastMove = observed.slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|')[3];
+  const label = [kind, effect || (kind === 'move' ? value : lastMove)].map(toID).filter(Boolean).join('-');
+  return { ...diff, expected, actual: diff.actual ?? null, label: label || 'protocol' };
+}
+
+async function probeFuzzFixture(fixture) {
+  const { teams, names, formatid, known, channel } = fixture;
+  const packed = teams.map(team => Teams.pack(team));
+  const observed = play(fixture, packed);
+  if (!observed) throw new Error(`${fixture.id}: the recorded choices do not replay`);
+  const base = new Map(teams.flatMap((team, s) => team.map((set, i) => [
+    `p${s + 1}:${i}`, { ...fullEvs(set.evs), nature: set.nature },
+  ])));
+  const sets = teams.map((team, s) => known[s] ? team : team.map(set => ({ ...set, evs: fullEvs() })));
+  const usage = Object.fromEntries(teams.flatMap((team, s) => known[s] ? [] : team.map(set => [
+    set.species, [[set.nature, STAT_IDS.map(stat => set.evs[stat] || 0).join('/'), 1]],
+  ])));
+  const inf = await inferSpreads({ formatid, sets, known, playerNames: names, observed, channel, threads: 1, usage });
+  const joints = indexJoints(inf.joints);
+  let choiceLimit;
+  try {
+    if (teams.flat().some(set => toID(set.ability) === 'illusion')) throw new AmbiguousChoices('Illusion can hide the chosen actor');
+    play(fixture, packed, { proveChoices: true });
+  } catch (error) {
+    if (!(error instanceof AmbiguousChoices)) throw error;
+    choiceLimit = error.message;
+  }
+  const seen = new Set();
+  const counts = { matched: 0, rejected: 0, falsePositive: 0, soundnessFailure: 0, unresolved: 0 };
+  const reasons = new Set();
+  const findings = new Map();
+  let runs = 0;
+  for (const candidate of fixture.candidates || fuzzCandidates(base, inf)) {
+    const changes = Object.fromEntries(Object.entries(candidate).filter(([pid, evs]) =>
+      STAT_IDS.some(stat => (evs[stat] || 0) !== base.get(pid)[stat])));
+    const key = JSON.stringify(changes);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const spreads = new Map([...base].map(([pid, evs]) => [
+      pid, changes[pid] ? { ...fullEvs(changes[pid]), nature: evs.nature } : evs,
+    ]));
+    const projected = [...spreads].every(([pid, evs]) => containsSpread(inf.knowledge.get(pid), evs, evs.nature));
+    const linked = linksAllow(joints, spreads);
+    const ordered = ordersAllow(inf.orders, spreads, inf.knowledge);
+    const kept = projected && linked && ordered;
+    const candidateTeams = teams.map((team, s) => Teams.pack(team.map((set, i) => ({ ...set, evs: spreads.get(`p${s + 1}:${i}`) }))));
+    const got = play(fixture, candidateTeams);
+    const diff = fuzzDivergence(observed, got);
+    let result;
+    if (!diff) result = { oracle: 'matched', runs: 1 };
+    else if (kept && (choiceLimit || !inf.complete)) {
+      result = { oracle: 'unresolved', runs: 1, reason: choiceLimit ? 'unproved choices' : 'inference incomplete' };
+    } else result = classify(fixture, candidateTeams, observed);
+    runs += result.runs;
+    if (result.oracle === 'unresolved' || (result.oracle === 'excluded' && choiceLimit)) {
+      counts.unresolved++;
+      reasons.add(result.reason || 'unproved choices');
+    } else if (result.oracle === 'matched' ? !kept : kept) {
+      const outcome = kept ? 'falsePositive' : 'soundnessFailure';
+      counts[outcome]++;
+      const limit = [!projected && 'range', !linked && 'link', !ordered && 'order'].filter(Boolean).join('-');
+      const mechanism = kept ? diff.label : `${limit}-${diff?.label || 'matching-replay'}`;
+      const signature = `${outcome} ${mechanism}`;
+      if (!findings.has(signature)) findings.set(signature, { outcome, mechanism, changes, diff, projected, linked, ordered });
+    } else counts[result.oracle === 'matched' ? 'matched' : 'rejected']++;
+  }
+  if (!inf.complete) reasons.add('inference incomplete');
+  return { counts, runs, findings: [...findings.values()], reasons: [...reasons] };
+}
+
+// Retain the recorded preview and any replacement requests. Only a prefix
+// ending at a whole turn is considered during reduction.
+export async function fuzzOracleBattle(id, played, views) {
+  const playerLines = played.inputLog.filter(line => /^>player p[12] /.test(line));
+  const players = playerLines.map(line => JSON.parse(line.slice(line.indexOf('{'))));
+  const teams = players.map(player => Teams.unpack(player.team));
+  const start = JSON.parse(played.inputLog.find(line => line.startsWith('>start ')).slice(7));
+  const choicesByTurn = new Map();
+  for (const { turn, side, raw } of played.choices) {
+    if (!choicesByTurn.has(turn)) choicesByTurn.set(turn, []);
+    const steps = choicesByTurn.get(turn);
+    const s = Number(side[1]) - 1;
+    if (!steps.length || steps.at(-1)[s] !== null || s === 0) steps.push([null, null]);
+    steps.at(-1)[s] = raw;
+  }
+  const prefixes = [...choicesByTurn.values()].slice(1);
+  const battle = { id, formatid: start.formatid, seed: start.seed, names: players.map(p => p.name), teams, preview: choicesByTurn.get(0)?.[0] };
+  const original = { ...battle, turns: prefixes.flat() };
+  const reproduced = play({ ...original, channel: 1 }, players.map(p => p.team));
+  if (!reproduced || firstDivergence(battleLines(played.ch1), reproduced)) throw new Error(`${id}: the fuzz choices do not replay`);
+  const result = {};
+  for (const [view, { channel, infer }] of Object.entries(views)) {
+    const fixture = { ...original, channel, known: [!infer.includes('p1'), !infer.includes('p2')] };
+    const row = await probeFuzzFixture(fixture);
+    for (const finding of row.findings) {
+      const candidate = { ...fixture, candidates: [finding.changes] };
+      for (let n = 1; n < prefixes.length; n++) {
+        const shorter = { ...candidate, turns: prefixes.slice(0, n).flat() };
+        const retry = await probeFuzzFixture(shorter);
+        if (retry.findings.some(f => f.outcome === finding.outcome && f.mechanism === finding.mechanism)) {
+          candidate.turns = shorter.turns;
+          break;
+        }
+      }
+      candidate.id = `${id.replace(':', '-')}-${view.replace('@', '-')}-${finding.mechanism}`;
+      finding.fixture = candidate;
+    }
+    result[view] = row;
+  }
+  return result;
+}
+
+export async function* fuzzOracleFixtures(only) {
+  for (const fixture of fixtures.fuzz || []) {
+    if (only.has(fixture.id)) yield { id: fixture.id, ...await probeFuzzFixture(fixture) };
   }
 }
