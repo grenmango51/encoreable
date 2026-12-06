@@ -1,3 +1,8 @@
+Object.assign(process.env, {
+  ENCOREABLE_VERIFY_TRACE: '1',
+  ENCOREABLE_VERIFY_ROWS: '1',
+  ENCOREABLE_VERIFY_TARGETS: '1',
+});
 /**
  * The census: what an inference did, counted rather than timed - the same on
  * every machine and nearly free, so `npm run score` keeps it in every record
