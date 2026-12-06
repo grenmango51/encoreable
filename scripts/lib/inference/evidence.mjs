@@ -35,7 +35,7 @@ import { battleLines, firstDivergence } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
   HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, hpRank, identName, identSide, override, restoreItems as restoreItemsAsTaken, restoreMove, sameButHp,
-  saveLog, snapItems, splitTurns, withDice,
+  saveLog, snapItems as snapItemsAsTaken, splitTurns, withDice,
 } from '../reconstruct.mjs';
 import {
   FLAT, KEYS, KEY_DIM, KEY_HP, SPAN, STAT_IDS, aliveOf, fullEvs, maskKeys, newTie, orderSpeeds, packBits, pairName, rangesOfValues, spreadCount,
@@ -71,13 +71,25 @@ const VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
 // (`withHidden`): putting a Pokemon's items back as a snapshot took them puts
 // the one asked under back, fresh, not the rebuild's.
 const hiddenInForce = [];
+// Reads of a Pokemon's item or ability made here, not by the simulator: never
+// counted as the simulator asking it (`attachInference`'s read watch).
+let ownReads = 0;
 function restoreItems(snap) {
-  restoreItemsAsTaken(snap);
-  for (const h of hiddenInForce) {
-    if (!snap.some(([p]) => p === h.p)) continue;
-    h.p[h.key] = h.id;
-    h.p[h.stateKey] = Object.assign(Object.create(h.proto), h.fresh);
+  ownReads++;
+  try {
+    restoreItemsAsTaken(snap);
+    for (const h of hiddenInForce) {
+      if (!snap.some(([p]) => p === h.p)) continue;
+      h.p[h.key] = h.id;
+      h.p[h.stateKey] = Object.assign(Object.create(h.proto), h.fresh);
+    }
+  } finally {
+    ownReads--;
   }
+}
+function snapItems(list) {
+  ownReads++;
+  try { return snapItemsAsTaken(list); } finally { ownReads--; }
 }
 
 const HIDDEN_DEBUG = !!globalThis.process?.env?.ENCOREABLE_HIDDEN_DEBUG;
@@ -3426,6 +3438,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const MOVED = Symbol('ability moved here');
   const moved = p => p.transformed || !!p.abilityState?.[MOVED];
   const liveSlots = () => {
+    ownReads++;
+    try { return liveSlotsNow(); } finally { ownReads--; }
+  };
+  const liveSlotsNow = () => {
     const out = hiddenSlots.flatMap((slot) => {
       const p = slot.rec.pokemon;
       if (!p.isActive || p.fainted) return [];
@@ -3457,7 +3473,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   let prepLooked = null;
   const lookupsNow = () => lookups || (prepLooked && !prepLooked.frozen && !state.dry ? prepLooked.names : null);
   if (hiddenSlots.length) {
-    const getCallback = battle.getCallback;
+    // The simulator's own look-ups of a handler or a name, each recorded as
+    // what it asked: the item or ability it read on the way is not a read of
+    // its own. Any other read (Acrobatics' `pokemon.item`, Iron Ball in
+    // `isGrounded`, `getItem()` in a move) could tell any two apart: `#item:*`.
+    let dispatching = 0;
+    const dispatch = fn => function (...args) {
+      dispatching++;
+      try { return fn.apply(this, args); } finally { dispatching--; }
+    };
+    battle.findPokemonEventHandlers = dispatch(battle.findPokemonEventHandlers);
+    const getCallback = dispatch(battle.getCallback);
     battle.getCallback = function (target, effect, callbackName) {
       const into = lookupsNow();
       if (into && target && typeof target === 'object') {
@@ -3490,8 +3516,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
     for (const side of battle.sides) {
       for (const p of side.pokemon) {
+        for (const [prop, kind] of [['item', 'item'], ['ability', 'ability']]) {
+          const desc = Object.getOwnPropertyDescriptor(p, prop);
+          if (!desc || !('value' in desc)) continue;
+          let cur = desc.value;
+          Object.defineProperty(p, prop, {
+            configurable: true, enumerable: desc.enumerable,
+            get() { if (!dispatching && !ownReads) asked(this, `#${kind}:*`); return cur; },
+            set(v) { cur = v; },
+          });
+        }
+        p.ignoringItem = dispatch(p.ignoringItem);
         for (const [method, kind] of [['hasItem', 'item'], ['hasAbility', 'ability']]) {
-          const orig = p[method];
+          const orig = dispatch(p[method]);
           p[method] = function (what) {
             for (const id of Array.isArray(what) ? what : [what]) asked(this, `#${kind}:${toID(id)}`);
             return orig.call(this, what);
@@ -3504,7 +3541,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             for (const q of active) asked(q, '#ability:neutralizinggas');
             if (this.transformed || this.volatiles['gastroacid'] || active.some(q => q.ability === 'neutralizinggas')) asked(this, '#ability:*');
           }
-          return ignoringAbility.apply(this, args);
+          dispatching++;
+          try { return ignoringAbility.apply(this, args); } finally { dispatching--; }
         };
         const setAbility = p.setAbility;
         p.setAbility = function (ability, source, sourceEffect, isFromFormeChange = false, isTransform = false) {
@@ -3582,6 +3620,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return b;
   };
   function swapHidden(slot, id) {
+    ownReads++;
+    try { return swapHiddenNow(slot, id); } finally { ownReads--; }
+  }
+  function swapHiddenNow(slot, id) {
     const p = slot.rec.pokemon;
     const key = slot.kind === 'item' ? 'item' : 'ability';
     const stateKey = slot.kind === 'item' ? 'itemState' : 'abilityState';
@@ -3609,9 +3651,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
   };
   // Whether the hit, under some assignment of unshown items and abilities,
-  // reads a stat its shape does not vary, or an HP its shape holds that the
-  // rebuild's own calculation never read (Swarm, a pinch Berry): rows read at
-  // the rebuild's HP could miss what the other dealt at another Stat Point.
+  // reads a stat its shape does not vary, or any HP its shape holds (Swarm, a
+  // pinch Berry): the shape held it because it moved nothing at the rebuild's
+  // own Stat Points, and rows read at its HP could miss what another dealt.
   const readsMore = (hit, alts, goingIn) => {
     const { source, target } = hit;
     const held = [[target, hit.targetHp], [source, hit.sourceHp]].filter(([, h]) => !h).map(([p]) => p);
@@ -3644,10 +3686,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
     hiddenSafe++;
     try {
-      const own = reading();
       return alts.some(alt => withHidden(alt, () => {
         const { stats, hp } = reading();
-        if ([...hp].some(p => !own.hp.has(p))) return true;
+        if (hp.size) return true;
         for (const [p, id] of stats) {
           const who = p === source ? 'source' : 'target';
           const key = roomStat(id);
