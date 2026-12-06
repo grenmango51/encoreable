@@ -103,6 +103,9 @@ function sameButHp(a, b) {
 export function attachSpeed(battle, {
   state, sync, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label, measure, cutOf, note, depOf, ownValue,
   unmaskedAfter, frames, passKey = '',
+  // Items and abilities a closed sheet never showed (`evidence.mjs`): each
+  // speed and priority is read under every one that bears on it.
+  hidden = null,
 }) {
   const byId = new Map(recs.map(rec => [rec.id, rec]));
   const sorts = [];
@@ -182,6 +185,10 @@ export function attachSpeed(battle, {
     note(`${label(rec)}'s Speed`, 'no one candidate value says what it is, so its turn order was not used');
     return null;
   });
+  // With items and abilities unshown, the speeds under each that bears on
+  // them: a bound takes the faster Pokemon's highest and the slower one's
+  // lowest (`hi`, `lo`), so it holds whichever was real.
+  const speedsUnder = (rec, read) => (hidden ? hidden.speeds(read, r => speedsOf(rec, r)) : speedsOf(rec, read));
   const speedMemo = (prefixKey, rec, read) => {
     if (!rec.deps.spe && !rec.unmapped.has('spe') && !rec.kn.known) {
       if (rec.kn.nature) {
@@ -190,10 +197,10 @@ export function attachSpeed(battle, {
         if (multi?.tables?.[nat]) return { owner: rec.id, table: multi.tables[nat], ownSpeed: multi.ownSpeed };
       }
       const key = `${prefixKey}|${rec.id}|${rec.kn.nature ? canonicalNatureName(rec.kn.nature) : (rec.kn.natures ? '*' : '')}`;
-      return memo(key, () => speedsOf(rec, read));
+      return memo(key, () => speedsUnder(rec, read));
     }
     const key = `${prefixKey}|${rec.id}${rec.deps.spe ? passKey : (rec.kn.known ? '|K' : '')}`;
-    return memo(key, () => speedsOf(rec, read));
+    return memo(key, () => speedsUnder(rec, read));
   };
   const speedTable = rec => speedMemo(`spe|${sortOrdinal}`, rec, () => rec.pokemon.getActionSpeed());
 
@@ -236,7 +243,8 @@ export function attachSpeed(battle, {
   const captureChoosable = () => {
     if (state.dry || state.ended || battle.requestState !== 'move') return;
     choosableTurn = battle.turn;
-    choosableByRec = memo(`choosable|${battle.turn}`, () => guarded(() => {
+    const safe = hidden ? hidden.safe : fn => fn();
+    choosableByRec = memo(`choosable|${battle.turn}`, () => safe(() => guarded(() => {
       const out = new Map();
       for (const side of battle.sides) {
         for (const p of side.active) {
@@ -268,7 +276,7 @@ export function attachSpeed(battle, {
         }
       }
       return out;
-    }));
+    })));
   };
   const origMakeRequest = battle.makeRequest;
   override(battle, 'makeRequest', function (...args) {
@@ -283,21 +291,28 @@ export function attachSpeed(battle, {
   // asks it of the move it chose, its deterministic fractional priority
   // included when no proc printed `|-activate|` at the start of the turn. Run
   // dry, and keyed by sort so it outlives the pass.
-  const movePriorities = (a) => memo(`pri|${sortOrdinal}|${a.pokemon.side.id}${a.pokemon.position}`, () => guarded(() => {
+  // With items and abilities unshown, a move's priority under each that bears
+  // on it, every one listed: the move could have been sorted at any of them.
+  const movePriorities = (a) => memo(`pri|${sortOrdinal}|${a.pokemon.side.id}${a.pokemon.position}`, () => {
     const rec = byPokemon.get(a.pokemon);
     const offered = rec && choosableTurn === battle.turn ? choosableByRec?.get(rec.id) : null;
     const base = offered ? offered.ids : [...a.pokemon.moveSlots.map(slot => slot.id), 'struggle'];
     const ids = [...new Set([...base, ...(a.move?.id ? [a.move.id] : [])])];
-    return ids.map((id) => {
+    const ask = own => ids.map((id) => {
       const move = battle.dex.getActiveMove(id);
       const fractionalPriority = a.fractionalPriority > 0 ? a.fractionalPriority
-        : offered?.fracs.has(id) ? offered.fracs.get(id)
+        : own && offered?.fracs.has(id) ? offered.fracs.get(id)
           : detFractionalPriority(a.pokemon, move);
       const asked = { ...a, move, fractionalPriority };
       battle.getActionSpeed(asked);
       return { id, priority: asked.priority || 0 };
     });
-  }));
+    if (!hidden) return guarded(() => ask(true));
+    const each = hidden.each(() => guarded(() => ask(false)));
+    if (!each) return null;
+    const seen = new Set();
+    return each.flat().filter(m => !seen.has(`${m.id}|${m.priority}`) && seen.add(`${m.id}|${m.priority}`));
+  });
 
   // Transform copies the moves, not the dynamaxLevel 0 a reading with moves
   // unseen packs: whether the copy's pool is open is the source's, taken at
@@ -691,6 +706,12 @@ export function attachSpeed(battle, {
       const f = rec.cachedSpeed;
       if (f && multiItems.get(rec).every(it => sortedBy(f, it, speedOf(it)))) speeds.set(rec, f);
     }
+    // Which orders the speeds allow is read off one table each: a speed an
+    // unshown item or ability could have moved is not one table.
+    if ([...speeds.values()].some(f => f.hi)) {
+      note(`${name}'s order`, 'an item or ability the log never showed could have moved a speed in it, so it was not used');
+      return;
+    }
     const pairs = [];
     const pairSeen = new Set();
     for (const g of grouped) {
@@ -790,7 +811,7 @@ export function attachSpeed(battle, {
     const sortedAt = entries.findIndex(e => e.order.join('\n') === keysSig);
     const sortPrefix = `hsort|${battle.turn}|${battle.log.length}|${name}|${keysSig}|`;
     const kept = list.slice();
-    const run = order => guarded(() => {
+    const runDry = order => guarded(() => {
       const at = battle.log.length;
       forcing = { keys, order };
       try {
@@ -802,11 +823,21 @@ export function attachSpeed(battle, {
         forcing = null;
       }
     });
+    // A rerun an unshown item or ability bears on says nothing of the order.
+    const run = (order) => {
+      if (!hidden) return runDry(order);
+      const { out, tainted } = hidden.tainted(() => runDry(order));
+      return tainted ? 'hidden' : out;
+    };
     let runs;
     try {
       runs = entries.map(({ order }) => memo(`${sortPrefix}${order.join('\n')}`, () => run(order)));
     } finally {
       list.splice(0, list.length, ...kept);
+    }
+    if (runs.includes('hidden')) {
+      note(`${name}'s order`, 'an item or ability the log never showed bears on it, so it was not used');
+      return;
     }
     const baseRun = runs[sortedAt];
     if (baseRun && runs.every(r => r && r.length === baseRun.length && r.every((l, k) => l === baseRun[k]))) return;
@@ -850,8 +881,8 @@ export function attachSpeed(battle, {
    * handed one the other's.
    */
   const ruleOf = (X, Y, speeds, turn, what, strict = false) => {
-    const fx = speeds.get(X);
-    const fy = speeds.get(Y);
+    const fx = speeds.get(X)?.hi || speeds.get(X);
+    const fy = speeds.get(Y)?.lo || speeds.get(Y);
     if (!fx || !fy) return null;
     return {
       fast: byId.get(fx.owner),
@@ -1160,13 +1191,13 @@ export function attachSpeed(battle, {
         if (v.action?.choice === 'move' && v.moves) {
           const sv = movesFor(v, S);
           for (const m of v.moves) {
-            if (sv.has(m.id) && m.priority > maxU) { sv.delete(m.id); narrowed = true; }
+            if (sv.has(m.id) && v.moves.every(x => x.id !== m.id || x.priority > maxU)) { sv.delete(m.id); narrowed = true; }
           }
         }
         if (u.action?.choice === 'move' && u.moves) {
           const su = movesFor(u, S);
           for (const m of u.moves) {
-            if (su.has(m.id) && m.priority < minV) { su.delete(m.id); narrowed = true; }
+            if (su.has(m.id) && u.moves.every(x => x.id !== m.id || x.priority < minV)) { su.delete(m.id); narrowed = true; }
           }
         }
       }
