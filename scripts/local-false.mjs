@@ -10,19 +10,22 @@
  *   npm run false -- --only fuzz:101
  *   npm run false -- --tier quick --views both@spectator --shard 0/8 --out <file>
  *   npm run false -- --resume            a file already started, continued
- *   npm run false -- --oracle            bounded RNG enumeration for short fixtures
+ *   npm run false -- --oracle            bounded RNG enumeration for regression fixtures
+ *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
+ *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
  *
- * A link rejection contradicted by a matching replay is a soundness failure.
+ * A matching replay outside the returned spreads, links, or speed orders is a soundness failure.
  * A pair the link allows and the battle's own dice do not replay may still
  * exist under other dice, so it is counted apart. This also checks whether
  * reapplying the links could narrow the reported knowledge further.
  *
+ * Random samples change one seen Pokémon at a time around the recorded team.
  * With --rebuild, the reconstruction search tries other dice and choices.
  * A match is a witness. Any failed search leaves the candidate unresolved.
  *
  * Flags: --tier quick|recordings --only <id>[,<id>...] --views <v>[,<v>...]
- *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle --rebuild [--probes <n>]
+ *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle [--audit | --verify-pruning] --rebuild [--probes <n>]
  */
 
 import fs from 'fs';
@@ -36,7 +39,7 @@ import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/infer
 import { cloneKnowledge, containsSpread, fullEvs, spreadAt, spreadsLeft } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
-import { oracleCases } from './lib/false-oracle.mjs';
+import { oracleCases, ordersAllow } from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams } = require('pokemon-showdown');
@@ -118,12 +121,13 @@ async function replayPacked(inputLog, packed) {
   }
 }
 
+const withNature = (evs, fallback) => ({ ...fullEvs(evs), nature: evs?.nature || fallback || 'Serious' });
 const text = lines => battleLines(lines || []).join('\n');
 
 function packTeams(truth, spreads) {
   return truth.map((team, s) => Teams.pack(team.map((set, i) => {
     const evs = spreads.get(`p${s + 1}:${i}`);
-    return evs ? { ...set, evs } : set;
+    return evs ? { ...set, evs, nature: evs.nature } : set;
   })));
 }
 
@@ -157,8 +161,10 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
   for (const [s, team] of truth.entries()) {
     for (let i = 0; i < team.length; i++) {
       const pid = `p${s + 1}:${i}`;
-      real.set(pid, fullEvs(team[i].evs));
-      witness.set(pid, fullEvs(inferred.has(pid) ? inf.picks[s][i] : team[i].evs));
+      const { nature, evs } = team[i];
+      const pick = inferred.has(pid) ? inf.picks[s][i] : evs;
+      real.set(pid, withNature(evs, nature));
+      witness.set(pid, withNature(pick, nature));
     }
   }
   const joints = inf.joints || [];
@@ -186,7 +192,9 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
     const replay = !!got && !diff;
     played.push({
       label,
+      projected: [...inferred].every(pid => containsSpread(inf.knowledge.get(pid), spreads.get(pid), spreads.get(pid).nature)),
       link: linksAllow(index, spreads),
+      order: ordersAllow(inf.orders, spreads, inf.knowledge),
       replay,
       ...(diff ? { at: diff.index, expected: diff.expected ?? null, actual: diff.actual ?? null } : {}),
       ...(rebuild && !replay ? await rebuilt(packed) : {}),
@@ -210,29 +218,28 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
     const aSpreads = [...new Set(aEnds)].map(v => spreadAt(A, j.stat, v, aPrev)).filter(Boolean);
     for (const b of bSpreads) for (const a of aSpreads) {
       const spreads = new Map(witness);
-      spreads.set(j.defender, fullEvs(b));
-      spreads.set(j.attacker, fullEvs(a));
+      spreads.set(j.defender, withNature(b, real.get(j.defender).nature));
+      spreads.set(j.attacker, withNature(a, real.get(j.attacker).nature));
       const tag = `${j.defender} hp ${b.hp} × ${j.attacker} ${j.stat} ${a[j.stat]}`;
       await compare(tag, spreads);
     }
   }
-  const ids = [...inferred].filter(pid => inf.knowledge.get(pid) && !inf.knowledge.get(pid).known);
-  for (let n = 0; n < samples; n++) {
-    const spreads = new Map(witness);
-    let ok = true;
-    for (const pid of ids) {
-      const [one] = sampleSpreads(inf.knowledge.get(pid), 1, 1000 + n * 17 + pid.length);
-      if (!one) { ok = false; break; }
-      spreads.set(pid, one);
-    }
-    if (ok) await compare(`sample ${n + 1}`, spreads);
+  const ids = inf.pokemon.filter(p => p.seen && inferred.has(p.id) && !p.known && p.spreads > 1).map(p => p.id);
+  for (let n = 0; n < samples && ids.length; n++) {
+    const pid = ids[n % ids.length];
+    const [one] = sampleSpreads(inf.knowledge.get(pid), 1, 1000 + n * 17);
+    if (!one) continue;
+    const spreads = new Map(real);
+    spreads.set(pid, withNature(one, real.get(pid).nature));
+    await compare(`sample ${n + 1} ${pid}`, spreads);
   }
-  const counterexamples = played.filter(p => !p.link && (p.replay || p.rebuild === 'matched')).map(p => p.label);
-  const sound = linksAllow(index, real) && (!inf.complete || linksAllow(index, witness)) && !counterexamples.length;
+  const allowed = p => p.projected && p.link && p.order;
+  const counterexamples = played.filter(p => !allowed(p) && (p.replay || p.rebuild === 'matched')).map(p => p.label);
+  const sound = allowed(played[0]) && (!inf.complete || allowed(played[1])) && !counterexamples.length;
   const before = new Map([...inferred].map(pid => [pid, spreadsLeft(inf.knowledge.get(pid))]));
   const copy = cloneKnowledge(inf.knowledge);
-  const removed = sound ? applyJoints(copy, joints) : 0;
-  const realKept = linksAllow(index, real) && [...inferred].every(pid => containsSpread(copy.get(pid), real.get(pid)));
+  const removed = sound ? applyJoints(copy, index, inf.orders) : 0;
+  const realKept = allowed(played[0]) && [...inferred].every(pid => containsSpread(copy.get(pid), real.get(pid), real.get(pid).nature));
   const pokemon = [...inferred].map(pid => {
     const p = inf.pokemon.find(x => x.id === pid);
     return {
@@ -256,14 +263,14 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
     pokemon,
     played,
     corners: corners.length,
-    cornersRejected: corners.filter(p => !p.link && !p.replay && p.rebuild !== 'matched').length,
-    cornersReplayFail: corners.filter(p => p.link && !p.replay).length,
-    samplesRejected: played.filter(p => p.label.startsWith('sample') && !p.link && !p.replay && p.rebuild !== 'matched').length,
-    samplesReplayFail: played.filter(p => p.label.startsWith('sample') && p.link && !p.replay).length,
+    cornersRejected: corners.filter(p => !allowed(p) && !p.replay && p.rebuild !== 'matched').length,
+    cornersReplayFail: corners.filter(p => allowed(p) && !p.replay).length,
+    samplesRejected: played.filter(p => p.label.startsWith('sample') && !allowed(p) && !p.replay && p.rebuild !== 'matched').length,
+    samplesReplayFail: played.filter(p => p.label.startsWith('sample') && allowed(p) && !p.replay).length,
     ...(rebuild ? {
       rebuildProbes: probes,
       rebuilt: Object.fromEntries(['matched', 'unmatched', 'limited'].map(r => [
-        r, played.filter(p => p.link && !p.replay && p.rebuild === r).map(p => p.label),
+        r, played.filter(p => allowed(p) && !p.replay && p.rebuild === r).map(p => p.label),
       ])),
     } : {}),
   };
@@ -294,13 +301,17 @@ const outPath = arg('out');
 const resume = flag('resume');
 const samples = Number(arg('samples', '6'));
 const oracle = flag('oracle');
+const audit = flag('audit');
+const verifyPruning = flag('verify-pruning');
+if (!oracle && (audit || verifyPruning)) throw new Error('--audit and --verify-pruning require --oracle');
 const rebuild = flag('rebuild');
 const probes = Number(arg('probes', '600'));
 if (rebuild && (!Number.isSafeInteger(probes) || probes < 1)) throw new Error('--probes needs a positive integer');
 const jobs = oracle ? [] : casesOf();
 let cases = [];
 if (!oracle && resume && outPath && fs.existsSync(outPath)) {
-  cases = (JSON.parse(fs.readFileSync(outPath, 'utf8')).cases || []).filter(c => Array.isArray(c.counterexamples) && c.rebuildProbes === (rebuild ? probes : undefined));
+  cases = (JSON.parse(fs.readFileSync(outPath, 'utf8')).cases || []).filter(c => Array.isArray(c.counterexamples)
+    && c.played?.every(p => typeof p.projected === 'boolean' && typeof p.order === 'boolean') && c.rebuildProbes === (rebuild ? probes : undefined));
 }
 const seen = new Set(cases.map(c => `${c.id} ${c.view}`));
 const save = () => {
@@ -310,9 +321,9 @@ const save = () => {
 };
 
 if (oracle) {
-  cases = await oracleCases();
-  save();
-  for (const row of cases) {
+  const only = arg('only');
+  for await (const row of oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
+    cases.push(row);
     const count = (oracle, kept) => row.played.filter(p => p.oracle === oracle && p.kept === kept).length;
     const unresolved = row.played.filter(p => p.oracle === 'unresolved').length;
     const missed = count('matched', false);
@@ -320,9 +331,40 @@ if (oracle) {
       + `${count('excluded', true)} exclusions still kept, ${count('excluded', false)} rejected, `
       + `${unresolved} unresolved, inference CPU ${row.inferenceCpuMs} ms`);
     if (row.projection) console.log(`${row.id}: projected defender checked against ${row.projection.checked} legal Attack and Special Attack allocations`);
+    for (const exclusion of row.exclusions) {
+      console.log(`${row.id}: marginal ${JSON.stringify(exclusion.changes)} checked against ${exclusion.checked} partner allocations, ${exclusion.oracle}`);
+      if (exclusion.witness) console.error(`  matching team ${JSON.stringify(exclusion.witness)}`);
+    }
+    if (row.parity) {
+      const { checked, prunedRuns, unprunedRuns } = row.parity;
+      console.log(`${row.id}: ${checked} identical verdicts, ${prunedRuns} pruned runs, ${unprunedRuns} unpruned runs`);
+    }
+    if (row.audit) {
+      const { checked, runs, matched, rejected, soundnessErrors, falsePositives, unresolved: pending } = row.audit;
+      const view = Object.keys(VIEWS).find(key => VIEWS[key].channel === row.channel);
+      console.log(`${row.id} ${view}: ${checked} teams, ${runs} runs, ${matched} matches kept, ${rejected} rejected, `
+        + `${falsePositives.length} false positives, ${soundnessErrors.length} soundness errors, ${pending.length} unresolved`);
+      for (const probe of soundnessErrors) console.error(`  inference rejected match ${JSON.stringify(probe.changes)}`);
+      if (!outPath) for (const probe of falsePositives) console.log(`  false positive ${JSON.stringify(probe.changes)}`);
+      if (soundnessErrors.length) process.exitCode = 1;
+    }
+    if (!row.complete) console.error(`${row.id}: inference did not complete (${row.stop})`);
     if (row.projectionRegression) console.error(`${row.id}: expected a simulator exclusion that survives with links off`);
     if (row.jointMatchRegression) console.error(`${row.id}: expected both changed spreads to match together`);
-    if (!row.complete || row.played[0].oracle !== 'matched' || missed || row.projectionRegression || row.jointMatchRegression) process.exitCode = 1;
+    if (row.cutoffRegression) console.error(`${row.id}: expected the link only for a fully verified replay`);
+    if (row.excludedPairRegression) console.error(`${row.id}: expected an exclusion proved only by the tested link`);
+    if (row.excludedSpreadRegression) console.error(`${row.id}: expected a simulator exclusion to be absent from the inferred spreads`);
+    if (!row.complete || row.played[0].oracle !== 'matched' || missed || row.projectionRegression || row.jointMatchRegression
+      || row.cutoffRegression || row.excludedPairRegression || row.excludedSpreadRegression) process.exitCode = 1;
+    save();
+  }
+  if (!cases.length) throw new Error('no matching oracle fixtures');
+  const sweeps = cases.map(row => row.audit).filter(Boolean);
+  if (sweeps.length) {
+    const total = field => sweeps.reduce((sum, sweep) => sum + sweep[field].length, 0);
+    const checked = sweeps.reduce((sum, sweep) => sum + sweep.checked, 0);
+    console.log(`Audit total: ${sweeps.length} fixtures, ${checked} teams, ${total('falsePositives')} false positives, `
+      + `${total('soundnessErrors')} soundness errors, ${total('unresolved')} unresolved`);
   }
 } else {
   for (const job of jobs) {
@@ -336,22 +378,22 @@ if (oracle) {
     cases.push(row);
     save();
     const tail = row.error ? `ERROR ${row.error}`
-      : `events ${row.events}  corners ${row.cornersRejected}/${row.corners} rejected  seed-fail ${row.cornersReplayFail}  samples ${row.samplesRejected} rejected ${row.samplesReplayFail} seed-fail  removed ${row.removed}  real ${row.realKept ? 'kept' : 'LOST'}  link ${row.sound ? 'sound' : 'UNSOUND'}${row.rebuilt ? `  link-legal misses rebuilt ${row.rebuilt.matched.length} unmatched ${row.rebuilt.unmatched.length} limited ${row.rebuilt.limited.length}` : ''}  ${row.seconds}s`;
+      : `events ${row.events}  corners ${row.cornersRejected}/${row.corners} rejected  seed-fail ${row.cornersReplayFail}  samples ${row.samplesRejected} rejected ${row.samplesReplayFail} seed-fail  removed ${row.removed}  real ${row.realKept ? 'kept' : 'LOST'}  inference ${row.sound ? 'sound' : 'UNSOUND'}${row.rebuilt ? `  inference-kept misses rebuilt ${row.rebuilt.matched.length} unmatched ${row.rebuilt.unmatched.length} limited ${row.rebuilt.limited.length}` : ''}  ${row.seconds}s`;
     const verdict = row.error ? 'ERROR' : !row.sound || !row.realKept ? 'UNSOUND' : row.complete ? 'PASS' : 'GAVE UP';
     console.log(`${verdict}  ${row.id}  ${row.view}  ${tail}`);
-    if (row.counterexamples?.length) console.error(`  links rejected matching replays: ${row.counterexamples.join(', ')}`);
+    if (row.counterexamples?.length) console.error(`  inference rejected matching replays: ${row.counterexamples.join(', ')}`);
   }
 
   const ok = cases.filter(c => !c.error);
   const sum = (f) => ok.reduce((t, c) => t + (f(c) || 0), 0);
   console.log(`cases ${cases.length}  corners rejected ${sum(c => c.cornersRejected)} of ${sum(c => c.corners)}  `
-    + `link-legal corners the true dice miss ${sum(c => c.cornersReplayFail)}  `
+    + `inference-kept corners the true dice miss ${sum(c => c.cornersReplayFail)}  `
     + `keys or values the links would drop ${sum(c => c.removed)}  `
     + `real spread lost ${ok.filter(c => c.realKept === false).length}  `
-    + `unsound link ${ok.filter(c => c.sound === false).length}`);
+    + `unsound inference ${ok.filter(c => c.sound === false).length}`);
   if (rebuild) {
     const n = r => sum(c => c.rebuilt?.[r]?.length);
-    console.log(`link-legal misses: ${n('matched')} rebuilt with other dice, ${n('unmatched')} unmatched, ${n('limited')} search-limited`);
+    console.log(`inference-kept misses: ${n('matched')} rebuilt with other dice, ${n('unmatched')} unmatched, ${n('limited')} search-limited`);
   }
   if (cases.some(c => c.error || !c.sound || !c.realKept)) process.exitCode = 1;
 }
