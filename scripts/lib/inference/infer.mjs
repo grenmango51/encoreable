@@ -4015,7 +4015,10 @@ async function inferOnce({
   if (kept === plain) await resolvePlainChecks(plain);
   let narrowed = false;
   for (const partner of starts) {
-    if (partner === kept) continue;
+    // Under hidden items or abilities only a rebuild of the whole log was
+    // read under every one of them (`hidden` above): a start that gave up
+    // read its sets only, and cuts nothing.
+    if (partner === kept || (hiddenFinal && !partner.complete)) continue;
     for (const p of kept.pokemon) {
       if (p.known) continue;
       const kn = kept.knowledge.get(p.id);
