@@ -8,23 +8,52 @@
  *
  * A row is one defender key and the attacker values that still reach it:
  * two words, values 0-31 and 32. A key with no row is not constrained.
- * A pair of successive hits can also leave a minimum total for two stats.
+ * A pair can also leave a minimum total or an exact relation for two stats.
+ * Exact rows store alternating first values and 33-bit masks of second
+ * values. Missing pair rows are wildcards, including when a unary row is
+ * missing. An empty exact row allows no pair.
  */
 
 import {
   BUDGET, FLAT, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, containsSpread, keyOf, newTie, pairName, tieWords, tighten,
 } from './knowledge.mjs';
 
-const bit = (row, v) => (v < 32 ? (row[0] >>> v) & 1 : row[1] & 1) === 1;
+const bit = (row, v, at = 0) => ((row[at + (v >>> 5)] >>> (v & 31)) & 1) === 1;
 
 /** `joints` from an evidence pass, indexed so a team can be checked quickly. */
 export function indexJoints(joints) {
+  let tables;
+  const pairTable = (entries, reverse) => {
+    const sig = `${+reverse}|${entries}`;
+    let table = (tables ||= new Map()).get(sig);
+    if (table) return table;
+    table = new Uint32Array(SPAN * 2);
+    for (let i = 0; i < entries.length; i += 2) {
+      const v = entries[i];
+      const mask = entries[i + 1];
+      if (reverse) {
+        for (const w of wordValues(mask | 0, mask >= 2 ** 32)) table[2 * w + (v >>> 5)] |= 1 << (v & 31);
+      } else {
+        table[2 * v] = mask;
+        table[2 * v + 1] = mask >= 2 ** 32;
+      }
+    }
+    tables.set(sig, table);
+    return table;
+  };
   return (joints || []).map(j => ({
     attacker: j.attacker,
     defender: j.defender,
     stat: j.stat,
     byKey: new Map((j.rows || []).map(([k, lo, hi]) => [k, [lo >>> 0, hi & 1]])),
     minimumTotals: j.minimumTotals?.map(([other, rows]) => [other, new Map(rows)]),
+    pairRows: j.pairRows?.map(([other, rows]) => {
+      const reverse = pairFieldOrder(j.stat) > pairFieldOrder(other);
+      return {
+        a: reverse ? other : j.stat, b: reverse ? j.stat : other,
+        byKey: new Map(rows.map(([k, pairs]) => [k, pairTable(pairs, reverse)])),
+      };
+    }),
   }));
 }
 
@@ -44,6 +73,10 @@ export function linksAllow(index, spreads) {
     if (!row) continue;
     if (!bit(row, atk[j.stat])) return false;
     if (j.minimumTotals?.some(([other, totals]) => atk[j.stat] + atk[other] < (totals.get(key) || 0))) return false;
+    if (j.pairRows?.some(({ a, b, byKey }) => {
+      const pairs = byKey.get(key);
+      return pairs && !bit(pairs, atk[b], 2 * atk[a]);
+    })) return false;
   }
   return true;
 }
@@ -213,6 +246,8 @@ const MAX_FLAT_PAIRS = 600_000;
 const fields = [...FLAT, 'hp', 'def', 'spd'];
 const fieldIndex = Object.fromEntries(fields.map((s, i) => [s, i]));
 const keyFields = [KEY_HP, KEY_DEF, KEY_SPD];
+// Place a mixed pair's keyed stat first for a direct lookup of its flat mask.
+const pairFieldOrder = stat => (fieldIndex[stat] + 3) % fields.length;
 const flatPairs = [[0, 1], [0, 2], [1, 2]];
 const pairNames = flatPairs.map(([a, b]) => pairName(FLAT[a], FLAT[b]));
 const allWords = fields.flatMap(() => [0xFFFFFFFF, 1]);
@@ -228,21 +263,35 @@ function readRows(links) {
   const incoming = links.map(j => ({
     ...j, i: fieldIndex[j.stat],
     totals: (j.minimumTotals || []).map(([s, rows]) => [fieldIndex[s], rows]),
+    pairs: (j.pairRows || []).map(({ a, b, byKey }) => [fieldIndex[a], fieldIndex[b], byKey]),
   }));
   const rows = new Map();
   const flatRows = new Map();
+  const tableIds = new Map();
+  const tableId = table => {
+    if (!tableIds.has(table)) tableIds.set(table, tableIds.size);
+    return tableIds.get(table);
+  };
   return k => {
     let signature = '';
-    for (const { byKey, totals } of incoming) {
+    for (const { byKey, totals, pairs } of incoming) {
       const row = byKey.get(k);
       signature += row ? `|${row[0]},${row[1]}` : '|4294967295,1';
       for (const [, minimums] of totals) signature += `,${(row && minimums.get(k)) || 0}`;
+      for (const [, , byKey] of pairs) {
+        const table = row && byKey.get(k);
+        signature += `,${table ? tableId(table) : '-'}`;
+      }
     }
     const cached = rows.get(signature);
     if (cached) return cached;
     const words = allWords.slice();
     const minimums = [];
-    for (const { i, byKey, totals } of incoming) {
+    let keyedPairs;
+    let mixedPairs;
+    let linkedFlats;
+    let pairSignature = '';
+    for (const { i, byKey, totals, pairs } of incoming) {
       const row = byKey.get(k);
       if (!row) continue;
       words[2 * i] &= row[0];
@@ -251,15 +300,37 @@ function readRows(links) {
         const min = byKey.get(k);
         if (min) minimums.push([i, b, min]);
       }
+      for (const [a, b, byKey] of pairs) {
+        const table = byKey.get(k);
+        if (!table) continue;
+        if (a >= 3 && b >= 3) {
+          (keyedPairs ||= []).push([a - 3, b - 3, table]);
+          continue;
+        }
+        pairSignature += `|${a},${b},${tableId(table)}`;
+        if (a >= 3) {
+          (mixedPairs ||= []).push([a - 3, b, table]);
+          continue;
+        }
+        if (a === b) {
+          const diagonal = tieWords(wordValues(words[2 * a], words[2 * a + 1]).filter(v => bit(table, v, 2 * v)));
+          words[2 * a] = diagonal[0];
+          words[2 * a + 1] = diagonal[1];
+          continue;
+        }
+        const i = a + b - 1;
+        const held = (linkedFlats ||= [])[i];
+        linkedFlats[i] = held ? held.map((word, j) => word & table[j]) : table;
+      }
     }
     const flatWords = words.slice(0, 6);
-    const flatSignature = `${flatWords.map((word, i) => i % 2 ? word : word >>> 0)}|${minimums}`;
+    const flatSignature = `${flatWords.map((word, i) => i % 2 ? word : word >>> 0)}|${minimums}${pairSignature}`;
     let flat = flatRows.get(flatSignature);
     if (!flat) {
-      flat = { words: flatWords, minimums };
+      flat = { words: flatWords, minimums, mixedPairs, linkedFlats };
       flatRows.set(flatSignature, flat);
     }
-    const profile = { id: rows.size, words: words.slice(6), flat };
+    const profile = { id: rows.size, words: words.slice(6), keyedPairs, flat };
     rows.set(signature, profile);
     return profile;
   };
@@ -270,14 +341,23 @@ function readRows(links) {
 // incoming rows and from keyed values read only by a link's bit check.
 function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses) {
   const rowsAt = readRows(incoming);
-  const fieldsUsed = new Set(outgoing.flatMap(j => [j.stat, ...(j.minimumTotals || []).map(([s]) => s)]));
+  const fieldsUsed = new Set(outgoing.flatMap(j => [
+    j.stat, ...(j.minimumTotals || []).map(([s]) => s), ...(j.pairRows || []).flatMap(({ a, b }) => [a, b]),
+  ]));
   const keyed = keyFields.map((_, i) => i).filter(i => fieldsUsed.has(fields[i + 3]));
-  const keyedInTotals = new Set(outgoing.flatMap(j => (j.minimumTotals || []).flatMap(([s]) => [j.stat, s])));
-  const totalDims = keyed.filter(i => keyedInTotals.has(fields[i + 3]));
+  const keyedInFlatFits = new Set(outgoing.flatMap(j => (j.minimumTotals || []).flatMap(([s]) => [j.stat, s])));
+  for (const j of outgoing) {
+    for (const { a, b } of j.pairRows || []) {
+      if (fieldIndex[a] >= 3 && fieldIndex[b] < 3) keyedInFlatFits.add(a);
+    }
+  }
+  const totalDims = keyed.filter(i => keyedInFlatFits.has(fields[i + 3]));
   const locallyTied = FLAT.map((s, i) => !!kn.ties?.[s]
     || flatPairs.some((p, j) => p.includes(i) && kn.ties?.[pairNames[j]]));
   const flatUsed = FLAT.map((s, i) => fieldsUsed.has(s) || locallyTied[i] || (i === 2 && hasOrders));
-  const keyTies = locallyTied.map((local, i) => local || ((incoming.length > 0 || keyed.length > 0) && flatUsed[i]));
+  const usesPairs = outgoing.some(j => j.pairRows?.length);
+  const tieToKey = incoming.length > 0 || keyed.length > 0 || usesPairs;
+  const keyTies = locallyTied.map((local, i) => local || (tieToKey && flatUsed[i]));
   const pairTies = flatPairs.map(([a, b]) => flatUsed[a] && flatUsed[b]);
   const pairWords = pairNames.map(name => {
     const tie = kn.ties?.[name];
@@ -316,10 +396,14 @@ function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses) {
   return { kn, groups: [...groups.values()], domains, keyed, keyTies, pairTies, pairWords };
 }
 
-function keyedAllow(endpoint, group, words) {
+function keyedAllow(endpoint, group, { words, keyedPairs }) {
+  const key = group.keys[0];
   for (const i of endpoint.keyed) {
-    const v = keyFields[i][group.keys[0]];
+    const v = keyFields[i][key];
     if (!(v === 32 ? words[2 * i + 1] : words[2 * i] & (1 << v))) return false;
+  }
+  for (const [a, b, table] of keyedPairs || []) {
+    if (!bit(table, keyFields[b][key], 2 * keyFields[a][key])) return false;
   }
   return true;
 }
@@ -343,7 +427,13 @@ function flatChoices(local, flat, domains) {
   }
   if (floor.some(v => v >= SPAN)) return null;
   const words = local.words.map((word, i) => word & flat.words[i] & domains[i]);
+  for (const [keyed, flatStat, table] of flat.mixedPairs || []) {
+    const at = 2 * keyFields[keyed][local.key];
+    words[2 * flatStat] &= table[at];
+    words[2 * flatStat + 1] &= table[at + 1];
+  }
   return {
+    linkedFlats: flat.linkedFlats,
     atks: wordValues(words[0] & (floor[0] < 32 ? -1 << floor[0] : 0), words[1]),
     spas: wordValues(words[2] & (floor[1] < 32 ? -1 << floor[1] : 0), words[3]),
     speedLo: words[4], speedHi: words[5], minSpeed: floor[2], room: local.room, sums,
@@ -356,20 +446,22 @@ function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
   if (!fit || !(speedLo | speedHi)) return true;
   const [atkSpa, atkSpe, spaSpe] = endpoint.pairWords;
   const [minAtkSpa, minAtkSpe, minSpaSpe] = fit.sums;
+  const [linkedAtkSpa, linkedAtkSpe, linkedSpaSpe] = fit.linkedFlats || [];
   for (const atk of fit.atks) {
-    const atkLo = speedLo & (atkSpe ? atkSpe[atk][0] : -1);
-    const atkHi = speedHi & (atkSpe ? atkSpe[atk][1] : 1);
+    const atkLo = speedLo & (atkSpe ? atkSpe[atk][0] : -1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk] : -1);
+    const atkHi = speedHi & (atkSpe ? atkSpe[atk][1] : 1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk + 1] : 1);
     if (!(atkLo | atkHi)) continue;
     work.flatPairs += fit.spas.length;
     if (work.flatPairs > MAX_FLAT_PAIRS) return false;
     for (const spa of fit.spas) {
-      if (atk + spa < minAtkSpa || (atkSpa && !bit(atkSpa[atk], spa))) continue;
+      if (atk + spa < minAtkSpa || (atkSpa && !bit(atkSpa[atk], spa))
+        || (linkedAtkSpa && !bit(linkedAtkSpa, spa, 2 * atk))) continue;
       const left = fit.room - atk - spa;
       const min = Math.max(fit.minSpeed, minAtkSpe - atk, minSpaSpe - spa, endpoint.kn.spent ? left : 0);
       if (left < min || min >= SPAN) continue;
       const lo = min >= 32 ? 0 : atkLo & (spaSpe ? spaSpe[spa][0] : -1)
-        & (-1 << min) & (left >= 31 ? -1 : (1 << (left + 1)) - 1);
-      const hi = left < 32 ? 0 : atkHi & (spaSpe ? spaSpe[spa][1] : 1);
+        & (linkedSpaSpe ? linkedSpaSpe[2 * spa] : -1) & (-1 << min) & (left >= 31 ? -1 : (1 << (left + 1)) - 1);
+      const hi = left < 32 ? 0 : atkHi & (spaSpe ? spaSpe[spa][1] : 1) & (linkedSpaSpe ? linkedSpaSpe[2 * spa + 1] : 1);
       if ((lo | hi) && visit(atk, spa, lo, hi)) return true;
     }
   }
@@ -595,7 +687,7 @@ function applyCommonSupport(A, B, ab, ba, rules) {
   const work = { profiles: 0, flatPairs: 0 };
   for (const ca of a.groups) {
     for (const cb of b.groups) {
-      if (!keyedAllow(a, ca, cb.rows.words) || !keyedAllow(b, cb, ca.rows.words)) continue;
+      if (!keyedAllow(a, ca, cb.rows) || !keyedAllow(b, cb, ca.rows)) continue;
       const fa = feasibleFlat(a, ca.local, cb.rows.flat, work);
       if (fa === undefined) return null;
       if (!fa) continue;
@@ -645,7 +737,7 @@ export function applyJoints(knowledge, index, orders = []) {
   for (const pair of pairs) {
     const { A, B, a, ab, ba } = pair;
     pair.rules = speedRules(a, A, B, pair.orders);
-    pair.withTotals = [...ab, ...ba].some(j => j.minimumTotals?.length);
+    pair.withRelations = [...ab, ...ba].some(j => j.minimumTotals?.length || j.pairRows?.length);
   }
   let removed = 0;
   for (let round = 0; round < 8; round++) {
@@ -684,14 +776,15 @@ export function applyJoints(knowledge, index, orders = []) {
       }
     }
     let exact = false;
-    for (const { A, B, ab, ba, rules, withTotals } of pairs) {
-      if (ab.length + ba.length === 1 && !rules.length && !withTotals
+    for (const { A, B, ab, ba, rules, withRelations } of pairs) {
+      if (ab.length + ba.length === 1 && !rules.length && !withRelations
         && !Object.keys(A.ties || {}).length && !Object.keys(B.ties || {}).length) continue;
       const cut = applyCommonSupport(A, B, ab, ba, rules);
       if (cut !== null) {
         removed += cut;
         exact = true;
       } else {
+        // The budget fallback uses unary rows and minimum totals only.
         if (canUseBudget(ab)) removed += applyLinkedBudget(A, B, ab);
         if (canUseBudget(ba)) removed += applyLinkedBudget(B, A, ba);
       }

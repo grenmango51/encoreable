@@ -843,13 +843,16 @@ function commonOrders(first = [], other = []) {
 
 function settleJointSupport(knowledge, joints, orders) {
   const index = indexJoints(joints);
+  let moved = false;
   for (let n = 0; n < 8; n++) {
     const cut = index.length && applyJoints(knowledge, index, orders);
     const ordered = orderSpeeds(knowledge, orders);
     let budget = false;
     for (const kn of knowledge.values()) budget = tighten(kn) || budget;
     if (!cut && !ordered && !budget) break;
+    moved = true;
   }
+  return moved;
 }
 
 /**
@@ -3806,17 +3809,35 @@ async function inferOnce({
   const final = cloneKnowledge(knowledge);
   watched = final;
   wantJoints = joints === true || joints === 'final';
-  const result = await settle(built.inputLog, final, new Map(), true, false, [], Infinity, 'final');
-  const finalOrders = [...new Map(
-    [...orders.values(), ...(result.orders || [])]
-      .map(o => [orderKey(o), o]),
-  ).values()];
+  const finalCache = new Map();
+  const result = await settle(built.inputLog, final, finalCache, true, false, [], Infinity, 'final');
+  const finalOrderMap = new Map([...orders.values(), ...(result.orders || [])].map(o => [orderKey(o), o]));
+  let finalOrders = [...finalOrderMap.values()];
   orderSpeeds(final, finalOrders);
   for (const kn of final.values()) tighten(kn);
   // The links were read before this speed and budget cut. A spread whose only
   // partner that cut removed is gone, and a speed or budget cut that follows
   // can remove the next one, until none of the three still moves.
-  if (wantJoints && result.joints?.length) settleJointSupport(final, result.joints, finalOrders);
+  let finalJoints = result.joints || [];
+  const jointCut = wantJoints && finalJoints.length && settleJointSupport(final, finalJoints, finalOrders);
+  if (jointCut && ![...final.values()].some(kn => !kn.known && kn.natures)) {
+    for (let n = 0; n < 2; n++) {
+      const pass = await evidencePass({
+        inputLog: built.inputLog, observed: lines, channel, knowledge: final,
+        cache: finalCache, record: false, joints: 'deferred', traceOnly: true,
+      });
+      if (!pass) break;
+      result.passes++;
+      work.passes++;
+      count('settle final passes');
+      let moved = false;
+      for (const r of pass.recs) moved = intersectKnowledge(final.get(r.id), r.keys, r.flat, r.ties) || moved;
+      for (const o of pass.orders) finalOrderMap.set(orderKey(o), o);
+      finalOrders = [...finalOrderMap.values()];
+      finalJoints = pass.readJoints?.() ?? finalJoints;
+      if (!settleJointSupport(final, finalJoints, finalOrders) && !moved) break;
+    }
+  }
 
   const pokemon = [];
   for (const [s, team] of sets.entries()) {
@@ -3866,7 +3887,7 @@ async function inferOnce({
     cutoff: result.cutoff,
     passes: result.passes,
     knowledge: final,
-    joints: result.joints || [],
+    joints: finalJoints,
     work,
     warnings,
     lost,
