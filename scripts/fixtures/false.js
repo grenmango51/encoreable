@@ -45,6 +45,7 @@ const mixedHits = {
   // The key survives either hit by itself. With both, the attacker's
   // Attack and Special Attack cannot fit beside the observed Speed.
   excludedProjection: { 'p2:0': { def: 9, spd: 18 } },
+  projectionSlice: { 'p1:0': { atk: [0, 18, 24, 25, 32], spa: [0, 18, 24, 25, 32] } },
   jointMatch: { 'p1:0': { atk: 24, spa: 25, spe: 16 }, 'p2:0': { hp: 2, def: 2, spd: 2 } },
 };
 
@@ -122,6 +123,10 @@ module.exports = [mixedHits, {
   // Conkeldurr moves ahead of Metagross. The target's bulk requires more
   // HP and Attack from Conkeldurr than it can spend beside that Speed.
   excludedSpreads: [{ 'p2:0': { hp: 20, atk: 14, def: 30, spe: 2 } }],
+  partnerSlices: { 'p2:0': { 'p1:0': { hp: [0, 14, 20, 32], atk: [0, 26, 32], spe: [0, 26, 32] } } },
+  auditPartnerSlices: {
+    'p2:0': { 'p1:0': { hp: [0, 12, 14, 16, 20, 32], atk: [0, 24, 26, 28, 32], def: [0, 8, 32], spe: [0, 24, 26, 28, 32] } },
+  },
   drawLimit: 4096,
 }, {
   id: 'keyed-damage',
@@ -147,6 +152,14 @@ module.exports = [mixedHits, {
     // Neither hit alone rules this out. No defender key completes both.
     { 'p1:0': { def: 30, spe: 16 } },
   ],
+  partnerSlices: {
+    'p2:0': { 'p1:0': { atk: [0, 25, 32], def: [0, 25, 32], spe: [0, 16, 32] } },
+    'p1:0': { 'p2:0': { hp: [0, 8, 9, 15, 16, 24, 32], def: [0, 8, 12, 16, 24, 32] } },
+  },
+  auditPartnerSlices: {
+    'p2:0': { 'p1:0': { atk: [0, 12, 24, 25, 26, 32], def: [0, 9, 24, 25, 26, 32], spe: [0, 12, 16, 18, 32] } },
+    'p1:0': { 'p2:0': { hp: null, def: null } },
+  },
   // The individual Attack and Defence minima require different HP values
   // between the two hits.
   excludedPair: { 'p1:0': { atk: 12, def: 9, spe: 16 }, 'p2:0': { hp: 16, def: 16 } },
@@ -168,3 +181,132 @@ module.exports = [mixedHits, {
   excludedBy: 'def',
   drawLimit: 4096,
 }];
+
+// A slice fixes each stat it does not name to the planted allocation. The
+// multidimensional grids cover the legal corners and put extra points near
+// the planted allocations. null exhausts a stat from 0 to 32.
+const grid = [0, 8, 15, 16, 17, 24, 32];
+const budgetGrid = [0, 16, 24, 25, 26, 32];
+const bulk = { hp: grid, def: grid };
+const specialBulk = { hp: grid, spd: grid };
+const spreadBulk = { hp: [0, 16, 32], spd: [0, 16, 32] };
+const bulkCorners = { hp: [0, 15, 16, 17, 32], def: [0, 16, 32] };
+const mixedBulk = { hp: grid, def: grid, spd: [0, 14, 16, 32] };
+const idle = 'move 1';
+const hit1 = 'move 1 1';
+const hit2 = 'move 1 2';
+const secondHit = 'move 2 1';
+const turn = (a = hit1, b = idle, c = idle, d = idle) => [`${a}, ${b}`, `${c}, ${d}`];
+const arcanine = member('Arcanine', 'Justified', ['Sunny Day', 'Extreme Speed'], { hp: 16, atk: 20, def: 16, spd: 14 });
+const dragonite = member('Dragonite', 'Inner Focus', ['Dragon Claw', 'Dragon Pulse', 'Dragon Dance'], { atk: 25, spa: 25, spe: 16 });
+const torkoal = teams[0][1];
+const slowbro = teams[1][1];
+const moves = (set, ...list) => ({ ...set, moves: list });
+const item = (set, name) => ({ ...set, item: name });
+const withEvs = (set, evs) => ({ ...set, evs });
+
+function auditFixture(id, leads, turns, auditSlice, extra = {}) {
+  const { spectator = false, ...options } = extra;
+  return {
+    id,
+    formatid: 'gen9championsvgc2026regmd',
+    teams: leads.map((lead, s) => [
+      ...lead,
+      ...[...teams[s].slice(2), ...teams[1 - s]].filter(set => !lead.some(active => active.species === set.species)).slice(0, 4),
+    ]),
+    turns,
+    auditSlice,
+    known: spectator ? [false, false] : [true, false],
+    channel: spectator ? 0 : 1,
+    drawLimit: 8192,
+    ...options,
+  };
+}
+
+const solo = (id, attacker, defender, turns, stats, extra) => (
+  auditFixture(id, [[attacker, torkoal], [defender, slowbro]], turns, { 'p2:0': stats }, extra)
+);
+const both = (id, attackers, defenders, turns, slice, extra) => (
+  auditFixture(id, [attackers, defenders], turns, slice, { ...extra, spectator: true })
+);
+const conkeldurr = sharedDamageTeams[0][0];
+const repeated = [turn(), turn()];
+const mixed = [turn(), turn(secondHit)];
+const snorlax = withEvs(moves(teams[1][5], 'Amnesia'), { hp: 16, def: 24 });
+const substitute = withEvs(moves(arcanine, 'Substitute', 'Sunny Day'), { hp: 16, def: 16, spd: 14, spe: 8 });
+const burnSetter = moves(torkoal, 'Will-O-Wisp', 'Iron Defense');
+const burnPartner = withEvs(slowbro, { spe: 8 });
+const body = withEvs(moves(torkoal, 'Body Press', 'Facade'), { atk: 25, def: 25, spe: 16 });
+const arcanineSupport = moves(arcanine, 'Sunny Day');
+const garganacl = linkedDefenceTeams[1][1];
+const water = member('Blastoise', 'Torrent', ['Water Spout', 'Muddy Water'], { hp: 16, spa: 32, spe: 18 });
+const gleam = member('Clefable', 'Cute Charm', ['Dazzling Gleam'], { spa: 32, spe: 18 });
+const shellPartner = member('Torkoal', 'Shell Armor', ['Iron Defense']);
+const waterTarget = withEvs(dragonite, { hp: 16, atk: 16, spd: 16 });
+const sandSetter = moves(torkoal, 'Sandstorm');
+
+module.exports.audit = [
+  solo('solo-multi-turn', dragonite, arcanineSupport, repeated, { hp: null, def: [0, 16, 32] }, {
+    excludedSpreads: [{ 'p2:0': { hp: 32, def: 32 } }],
+  }),
+  solo('solo-mixed-hits', dragonite, arcanineSupport, mixed, mixedBulk),
+  solo('solo-recoil', moves(arcanine, 'Flare Blitz'), withEvs(moves(dragonite, 'Roost'), { hp: 16, def: 16 }), [turn()], bulk, { shows: [/\|\[from\] Recoil$/] }),
+  solo('solo-drain', conkeldurr, arcanine, [turn(hit1, idle, secondHit)], bulk, { shows: [/^\|-heal\|.*\|\[from\] drain/] }),
+  solo('solo-leftovers', dragonite, item(arcanineSupport, 'Leftovers'), repeated, bulk, { shows: [/^\|-heal\|.*\|\[from\] item: Leftovers$/] }),
+  auditFixture('solo-burn', [[dragonite, burnSetter], [snorlax, burnPartner]],
+    [turn(hit1, hit1), turn(hit1, 'move 2')], { 'p2:0': bulk }, { shows: [/^\|-damage\|p2a:.*\|\[from\] brn$/] }),
+  auditFixture('solo-sandstorm', [[dragonite, sandSetter], [moves(arcanine, 'Agility'), slowbro]], repeated, { 'p2:0': bulk }, { shows: [/^\|-damage\|p2a:.*\|\[from\] Sandstorm$/] }),
+  solo('solo-multi-hit', withEvs(moves(dragonite, 'Scale Shot'), { atk: 8 }), arcanineSupport, [turn()], bulk, { seed: '1,2,3,5', shows: [/^\|-hitcount\|p2a:.*\|[2-5]$/] }),
+  solo('solo-substitute', dragonite, substitute, [turn(), turn(secondHit, idle, 'move 2')], { hp: [0, 16, 32], def: [0, 16, 32], spd: [0, 14, 32] }, { shows: [/^\|-end\|p2a:.*\|Substitute$/] }),
+  auditFixture('solo-body-press', [[body, teams[0][2]], [arcanineSupport, slowbro]], [turn()], { 'p2:0': bulk }),
+  solo('solo-foul-play', member('Sableye', 'Stall', ['Foul Play']), arcanineSupport, [turn()],
+    { hp: grid, atk: budgetGrid, def: [0, 16, 32] }),
+  auditFixture('solo-gyro-ball', [[moves(metagross, 'Gyro Ball'), torkoal], [arcanineSupport, slowbro]], [turn()],
+    { 'p2:0': { hp: grid, def: [0, 16, 32], spe: grid } }),
+  solo('solo-focus-sash', member('Tyranitar', 'Unnerve', ['Crunch']),
+    item(member('Alakazam', 'Inner Focus', ['Calm Mind']), 'Focus Sash'), [turn()], bulk, { shows: [/^\|-enditem\|p2a:.*\|Focus Sash$/] }),
+  solo('solo-sturdy', member('Rotom-Heat', 'Levitate', ['Overheat']), member('Skarmory', 'Sturdy', ['Iron Defense']),
+    [turn()], specialBulk, { shows: [/^\|-ability\|p2a:.*\|Sturdy\b/] }),
+  solo('solo-sitrus', withEvs(dragonite, { atk: 32, spe: 24 }), item(withEvs(arcanineSupport, { hp: 12, def: 8 }), 'Sitrus Berry'),
+    repeated, bulk, { shows: [/^\|-enditem\|p2a:.*\|Sitrus Berry\|\[eat\]$/] }),
+  solo('solo-pain-split', member('Mimikyu', 'Disguise', ['Shadow Claw', 'Pain Split'], { atk: 24 }),
+    arcanineSupport, mixed, bulk, { shows: [/^\|-sethp\|p2a:.*\|\[from\] move: Pain Split/] }),
+  auditFixture('solo-water-spout', [[water, torkoal], [moves(waterTarget, 'Extreme Speed'), moves(slowbro, 'Protect')]],
+    [turn(idle, idle, hit1, idle)], { 'p2:0': spreadBulk }, { drawLimit: 4096 }),
+  auditFixture('solo-spread-move', [[gleam, slowbro], [moves(waterTarget, 'Roost'), shellPartner]],
+    [turn(idle)], { 'p2:0': spreadBulk }, { drawLimit: 2048, shows: [/^\|-damage\|p2b:/] }),
+  solo('solo-stat-boost', dragonite, arcanineSupport, [turn('move 3'), turn()], bulk),
+  solo('solo-speed-budget', withEvs(dragonite, { atk: 32, spe: 16 }), arcanineSupport, repeated,
+    { hp: grid, def: [0, 16, 32], spe: grid }),
+  both('spectator-mutual-hits', [conkeldurr, torkoal], [arcanine, slowbro],
+    [turn(hit1, idle, secondHit)], { 'p1:0': { hp: grid }, 'p2:0': { atk: budgetGrid, def: [0, 16, 32] } }),
+  both('spectator-two-defenders', [dragonite, torkoal], [arcanineSupport, slowbro],
+    [turn(), turn(hit2)], { 'p1:0': { atk: budgetGrid }, 'p2:0': { def: grid }, 'p2:1': { def: [0, 16, 32] } }),
+  both('spectator-two-defenders-mixed', [dragonite, torkoal], [arcanineSupport, slowbro],
+    [turn(), turn('move 2 2')], { 'p1:0': { atk: budgetGrid, spa: budgetGrid }, 'p2:1': { spd: [0, 16, 32] } }),
+  both('spectator-two-attackers', [dragonite, moves(torkoal, 'Flamethrower')], [arcanineSupport, slowbro],
+    [turn(hit1, hit1)], { 'p1:0': { atk: budgetGrid }, 'p1:1': { spa: grid }, 'p2:0': { hp: [0, 16, 32] } }),
+  both('spectator-nonconsecutive-leftovers', [dragonite, torkoal], [item(arcanineSupport, 'Leftovers'), slowbro],
+    [turn(), turn('move 3'), turn()], { 'p1:0': { atk: budgetGrid }, 'p2:0': bulkCorners }),
+  both('spectator-nonconsecutive-burn', [dragonite, burnSetter], [snorlax, burnPartner],
+    [turn(hit1, hit1), turn('move 3', 'move 2'), turn(hit1, 'move 2')], { 'p1:0': { atk: budgetGrid }, 'p2:0': bulkCorners },
+    { shows: [/^\|-damage\|p2a:.*\|\[from\] brn$/] }),
+  both('spectator-interleaved-hit', [withEvs(moves(dragonite, 'Dragon Claw', 'Dragon Pulse', 'Roost'), { atk: 8, spa: 25, spe: 16 }), moves(torkoal, 'Iron Defense', 'Clear Smog')],
+    [arcanineSupport, slowbro], [turn(), turn('move 3', secondHit), turn()],
+    { 'p1:0': { atk: [0, 8, 16, 32] }, 'p1:1': { spa: [0, 16, 32] }, 'p2:0': { hp: [0, 16, 32], def: [0, 16, 32] } }, { drawLimit: 1024 }),
+  both('spectator-speed-budget', [withEvs(dragonite, { atk: 25, spa: 25, spe: 16 }), torkoal],
+    [moves(withEvs(arcanine, { def: 16, spd: 16, spe: 0 }), 'Sunny Day'), slowbro], mixed,
+    { 'p1:0': { atk: [0, 25, 32], spa: [0, 25, 32], spe: [0, 16, 32] }, 'p2:0': { spe: [0, 16, 32] } }, { drawLimit: 1024 }),
+  both('spectator-attacker-pair', [dragonite, torkoal], [arcanineSupport, slowbro], mixed,
+    { 'p1:0': { atk: null, spa: budgetGrid } }),
+  both('spectator-nonconsecutive-drain', [moves(conkeldurr, 'Drain Punch', 'Focus Energy'), torkoal], [withEvs(arcanine, { hp: 24, def: 24, atk: 16 }), slowbro],
+    [turn(hit1, idle, secondHit), turn('move 2', idle, secondHit), turn(hit1, idle, secondHit)],
+    { 'p1:0': { hp: grid, atk: budgetGrid }, 'p2:0': { def: [0, 16, 32] } }),
+  both('spectator-nonconsecutive-recoil', [moves(arcanine, 'Double-Edge', 'Sunny Day'), torkoal],
+    [withEvs(moves(dragonite, 'Roost'), { hp: 16, def: 16 }), slowbro], [turn(), turn('move 2'), turn()],
+    { 'p1:0': { hp: grid, atk: budgetGrid }, 'p2:0': { hp: [0, 16, 32] } }, { drawLimit: 2048 }),
+  both('spectator-body-press-facade', [body, teams[0][2]], [arcanineSupport, garganacl],
+    [turn(), turn(hit2), turn(secondHit)], { 'p1:0': { atk: budgetGrid, def: budgetGrid }, 'p2:0': { hp: [0, 16, 32] } }),
+  both('spectator-substitute', [dragonite, torkoal], [substitute, slowbro],
+    [turn(), turn(secondHit, idle, 'move 2')], { 'p1:0': { atk: budgetGrid }, 'p2:0': bulkCorners }),
+];
