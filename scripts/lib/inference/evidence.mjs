@@ -898,6 +898,16 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
       steps.push(step);
     }
     const groups = steps.map(() => []);
+    const hpSets = new WeakMap();
+    // A signature is built once per HP set, and charged for each value read.
+    const hpSignature = set => {
+      if (!hpSets.has(set)) {
+        const hps = hpList(set);
+        if (!spend(hps.length)) return null;
+        hpSets.set(set, hps.toSorted((a, b) => a - b).join(','));
+      }
+      return hpSets.get(set);
+    };
     return k => {
       // The window has a fixed maximum length. Charge one lookup per key;
       // cache misses pay separately for the HP states and transitions read.
@@ -910,9 +920,30 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
         const next = after?.get(k);
         if (!before || !next || !dimAllowed(change, k)) return null;
         const gk = keyGroup(change, k);
-        const cached = groups[j][gk];
+        let group = groups[j][gk];
+        let cached = group?.last;
+        // Different keys in one damage group can alternate between several
+        // HP sets and suffixes. Keep the results for each combination.
+        let bucket;
+        if (!change.allow && cached
+          && (cached.suffix !== suffix || !sameHps(cached.before, before) || !sameHps(cached.after, next))) {
+          if (!group.variants) {
+            const was = hpSignature(cached.before);
+            const wasAfter = was != null && hpSignature(cached.after);
+            if (wasAfter == null || wasAfter === false) return null;
+            group.variants = new Map([[`${was}|${wasAfter}`, new Map([[cached.suffix, cached]])]]);
+          }
+          const from = hpSignature(before);
+          const to = from != null && hpSignature(next);
+          if (to == null || to === false) return null;
+          const id = `${from}|${to}`;
+          if (!group.variants.has(id)) group.variants.set(id, new Map());
+          bucket = group.variants.get(id);
+          cached = bucket.get(suffix);
+        }
         const reuse = !change.allow && cached && sameHps(cached.before, before) && sameHps(cached.after, next) && cached.suffix === suffix;
         if (reuse && !VERIFY_ROWS) {
+          group.last = cached;
           suffix = cached.result;
           continue;
         }
@@ -926,6 +957,7 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
           const starts = hpList(before);
           if (!charge(starts.length + later.size)) return null;
           const result = j === 0 ? new Set() : new Map();
+          const tested = j === 0 ? new Map() : null;
           for (const h of starts) {
             if (change.same) {
               const labels = suffix.get(h);
@@ -957,6 +989,10 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
               const tail = suffix.get(h2)?.get(v);
               const want = wanted?.first.get(label);
               if (!tail || (wanted && !want)) return;
+              let seen = tested.get(tail);
+              if (!seen) tested.set(tail, seen = new Set());
+              if (seen.has(label)) return;
+              seen.add(label);
               const amounts = want && want.size < tail.size ? want : tail;
               const other = amounts === tail ? want : tail;
               if (!charge(amounts.size)) { covered = false; return; }
@@ -976,8 +1012,10 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
           throw new Error(`grouped carried HP window differs for ${rec.id}, history entry ${first + j}, key ${k}`);
         }
         if (!result) return null;
-        groups[j][gk] = { before, after: next, suffix, result: reuse ? cached.result : result };
-        suffix = groups[j][gk].result;
+        group ||= groups[j][gk] = {};
+        group.last = reuse ? cached : { before, after: next, suffix, result };
+        if (bucket) bucket.set(suffix, group.last);
+        suffix = group.last.result;
       }
       return suffix;
     };
