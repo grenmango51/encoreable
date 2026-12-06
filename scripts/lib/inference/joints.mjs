@@ -15,7 +15,7 @@
  */
 
 import {
-  BUDGET, FLAT, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, containsSpread, keyOf, newTie, pairName, tieWords, tighten,
+  BUDGET, FLAT, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, containsSpread, keyOf, newTie, pairName, speedOrderKey, tieWords, tighten,
 } from './knowledge.mjs';
 
 const bit = (row, v, at = 0) => ((row[at + (v >>> 5)] >>> (v & 31)) & 1) === 1;
@@ -503,24 +503,81 @@ function speedRules(a, A, B, orders) {
   return rules;
 }
 
-function compatibleSpeeds(rules, A, B) {
-  if (!rules.length) return null;
+function speedTable(A, B, allows) {
   const table = new Uint32Array(SPAN * 2);
   const aValues = aliveOf(A.dom.spe);
   const bValues = aliveOf(B.dom.spe);
   let all = true;
   for (const va of aValues) {
-    const vs = bValues.filter(vb => rules.every(({ forward, f, s, strict }) => {
-      const x = f[forward ? va : vb];
-      const y = s[forward ? vb : va];
-      return strict ? x > y : x >= y;
-    }));
+    const vs = bValues.filter(vb => allows(va, vb));
     if (vs.length < bValues.length) all = false;
     const [lo, hi] = tieWords(vs);
     table[2 * va] = lo;
     table[2 * va + 1] = hi;
   }
   return all ? null : table;
+}
+
+function compatibleSpeeds(rules, A, B, through = null) {
+  if (!rules.length) return through;
+  return speedTable(A, B, (va, vb) => (!through || bit(through, vb, 2 * va)) && rules.every(({ forward, f, s, strict }) => {
+    const x = f[forward ? va : vb];
+    const y = s[forward ? vb : va];
+    return strict ? x > y : x >= y;
+  }));
+}
+
+function speedNeighbors(orders) {
+  const neighbors = new Map();
+  const seen = new Set();
+  for (const o of orders) {
+    if (!o.tf || !o.ts || o.fast === o.slow) continue;
+    const key = speedOrderKey(o);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!neighbors.has(o.fast)) neighbors.set(o.fast, new Map());
+    if (!neighbors.has(o.slow)) neighbors.set(o.slow, new Map());
+    const fast = neighbors.get(o.fast);
+    const slow = neighbors.get(o.slow);
+    let rules = fast.get(o.slow);
+    if (!rules) {
+      rules = [];
+      fast.set(o.slow, rules);
+      slow.set(o.fast, rules);
+    }
+    rules.push(o);
+  }
+  return neighbors;
+}
+
+function sharedSpeedNeighbors(knowledge, neighbors) {
+  const cache = new Map();
+  const direct = (a, b) => {
+    const orders = neighbors.get(a)?.get(b);
+    if (!orders) return null;
+    const key = `${a}|${b}`;
+    if (cache.has(key)) return cache.get(key);
+    const A = knowledge.get(a);
+    const B = knowledge.get(b);
+    if (!A?.dom?.spe || !B?.dom?.spe || A.natures || B.natures) return null;
+    const table = compatibleSpeeds(speedRules(a, A, B, orders), A, B);
+    cache.set(key, table);
+    return table;
+  };
+  return (a, b) => {
+    const paths = [];
+    for (const mid of neighbors.get(a)?.keys() || []) {
+      if (!neighbors.get(b)?.has(mid)) continue;
+      const left = direct(a, mid);
+      const right = direct(b, mid);
+      if (left && right) paths.push([left, right]);
+    }
+    // Both endpoints must admit the same Speed for each common neighbor.
+    // One unrestricted edge cannot impose a new constraint between them.
+    return paths.length ? speedTable(knowledge.get(a), knowledge.get(b), (va, vb) => paths.every(([left, right]) => (
+      (left[2 * va] & right[2 * vb]) || (left[2 * va + 1] & right[2 * vb + 1])
+    ))) : null;
+  };
 }
 
 function addMatch(group, fit, lo, hi) {
@@ -678,12 +735,13 @@ function applyProjection({ kn, groups }, { support, keyTies, pairTies }) {
   return removed;
 }
 
-function applyCommonSupport(A, B, ab, ba, rules) {
-  const a = groupKeys(A, ba, ab, rules.length > 0, MAX_CLASS_PAIRS);
+function applyCommonSupport(A, B, ab, ba, rules, through) {
+  const usesSpeed = rules.length > 0 || !!through;
+  const a = groupKeys(A, ba, ab, usesSpeed, MAX_CLASS_PAIRS);
   if (!a) return null;
-  const b = groupKeys(B, ab, ba, rules.length > 0, Math.floor(MAX_CLASS_PAIRS / Math.max(1, a.groups.length)));
+  const b = groupKeys(B, ab, ba, usesSpeed, Math.floor(MAX_CLASS_PAIRS / Math.max(1, a.groups.length)));
   if (!b) return null;
-  const speeds = compatibleSpeeds(rules, A, B);
+  const speeds = compatibleSpeeds(rules, A, B, through);
   const work = { profiles: 0, flatPairs: 0 };
   for (const ca of a.groups) {
     for (const cb of b.groups) {
@@ -720,23 +778,20 @@ export function applyJoints(knowledge, index, orders = []) {
     const pair = `${a}|${b}`;
     let entry = byPair.get(pair);
     if (!entry) {
-      entry = { A: knowledge.get(a), B: knowledge.get(b), a, ab: [], ba: [], orders: [] };
+      entry = { A: knowledge.get(a), B: knowledge.get(b), a, b, ab: [], ba: [] };
       byPair.set(pair, entry);
     }
     (j.attacker === a ? entry.ab : entry.ba).push(j);
   }
-  for (const o of orders) {
-    const pair = o.fast < o.slow ? `${o.fast}|${o.slow}` : `${o.slow}|${o.fast}`;
-    if (o.tf && o.ts) byPair.get(pair)?.orders.push(o);
-  }
   const usable = (A, B) => A?.keys && B?.keys && !A.known && !B.known && !A.natures && !B.natures;
   const pairs = [...byPair.values()].filter(({ A, B }) => usable(A, B));
+  const neighbors = pairs.length ? speedNeighbors(orders) : new Map();
   const canUseBudget = links => links.length > 1
     && links.some(j => FLAT.includes(j.stat) || j.minimumTotals?.length)
     && new Set(links.map(j => j.stat)).size === links.length;
   for (const pair of pairs) {
-    const { A, B, a, ab, ba } = pair;
-    pair.rules = speedRules(a, A, B, pair.orders);
+    const { A, B, a, b, ab, ba } = pair;
+    pair.rules = speedRules(a, A, B, neighbors.get(a)?.get(b) || []);
     pair.withRelations = [...ab, ...ba].some(j => j.minimumTotals?.length || j.pairRows?.length);
   }
   let removed = 0;
@@ -776,10 +831,12 @@ export function applyJoints(knowledge, index, orders = []) {
       }
     }
     let exact = false;
-    for (const { A, B, ab, ba, rules, withRelations } of pairs) {
-      if (ab.length + ba.length === 1 && !rules.length && !withRelations
+    const throughFor = sharedSpeedNeighbors(knowledge, neighbors);
+    for (const { A, B, a, b, ab, ba, rules, withRelations } of pairs) {
+      const through = throughFor(a, b);
+      if (ab.length + ba.length === 1 && !rules.length && !through && !withRelations
         && !Object.keys(A.ties || {}).length && !Object.keys(B.ties || {}).length) continue;
-      const cut = applyCommonSupport(A, B, ab, ba, rules);
+      const cut = applyCommonSupport(A, B, ab, ba, rules, through);
       if (cut !== null) {
         removed += cut;
         exact = true;

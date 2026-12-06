@@ -856,11 +856,11 @@ const jointKey = j => `${j.attacker}|${j.stat}|${j.defender}`;
 
 function settleJointSupport(knowledge, joints, orders) {
   const index = indexJoints(joints);
-  const endpoints = new Set(index.flatMap(j => [j.attacker, j.defender]));
-  const hasNatures = [...endpoints].some(id => knowledge.get(id)?.natures);
+  const hasNatures = index.length > 0 && [...knowledge.values()].some(kn => kn.natures);
   let moved = false;
   for (let n = 0; n < 8; n++) {
-    const slices = hasNatures ? new Map([...endpoints].map(id => [id, jointSlice(knowledge.get(id))]).filter(([, slice]) => slice)) : knowledge;
+    const slices = hasNatures ? new Map([...knowledge].map(([id, kn]) => [id, kn.natures ? onlyLiveNature(kn) : kn])
+      .filter(([, slice]) => slice)) : knowledge;
     const cut = index.length && applyJoints(slices, index, orders);
     if (cut && hasNatures) {
       for (const id of slices.keys()) syncKnowledge(knowledge.get(id));
