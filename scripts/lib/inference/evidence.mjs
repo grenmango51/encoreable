@@ -3527,6 +3527,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const ids = [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)];
       const by = ids.find(id => bearing(slot, id, looked));
       if (by !== undefined) {
+        if (!taintSink) {
+          const names = [...(looked.get(slot.rec.pokemon) || [])].filter(n => typeof infoOf(slot.kind, by).effect[n] === 'function');
+          count(`unshown ${slot.kind} bore on a dry question: ${names.join(',') || '(a condition it adds)'}`);
+        }
         if (HIDDEN_DEBUG && !taintSink) {
           const names = [...(looked.get(slot.rec.pokemon) || [])].filter(n => typeof infoOf(slot.kind, by).effect[n] === 'function');
           process.stderr.write(`[hidden] ${slot.rec.id} ${slot.kind} ${by} ${names.join(',')} at ${String(new Error().stack).split('\n').slice(3, 6).map(x => x.trim().replace(/^at /, '')).join(' < ')}\n`);
