@@ -2578,24 +2578,32 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // the turn. Two variants that differ only in a slot's explicit target that
   // was never read at or before the failing line execute identically up to it.
   let curTargetRead = null;
+  let targetsWatched = false;
   let inPureActionSpeed = false;
+  const noteTargetRead = (reads, slotKey, logAt = battle.log.length) => {
+    const prev = reads.get(slotKey);
+    if (prev === undefined || logAt < prev) reads.set(slotKey, logAt);
+  };
   const origGetActionSpeed = battle.getActionSpeed;
   battle.getActionSpeed = function (action) {
     if (!curTargetRead || action.choice !== 'move' || !action.pokemon) {
       return origGetActionSpeed.call(this, action);
     }
     const slotKey = `${action.pokemon.side.id}:${action.pokemon.position}`;
+    const logBefore = battle.log.length;
     const drawsBefore = battle.__rng?.draws;
-    let anyFainted = false;
+    let mayRetarget = false;
     let hasSourceModPrio = false;
     for (const side of battle.sides) {
       for (const p of side.active) {
-        if (!p || p.fainted) { anyFainted = true; break; }
+        // Champions' target resolver can draw for an untargetable slot even
+        // when this variant's chosen slot resolves without a draw.
+        if (!p || p.fainted || p.volatiles?.commanding) { mayRetarget = true; break; }
         if (battle.findPokemonEventHandlers(p, 'onSourceModifyPriority').length) { hasSourceModPrio = true; break; }
       }
-      if (anyFainted || hasSourceModPrio) break;
+      if (mayRetarget || hasSourceModPrio) break;
     }
-    const pure = !anyFainted && !hasSourceModPrio
+    const pure = !mayRetarget && !hasSourceModPrio
       && !action.move?.onModifyPriority
       && !battle.findEventHandlers(action.pokemon, 'ModifyPriority').length;
     const prev = inPureActionSpeed;
@@ -2604,17 +2612,15 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       return origGetActionSpeed.call(this, action);
     } finally {
       inPureActionSpeed = prev;
-      if (battle.__rng && battle.__rng.draws !== drawsBefore) {
-        const cur = battle.log.length;
-        const p = curTargetRead.get(slotKey);
-        if (p === undefined || cur < p) curTargetRead.set(slotKey, cur);
-      }
+      // Initial priority is resolved before the queue is sorted and its
+      // action fields are wrapped.
+      if (!pure || battle.__rng?.draws !== drawsBefore) noteTargetRead(curTargetRead, slotKey, logBefore);
     }
   };
   const origQueueSort = battle.queue.sort;
   battle.queue.sort = function () {
-    if (at.k >= 1 && !curTargetRead) {
-      curTargetRead = new Map();
+    if (curTargetRead && !targetsWatched) {
+      targetsWatched = true;
       const targetRead = curTargetRead;
       for (const action of this.list) {
         if ((action.choice === 'move' || action.choice === 'beforeTurnMove') && action.pokemon && action.targetLoc) {
@@ -2622,10 +2628,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
           let tl = action.targetLoc;
           let ot = action.originalTarget;
           const touch = () => {
-            if (inPureActionSpeed) return;
-            const cur = battle.log.length;
-            const prev = targetRead.get(slotKey);
-            if (prev === undefined || cur < prev) targetRead.set(slotKey, cur);
+            if (!inPureActionSpeed) noteTargetRead(targetRead, slotKey);
           };
           Object.defineProperty(action, 'targetLoc', {
             configurable: true, enumerable: true,
@@ -2734,7 +2737,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     at.k = k;
     at.logAt = logAt;
     starts[k] = logAt;
-    curTargetRead = null;
+    curTargetRead = k >= 1 ? new Map() : null;
+    targetsWatched = false;
     if (k >= 1 && reseeds[k]) await sendLine(`>reseed ${reseeds[k]}`);
 
     // `variant` is a mixed-radix counter over every undetermined target in the
@@ -2856,11 +2860,11 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (diff) {
       diffs.push({ turn: k, ...diff });
       badTurn = k;
-      targetRead = curTargetRead ? [...curTargetRead.entries()] : null;
+      targetRead = targetsWatched ? [...curTargetRead.entries()] : null;
       if (!tolerant) break;
     }
     if (stopAt !== undefined && k >= stopAt) {
-      if (targetRead === null && curTargetRead) targetRead = [...curTargetRead.entries()];
+      if (targetRead === null && targetsWatched) targetRead = [...curTargetRead.entries()];
       break;
     }
   }
