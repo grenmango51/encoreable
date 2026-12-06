@@ -81,7 +81,7 @@ module.exports = [mixedHits, {
   formatid: 'gen9championsvgc2026regmd',
   teams: [
     [
-      { ...sharedDamageTeams[0][0], evs: { hp: 15, atk: 26, spe: 25 } },
+      { ...sharedDamageTeams[0][0], evs: { hp: 14, atk: 26, spe: 26 } },
       ...sharedDamageTeams[0].slice(1),
     ],
     [
@@ -94,6 +94,6 @@ module.exports = [mixedHits, {
   candidates: [],
   // Conkeldurr moves ahead of Metagross. The target's bulk requires more
   // HP and Attack from Conkeldurr than it can spend beside that Speed.
-  excludedSpread: { 'p2:0': { hp: 14, atk: 12, def: 31, spe: 2 } },
-  drawLimit: 8192,
+  excludedSpread: { 'p2:0': { hp: 20, atk: 14, def: 30, spe: 2 } },
+  drawLimit: 4096,
 }];
