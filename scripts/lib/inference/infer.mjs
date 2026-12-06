@@ -34,7 +34,7 @@ import { sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
   BUDGET, FLAT, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
-  orderSpeeds, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
+  orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
 import { orderedNatures, usualSpreads } from './usage.mjs';
 import { SURVIVAL, evidencePass } from './evidence.mjs';
@@ -831,21 +831,40 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   });
 }
 
-const orderKey = o => `${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.turn}|${o.tf}|${o.ts}`;
+const orderKey = o => speedOrderKey(o, true);
 
 function commonOrders(first = [], other = []) {
   if (!first.length || !other.length) return [];
-  const natureKey = tables => Object.keys(tables || {}).sort().map(n => `${n}:${tables[n]}`).join(';');
-  const key = o => `${orderKey(o)}|${natureKey(o.tfByNature)}|${natureKey(o.tsByNature)}`;
-  const proved = new Set(other.map(key));
-  return first.filter(o => proved.has(key(o)));
+  const proved = new Set(other.map(orderKey));
+  return first.filter(o => proved.has(orderKey(o)));
 }
+
+const aliveSub = sub => sub.keys.includes(1) && FLAT.every(x => sub.dom[x].includes(1));
+
+function onlyLiveNature(kn) {
+  let only = null;
+  for (const sub of kn.natures.values()) {
+    if (!aliveSub(sub)) continue;
+    if (only) return null;
+    only = sub;
+  }
+  return only;
+}
+
+const jointSlice = kn => kn && !kn.known ? (kn.natures ? onlyLiveNature(kn) : kn) : null;
+const jointKey = j => `${j.attacker}|${j.stat}|${j.defender}`;
 
 function settleJointSupport(knowledge, joints, orders) {
   const index = indexJoints(joints);
+  const endpoints = new Set(index.flatMap(j => [j.attacker, j.defender]));
+  const hasNatures = [...endpoints].some(id => knowledge.get(id)?.natures);
   let moved = false;
   for (let n = 0; n < 8; n++) {
-    const cut = index.length && applyJoints(knowledge, index, orders);
+    const slices = hasNatures ? new Map([...endpoints].map(id => [id, jointSlice(knowledge.get(id))]).filter(([, slice]) => slice)) : knowledge;
+    const cut = index.length && applyJoints(slices, index, orders);
+    if (cut && hasNatures) {
+      for (const id of slices.keys()) syncKnowledge(knowledge.get(id));
+    }
     const ordered = orderSpeeds(knowledge, orders);
     let budget = false;
     for (const kn of knowledge.values()) budget = tighten(kn) || budget;
@@ -1075,6 +1094,7 @@ async function inferOnce({
   const settleOnce = async (inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient, onePass) => {
     const counts = () => new Map([...knowledge].map(([id, kn]) => [id, spreadsLeft(kn)]));
     let readJoints = null;
+    const natureJoints = wantJoints ? new Map() : null;
     const passOrdersRead = new Map();
     const keepOrders = pass => {
       for (const o of pass.orders || []) passOrdersRead.set(orderKey(o), o);
@@ -1147,7 +1167,7 @@ async function inferOnce({
         let moved = false;
         for (const r of pass.recs) moved = intersectKnowledge(knowledge.get(r.id), r.keys, r.flat, r.ties) || moved;
         if (watch) await report('evidence', before);
-        if (learn) for (const o of pass.orders || []) orders.set(`${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.tf}|${o.ts}`, o);
+        if (learn) for (const o of pass.orders || []) orders.set(speedOrderKey(o), o);
         moved = orderSpeeds(knowledge, [...orders.values(), ...(learn ? [] : (pass.orders || [])), ...keptOrders]) || moved;
         if (watch) await report('orders');
         for (const kn of knowledge.values()) moved = tighten(kn) || moved;
@@ -1161,7 +1181,6 @@ async function inferOnce({
         if (passes === 8 * S) limits.add('evidencePasses');
       }
     } else {
-      const aliveSub = sub => sub.keys.includes(1) && FLAT.every(x => sub.dom[x].includes(1));
       const unionStats = (states) => {
         const out = {};
         for (const s of STAT_IDS) {
@@ -1179,6 +1198,7 @@ async function inferOnce({
       let prevSubMoved = false;
       while (passes < 8 * S) {
         if (passes > 0 && Date.now() >= deadline) { limits.add('deadline'); break; }
+        readJoints = null;
         const before = watch ? cloneKnowledge(knowledge) : null;
         const needRecord = record && !first;
         const preBase = needRecord ? cloneKnowledge(knowledge) : null;
@@ -1192,14 +1212,19 @@ async function inferOnce({
             return [n, { count: sum.spreads, stats: sum.stats }];
           }))];
         })) : null;
-        const basePass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: needRecord, beforeTurn, lenient });
+        const keepBaseLinks = wantJoints && [...knowledge.values()].filter(jointSlice).length > 1;
+        const basePass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepBaseLinks ? 'deferred' : false });
+        if (basePass.readJoints) {
+          readJoints = basePass.readJoints;
+          delete basePass.readJoints;
+        }
         // A nature subpass proves its orders only under that nature.
         keepOrders(basePass);
         passes++;
         work.passes++;
         let baseMoved = false;
         for (const r of basePass.recs) baseMoved = intersectKnowledge(knowledge.get(r.id), r.keys, r.flat, r.ties) || baseMoved;
-        if (learn) for (const o of basePass.orders || []) orders.set(`${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.turn}|${o.tf}|${o.ts}`, o);
+        if (learn) for (const o of basePass.orders || []) orders.set(orderKey(o), o);
         const passOrders = [...orders.values(), ...(learn ? [] : (basePass.orders || [])), ...keptOrders];
         baseMoved = orderSpeeds(knowledge, passOrders) || baseMoved;
         for (const kn of knowledge.values()) baseMoved = tighten(kn) || baseMoved;
@@ -1226,17 +1251,23 @@ async function inferOnce({
             const passKn = new Map(knowledge);
             for (const otherId of activeMulti) {
               if (otherId === id) continue;
-              const otherKn = knowledge.get(otherId);
-              const aliveOthers = [...otherKn.natures.values()].filter(aliveSub);
-              if (aliveOthers.length === 1) passKn.set(otherId, aliveOthers[0]);
+              const only = onlyLiveNature(knowledge.get(otherId));
+              if (only) passKn.set(otherId, only);
             }
             passKn.set(id, seedSub);
-            const subPass = await evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient });
+            // A joint from a conditional reading stands only if the nature it
+            // assumed is forced. Other pinned natures already meet that test.
+            const keepLinks = wantJoints && onlyLiveNature(kn) === sub;
+            const subPass = await evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false });
             work.passes++;
             const r = subPass.recs.find(x => x.id === id);
             if (r) {
               for (const l of r.lent || []) extraLent.get(id)?.add(l);
               if (aliveSub(sub) && intersectKnowledge(sub, r.keys, r.flat, r.ties)) { tighten(sub); subMoved = true; }
+            }
+            for (const j of subPass.readJoints?.() || []) {
+              if (j.attacker !== id && j.defender !== id) continue;
+              if (jointSlice(passKn.get(j.attacker)) && jointSlice(passKn.get(j.defender))) natureJoints.set(jointKey(j), j);
             }
             if (needRecord) byNat.set(n, subPass.events || []);
             for (const c of subPass.checks || []) {
@@ -1421,6 +1452,13 @@ async function inferOnce({
         if (passes === 8 * S) limits.add('evidencePasses');
       }
     }
+    let passJoints = readJoints?.() ?? null;
+    if (wantJoints && multiIds.length) {
+      const live = new Set([...knowledge].filter(([, kn]) => jointSlice(kn)).map(([id]) => id));
+      const links = new Map((passJoints || []).map(j => [jointKey(j), j]));
+      for (const [key, j] of natureJoints) links.set(key, j);
+      passJoints = [...links.values()].filter(j => live.has(j.attacker) && live.has(j.defender));
+    }
     return {
       events: first.events,
       orders: [...passOrdersRead.values()],
@@ -1436,7 +1474,7 @@ async function inferOnce({
       passes,
       reach: first.reach,
       hpOnly: first.hpOnly || 0,
-      joints: readJoints?.() ?? null,
+      joints: passJoints,
     };
   };
 

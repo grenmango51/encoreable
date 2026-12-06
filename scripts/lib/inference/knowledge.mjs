@@ -576,6 +576,22 @@ export function tighten(kn) {
   return moved;
 }
 
+const natureTableKeys = new WeakMap();
+const natureTableKey = tables => {
+  if (!tables) return '';
+  let key = natureTableKeys.get(tables);
+  if (key === undefined) {
+    key = Object.keys(tables).sort().map(n => `${n}:${tables[n]}`).join(';');
+    natureTableKeys.set(tables, key);
+  }
+  return key;
+};
+
+export function speedOrderKey(o, byTurn = false) {
+  const nature = o.tfByNature || o.tsByNature ? `|${natureTableKey(o.tfByNature)}|${natureTableKey(o.tsByNature)}` : '';
+  return `${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.tf}|${o.ts}${nature}${byTurn ? `|${o.turn}` : ''}`;
+}
+
 /**
  * Speed orders kept from earlier rounds, each `{ fast, slow, tf, ts }` as
  * evidence.mjs hands them on: the ids of the Pokemon whose Stat Points the two
@@ -602,7 +618,7 @@ export function orderSpeeds(map, orders) {
   const seenRule = new Set();
   for (const o of orders) {
     if (!o.tf || !o.ts) continue;
-    const rk = `${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.tfByNature || o.tsByNature ? `${o.turn ?? ''}|` : ''}${o.tf}|${o.ts}`;
+    const rk = speedOrderKey(o);
     if (seenRule.has(rk)) continue;
     seenRule.add(rk);
     if (o.fast === o.slow) { self.push(o); continue; }
