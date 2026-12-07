@@ -27,6 +27,7 @@ import { firstDivergence as firstFuzzDivergence } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, Dex, PRNG, Side, Teams, TeamValidator, toID } = require('pokemon-showdown');
+const { BattleActions } = require('pokemon-showdown/dist/sim/battle-actions.js');
 const fixtures = require('../fixtures/false.js');
 const defaultFormat = 'gen9championsvgc2026regmc';
 const playerNames = ['Player 1', 'Player 2'];
@@ -423,7 +424,7 @@ function depthFirst(root, limit, visit, onDecision, loadCount = simulatorLoadCou
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 17;
+export const SAMPLE_AUDIT_REVISION = 18;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -846,9 +847,50 @@ function groupSamples(prng, next, prefer) {
   };
 }
 
+const nativeRandom = Battle.prototype.random;
+const reviewedRandom = sourceHash(nativeRandom) === '088b282a86615b0d564edf086243482c1d081135b65ef824c9555c0dbb89a969';
+const reviewedEffectRolls = [
+  ['selfDrops', 'e8bfb4ceb79d4d513800d5c946284b6f7970701e76e7ea064e071fde8a597f2a'],
+  ['secondaries', '4da45ad7dcac6610c44e386c2e4b50d101351e8c94096dce10b738448fe7475b'],
+].flatMap(([name, hash]) => {
+  const method = BattleActions.prototype[name];
+  return sourceHash(method) === hash ? [[name, method]] : [];
+});
+
+// Each reviewed method uses the roll once, in a less-than comparison.
+// The endpoints cover both possible decisions. Keep the seed's roll first
+// and let Showdown make the comparison, including effects without a chance.
+function groupEffectRolls(prng, battle, next, prefer) {
+  if (!reviewedRandom || battle.random !== nativeRandom) return;
+  const actions = battle.actions;
+  const receiver = {
+    battle: {
+      random(count) {
+        if (battle.prng !== prng || battle.random !== nativeRandom) return battle.random(count);
+        const preferred = prefer?.random(count) ?? 0;
+        const rolls = [...new Set([preferred, 0, count - 1])];
+        return rolls[next(rolls.length, 0)];
+      },
+      get gen() { return battle.gen; },
+      runEvent: (...args) => battle.runEvent(...args),
+    },
+    moveHit: (...args) => actions.moveHit(...args),
+  };
+  // Only random calls in the two reviewed bodies use this receiver. Events
+  // and nested hits run on the real battle and keep all their own draws.
+  for (const [name, method] of reviewedEffectRolls) {
+    if (actions[name] !== method) continue;
+    actions[name] = function (...args) {
+      const current = this === actions && battle.prng === prng && battle.random === nativeRandom;
+      return method.apply(current ? receiver : this, args);
+    };
+  }
+}
+
 function replayDraws(prng, battle, next, prefer) {
   enumerateDraws(prng, battle, next, true, prefer);
   groupSamples(prng, next, prefer);
+  groupEffectRolls(prng, battle, next, prefer);
 }
 
 // A node tries one choice or draw in the current simulator step. The nearest
@@ -1273,6 +1315,60 @@ export function checkOracleCheckpointKey() {
   notEqual(key(new Map([['a', 1], ['b', 2]])), key(new Map([['b', 2], ['a', 1]])));
   const set = { moves: [] };
   notEqual(key([set, set]), key([set, { moves: [] }]));
+}
+
+export function checkOracleEffectRolls() {
+  const battle = new Battle({ formatid: 'gen9championsvgc2026regmd', seed });
+  try {
+    let roll = 0;
+    let branch = 0;
+    let hits = 0;
+    let nested = [];
+    battle.prng.random = count => count === 100 ? roll : count - 1;
+    battle.runEvent = (event, target, source, move, effects) => {
+      nested.push(battle.random(7));
+      return effects;
+    };
+    battle.actions.moveHit = () => {
+      nested.push(battle.random(5));
+      hits++;
+    };
+    const raw = [battle.actions.selfDrops, battle.actions.secondaries];
+    let branches = 0;
+    groupEffectRolls(battle.prng, battle, count => {
+      branches = count;
+      return branch;
+    }, { random: () => 37 });
+    const grouped = [battle.actions.selfDrops, battle.actions.secondaries];
+    for (const [i, method] of raw.entries()) {
+      for (const chance of [undefined, 0, 1, 37, 37.5, 99, 100]) {
+        const effect = { chance, boosts: { atk: -1 } };
+        const data = { self: effect, secondaries: [effect] };
+        const outcome = action => {
+          hits = 0;
+          nested = [];
+          const move = {};
+          action.call(battle.actions, [{}], {}, move, data);
+          return JSON.stringify([hits, nested, move.selfDropped]);
+        };
+        const exhaustive = new Set(Array.from({ length: 100 }, (_, value) => {
+          roll = value;
+          return outcome(method);
+        }));
+        branch = 0;
+        roll = 37;
+        equal(outcome(grouped[i]), outcome(method));
+        equal(branches, 3);
+        const compact = new Set(Array.from({ length: branches }, (_, value) => {
+          branch = value;
+          return outcome(grouped[i]);
+        }));
+        equal(isDeepStrictEqual(compact, exhaustive), true, `${method.name}, chance ${chance}`);
+      }
+    }
+  } finally {
+    battle.destroy();
+  }
 }
 
 export function checkOracleRestore() {

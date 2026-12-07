@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import {
   CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkOracleCheckpointKey, checkOracleChoiceOrder, checkOracleDecisionOrder, checkOracleNodeLimit,
-  checkOracleLateLoadRejection, checkOracleReferenceText, checkOracleRestore,
+  checkOracleEffectRolls, checkOracleLateLoadRejection, checkOracleReferenceText, checkOracleRestore,
   replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -690,6 +690,8 @@ checkStarCutoffs();
 await checkUnshownMoveCategory(championsDex, format.id);
 checkOracleCheckpointKey();
 console.log('PASS: oracle checkpoint keys depend on snapshot values and preserve distinct states.');
+checkOracleEffectRolls();
+console.log('PASS: the oracle covers every outcome of Showdown effect rolls and keeps nested draws.');
 checkOracleRestore();
 console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
 checkOracleNodeLimit();
