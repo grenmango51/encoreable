@@ -179,7 +179,22 @@ function createBattle(fixture, packedTeams, { setupPrng, proveChoices, snapshot 
   return battle;
 }
 
+// Showdown writes references as strings and decodes them without a type
+// marker. A literal can then round-trip as a reference. The decoder strips
+// the first and last characters if either one is a bracket on that end.
+function hasReferenceText(value) {
+  if (typeof value !== 'string') return !!value && typeof value === 'object' && Object.values(value).some(hasReferenceText);
+  const text = value.trim();
+  return (text.startsWith('[') || text.endsWith(']')) && /^[A-Za-z]+(?::.*)?$/s.test(text.slice(1, -1));
+}
+
+function fixtureHasReferenceText(fixture, packedTeams) {
+  return hasReferenceText(fixture.start) || hasReferenceText(fixture.names)
+    || packedTeams.some(team => hasReferenceText(Teams.unpack(team)));
+}
+
 function teamPreviewSnapshot(fixture, packedTeams) {
+  if (fixtureHasReferenceText(fixture, packedTeams)) return null;
   const { channel } = fixture;
   const battle = createBattle(fixture, packedTeams, { setupPrng: () => {} });
   try {
@@ -938,6 +953,8 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   if (!program) return { verdict: 'unresolved', runs: 0, reasons: [unknownInput] };
   const { start, commands } = program;
   const legacy = () => replayLegacy(program, observed, channel, nodeLimit);
+  if (hasReferenceText(start) || commands.some(({ player }) =>
+    player && (hasReferenceText(player) || hasReferenceText(Teams.unpack(player.team))))) return legacy();
   let divergence;
   const recordMismatch = (index, actual) => {
     if (!divergence || index > divergence.index) divergence = { index, expected: observed[index] ?? null, actual: actual ?? null };
@@ -971,7 +988,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
 
 function classify(fixture, packedTeams, observed, prune = true, choices = null) {
   const legacy = () => classifyLegacy(fixture, packedTeams, observed, prune, choices);
-  if (!prune) return legacy();
+  if (!prune || fixtureHasReferenceText(fixture, packedTeams)) return legacy();
   const { id, channel, drawLimit: limit = 512 } = fixture;
   const checked = result => {
     if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') verifySearch(id, result, legacy(), 'oracle');
@@ -1047,6 +1064,26 @@ export function checkOracleRestore() {
     throw new Error(`${fixture.id}: expected a guarded restore with custom rules: ${JSON.stringify(result)}`);
   }
   throws(() => verifySearch(fixture.id, { oracle: 'excluded' }, legacy, 'oracle'), /ambiguous choice \(RedirectTarget\)/);
+}
+
+export function checkOracleReferenceText() {
+  const fixture = { ...fixtures.closedRestore, seed, names: ['[Battle]', 'Player 2'] };
+  const packed = fixture.teams.map(team => Teams.pack(team));
+  const battle = createBattle(fixture, packed);
+  try {
+    const choice = fixture.preview[0];
+    const inputLog = [...battle.inputLog, `>p1 ${choice}`, '>forcewin p1'];
+    if (!battle.p1.activeRequest?.teamPreview || !battle.choose('p1', choice) || !battle.win('p1')) {
+      throw new Error('reference-shaped name: expected a forfeit during team preview');
+    }
+    const observed = channelLines(battle.log, fixture.channel);
+    const result = replayOracle(inputLog, packed, observed, fixture.channel, 512);
+    if (observed.at(-1) !== '|win|[Battle]' || result.verdict !== 'witness') {
+      throw new Error(`reference-shaped name: expected a witness for |win|[Battle]: ${JSON.stringify(result)}`);
+    }
+  } finally {
+    battle.destroy();
+  }
 }
 
 export function ordersAllow(orders, spreads, knowledge) {
