@@ -4356,6 +4356,7 @@ async function reconstructOnce({
   deadline = Infinity,
   recorded = null,
   tally = { plays: 0 },
+  limits = new Set(),
   onProgress = () => {},
 }) {
   const dex = Dex.forFormat(formatid);
@@ -4425,7 +4426,7 @@ async function reconstructOnce({
     id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
     // Every limit that cut a search short somewhere in this rebuild, even one
     // that later got past the turn some other way (`report.limits`).
-    limits: new Set(),
+    limits,
   };
   let backtracks = 0;
   // A backtrack to a die proved to bring the failing turn closer costs a few
@@ -5279,13 +5280,14 @@ async function reconstructOnce({
  */
 export async function reconstructRecorded({ formatid, packedTeams, observed, channel, recorded, maxAttempts }) {
   const tally = { plays: 0, limit: maxAttempts };
+  const limits = new Set();
   try {
-    const built = await reconstructOnce({ formatid, packedTeams, observed, channel, recorded, tally, threads: 1, maxBacktracks: 2 });
+    const built = await reconstructOnce({ formatid, packedTeams, observed, channel, recorded, tally, limits, threads: 1, maxBacktracks: 2 });
     const { complete, stop, limits } = built.report;
     return { inputLog: complete ? built.inputLog : null, attempts: tally.plays, stop, limits };
   } catch (error) {
     return error === attemptLimit
-      ? { inputLog: null, attempts: tally.plays, stop: `rebuild attempt limit (${maxAttempts})`, limits: [] }
+      ? { inputLog: null, attempts: tally.plays, stop: `rebuild attempt limit (${maxAttempts})`, limits: [...limits].sort() }
       : { inputLog: null, attempts: tally.plays, error: error.message || String(error) };
   }
 }
