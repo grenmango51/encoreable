@@ -932,6 +932,7 @@ export function battleDateOf(log, fallback) {
   const lines = Array.isArray(log) ? log : String(log || '').split('\n');
   const first = lines.find(line => /^\|t:\|[1-9]\d{8,}$/.test(line));
   const raw = first ? Number(first.slice(4)) : fallback;
+  if (!raw) return null;
   const date = new Date(typeof raw === 'number' ? raw * 1000 : raw);
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }

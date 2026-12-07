@@ -774,6 +774,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   // furthest first: an item or ability that prints what the replay does not
   // earlier on is not where the rebuild gets past its line.
   let exhausted = false;
+  const hookCount = effect => Object.entries(effect || {}).filter(([name, value]) => name.startsWith('on') && typeof value === 'function').length;
+  const itemHooks = value => {
+    const item = dex.items.get(value);
+    return hookCount(item) + hookCount(item.condition);
+  };
   const select = (s, i, set, field, candidates) => {
     if (candidates.some(value => toID(value) === toID(set[field]))) return {};
     if (!candidates.length) {
@@ -784,7 +789,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     const shares = closedUsageShares(usage, dex, set, field);
     const weight = value => shares?.[toID(value)] || 0;
-    const chosen = candidates.reduce((best, value) => weight(value) > weight(best) ? value : best);
+    // Prefer items with fewer simulator callbacks for the first rebuild.
+    // Everything that survives the cut is still available to the probes.
+    const chosen = candidates.map(value => ({ value, hooks: field === 'item' ? itemHooks(value) : 0 }))
+      .sort((a, b) => a.hooks - b.hooks || weight(b.value) - weight(a.value))[0].value;
     return { [field]: chosen };
   };
   let bestSets = cloneTeamsWithBoxes(currentSets, (s, i, set) => (
