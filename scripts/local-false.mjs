@@ -42,7 +42,7 @@
  * recorded choices. A rebuilt witness must replay exactly in a fresh simulator.
  * After that a simulator tree explores choices and dice. --sample-seed <seed>
  * defaults to 1, --node-limit <n> to 512 tree nodes per sample.
- * --out appends one JSON line per sample. --resume skips matching sample units.
+ * --out appends one JSON line per sample. --resume reuses rows with the requested verification.
  * --shard i/n partitions sample units. --sample-report reads and pools JSONL.
  *
  * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
@@ -363,7 +363,7 @@ function samplePicker(parts) {
   };
 }
 
-async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
+async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verification }) {
   const started = performance.now();
   const { inputLog, observed, formatid, truth, known, inf, recorded } = await inferCase(id, view);
   const { channel } = VIEWS[view];
@@ -451,7 +451,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
       }
     }
     yield {
-      id, view, sample, sampleSeed, nodeLimit, turns, proposals, rejected,
+      id, view, sample, sampleSeed, nodeLimit, verification, turns, proposals, rejected,
       ...(result ?? { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] }),
       inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
       seconds: (performance.now() - start) / 1000,
@@ -732,6 +732,10 @@ if (flag('sample-report')) {
   if (!sampleSeed || sampleSeed.startsWith('--')) throw new Error('--sample-seed needs a value');
   const nodeLimit = Number(arg('node-limit', '512'));
   if (!Number.isSafeInteger(nodeLimit) || nodeLimit < 1) throw new Error('--node-limit needs a positive integer');
+  const verification = {
+    oracle: process.env.ENCOREABLE_VERIFY_ORACLE === '1',
+    choiceLimit: choiceVerificationLimit(),
+  };
   const [shard, shards] = shardOf();
   const previous = resume && outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
   const seen = new Map(previous.map(row => [sampleKey(row), row]));
@@ -746,11 +750,13 @@ if (flag('sample-report')) {
       if ((sample % shards + i % shards) % shards !== shard) continue;
       const row = seen.get(sampleKey({ ...job, sample, sampleSeed }));
       if (row && row.nodeLimit !== nodeLimit) throw new Error('resume requires the original --node-limit');
-      if (row) rows.push(row);
+      const verified = (!verification.oracle || row?.verification?.oracle === true)
+        && (verification.choiceLimit === null || row?.verification?.choiceLimit === verification.choiceLimit);
+      if (row && verified) rows.push(row);
       else indices.push(sample);
     }
     if (!indices.length) continue;
-    for await (const row of sampleCase(job, indices, sampleSeed, nodeLimit)) {
+    for await (const row of sampleCase(job, indices, sampleSeed, { nodeLimit, verification })) {
       rows.push(row);
       if (outPath) fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
     }

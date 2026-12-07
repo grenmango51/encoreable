@@ -387,7 +387,7 @@ export function summarizeChoiceVerification(checks) {
   }
 }
 
-function freshChoiceStep(start, plan, decisions, observed, channel, seed) {
+function freshChoiceStep(start, plan, decisions, observed, channel, seed, { groupedSamples = false } = {}) {
   const trial = new Battle({ ...start, strictChoices: false });
   const originalRandomizer = trial.randomizer;
   const prefer = new PRNG(start.seed);
@@ -403,7 +403,7 @@ function freshChoiceStep(start, plan, decisions, observed, channel, seed) {
       return drawn;
     };
     enumerateDraws(trial.prng, trial, next, true, prefer);
-    groupSamples(trial.prng, next, prefer);
+    if (groupedSamples) groupSamples(trial.prng, next, prefer);
     playChoicePlan(trial, plan, observed, channel, prefer, () => {
       if (at === decisions.length) throw reachedRequest;
       const choices = decisions[at++];
@@ -538,8 +538,8 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, verify) {
         if (at === choices.length) checkPrefix(battle, observed, channel, recordMismatch);
         return take(new NeedDraw(count, preferred));
       };
+      // Use native sampling so parity also checks the snapshot search's grouping.
       enumerateDraws(prng, battle, next, true, prefer);
-      groupSamples(prng, next, prefer);
     };
     let battle;
     try {
@@ -1020,7 +1020,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
       // advance the other side's request before Battle.choose returns.
       const choices = choose((decisions, spend) => {
         const seed = prefer.getSeed();
-        const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed);
+        const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed, { groupedSamples: true });
         return requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, saveSearchState(battle), verify);
       });
       if (!applyJointChoice(battle, choices)) throw diverged;
