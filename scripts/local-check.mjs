@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
-import { checkOracleReferenceText, checkOracleRestore } from './lib/false-oracle.mjs';
+import { checkOracleReferenceText, checkOracleRestore, summarizeChoiceVerification } from './lib/false-oracle.mjs';
 import { execFileSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
@@ -209,19 +209,35 @@ function checkChoiceOmission() {
     };
     const options = { index: 0, fork, spend: () => true };
     const full = ['team [1,2]', 'team [2,1]'];
-    assert.equal(verifySideChoices(battle.p1, null, full, options).status, 'verified');
-    const omitted = verifySideChoices(battle.p1, full[1], full.slice(0, 1), options);
+    const omitted = verifySideChoices(battle.p1, null, full.slice(0, 1), options);
     assert.equal(omitted.status, 'different');
     assert.deepEqual(omitted.missing, [full[1]]);
+    assert.deepEqual(omitted.unexplored, [full[1]]);
+    const hinted = verifySideChoices(battle.p1, full[1], full.slice(0, 1), options);
+    assert.equal(hinted.status, 'different');
+    assert.deepEqual(hinted.unexplored, []);
     const limited = verifySideChoices(battle.p1, null, full, { ...options, spend: () => false });
     assert.equal(limited.status, 'unverified');
     assert.equal(limited.reason, 'choice verification trial limit');
+    const checked = verifySideChoices(battle.p1, null, full, options);
+    assert.equal(checked.status, 'unverified');
+    assert.match(checked.reason, /compound team preview/);
+    assert.equal(battle.choose('p1', 'default, team 21'), true);
+    assert.equal(battle.p1.choice.actions.length, 2 * battle.p1.pickedTeamSize());
   } finally {
     battle.destroy();
   }
 }
 checkChoiceOmission();
-console.log('PASS: the choice verifier catches an omitted team order and reports a limited check.');
+console.log('PASS: the choice verifier catches an omitted team order and reports compound preview and budget gaps.');
+
+const oldChoiceReport = summarizeChoiceVerification([{ status: 'passed', windows: 3, trials: 15, reasons: [] }]);
+assert.equal(oldChoiceReport.status, 'incomplete');
+assert.equal(oldChoiceReport.verified, 0);
+assert.equal(oldChoiceReport.unverified, 3);
+assert.ok(oldChoiceReport.reasons.includes('outdated choice verification report'));
+assert.equal(summarizeChoiceVerification([oldChoiceReport]).unverified, 3);
+console.log('PASS: legacy choice verification reports stay incomplete when pooled.');
 
 // A queue rewrite outside a move would bypass the order reader's move hook.
 // Check the base data and the format's overrides independently on pin changes.

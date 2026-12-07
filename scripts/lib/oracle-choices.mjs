@@ -452,21 +452,36 @@ export function verifySideChoices(side, hint, generated, { index, fork, spend })
   const report = (status, details) => ({ side: side.id, status, trials, ...details });
   try {
     if (side.activeRequest.wait) {
-      return generated.includes(null) ? report('verified') : report('different', { missing: [null] });
+      return generated.includes(null) ? report('verified') : report('different', { missing: [null], unexplored: [null] });
     }
     const seen = new Set(generated);
     const novel = new Map();
+    let hintKey;
     for (const input of referenceChoices(side, hint, input => probe(input, true))) {
       if (seen.has(input)) continue;
       seen.add(input);
       const key = probe(input);
+      if (input === hint && explicitHint(hint)) hintKey = key;
       if (key !== null && !novel.has(key)) novel.set(key, input);
     }
     for (const input of generated) {
       if (!novel.size) break;
       novel.delete(probe(input));
     }
-    return novel.size ? report('different', { missing: [...novel.values()] }) : report('verified');
+    if (novel.size) {
+      const missing = [...novel.values()];
+      // jointChoices also tries an explicit recorded hint even when the
+      // generator did not produce it.
+      novel.delete(hintKey);
+      return report('different', { missing, unexplored: [...novel.values()] });
+    }
+    // Side.choose can split a preview input into multiple commands when
+    // it does not start with 'team '. A later team command can append
+    // another roster; testing single orders does not cover that state.
+    if (side.activeRequest.teamPreview && side.active.length > 1) {
+      return report('unverified', { reason: 'compound team preview inputs not exhaustively checked' });
+    }
+    return report('verified');
   } catch (error) {
     const reason = error === trialLimit ? 'choice verification trial limit'
       : error === drawPending ? 'randomness during choice parsing'

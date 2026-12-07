@@ -362,6 +362,7 @@ class NeedChoice {
 
 const unknownInput = 'unsupported input log command';
 const differentChoice = 'choice generator missed accepted actions';
+export const CHOICE_VERIFICATION_VERSION = 1;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -373,13 +374,23 @@ export function choiceVerificationLimit() {
 export function summarizeChoiceVerification(checks) {
   const reports = checks.filter(Boolean);
   if (!reports.length) return;
-  const requests = reports.flatMap(check => check.requests);
+  const requests = [];
+  let legacyWindows = 0;
+  const reasons = new Set();
+  for (const report of reports) {
+    if (report.version === CHOICE_VERIFICATION_VERSION && Array.isArray(report.requests)) {
+      requests.push(...report.requests);
+      legacyWindows += report.legacyWindows || 0;
+    } else {
+      legacyWindows += report.windows ?? report.requests?.length ?? 0;
+      reasons.add('outdated choice verification report');
+    }
+    for (const reason of report.reasons || []) reasons.add(reason);
+  }
   let verified = 0;
-  let unverified = 0;
+  let unverified = legacyWindows;
   let different = 0;
   let trials = 0;
-  const reasons = new Set();
-  for (const report of reports) for (const reason of report.reasons) reasons.add(reason);
   for (const { sides } of requests) {
     if (sides.some(side => side.status === 'different')) different++;
     else if (sides.every(side => side.status === 'verified')) verified++;
@@ -389,9 +400,12 @@ export function summarizeChoiceVerification(checks) {
       if (side.reason) reasons.add(side.reason);
     }
   }
-  if (!requests.length) reasons.add('no choice requests reached');
+  if (!requests.length && !legacyWindows) reasons.add('no choice requests reached');
   const status = different ? 'different' : unverified || reasons.size ? 'incomplete' : 'verified';
-  return { status, verified, unverified, different, trials, reasons: [...reasons], requests };
+  return {
+    version: CHOICE_VERIFICATION_VERSION, status, verified, unverified, different, trials,
+    reasons: [...reasons], requests, ...(legacyWindows ? { legacyWindows } : {}),
+  };
 }
 
 function recordChoiceVerification(requests, battle, channel, preferred, fork, limit) {
@@ -400,7 +414,6 @@ function recordChoiceVerification(requests, battle, channel, preferred, fork, li
     request: requests.length + 1, turn: battle.turn, kind: battle.requestState, channel,
     at: channelLines(battle.log, channel).length, sides,
   });
-  return sides;
 }
 
 function freshChoiceStep(start, plan, decisions, observed, channel, seed, { groupedSamples = false } = {}) {
@@ -605,7 +618,7 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
       } else {
         choices.pop();
         if (error === unsupported) unknown.add('unsupported draw');
-        else if (error === unknownChoice || error === differentChoice) unknown.add(error);
+        else if (error === unknownChoice) unknown.add(error);
         else if (error !== diverged) throw error;
       }
     } finally {
@@ -919,7 +932,6 @@ function snapshotSearch({
       }
       if (error === unsupported) return { keys, reason: 'unsupported draw' };
       if (error === unknownChoice) return { keys, reason: unknownChoice };
-      if (error === differentChoice) return { keys, reason: differentChoice };
       if (error === unrestorable) return { keys, reason: unknownState };
       throw error;
     } finally {
@@ -1001,10 +1013,15 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   const requests = [];
   const report = result => {
     if (limit === null) return result;
+    // Let both searches finish. An accepted input with no representative
+    // in the actual search can invalidate an exclusion, never a witness.
+    if (result.verdict === 'excluded' && requests.some(({ sides }) => sides.some(side => side.unexplored?.length))) {
+      result = { ...result, verdict: 'unresolved', reasons: [differentChoice] };
+    }
     const reasons = result.verdict === 'unresolved' ? result.reasons : [];
     return {
       ...result,
-      choiceVerification: summarizeChoiceVerification([{ requests, reasons }]),
+      choiceVerification: summarizeChoiceVerification([{ version: CHOICE_VERIFICATION_VERSION, requests, reasons }]),
     };
   };
   const program = replayProgram(inputLog, packedTeams);
@@ -1018,8 +1035,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     return report({ verdict: 'unresolved', runs: 0, reasons: [error] });
   }
   const verify = limit === null ? null : (battle, preferred, fork) => {
-    const sides = recordChoiceVerification(requests, battle, channel, preferred, fork, limit);
-    if (sides.some(side => side.status === 'different')) throw differentChoice;
+    recordChoiceVerification(requests, battle, channel, preferred, fork, limit);
   };
   const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, options);
   if (hasReferenceText(start) || commands.some(({ player }) =>
@@ -1061,7 +1077,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   if (matched) result = { verdict: 'witness', ...work };
   else if (reasons.length || !divergence) result = { verdict: 'unresolved', ...work, reasons: reasons.length ? reasons : [unknownChoice] };
   else result = { verdict: 'excluded', ...work, divergence };
-  if (process.env.ENCOREABLE_VERIFY_ORACLE === '1' && !reasons.includes(differentChoice)) {
+  if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
     verifySearch('recorded replay', result, legacy({ parity: true }), 'verdict');
   }
   return report(result);
@@ -1160,6 +1176,11 @@ export function checkOracleRestore() {
 export function checkOracleReferenceText() {
   const fixture = { ...fixtures.closedRestore, seed, names: ['[Battle]', 'Player 2'] };
   const packed = fixture.teams.map(team => Teams.pack(team));
+  const previewOnly = { ...fixture, turns: [] };
+  const verified = verifyFixtureChoices(previewOnly, packed, play(previewOnly, packed), 64);
+  if (verified.requests.length !== 1 || verified.requests[0].sides.some(side => side.reason !== 'unrestorable choice request')) {
+    throw new Error(`reference-shaped name: expected the verifier to decline snapshot restores: ${JSON.stringify(verified)}`);
+  }
   const battle = createBattle(fixture, packed);
   try {
     const choice = fixture.preview[0];
@@ -1617,13 +1638,13 @@ function fixtureInputLog(fixture, packedTeams) {
   ];
 }
 
-function verifyFixtureChoices(fixture, packedTeams, observed) {
-  const limit = choiceVerificationLimit();
+function verifyFixtureChoices(fixture, packedTeams, observed, limit = choiceVerificationLimit()) {
   if (limit === null) return;
   const requests = [];
+  const canRestore = !fixtureHasReferenceText(fixture, packedTeams);
   const got = play(fixture, packedTeams, {
     checkChoices(battle, preferred) {
-      const saved = saveSearchState(battle);
+      const saved = canRestore ? saveSearchState(battle) : null;
       const seed = battle.prng.getSeed();
       const fork = () => {
         if (!saved) return null;
@@ -1638,7 +1659,7 @@ function verifyFixtureChoices(fixture, packedTeams, observed) {
     },
   });
   if (!got || firstDivergence(observed, got)) throw new Error(`${fixture.id}: the choice verifier did not replay the recorded fixture`);
-  return summarizeChoiceVerification([{ requests, reasons: [] }]);
+  return summarizeChoiceVerification([{ version: CHOICE_VERIFICATION_VERSION, requests }]);
 }
 
 async function probeFuzzFixture(fixture) {
@@ -1689,8 +1710,8 @@ async function probeFuzzFixture(fixture) {
     else {
       const search = replayOracle(inputLog, candidateTeams, observed, channel, fixture.drawLimit ?? 512);
       if (search.choiceVerification) {
-        const { requests, reasons } = search.choiceVerification;
-        checks.push({ reasons, requests: requests.map(request => ({ ...request, changes })) });
+        const { version, requests, reasons } = search.choiceVerification;
+        checks.push({ version, reasons, requests: requests.map(request => ({ ...request, changes })) });
       }
       result = {
         oracle: search.verdict === 'witness' ? 'matched' : search.verdict,

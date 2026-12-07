@@ -67,7 +67,8 @@ import {
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
 import {
-  choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow, replayOracle, summarizeChoiceVerification,
+  CHOICE_VERIFICATION_VERSION, choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow,
+  replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
@@ -548,7 +549,9 @@ async function runOracleFuzz(range, outPath, resume) {
   if (saved && JSON.stringify(saved.oracleFuzz) !== JSON.stringify(options)) {
     throw new Error('--resume requires the original fuzz range, turns, views, shard and choice verification settings');
   }
-  const done = new Map((saved?.cases || []).filter(row => !row.error).map(row => [row.number, row]));
+  const done = new Map((saved?.cases || []).filter(row => !row.error && (verificationLimit === null
+    || views.every(view => row.byView?.[view]?.choiceVerification?.version === CHOICE_VERIFICATION_VERSION)))
+    .map(row => [row.number, row]));
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
   const selectedViews = Object.fromEntries(views.map(view => [view, VIEWS[view]]));
@@ -673,8 +676,17 @@ function reportSamples(samples) {
   for (const row of samples) {
     const key = sampleKey(row);
     const previous = rows.get(key);
-    if (previous && previous.nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits for the same sample`);
-    if (previous && previous.verdict !== row.verdict) throw new Error(`${key}: conflicting results for the same sample`);
+    if (previous) {
+      if (previous.nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits for the same sample`);
+      // A resumed audit can supersede an exclusion after finding a missing
+      // continuation. Keep conflict detection within each verifier version.
+      const currentVersion = row.verification?.choiceVersion ?? 0;
+      const previousVersion = previous.verification?.choiceVersion ?? 0;
+      if (currentVersion < previousVersion) continue;
+      if (currentVersion === previousVersion && previous.verdict !== row.verdict) {
+        throw new Error(`${key}: conflicting results for the same sample`);
+      }
+    }
     rows.set(key, row);
   }
   const groups = new Map();
@@ -746,9 +758,11 @@ if (flag('sample-report')) {
   if (!sampleSeed || sampleSeed.startsWith('--')) throw new Error('--sample-seed needs a value');
   const nodeLimit = Number(arg('node-limit', '512'));
   if (!Number.isSafeInteger(nodeLimit) || nodeLimit < 1) throw new Error('--node-limit needs a positive integer');
+  const choiceLimit = choiceVerificationLimit();
   const verification = {
     oracle: process.env.ENCOREABLE_VERIFY_ORACLE === '1',
-    choiceLimit: choiceVerificationLimit(),
+    choiceLimit,
+    ...(choiceLimit === null ? {} : { choiceVersion: CHOICE_VERIFICATION_VERSION }),
   };
   const [shard, shards] = shardOf();
   const previous = resume && outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
@@ -759,8 +773,10 @@ if (flag('sample-report')) {
     const saved = seen.get(key);
     if (row.nodeLimit !== nodeLimit) continue;
     saved.sameLimit = true;
-    if ((!verification.oracle || row.verification?.oracle === true)
-      && (verification.choiceLimit === null || row.verification?.choiceLimit === verification.choiceLimit)) saved.reusable = row;
+    if ((!verification.oracle || row.verification?.oracle === true) && (choiceLimit === null
+      || (row.verification?.choiceLimit === choiceLimit && row.verification?.choiceVersion === verification.choiceVersion))) {
+      saved.reusable = row;
+    }
   }
   const rows = [];
   const jobs = casesOf(true);
