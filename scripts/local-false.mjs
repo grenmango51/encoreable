@@ -15,9 +15,10 @@
  *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   ENCOREABLE_VERIFY_ORACLE=1 compares snapshot search with replay from the start.
- *   ENCOREABLE_VERIFY_CHOICES=1 checks omitted choices with a fresh simulator and enumerated draws.
- *   ENCOREABLE_VERIFY_CHOICES_LIMIT caps simulator trials per request (default 200000).
- *   Incomplete choice verification is saved separately and exits with status 2 if there was no failure.
+ *   ENCOREABLE_VERIFY_CHOICES=1 checks each side's accepted choices before Showdown commits the turn.
+ *   ENCOREABLE_VERIFY_CHOICES_LIMIT caps parser and preview trials per request (default 200000).
+ *   Incomplete verification exits with status 2 if there was no failure.
+ *   Late module loads are named, counted in oracle reports, and make the command exit 1.
  *   npm run false -- --oracle --fuzz 1-300 --turns 1 --shard 0/8 --out <file>
  *                                        enumerate short Reg M-D games from all three views
  *   Paste emitted entries into module.exports.fuzz in fixtures/false.js and replay with --oracle --only <id>.
@@ -43,7 +44,10 @@
  * After that a simulator tree explores choices and dice. --sample-seed <seed>
  * defaults to 1, --node-limit <n> to 512 tree nodes per sample.
  * --out appends one JSON line per sample. --resume reuses the newest row
- * with the requested verifier settings and node limit.
+ * from a file with matching audit keys and node limits. Use a new --out when the audit key changes.
+ * --sample-report pools the newest fingerprinted revision of each sample when
+ * the audit identities match. Rows without a fingerprint and late-load retries
+ * are counted separately.
  * --shard i/n partitions sample units. --sample-report reads and pools JSONL.
  *
  * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
@@ -59,6 +63,7 @@ import { createRequire } from 'module';
 import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
+import { replayWithLoadCheck, simulatorAuditIdentity, simulatorLoadCount, simulatorLoadReport, startSimulatorAudit } from './lib/oracle-choices.mjs';
 import { reconstruct, reconstructRecorded, sampler } from './lib/reconstruct.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
 import {
@@ -67,7 +72,8 @@ import {
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
 import {
-  choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow, replayOracle, summarizeChoiceVerification,
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow,
+  replayOracle, summarizeChoiceVerification, summarizeParityVerification,
 } from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
@@ -78,6 +84,7 @@ const { BATTLES } = require('./fixtures/benchmark.js');
 const ROOT = process.cwd();
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const REBUILD_ATTEMPTS = 128;
+const FUZZ_AUDIT_REVISION = 4;
 const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
   'p1@p2': { infer: ['p1'], channel: 2 },
@@ -364,11 +371,83 @@ function samplePicker(parts) {
   };
 }
 
+// Links and orders only couple their two endpoints. With known spreads
+// fixed, disconnected components can be sampled independently.
+function proposalComponents(draw, links, orders) {
+  const pending = new Set(draw.keys());
+  const neighbors = new Map([...pending].map(pid => [pid, []]));
+  const attach = (a, b, rule, field) => {
+    neighbors.get(a)?.push({ other: b, rule, field });
+    if (b !== a) neighbors.get(b)?.push({ other: a, rule, field });
+  };
+  for (const link of links) attach(link.attacker, link.defender, link, 'links');
+  for (const order of orders || []) attach(order.fast, order.slow, order, 'orders');
+  const components = [];
+  while (pending.size) {
+    const component = [];
+    // Visit constrained slots first so failed proposals avoid drawing a
+    // full roster. Close each constraint as soon as both ends are assigned.
+    let frontier = pending;
+    while (frontier.size) {
+      const pid = [...frontier].reduce((a, b) => neighbors.get(a).length >= neighbors.get(b).length ? a : b);
+      if (frontier === pending) frontier = new Set();
+      frontier.delete(pid);
+      pending.delete(pid);
+      const step = { pid, roll: draw.get(pid), links: [], orders: [] };
+      component.push(step);
+      for (const { other, rule, field } of neighbors.get(pid)) {
+        if (pending.has(other)) frontier.add(other);
+        else step[field].push(rule);
+      }
+    }
+    components.push(component);
+  }
+  return components;
+}
+
+function drawComponents(components, real, draw, pick, knowledge) {
+  const spreads = new Map([...real].filter(([pid]) => !draw.has(pid)));
+  let fallbackProposals = 0;
+  for (const component of components) {
+    let accepted = false;
+    for (let attempt = 0; attempt < 100_000; attempt++) {
+      fallbackProposals++;
+      accepted = true;
+      for (const { pid, roll, links, orders } of component) {
+        const spread = roll(pick);
+        if (!spread) return { fallbackProposals, reason: 'spread proposal limit' };
+        spreads.set(pid, spread);
+        if (linksAllow(links, spreads) && ordersAllow(orders, spreads, knowledge)) continue;
+        // This partial proposal failed a fully assigned constraint. The
+        // unread draws would have been independent, so skipping them gives
+        // the same uniform distribution conditional on acceptance.
+        accepted = false;
+        break;
+      }
+      if (accepted) break;
+    }
+    if (!accepted) return { fallbackProposals, reason: 'joint proposal limit' };
+  }
+  return { fallbackProposals, sampled: spreads };
+}
+
 async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verification }) {
   const started = performance.now();
-  const { inputLog, observed, formatid, truth, known, inf, recorded } = await inferCase(id, view);
+  const audit = { id, view, sampleSeed, auditRevision: SAMPLE_AUDIT_REVISION, nodeLimit, verification, ...auditIdentity };
+  let setup;
+  try {
+    setup = await inferCase(id, view);
+  } catch (error) {
+    if (simulatorLoadCount()) yield {
+      ...audit, sample: indices[0], previewMode: 'full-after-late-load', ...simulatorLoadReport(),
+      verdict: 'unresolved', runs: 0, reasons: ['late load'], error: error instanceof Error ? error.message : String(error),
+    };
+    throw error;
+  }
+  const { inputLog, observed, formatid, truth, known, inf, recorded } = setup;
   const { channel } = VIEWS[view];
-  const lines = battleLines(observed);
+  const oracleLines = log => battleLines(log, { keepPlayerMetadata: true });
+  const lines = oracleLines(observed);
   const turns = Number(lines.findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0;
   const index = indexJoints(inf.joints || []);
   const real = new Map();
@@ -380,6 +459,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
     if (!known[s]) draw.set(pid, spreadSampler(inf.knowledge.get(pid), spread.nature));
   }
   const inferenceSeconds = (performance.now() - started) / 1000;
+  let components;
   for (const sample of indices) {
     const start = performance.now();
     const pick = samplePicker([id, view, sample, sampleSeed]);
@@ -405,13 +485,31 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
       }
       rejected++;
     }
+    let fallbackProposals;
+    if (!sampled && !result) {
+      // Retain the original proposal stream up to its cap. Every accepted
+      // component is uniform on its own support, independent of the other
+      // components and of the earlier rejected whole-team proposals.
+      components ??= proposalComponents(draw, index, inf.orders);
+      const fallback = drawComponents(components, real, draw, pick, inf.knowledge);
+      fallbackProposals = fallback.fallbackProposals;
+      if (fallback.reason) result = { verdict: 'unresolved', runs: 0, reasons: [fallback.reason] };
+      else {
+        sampled = fallback.sampled;
+        if (!linksAllow(index, sampled) || !ordersAllow(inf.orders, sampled, inf.knowledge)) {
+          throw new Error(`${id} ${view}: component sampler accepted a forbidden spread`);
+        }
+      }
+    }
     let details;
     let rebuildWork;
     if (sampled) {
       const packed = packTeams(truth, sampled);
-      const got = await replayPacked(inputLog, packed);
-      const diff = firstDivergence(lines, battleLines(got?.[channel] || []));
-      if (got && !diff) {
+      const divergenceOf = channels => firstDivergence(lines, oracleLines(channels?.[channel] || []));
+      const replay = (log, changed) => replayWithLoadCheck(() => replayPacked(log, changed), channels => !!channels && !divergenceOf(channels));
+      const trueDice = await replay(inputLog, packed);
+      const diff = divergenceOf(trueDice.output);
+      if (trueDice.matched) {
         result = { verdict: 'witness', runs: 0, witnessSource: 'true-dice' };
       } else if (recorded) {
         const built = await reconstructRecorded({
@@ -422,8 +520,8 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
         if (built.error) rebuildWork.rebuildError = built.error;
         else if (!built.inputLog) Object.assign(rebuildWork, { rebuildStop: built.stop, rebuildLimits: built.limits });
         if (built.inputLog) {
-          const verified = await replayPacked(built.inputLog);
-          if (verified && !firstDivergence(lines, battleLines(verified[channel]))) {
+          const verified = await replay(built.inputLog);
+          if (verified.matched) {
             result = { verdict: 'witness', runs: 0, witnessSource: 'rebuild', witnessInputLog: built.inputLog };
           } else {
             rebuildWork.rebuildVerificationFailed = true;
@@ -451,9 +549,15 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
         }
       }
     }
+    result ??= { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] };
+    if (simulatorLoadCount()) {
+      Object.assign(result, simulatorAuditIdentity(), { previewMode: 'full-after-late-load' });
+      if (result.verdict === 'unresolved' && !result.reasons?.includes('late load')) result.reasons = ['late load', ...(result.reasons || [])];
+    }
     yield {
-      id, view, sample, sampleSeed, nodeLimit, verification, turns, proposals, rejected,
-      ...(result ?? { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] }),
+      ...audit, sample, turns, proposals, rejected,
+      ...(fallbackProposals === undefined ? {} : { fallbackProposals }),
+      ...result, ...simulatorLoadReport(),
       inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
       seconds: (performance.now() - start) / 1000,
       ...(sampled ? { spreads: Object.fromEntries([...draw.keys()].map(pid => [pid, sampled.get(pid)])) } : {}),
@@ -491,17 +595,46 @@ function casesOf(joint = false) {
 function fuzzOutcome(rows) {
   if (rows.some(row => row.counts.soundnessFailure)) return 'soundness failure';
   if (rows.some(row => row.counts.falsePositive)) return 'false positive';
-  if (rows.some(row => row.counts.unresolved || row.reasons.length)) return 'unresolved';
+  if (rows.some(row => row.error || row.counts.unresolved || row.reasons.length)) return 'unresolved';
   return 'clean';
 }
 
-function printChoiceVerification(checks) {
+function printChoiceVerification(checks, scope = '') {
   const result = summarizeChoiceVerification(checks);
   if (!result) return;
-  const { status, passed, incomplete, windows, trials, reasons } = result;
+  const { status, verified, unverified, different, trials, reasons, previewRequests, previewRequestsWithNewOutcomes } = result;
+  const label = scope ? `Choice verification (${scope})` : 'Choice verification';
   const why = reasons.length ? ` (${reasons.join(', ')})` : '';
-  console.log(`Choice verification ${status}, ${passed} passed, ${incomplete} incomplete, ${windows} requests, ${trials} trials${why}`);
-  if (incomplete && process.env.ENCOREABLE_VERIFY_CHOICES === '1') process.exitCode ||= 2;
+  console.log(`${label} ${status}, ${verified} verified, ${unverified} unverified, ${different} different, ${trials} trials${why}`);
+  if (previewRequests) console.log(`Preview composites reached new outcomes in ${previewRequestsWithNewOutcomes} of ${previewRequests} requests`);
+  if (different) process.exitCode = 1;
+  else if (status === 'incomplete' && (scope || process.env.ENCOREABLE_VERIFY_CHOICES === '1')) process.exitCode ||= 2;
+}
+
+function printParityVerification(checks, scope) {
+  const result = summarizeParityVerification(checks);
+  if (!result) return;
+  const { incomplete, reasons } = result;
+  console.log(`Parity verification${scope ? ` (${scope})` : ''} incomplete (${reasons.join(', ')}), ${incomplete} ${incomplete === 1 ? 'check' : 'checks'}`);
+  process.exitCode ||= 2;
+}
+
+function lateLoadReport(rows) {
+  const known = rows.filter(row => Number.isSafeInteger(row.lateLoads));
+  if (!known.length) return 'late module loads unrecorded';
+  const loads = known.reduce((sum, row) => sum + row.lateLoads, 0);
+  const count = `${loads} late module ${loads === 1 ? 'load' : 'loads'}`;
+  return known.length < rows.length ? `${count} (${rows.length - known.length} unrecorded)` : count;
+}
+
+function printChoiceRequests(label, check) {
+  for (const { request, turn, kind, at, sides, changes } of check?.requests || []) {
+    const source = changes ? ` candidate ${JSON.stringify(changes)}` : '';
+    const result = sides.map(({ side, status, reason, missing, preview }) => `${side} ${status}`
+      + (reason ? ` (${reason})` : '') + (missing ? ` missing ${JSON.stringify(missing)}` : '')
+      + (preview?.newOutcomes.length ? ` new preview outcomes ${JSON.stringify(preview.newOutcomes)}` : ''));
+    console.log(`${label}${source} request ${request}, turn ${turn} ${kind}, protocol line ${at + 1}: ${result.join(', ')}`);
+  }
 }
 
 function printFuzzFindings(row) {
@@ -533,12 +666,23 @@ async function runOracleFuzz(range, outPath, resume) {
   if (!Number.isSafeInteger(i) || !Number.isSafeInteger(n) || i >= n) throw new Error('--shard <i>/<n>');
   if (resume && !outPath) throw new Error('--resume requires --out');
   const verificationLimit = choiceVerificationLimit();
-  const options = { range, cap, views, shard, ...(verificationLimit === null ? {} : { verificationLimit }) };
+  const options = {
+    range, cap, views, shard, ...(verificationLimit === null ? {} : { verificationLimit }),
+    ...(process.env.ENCOREABLE_VERIFY_ORACLE === '1' ? { verifyOracle: true } : {}),
+  };
   const saved = resume && fs.existsSync(outPath) ? JSON.parse(fs.readFileSync(outPath, 'utf8')) : null;
+  const marked = (saved?.cases || []).flatMap(row => sampleLoadedLate(row) ? [row] : Object.values(row.byView || {}).filter(sampleLoadedLate));
+  if (marked.length) throw new Error(savedLateLoadMessage(marked));
   if (saved && JSON.stringify(saved.oracleFuzz) !== JSON.stringify(options)) {
-    throw new Error('--resume requires the original fuzz range, turns, views, shard and choice verification settings');
+    throw new Error('--resume requires the original fuzz range, turns, views, shard and verifier settings');
   }
-  const done = new Map((saved?.cases || []).filter(row => !row.error).map(row => [row.number, row]));
+  const compatible = saved?.fuzzAuditRevision === FUZZ_AUDIT_REVISION ? saved.cases || [] : [];
+  const done = new Map(compatible.filter(row => !row.error && row.lateLoads === 0 && views.every(view => {
+    const report = row.byView?.[view];
+    return report?.lateLoads === 0 && !report.error
+      && (verificationLimit === null || report.choiceVerification?.version === CHOICE_VERIFICATION_VERSION);
+  }))
+    .map(row => [row.number, row]));
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
   const selectedViews = Object.fromEntries(views.map(view => [view, VIEWS[view]]));
@@ -548,37 +692,47 @@ async function runOracleFuzz(range, outPath, resume) {
     let row = done.get(number);
     if (!row) {
       const started = Date.now();
-      teams ||= fuzzTeams().teams;
       try {
-        const played = await playFuzz(fuzzRecipe(number, teams, cap));
-        const byView = await fuzzOracleBattle(id, played, selectedViews);
-        row = { id, number, outcome: fuzzOutcome(Object.values(byView)), byView };
+        const result = await fuzzOracleBattle(id, () => {
+          teams ||= fuzzTeams().teams;
+          return playFuzz(fuzzRecipe(number, teams, cap));
+        }, selectedViews);
+        row = { id, number, ...result, outcome: result.error || result.lateLoads ? 'unresolved' : fuzzOutcome(Object.values(result.byView)) };
       } catch (error) {
-        row = { id, number, outcome: 'unresolved', error: error.message };
-        console.error(`${id} ERROR ${error.stack}`);
+        row = { id, number, outcome: 'unresolved', ...simulatorLoadReport(), error: error.message };
       }
       row.seconds = (Date.now() - started) / 1000;
       if (outPath) {
         // Include resumed rows yet to be visited if the run is interrupted.
         done.set(row.number, row);
-        fs.writeFileSync(`${outPath}.tmp`, JSON.stringify({ oracleFuzz: options, cases: [...done.values()] }, null, 2));
+        fs.writeFileSync(`${outPath}.tmp`, JSON.stringify({ oracleFuzz: options, fuzzAuditRevision: FUZZ_AUDIT_REVISION, cases: [...done.values()] }, null, 2));
         fs.renameSync(`${outPath}.tmp`, outPath);
       }
     }
     rows.push(row);
-    const counts = Object.values(row.byView || {}).map(v => v.counts);
+    const reports = Object.values(row.byView || {});
+    const counts = reports.map(v => v.counts);
     const sum = key => counts.reduce((total, c) => total + c[key], 0);
     const info = `${id} ${row.outcome} ${row.seconds.toFixed(2)}s, ${sum('matched')} matches kept, ${sum('rejected')} rejected, `
-      + `${sum('falsePositive')} false positives, ${sum('soundnessFailure')} soundness failures, ${sum('unresolved')} unresolved probes`;
+      + `${sum('falsePositive')} false positives, ${sum('soundnessFailure')} soundness failures, ${sum('unresolved')} unresolved probes, `
+      + lateLoadReport([row]);
     console.log(info);
-    for (const view of Object.values(row.byView || {})) printFuzzFindings(view);
+    if (row.error) console.error(`${id} ERROR ${row.error}`);
+    for (const [view, report] of Object.entries(row.byView || {})) {
+      if (report.error) console.error(`${id} ${view} ERROR ${report.error}`);
+      printFuzzFindings(report);
+      printChoiceRequests(`${id} ${view}`, report.choiceVerification);
+      printParityVerification([report.parityVerification], `${id} ${view}`);
+    }
+    if (simulatorLoadCount()) break;
   }
   const count = outcome => rows.filter(row => row.outcome === outcome).length;
   const average = rows.reduce((total, row) => total + row.seconds, 0) / (rows.length || 1);
   console.log(`Oracle fuzz total: ${rows.length} battles, ${count('clean')} clean, ${count('false positive')} false positive, `
-    + `${count('soundness failure')} soundness failure, ${count('unresolved')} unresolved, ${average.toFixed(2)}s/battle`);
+    + `${count('soundness failure')} soundness failure, ${count('unresolved')} unresolved, ${average.toFixed(2)}s/battle, `
+    + lateLoadReport(rows));
   printChoiceVerification(rows.flatMap(row => Object.values(row.byView || {}).map(view => view.choiceVerification)));
-  if (count('soundness failure') || rows.some(row => row.error)) process.exitCode = 1;
+  if (count('soundness failure') || rows.some(row => row.error || Object.values(row.byView || {}).some(report => report.error))) process.exitCode = 1;
 }
 
 const outPath = arg('out');
@@ -605,6 +759,7 @@ const sampleMode = flag('joint-samples') || flag('sample-report');
 if (sampleMode && (oracle || rebuild || (flag('joint-samples') && flag('sample-report')))) {
   throw new Error('choose one of --joint-samples, --sample-report, --oracle or --rebuild');
 }
+const auditIdentity = oracle || flag('joint-samples') ? startSimulatorAudit() : null;
 const jobs = oracle || sampleMode ? [] : casesOf();
 let cases = [];
 if (!oracle && !sampleMode && resume && outPath && fs.existsSync(outPath)) {
@@ -623,7 +778,12 @@ const sampleKey = ({ id, view, sample, sampleSeed }) => JSON.stringify([id, view
 function readSamples(file) {
   return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => {
     const row = JSON.parse(line);
+    row.auditRevision ??= 0;
     if (!row.id || !VIEWS[row.view] || !Number.isSafeInteger(row.sample) || !row.sampleSeed
+      || !Number.isSafeInteger(row.auditRevision) || row.auditRevision < 0
+      || (row.auditRevision >= 2 && ((row.simulatorFingerprint !== null
+        && (typeof row.simulatorFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(row.simulatorFingerprint)))
+        || !['reviewed', 'full', 'full-after-late-load'].includes(row.previewMode)))
       || !['witness', 'excluded', 'unresolved'].includes(row.verdict)) throw new Error(`${file}: expected a sample record`);
     return row;
   });
@@ -655,14 +815,71 @@ function upper95(excluded, resolved, alpha = 0.05) {
   return high;
 }
 
-function reportSamples(samples) {
+function sampleVerifierVersion(row) {
+  return row.verification?.choiceVersion ?? row.choiceVerification?.version ?? 0;
+}
+
+function sampleVerifierSettings(row) {
+  return [row.verification?.oracle ?? false, row.verification?.choiceLimit ?? null];
+}
+
+function sampleAuditKey(row) {
+  return JSON.stringify([row.auditRevision, row.simulatorFingerprint, row.previewMode,
+    ...sampleVerifierSettings(row), sampleVerifierVersion(row)]);
+}
+
+const sampleLoadedLate = row => row.lateLoads > 0 || row.lateModules?.length > 0 || row.previewMode === 'full-after-late-load';
+const poolableSample = row => row.simulatorFingerprint && !sampleLoadedLate(row);
+
+function savedLateLoadMessage(rows) {
+  const modules = new Set(rows.flatMap(row => row.lateModules || []));
+  return `Saved audit rejected (${lateLoadReport(rows)})${modules.size ? `: ${[...modules].join(', ')}` : ' (module names unrecorded)'}`;
+}
+
+function latestSamples(samples) {
   const rows = new Map();
   for (const row of samples) {
     const key = sampleKey(row);
     const previous = rows.get(key);
-    if (previous && previous.nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits for the same sample`);
-    if (previous && previous.verdict !== row.verdict) throw new Error(`${key}: conflicting results for the same sample`);
+    if (!previous || previous.auditRevision < row.auditRevision
+      || (previous.auditRevision === row.auditRevision && sampleVerifierVersion(previous) < sampleVerifierVersion(row))) {
+      rows.set(key, row);
+    }
+  }
+  for (const row of samples) {
+    const key = sampleKey(row);
+    const previous = rows.get(key);
+    if (previous.auditRevision !== row.auditRevision) continue;
+    if (previous.simulatorFingerprint !== row.simulatorFingerprint || previous.previewMode !== row.previewMode) {
+      throw new Error(`${key}: mixed simulator fingerprints or preview modes`);
+    }
+    if (sampleVerifierVersion(previous) !== sampleVerifierVersion(row)) continue;
+    if (sampleAuditKey(previous) !== sampleAuditKey(row)) throw new Error(`${key}: mixed verifier settings for the same sample`);
+    if (previous.nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits for the same sample`);
+    if (previous.verdict !== row.verdict) throw new Error(`${key}: conflicting results for the same sample`);
     rows.set(key, row);
+  }
+  return rows;
+}
+
+function reportSamples(samples) {
+  const unknown = [];
+  const lateLoads = [];
+  const ordinary = [];
+  for (const row of samples) {
+    if (sampleLoadedLate(row)) lateLoads.push(row);
+    else if (!row.simulatorFingerprint) unknown.push(row);
+    else ordinary.push(row);
+  }
+  if (lateLoads.length) {
+    process.exitCode = 1;
+    if (flag('sample-report')) console.error(savedLateLoadMessage(lateLoads));
+    console.log(`Rows after a late module load  ${lateLoadReport(lateLoads)}`);
+  }
+  if (simulatorLoadCount()) return;
+  const rows = latestSamples(ordinary);
+  if (new Set([...rows.values()].map(sampleAuditKey)).size > 1) {
+    throw new Error('pooled bounds require matching audit revisions, simulator fingerprints, preview modes and verifier settings');
   }
   const groups = new Map();
   for (const row of rows.values()) {
@@ -674,7 +891,7 @@ function reportSamples(samples) {
     groups.get(key).push(row);
   }
   const percent = (n, d) => d ? `${(100 * n / d).toFixed(2)}%` : 'n/a';
-  const print = (name, batch) => {
+  const print = (name, batch, pooled = true) => {
     const counts = { witness: 0, excluded: 0, unresolved: 0 };
     const reasons = new Map();
     let proposals = 0;
@@ -689,13 +906,18 @@ function reportSamples(samples) {
       seconds += row.seconds;
       for (const reason of row.reasons || []) reasons.set(reason, (reasons.get(reason) || 0) + 1);
     }
+    const verdicts = `${counts.witness} witnesses, ${counts.excluded} excluded, ${counts.unresolved} unresolved`;
+    if (!pooled) {
+      console.log(`${name}  ${verdicts}, ${lateLoadReport(batch)}`);
+      return;
+    }
     const resolved = counts.witness + counts.excluded;
     const n = batch.length;
     const upper = upper95(counts.excluded, resolved);
-    console.log(`${name}  ${counts.witness} witnesses, ${counts.excluded} excluded, ${counts.unresolved} unresolved (${percent(counts.unresolved, n)})  `
+    console.log(`${name}  ${verdicts} (${percent(counts.unresolved, n)})  `
       + `joint rejection ${rejected}/${proposals} (${percent(rejected, proposals)})  `
       + `excluded among resolved ${percent(counts.excluded, resolved)}, one-sided 95% CP upper ${upper === null ? 'n/a' : percent(Math.ceil(upper * 10_000), 10_000)}  `
-      + `${n ? (nodes / n).toFixed(1) : 0} nodes/sample, ${(n ? seconds / n : 0).toFixed(3)}s/sample after inference`);
+      + `${n ? (nodes / n).toFixed(1) : 0} nodes/sample, ${(n ? seconds / n : 0).toFixed(3)}s/sample after inference, ${lateLoadReport(batch)}`);
     if (reasons.size) console.log(`  unresolved limits  ${[...reasons].map(([reason, count]) => `${reason} ${count}`).join(', ')}`);
   };
   for (const [name, batch] of groups) {
@@ -705,8 +927,18 @@ function reportSamples(samples) {
         + `true-dice divergence ${JSON.stringify(row.trueDiceAt)}  changes ${JSON.stringify(row.changes)}`);
     }
   }
-  print('Total', [...rows.values()]);
-  printChoiceVerification([...rows.values()].map(row => row.choiceVerification));
+  if (rows.size) print('Total', [...rows.values()]);
+  // Count each chosen verdict once, but keep the diagnostics from every
+  // matching audit of that sample.
+  const diagnostics = ordinary.filter(row => sampleAuditKey(row) === sampleAuditKey(rows.get(sampleKey(row))));
+  printChoiceVerification(diagnostics.map(row => row.choiceVerification));
+  printParityVerification(diagnostics.map(row => row.parityVerification));
+  if (unknown.length) {
+    const name = 'Rows without a simulator fingerprint';
+    print(name, unknown, false);
+    printChoiceVerification(unknown.map(row => row.choiceVerification), name.toLowerCase());
+    printParityVerification(unknown.map(row => row.parityVerification), name.toLowerCase());
+  }
   if (groups.size > 1) {
     // Pooled counts weight a case by how many of its samples resolved, so the
     // pooled bound above is descriptive only. The rate averaged over cases and
@@ -733,40 +965,54 @@ if (flag('sample-report')) {
   if (!sampleSeed || sampleSeed.startsWith('--')) throw new Error('--sample-seed needs a value');
   const nodeLimit = Number(arg('node-limit', '512'));
   if (!Number.isSafeInteger(nodeLimit) || nodeLimit < 1) throw new Error('--node-limit needs a positive integer');
+  const choiceLimit = choiceVerificationLimit();
   const verification = {
     oracle: process.env.ENCOREABLE_VERIFY_ORACLE === '1',
-    choiceLimit: choiceVerificationLimit(),
+    choiceLimit,
+    ...(choiceLimit === null ? {} : { choiceVersion: CHOICE_VERIFICATION_VERSION }),
   };
   const [shard, shards] = shardOf();
-  const previous = resume && outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
-  const seen = new Map();
-  for (const row of previous) {
-    const key = sampleKey(row);
-    if (!seen.has(key)) seen.set(key, { sameLimit: false, reusable: null });
-    const saved = seen.get(key);
-    if (row.nodeLimit !== nodeLimit) continue;
-    saved.sameLimit = true;
-    if ((!verification.oracle || row.verification?.oracle === true)
-      && (verification.choiceLimit === null || row.verification?.choiceLimit === verification.choiceLimit)) saved.reusable = row;
-  }
-  const rows = [];
+  const previous = outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
+  const marked = previous.filter(sampleLoadedLate);
+  if (marked.length) throw new Error(savedLateLoadMessage(marked));
+  const active = { auditRevision: SAMPLE_AUDIT_REVISION, ...auditIdentity, verification };
+  const auditKey = sampleAuditKey(active);
+  const settings = JSON.stringify(sampleVerifierSettings(active));
   const jobs = casesOf(true);
   if (!jobs.length) throw new Error('no matching benchmark cases');
+  const selectedCases = new Set(jobs.map(job => `${job.id} ${job.view}`));
+  for (const row of previous) {
+    if (selectedCases.has(`${row.id} ${row.view}`) && row.nodeLimit !== nodeLimit) {
+      throw new Error(`${row.id} ${row.view}: sample output requires the original --node-limit (${row.nodeLimit}). Start a new --out file.`);
+    }
+    if (JSON.stringify(sampleVerifierSettings(row)) !== settings) {
+      throw new Error('sample output requires the original oracle parity and choice verifier trial limit. Start a new --out file.');
+    }
+    if (sampleAuditKey(row) !== auditKey) {
+      throw new Error('sample output has a different audit key. Start a new --out file.');
+    }
+  }
+  const savedPool = latestSamples(previous.filter(poolableSample));
+  const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
-  for (const [i, job] of jobs.entries()) {
+  sampling: for (const [i, job] of jobs.entries()) {
     const indices = [];
     for (let offset = 0; offset < count; offset++) {
       const sample = first + offset;
       if ((sample % shards + i % shards) % shards !== shard) continue;
-      const saved = seen.get(sampleKey({ ...job, sample, sampleSeed }));
-      if (saved && !saved.sameLimit) throw new Error('resume requires the original --node-limit');
-      if (saved?.reusable) rows.push(saved.reusable);
+      const saved = resume && savedPool.get(sampleKey({ ...job, sample, sampleSeed }));
+      if (saved) rows.push(saved);
       else indices.push(sample);
     }
     if (!indices.length) continue;
     for await (const row of sampleCase(job, indices, sampleSeed, { nodeLimit, verification })) {
+      if (poolableSample(row) && sampleAuditKey(row) !== auditKey) {
+        throw new Error('sample audit identity changed during the run. Start a new --out file.');
+      }
       rows.push(row);
       if (outPath) fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
+      // Let a setup failure propagate after its marked row has been persisted.
+      if (sampleLoadedLate(row) && row.error === undefined) break sampling;
     }
   }
   reportSamples(rows);
@@ -786,10 +1032,12 @@ if (flag('sample-report')) {
   };
   for await (const row of closedOracleCases({ only: selection('only'), views: selection('views'), audit })) {
     cases.push(row);
+    printChoiceRequests(`${row.id} ${row.view}`, row.choiceVerification);
+    printParityVerification([row.parityVerification], `${row.id} ${row.view}`);
     const { soundnessErrors, falsePositives, unresolved, checked, runs, matched, rejected, seconds, inferenceMs } = row;
     console.log(`${row.id} ${row.view}: ${checked} teams, ${runs} runs, ${matched} matches kept, ${rejected} rejected, `
       + `${soundnessErrors.length} soundness failures, ${falsePositives.length} false positives, ${unresolved.length} unresolved, `
-      + `${seconds.toFixed(2)} s (inference ${(inferenceMs / 1000).toFixed(2)} s)`);
+      + `${lateLoadReport([row])}, ${seconds.toFixed(2)} s (inference ${(inferenceMs / 1000).toFixed(2)} s)`);
     if (row.outsideUsageCut.length) console.log(`  outside usage cut: ${row.outsideUsageCut.join(', ')} (truth), ${row.outsideUsageLosses.length} matches dropped`);
     if (!row.complete) console.log(`  inference stopped at ${row.stop}`);
     for (const probe of soundnessErrors) console.error(`  SOUNDNESS FAILURE ${JSON.stringify(probe)}`);
@@ -803,13 +1051,14 @@ if (flag('sample-report')) {
     const reasons = new Map();
     for (const { reason } of unresolved) reasons.set(reason, (reasons.get(reason) || 0) + 1);
     for (const [why, count] of reasons) console.log(`  ${count} unresolved (${why})`);
-    if (soundnessErrors.length) process.exitCode = 1;
+    if (row.plantedRegression) console.error(`${row.id} ${row.view}: planted team did not match`);
+    if (row.plantedRegression || soundnessErrors.length) process.exitCode = 1;
     save();
   }
   if (!cases.length) throw new Error('no matching closed oracle fixture views');
   const total = field => cases.reduce((sum, row) => sum + row[field].length, 0);
   console.log(`Closed oracle total: ${cases.length} fixture views, ${cases.reduce((sum, row) => sum + row.checked, 0)} teams, `
-    + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved`);
+    + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved, ${lateLoadReport(cases)}`);
   printChoiceVerification(cases.map(row => row.choiceVerification));
 } else if (oracle) {
   const only = arg('only');
@@ -819,20 +1068,25 @@ if (flag('sample-report')) {
   }
   if (only) for await (const row of fuzzOracleFixtures(new Set(only.split(',')))) {
     cases.push(row);
+    printChoiceRequests(row.id, row.choiceVerification);
+    printParityVerification([row.parityVerification], row.id);
     const outcome = fuzzOutcome([row]);
-    console.log(`${row.id} ${outcome}, ${row.runs} simulator runs`);
+    console.log(`${row.id} ${outcome}, ${row.runs} simulator runs, ${lateLoadReport([row])}`);
     printFuzzFindings(row);
-    if (outcome === 'soundness failure') process.exitCode = 1;
+    if (row.error) console.error(`${row.id} ERROR ${row.error}`);
+    if (row.error || outcome === 'soundness failure') process.exitCode = 1;
     save();
   }
-  for await (const row of oracleFuzz ? [] : oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
+  for await (const row of oracleFuzz || simulatorLoadCount() ? [] : oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
     cases.push(row);
+    printChoiceRequests(row.id, row.choiceVerification);
+    printParityVerification([row.parityVerification], row.id);
     const count = (oracle, kept) => row.played.filter(p => p.oracle === oracle && p.kept === kept).length;
     const unresolved = row.played.filter(p => p.oracle === 'unresolved').length;
     const missed = count('matched', false);
     console.log(`${row.id}: ${count('matched', true)} matches kept, ${missed} lost, `
       + `${count('excluded', true)} exclusions still kept, ${count('excluded', false)} rejected, `
-      + `${unresolved} unresolved, inference CPU ${row.inferenceCpuMs} ms`);
+      + `${unresolved} unresolved, ${lateLoadReport([row])}, inference CPU ${row.inferenceCpuMs} ms`);
     if (row.projection) console.log(`${row.id}: projected defender checked against ${row.projection.checked} legal Attack and Special Attack allocations`);
     for (const exclusion of row.exclusions) {
       console.log(`${row.id}: marginal ${JSON.stringify(exclusion.changes)} checked against ${exclusion.checked} partner allocations, ${exclusion.oracle}`);
@@ -841,6 +1095,10 @@ if (flag('sample-report')) {
     if (row.parity) {
       const { checked, prunedRuns, unprunedRuns } = row.parity;
       console.log(`${row.id}: ${checked} identical verdicts, ${prunedRuns} pruned runs, ${unprunedRuns} unpruned runs`);
+      if (row.parity.reasons?.length) {
+        const { reasons } = row.parity;
+        printParityVerification([{ status: 'incomplete', incomplete: reasons.length, reasons }], `${row.id} without draw pruning`);
+      }
     }
     if (row.audit) {
       const { checked, runs, matched, rejected, soundnessErrors, falsePositives, unresolved: pending } = row.audit;
@@ -852,12 +1110,13 @@ if (flag('sample-report')) {
       if (soundnessErrors.length) process.exitCode = 1;
     }
     if (!row.complete) console.error(`${row.id}: inference did not complete (${row.stop})`);
+    if (row.plantedRegression) console.error(`${row.id}: expected the planted team to replay and remain possible`);
     if (row.projectionRegression) console.error(`${row.id}: expected a simulator exclusion that survives with links off`);
     if (row.jointMatchRegression) console.error(`${row.id}: expected both changed spreads to match together`);
     if (row.cutoffRegression) console.error(`${row.id}: expected the link only for a fully verified replay`);
     if (row.excludedPairRegression) console.error(`${row.id}: expected an exclusion proved only by the tested link`);
     if (row.excludedSpreadRegression) console.error(`${row.id}: expected a simulator exclusion to be absent from the inferred spreads`);
-    if (!row.complete || row.played[0].oracle !== 'matched' || missed || row.projectionRegression || row.jointMatchRegression
+    if (!row.complete || row.plantedRegression || missed || row.projectionRegression || row.jointMatchRegression
       || row.cutoffRegression || row.excludedPairRegression || row.excludedSpreadRegression) process.exitCode = 1;
     save();
   }
@@ -868,7 +1127,7 @@ if (flag('sample-report')) {
     const total = field => sweeps.reduce((sum, sweep) => sum + sweep[field].length, 0);
     const checked = sweeps.reduce((sum, sweep) => sum + sweep.checked, 0);
     console.log(`Audit total: ${sweeps.length} fixtures, ${checked} teams, ${total('falsePositives')} false positives, `
-      + `${total('soundnessErrors')} soundness errors, ${total('unresolved')} unresolved`);
+      + `${total('soundnessErrors')} soundness errors, ${total('unresolved')} unresolved, ${lateLoadReport(cases.filter(row => row.audit))}`);
   }
 } else {
   for (const job of jobs) {

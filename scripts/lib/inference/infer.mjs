@@ -111,7 +111,7 @@ function locate(segment, diff) {
   const raw = [];
   for (const [r, l] of segment.entries()) {
     const [kept] = battleLines([l]);
-    if (kept === undefined || kept.split('|')[1] === 'player') continue;
+    if (kept === undefined) continue;
     hard.push(kept);
     raw.push(r);
   }
@@ -393,8 +393,8 @@ function reachOf(rawLog, observed, channel, lenient = false) {
   const want = splitTurns(observed.filter(l => typeof l === 'string'));
   const got = splitTurns(view.map(l => (l.startsWith('|t:|') ? '|t:|' : l)));
   for (let t = 0; t < want.length; t++) {
-    const a = battleLines(want[t]).filter(l => l.split('|')[1] !== 'player');
-    const b = battleLines(got[t] || []).filter(l => l.split('|')[1] !== 'player');
+    const a = battleLines(want[t]);
+    const b = battleLines(got[t] || []);
     for (let k = 0; k < Math.max(a.length, b.length); k++) {
       if (a[k] !== b[k] && !(lenient && a[k] && b[k] && sameButHp(a[k], b[k]))) {
         return { turn: t, index: k, expected: a[k], actual: b[k] };
@@ -1791,7 +1791,7 @@ async function inferOnce({
     for (let k = 0; k < wantTurns.length; k++) {
       const soft = (line) => {
         const tag = String(line).split('|')[1];
-        return tag === 'player' || (k === 0 && SOFT_PRETURN.has(tag));
+        return k === 0 && SOFT_PRETURN.has(tag);
       };
       const a = battleLines(wantTurns[k]).filter(l => !soft(l));
       const b = battleLines(gotTurns[k] || []).filter(l => !soft(l));

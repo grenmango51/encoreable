@@ -106,12 +106,8 @@ export async function verifyBranch({ original, turn, playedFile }) {
 
   // 3. offline re-simulation matches the room
   const run = await resimulate(playedInput);
-  // `|player|` lines are dropped on both sides: taking a slot emits one into the
-  // room log wherever the join happened, so their position is a fact about when
-  // the operator clicked, not about the battle.
-  const mechanics = log => battleLines(log).filter(l => !l.startsWith('|player|'));
-  const recorded = mechanics(played.log || '');
-  const replayed = mechanics(run.log);
+  const recorded = battleLines(played.log || '');
+  const replayed = battleLines(run.log);
   const div = recorded.length ? firstDivergence(recorded, replayed) : null;
   const replayOk = recorded.length > 0 && !div && !run.errors.length;
 
