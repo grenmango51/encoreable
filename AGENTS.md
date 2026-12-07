@@ -89,7 +89,7 @@ next ones; Gen 9 VGC is not planned).
 | Command | What it does |
 |---|---|
 | `npm run check` | Checks the loopback binding, format loading, queued action kinds, damage-star cutoffs, the oracle's reviewed Showdown request and parser sources, and the oracle's custom-rule and reference-shaped-name regressions. Checks that a hit with an unshown move category keeps the real spread. About 10 s |
-| `npm run replay` | The determinism proof: play the fixture (or `--from <log.json>`), re-simulate, diff, and render a replay page. Showdown serializes choices before the round-trip comparison. Any failed check exits nonzero. `--force` with `--at` and `--seed` replays with named dice forced |
+| `npm run replay` | The determinism proof: play the fixture (or `--from <log.json>`), re-simulate, diff, and render a replay page. Showdown serializes choices before the round-trip comparison. Any failed check exits nonzero. `--force` with `--at` and `--seed` replays with named dice forced, checking the accepted prefix when a continuation is rejected |
 | `npm run live -- --at <turn>` | Restore a recording at a turn, playable from both sides in two windows |
 | `npm run battle` | Record a new battle in two windows |
 | `npm run reconstruct` | Rebuild an input log from a saved replay: `--from <replay> --teams <key> --infer p1\|p2\|both`, with `--sheets closed` to withhold the sheet and `--certify`/`--outside` to prove range ends. `--all --rung s1\|s2\|s3` runs over `recordings/local/`; `--saved` runs over the owner's saved games |

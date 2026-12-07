@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'fs';
+import { tmpdir } from 'node:os';
 import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
@@ -44,6 +45,20 @@ for (const passed of [true, false]) {
 
 assert.deepEqual(inputLogChoiceShape('>p1 team 1234\n>p2 move 1 2\n>rng at 2 3\n>reseed seed\n'),
   ['>p1 ', '>p2 ', '>rng at 2 3', '>reseed seed']);
+
+// A fatal error must exit even if a fixture connection keeps Node alive.
+const replayCwd = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-replay-check-'));
+try {
+  fs.writeFileSync(path.join(replayCwd, 'replays'), '');
+  const preload = `data:text/javascript,${encodeURIComponent('setInterval(() => {}, 60_000);')}`;
+  const result = spawnSync(process.execPath, ['--import', preload, path.join(__dirname, 'local-replay.mjs')], {
+    cwd: replayCwd, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.status, 1, result.error?.message || result.stderr);
+  assert.match(result.stderr, /FAILED: EEXIST/);
+} finally {
+  fs.rmSync(replayCwd, { recursive: true, force: true });
+}
 
 /**
  * The kinds of action the simulator queues, read off its own source: the keys

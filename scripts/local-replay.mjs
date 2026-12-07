@@ -175,7 +175,7 @@ async function waitForNewLog(since, timeoutMs = 15000) {
 // -------------------------------------------------------------- re-simulation
 
 function sameReplay(a, b) {
-  return !a.errors.length && !b.errors.length && a.inputLog === b.inputLog
+  return !b.errors.length && a.inputLog === b.inputLog
     && !firstDivergence(battleLines(a.debugLog), battleLines(b.debugLog));
 }
 
@@ -368,8 +368,8 @@ async function main() {
     const built = await buildControlled(inputLog, turn, forces, {
       seed: opt('--seed'),
     });
-    const base = await replayControlled(built.baseline);
-    const ctrl = await replayControlled(built.controlled);
+    const base = await replayControlled(built.baseline, { stopAtRejection: true });
+    const ctrl = await replayControlled(built.controlled, { stopAtRejection: true });
     const r = ctrl.rng;
 
     console.log('\n================ RNG CONTROL ================\n');
@@ -379,15 +379,19 @@ async function main() {
     console.log(`  baseline ${verdict(base)} through turn ${base.turns}   ` +
       `controlled ${verdict(ctrl)} through turn ${ctrl.turns}`);
 
+    for (const [label, run] of [['baseline', base], ['controlled', ctrl]]) {
+      if (!run.errors.length) continue;
+      console.log(`  ${label} stopped at: ${run.rejected}`);
+      for (const error of run.errors) console.log(`         ${error}`);
+    }
     console.log();
-    reportCheck(!base.errors.length && !ctrl.errors.length, 'both replays accepted every command');
-    for (const error of [...base.errors, ...ctrl.errors]) console.log(`         ${error}`);
     reportCheck(r.reseeds > 0 && r.drawsSinceReseed > 0,
       `control survived the reseed (${r.reseeds} reseed(s), ${r.drawsSinceReseed} draws after the last one)`);
     reportCheck(r.forced > 0, 'at least one draw was actually substituted');
 
     const back = await replayControlled(ctrl.inputLog + '\n');
-    reportCheck(sameReplay(ctrl, back), 'the controlled battle replays byte-identically ' +
+    reportCheck(sameReplay(ctrl, back) && back.rng?.forced === r.forced,
+      'the accepted controlled input and protocol reproduce ' +
       `(re-forced ${back.rng ? back.rng.forced : 0} draws)`);
 
     if (r.notes.length) {
@@ -447,6 +451,6 @@ async function main() {
 if (import.meta.main) {
   main().catch((err) => {
     console.error(`\nFAILED: ${err.message}`);
-    process.exitCode = 1;
+    process.exit(1);
   });
 }
