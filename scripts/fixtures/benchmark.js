@@ -29,8 +29,9 @@ const QUICK = new Set([
   'mimic:gen9championsvgc2026regmdbo3-2723496050',
 ]);
 
+const TRANSFORM_PROBE = 'recordings/local/probes/gen9championsvgc2026regmd-901.log.json';
 const CLOSED = new Set([
-  'recordings/local/probes/gen9championsvgc2026regmd-901.log.json',
+  TRANSFORM_PROBE,
   'mimic:gen9championsvgc2026regmdbo3-2723324884',
   'mimic:gen9championsvgc2026regmdbo3-2723148976',
   'mimic:gen9championsvgc2026regmdbo3-2723572696',
@@ -41,7 +42,7 @@ const CLOSED = new Set([
 const CLOSED_QUICK = new Set(['fuzz:102 p1@p2/closed']);
 
 const RECORDINGS = [
-  'recordings/local/probes/gen9championsvgc2026regmd-901.log.json', // a Transform copy flinched with its source's unseen +1 move queued, the source Mega Evolving after the copy
+  TRANSFORM_PROBE, // a Transform copy flinched with its source's unseen +1 move queued, the source Mega Evolving after the copy
   'recordings/local/branched/gen9championsvgc2026regmb-144.log.json',
   'recordings/local/branched/gen9championsvgc2026regmb-145.log.json',
   'recordings/local/branched/gen9championsvgc2026regmb-199.log.json',
@@ -318,6 +319,10 @@ const SWEPT = [
   'mimic:gen9championsvgc2026regmcbo3-2712822452', // 2026-11-12: a locked Electro Shot whose charge turn's dice change with its target
 ];
 
+// Include explicitly graded synthetic battles outside the benchmark list.
+const gradeBattleDate = id => id === TRANSFORM_PROBE ? '2026-12-06'
+  : /^(?:fuzz|mimic):/.test(id) ? '2026-12-07' : null;
+
 const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...PLANTED, ...SWEPT].map(id => ({
   id,
   quick: QUICK.has(id),
@@ -325,4 +330,4 @@ const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...PLANTED, ...S
   closedQuick: [...CLOSED_QUICK].filter(key => key.startsWith(`${id} `)).map(key => key.slice(id.length + 1)),
 }));
 
-module.exports = { BATTLES };
+module.exports = { BATTLES, gradeBattleDate };

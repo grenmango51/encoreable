@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { click, connect, declineConsent, launchChrome } from './harness.mjs';
-import { inferSpreads, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
+import { certifyRanges, inferSpreads, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
 import {
   STAT_IDS, containsSpread, fullEvs, intersectKnowledge, maskKeys, packKnowledge, pinKnowledge, unpackKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
@@ -15,16 +15,15 @@ const require = createRequire(import.meta.url);
 const { BattleStream, Teams, TeamValidator } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const { TEAM_SETS } = require('../../scripts/fixtures/teams.js');
+const { pickup } = require('../../scripts/fixtures/item-gains.js');
 
-async function checkIllusion() {
-  const formatid = 'gen9championsvgc2026regmd';
-  const playerNames = ['Open', 'Hidden'];
-  const teams = [Teams.import(TEAM_SETS.alt.p1), Teams.import(TEAM_SETS.alt.p2)];
-  const mon = (species, ability, item = '') => ({
-    species, ability, item, moves: ['Protect'], nature: 'Hardy', evs: fullEvs({}), level: 50,
-  });
-  teams[1].splice(0, 3,
-    mon('Zoroark', 'Illusion'), mon('Scizor', 'Technician'), mon('Persian-Alola', 'Technician', 'Air Balloon'));
+const playerNamesForCheck = ['Open', 'Hidden'];
+const checkMon = (species, ability, item = '') => ({
+  species, ability, item, moves: ['Protect'], nature: 'Hardy', evs: fullEvs({}), level: 50,
+});
+const checkTeams = () => [Teams.import(TEAM_SETS.alt.p1), Teams.import(TEAM_SETS.alt.p2)];
+
+async function previewBattle(formatid, teams, orders) {
   const packed = teams.map(team => {
     assert.equal(TeamValidator.get(formatid).validateTeam(team), null);
     return Teams.pack(team);
@@ -32,12 +31,29 @@ async function checkIllusion() {
   const stream = new BattleStream({ keepAlive: true });
   for (const line of [
     `>start ${JSON.stringify({ formatid, seed: [1, 2, 3, 4] })}`,
-    ...packed.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: playerNames[i], team })}`),
-    '>p1 team 1342', '>p2 team 3241', '>forcelose p1',
+    ...packed.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: playerNamesForCheck[i], team })}`),
+    ...orders.map((order, i) => `>p${i + 1} team ${order}`),
+    '>forcelose p1',
   ]) await stream.write(line);
   assert(stream.battle.ended);
-  const observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [0])[0]);
+  const views = extractChannelMessages(stream.battle.log.join('\n'), [0, 1]);
   stream.destroy();
+  return [battleLines(views[0]), battleLines(views[1])];
+}
+
+async function checkLegacyCertification(result, options) {
+  assert(result.complete);
+  assert(itemClauseProblems(options.formatid, result.sets[1])?.length);
+  const certificate = await certifyRanges(result, { ...options, maxProbes: 0 });
+  assert(Object.values(certificate).some(stats => Object.values(stats).some(range => range.min || range.max)));
+}
+
+async function checkIllusion() {
+  const formatid = 'gen9championsvgc2026regmd';
+  const teams = checkTeams();
+  teams[1].splice(0, 3,
+    checkMon('Zoroark', 'Illusion'), checkMon('Scizor', 'Technician'), checkMon('Persian-Alola', 'Technician', 'Air Balloon'));
+  const [observed, playerLog] = await previewBattle(formatid, teams, ['1342', '3241']);
 
   const read = setsFromLog(observed, 'p2', formatid, { standIn: true }).sets;
   for (const i of [0, 2]) {
@@ -47,7 +63,7 @@ async function checkIllusion() {
   const pinned = { ...teams[1][2], name: read[2].name };
   read[2] = pinned;
   const options = {
-    formatid, playerNames, sets: [teams[0], read], known: [true, false], observed, channel: 0,
+    formatid, playerNames: playerNamesForCheck, sets: [teams[0], read], known: [true, false], observed, channel: 0,
     pin: { id: 'p2:2', evs: pinned.evs }, threads: 1,
   };
   const witness = await inferSpreads(options);
@@ -58,15 +74,83 @@ async function checkIllusion() {
 
   // A settled item must survive hypothesis preparation, but it cannot certify an illegal team.
   const conflicting = read.map((set, i) => i === 0 ? { ...set, boxes: { ...set.boxes, item: 'read' } } : set);
-  const invalid = await inferSpreads({ ...options, sets: [teams[0], conflicting], readings: false });
-  assert(invalid.built.report.complete, 'The simulator alone can replay the illegal team');
-  assert.equal(invalid.complete, false);
-  assert.equal(invalid.stop, 'item-clause');
+  for (const view of [{}, { channel: 1, observed: playerLog, pin: null }]) {
+    const illegal = { ...options, ...view, sets: [teams[0], conflicting], readings: false };
+    const invalid = await inferSpreads(illegal);
+    assert(invalid.built.report.complete, 'The simulator alone can replay the illegal team');
+    assert.equal(invalid.complete, false);
+    assert.equal(invalid.stop, 'item-clause');
+    if (illegal.channel === 1) assert.deepEqual(await certifyRanges(invalid, { ...illegal, outside: true }), {});
+  }
   console.log('  [PASS] the closed-sheet Illusion pin drops the conflicting guess and refuses an Item Clause violation');
+
+  assert(!observed.some(line => line.startsWith('|showteam|')));
+  const sets = [1, 2].map(n => setsFromLog(observed, `p${n}`, formatid, { standIn: true }).sets);
+  const spectatorOptions = {
+    formatid, playerNames: playerNamesForCheck, sets, known: [false, false], observed,
+    channel: 0, battleDate: '2026-12-07', threads: 1,
+  };
+  const spectator = await inferSpreads(spectatorOptions);
+  // The result at 229ca81. The duplicate assumption comes from the unsettled Illusion.
+  assert.equal(spectator.complete, true);
+  assert.equal(spectator.stop, 'complete');
+  assert.deepEqual(spectator.sets[1].map(set => set.item), ['Air Balloon', '', 'Air Balloon', '', '', '']);
+  assert.deepEqual(spectator.pokemon.map(p => p.spreads), Array(12).fill(2869926885));
+  assert.equal(spectator.work.events, 10121);
+  await checkLegacyCertification(spectator, spectatorOptions);
+  console.log('  [PASS] a no-sheet spectator replay preserves the base equipment, spread counts, work and certification');
+}
+
+async function checkOtherFormat() {
+  const formatid = 'gen9vgc2025regi';
+  const teams = structuredClone(pickup.teams);
+  teams[1].splice(0, 3,
+    checkMon('Zoroark', 'Illusion'), checkMon('Scizor', 'Technician'), checkMon('Persian-Alola', 'Technician', 'Air Balloon'));
+  for (const set of teams[1].slice(0, 3)) set.evs.hp = 1;
+  const [, observed] = await previewBattle(formatid, teams, ['1342', '3241']);
+  const read = setsFromLog(observed, 'p2', formatid, { standIn: true, channel: 1 }).sets;
+  const options = {
+    formatid, playerNames: playerNamesForCheck, sets: [teams[0], read], known: [true, false],
+    observed, channel: 1, battleDate: '2026-12-07', threads: 1,
+  };
+  const result = await inferSpreads(options);
+  assert.deepEqual(result.sets[1].map(set => set.item), ['Air Balloon', '', 'Air Balloon', '', '', '']);
+  await checkLegacyCertification(result, options);
+  console.log('  [PASS] a dated non-Champions player view preserves the no-sheet Illusion scaffold and certification');
+}
+
+async function checkEquipmentCut() {
+  const formatid = 'gen9championsvgc2026regmc';
+  const teams = checkTeams();
+  teams[0][1].ability = 'Frisk';
+  teams[1][1].item = 'Banettite';
+  teams[1][5] = checkMon('Banette', 'Frisk');
+  const [, observed] = await previewBattle(formatid, teams, ['2134', '2134']);
+  const read = setsFromLog(observed, 'p2', formatid, { standIn: true, channel: 1 }).sets;
+  assert.equal(read[1].item, 'Banettite');
+  assert.equal(read[1].boxes.item, 'read');
+  assert.equal(read[5].boxes.item, 'assumed');
+  const options = {
+    formatid, playerNames: playerNamesForCheck, sets: [teams[0], read], known: [true, false],
+    observed, channel: 1, battleDate: '2026-12-07', threads: 1,
+  };
+  const result = await inferSpreads(options);
+  assert(result.built.report.complete, 'The itemless benched Banette stand-in can replay the log');
+  assert.equal(result.complete, false);
+  assert.equal(result.stop, 'equipment-cut');
+  // An unsuccessful first search can stop at an earlier limit, before it
+  // reaches the completion check. It uses the same excluded equipment.
+  const stopped = { ...result, stop: 'probes' };
+  assert.deepEqual(await certifyRanges(stopped, {
+    ...options, outside: true, onProgress: () => assert.fail('an excluded assignment reached a range probe'),
+  }), {});
+  console.log('  [PASS] matching the log with a benched stand-in outside the equipment cut is partial');
 }
 
 export async function run({ root, dist, headful, screenshotDir }) {
   await checkIllusion();
+  await checkOtherFormat();
+  await checkEquipmentCut();
   const dir = path.join(root, 'recordings/showdown/full-sheets');
   const name = fs.readdirSync(dir).find(f => /hoaianhgianlan \(1\)\.html$/.test(f));
   const file = path.join(dir, name);

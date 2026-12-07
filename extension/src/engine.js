@@ -423,11 +423,11 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         readOffLog[i] = !supplied(i) && !source.sheets?.[i];
         if (supplied(i)) return Teams.unpack(packedTeams[i]);
         if (source.sheets?.[i]) return withLogIdentity(setsFromSheet(source.sheets[i]), observed, `p${i + 1}`, source.formatid);
-        return setsFromLog(observed, `p${i + 1}`, source.formatid, { standIn: true }).sets;
+        return setsFromLog(observed, `p${i + 1}`, source.formatid, { standIn: true, channel }).sets;
       });
       inferenceSource = {
         formatid: source.formatid, sets, known: [supplied(0), supplied(1)], playerNames: source.players,
-        observed, channel, sampleSeed,
+        observed, channel, sampleSeed, battleDate: source.battleDate, usageFormat: source.usageFormat,
       };
       inference = await inferSpreads({ ...inferenceSource, maxProbes, threads, deadline: started + INFER_MS });
       built = inference.built;
@@ -445,11 +445,12 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
     const replayed = await resimulateViews(built.inputLog);
     const selfConsistent = battleLines(replayed.omniscient).join('\n') === battleLines(built.log).join('\n');
     const r = built.report;
+    const complete = inference?.complete ?? r.complete;
     const [p1team, p2team] = unpackTeams(packedTeams);
     const teamEvidence = packedTeams.map((packed, i) => {
       if (supplied(i)) return Teams.unpack(packed);
       if (source.sheets?.[i]) return setsFromSheet(source.sheets[i]);
-      const read = setsFromLog(observed, `p${i + 1}`, source.formatid);
+      const read = setsFromLog(observed, `p${i + 1}`, source.formatid, { channel });
       return read.sets.map((set, j) => ({
         ...set, nature: null,
         moves: set.moves.filter(m => !read.boxes[j].assumedMoves?.includes(m)),
@@ -458,11 +459,11 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
       }));
     });
     return {
-      ok: r.complete && selfConsistent,
+      ok: complete && selfConsistent,
       selfConsistent,
       seconds,
       report: {
-        complete: r.complete, turns: r.turns, verifiedThroughTurn: r.verifiedThroughTurn, winner: r.winner,
+        complete, turns: r.turns, verifiedThroughTurn: r.verifiedThroughTurn, winner: r.winner,
         forcedDraws: r.forcedDraws, drawsSeen: r.drawsSeen, variantsUsed: r.variantsUsed, backtracks: r.backtracks,
         notes: r.notes, diffs: r.diffs.slice(0, 3),
       },
@@ -472,7 +473,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         reconstructedFrom: input.name || name,
         rung: 's4',
         verifiedThroughTurn: r.verifiedThroughTurn,
-        complete: r.complete,
+        complete,
         sampleSeed,
         winner: r.winner,
         seed: built.seed,
@@ -487,6 +488,8 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         inputLog: built.inputLog,
         log: built.log,
         format: source.formatid,
+        battleDate: source.battleDate,
+        usageFormat: source.usageFormat,
         timestamp: new Date().toISOString(),
       },
     };

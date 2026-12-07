@@ -12,6 +12,9 @@
  *   npm run score -- --tier full --queue <dir>   the cases handed to the shared queue's dispatcher: runs of any commit wait
  *                                           in one line, each case going out as a thread frees up, and the records come back here
  *                                           disconnecting stops the wait; create cancel in the printed run directory to cancel
+ *   --submit-only                            publish a queued score or audit and print its runs/<id> or background/<id>
+ *   --queue-status runs/<id>,background/<id> report progress for existing runs in one request
+ *   --collect runs/<id>                      grade a completed submit-only score in its original checkout
  *   node scripts/local-score.mjs --queue <dir> --reattach runs/<id>   stream an existing run's JSONL through done
  *                                           use background/<id> for an audit
  *   npm run score -- --dispatch <dir> --hosts @<file> --remote 'ssh {host} ... {commit}' --prepare '... {commit}'
@@ -66,7 +69,8 @@
  *             no sheet, the real set must be kept whole: the real spread
  *             under the real nature, an ability or item read off the log the
  *             real one, and every real move the log showed the Pokemon choose
- *             itself on its set (`closedMissed`)
+ *             itself on its set (`closedMissed`). A spread lost with an
+ *             unshown item or ability below the usage cut is counted separately.
  *   PASS      the rebuild reproduces the whole log
  *   GAVE UP   it does not, and a search limit left something untried
  *   NO MATCH  it does not, and no such limit was hit
@@ -107,11 +111,11 @@ import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines } from './lib/protocol.mjs';
 import { benchmarkCases, VIEWS } from './lib/score-views.mjs';
-import { loadSource, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, chosenMovesMissing, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
-import { USAGE_FILE, mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
-import { likelySpreads, usualSpreads } from './lib/inference/usage.mjs';
+import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
+import { closedUsageFor, closedUsageShares, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { candidateNatures, fullEvs } from './lib/inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
 import { spareThreads } from './lib/speculate.mjs';
@@ -119,7 +123,7 @@ import { spareThreads } from './lib/speculate.mjs';
 const require = createRequire(import.meta.url);
 const { BattleStream, Dex, Teams, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
-const { BATTLES } = require('./fixtures/benchmark.js');
+const { BATTLES, gradeBattleDate } = require('./fixtures/benchmark.js');
 const { GAMES: PROBLEMS } = require('./fixtures/problems.js');
 
 const ROOT = process.cwd();
@@ -168,10 +172,8 @@ function poolPrint() {
  * plants other spreads in every mimic battle.
  */
 function usagePrint() {
-  const file = path.join(ROOT, USAGE_FILE);
-  // The content, not the bytes: a Windows checkout ends its lines differently.
-  return fs.existsSync(file)
-    ? crypto.createHash('sha256').update(JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8')))).digest('hex').slice(0, 16) : null;
+  const usage = usageSpreads();
+  return usage && crypto.createHash('sha256').update(JSON.stringify(usage)).digest('hex').slice(0, 16);
 }
 
 /**
@@ -182,12 +184,13 @@ function usagePrint() {
  * either way it is a battle the real teams played, which is all a grade needs.
  */
 async function battleOf(id, mimicDir = null) {
+  const fixtureDate = gradeBattleDate(id);
   if (id.startsWith('fuzz:')) {
     fuzzPool ||= fuzzTeams().teams;
     const played = await playFuzz(fuzzRecipe(Number(id.slice(5)), fuzzPool, FUZZ_TURNS));
     const replayed = await replayInputLog(played.inputLog);
     const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
-    return { inputLog: played.inputLog, replayed, same, asSaved: null };
+    return { inputLog: played.inputLog, replayed, same, asSaved: null, battleDate: fixtureDate };
   }
   if (id.startsWith('mimic:')) {
     const name = `${id.slice('mimic:'.length)}.json`;
@@ -198,7 +201,7 @@ async function battleOf(id, mimicDir = null) {
     const played = await playMimic(recipe);
     const replayed = await replayInputLog(played.inputLog);
     const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
-    return { inputLog: played.inputLog, replayed, same, asSaved: null };
+    return { inputLog: played.inputLog, replayed, same, asSaved: null, battleDate: fixtureDate, usageFormat: id.slice(6).replace(/-\d+$/, '') };
   }
   const data = JSON.parse(fs.readFileSync(path.join(ROOT, id), 'utf8'));
   const inputLog = Array.isArray(data.inputLog) ? data.inputLog : String(data.inputLog || '').split('\n');
@@ -206,7 +209,8 @@ async function battleOf(id, mimicDir = null) {
   const saved = Array.isArray(data.log) ? data.log : String(data.log || '').split('\n');
   const lines = l => battleLines(l).join('\n');
   const asSaved = !data.log || lines(replayed.omniscient) === lines(saved);
-  return { inputLog, replayed, same: true, asSaved };
+  const battleDate = fixtureDate || (id.includes('/scripted/') ? null : battleDateOf(saved, data.timestamp));
+  return { inputLog, replayed, same: true, asSaved, battleDate };
 }
 
 // Every spread there is: at most 32 in a stat, at most 66 in all.
@@ -259,59 +263,15 @@ function closedMissed(lines, side, team, i, read, dex, asRead = read) {
   // claiming an item or ability no line ever printed.
   if (asRead.boxes?.ability === 'read' && toID(asRead.ability) !== toID(real.ability)) out.push(`ability ${real.ability}`);
   if (asRead.boxes?.item === 'read' && toID(asRead.item) !== toID(real.item)) out.push(`item ${real.item || 'none'}`);
-  const sp = dex.species.get(real.species);
-  const names = new Set([real.name, real.species, sp.name, sp.baseSpecies].filter(Boolean));
-  const realMoves = new Set((real.moves || []).map(m => toID(m)));
-  const have = new Set([...(read.moves || []), ...(asRead.moves || [])].map(m => toID(m)));
-  const transformed = new Set();
-  // The moves shown in each position since its last switch-in, with the name
-  // each was shown under, kept until it leaves or a `|replace|` names who
-  // showed them.
-  const pending = new Map();
-  const missing = new Set();
-  const settle = (pos, by = null) => {
-    for (const { name, move } of pending.get(pos) || []) if (names.has(by ?? name)) missing.add(move);
-    pending.delete(pos);
-  };
-  for (const line of lines) {
-    const p = String(line).split('|');
-    const who = String(p[2] || '');
-    if (!who.startsWith(side)) continue;
-    const pos = who.slice(0, 3);
-    const name = who.split(': ').slice(1).join(': ');
-    if (p[1] === 'switch' || p[1] === 'drag') { settle(pos); transformed.delete(pos); }
-    if (p[1] === 'replace') settle(pos, name);
-    if (p[1] === '-transform') transformed.add(pos);
-    if (p[1] === 'swap') {
-      const from = 'abcd'.indexOf(String(p[2] || '')[2]);
-      const to = Number(p[3]);
-      if (from >= 0 && to >= 0) {
-        const a = `${side}${'abcd'[from]}`, b = `${side}${'abcd'[to]}`;
-        const pa = pending.get(a), pb = pending.get(b);
-        if (pb === undefined) pending.delete(a); else pending.set(a, pb);
-        if (pa === undefined) pending.delete(b); else pending.set(b, pa);
-        const ta = transformed.has(a), tb = transformed.has(b);
-        if (tb) transformed.add(a); else transformed.delete(a);
-        if (ta) transformed.add(b); else transformed.delete(b);
-      }
-    }
-    const shown = p[1] === 'move' ? p[3] : p[1] === 'cant' && p[4] && !/^ability: /.test(p[3] || '') ? p[4] : null;
-    if (!shown || transformed.has(pos)) continue;
-    const from = /\|\[from\]\s*([^|]*)/.exec(line)?.[1] || '';
-    if (from && from !== 'lockedmove') continue;
-    const move = toID(shown);
-    if (move === 'struggle' || !realMoves.has(move) || have.has(move)) continue;
-    if (!pending.has(pos)) pending.set(pos, []);
-    pending.get(pos).push({ name, move: dex.moves.get(move).name });
-  }
-  for (const pos of [...pending.keys()]) settle(pos);
-  for (const m of missing) out.push(`move ${m}`);
-  return out;
+  return out.concat(chosenMovesMissing(lines, side, real, read, dex, asRead).map(move => `move ${move}`));
 }
+
 /** One battle from one view, graded. */
 // The shortcuts `--verify` can check the slow way in a fleet run, by the name
 // of their switch (`ENCOREABLE_VERIFY_<NAME>`): those read when they are asked.
 const VERIFIABLE = ['hidden', 'probes'];
+
+const realRemoved = p => !!p.misread?.length || (!p.kept && !p.outsideUsageCut?.length);
 
 async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [] } = {}) {
   const started = Date.now();
@@ -324,7 +284,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
   const base = { id, view };
   try {
     const { infer, channel, closed } = VIEWS[view];
-    const { inputLog, replayed, same, asSaved } = await battleOf(id, mimicDir);
+    const { inputLog, replayed, same, asSaved, battleDate, usageFormat } = await battleOf(id, mimicDir);
     if (!same) return { ...base, result: 'CRASH', error: 'the input log does not replay the battle', seconds: 0 };
     // The battle the case plays, as a hash: a change to the fuzz generator, the
     // mimic replay, a recording or the pin can play another battle under the
@@ -334,6 +294,12 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     base.battle = crypto.createHash('sha256').update(fingerprintLines.join('\n')).digest('hex').slice(0, 16);
     const start = inputLog.find(l => l.startsWith('>start '));
     const formatid = JSON.parse(start.slice(start.indexOf('{'))).formatid;
+    const snapshot = closed ? closedUsageFor(formatid, battleDate, usageFormat) : null;
+    if (closed) Object.assign(base, {
+      usageMonth: snapshot?.month ?? null,
+      usageFormat: snapshot?.format ?? null,
+      usageFormatFallback: snapshot?.formatFallback ?? false,
+    });
     const players = [];
     for (const line of inputLog) {
       const m = /^>player (p[12]) /.exec(line);
@@ -345,7 +311,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     // With closed sheets the inferred side is what its log shows, in team
     // preview order, which is the team's: everything else is assumed.
     const sets = truth.map((team, s) => (known[s] ? team
-      : closed ? setsFromLog(replayed.channels[channel], `p${s + 1}`, formatid, { standIn: true }).sets
+      : closed ? setsFromLog(replayed.channels[channel], `p${s + 1}`, formatid, { standIn: true, channel }).sets
         : team.map(set => ({ ...set, evs: { ...zero } }))));
     if (closed) {
       const base = species => Dex.forFormat(formatid).species.get(species).baseSpecies;
@@ -360,7 +326,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const natures = closed ? candidateNatures(dex) : null;
     const inf = await inferSpreads({
       formatid, sets, known, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel,
-      sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel,
+      sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel, battleDate, usageFormat,
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
       ...(trace ? { onProgress: m => process.stderr.write(`[${id} ${view}] ${m}\n`) } : {}),
     });
@@ -406,8 +372,11 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       // be real - its own read for items and abilities, either reading for
       // moves, one of which a forced disguise can rewrite.
       const misread = closed ? closedMissed(replayed.channels[channel], `p${s + 1}`, truth[s], i, (inf.sets || sets)[s][i], dex, sets[s][i]) : [];
+      const fields = ['item', 'ability'];
+      const outsideUsageCut = closed ? outsideUsageFields(snapshot, dex, sets[s][i], truth[s][i]) : [];
       pokemon.push({
         id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && !misread.length, spreads: p.spreads,
+        ...(closed ? { usageData: fields.filter(field => closedUsageShares(snapshot, dex, sets[s][i], field)), outsideUsageCut } : {}),
         ...(misread.length ? { misread } : {}),
         // The spread the rebuild used: when the rebuild reproduces the log, it is
         // a spread the log allows, so it must have survived too.
@@ -436,7 +405,8 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const drawn = certify > 0 && Number.parseInt(crypto.createHash('sha256').update(`certify ${id} ${view}`).digest('hex').slice(0, 8), 16) % certify === 0;
     if (drawn && inf.complete) {
       const proof = await certifyRanges(inf, {
-        formatid, sets, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel, sampleSeed: 1, threads: 1, outside: true,
+        formatid, sets, known, battleDate, usageFormat, playerNames: players.map(p => p.name),
+        observed: replayed.channels[channel], channel, sampleSeed: 1, threads: 1, outside: true,
       });
       const ends = Object.values(proof).flatMap(stats => Object.values(stats).flatMap(c => [c.min, c.max]));
       certified = {
@@ -459,7 +429,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       if (!linksAllow(linked, team(set => set.evs))) rejectedTeam = 'real';
       else if (inf.complete && !linksAllow(linked, team((set, s, i) => known[s] ? set.evs : inf.picks[s][i]))) rejectedTeam = 'rebuilt';
     }
-    const sound = !rejectedTeam && pokemon.every(p => p.kept)
+    const sound = !rejectedTeam && !pokemon.some(realRemoved)
       && (!inf.complete || pokemon.every(p => p.witness)) && !certified?.outside.length;
     // The closed search's own 'searches' marks readings left untried, so it
     // tells a give-up there even though the open search's does not.
@@ -1033,6 +1003,7 @@ const QUEUE_POLL_MS = 2_000;
 const WORKER_START_MS = 15_000;
 // A severed SSH connection may not deliver EOF promptly.
 const BACKGROUND_LEASE_MS = 4 * QUEUE_POLL_MS;
+const WORKER_DRAIN_MS = BACKGROUND_LEASE_MS + 2 * QUEUE_POLL_MS;
 // A dispatcher with no run and no machine left this long ends.
 const QUEUE_IDLE_MS = 600_000;
 // Machines serving at once per host: one winding down, one starting.
@@ -1208,13 +1179,12 @@ function serveBackground(threads) {
  */
 async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
   const me = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint() };
-  if (me.dirty !== false || !me.commit) throw new Error('--queue: the machines run the commit, and this checkout has changes it does not name');
   const at = new Map(cases.map((c, i) => [keyOf(c), i]));
   const out = new Array(cases.length);
   let done = 0;
   const started = Date.now();
-  const spec = { ...me, job, cases: cases.map(c => ({ id: c.id, view: c.view, cost: cost(c) })) };
-  await submitQueue(qdir, 'runs', spec, record => {
+  const dir = publishScore(qdir, me, job, cases, cost);
+  await followQueue(qdir, dir, record => {
     const i = at.get(keyOf(record));
     if (i === undefined || out[i]) return;
     out[i] = record;
@@ -1224,15 +1194,58 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
   return Array.from(out, (r, i) => r || { ...cases[i], result: 'CRASH', error: 'the queue ended the run without it' });
 }
 
-function submitQueue(qdir, lane, spec, onRecord, complete) {
+function publishScore(qdir, me, job, cases, cost, grade, logged) {
+  if (me.dirty !== false || !me.commit) throw new Error('--queue: the machines run the commit, and this checkout has changes it does not name');
+  return publishQueue(qdir, 'runs', { ...me, job, grade, cases: cases.map(c => ({ id: c.id, view: c.view, cost: cost(c) })) }, logged);
+}
+
+function publishQueue(qdir, lane, spec, logged) {
   const id = `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}-${os.hostname()}-${process.pid}`;
   const dir = path.join(qdir, lane, id);
   fs.mkdirSync(dir, { recursive: true });
+  if (logged?.size) {
+    const fd = fs.openSync(path.join(dir, 'records.jsonl'), 'wx');
+    try { for (const row of logged.values()) fs.writeSync(fd, `${JSON.stringify(row)}\n`); }
+    finally { fs.closeSync(fd); }
+  }
   fs.writeFileSync(path.join(dir, 'spec.tmp'), JSON.stringify({ ...spec, submitted: Date.now() }));
   fs.renameSync(path.join(dir, 'spec.tmp'), path.join(dir, 'spec.json'));
   console.error(`queued as ${dir}`);
   console.error(`to cancel, create ${path.join(dir, 'cancel')}`);
-  return followQueue(qdir, dir, onRecord, complete);
+  return dir;
+}
+
+function queuedDir(qdir, ref) {
+  if (!qdir || !/^(?:runs|background)\/[a-z\d][a-z\d._-]*$/i.test(ref || '')) {
+    throw new Error('expected --queue <dir> and a run in runs/<id> or background/<id>');
+  }
+  const dir = path.join(path.resolve(qdir), ref);
+  if (!fs.existsSync(path.join(dir, 'spec.json'))) throw new Error(`no queued run at ${dir}`);
+  return dir;
+}
+
+function queueDone(dir) {
+  const file = path.join(dir, 'done');
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+}
+
+function collectScore(dir) {
+  const { grade: meta, cases } = JSON.parse(fs.readFileSync(path.join(dir, 'spec.json'), 'utf8'));
+  if (!meta) throw new Error('--collect needs a score submitted with --submit-only');
+  if (commitOf() !== meta.commit || dirtyOf() !== false) throw new Error('--collect needs a clean checkout of the submitted commit');
+  const done = queueDone(dir);
+  if (!done) return null;
+  const file = path.join(dir, 'records.jsonl');
+  const records = new Map();
+  if (fs.existsSync(file)) for (const line of linesOf(file, { complete: true })) {
+    const row = JSON.parse(line);
+    if (records.has(keyOf(row))) throw new Error(`duplicate queued result for ${keyOf(row)}`);
+    records.set(keyOf(row), row);
+  }
+  if (done.why && !cases.some(c => !records.has(keyOf(c)))) throw new Error(`queued run ended: ${done.why}`);
+  return { ...meta, records: cases.map(c => records.get(keyOf(c)) || {
+    id: c.id, view: c.view, result: 'CRASH', error: done.why || 'the queue ended the run without it',
+  }) };
 }
 
 async function followQueue(qdir, dir, onRecord, complete = () => false) {
@@ -1386,6 +1399,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
   const ready = R => prepared.get(R.commit) === 'ready';
   // The first run with a case left whose commit is ready: what free threads take.
   const foreground = () => [...runs.values()].some(R => !R.background);
+  const scoreWaiting = () => [...runs.values()].some(R => !R.background && R.queue.length);
   const first = (background) => [...runs.values()].find(R => R.background === background && R.queue.length && ready(R)) || null;
   const straggler = (s) => {
     let best = null;
@@ -1413,7 +1427,6 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     s.send(R.background ? { at: k, command: c.command } : { at: k, ...R.job, id: c.id, view: c.view });
   };
   const dispatch = () => {
-    const score = foreground();
     const quickest = live().filter(s => !s.background && s.hello);
     const fastest = Math.min(...quickest.map(s => s.hello.pace));
     for (let j = wants.length; j--;) if (wants[j].ended || wants[j].closing) wants.splice(j, 1);
@@ -1422,8 +1435,8 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       let k = 0;
       for (let j = 1; j < wants.length; j++) if (wants[j].held.size < wants[k].held.size) k = j;
       const [s] = wants.splice(k, 1);
-      if (s.background && score) continue;
       if (s.retired) { s.send(null); continue; }
+      if (s.background && scoreWaiting()) { parked.push(s); continue; }
       const F = first(s.background);
       if (F && F.commit === s.commit) {
         const fits = (at) => {
@@ -1513,7 +1526,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
         wants.push(s);
       } else if (msg.back) {
         // A machine leaving (its user is back) is asked for nothing more.
-        if (background && msg.back === 'leave') s.closing = true;
+        if (background && msg.back === 'leave') closeSession(s, 'background host in use');
         if (s.held.delete(msg.at)) {
           const c = cases.get(msg.at);
           cases.delete(msg.at);
@@ -1530,7 +1543,12 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     child.on('close', (code) => {
       children.delete(child);
       s.ended = true;
-      if (!s.closing && (!s.hello || code !== 0)) {
+      if (s.drainTimedOut) {
+        for (const lane of [false, true]) {
+          const entry = machine(host, lane);
+          entry.next = Math.max(entry.next, Date.now() + RETRY_MS);
+        }
+      } else if (!s.closing && (!s.hello || code !== 0)) {
         m.next = Date.now() + (m.wrong ? RETRY_MOST_MS : m.delay);
         m.delay = Math.min(RETRY_MOST_MS, m.delay * 2);
       } else m.next = Date.now();
@@ -1562,13 +1580,14 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
   };
   const closeSession = (s, why) => {
     s.closing = true;
+    s.closingUntil = Date.now() + WORKER_DRAIN_MS;
     console.error(`[${s.host} ${s.commit}] ${why}: stopping ${s.background ? `background session with ${s.held.size} unit(s)` : 'it'}`);
     s.child.stdin.end();
   };
-  const canStart = (host, R) => {
+  const canStart = (host, R, preempt = false) => {
     const m = machine(host, R.background);
     const onHost = live().filter(s => s.host === host);
-    const conflicts = R.background ? onHost.length > 0 : onHost.some(s => s.background);
+    const conflicts = R.background ? onHost.length > 0 : onHost.some(s => s.background && (!preempt || s.drainTimedOut));
     const mine = onHost.filter(s => s.background === R.background);
     return Date.now() >= m.next && !conflicts &&
       mine.length < SESSIONS_PER_HOST && !mine.some(s => s.commit === R.commit);
@@ -1577,6 +1596,16 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     const now = Date.now();
     return live().filter(s => !s.closing && !s.retired && s.commit === R.commit &&
       s.background === R.background && s.startingUntil > now).length;
+  };
+  const reclaim = (R, hosts, needed, why) => {
+    const workers = live().filter(s => s.background && hosts.includes(s.host) && canStart(s.host, R, true));
+    needed -= workers.filter(s => s.closing).length;
+    for (const s of workers) {
+      if (needed <= 0) break;
+      if (s.closing) continue;
+      closeSession(s, why);
+      needed--;
+    }
   };
   let idleSince = Date.now();
   let upAt = Date.now();
@@ -1597,18 +1626,27 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       }
     }
     const score = foreground();
-    if (score) {
-      for (const R of runs.values()) if (!R.background) prepareCommit(R.commit);
-    } else {
+    for (const R of runs.values()) if (!R.background) prepareCommit(R.commit);
+    if (!scoreWaiting()) {
       const B = [...runs.values()].find(R => R.background && R.queue.length);
       if (B) prepareCommit(B.commit);
     }
-    const F = first(!score);
+    const F = first(true);
     // A machine serving a commit no run needs any longer is stopped: its
     // threads may never ask again (a machine its user took back, a case of a
     // cancelled run), and it holds one of its host's slots and keeps this
     // dispatcher from ending.
     for (const s of live()) {
+      if (s.closing) {
+        if (Date.now() >= s.closingUntil && !s.child.killed) {
+          console.error(`[${s.host} ${s.commit}] worker drain timed out`);
+          s.drainTimedOut = true;
+          // Keep the host reserved through close. The remote host lock,
+          // inherited by the jobs, also covers a severed SSH transport.
+          s.child.kill('SIGKILL');
+        }
+        continue;
+      }
       if (s.startingUntil && s.startingUntil <= Date.now()) {
         if (!s.child.killed) {
           console.error(`[${s.host} ${s.commit}] worker startup timed out`);
@@ -1616,8 +1654,6 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
         }
         continue;
       }
-      if (s.closing) continue;
-      if (s.background && score) { closeSession(s, 'foreground work arrived'); continue; }
       if (s.background && F && s.commit !== F.commit && !s.held.size) {
         closeSession(s, 'background commit changed');
         continue;
@@ -1642,7 +1678,9 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     // Give existing workers the available cases before opening connections.
     // At most one new machine per still-waiting case, including starts in flight.
     dispatch();
-    const next = first(!score);
+    const next = first(false);
+    const hosts = [...wanted];
+    let retryWaiting = false;
     if (next) {
       let needed = next.queue.length - starting(next);
       for (const host of wanted) {
@@ -1651,16 +1689,44 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
         start(host, next);
         needed--;
       }
+      if (needed > 0) reclaim(next, hosts, needed, 'foreground work arrived');
     } else if (score) {
       // A small run may have no idle worker for a warranted straggler copy.
       // Open one connection at a time for such copies on each commit.
       for (const R of runs.values()) {
-        if (R.background || !R.running.size || starting(R)) continue;
-        for (const host of wanted) {
-          if (!canStart(host, R) || !straggler({ host, commit: R.commit })) continue;
-          start(host, R);
-          break;
+        if (R.background || !R.running.size) continue;
+        const eligible = hosts.filter(host => canStart(host, R, true) && straggler({ host, commit: R.commit }));
+        if (!eligible.length) continue;
+        retryWaiting = true;
+        if (starting(R)) continue;
+        const free = eligible.find(host => canStart(host, R));
+        if (free) {
+          start(free, R);
+          continue;
         }
+        reclaim(R, eligible, 1, 'foreground copy due');
+      }
+    }
+    const audit = scoreWaiting() || retryWaiting ? null : first(true);
+    if (audit) {
+      const parked = hosts.map(host => live().filter(s => s.host === host)).filter(onHost =>
+        onHost.length && Date.now() >= machine(onHost[0].host, true).next &&
+        onHost.every(s => !s.background && !s.startingUntil && !s.drainTimedOut && !s.held.size));
+      let needed = audit.queue.length - starting(audit) - parked.filter(onHost => onHost.every(s => s.closing)).length;
+      for (const host of wanted) {
+        if (needed <= 0) break;
+        if (!canStart(host, audit)) continue;
+        start(host, audit);
+        needed--;
+      }
+      // Parked score workers retain their host for possible later copies.
+      // Release one only when an audit has demand and the host holds no cases.
+      for (const onHost of parked) {
+        if (needed <= 0) break;
+        const open = onHost.filter(s => !s.closing);
+        if (!open.length) continue;
+        for (const s of open) closeSession(s, 'idle foreground host available to background');
+        needed--;
       }
     }
     if (live().some(s => !s.background && s.hello && !s.startingUntil && !s.closing) || !score) upAt = Date.now();
@@ -1712,7 +1778,9 @@ function grade(records) {
   const ranked = seen.filter(p => p.rank !== undefined);
   return {
     cases: records.length,
-    removed: inferred.filter(p => !p.kept).length,
+    removed: inferred.filter(realRemoved).length,
+    outsideUsageCutCases: records.filter(r => r.pokemon?.some(p => p.outsideUsageCut?.length)).length,
+    outsideUsageCutSets: inferred.filter(p => p.outsideUsageCut?.length).length,
     witnessesRemoved: records.filter(x => x.complete).flatMap(x => x.pokemon).filter(p => !p.witness).length,
     results: Object.fromEntries(['PASS', 'NO MATCH', 'GAVE UP', 'CRASH', 'REMOVED'].map(r => [r, count(r)])),
     exactShare: seen.length ? seen.reduce((t, p) => t + p.exact.length, 0) / (seen.length * STATS.length) : null,
@@ -1764,6 +1832,9 @@ function printGrade(records, tier) {
   console.log(`accurate: ${grade(records).removed} real spread(s) removed, ${grade(records).witnessesRemoved} rebuilt spread(s) removed (both must be 0)`);
   console.log(`wide: ${wide.length} of ${views.length} view(s) with nothing removed and nothing crashed`);
   const all = grade(records);
+  if (records.some(r => VIEWS[r.view]?.closed)) {
+    console.log(`outside usage cut: ${all.outsideUsageCutSets} real set(s) in ${all.outsideUsageCutCases} closed case(s)`);
+  }
   if (all.ranked) console.log(`likely: of ${all.ranked} seen Pokemon whose real spread is one people run, ${pct(all.first)} have it ranked first, ${pct(all.top3)} in the top 3`);
   console.log(`consistent: ${all.broken} broken proof(s), in ${all.brokenCases} case(s) (each one a bug in what the evidence hands on)`);
   for (const r of records.filter(x => x.broken).sort((a, b) => b.broken - a.broken).slice(0, 20)) {
@@ -1789,7 +1860,7 @@ function printGrade(records, tier) {
   tally('broken proofs - case(s) by the line the first one broke on:', records.filter(r => r.brokenKind).map(r => [r.brokenKind, r]));
   tally('not rebuilt - case(s) by the line the rebuild stopped on:', records.filter(r => r.stoppedOn).map(r => [r.stoppedOn.kind, r]));
   for (const r of records.filter(x => x.result === 'REMOVED' || x.result === 'CRASH')) {
-    const lost = (r.pokemon || []).filter(p => !p.kept).map(p => `${p.id} ${p.species}${p.misread ? ` (read wrong: ${p.misread.join(', ')})` : ''}`);
+    const lost = (r.pokemon || []).filter(realRemoved).map(p => `${p.id} ${p.species}${p.misread ? ` (read wrong: ${p.misread.join(', ')})` : ''}`);
     const witness = r.complete ? (r.pokemon || []).filter(p => !p.witness).map(p => `${p.id} ${p.species}`) : [];
     console.log(`  ${r.result} ${r.id} ${r.view}${lost.length ? `: real spread removed for ${lost.join(', ')}` : ''}` +
       `${witness.length ? `: the spread the rebuild used was removed for ${witness.join(', ')}` : ''}${r.error ? `: ${r.error}` : ''}`);
@@ -1980,6 +2051,17 @@ function writeRun(file, run) {
   }
 }
 
+function writeCollectedRun(file, run) {
+  const tmp = fs.mkdtempSync(path.join(path.dirname(file), '.score-'));
+  const staged = path.join(tmp, 'run.json');
+  try {
+    writeRun(staged, run);
+    fs.renameSync(staged, file);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const threads = Number(opt('--threads', String(Math.max(1, os.availableParallelism() - 1))));
   if (flag('--serve')) return serve(threads);
@@ -1989,15 +2071,24 @@ async function main() {
     if (!opt('--hosts') || !opt('--remote') || !opt('--prepare')) throw new Error('--dispatch <dir> needs --hosts, --remote <command> ({host}, {commit}) and --prepare <command> ({commit})');
     return dispatchQueue(path.resolve(opt('--dispatch')), opt('--hosts').split(/[\s,]+/).filter(Boolean), opt('--remote'), opt('--prepare'));
   }
+  const queueRoot = opt('--queue');
+  const submitOnly = flag('--submit-only');
+  if (submitOnly && (!queueRoot || ['--hosts', '--accept', '--merge', '--reattach', '--collect', '--queue-status'].some(flag))) {
+    throw new Error('--submit-only needs a new score or audit with --queue <dir>');
+  }
+  if (flag('--queue-status')) {
+    const refs = (opt('--queue-status') || '').split(',');
+    console.log(JSON.stringify(refs.map(ref => {
+      const dir = queuedDir(queueRoot, ref);
+      const done = queueDone(dir);
+      const bytes = fs.statSync(path.join(dir, 'records.jsonl'), { throwIfNoEntry: false })?.size ?? 0;
+      return { ref, done, bytes };
+    })));
+    return;
+  }
   if (flag('--reattach')) {
-    const ref = opt('--reattach') || '';
-    if (!opt('--queue') || !/^(?:runs|background)\/[a-z\d][a-z\d._-]*$/i.test(ref)) {
-      throw new Error('--reattach needs --queue <dir> and a run in runs/<id> or background/<id>');
-    }
-    const qdir = path.resolve(opt('--queue'));
-    const dir = path.join(qdir, ref);
-    if (!fs.existsSync(path.join(dir, 'spec.json'))) throw new Error(`--reattach: no queued run at ${dir}`);
-    const done = await followQueue(qdir, dir, record => {
+    const dir = queuedDir(queueRoot, opt('--reattach'));
+    const done = await followQueue(path.resolve(queueRoot), dir, record => {
       if (!process.stdout.write(JSON.stringify(record) + '\n')) return once(process.stdout, 'drain');
     });
     if (done.why) console.error(`run ended: ${done.why}`);
@@ -2012,7 +2103,10 @@ async function main() {
     const commands = fs.readFileSync(opt('--background'), 'utf8').split(/\r?\n/).filter(line => line.trim());
     if (!commands.length) throw new Error('--background: the units file is empty');
     const ids = commands.map((command, i) => ({ unit: i + 1, command }));
-    const done = await submitQueue(path.resolve(opt('--queue')), 'background', { commit: ref.slice(0, 12), cases: ids }, record => {
+    const qdir = path.resolve(queueRoot);
+    const dir = publishQueue(qdir, 'background', { commit: ref.slice(0, 12), cases: ids });
+    if (submitOnly) { console.log(path.relative(qdir, dir).split(path.sep).join('/')); return; }
+    const done = await followQueue(qdir, dir, record => {
       if (record.result === 'CRASH') console.error(`unit ${record.unit} on ${record.host}: ${record.error}`);
     });
     console.error(`${commands.length} unit(s), ${done.crashed} crashed${done.why ? `: ${done.why}` : ''}`);
@@ -2026,7 +2120,11 @@ async function main() {
     merge = end < 0 ? after : after.slice(0, end);
   }
   let run;
-  if (merge) {
+  if (flag('--collect')) {
+    const dir = queuedDir(queueRoot, opt('--collect'));
+    run = collectScore(dir);
+    if (!run) { console.error('run still queued or running'); process.exitCode = 75; return; }
+  } else if (merge) {
     const parts = merge.map(f => JSON.parse(fs.readFileSync(f, 'utf8')));
     const tiers = new Set(parts.map(p => p.tier));
     if (parts.some(p => p.dirty !== false)) throw new Error('--merge: a share from a checkout with uncommitted changes, or one that does not say, cannot be told apart from another at its commit');
@@ -2075,12 +2173,19 @@ async function main() {
     const hosts = opt('--hosts') ? opt('--hosts').split(/[\s,]+/).filter(Boolean) : null;
     if (hosts && !opt('--remote')) throw new Error('--hosts needs --remote <command>, {host} the machine');
     const logFile = opt('--log') ? path.resolve(opt('--log')) : null;
-    const logged = logFile ? readLog(logFile, { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified }) : new Map();
+    const meta = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified };
+    const logged = logFile ? readLog(logFile, meta) : new Map();
     const todo = cases.filter(c => !logged.has(keyOf(c)));
     const onRecord = logFile ? record => fs.appendFileSync(logFile, `${JSON.stringify(record)}\n`) : null;
     console.error(`score: ${todo.length} case(s)${logged.size ? ` (${cases.length - todo.length} more already in ${logFile})` : ''} on ${hosts ? (hosts[0].startsWith('@') ? `the machines in ${hosts[0].slice(1)}` : `${hosts.length} machine(s)`) : `${threads} thread(s)`}`);
     const queue = opt('--queue') ? path.resolve(opt('--queue')) : null;
     if (queue && hosts) throw new Error('--queue and --hosts: the dispatcher of the queue chooses the machines');
+    if (submitOnly) {
+      const dir = publishScore(queue, meta, job, cases, cost, { ...meta, host: os.hostname(), queue },
+        new Map(cases.filter(c => logged.has(keyOf(c))).map(c => [keyOf(c), logged.get(keyOf(c))])));
+      console.log(path.relative(queue, dir).split(path.sep).join('/'));
+      return;
+    }
     const fresh = !todo.length ? [] : queue ? await runQueue(todo, queue, job, onRecord, cost)
       : hosts ? await runHosts(todo, hosts, opt('--remote'), job, onRecord, cost) : await runCases(todo, threads, job, onRecord);
     const now = new Map(fresh.map(r => [keyOf(r), r]));
@@ -2088,9 +2193,12 @@ async function main() {
     run = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified, host: os.hostname(), ...(hosts ? { hosts } : {}), ...(queue ? { queue } : {}), records };
   }
 
-  const out = opt('--out') || path.join(OUT_DIR, `${run.tier}-${run.commit || 'local'}${run.budget > 1 ? `-budget${run.budget}` : ''}${run.verify?.length ? `-verify-${run.verify.join('+')}` : ''}.json`);
-  fs.mkdirSync(path.dirname(path.resolve(ROOT, out)), { recursive: true });
-  writeRun(path.resolve(ROOT, out), run);
+  const out = opt('--out') || (flag('--collect') ? path.join(path.resolve(queueRoot), opt('--collect'), 'run.json')
+    : path.join(OUT_DIR, `${run.tier}-${run.commit || 'local'}${run.budget > 1 ? `-budget${run.budget}` : ''}${run.verify?.length ? `-verify-${run.verify.join('+')}` : ''}.json`));
+  const outputFile = path.resolve(ROOT, out);
+  fs.mkdirSync(path.dirname(outputFile), { recursive: true });
+  if (flag('--collect')) writeCollectedRun(outputFile, run);
+  else writeRun(outputFile, run);
   console.error(`wrote ${out}`);
 
   printGrade(run.records, run.tier);
