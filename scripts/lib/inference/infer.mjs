@@ -797,9 +797,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     const shares = closedUsageShares(usage, dex, set, field);
     const weight = value => shares?.[toID(value)] || 0;
-    // Break ties in usage by starting with fewer simulator callbacks.
+    // Penalize items with several simulator callbacks when choosing the initial scaffold.
+    const priority = ({ value, hooks }) => weight(value) / Math.max(1, hooks ** 2);
     const chosen = candidates.map(value => ({ value, hooks: field === 'item' ? itemHooks(value) : 0 }))
-      .sort((a, b) => weight(b.value) - weight(a.value) || a.hooks - b.hooks)[0].value;
+      .sort((a, b) => priority(b) - priority(a) || weight(b.value) - weight(a.value) || a.hooks - b.hooks)[0].value;
     return { [field]: chosen };
   };
   let bestSets = cloneTeamsWithBoxes(currentSets, (s, i, set) => (
