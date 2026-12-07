@@ -1,11 +1,35 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 import { battleLines } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
-const previewPin = require('../../package.json').dependencies['pokemon-showdown']
-  === 'github:smogon/pokemon-showdown#7aa073fb2e466ad984fa24619312f87e42543a46';
+
+// The startup proof was reviewed against these loaded 7aa073f sources.
+// Check the built files so a fork or a stale build keeps the full product.
+const reviewedPreview = (() => {
+  const sources = {
+    'sim/battle.js': '6ec364bc84217bed5567ac077472cd0307a19f4c7d8fa23776f6d0cc6e32d30f',
+    'sim/battle-actions.js': '8a3943b14034bcf050d57d748c366ee2ac01ed441818fcc7cb569e9ff3bc2a6c',
+    'sim/battle-queue.js': 'c9b60a9c45bd686a544f2134b639523b9077e6d3db0b72ff72ca8228b5d69beb',
+    'sim/side.js': '712eff9f2092cc093868f123874770391715640613fad18c53ef92db7a9822a6',
+    'sim/pokemon.js': '752a7ad510dd374a6d074129c85b8f07820c7d7bdeed0b1a2fd7149067b7de82',
+    'config/formats.js': '02ab979cc2249a3af87b3080797606cb9c9547e9717963e6edebbe6b5fa5171d',
+    'data/rulesets.js': 'b0dcf9f574e72bebbd56e50724b57fae0030464d36da4ae916e282afefc1adb8',
+    'data/mods/champions/scripts.js': '0d8e50c47c033b44f14df9df2b6715a2ac28d20077625bf837459773f1af61d5',
+    'data/mods/championsregmb/scripts.js': '68bbb07ed3a4f6aab0f04d4265bc191535e448017abc6f874716d128689d6089',
+  };
+  try {
+    return Object.entries(sources).every(([file, reviewed]) => {
+      const source = readFileSync(require.resolve(`pokemon-showdown/dist/${file}`), 'utf8').replace(/\r\n/g, '\n');
+      return createHash('sha256').update(source).digest('hex') === reviewed;
+    });
+  } catch {
+    return false;
+  }
+})();
 
 export const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);
 export const diverged = Symbol('immutable protocol differs');
@@ -206,7 +230,7 @@ const drawPending = Symbol('unsettled draw');
 // Check every roster member and every callback reachable before those lines.
 // A format or effect outside this proof keeps its whole joint request open.
 function independentPreview(battle) {
-  if (!previewPin || battle.turn !== 0 || battle.requestState !== 'teampreview'
+  if (!reviewedPreview || battle.turn !== 0 || battle.requestState !== 'teampreview'
     || !/^gen9championsvgc2026regm[cd](?:bo3)?$/.test(battle.format.id)
     || battle.format.customRules || battle.ruleTable.onChooseTeam?.length || battle.format.onBattleStart
     || battle.queue.list.length !== 1 || battle.queue.list[0].choice !== 'start') return false;

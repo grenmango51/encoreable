@@ -43,7 +43,8 @@
  * After that a simulator tree explores choices and dice. --sample-seed <seed>
  * defaults to 1, --node-limit <n> to 512 tree nodes per sample.
  * --out appends one JSON line per sample. --resume reuses the newest row
- * with the requested verifier settings and node limit.
+ * with the current audit revision and requested verifier settings and node limit.
+ * --sample-report uses the newest revision of each sample and requires one revision.
  * --shard i/n partitions sample units. --sample-report reads and pools JSONL.
  *
  * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
@@ -78,6 +79,8 @@ const { BATTLES } = require('./fixtures/benchmark.js');
 const ROOT = process.cwd();
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const REBUILD_ATTEMPTS = 128;
+// Bump when sampling or verdict search changes which samples can resolve.
+const AUDIT_REVISION = 1;
 const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
   'p1@p2': { infer: ['p1'], channel: 2 },
@@ -529,7 +532,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
       }
     }
     yield {
-      id, view, sample, sampleSeed, nodeLimit, verification, turns, proposals, rejected,
+      id, view, sample, sampleSeed, auditRevision: AUDIT_REVISION, nodeLimit, verification, turns, proposals, rejected,
       ...(fallbackProposals === undefined ? {} : { fallbackProposals }),
       ...(result ?? { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] }),
       inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
@@ -701,7 +704,9 @@ const sampleKey = ({ id, view, sample, sampleSeed }) => JSON.stringify([id, view
 function readSamples(file) {
   return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => {
     const row = JSON.parse(line);
+    row.auditRevision ??= 0;
     if (!row.id || !VIEWS[row.view] || !Number.isSafeInteger(row.sample) || !row.sampleSeed
+      || !Number.isSafeInteger(row.auditRevision) || row.auditRevision < 0
       || !['witness', 'excluded', 'unresolved'].includes(row.verdict)) throw new Error(`${file}: expected a sample record`);
     return row;
   });
@@ -738,8 +743,17 @@ function reportSamples(samples) {
   for (const row of samples) {
     const key = sampleKey(row);
     const previous = rows.get(key);
-    if (previous && previous.nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits for the same sample`);
-    if (previous && previous.verdict !== row.verdict) throw new Error(`${key}: conflicting results for the same sample`);
+    if (!previous || previous.auditRevision < row.auditRevision) rows.set(key, row);
+  }
+  if (new Set([...rows.values()].map(row => row.auditRevision)).size > 1) {
+    throw new Error('mixed audit revisions; rerun older sample indices before computing bounds together');
+  }
+  for (const row of samples) {
+    const key = sampleKey(row);
+    const previous = rows.get(key);
+    if (previous.auditRevision !== row.auditRevision) continue;
+    if (previous.nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits for the same sample`);
+    if (previous.verdict !== row.verdict) throw new Error(`${key}: conflicting results for the same sample`);
     rows.set(key, row);
   }
   const groups = new Map();
@@ -819,6 +833,7 @@ if (flag('sample-report')) {
   const previous = resume && outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
   const seen = new Map();
   for (const row of previous) {
+    if (row.auditRevision !== AUDIT_REVISION) continue;
     const key = sampleKey(row);
     if (!seen.has(key)) seen.set(key, { sameLimit: false, reusable: null });
     const saved = seen.get(key);

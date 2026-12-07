@@ -578,12 +578,18 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
   let runs = 0;
   let drawForks = 0;
   let choiceForks = 0;
+  const probes = { previewProbes: 0, choiceProbes: 0 };
+  const work = () => ({ runs, choiceForks, drawForks, ...probes });
   let divergence;
   const recordMismatch = (index, actual) => {
     if (!divergence || index > divergence.index) divergence = { index, expected: observed[index] ?? null, actual: actual ?? null };
   };
-  const spend = () => {
-    if (runs < nodeLimit) { runs++; return true; }
+  const spend = kind => {
+    if (runs < nodeLimit) {
+      runs++;
+      probes[kind]++;
+      return true;
+    }
     unknown.add('node limit');
     return false;
   };
@@ -621,7 +627,7 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
         const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed);
         throw new NeedChoice(requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, null, verify));
       }, recordMismatch);
-      return { verdict: 'witness', runs, choiceForks, drawForks };
+      return { verdict: 'witness', ...work() };
     } catch (error) {
       if (error instanceof NeedDraw) {
         drawForks++;
@@ -649,9 +655,8 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
     }
   } while (stack.length && runs < nodeLimit);
   if (stack.length) unknown.add('node limit');
-  const work = { runs, choiceForks, drawForks };
-  if (unknown.size || !divergence) return { verdict: 'unresolved', ...work, reasons: unknown.size ? [...unknown] : [unknownChoice] };
-  return { verdict: 'excluded', ...work, divergence };
+  if (unknown.size || !divergence) return { verdict: 'unresolved', ...work(), reasons: unknown.size ? [...unknown] : [unknownChoice] };
+  return { verdict: 'excluded', ...work(), divergence };
 }
 
 const afterAction = Symbol('after simulator action');
