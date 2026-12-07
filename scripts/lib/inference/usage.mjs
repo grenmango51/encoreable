@@ -81,6 +81,10 @@ export function withinUsageCut(snapshot, dex, set, field, value) {
     && allowsEquipment(snapshot.format, set, field, id) !== true);
 }
 
+export function outsideUsageFields(snapshot, dex, read, truth) {
+  return ['item', 'ability'].filter(field => !withinUsageCut(snapshot, dex, read, field, truth[field]));
+}
+
 /**
  * The spreads people run with this set's species and nature - or across every
  * nature when the set's nature is unknown - most run first.

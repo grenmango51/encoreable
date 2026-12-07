@@ -111,7 +111,7 @@ import { battleDateOf, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
-import { closedUsageFor, closedUsageShares, likelySpreads, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
+import { closedUsageFor, closedUsageShares, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { candidateNatures, fullEvs } from './lib/inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
 import { spareThreads } from './lib/speculate.mjs';
@@ -424,7 +424,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       // moves, one of which a forced disguise can rewrite.
       const misread = closed ? closedMissed(replayed.channels[channel], `p${s + 1}`, truth[s], i, (inf.sets || sets)[s][i], dex, sets[s][i]) : [];
       const fields = ['item', 'ability'];
-      const outsideUsageCut = closed ? fields.filter(field => !withinUsageCut(snapshot, dex, sets[s][i], field, truth[s][i][field])) : [];
+      const outsideUsageCut = closed ? outsideUsageFields(snapshot, dex, sets[s][i], truth[s][i]) : [];
       pokemon.push({
         id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && !misread.length, spreads: p.spreads,
         ...(closed ? { usageData: fields.filter(field => closedUsageShares(snapshot, dex, sets[s][i], field)), outsideUsageCut } : {}),
@@ -456,7 +456,8 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const drawn = certify > 0 && Number.parseInt(crypto.createHash('sha256').update(`certify ${id} ${view}`).digest('hex').slice(0, 8), 16) % certify === 0;
     if (drawn && inf.complete) {
       const proof = await certifyRanges(inf, {
-        formatid, sets, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel, sampleSeed: 1, threads: 1, outside: true,
+        formatid, sets, known, battleDate, usageFormat, playerNames: players.map(p => p.name),
+        observed: replayed.channels[channel], channel, sampleSeed: 1, threads: 1, outside: true,
       });
       const ends = Object.values(proof).flatMap(stats => Object.values(stats).flatMap(c => [c.min, c.max]));
       certified = {

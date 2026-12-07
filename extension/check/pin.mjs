@@ -102,13 +102,20 @@ async function checkEquipmentCut() {
   assert.equal(read[1].item, 'Banettite');
   assert.equal(read[1].boxes.item, 'read');
   assert.equal(read[5].boxes.item, 'assumed');
-  const result = await inferSpreads({
+  const options = {
     formatid, playerNames: playerNamesForCheck, sets: [teams[0], read], known: [true, false],
     observed, channel: 1, battleDate: '2026-12-07', threads: 1,
-  });
+  };
+  const result = await inferSpreads(options);
   assert(result.built.report.complete, 'The itemless benched Banette stand-in can replay the log');
   assert.equal(result.complete, false);
   assert.equal(result.stop, 'equipment-cut');
+  // An unsuccessful first search can stop at an earlier limit, before it
+  // reaches the completion check. It uses the same excluded equipment.
+  const stopped = { ...result, stop: 'probes' };
+  assert.deepEqual(await certifyRanges(stopped, {
+    ...options, outside: true, onProgress: () => assert.fail('an excluded assignment reached a range probe'),
+  }), {});
   console.log('  [PASS] matching the log with a benched stand-in outside the equipment cut is partial');
 }
 

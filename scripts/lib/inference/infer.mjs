@@ -659,13 +659,51 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach };
 }
 
+function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
+  const { items: allItems, validator, itemClause } = formatItems(formatid);
+  const legalItems = new Map();
+  const availableItems = (team, s, i) => {
+    const set = team[i];
+    const sp = dex.species.get(set.species);
+    if (!legalItems.has(sp.id)) {
+      const blankMon = item => ({
+        name: sp.name, species: sp.name, item, ability: set.ability || sp.abilities[0] || '', moves: [], nature: 'Serious', evs: {}, ivs: {}, level: set.level || 50,
+      });
+      legalItems.set(sp.id, allItems.filter(item => !validator.checkItem(blankMon(item.name), item, {})).map(item => item.name));
+    }
+    const taken = new Set(itemClause
+      ? team.filter((m, j) => j !== i && m.boxes?.item === 'read' && m.item).map(m => toID(m.item))
+      : []);
+    const pinned = team.find((m, j) => !m.boxes && pin?.id === `p${s + 1}:${j}`);
+    if (itemClause && pinned?.item) {
+      const item = toID(pinned.item);
+      const holders = team.filter((m, j) => j !== i && m.boxes?.item !== 'assumed' && toID(m.item) === item);
+      if (itemClauseProblems(formatid, [...holders, pinned])?.length) taken.add(item);
+    }
+    return ['', ...legalItems.get(sp.id).filter(item => !taken.has(toID(item)))];
+  };
+  return (s, i, field, teams) => {
+    const set = teams[s][i];
+    if (set.boxes?.[field] !== 'assumed') return [set[field] || ''];
+    const legal = field === 'item' ? availableItems(teams[s], s, i)
+      : [...new Set(Object.values(dex.species.get(set.species).abilities || {}).filter(Boolean))];
+    return legal.filter(value => withinUsageCut(usage, dex, sets[s][i], field, value));
+  };
+}
+
+function hasIneligibleEquipment(teams, known, candidatesFor) {
+  return teams.some((team, s) => !known?.[s] && team.some((set, i) =>
+    ['item', 'ability'].some(field => set.boxes?.[field] === 'assumed'
+      && !candidatesFor(s, i, field, teams).some(value => toID(value) === toID(set[field])))));
+}
+
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
   const player = playerView(channel);
   const usage = player ? closedUsageFor(formatid, options.battleDate, options.usageFormat) : null;
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
-  const { items: allItems, validator, itemClause } = formatItems(formatid);
+  const { itemClause } = formatItems(formatid);
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
 
   let currentSets = cloneTeamsWithBoxes(options.sets);
@@ -687,34 +725,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
   }
 
-  const legalItems = new Map();
-  const availableItems = (team, s, i) => {
-    const set = team[i];
-    const sp = dex.species.get(set.species);
-    if (!legalItems.has(sp.id)) {
-      const blankMon = item => ({
-        name: sp.name, species: sp.name, item, ability: set.ability || sp.abilities[0] || '', moves: [], nature: 'Serious', evs: {}, ivs: {}, level: set.level || 50,
-      });
-      legalItems.set(sp.id, allItems.filter(item => !validator.checkItem(blankMon(item.name), item, {})).map(item => item.name));
-    }
-    const taken = new Set(itemClause
-      ? team.filter((m, j) => j !== i && m.boxes?.item === 'read' && m.item).map(m => toID(m.item))
-      : []);
-    const pinned = team.find((m, j) => !m.boxes && options.pin?.id === `p${s + 1}:${j}`);
-    if (itemClause && pinned?.item) {
-      const item = toID(pinned.item);
-      const holders = team.filter((m, j) => j !== i && m.boxes?.item !== 'assumed' && toID(m.item) === item);
-      if (itemClauseProblems(formatid, [...holders, pinned])?.length) taken.add(item);
-    }
-    return ['', ...legalItems.get(sp.id).filter(item => !taken.has(toID(item)))];
-  };
-  const candidatesFor = (s, i, field, teams = currentSets) => {
-    const set = teams[s][i];
-    if (set.boxes?.[field] !== 'assumed') return [set[field] || ''];
-    const legal = field === 'item' ? availableItems(teams[s], s, i)
-      : [...new Set(Object.values(dex.species.get(set.species).abilities || {}).filter(Boolean))];
-    return legal.filter(value => withinUsageCut(usage, dex, options.sets[s][i], field, value));
-  };
+  const available = closedEquipmentCandidates(formatid, dex, usage, options.sets, options.pin);
+  const candidatesFor = (s, i, field, teams = currentSets) => available(s, i, field, teams);
   // An ability a failed rebuild announced only affects the search order.
   const searchAbilities = (s, i) => {
     const allowed = candidatesFor(s, i, 'ability');
@@ -744,9 +756,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   };
 
   const setsSig = candSets => fielded.map(({ s, i }) => `${s}:${i}:${toID(candSets[s][i].ability)}:${toID(candSets[s][i].item)}`).join('|');
-  const ineligibleEquipment = teams => teams.some((team, s) => !known?.[s] && team.some((set, i) =>
-    ['item', 'ability'].some(field => set.boxes?.[field] === 'assumed'
-      && !candidatesFor(s, i, field, teams).some(value => toID(value) === toID(set[field])))));
   const cache = new Map();
   const runHypothesis = async (candSets, extra = {}) => {
     const sig = `${setsSig(candSets)}${extra.noRestarts === false ? '|full' : ''}`;
@@ -765,7 +774,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       hidden: hiddenOf(candSets),
       joints: false,
     }));
-    if (res.complete && usage && ineligibleEquipment(res.sets || candSets)) {
+    if (res.complete && usage && hasIneligibleEquipment(res.sets || candSets, known, available)) {
       Object.assign(res, { complete: false, stop: 'equipment-cut' });
     }
     const out = !res.complete && announcedAbilityOf(res.built.report.diffs[0], candSets, observed, formatid);
@@ -4488,12 +4497,16 @@ export async function inferSpreads(options) {
  *          and `outside`, the values beyond an end that rebuilt the log.
  */
 export async function certifyRanges(inf, {
-  formatid, sets, playerNames, observed, channel = 1, sampleSeed = 1, maxProbes = 600, threads, outside = false, onProgress = () => {},
+  formatid, sets, known, battleDate, usageFormat, playerNames, observed, channel = 1, sampleSeed = 1,
+  maxProbes = 600, threads, outside = false, onProgress = () => {},
 }) {
   const baseSets = inf.sets || sets;
   // Every range probe uses these same items. Changing Stat Points cannot make
   // an equipment hypothesis eligible or fix a duplicate item.
   if (inf.stop === 'equipment-cut' || baseSets.some(team => itemClauseProblems(formatid, team)?.length)) return {};
+  const snapshot = playerView(channel) && closedUsageFor(formatid, battleDate, usageFormat);
+  if (snapshot && hasIneligibleEquipment(baseSets, known,
+    closedEquipmentCandidates(formatid, Dex.forFormat(formatid), snapshot, sets || baseSets))) return {};
   const seed = sampler(sampleSeed ^ 0x5eed).seed();
   const tried = new Map();
   const signature = picks => JSON.stringify(picks.map(team => team.map(e => (e.nature ? [...STAT_IDS.map(s => e[s]), e.nature] : STAT_IDS.map(s => e[s])))));

@@ -534,19 +534,49 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     held.set(key, null);
     return h;
   };
-  // A transfer names a donor and an empty recipient. Frisk uses the same
-  // fields for a reveal, with the observer in [of].
-  const transferDonor = (parts, tags) => parts[1] === '-item'
-    && /^(?:move|ability): /.test(tags.from || '') && tags.from !== 'ability: Frisk'
-    && keyOf(identOf(tags.of));
-  const transferItem = (donor, recipient, item) => {
+  const gainOf = (parts, tags) => {
+    const who = keyOf(identOf(parts[2]));
+    const other = keyOf(identOf(tags.of));
+    if (parts[1] === '-item' && who && tags.from && tags.from !== 'ability: Frisk' && who !== other) {
+      return { recipient: who, donor: other, item: parts[3], cause: tags.from };
+    }
+    if (parts[1] === '-activate' && parts[3] === 'ability: Symbiosis' && who && other) {
+      return { recipient: other, donor: who, item: parts[4], cause: parts[3] };
+    }
+    return null;
+  };
+  const gainAt = at => {
+    const line = unmasked[at] || '';
+    return gainOf(line.split('|'), tagsOf(line));
+  };
+  const pairedGain = (at, parts, tags) => {
+    if (parts[1] !== '-enditem' || tags.silent === undefined) return null;
+    const next = gainAt(at + 1);
+    if (next?.donor && next.donor === keyOf(identOf(parts[2]))
+      && next.cause === tags.from && toID(next.item) === toID(parts[3])) return next;
+    return null;
+  };
+  const gainAfterStart = (at, recipient, item) => {
+    const next = unmasked[at + 1] || '';
+    const gain = gainAt(at + 1) || pairedGain(at + 1, next.split('|'), tagsOf(next));
+    return gain?.recipient === recipient && toID(gain.item) === toID(item);
+  };
+  const receiveItem = ({ donor, recipient, item, cause }) => {
     const empty = holding(recipient);
-    const moved = holding(donor);
-    nameItem(empty, '');
+    const restored = /^(ability: Harvest|move: Recycle)$/.test(cause) && lost.get(recipient);
+    const moved = donor ? holding(donor) : restored || { origin: null };
+    // Stock donorless gains require an empty slot. Some custom mods also use
+    // tagged gains to replace an item, so this proof needs the stock effect.
+    const effect = /^(ability|move): (.+)$/.exec(cause);
+    const table = effect?.[1] === 'ability' ? 'Abilities' : 'Moves';
+    const id = toID(effect?.[2]);
+    if (donor || (Dex.data[table][id] && dex.data[table][id] === Dex.data[table][id])) nameItem(empty, '');
     nameItem(moved, item);
-    held.set(donor, null);
+    if (donor) {
+      held.set(donor, null);
+      if (!ambiguousStay.has(donor) && settledHeld.get(donor) === moved) settledHeld.set(donor, null);
+    }
     held.set(recipient, moved);
-    if (!ambiguousStay.has(donor) && settledHeld.get(donor) === moved) settledHeld.set(donor, null);
     if (!ambiguousStay.has(recipient) && !empty?.ambiguous && !moved?.ambiguous) settledHeld.set(recipient, moved);
   };
   const switchedIn = new Map();
@@ -682,12 +712,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         held.set(sKey, null);
         if (!ambiguousStay.has(sKey) && settledHeld.get(sKey) === received) settledHeld.set(sKey, null);
       } else {
-        const next = unmasked[idx + 1] || '';
-        const nextParts = next.split('|');
-        const nextTags = tagsOf(next);
         // The gain line accounts for both halves of a paired transfer.
-        if (tags.silent !== undefined && from === nextTags.from && toID(p[3]) === toID(nextParts[3])
-          && transferDonor(nextParts, nextTags) === sKey && keyOf(identOf(nextParts[2])) !== sKey) continue;
+        if (pairedGain(idx, p, tags)) continue;
         // Used up, knocked off, flung, or eaten by a Bug Bite or Pluck, whose
         // user then eats a Berry it did not bring.
         if (tags.eat !== undefined && !from) ateOwn.add(sKey);
@@ -696,24 +722,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         if (from === 'stealeat' && oKey) eating.set(oKey, toID(p[3]));
       }
     }
-    if (kind === '-item' && sKey) {
-      const sClear = !ambiguousStay.has(sKey) && !holding(sKey)?.ambiguous;
-      if (/^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
-      else if (oKey !== sKey && transferDonor(p, tags)) {
-        transferItem(oKey, sKey, p[3]);
-      } else if (/^ability: Harvest$|^move: Recycle$/.test(from)) {
-        const restored = lost.get(sKey) || { origin: sKey };
-        held.set(sKey, restored);
-        if (sClear && !restored.ambiguous) settledHeld.set(sKey, restored);
-        nameItem(holding(sKey), p[3]);
-      } else if (from && !/^ability: Frisk$/.test(from)) {
-        const fresh = { origin: null };
-        held.set(sKey, fresh);
-        if (sClear) settledHeld.set(sKey, fresh);
-      } else nameItem(holding(sKey), p[3]);
-    }
-    if (kind === '-activate' && /^ability: Symbiosis$/.test(p[3] || '') && oKey) {
-      transferItem(sKey, oKey, p[4]);
+    if (kind === '-item' || kind === '-activate') {
+      const gain = gainOf(p, tags);
+      if (kind === '-item' && sKey && /^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
+      else if (gain) receiveItem(gain);
+      // setItem can print the item's start before the gain names its origin.
+      else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
     }
     if (kind === '-activate' && /^item: /.test(p[3] || '')) nameItem(itemOf(sKey), p[3].slice(6));
     if (kind === '-activate' && p[3] === 'move: Poltergeist') nameItem(holding(sKey), p[4]);

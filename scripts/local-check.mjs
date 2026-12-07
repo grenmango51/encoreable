@@ -11,7 +11,7 @@ import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
-import { closedUsageFor, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
+import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
 import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
@@ -28,9 +28,10 @@ const configPath = path.join(RUNTIME_DIR, 'config', 'config.js');
 const QUEUE = 'runtime/sim/battle-queue.ts';
 const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
 const require = createRequire(import.meta.url);
-const { BattleStream, Teams } = require('pokemon-showdown');
+const { BattleStream, Teams, TeamValidator } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const { BATTLES, gradeBattleDate } = require('./fixtures/benchmark.js');
+const itemGains = require('./fixtures/item-gains.js');
 
 // Dice and target reads index even the raw lines that battleLines drops.
 assert.deepEqual(maskTimestamps(['|t:|1000', '|turn|1', '|', '|t:|1001', '|turn|2']),
@@ -441,6 +442,42 @@ async function checkItemTransfers(dex, formatid) {
   console.log('PASS: simulator item transfers reveal empty recipients and preserve the original donor and spent items.');
 }
 
+async function checkItemGains() {
+  const { formatid, pickup, pickpocket } = itemGains;
+  const play = async ({ teams, choices }) => {
+    for (const team of teams) assert.equal(TeamValidator.get(formatid).validateTeam(structuredClone(team)), null);
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+    try {
+      await stream.write([
+        `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+        ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: `Player ${i + 1}`, team: Teams.pack(team) })}`),
+        '>p1 team 1234', '>p2 team 1234', ...choices,
+      ].join('\n'));
+      return battleLines(extractChannelMessages(stream.battle.log.join('\n'), [0])[0]);
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+  };
+  const pickupLog = await play(pickup);
+  assert(pickupLog.includes('|-item|p1a: Dedenne|Wide Lens|[from] ability: Pickup'));
+  const pickpocketLog = await play(pickpocket);
+  const gain = pickpocketLog.indexOf('|-item|p1a: Grimmsnarl|Air Balloon|[from] ability: Pickpocket|[of] p2a: Incineroar');
+  assert(gain >= 2 && pickpocketLog[gain - 2] === '|-item|p1a: Grimmsnarl|Air Balloon');
+  const loss = pickpocketLog.findIndex(l => l.startsWith('|-enditem|p1a: Grimmsnarl|Air Balloon'));
+  assert(loss > gain);
+  for (const log of [pickupLog, pickpocketLog.slice(0, gain + 1), pickpocketLog]) {
+    const [set] = setsFromLog(log, 'p1', formatid).sets;
+    assert.equal(set.item, '');
+    assert.equal(set.boxes.item, 'read');
+  }
+  const [donor] = setsFromLog(pickpocketLog, 'p2', formatid).sets;
+  assert.equal(donor.item, 'Air Balloon');
+  assert.equal(donor.boxes.item, 'read');
+  console.log('PASS: donorless gains and early item-start messages preserve starting equipment through a later loss.');
+}
+
 // Test format loading dynamically from the provisioned runtime
 import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (mod) => {
   const Dex = mod.default.Dex;
@@ -469,6 +506,8 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   assert(withinUsageCut(usage, dex, assumed, 'item', 'Choice Specs'));
   assert(!withinUsageCut(usage, dex, assumed, 'item', 'Choice Scarf'));
   assert(withinUsageCut(usage, dex, { ...assumed, boxes: { item: 'read' } }, 'item', 'Choice Scarf'));
+  assert.deepEqual(outsideUsageFields(usage, dex, assumed, { item: 'Choice Scarf' }), ['item']);
+  assert.deepEqual(outsideUsageFields(usage, dex, { ...assumed, boxes: { item: 'read' } }, { item: 'Choice Scarf' }), []);
   assert(withinUsageCut(usage, dex, { ...assumed, species: 'Regidrago' }, 'item', 'Choice Scarf'));
   const fallback = closedUsageFor(format.id, '2026-12-01');
   assert.equal(fallback?.month, '2026-11');
@@ -541,6 +580,7 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   checkStarCutoffs();
   await checkUnshownMoveCategory(dex, format.id);
   await checkItemTransfers(dex, format.id);
+  await checkItemGains();
   checkOracleRestore();
   console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
   checkOracleReferenceText();
