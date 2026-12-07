@@ -64,7 +64,7 @@ let livenessDepth = 0;
 
 const HP_BITS = 4096;
 // A check of the memoised damage rows, never a verdict (`dryRow`'s callers).
-const VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
+const VERIFY_ROWS = true;
 // Where an unshown item or ability bore on a dry question outside the reads
 // that ask under each (`hiddenTaint`), told on stderr: a diagnosis, never a verdict.
 // The hidden items and abilities a dry run is being asked under right now
@@ -111,7 +111,7 @@ const HIDDEN_DEBUG = !!globalThis.process?.env?.ENCOREABLE_HIDDEN_DEBUG;
 // ability that could have been there, one slot at a time, deals.
 const verifyHidden = () => !!globalThis.process?.env?.ENCOREABLE_VERIFY_HIDDEN;
 // A check of trace-replayed passes against a full BattleStream pass.
-const VERIFY_TRACE = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TRACE;
+const VERIFY_TRACE = true;
 // Which (HP, value) pairs a row being decoded has had, marked with that
 // decoding's number (the backward walk's `rowOf`).
 const pairStamp = new Uint32Array(HP_BITS * SPAN);
