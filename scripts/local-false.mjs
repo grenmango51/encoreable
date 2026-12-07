@@ -42,6 +42,7 @@
  * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
  *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle [--audit | --verify-pruning] [--sheets closed] --rebuild [--probes <n>]
  *        --oracle --fuzz <first-last> [--turns <n>] (default 1; --views, --shard, --out, --resume supported)
+ * ENCOREABLE_ORACLE_TRACE=1 adds search counters to unresolved probes and proposal rejection counts.
  */
 
 import fs from 'fs';
@@ -49,7 +50,7 @@ import path from 'path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'module';
 
-import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
+import { fuzzOracleBattle, fuzzOracleFixtures, traceOracle } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
 import { reconstruct, sampler } from './lib/reconstruct.mjs';
@@ -364,6 +365,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
     const pick = samplePicker([id, view, sample, sampleSeed]);
     let proposals = 0;
     let rejected = 0;
+    const rejections = {};
     let result;
     let sampled;
     for (; proposals < 10_000;) {
@@ -378,7 +380,22 @@ async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
       }
       if (result) break;
       proposals++;
-      if (linksAllow(index, spreads) && ordersAllow(inf.orders, spreads, inf.knowledge)) {
+      let accepted;
+      if (traceOracle) {
+        const link = index.findIndex(joint => !linksAllow([joint], spreads));
+        const order = link < 0 ? (inf.orders || []).findIndex(entry => !ordersAllow([entry], spreads, inf.knowledge)) : -1;
+        const failed = link >= 0 ? index[link] : order >= 0 ? inf.orders[order] : null;
+        if (failed) {
+          const label = link >= 0
+            ? `damage[${link}] ${failed.attacker}.${failed.stat} -> ${failed.defender}`
+            : `order[${order}] ${failed.fast} ${failed.strict ? '>' : '>='} ${failed.slow}`;
+          rejections[label] = (rejections[label] || 0) + 1;
+        }
+        accepted = !failed;
+      } else {
+        accepted = linksAllow(index, spreads) && ordersAllow(inf.orders, spreads, inf.knowledge);
+      }
+      if (accepted) {
         sampled = spreads;
         break;
       }
@@ -393,6 +410,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
         result = { verdict: 'witness', runs: 0 };
       } else {
         result = replayOracle(inputLog, packed, lines, channel, nodeLimit);
+        if (traceOracle && result.trace) result.trace.trueDiceAt = diff ? diff.index : null;
         if (result.verdict === 'excluded') {
           const atTurn = ({ index, expected, actual }) => ({
             turn: Number(lines.slice(0, index + 1).findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0,
@@ -416,6 +434,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
       ...(result ?? { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] }),
       inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
       seconds: (performance.now() - start) / 1000,
+      ...(traceOracle && { rejections }),
       ...(sampled ? { spreads: Object.fromEntries([...draw.keys()].map(pid => [pid, sampled.get(pid)])) } : {}),
       ...details,
     };
