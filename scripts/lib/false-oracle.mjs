@@ -383,13 +383,13 @@ function depthFirst(root, limit, visit, onDecision, modules) {
         branch, exhausted, resume: fork.resume,
       });
     }
-    while (stack.length || (modules?.changed && screened.length)) {
-      if (modules?.changed && screened.length) {
+    while (stack.length || (modules?.loads && screened.length)) {
+      if (modules?.loads && screened.length) {
         // Reopen previously screened forks in their original traversal order.
         stack.push(...screened.splice(0).reverse());
       }
       const frame = stack.at(-1);
-      if (modules?.changed && frame.resume) {
+      if (modules?.loads && frame.resume) {
         frame.options = frame.resume();
         frame.resume = null;
       }
@@ -403,7 +403,7 @@ function depthFirst(root, limit, visit, onDecision, modules) {
       }
       if (frame.resume) {
         // A load during iterator advancement can invalidate this very frame.
-        if (modules?.changed) continue;
+        if (modules?.loads) continue;
         const { depth, kind, branch, resume } = frame;
         screened.push({ depth, kind, branch, resume });
       }
@@ -417,7 +417,7 @@ function depthFirst(root, limit, visit, onDecision, modules) {
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 11;
+export const SAMPLE_AUDIT_REVISION = 12;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -557,15 +557,17 @@ function requestChoices(battle, observed, channel, preferred, fresh, spend, reco
     return fresh();
   };
   if (verify) verify(battle, preferred, fork);
-  const reviewed = preview && !modules?.changed;
-  const attempted = reviewed && modules && battle.requestState === 'teampreview' ? new Set() : undefined;
+  const reviewed = preview && !modules?.loads;
+  const canResume = reviewed && modules && battle.requestState === 'teampreview';
   const options = {
-    preferred, recordMismatch, fork, preview: reviewed, attempted,
-    spend: attempted ? kind => !modules.changed && spend(kind) : spend,
+    preferred, recordMismatch, fork, preview: reviewed,
+    spend: canResume ? kind => !modules.loads && spend(kind) : spend,
   };
-  const resume = attempted && (() => {
+  const resume = canResume && (() => {
     const trial = fork();
     try {
+      // Start with every pair. A rejection under the old loaded code is
+      // not evidence about the same input after a module has loaded.
       return jointChoices(trial, channel, observed, { ...options, preview: false, spend });
     } finally {
       trial.destroy();
@@ -601,7 +603,7 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
   const recordMismatch = (index, actual) => {
     if (!divergence || index > divergence.index) divergence = { index, expected: observed[index] ?? null, actual: actual ?? null };
   };
-  const { matched, runs, limited } = depthFirst(null, nodeLimit, trace => {
+  const walk = trace => {
     const choices = decisionPath(trace).map(entry => entry.value);
     let at = 0;
     const prefer = new PRNG(start.seed);
@@ -614,7 +616,9 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
         if (!Number.isSafeInteger(count) || count < 1 || count > 2 ** 32) throw unsupported;
         if (count === 1) return 0;
         if (at === choices.length) checkPrefix(battle, observed, channel, recordMismatch);
-        return take(new NeedDraw(count, preferred));
+        const value = take(new NeedDraw(count, preferred));
+        if (!Number.isSafeInteger(value) || value < 0 || value >= count) throw unsupported;
+        return value;
       };
       replayDraws(prng, battle, next, prefer);
     };
@@ -625,7 +629,7 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
       checkReplayFormat(battle);
       playChoicePlan(battle, plan, observed, channel, prefer, (preferred, cursor) => {
         if (at < choices.length) return choices[at++];
-        if (!modules?.changed && (!parity || battle.requestState === 'teampreview')) {
+        if (!modules?.loads && (!parity || battle.requestState === 'teampreview')) {
           const key = JSON.stringify(cursor) + choiceStateKey(battle);
           if (visited.has(key)) throw diverged;
           visited.add(key);
@@ -652,6 +656,15 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
     } finally {
       battle?.destroy();
     }
+  };
+  const { matched, runs, limited } = depthFirst(null, nodeLimit, trace => {
+    const before = modules?.loads;
+    const result = walk(trace);
+    if (!result.matched || before === modules?.loads) return result;
+    const loaded = modules.loads;
+    if (walk(trace).matched && loaded === modules.loads) return result;
+    unknown.add('late load');
+    return {};
   }, onDecision, modules);
   const work = { runs, choiceForks, drawForks, ...probes };
   if (matched) return { verdict: 'witness', ...work };
@@ -899,7 +912,8 @@ function snapshotSearch({
           const state = (point || !origin.state) ? saveSearchState(battle) : origin.state;
           if (arrivesFromFork && state) {
             const key = keyOf(cursor, state);
-            if (!modules?.changed && dead.has(key) && verified.has(key)) {
+            // Dead-state entries from before a load are no longer proofs.
+            if (!modules?.loads && dead.has(key) && verified.has(key)) {
               transpositions++;
               return { keys };
             }
@@ -960,9 +974,12 @@ function snapshotSearch({
     const { matched, trace, fork, point, keys, reason } = walk(node);
     if (matched) {
       // Check the concrete witness on a fresh simulator without checkpointing.
+      const loaded = modules?.loads;
       try {
         walk(root, { witness: decisionPath(trace) });
-        return { matched: true };
+        if (loaded === modules?.loads) return { matched: true };
+        incomplete++;
+        unknown.add('late load');
       } catch (error) {
         if (error !== unrestorable) throw error;
         incomplete++;
@@ -976,13 +993,13 @@ function snapshotSearch({
         fork,
         branch: value => draw ? { ...point, draws: [...point.draws, value] } : { ...point, selected: value },
         exhausted() {
-          if (started === incomplete && !modules?.changed) for (const key of keys) remember(dead, key);
+          if (started === incomplete && !modules?.loads) for (const key of keys) remember(dead, key);
         },
       };
     } else if (reason) {
       incomplete++;
       unknown.add(reason);
-    } else if (started === incomplete && !modules?.changed) {
+    } else if (started === incomplete && !modules?.loads) {
       for (const key of keys) remember(dead, key);
     }
     return {};
@@ -1021,18 +1038,19 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   const limit = choiceVerificationLimit();
   const audits = limit === null ? null : [];
   const program = replaySearchPlan(inputLog, packedTeams);
-  const preview = simulatorAuditIdentity().previewMode === 'reviewed';
-  const modules = preview ? { changed: false } : null;
+  const initial = simulatorAuditIdentity();
+  const preview = initial.previewMode === 'reviewed';
+  const modules = { loads: 0 };
   const search = () => runReplayOracle(program, observed, channel, nodeLimit, preview, audits, undefined, modules);
-  let result = modules ? watchSimulatorLoads(search, () => { modules.changed = true; }) : search();
+  let result = watchSimulatorLoads(search, () => { modules.loads++; });
   let identity = simulatorAuditIdentity();
-  const lateLoad = preview && (modules.changed || identity.previewMode !== 'reviewed');
+  const lateLoad = modules.loads > 0 || identity.simulatorFingerprint !== initial.simulatorFingerprint;
   if (lateLoad) {
-    if (!modules.changed && result.verdict === 'excluded') {
-      // A fingerprint change outside the module loader did not reopen the
-      // screened branches. It cannot invalidate a concrete replay witness.
+    if (result.verdict !== 'witness') {
+      // Reopening preview forks can recover a witness. Earlier rejections
+      // elsewhere in the tree have not all been checked under the loaded code.
       result = {
-        verdict: 'unresolved', reasons: ['simulator modules changed'], runs: result.runs,
+        verdict: 'unresolved', reasons: ['late load', ...(result.reasons || []).filter(reason => reason !== 'late load')], runs: result.runs,
         ...Object.fromEntries(searchWorkFields.map(field => [field, result[field] || 0])),
       };
     }
@@ -1041,8 +1059,9 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
     // Compare the published verdict once, with the original budget and without
     // letting modules loaded for parity change the search identity.
-    const parityVerification = program.reason
-      ? { status: 'incomplete', reason: program.reason }
+    const reason = program.reason || (lateLoad && result.verdict === 'unresolved' ? 'late load' : null);
+    const parityVerification = reason
+      ? { status: 'incomplete', reason }
       : checkSearchParity('recorded replay', result, () => replayLegacy(program, observed, channel, nodeLimit, { parity: true }), 'verdict');
     if (parityVerification) result.parityVerification = parityVerification;
   }
@@ -1259,14 +1278,14 @@ export function checkOracleNodeLimit() {
   if (!incompletePreview.reasons.includes('probe limit') || incompletePreview.choiceForks !== 3 || incompletePreview.transpositions) {
     throw new Error(`an incomplete preview must not enter the dead-state cache: ${JSON.stringify(incompletePreview)}`);
   }
-  const modules = { changed: false };
+  const modules = { loads: 0 };
   const reopened = depthFirst('draw', 5, stage => {
     if (stage === 'draw') return { fork: new NeedDraw(2), branch: value => value ? 'load' : 'preview' };
     if (stage === 'preview') return {
       fork: new NeedChoice(['screened'].values(), () => ['restored'].values()),
       branch: choice => choice,
     };
-    if (stage === 'load') modules.changed = true;
+    if (stage === 'load') modules.loads++;
     return { matched: stage === 'restored' };
   }, undefined, modules);
   if (!reopened.matched || reopened.runs !== 5) throw new Error('an exhausted preview fork must resume within the same search');
@@ -1310,8 +1329,8 @@ export function checkOracleNodeLimit() {
     };
     const exhausted = replayOracle(input, teams, observed, 0, 2);
     if (exhausted.previewMode !== 'full-after-late-load' || exhausted.verdict !== 'unresolved'
-      || !exhausted.reasons.includes('node limit') || exhausted.parityVerification) {
-      throw new Error(`expected unresolved parity at the original two-node limit: ${JSON.stringify(exhausted)}`);
+      || !exhausted.reasons.includes('node limit') || exhausted.parityVerification?.reason !== 'late load') {
+      throw new Error(`expected incomplete parity at the original two-node limit: ${JSON.stringify(exhausted)}`);
     }
     delete require.cache[lazyFile];
     for (const limit of [4, 512]) {
@@ -1330,6 +1349,56 @@ export function checkOracleNodeLimit() {
     delete require.cache[lazyFile];
     if (verify === undefined) delete process.env.ENCOREABLE_VERIFY_ORACLE;
     else process.env.ENCOREABLE_VERIFY_ORACLE = verify;
+  }
+}
+
+export function checkOracleLateLoadRejection() {
+  const teams = [['Pikachu', 'Raichu'], ['Magikarp', 'Eevee']].map(roster => Teams.pack(roster.map(species => ({
+    species, gender: 'M', ability: 'Run Away', moves: ['Splash'],
+  }))));
+  const fixture = {
+    formatid: 'gen9championsvgc2026regmd', seed, channel: 0,
+    preview: ['team 12', 'team 12'], turns: [],
+  };
+  const observed = play(fixture, teams);
+  const input = fixtureInputLog(fixture, teams);
+  const { choose } = Battle.prototype;
+  const lazyFile = require.resolve('pokemon-showdown/dist/data/text/es/moves.js');
+  const parity = process.env.ENCOREABLE_VERIFY_ORACLE;
+  if (require.cache[lazyFile]) throw new Error('late-load rejection needs an unloaded simulator file');
+  try {
+    process.env.ENCOREABLE_VERIFY_ORACLE = '0';
+    let allowWitness = true;
+    Battle.prototype.choose = function (side, choice) {
+      if (this.requestState === 'teampreview') {
+        // The recorded pair fails before the size probe loads the module.
+        // The lead from every other spelling disagrees with the observation.
+        if (side === 'p1' && choice === 'team') require(lazyFile);
+        if (choice !== 'team 12') choice = 'team 21';
+        else if (side === 'p1' && (!allowWitness || !require.cache[lazyFile])) return false;
+      }
+      return choose.call(this, side, choice);
+    };
+    const result = replayOracle(input, teams, observed, 0, 512);
+    if (result.previewMode !== 'full-after-late-load' || result.verdict !== 'witness') {
+      throw new Error(`expected the previously rejected preview to witness after loading: ${result.verdict}`);
+    }
+    delete require.cache[lazyFile];
+    const short = replayOracle(input, teams, observed, 0, 1);
+    if (short.verdict !== 'unresolved' || !short.reasons.includes('late load')) {
+      throw new Error(`expected a late-load reason when rechecking exceeds the allowance: ${JSON.stringify(short)}`);
+    }
+    delete require.cache[lazyFile];
+    allowWitness = false;
+    const exhausted = replayOracle(input, teams, observed, 0, 512);
+    if (exhausted.verdict !== 'unresolved' || !isDeepStrictEqual(exhausted.reasons, ['late load'])) {
+      throw new Error(`exhausting the reopened preview cannot certify all earlier rejections: ${JSON.stringify(exhausted)}`);
+    }
+  } finally {
+    Battle.prototype.choose = choose;
+    delete require.cache[lazyFile];
+    if (parity === undefined) delete process.env.ENCOREABLE_VERIFY_ORACLE;
+    else process.env.ENCOREABLE_VERIFY_ORACLE = parity;
   }
 }
 

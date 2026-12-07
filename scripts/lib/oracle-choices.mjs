@@ -24,8 +24,8 @@ export function simulatorAuditIdentity() {
     simulatorRoot ??= dirname(require.resolve('pokemon-showdown/package.json')) + sep;
     if (loadedFormats === undefined) {
       loadedFormats = false;
-      // Warm the lazy simulator data before search or verification. Loading
-      // a generator's data here does not generate any teams.
+      // Warm the usual format data before search or verification. Other
+      // simulator paths can still load modules. No teams are generated here.
       Dex.loadAliases();
       DexText.loadRawTextData();
       require('pokemon-showdown/dist/sim/tools/random-player-ai.js');
@@ -619,17 +619,14 @@ export function choicePairs(battle, channel, observed, { preferred = [], spend =
     }));
 }
 
-export function jointChoices(battle, channel, observed, { spend = () => true, recordMismatch, fork, attempted, ...options }) {
+export function jointChoices(battle, channel, observed, { spend = () => true, recordMismatch, fork, ...options }) {
   const pairs = choicePairs(battle, channel, observed, { ...options, spend, recordMismatch, fork });
   return (function* () {
     const invalidFirst = new Set();
     const successors = new Set();
     for (const choices of pairs) {
       if (invalidFirst.has(choices[0])) continue;
-      const key = attempted && JSON.stringify(choices);
-      if (attempted?.has(key)) continue;
       if (!spend('choiceProbes')) return;
-      attempted?.add(key);
       const rejected = i => {
         // The simulator rejected p1 before receiving p2's input or drawing
         // any dice. Every pair with this same first input fails identically.

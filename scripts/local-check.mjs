@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'url';
 import {
   CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkOracleChoiceOrder, checkOracleDecisionOrder, checkOracleNodeLimit,
-  checkOracleReferenceText, checkOracleRestore,
+  checkOracleLateLoadRejection, checkOracleReferenceText, checkOracleRestore,
   replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -627,6 +627,8 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
   checkOracleNodeLimit();
   console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
+  checkOracleLateLoadRejection();
+  console.log('PASS: late loads invalidate rejected preview pairs and unfinished exclusions.');
   checkOracleChoiceOrder();
   console.log('PASS: screening preserves replay choice order across the fixtures.');
   checkOracleDecisionOrder();
