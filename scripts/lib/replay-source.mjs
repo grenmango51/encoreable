@@ -512,9 +512,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   /** What a line naming a Pokemon's item is about: what it holds, or what it last held. */
   const itemOf = key => holding(key) || lost.get(key) || null;
   const nameItem = (h, item) => {
-    if (!h?.origin || !item) return;
-    const resolved = dex.items.get(item).name || item;
+    if (!h?.origin || item == null) return;
+    const resolved = item ? dex.items.get(item).name || item : '';
     if (h.ambiguous) {
+      if (!resolved) return;
       for (const key of [h.origin, h.ambiguous]) {
         const mon = monOf(key);
         if (mon && mon.assumedItem === null) mon.assumedItem = resolved;
@@ -659,7 +660,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     }
     if (kind === '-mega') nameItem(holding(sKey), p[4]);
     if (kind === '-enditem' && sKey) {
-      if (/^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(trick?.[sKey]), p[3]);
+      if (/^move: (Trick|Switcheroo)$/.test(from) && trick?.[sKey]) {
+        nameItem(holding(trick[sKey]), p[3]);
+        // The silent loss says the token received in the swap was empty.
+        // Only a token still tracing to a starting slot proves it was empty then.
+        const received = holding(sKey);
+        nameItem(received, '');
+        held.set(sKey, null);
+        if (!ambiguousStay.has(sKey) && settledHeld.get(sKey) === received) settledHeld.set(sKey, null);
+      }
       else if (/^move: Thief$|^ability: Pickpocket$/.test(from)) {
         nameItem(holding(sKey), p[3]);
         transit = holding(sKey);
@@ -821,7 +830,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     const set = {
       name,
       species: species.name,
-      item: mon.item || mon.assumedItem || '',
+      item: mon.item ?? mon.assumedItem ?? '',
       ability,
       moves,
       nature: '',
@@ -927,7 +936,7 @@ export function unreplayableChoices(inputLog, dex) {
   return [...found];
 }
 
-/** Time the battle started, falling back to the date saved with the replay. */
+/** Time the battle started, falling back to the timestamp of a local recording. */
 export function battleDateOf(log, fallback) {
   const lines = Array.isArray(log) ? log : String(log || '').split('\n');
   const first = lines.find(line => /^\|t:\|[1-9]\d{8,}$/.test(line));
@@ -979,7 +988,7 @@ export function loadSource(file) {
       file,
       formatid,
       usageFormat: link?.formatid || (bo3 ? `${formatid}bo3` : formatid),
-      battleDate: battleDateOf(lines, link?.uploadtime),
+      battleDate: battleDateOf(lines),
       players: playersFromLog(lines),
       packedTeams: [null, null], // a replay never carries stat points
       sheets: sheetsFromLog(lines),

@@ -58,11 +58,26 @@ async function checkIllusion() {
 
   // A settled item must survive hypothesis preparation, but it cannot certify an illegal team.
   const conflicting = read.map((set, i) => i === 0 ? { ...set, boxes: { ...set.boxes, item: 'read' } } : set);
-  const invalid = await inferSpreads({ ...options, sets: [teams[0], conflicting], readings: false });
-  assert(invalid.built.report.complete, 'The simulator alone can replay the illegal team');
-  assert.equal(invalid.complete, false);
-  assert.equal(invalid.stop, 'item-clause');
+  for (const pin of [options.pin, null]) {
+    const invalid = await inferSpreads({ ...options, pin, sets: [teams[0], conflicting], readings: false });
+    assert(invalid.built.report.complete, 'The simulator alone can replay the illegal team');
+    assert.equal(invalid.complete, false);
+    assert.equal(invalid.stop, 'item-clause');
+  }
   console.log('  [PASS] the closed-sheet Illusion pin drops the conflicting guess and refuses an Item Clause violation');
+
+  assert(!observed.some(line => line.startsWith('|showteam|')));
+  const sets = [1, 2].map(n => setsFromLog(observed, `p${n}`, formatid, { standIn: true }).sets);
+  const spectator = async battleDate => {
+    const equipment = [];
+    const result = await inferSpreads({
+      formatid, playerNames, sets, known: [false, false], observed, channel: 0, battleDate, threads: 1,
+      onProgress: line => { if (line.startsWith('closed equipment')) equipment.push(line); },
+    });
+    return { complete: result.complete, spreads: result.pokemon.map(p => p.spreads), equipment };
+  };
+  assert.deepEqual(await spectator('2026-12-07'), await spectator(null));
+  console.log('  [PASS] a spectator replay with no sheets follows the same equipment search with or without a date');
 }
 
 export async function run({ root, dist, headful, screenshotDir }) {

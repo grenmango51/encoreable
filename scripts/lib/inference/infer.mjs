@@ -459,7 +459,7 @@ function snapPlain(o) {
   return out;
 }
 
-async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, observed, channel, sideIdx, monIdx, patch) {
+async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, observed, channel, sideIdx, monIdx, patch, allowHpMiss) {
   const dex = Dex.forFormat(formatid);
   const isAbility = patch.ability !== undefined;
   const effectObj = isAbility ? dex.abilities.get(patch.ability) : dex.items.get(patch.item);
@@ -653,7 +653,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   }
   // The old spread and dice can make a good equipment guess miss an HP line.
   // Read past those lines for deciding which guesses get a fresh rebuild.
-  const hpReach = reach.expected && reach.actual && sameButHp(reach.expected, reach.actual)
+  const hpReach = allowHpMiss && reach.expected && reach.actual && sameButHp(reach.expected, reach.actual)
     ? reachOf(rawLog, observed, channel, true) : reach;
   return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach };
 }
@@ -717,7 +717,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const searchAbilities = (s, i) => {
     const allowed = candidatesFor(s, i, 'ability');
     const untried = allowed.filter(ability => !ruled.get(`${s}:${i}`)?.has(toID(ability)));
-    return untried.length ? untried : allowed;
+    return untried.length ? untried : [currentSets[s][i].ability];
   };
   // The damage and speed unions use the same candidates as the search, with
   // all in-cut abilities included even if a failed rebuild tried one.
@@ -744,7 +744,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const cache = new Map();
   const runHypothesis = async (candSets, extra = {}) => {
     const sig = `${setsSig(candSets)}${extra.noRestarts === false ? '|full' : ''}`;
-    if (cache.has(sig)) return cache.get(sig);
+    // Unused slots cannot change the playback but can violate Item Clause.
+    const key = candSets.some(team => itemClauseProblems(formatid, team)?.length) ? `${sig}|item-clause` : sig;
+    if (cache.has(key)) return cache.get(key);
     options.onProgress?.(`closed equipment: ${sig}`);
     const freshSpend = { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() };
     const res = absorb(await inferSpreads({
@@ -764,7 +766,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     const diff = res.built.report.diffs[0];
     options.onProgress?.(`closed equipment result: ${res.complete ? 'rebuilt' : `turn ${diff?.turn ?? '?'} at line ${diff?.index ?? '?'} (${res.stop})`}`);
-    cache.set(sig, res);
+    cache.set(key, res);
     return res;
   };
 
@@ -780,43 +782,79 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   // It steps past every entry-announced ability the replay did not print, then
   // climbs, each step trying the changes whose probe on the last rebuild's
   // choices and dice still follows the replay at least as far as that rebuild,
-  // allowing different HP amounts in the probe. Exact reach orders the guesses.
+  // allowing different HP amounts when searching under a usage cut. Exact reach
+  // orders the guesses.
   let exhausted = false;
   const hookCount = effect => Object.entries(effect || {}).filter(([name, value]) => name.startsWith('on') && typeof value === 'function').length;
   const itemHooks = value => {
     const item = dex.items.get(value);
     return hookCount(item) + hookCount(item.condition);
   };
-  const select = (s, i, set, field, candidates) => {
-    if (candidates.some(value => toID(value) === toID(set[field]))) return {};
-    if (!candidates.length) {
-      // The replay still needs a scaffold. Without an in-cut candidate its
-      // evidence is discarded, even if a stand-in reproduces the replay.
-      exhausted = true;
-      return {};
-    }
+  const rank = (set, field, candidates) => {
     const shares = closedUsageShares(usage, dex, set, field);
     const weight = value => shares?.[toID(value)] || 0;
     // Penalize items with several simulator callbacks when choosing the initial scaffold.
     const priority = ({ value, hooks }) => weight(value) / Math.max(1, hooks ** 2);
-    const chosen = candidates.map(value => ({ value, hooks: field === 'item' ? itemHooks(value) : 0 }))
-      .sort((a, b) => priority(b) - priority(a) || weight(b.value) - weight(a.value) || a.hooks - b.hooks)[0].value;
-    return { [field]: chosen };
+    return candidates.map(value => ({ value, hooks: field === 'item' ? itemHooks(value) : 0 }))
+      .sort((a, b) => priority(b) - priority(a) || weight(b.value) - weight(a.value) || a.hooks - b.hooks)
+      .map(({ value }) => value);
   };
-  let bestSets = cloneTeamsWithBoxes(currentSets, (s, i, set) => (
-    !known?.[s] && set.boxes?.item === 'assumed' ? select(s, i, set, 'item', candidatesFor(s, i, 'item')) : {}
-  ));
+  const select = (set, field, candidates) => {
+    if (candidates.some(value => toID(value) === toID(set[field]))) return {};
+    if (candidates.length) return { [field]: rank(set, field, candidates)[0] };
+    // A stand-in without an in-cut candidate supplies no evidence.
+    exhausted = true;
+    return {};
+  };
+  // Repair a conflicting guess without changing any slot's candidate pool.
+  // Hold a probed item fixed, then try the most constrained slots first.
+  const withItemClause = (teams, changedSide = -1, changedIndex = -1) => teams.map((team, s) => {
+    if (known?.[s] || !itemClauseProblems(formatid, team)?.length) return team;
+    const movable = (set, i) => set.boxes?.item === 'assumed' && (s !== changedSide || i !== changedIndex);
+    const holders = team.filter((set, i) => !movable(set, i));
+    if (itemClauseProblems(formatid, holders)?.length) return team;
+    const slots = team.flatMap((set, i) => {
+      if (!movable(set, i)) return [];
+      const candidates = rank(set, 'item', candidatesFor(s, i, 'item', teams))
+        .sort((a, b) => Number(toID(b) === toID(set.item)) - Number(toID(a) === toID(set.item)))
+        .map(item => item === set.item ? set : cloneSetWithBoxes(set, { item }))
+        .filter(candidate => !itemClauseProblems(formatid, [...holders, candidate])?.length);
+      return [{ i, candidates }];
+    }).sort((a, b) => a.candidates.length - b.candidates.length);
+    const next = team.slice();
+    const assign = at => {
+      if (at === slots.length) return true;
+      const { i, candidates } = slots[at];
+      for (const set of candidates) {
+        if (itemClauseProblems(formatid, [...holders, set])?.length) continue;
+        holders.push(set);
+        next[i] = set;
+        if (assign(at + 1)) return true;
+        holders.pop();
+      }
+      return false;
+    };
+    return assign(0) ? next : team;
+  });
+  const itemGuess = (s, i, patch) => withItemClause(
+    cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? patch : {})), s, i,
+  );
+  let bestSets = withItemClause(usage ? cloneTeamsWithBoxes(currentSets, (s, i, set) => (
+    !known?.[s] && set.boxes?.item === 'assumed' ? select(set, 'item', candidatesFor(s, i, 'item')) : {}
+  )) : currentSets);
   let best;
   for (;;) {
     bestSets = cloneTeamsWithBoxes(bestSets, (s, i, set) => {
       if (known?.[s] || set.boxes?.ability !== 'assumed') return {};
-      return select(s, i, set, 'ability', searchAbilities(s, i));
+      const abilities = searchAbilities(s, i);
+      if (usage) return select(set, 'ability', abilities);
+      return abilities.some(a => toID(a) === toID(set.ability)) ? {} : { ability: abilities[0] };
     });
     currentSets = bestSets;
     best = await runHypothesis(bestSets);
     if (exhausted || !best.ruledOutAbility || Date.now() >= deadline) break;
     const { side, index } = best.ruledOutAbility;
-    if (!searchAbilities(side, index).some(a => !ruled.get(`${side}:${index}`)?.has(toID(a)))) break;
+    if (searchAbilities(side, index).every(a => toID(a) === toID(bestSets[side][index].ability))) break;
   }
 
   for (let step = 0; !exhausted && !best.complete && step < 4 && Date.now() < deadline; step++) {
@@ -831,7 +869,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const actA = [];
       for (const a of searchAbilities(s, i)) {
         if (toID(a) === toID(bestSets[s][i].ability)) continue;
-        const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { ability: a });
+        const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { ability: a }, Boolean(usage));
         if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
         if (promising(pr)) {
           actA.push(a);
@@ -850,10 +888,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const actI = [];
       for (const item of candidatesFor(s, i, 'item')) {
         if (toID(item) === toID(bestSets[s][i].item)) continue;
-        const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item });
+        const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item }, Boolean(usage));
         if (promising(pr)) {
           actI.push(item);
-          candidates.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item } : {})) });
+          candidates.push({ reach: pr.reach, cand: itemGuess(s, i, { item }) });
         }
       }
       activeItemsBySlot.set(key, actI);
@@ -862,7 +900,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     for (const { s, i, key } of fielded) {
       for (const a of activeAbilsBySlot.get(key) || []) {
         for (const item of activeItemsBySlot.get(key) || []) {
-          candidates.push({ reach: baseReach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a, item } : {})) });
+          candidates.push({ reach: baseReach, cand: itemGuess(s, i, { ability: a, item }) });
         }
       }
     }
@@ -4037,7 +4075,8 @@ async function inferOnce({
     return res;
   };
 
-  const itemConflict = pin && built.report.complete && sets.some(team => itemClauseProblems(formatid, team)?.length);
+  const itemConflict = built.report.complete && (pin || sets.some(team => team.some(set => set?.boxes)))
+    && sets.some(team => itemClauseProblems(formatid, team)?.length);
   const plain = await spareDisguises({
     complete: built.report.complete && !itemConflict,
     rounds,

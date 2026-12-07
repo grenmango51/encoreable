@@ -14,13 +14,13 @@
  */
 
 import crypto from 'crypto';
+import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
 
 import { FuzzPlayer, broughtAs, playFuzz, randomSpread, seedFor } from './fuzz.mjs';
 import { unmaskIllusion } from './protocol.mjs';
 import { loadSource, setsFromSheet } from './replay-source.mjs';
-import { usageSpreads } from './inference/usage.mjs';
 
 const require = createRequire(import.meta.url);
 const { Dex, TeamValidator, toID } = require('pokemon-showdown');
@@ -32,6 +32,7 @@ const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const dex = Dex.forFormat(FORMAT);
 
 export const MIMIC_DIR = 'recordings/showdown/others-open';
+export const USAGE_FILE = 'scripts/fixtures/usage-spreads.json';
 // A mimic battle stops where the real game did, and never later than this.
 export const MIMIC_TURNS = 12;
 // The share of Pokemon given a spread people run, when one with their nature is known.
@@ -110,6 +111,18 @@ export function readIntents(lines) {
   return { turns, order, habits, last };
 }
 
+/**
+ * The spreads people run, by species and nature, as Smogon counted them, or
+ * null when the fixture is missing.
+ */
+let usage;
+export function usageSpreads() {
+  if (usage !== undefined) return usage;
+  const file = path.join(ROOT, USAGE_FILE);
+  usage = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+  return usage;
+}
+
 /** A spread for one Pokemon: one people run with its nature, else a random full one. */
 function spreadFor(set, rng, spreads) {
   const pool = (spreads?.[set.species] || []).filter(([nature]) => nature === set.nature);
@@ -131,11 +144,12 @@ const numberOf = id => Number.parseInt(crypto.createHash('sha256').update(id).di
  * file alone (or a source already loaded). Null when the replay is no game to
  * mimic: a side without a sheet, or a team the format refuses.
  */
-export function mimicRecipe(id, source = loadSource(path.join(ROOT, MIMIC_DIR, `${id.replace(/^mimic:/, '')}.json`)), spreads = usageSpreads().spreads) {
+export function mimicRecipe(id, source = loadSource(path.join(ROOT, MIMIC_DIR, `${id.replace(/^mimic:/, '')}.json`))) {
   const replayId = id.replace(/^mimic:/, '');
   if (!source.sheets[0] || !source.sheets[1]) return null;
   const n = numberOf(id);
   const rng = new PRNG(seedFor(n, 1));
+  const spreads = usageSpreads()?.spreads;
   const sides = source.sheets.map(sheet => setsFromSheet(sheet).map((set) => {
     const species = broughtAs(set);
     const gender = species.gender || (/^[MF]$/.test(set.gender) ? set.gender : (rng.random() < 0.5 ? 'M' : 'F'));

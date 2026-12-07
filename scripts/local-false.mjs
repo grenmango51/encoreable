@@ -65,8 +65,7 @@ import {
   FLAT, KEY_DEF, KEY_HP, KEY_SPD, aliveOf, cloneKnowledge, containsSpread, fullEvs, maskKeys, spreadAt, spreadsLeft,
 } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
-import { mimicRecipe, playMimic } from './lib/mimic.mjs';
-import { usageSpreads } from './lib/inference/usage.mjs';
+import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
 import {
   choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow, replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';

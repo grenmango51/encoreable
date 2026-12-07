@@ -322,6 +322,8 @@ const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...PLANTED, ...S
   id,
   quick: QUICK.has(id),
   closed: CLOSED.has(id),
+  // The cut is graded as of a fixed date for generated battles and scripted probes.
+  battleDate: CLOSED.has(id) ? (id.startsWith('recordings/') ? '2026-12-06' : '2026-12-07') : null,
   closedQuick: [...CLOSED_QUICK].filter(key => key.startsWith(`${id} `)).map(key => key.slice(id.length + 1)),
 }));
 

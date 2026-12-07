@@ -10,9 +10,11 @@ import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
-import { closedUsageFor, withinUsageCut } from './lib/inference/usage.mjs';
+import { closedUsageFor, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
+import { usageSpreads } from './lib/mimic.mjs';
 import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
+import { battleDateOf, setsFromLog } from './lib/replay-source.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
@@ -396,12 +398,18 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   const dex = Dex.forFormat(format);
   const assumed = { species: 'Gholdengo', boxes: { item: 'assumed' } };
   const usage = { items: { Gholdengo: { choicespecs: 0.01, choicescarf: 0.009 } } };
+  assert.equal(closedUsageFor(format.id), undefined);
+  assert.equal(closedUsageFor(format.id, '2026-02-31'), undefined);
   assert.equal(closedUsageFor(format.id, '2026-03-31'), undefined);
+  assert.equal(closedUsageFor('gen9ou', '2026-12-01'), undefined);
+  assert.equal(closedUsageFor('gen9championsvgc2026regmc', '2026-10-04')?.month, '2026-09');
+  assert.equal(closedUsageFor(format.id, '2026-11-30')?.month, '2026-10');
   assert(withinUsageCut(usage, dex, assumed, 'item', 'Choice Specs'));
   assert(!withinUsageCut(usage, dex, assumed, 'item', 'Choice Scarf'));
   assert(withinUsageCut(usage, dex, { ...assumed, boxes: { item: 'read' } }, 'item', 'Choice Scarf'));
   assert(withinUsageCut(usage, dex, { ...assumed, species: 'Regidrago' }, 'item', 'Choice Scarf'));
-  const fallback = closedUsageFor(format.id, '2026-11-30');
+  const fallback = closedUsageFor(format.id, '2026-12-01');
+  assert.equal(fallback?.month, '2026-11');
   assert(fallback?.formatFallback);
   assert(withinUsageCut(fallback, dex, assumed, 'item', 'Choice Specs'));
   assert(!withinUsageCut(fallback, dex, assumed, 'item', 'Oran Berry'));
@@ -409,7 +417,46 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
     ...fallback, format: `${format.id}@@@-Good as Gold`, abilities: { Gholdengo: {} },
   };
   assert(withinUsageCut(beforeAbility, dex, { ...assumed, boxes: { ability: 'assumed' } }, 'ability', 'Good as Gold'));
+  const unknownFormat = closedUsageFor(format.id, '2026-05-01');
+  assert.equal(unknownFormat?.format, 'gen9championsvgc2026regma');
+  assert.equal(Dex.formats.get(unknownFormat.format).exists, false);
+  const withUnknownLegality = { ...unknownFormat, items: usage.items };
+  assert(withinUsageCut(withUnknownLegality, dex, assumed, 'item', 'Choice Scarf'));
   console.log('PASS: closed usage respects the cutoff, log evidence, date, and source format legality.');
+
+  const snapshot = closedUsageFor(format.id, '2026-12-01', 'gen9championsvgc2026regmdbo3');
+  const log = [
+    '|poke|p1|Gholdengo, L50|', '|poke|p2|Rotom-Wash, L50|',
+    '|switch|p1a: Gholdengo|Gholdengo, L50|100/100', '|switch|p2a: Rotom|Rotom-Wash, L50|100/100',
+    '|turn|1', '|move|p2a: Rotom|Protect|p2a: Rotom', '|turn|2',
+  ];
+  const transfer = [
+    '|move|p1a: Gholdengo|Trick|p2a: Rotom',
+    '|-activate|p1a: Gholdengo|move: Trick|[of] p2a: Rotom',
+    '|-item|p2a: Rotom|Sitrus Berry|[from] move: Trick',
+    '|-enditem|p1a: Gholdengo|Sitrus Berry|[silent]|[from] move: Trick',
+  ];
+  const [unrevealed] = setsFromLog(log, 'p2', format.id).sets;
+  assert.equal(unrevealed.boxes.item, 'assumed');
+  assert(!withinUsageCut(snapshot, dex, unrevealed, 'item', ''));
+  for (const lines of [transfer, transfer.map(line => line.replace('[from] move: Trick', '[from] move: Switcheroo'))]) {
+    const [revealed] = setsFromLog([...log, ...lines], 'p2', format.id).sets;
+    assert.equal(revealed.boxes.item, 'read');
+    assert.equal(revealed.item, '');
+    assert(withinUsageCut(snapshot, dex, revealed, 'item', ''));
+  }
+  const spent = '|-enditem|p2a: Rotom|Lum Berry|[eat]';
+  const [consumed] = setsFromLog([...log, spent, ...transfer], 'p2', format.id).sets;
+  assert.equal(consumed.item, 'Lum Berry');
+  assert.equal(consumed.boxes.item, 'read');
+  assert.equal(battleDateOf(log), null);
+  console.log('PASS: a late one-way item swap preserves a revealed empty starting slot through the cutoff.');
+
+  const spreadPrior = usageSpreads();
+  assert.equal(createHash('sha256').update(JSON.stringify(spreadPrior)).digest('hex').slice(0, 16), '52468dff24156b2b');
+  const [rotom] = usualSpreads(spreadPrior.spreads, dex, { species: 'Rotom-Wash', nature: 'Modest' });
+  assert.deepEqual(rotom.evs, { hp: 32, atk: 0, def: 0, spa: 12, spd: 22, spe: 0 });
+  console.log('PASS: the production spread prior uses the original Modest Rotom-Wash start.');
   checkStarCutoffs();
   await checkUnshownMoveCategory(dex, format.id);
   checkOracleRestore();

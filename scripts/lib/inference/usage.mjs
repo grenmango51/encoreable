@@ -4,23 +4,28 @@
  */
 
 import { createRequire } from 'module';
-import usage from '../../fixtures/usage-spreads.json' with { type: 'json' };
+import history from '../../fixtures/usage-equipment.json' with { type: 'json' };
 
-const { TeamValidator, toID } = createRequire(import.meta.url)('pokemon-showdown');
+const { Dex, TeamValidator, toID } = createRequire(import.meta.url)('pokemon-showdown');
 const validators = new Map();
 
-export const USAGE_FILE = 'scripts/fixtures/usage-spreads.json';
-export const usageSpreads = () => usage;
+export const EQUIPMENT_USAGE_FILE = 'scripts/fixtures/usage-equipment.json';
+export const equipmentUsage = () => history;
 export const CLOSED_USAGE_CUT = 0.01;
 
-/** Use the latest eligible month, preferring the battle's regulation when dated. */
+const championsVgc = /^gen9championsvgc2026regm[a-d](?:bo3)?$/;
+
+/** Use completed months only, preferring the battle's regulation. */
 export function closedUsageFor(battleFormat, battleDate, usageFormat = battleFormat) {
-  const history = usage.history || [];
+  if (!championsVgc.test(battleFormat) || !championsVgc.test(usageFormat) || !Dex.formats.get(battleFormat).exists) return;
+  const day = battleDate?.slice(0, 10);
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+  const date = new Date(day);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return;
   const regulation = format => format.replace(/bo3$/, '');
   const isBo3 = format => format.endsWith('bo3');
-  const month = battleDate?.slice(0, 7);
-  const eligible = month ? history.filter(row => row.month <= month) : history;
-  const matching = month && eligible.find(row => regulation(row.format) === regulation(usageFormat));
+  const eligible = history.filter(row => row.month < day.slice(0, 7));
+  const matching = eligible.find(row => regulation(row.format) === regulation(usageFormat));
   const when = matching?.month || eligible[0]?.month;
   const rows = eligible.filter(row => row.month === when);
   const sameReg = matching ? rows.filter(row => regulation(row.format) === regulation(usageFormat)) : rows;
@@ -45,8 +50,11 @@ export function closedUsageShares(snapshot, dex, set, field) {
 }
 
 function allowsEquipment(format, set, field, id) {
-  if (!validators.has(format)) validators.set(format, TeamValidator.get(format));
+  if (!validators.has(format)) {
+    validators.set(format, Dex.formats.get(format).exists ? TeamValidator.get(format) : null);
+  }
   const validator = validators.get(format);
+  if (!validator) return null;
   const { dex, ruleTable } = validator;
   const species = dex.species.get(broughtSpecies(dex, set.species));
   const candidate = { name: species.name, species: species.name, [field]: id };
@@ -69,7 +77,7 @@ export function withinUsageCut(snapshot, dex, set, field, value) {
   // A format that could not observe this item or ability supplies no usage evidence for it.
   return Boolean(snapshot.battleFormat && snapshot.format !== snapshot.battleFormat
     && allowsEquipment(snapshot.battleFormat, set, field, id)
-    && !allowsEquipment(snapshot.format, set, field, id));
+    && allowsEquipment(snapshot.format, set, field, id) !== true);
 }
 
 /**

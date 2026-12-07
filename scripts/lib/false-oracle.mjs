@@ -15,8 +15,8 @@ import { maskKeys, rangesOf } from './inference/knowledge.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
-import benchmarkUsage from '../fixtures/benchmark-usage-spreads.json' with { type: 'json' };
 import { closedUsageFor, withinUsageCut } from './inference/usage.mjs';
+import { usageSpreads } from './mimic.mjs';
 import { setsFromLog } from './replay-source.mjs';
 import { spreadAt } from './inference/knowledge.mjs';
 import { firstDivergence as firstFuzzDivergence } from './protocol.mjs';
@@ -1388,7 +1388,8 @@ export async function* closedOracleCases({ only, views, audit }) {
     const { id, formatid = defaultFormat, seed: fixtureSeed = seed, turns } = fixture;
     if (only && !only.has(id)) continue;
     const dex = Dex.forFormat(formatid);
-    const usage = closedUsageFor(formatid);
+    const battleDate = '2026-12-07'; // The fixture is a synthetic battle.
+    const usage = closedUsageFor(formatid, battleDate);
     const validator = TeamValidator.get(formatid);
     const copyTeam = team => team.map(set => ({
       ...set, evs: fullEvs(set.evs), moves: [...set.moves], ...(set.ivs ? { ivs: { ...set.ivs } } : {}),
@@ -1428,7 +1429,7 @@ export async function* closedOracleCases({ only, views, audit }) {
       const known = [channel === 1, channel === 2];
       const sets = teams.map((team, s) => known[s] ? team : read);
       const inf = await inferSpreads({
-        formatid, sets, known, playerNames, observed, channel, sampleSeed: 1, threads: 1, usage: benchmarkUsage.spreads,
+        formatid, sets, known, playerNames, observed, channel, battleDate, sampleSeed: 1, threads: 1, usage: usageSpreads()?.spreads || null,
       });
       const inferenceMs = Date.now() - started;
       const joints = indexJoints(inf.joints);

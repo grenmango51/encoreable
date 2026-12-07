@@ -81,7 +81,7 @@ import { listLogFiles, newestLogFile, posix as toPosix } from './lib/recordings.
 import { certifyRanges, combineGames, inferSpreads, inferenceRecord } from './lib/inference/infer.mjs';
 import { containsSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
 import { likelySpreads, usualSpreads } from './lib/inference/usage.mjs';
-import { usageSpreads } from './lib/inference/usage.mjs';
+import { usageSpreads } from './lib/mimic.mjs';
 import { reconstruct, unpackTeams } from './lib/reconstruct.mjs';
 import {
   alignSpeciesToSheet, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,

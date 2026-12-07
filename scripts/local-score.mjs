@@ -110,8 +110,7 @@ import { battleLines } from './lib/protocol.mjs';
 import { battleDateOf, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
-import { mimicRecipe, playMimic } from './lib/mimic.mjs';
-import benchmarkUsage from './fixtures/benchmark-usage-spreads.json' with { type: 'json' };
+import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
 import { closedUsageFor, closedUsageShares, likelySpreads, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
 import { candidateNatures, fullEvs } from './lib/inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
@@ -179,7 +178,8 @@ function poolPrint() {
  * plants other spreads in every mimic battle.
  */
 function usagePrint() {
-  return crypto.createHash('sha256').update(JSON.stringify(benchmarkUsage)).digest('hex').slice(0, 16);
+  const usage = usageSpreads();
+  return usage && crypto.createHash('sha256').update(JSON.stringify(usage)).digest('hex').slice(0, 16);
 }
 
 /**
@@ -190,23 +190,24 @@ function usagePrint() {
  * either way it is a battle the real teams played, which is all a grade needs.
  */
 async function battleOf(id, mimicDir = null) {
+  const fixtureDate = BATTLES.find(battle => battle.id === id)?.battleDate;
   if (id.startsWith('fuzz:')) {
     fuzzPool ||= fuzzTeams().teams;
     const played = await playFuzz(fuzzRecipe(Number(id.slice(5)), fuzzPool, FUZZ_TURNS));
     const replayed = await replayInputLog(played.inputLog);
     const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
-    return { inputLog: played.inputLog, replayed, same, asSaved: null };
+    return { inputLog: played.inputLog, replayed, same, asSaved: null, battleDate: fixtureDate };
   }
   if (id.startsWith('mimic:')) {
     const name = `${id.slice('mimic:'.length)}.json`;
     const dirs = mimicDir ? mimicDirsOf(mimicDir) : [];
     const file = dirs.map(d => path.join(d, name)).find(f => fs.existsSync(f)) || (dirs.length ? path.join(dirs[0], name) : null);
-    const recipe = mimicRecipe(id, file ? loadSource(file) : undefined, benchmarkUsage.spreads);
+    const recipe = file ? mimicRecipe(id, loadSource(file)) : mimicRecipe(id);
     if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
     const played = await playMimic(recipe);
     const replayed = await replayInputLog(played.inputLog);
     const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
-    return { inputLog: played.inputLog, replayed, same, asSaved: null, usageFormat: id.slice(6).replace(/-\d+$/, '') };
+    return { inputLog: played.inputLog, replayed, same, asSaved: null, battleDate: fixtureDate, usageFormat: id.slice(6).replace(/-\d+$/, '') };
   }
   const data = JSON.parse(fs.readFileSync(path.join(ROOT, id), 'utf8'));
   const inputLog = Array.isArray(data.inputLog) ? data.inputLog : String(data.inputLog || '').split('\n');
@@ -215,7 +216,7 @@ async function battleOf(id, mimicDir = null) {
   // A branched recording's log repeats `|player|` where the branch began.
   const lines = l => battleLines(l).filter(x => !x.startsWith('|player|')).join('\n');
   const asSaved = !data.log || lines(replayed.omniscient) === lines(saved);
-  const battleDate = id.includes('/scripted/') ? null : battleDateOf(saved, data.timestamp);
+  const battleDate = fixtureDate || (id.includes('/scripted/') ? null : battleDateOf(saved, data.timestamp));
   return { inputLog, replayed, same: true, asSaved, battleDate };
 }
 
@@ -371,7 +372,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
         if (team.length !== truth[s].length || off >= 0) throw new Error(`p${s + 1}'s sets read off the log are not its team in order${off >= 0 ? ` (slot ${off + 1})` : ''}`);
       }
     }
-    const usage = benchmarkUsage.spreads;
+    const usage = usageSpreads()?.spreads || null;
     const dex = Dex.forFormat(formatid);
     const natures = closed ? candidateNatures(dex) : null;
     const inf = await inferSpreads({
