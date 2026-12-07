@@ -80,11 +80,11 @@ import { battleLines } from './lib/protocol.mjs';
 import { listLogFiles, newestLogFile, posix as toPosix } from './lib/recordings.mjs';
 import { certifyRanges, combineGames, inferSpreads, inferenceRecord } from './lib/inference/infer.mjs';
 import { containsSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
-import { likelySpreads, usualSpreads } from './lib/inference/usage.mjs';
+import { closedPlayerView, closedUsageFor, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
 import { reconstruct, unpackTeams } from './lib/reconstruct.mjs';
 import {
-  alignSpeciesToSheet, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
+  alignSpeciesToSheet, bestOfFromLog, chosenMovesMissing, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
   teamsForSides, unreplayableChoices, withLogIdentity,
 } from './lib/replay-source.mjs';
 
@@ -206,7 +206,7 @@ const isNeutral = (dex, nature) => !nature || !dex.natures.get(nature).plus;
  * published sheet), whether it is right. `wrong` lists every assumption or
  * reading the truth contradicts.
  */
-function setReport(read, truth, formatid, side, inference = null) {
+function setReport(read, truth, formatid, side, inference, gradeLog) {
   const dex = Dex.forFormat(formatid);
   const lines = [];
   const wrong = [];
@@ -255,7 +255,10 @@ function setReport(read, truth, formatid, side, inference = null) {
       const has = realMoves.some(m => toID(m) === toID(move));
       row(name(), 'move', 'read', move, real ? (has ? 'truth has it' : verdict('move', move, realMoves.join(', '), false)) : '');
     }
-    const unseen = realMoves.filter(m => !set.moves.some(s => !assumedMoves.has(s) && toID(s) === toID(m)));
+    const finalSet = inference?.sets?.[Number(side[1]) - 1]?.[j] || set;
+    const missing = real && gradeLog ? chosenMovesMissing(gradeLog, side, real, finalSet, dex, set) : [];
+    for (const move of missing) row(name(), 'move', 'missing', move, verdict('move', 'not read', move, false));
+    const unseen = realMoves.filter(m => !missing.includes(m) && !set.moves.some(s => !assumedMoves.has(s) && toID(s) === toID(m)));
     if (real && unseen.length) row(name(), 'move', 'unseen', '', `truth ${unseen.join(', ')}`);
   }
   return { lines, wrong };
@@ -378,6 +381,7 @@ async function runOne({
   let truthSets = [null, null];
   const readOffLog = [false, false];
   const setReports = [];
+  const gradeRevealed = closedPlayerView(source.formatid, channel);
   if (inferred.length) {
     // What the inferred side's sheet publishes, and nothing else. Its real
     // spreads - a recording's own, or the fixture's - are kept only as the check.
@@ -391,7 +395,7 @@ async function runOne({
       readOffLog[i] = !supplied(i) && (closed || (source.kind === 'replay' && !source.sheets?.[i]));
       if (supplied(i)) return Teams.unpack(packedTeams[i]);
       if (readOffLog[i]) {
-        reads[i] = setsFromLog(observed, `p${i + 1}`, source.formatid, { standIn: true });
+        reads[i] = setsFromLog(observed, `p${i + 1}`, source.formatid, { standIn: true, channel });
         return reads[i].sets;
       }
       if (source.kind === 'replay' && source.sheets?.[i]) {
@@ -401,6 +405,8 @@ async function runOne({
     });
     inferenceSource = {
       formatid: source.formatid,
+      battleDate: source.battleDate,
+      usageFormat: source.usageFormat,
       sets,
       known: [supplied(0), supplied(1)],
       playerNames: source.players,
@@ -422,7 +428,8 @@ async function runOne({
     for (const i of [0, 1]) {
       if (!reads[i]) continue;
       say(`  p${i + 1}'s sets are read off the log${closed ? ', its team sheet withheld' : ' - it published no team sheet'}:`);
-      const report = setReport(reads[i], truthSets[i] || publishedSheets[i], source.formatid, `p${i + 1}`, inference);
+      const report = setReport(reads[i], truthSets[i] || publishedSheets[i], source.formatid, `p${i + 1}`,
+        inference, gradeRevealed ? observed : null);
       for (const line of report.lines) say(line);
       setReports.push(report);
     }
@@ -456,7 +463,8 @@ async function runOne({
   const accuracy = truth ? hpAccuracy(truth, built.log, 'p2') : null;
 
   const r = built.report;
-  const verdict = r.complete ? 'MATCH' : `PARTIAL (verified through turn ${r.verifiedThroughTurn})`;
+  const complete = inference?.complete ?? r.complete;
+  const verdict = complete ? 'MATCH' : `PARTIAL (verified through turn ${r.verifiedThroughTurn})`;
   say(`  ${rung.toUpperCase()} ${label}`);
   say(`     ${verdict}  ${r.turns} turns  ${seconds}s  ` +
       `forced ${r.forcedDraws}/${r.drawsSeen} draws  variants ${r.variantsUsed}  backtracks ${r.backtracks}`);
@@ -500,10 +508,33 @@ async function runOne({
   let truthKept = true;
   let spreadTruth = false;
   const removed = [];
+  const outsideCut = new Set();
+  const dex = Dex.forFormat(source.formatid);
+  const snapshot = readOffLog.some(Boolean) && gradeRevealed
+    && closedUsageFor(source.formatid, source.battleDate, source.usageFormat);
+  const gradeSpread = (p, contains) => {
+    const side = Number(p.side[1]) - 1;
+    const index = Number(p.id.split(':')[1]);
+    const read = inferenceSource.sets[side][index];
+    const recorded = truthSets[side]?.[index];
+    const real = snapshot && recorded && sameSpecies(recorded.species, read.species) ? recorded
+      : truthSets[side]?.find(s => toID(s.species || s.name).startsWith(toID(p.species))
+        || toID(p.species).startsWith(toID(s.species || s.name)));
+    if (!real) return '';
+    spreadTruth = true;
+    const kept = contains(real.evs, real.nature);
+    const excluded = snapshot ? outsideUsageFields(snapshot, dex, read, real) : [];
+    if (excluded.length) {
+      outsideCut.add(p.id);
+      return `  (real set outside usage cut on ${excluded.join(' and ')}${kept ? '' : ', spread excluded'})`;
+    }
+    if (kept) return '  (real spread survives)';
+    truthKept = false;
+    removed.push(`${p.side} ${p.species}`);
+    return '  REAL SPREAD ELIMINATED';
+  };
   if (inference && certify) {
-    certified = await certifyRanges(inference, {
-      formatid: source.formatid, sets: inferSets, playerNames: source.players, observed, channel, sampleSeed, threads, outside, onProgress: chatty,
-    });
+    certified = await certifyRanges(inference, { ...inferenceSource, threads, outside, onProgress: chatty });
   }
   if (inference) {
     say(`     Stat Points of ${inferred.join(' and ')} inferred in ${inference.rounds} round(s), ` +
@@ -511,11 +542,6 @@ async function runOne({
     for (const p of inference.pokemon) {
       if (p.known || !p.seen) continue;
       const side = Number(p.side[1]) - 1;
-      const real = truthSets[side]?.find(s => toID(s.species || s.name).startsWith(toID(p.species))
-        || toID(p.species).startsWith(toID(s.species || s.name)));
-      const kept = real ? p.contains(real.evs, real.nature) : null;
-      if (real) spreadTruth = true;
-      if (kept === false) { truthKept = false; removed.push(`${p.side} ${p.species}`); }
       const wrong = Object.entries(certified?.[p.id] || {}).filter(([, c]) => c.outside?.length);
       if (wrong.length) truthKept = false;
       // With --certify, an end no rebuild proved carries a `?`.
@@ -523,10 +549,10 @@ async function runOne({
       const ranges = ['hp', 'atk', 'def', 'spa', 'spd', 'spe']
         .map(s => (p.stats[s] ? `${s} ${p.stats[s].min}${mark(s, 'min')}-${p.stats[s].max}${mark(s, 'max')}` : `${s} -`)).join('  ');
       say(`       ${p.side} ${p.species.padEnd(14)} ${p.spreads.toLocaleString('en')} of ${p.from.toLocaleString('en')} left  ${ranges}` +
-          `${kept === null ? '' : kept ? '  (real spread survives)' : '  REAL SPREAD ELIMINATED'}`);
+          gradeSpread(p, p.contains));
       for (const [s, c] of wrong) say(`         a spread with ${s} ${c.outside.join(' or ')}, outside the range, rebuilds the log: a possible spread was removed`);
       // The likeliest of what is left, by what people run: an order, not evidence.
-      const usual = usualSpreads(usageSpreads()?.spreads, Dex.forFormat(source.formatid), inferSets?.[side]?.[Number(p.id.split(':')[1])] || { species: p.species });
+      const usual = usualSpreads(usageSpreads()?.spreads, dex, inferSets?.[side]?.[Number(p.id.split(':')[1])] || { species: p.species });
       const { likely, covered } = likelySpreads(usual, p.contains);
       if (likely.length) {
         const top = likely.slice(0, 3).map(l => `${l.nature ? `${l.nature} ` : ''}${['hp', 'atk', 'def', 'spa', 'spd', 'spe'].map(x => l.evs[x]).join('/')} ${Math.round(100 * l.share)}%`).join(', ');
@@ -560,8 +586,8 @@ async function runOne({
   if (inference && withFiles.length) {
     const others = withFiles.map(f => ({ recording: toPosix(ROOT, f), ...JSON.parse(fs.readFileSync(f, 'utf8')) }));
     const game = {
-      recording: label, bestOf, complete: r.complete, p1: source.players[0], p2: source.players[1], format: source.formatid,
-      inference: inferenceRecord(inference, inferred),
+      recording: label, bestOf, complete, p1: source.players[0], p2: source.players[1], format: source.formatid,
+      inference: inferenceRecord(inference, inferred, null, inferenceSource),
     };
     const set = combineGames(game, others);
     for (const o of others) {
@@ -572,15 +598,10 @@ async function runOne({
       say(`     game ${bestOf.game} of this best-of-${bestOf.of} with ${set.combined.map(g => `game ${g.game} (${g.recording})`).join(' and ')}:`);
       for (const p of set.inference.pokemon) {
         if (!p.seen) continue;
-        const side = Number(p.side[1]) - 1;
-        const real = truthSets[side]?.find(s => toID(s.species || s.name).startsWith(toID(p.species))
-          || toID(p.species).startsWith(toID(s.species || s.name)));
-        const kept = real ? containsSpread(unpackKnowledge(p.knowledge), real.evs, real.nature) : null;
-        if (kept === false) truthKept = false;
         const ranges = ['hp', 'atk', 'def', 'spa', 'spd', 'spe']
           .map(s => (p.stats[s] ? `${s} ${p.stats[s].min}-${p.stats[s].max}` : `${s} -`)).join('  ');
         say(`       ${p.side} ${p.species.padEnd(14)} ${p.spreads.toLocaleString('en')} of ${p.from.toLocaleString('en')} left  ${ranges}` +
-            `${kept === null ? '' : kept ? '  (real spread survives)' : '  REAL SPREAD ELIMINATED'}`);
+            gradeSpread(p, (evs, nature) => containsSpread(unpackKnowledge(p.knowledge), evs, nature)));
       }
     }
   }
@@ -595,7 +616,7 @@ async function runOne({
       reconstructedFrom: toPosix(ROOT, file),
       rung,
       verifiedThroughTurn: r.verifiedThroughTurn,
-      complete: r.complete,
+      complete,
       sampleSeed,
       winner: r.winner,
       seed: built.seed,
@@ -609,14 +630,19 @@ async function runOne({
       inputLog: built.inputLog,
       log: built.log,
       format: source.formatid,
+      battleDate: source.battleDate,
+      usageFormat: source.usageFormat,
       timestamp: new Date().toISOString(),
     }, null, 2)}\n`);
     say(`     wrote ${toPosix(ROOT, outFile)}`);
   }
 
+  const setWrong = setReports.flatMap(x => x.wrong);
+  const revealedWrong = gradeRevealed && setWrong.some(({ box, how }) => how === 'read' && ['item', 'ability', 'move'].includes(box));
   return {
-    file, label, rung, ok: r.complete && selfConsistent && truthKept, report: r, accuracy, selfConsistent, outFile, seconds,
-    removed, spreadTruth, setWrong: setReports.flatMap(x => x.wrong), readOffLog: readOffLog.some(Boolean), work, countsConfig,
+    file, label, rung, ok: complete && selfConsistent && truthKept && !revealedWrong, report: { ...r, complete }, accuracy, selfConsistent, outFile, seconds,
+    removed: [...new Set(removed)], spreadTruth, outsideUsageCut: outsideCut.size,
+    setWrong, readOffLog: readOffLog.some(Boolean), work, countsConfig,
   };
 }
 
@@ -748,6 +774,8 @@ function closedSummary(results) {
   const checked = read.filter(r => r.spreadTruth).length;
   say(`real spread removed under the sets read off the log: ${removed.length} ` +
       `of ${checked} source${checked === 1 ? '' : 's'} with a real spread to check it against`);
+  const excluded = read.reduce((sum, r) => sum + r.outsideUsageCut, 0);
+  if (excluded) say(`real sets outside the usage cut: ${excluded}`);
   for (const r of removed) {
     say(`  ${r.label}: ${r.removed.join(', ')}`);
     const blamed = r.setWrong.filter(w => r.removed.some(x => x.startsWith(`${w.side} `) && sameSpecies(x.slice(3), w.species)));

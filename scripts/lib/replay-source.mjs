@@ -23,6 +23,7 @@ import fs from 'fs';
 
 import { createRequire } from 'module';
 
+import { closedPlayerView } from './inference/usage.mjs';
 import { unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
@@ -443,15 +444,17 @@ export function illusionSheetsFromLog(lines, formatid) {
  * `standIn` gives a Pokemon with a move slot the log left empty one more move
  * to choose (`standInMove`), named in `boxes` as `standIn`, so a rebuild can
  * play a choice that never ran, or a Pokemon that never used a move any.
+ * The closed player view also follows item gains to their starting slots.
  */
-export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
+export function setsFromLog(lines, side, formatid, { standIn = false, channel = 0 } = {}) {
   const dex = Dex.forFormat(formatid);
+  const trackItemOrigins = closedPlayerView(formatid, channel);
   const mons = [];
   for (const line of lines) {
     const p = line.split('|');
     if (p[1] === 'poke' && p[2] === side) {
       const d = parseDetails(p[3]);
-      mons.push({ ...d, name: null, moves: [], assumedMoves: [], item: null, assumedItem: null, ability: null });
+      mons.push({ ...d, name: null, moves: [], assumedMoves: [], item: null, assumedItems: new Set(), ability: null });
     }
   }
   const baseOf = species => toID(dex.species.get(species).baseSpecies || species);
@@ -497,9 +500,23 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   const keyOf = who => (who ? `${who.side} ${who.name}` : null);
   const monOf = key => (key && key.startsWith(`${side} `) ? byName.get(key.slice(3)) || null : null);
   const settledHeld = new Map();
-  const ambiguousStay = new Set();
+  const ambiguousStay = new Map();
   const held = new Map();
   const lost = new Map();
+  const changeHolding = (key, token) => {
+    held.set(key, token);
+    const other = ambiguousStay.get(key);
+    if (!other) {
+      settledHeld.set(key, token);
+      return;
+    }
+    // Either Pokemon may have changed items. A later switch cannot recreate
+    // a continuous link to either starting slot.
+    for (const candidate of [key, other]) {
+      settledHeld.set(candidate, { origin: candidate, uncertain: true });
+      lost.delete(candidate);
+    }
+  };
   const holding = (key) => {
     if (!key) return null;
     if (!held.has(key)) {
@@ -512,13 +529,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   /** What a line naming a Pokemon's item is about: what it holds, or what it last held. */
   const itemOf = key => holding(key) || lost.get(key) || null;
   const nameItem = (h, item) => {
-    if (!h?.origin || !item) return;
-    const resolved = dex.items.get(item).name || item;
-    if (h.ambiguous) {
-      for (const key of [h.origin, h.ambiguous]) {
-        const mon = monOf(key);
-        if (mon && mon.assumedItem === null) mon.assumedItem = resolved;
-      }
+    if (!h?.origin || item == null || (!item && !trackItemOrigins)) return;
+    const resolved = item ? dex.items.get(item).name || item : '';
+    if (h.ambiguous || h.uncertain) {
+      monOf(h.origin)?.assumedItems.add(resolved);
+      if (h.ambiguous) monOf(h.ambiguous)?.assumedItems.add(resolved);
       return;
     }
     const mon = monOf(h.origin);
@@ -526,12 +541,54 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   };
   const loseItem = (key) => {
     const h = holding(key);
+    if (trackItemOrigins) changeHolding(key, null);
     if (h) {
       lost.set(key, h);
-      if (!ambiguousStay.has(key) && !h.ambiguous && settledHeld.get(key) === h) settledHeld.set(key, null);
+      if (!trackItemOrigins && !ambiguousStay.has(key) && !h.ambiguous && settledHeld.get(key) === h) settledHeld.set(key, null);
     }
     held.set(key, null);
     return h;
+  };
+  const gainOf = (parts, tags) => {
+    const who = keyOf(identOf(parts[2]));
+    const other = keyOf(identOf(tags.of));
+    if (parts[1] === '-item' && who && tags.from && tags.from !== 'ability: Frisk' && who !== other) {
+      return { recipient: who, donor: other, item: parts[3], cause: tags.from };
+    }
+    if (parts[1] === '-activate' && parts[3] === 'ability: Symbiosis' && who && other) {
+      return { recipient: other, donor: who, item: parts[4], cause: parts[3] };
+    }
+    return null;
+  };
+  const gainAt = at => {
+    const line = unmasked[at] || '';
+    return gainOf(line.split('|'), tagsOf(line));
+  };
+  const pairedGain = (at, parts, tags) => {
+    if (parts[1] !== '-enditem' || tags.silent === undefined) return null;
+    const next = gainAt(at + 1);
+    if (next?.donor && next.donor === keyOf(identOf(parts[2]))
+      && next.cause === tags.from && toID(next.item) === toID(parts[3])) return next;
+    return null;
+  };
+  const gainAfterStart = (at, recipient, item) => {
+    const next = unmasked[at + 1] || '';
+    const gain = gainAt(at + 1) || pairedGain(at + 1, next.split('|'), tagsOf(next));
+    return gain?.recipient === recipient && toID(gain.item) === toID(item);
+  };
+  const receiveItem = ({ donor, recipient, item, cause }) => {
+    const empty = holding(recipient);
+    const restored = /^(ability: Harvest|move: Recycle)$/.test(cause) && lost.get(recipient);
+    const moved = donor ? holding(donor) : restored || { origin: null };
+    // Stock donorless gains require an empty slot. Some custom mods also use
+    // tagged gains to replace an item, so this proof needs the stock effect.
+    const effect = /^(ability|move): (.+)$/.exec(cause);
+    const table = effect?.[1] === 'ability' ? 'Abilities' : 'Moves';
+    const id = toID(effect?.[2]);
+    if (donor || (Dex.data[table][id] && dex.data[table][id] === Dex.data[table][id])) nameItem(empty, '');
+    nameItem(moved, item);
+    if (donor) changeHolding(donor, null);
+    changeHolding(recipient, moved);
   };
   const switchedIn = new Map();
   const abilities = new Map();
@@ -612,14 +669,14 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       const zoroarkName = stay && previewSheets[stay.side]?.members.find(m => m.illusion)?.name;
       const ambiguous = zoroarkName ? `${stay.side} ${zoroarkName}` : null;
       const wasAmbiguous = ambiguousStay.has(sKey);
-      if (ambiguous) ambiguousStay.add(sKey);
+      if (ambiguous) ambiguousStay.set(sKey, ambiguous);
       else ambiguousStay.delete(sKey);
       const token = ambiguous ? { origin: sKey, ambiguous } : { origin: sKey };
       abilities.set(sKey, switchedIn.get(sKey) || token);
       movesets.set(sKey, ambiguous ? { origin: sKey, ambiguous } : { origin: sKey });
       if (ambiguous) {
         held.set(sKey, { origin: sKey, ambiguous });
-      } else if (!held.has(sKey) || held.get(sKey)?.ambiguous || wasAmbiguous) {
+      } else if (trackItemOrigins || !held.has(sKey) || held.get(sKey)?.ambiguous || wasAmbiguous) {
         const prev = settledHeld.has(sKey) ? settledHeld.get(sKey) : { origin: sKey };
         settledHeld.set(sKey, prev);
         held.set(sKey, prev);
@@ -643,29 +700,42 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
 
     // Items. Trick and Switcheroo swap what two Pokemon hold, then name what each
     // now holds (`-item`) or what one gave and got nothing back for (`-enditem`,
-    // silent). Thief and Pickpocket take an item (`-enditem`) and give it to the
-    // taker (`-item`); Covet and Magician print only the `-item`, its source in
-    // `[of]`. Symbiosis passes its holder's item to an ally.
+    // silent). A one-way transfer prints `-item` with its donor in `[of]`,
+    // sometimes preceded by a silent `-enditem` for the same transfer.
     if (kind === '-activate' && /^move: (Trick|Switcheroo)$/.test(p[3] || '') && sKey && oKey) {
       const mine = holding(sKey);
       const theirs = holding(oKey);
       const sClear = !ambiguousStay.has(sKey) && !mine?.ambiguous;
       const oClear = !ambiguousStay.has(oKey) && !theirs?.ambiguous;
-      held.set(sKey, theirs);
-      held.set(oKey, mine);
-      if (sClear && !theirs?.ambiguous) settledHeld.set(sKey, theirs);
-      if (oClear && !mine?.ambiguous) settledHeld.set(oKey, mine);
+      if (trackItemOrigins) {
+        changeHolding(sKey, theirs);
+        changeHolding(oKey, mine);
+      } else {
+        held.set(sKey, theirs);
+        held.set(oKey, mine);
+        if (sClear && !theirs?.ambiguous) settledHeld.set(sKey, theirs);
+        if (oClear && !mine?.ambiguous) settledHeld.set(oKey, mine);
+      }
       trick = { [sKey]: oKey, [oKey]: sKey };
     }
     if (kind === '-mega') nameItem(holding(sKey), p[4]);
     if (kind === '-enditem' && sKey) {
-      if (/^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(trick?.[sKey]), p[3]);
-      else if (/^move: Thief$|^ability: Pickpocket$/.test(from)) {
-        nameItem(holding(sKey), p[3]);
+      if (/^move: (Trick|Switcheroo)$/.test(from)) {
+        nameItem(holding(trick?.[sKey]), p[3]);
+        // The silent loss says the token received in the swap was empty.
+        // Only a token still tracing to a starting slot proves it was empty then.
+        if (trackItemOrigins && trick?.[sKey]) {
+          nameItem(holding(sKey), '');
+          changeHolding(sKey, null);
+        }
+      } else if (!trackItemOrigins && /^move: Thief$|^ability: Pickpocket$/.test(from)) {
         transit = holding(sKey);
+        nameItem(transit, p[3]);
         if (!ambiguousStay.has(sKey) && !transit?.ambiguous && settledHeld.get(sKey) === transit) settledHeld.set(sKey, null);
         held.set(sKey, null);
       } else {
+        // The gain line accounts for both halves of a paired transfer.
+        if (trackItemOrigins && pairedGain(idx, p, tags)) continue;
         // Used up, knocked off, flung, or eaten by a Bug Bite or Pluck, whose
         // user then eats a Berry it did not bring.
         if (tags.eat !== undefined && !from) ateOwn.add(sKey);
@@ -674,7 +744,14 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         if (from === 'stealeat' && oKey) eating.set(oKey, toID(p[3]));
       }
     }
-    if (kind === '-item' && sKey) {
+    if (trackItemOrigins && (kind === '-item' || kind === '-activate')) {
+      const gain = gainOf(p, tags);
+      if (kind === '-item' && sKey && /^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
+      else if (gain) receiveItem(gain);
+      // setItem can print the item's start before the gain names its origin.
+      else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
+    }
+    if (!trackItemOrigins && kind === '-item' && sKey) {
       const sClear = !ambiguousStay.has(sKey) && !holding(sKey)?.ambiguous;
       if (/^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
       else if (/^move: (Thief|Covet)$|^ability: (Magician|Pickpocket)$/.test(from)) {
@@ -692,13 +769,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         held.set(sKey, restored);
         if (sClear && !restored.ambiguous) settledHeld.set(sKey, restored);
         nameItem(holding(sKey), p[3]);
-      } else if (from && !/^ability: Frisk$/.test(from)) {
+      } else if (from && from !== 'ability: Frisk') {
         const fresh = { origin: null };
         held.set(sKey, fresh);
         if (sClear) settledHeld.set(sKey, fresh);
       } else nameItem(holding(sKey), p[3]);
     }
-    if (kind === '-activate' && /^ability: Symbiosis$/.test(p[3] || '') && oKey) {
+    if (!trackItemOrigins && kind === '-activate' && p[3] === 'ability: Symbiosis' && oKey) {
       const oClear = !ambiguousStay.has(oKey) && !holding(oKey)?.ambiguous;
       const passed = holding(sKey);
       nameItem(passed, p[4]);
@@ -800,11 +877,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       standInName = spare;
       moves = [...moves, standInName];
     }
+    // Keep the first nonempty observation as the search's starting guess.
+    // The full set of possible observations is used for eligibility.
+    const assumedItem = [...mon.assumedItems].find(Boolean);
     boxes.push({
       item: mon.item === null ? 'assumed' : 'read',
       ability: ability ? 'read' : abilities.length === 1 ? 'only' : 'assumed',
       nature: 'unknown',
-      ...(mon.item === null && mon.assumedItem ? { assumedItem: mon.assumedItem } : {}),
+      ...(mon.item === null && assumedItem ? { assumedItem } : {}),
+      ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
       ...(standInName ? { standIn: standInName } : {}),
     });
@@ -813,7 +894,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       ability = abilities[0] || '';
       notes.push(`ability ${ability || 'none'} (one of ${abilities.join(', ')})`);
     }
-    if (mon.item === null) notes.push(mon.assumedItem ? `item ${mon.assumedItem} (under a possible Illusion)` : 'no item');
+    if (mon.item === null) notes.push(assumedItem ? `item ${assumedItem} (under a possible Illusion)` : 'no item');
     notes.push('any nature');
     if (mon.moves.length < 4) notes.push(`${mon.moves.length} move${mon.moves.length === 1 ? '' : 's'} seen`);
     if (extraMoves.length) notes.push(`${extraMoves.join(', ')} seen under a possible Illusion`);
@@ -821,7 +902,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     const set = {
       name,
       species: species.name,
-      item: mon.item || mon.assumedItem || '',
+      item: mon.item ?? assumedItem ?? '',
       ability,
       moves,
       nature: '',
@@ -844,6 +925,60 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   return { sets, assumed, boxes };
 }
 
+/**
+ * Chosen moves the replay shows and the real set has, but neither reading kept.
+ * A replacement settles Illusion, Ally Switch moves the pending observations,
+ * and moves used through another set or effect do not belong to this set.
+ */
+export function chosenMovesMissing(lines, side, real, read, dex, asRead = read) {
+  const sp = dex.species.get(real.species);
+  const names = new Set([real.name, real.species, sp.name, sp.baseSpecies].filter(Boolean));
+  const realMoves = new Set((real.moves || []).map(m => toID(m)));
+  const have = new Set([...(read.moves || []), ...(asRead.moves || [])].map(m => toID(m)));
+  const transformed = new Set();
+  // The moves shown in each position since its last switch-in, with the name
+  // each was shown under, kept until it leaves or a `|replace|` names who
+  // showed them.
+  const pending = new Map();
+  const missing = new Set();
+  const settle = (pos, by = null) => {
+    for (const { name, move } of pending.get(pos) || []) if (names.has(by ?? name)) missing.add(move);
+    pending.delete(pos);
+  };
+  for (const line of lines) {
+    const p = String(line).split('|');
+    const who = String(p[2] || '');
+    if (!who.startsWith(side)) continue;
+    const pos = who.slice(0, 3);
+    const name = who.split(': ').slice(1).join(': ');
+    if (p[1] === 'switch' || p[1] === 'drag') { settle(pos); transformed.delete(pos); }
+    if (p[1] === 'replace') settle(pos, name);
+    if (p[1] === '-transform') transformed.add(pos);
+    if (p[1] === 'swap') {
+      const from = 'abcd'.indexOf(String(p[2] || '')[2]);
+      const to = Number(p[3]);
+      if (from >= 0 && to >= 0) {
+        const a = `${side}${'abcd'[from]}`, b = `${side}${'abcd'[to]}`;
+        const pa = pending.get(a), pb = pending.get(b);
+        if (pb === undefined) pending.delete(a); else pending.set(a, pb);
+        if (pa === undefined) pending.delete(b); else pending.set(b, pa);
+        const ta = transformed.has(a), tb = transformed.has(b);
+        if (tb) transformed.add(a); else transformed.delete(a);
+        if (ta) transformed.add(b); else transformed.delete(b);
+      }
+    }
+    const shown = p[1] === 'move' ? p[3] : p[1] === 'cant' && p[4] && !/^ability: /.test(p[3] || '') ? p[4] : null;
+    if (!shown || transformed.has(pos)) continue;
+    const from = /\|\[from\]\s*([^|]*)/.exec(line)?.[1] || '';
+    if (from && from !== 'lockedmove') continue;
+    const move = toID(shown);
+    if (move === 'struggle' || !realMoves.has(move) || have.has(move)) continue;
+    if (!pending.has(pos)) pending.set(pos, []);
+    pending.get(pos).push({ name, move: dex.moves.get(move).name });
+  }
+  for (const pos of [...pending.keys()]) settle(pos);
+  return [...missing];
+}
 /**
  * A sheet's sets as the log shows them: Open Team Sheets publish neither a
  * nickname nor shininess, and both are printed in every line that names the
@@ -927,9 +1062,19 @@ export function unreplayableChoices(inputLog, dex) {
   return [...found];
 }
 
+/** Time the battle started, falling back to the timestamp of a local recording. */
+export function battleDateOf(log, fallback) {
+  const lines = Array.isArray(log) ? log : String(log || '').split('\n');
+  const first = lines.find(line => /^\|t:\|[1-9]\d{8,}$/.test(line));
+  const raw = first ? Number(first.slice(4)) : fallback;
+  if (!raw) return null;
+  const date = new Date(typeof raw === 'number' ? raw * 1000 : raw);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
 /**
- * Normalise any source into `{ kind, formatid, players, packedTeams, lines,
- * inputLog, seed }`.
+ * Normalise any source into `{ kind, formatid, battleDate, players,
+ * packedTeams, lines, inputLog, seed }`.
  *
  * `lines` is the observed protocol log, exactly as watched - no filtering, so
  * the caller can decide what noise means.
@@ -947,6 +1092,11 @@ export function loadSource(file) {
       kind: 'recording',
       file,
       formatid: options.formatid || toID(data.format || ''),
+      // Re-simulation writes fresh protocol timestamps. The date of the
+      // original battle is known only if reconstruction carried it forward.
+      battleDate: data.reconstructed ? data.battleDate ?? data.inference?.source?.battleDate ?? null
+        : /(?:^|[\\/])scripted[\\/]/.test(file) ? null : battleDateOf(data.log, data.timestamp),
+      usageFormat: data.usageFormat ?? data.inference?.source?.usageFormat,
       players: players.map(p => p.name),
       packedTeams: players.map(p => p.team),
       sheets: sheetsFromLog(data.log || []),
@@ -961,10 +1111,14 @@ export function loadSource(file) {
     const lines = link
       ? String(link.log || '').split('\n').map(line => line.replace(/\r$/, ''))
       : logFromReplayHtml(raw);
+    const formatid = formatFromTier(lines);
+    const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
     return {
       kind: 'replay',
       file,
-      formatid: formatFromTier(lines),
+      formatid,
+      usageFormat: link?.formatid || (bo3 ? `${formatid}bo3` : formatid),
+      battleDate: battleDateOf(lines),
       players: playersFromLog(lines),
       packedTeams: [null, null], // a replay never carries stat points
       sheets: sheetsFromLog(lines),
