@@ -361,8 +361,7 @@ class NeedChoice {
 }
 
 const unknownInput = 'unsupported input log command';
-const differentChoice = 'choice generator missed accepted actions';
-export const CHOICE_VERIFICATION_VERSION = 2;
+export const CHOICE_VERIFICATION_VERSION = 3;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -1009,11 +1008,6 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   const requests = [];
   const report = result => {
     if (limit === null) return result;
-    // Let both searches finish. An accepted input with no representative
-    // in the actual search can invalidate an exclusion, never a witness.
-    if (result.verdict === 'excluded' && requests.some(({ sides }) => sides.some(side => side.unexplored?.length))) {
-      result = { ...result, verdict: 'unresolved', reasons: [differentChoice] };
-    }
     const reasons = result.verdict === 'unresolved' ? result.reasons : [];
     return {
       ...result,

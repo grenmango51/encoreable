@@ -212,11 +212,11 @@ function checkChoiceOmission() {
     const full = ['team [1,2]', 'team [2,1]'];
     const omitted = verifySideChoices(battle.p1, null, full.slice(0, 1), options);
     assert.equal(omitted.status, 'different');
-    assert.deepEqual(omitted.missing, [full[1]]);
-    assert.deepEqual(omitted.unexplored, [full[1]]);
+    assert.ok(omitted.missing.includes(full[1]));
+    assert.ok(omitted.unexplored.includes(full[1]));
     const hinted = verifySideChoices(battle.p1, full[1], full.slice(0, 1), options);
     assert.equal(hinted.status, 'different');
-    assert.deepEqual(hinted.unexplored, []);
+    assert.ok(!hinted.unexplored.includes(full[1]));
     const limited = verifySideChoices(battle.p1, null, full, { ...options, spend: () => false });
     assert.equal(limited.status, 'unverified');
     assert.equal(limited.reason, 'choice verification trial limit');
@@ -234,15 +234,25 @@ function checkChoiceOmission() {
     const checked = verifySideChoices(battle.p1, null, full, options);
     assert.equal(checked.status, 'unverified');
     assert.equal(checked.reason, 'composites sampled, new outcomes covered');
-    const [expanded] = checked.preview.newOutcomes;
+    const [expanded, reversed] = checked.preview.newOutcomes;
     assert.ok(expanded.representative);
-    assert.notEqual(expanded.single[0], expanded.outcome[0]);
+    assert.ok(expanded.outcome.includes('|teamsize|p1|3'));
+    assert.ok(reversed.outcome.includes('|teamsize|p1|3'));
+    assert.ok(expanded.outcome.some(line => line.startsWith('|switch|p1a: Pikachu|')));
+    assert.ok(reversed.outcome.some(line => line.startsWith('|switch|p1a: Raichu|')));
+    assert.ok(reversed.representative);
+    assert.ok(omitted.preview.newOutcomes.some(result => !result.representative
+      && result.outcome.some(line => line.startsWith('|switch|p1a: Raichu|'))));
+    let remaining = checked.trials - 1;
+    const previewLimited = verifySideChoices(battle.p1, null, full, { ...options, spend: () => remaining-- > 0 });
+    assert.equal(previewLimited.status, 'unverified');
+    assert.equal(previewLimited.reason, 'choice verification trial limit');
     // The recorded hints supply only single orders. The oracle has to
     // discover a compound that matches the simulator's expanded roster.
     const inputLog = [...battle.inputLog, '>p1 team 12', '>p2 team 12'];
     assert.equal(applyJointChoice(battle, ['default, team 12', 'team 12']), true);
     const observed = channelLines(battle.log, 0);
-    assert.ok(observed.includes(expanded.outcome[0]));
+    assert.ok(observed.includes('|teamsize|p1|3'));
     const replay = replayOracle(inputLog, [team, team], observed, 0, 256);
     assert.equal(replay.verdict, 'witness', JSON.stringify(replay));
   } finally {

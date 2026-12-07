@@ -673,11 +673,11 @@ function upper95(excluded, resolved, alpha = 0.05) {
   return high;
 }
 
-function sampleVerificationSettings(row) {
+function sampleVerificationSettings(row, includeVersion = true) {
   const limit = row.verification?.choiceLimit ?? null;
   const version = row.verification?.choiceVersion ?? row.choiceVerification?.version
     ?? (limit !== null || row.choiceVerification ? 0 : null);
-  return JSON.stringify([row.verification?.oracle ?? false, limit, version]);
+  return JSON.stringify([row.verification?.oracle ?? false, limit, ...(includeVersion ? [version] : [])]);
 }
 
 function reportSamples(samples) {
@@ -780,22 +780,36 @@ if (flag('sample-report')) {
     ...(choiceLimit === null ? {} : { choiceVersion: CHOICE_VERIFICATION_VERSION }),
   };
   const [shard, shards] = shardOf();
-  const previous = resume && outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
-  const seen = new Map();
+  const previous = outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
+  const settings = sampleVerificationSettings({ verification });
+  const runSettings = sampleVerificationSettings({ verification }, false);
+  if (previous.some(row => sampleVerificationSettings(row, false) !== runSettings)) {
+    throw new Error('sample output requires the original oracle parity and choice verifier trial limit');
+  }
+  const jobs = casesOf(true);
+  if (!jobs.length) throw new Error('no matching benchmark cases');
+  const jobIndices = new Map(jobs.map((job, i) => [`${job.id} ${job.view}`, i]));
+  const currentKeys = new Set(previous.filter(row => sampleVerificationSettings(row) === settings).map(sampleKey));
+  // A stale version can be rerun in place when this selection replaces
+  // every older-only row. Otherwise appending would mix verifier versions.
   for (const row of previous) {
+    if (currentKeys.has(sampleKey(row))) continue;
+    const i = jobIndices.get(`${row.id} ${row.view}`);
+    if (!resume || i === undefined || row.sampleSeed !== sampleSeed || row.sample < first || row.sample >= first + count
+      || (row.sample % shards + i % shards) % shards !== shard) {
+      throw new Error('sample output contains stale verifier rows outside this resume selection');
+    }
+  }
+  const seen = new Map();
+  for (const row of resume ? previous : []) {
     const key = sampleKey(row);
     if (!seen.has(key)) seen.set(key, { sameLimit: false, reusable: null });
     const saved = seen.get(key);
     if (row.nodeLimit !== nodeLimit) continue;
     saved.sameLimit = true;
-    if ((!verification.oracle || row.verification?.oracle === true) && (choiceLimit === null
-      || (row.verification?.choiceLimit === choiceLimit && row.verification?.choiceVersion === verification.choiceVersion))) {
-      saved.reusable = row;
-    }
+    if (sampleVerificationSettings(row) === settings) saved.reusable = row;
   }
   const rows = [];
-  const jobs = casesOf(true);
-  if (!jobs.length) throw new Error('no matching benchmark cases');
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
   for (const [i, job] of jobs.entries()) {
     const indices = [];

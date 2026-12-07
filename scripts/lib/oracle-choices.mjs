@@ -448,47 +448,98 @@ function* referenceChoices(side, hint, acceptsPrefix) {
 const trialLimit = Symbol('choice verification trial limit');
 const restoreFailed = Symbol('choice verification restore failed');
 
-function samplePreviewComposites(side, index, channel, trialFor, hint) {
+function samplePreviewComposites(side, index, channel, trialFor, hint, generated) {
   const slots = side.activeRequest.side.pokemon.length;
   const picked = side.pickedTeamSize();
   const lastOrder = slots < 10
     ? Array.from({ length: picked }, (_, i) => slots - i).join('')
     : String(slots);
   const protocol = input => trialFor(input, trial => {
+    const at = trial.log.length;
     const choices = ['team', 'team'];
     choices[index] = input;
-    return previewProtocol(trial, choices, channel);
+    trial.strictChoices = false;
+    if (!applyJointChoice(trial, choices)) return null;
+    if (!trial.ended && (!trial.requestState || trial.requestState === 'teampreview')) {
+      throw new Error('preview probe did not reach the next request');
+    }
+    return channelLines(trial.log.slice(at), channel);
   });
-  const single = protocol('team');
-  const comparable = comparablePreviewSizes(side.battle) && previewSizeLines(single);
-  const representative = previewComposites(slots, []).next().value;
-  let representativeProtocol;
-  const candidates = new Set([
-    representative, `default, team ${lastOrder}`, `team, team ${lastOrder}`,
-    ` team ${lastOrder}, team`, 'team, default', ...(hint ? [hint] : []),
+
+  // Keep the opposing order and the starting PRNG the same for each trial.
+  // Compare the entire projected step through the next request, including
+  // leads and entry effects. The size-only production screen cannot certify
+  // that two orders have the same continuation.
+  const singleOutcomes = new Set();
+  let single;
+  for (const input of new Set(referenceChoices(side, null))) {
+    const outcome = protocol(input);
+    if (!outcome) continue;
+    single ??= outcome;
+    singleOutcomes.add(JSON.stringify(outcome));
+  }
+  const explicitOrder = `team ${lastOrder}`;
+  const candidates = new Map([
+    ['team, team', ' team, team'],
+    [` ${explicitOrder}, ${explicitOrder}`, ` ${explicitOrder}, ${explicitOrder}`],
+    [`default, ${explicitOrder}`, ` team, ${explicitOrder}`],
+    [`team, ${explicitOrder}`, ` team, ${explicitOrder}`],
+    [` ${explicitOrder}, team`, ` ${explicitOrder}, team`],
+    ['team, default', 'team'],
   ]);
-  const newOutcomes = [];
+  if (hint && !candidates.has(hint)) candidates.set(hint, hint);
+  const novel = new Map();
+  const preferred = new Set();
   let sampled = 0;
-  for (const input of candidates) {
+  for (const [input, likelyRepresentative] of candidates) {
     const outcome = protocol(input);
     if (!outcome) continue;
     sampled++;
-    const sizes = previewSizeLines(outcome);
-    if (input === representative) representativeProtocol = sizes;
-    if (!comparable || !sizes || sizes[index] === single[index]
-      || newOutcomes.some(result => result.outcome[index] === sizes[index])) continue;
-    newOutcomes.push({
-      input, outcome, single, representative: representativeProtocol?.[index] === sizes[index] ? representative : null,
-    });
+    const key = JSON.stringify(outcome);
+    if (!single || singleOutcomes.has(key)) continue;
+    if (!novel.has(key)) novel.set(key, { input, outcome, single, representative: null });
+    preferred.add(likelyRepresentative);
   }
-  const reason = !comparable || !sampled ? 'compound preview outcomes could not be compared'
-    : newOutcomes.length ? 'composites sampled, new outcomes covered' : 'composites sampled, none new';
-  return { sampled, newOutcomes, reason };
+  if (!novel.size) {
+    const reason = single && sampled ? 'composites sampled, none new' : 'compound preview outcomes could not be compared';
+    return { sampled, newOutcomes: [], reason };
+  }
+
+  const unmatched = new Map(novel);
+  const compare = input => {
+    const key = JSON.stringify(protocol(input));
+    const match = unmatched.get(key);
+    if (match) {
+      match.representative = input;
+      unmatched.delete(key);
+    }
+  };
+  const fallback = [];
+  let limited = false;
+  // Only test representatives the search actually generates. An omitted
+  // spelling may still have the same outcome as another generated pair.
+  for (const input of previewComposites(slots, generated)) {
+    if (preferred.has(input)) compare(input);
+    else if (fallback.length < 32) fallback.push(input);
+    else limited = true;
+    if (!unmatched.size) break;
+  }
+  for (const input of fallback) {
+    if (!unmatched.size) break;
+    compare(input);
+  }
+  const incomplete = unmatched.size > 0 && limited;
+  const reason = incomplete ? 'compound preview representative limit'
+    : 'composites sampled, new outcomes covered';
+  return {
+    sampled, newOutcomes: [...novel.values()], reason, incomplete,
+    missing: incomplete ? [] : [...unmatched.values()].map(({ input }) => input),
+  };
 }
 
 // Equal parser states represent the same continuation for every opposing
 // input, random continuation and observer. Stop before Showdown commits the
-// choices for the parser audit. The preview sample only runs through |start|.
+// choices for the parser audit. The preview sample runs to the next request.
 export function verifySideChoices(side, hint, generated, { index, fork, spend, channel = 0 }) {
   let trials = 0;
   let probeInput;
@@ -541,12 +592,13 @@ export function verifySideChoices(side, hint, generated, { index, fork, spend, c
     novel.delete(hintKey);
     const unexplored = [...novel.values()];
     if (compound) {
-      const { reason, ...preview } = samplePreviewComposites(side, index, channel, trialFor, compoundHint);
-      for (const { input, representative } of preview.newOutcomes) {
-        if (representative) continue;
+      const { reason, incomplete, missing: missingCompounds = [], ...preview } =
+        samplePreviewComposites(side, index, channel, trialFor, compoundHint, generated);
+      for (const input of missingCompounds) {
         missing.push(input);
         if (input !== hint || !explicitHint(hint)) unexplored.push(input);
       }
+      if (incomplete) return report('unverified', { reason, preview });
       return missing.length ? report('different', { missing, unexplored, preview }) : report('unverified', { reason, preview });
     }
     return missing.length ? report('different', { missing, unexplored }) : report('verified');
