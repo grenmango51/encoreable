@@ -9,6 +9,8 @@ import * as oracle from './false-oracle.mjs';
 import * as fuzz from './fuzz.mjs';
 import * as inference from './inference/infer.mjs';
 import { freshKnowledge } from './inference/knowledge.mjs';
+import { simulatorAuditIdentity } from './oracle-choices.mjs';
+import { battleLines } from './protocol.mjs';
 import * as rebuild from './reconstruct.mjs';
 
 const require = createRequire(import.meta.url);
@@ -28,10 +30,18 @@ const games = {
   choices: ['p1', 'p2'].map(side => ({ turn: 0, round: 0, side, raw: 'team 12' })),
   ch1: [],
 };
+simulatorAuditIdentity();
+const stream = new BattleStream({ keepAlive: true });
+try {
+  await stream.write(games.inputLog.join('\n'));
+  games.ch1 = extractChannelMessages(stream.battle.log.join('\n'), [1])[1];
+} finally {
+  stream.destroy();
+}
 
 let playFuzz = async () => games;
 let reconstructRecorded;
-let fixtureRows = [];
+let fixtureRows = () => [];
 
 // Test CLI reporting with a small deterministic replay and stubs for all inference and rebuild work.
 mock.module(import.meta.resolve('./fuzz.mjs'), { namedExports: {
@@ -48,7 +58,7 @@ mock.module(import.meta.resolve('./reconstruct.mjs'), { namedExports: {
   ...rebuild, reconstructRecorded: () => reconstructRecorded(),
 } });
 mock.module(import.meta.resolve('./false-oracle.mjs'), { namedExports: {
-  ...oracle, async *oracleCases() { yield* fixtureRows; },
+  ...oracle, async *oracleCases() { yield* fixtureRows(); },
 } });
 
 let invocation = 0;
@@ -93,13 +103,6 @@ function scratch(t) {
 test('a late rebuild load invalidates exclusion and stops sampling on the changed fingerprint', async t => {
   const { dir, helper } = scratch(t);
   const out = join(dir, 'samples.jsonl');
-  const stream = new BattleStream({ keepAlive: true });
-  try {
-    await stream.write(games.inputLog.join('\n'));
-    games.ch1 = extractChannelMessages(stream.battle.log.join('\n'), [1])[1];
-  } finally {
-    stream.destroy();
-  }
   let rebuilds = 0;
   reconstructRecorded = async () => {
     await Promise.resolve();
@@ -113,34 +116,46 @@ test('a late rebuild load invalidates exclusion and stops sampling on the change
     return result;
   });
   const run = await runCli(['--joint-samples', '0:3', '--only', 'fuzz:101', '--views', 'p2@p1', '--out', out]);
-  assert.equal(run.status, 2, run.stderr);
-  assert.match(run.stdout, /simulator fingerprint changed after a late module load/);
+  assert.equal(run.status, 1, run.stderr);
+  assert.ok(run.stderr.includes(`Unexpected late simulator module load: ${helper}`));
   const rows = fs.readFileSync(out, 'utf8').trimEnd().split('\n').map(JSON.parse);
   assert.equal(rebuilds, 2);
   assert.deepEqual(rows.map(row => [row.verdict, row.lateLoads]), [['excluded', 0], ['unresolved', 1]]);
   assert.notEqual(rows[1].simulatorFingerprint, rows[0].simulatorFingerprint);
   assert.equal(rows[1].previewMode, 'full-after-late-load');
-  assert.deepEqual(rows[1].parityVerification, { status: 'incomplete', reason: 'late load' });
+  assert.equal(rows[1].parityVerification, undefined);
+  assert.deepEqual(rows[1].lateModules, [helper]);
   assert.deepEqual(rows[1].reasons, ['late load']);
 });
 
-test('fixture assertions blocked by a late load exit 2 and independent failures exit 1', async () => {
-  const unresolved = { oracle: 'unresolved', reasons: ['late load'] };
-  const planted = { ...unresolved, kept: true };
-  const joint = { ...unresolved, kept: true };
-  const pair = { ...unresolved, projected: true, ordered: true, withoutLink: true, kept: false };
-  const projection = { ...unresolved, unlinked: true, linked: false, checked: 1 };
-  const exclusions = [{ ...unresolved, projected: false, checked: 1, changes: { 'p2:0': { hp: 1 } } }];
-  const row = { id: 'late-review', played: [planted, joint, pair], projection, exclusions, complete: true, lateLoads: 1, inferenceCpuMs: 0 };
-  fixtureRows = [{ ...row, ...oracle.fixtureRegressions({ planted, joint, pair, projection, exclusions }) }];
-  assert.equal(fixtureRows[0].incompleteAssertions.length, 5);
-  const incomplete = await runCli(['--oracle', '--only', row.id], '0');
-  assert.equal(incomplete.status, 2, incomplete.stderr);
-  const lostJoint = { ...joint, kept: false };
-  fixtureRows = [{ ...row, played: [planted, lostJoint, pair], ...oracle.fixtureRegressions({ planted, joint: lostJoint, pair, projection, exclusions }) }];
-  const failed = await runCli(['--oracle', '--only', row.id]);
+test('a late load alongside an unsupported fixture draw exits 1 and preserves the failure', async t => {
+  const { dir, helper } = scratch(t);
+  const out = join(dir, 'fixture.json');
+  const { setPlayer } = Battle.prototype;
+  t.mock.method(Battle.prototype, 'setPlayer', function (side, options) {
+    if (side === 'p1') {
+      require(helper);
+      this.random(2 ** 33);
+    }
+    return setPlayer.call(this, side, options);
+  });
+  fixtureRows = function* () {
+    const trial = oracle.replayOracle(games.inputLog, [], battleLines(games.ch1), 1);
+    const planted = { ...trial, oracle: trial.verdict, kept: true };
+    const exclusions = [];
+    yield {
+      id: 'late-review', played: [planted], exclusions, complete: true, lateLoads: trial.lateLoads, inferenceCpuMs: 0,
+      ...oracle.fixtureRegressions({ planted, exclusions }),
+    };
+  };
+  t.after(() => { fixtureRows = () => []; });
+  const failed = await runCli(['--oracle', '--only', 'late-review', '--out', out]);
   assert.equal(failed.status, 1, failed.stderr);
-  assert.match(failed.stderr, /expected both changed spreads to match together/);
+  assert.ok(failed.stderr.includes(`Unexpected late simulator module load: ${helper}`));
+  assert.match(failed.stderr, /expected the planted team to replay/);
+  const [row] = JSON.parse(fs.readFileSync(out, 'utf8')).cases;
+  assert.equal(row.lateLoads, 1);
+  assert.deepEqual(row.played[0].reasons, ['late load', 'unsupported draw']);
 });
 
 test('resuming a pre-revision fuzz run replays setup under the late-load watcher', async t => {
@@ -160,26 +175,37 @@ test('resuming a pre-revision fuzz run replays setup under the late-load watcher
   };
   t.after(() => { playFuzz = async () => games; });
   const args = ['--oracle', '--fuzz', '101-101', '--views', view, '--resume', '--out', out];
-  assert.equal((await runCli(args)).status, 2);
+  assert.equal((await runCli(args)).status, 1);
   const report = JSON.parse(fs.readFileSync(out, 'utf8'));
   assert.ok(report.fuzzAuditRevision > 0);
   assert.equal(report.cases[0].outcome, 'unresolved');
   assert.equal(report.cases[0].lateLoads, 1);
-  assert.equal((await runCli(args)).status, 2);
-  assert.equal(generations, 1);
+  delete require.cache[helper];
+  assert.equal((await runCli(args)).status, 1);
+  assert.equal(generations, 2);
 });
 
-test('fuzz counts a load during initial reproduction before candidate search', async t => {
-  const { dir, helper } = scratch(t);
-  const out = join(dir, 'fuzz.json');
-  const { choose } = Side.prototype;
-  t.mock.method(Side.prototype, 'choose', function (choice) {
-    require(helper);
-    return choose.call(this, choice);
+for (const [phase, failAt] of [['initial reproduction', 1], ['view setup', 2]]) {
+  test(`fuzz exits 1 when ${phase} loads a module and rejects a recorded choice`, async t => {
+    const { dir, helper } = scratch(t);
+    const out = join(dir, 'fuzz.json');
+    const { choose } = Side.prototype;
+    let previews = 0;
+    t.mock.method(Side.prototype, 'choose', function (choice) {
+      if (this.id === 'p1' && ++previews === failAt) {
+        require(helper);
+        return false;
+      }
+      return choose.call(this, choice);
+    });
+    const run = await runCli(['--oracle', '--fuzz', '101-101', '--views', 'both@spectator', '--out', out]);
+    assert.equal(run.status, 1, run.stderr);
+    assert.ok(run.stderr.includes(`Unexpected late simulator module load: ${helper}`));
+    assert.match(run.stderr, /choices do not replay/);
+    const [row] = JSON.parse(fs.readFileSync(out, 'utf8')).cases;
+    assert.equal(row.outcome, 'unresolved');
+    const failure = failAt === 1 ? row : row.byView['both@spectator'];
+    assert.equal(failure.lateLoads, 1);
+    assert.match(failure.error, /choices do not replay/);
   });
-  assert.equal((await runCli(['--oracle', '--fuzz', '101-101', '--views', 'both@spectator', '--out', out])).status, 2);
-  const [row] = JSON.parse(fs.readFileSync(out, 'utf8')).cases;
-  assert.equal(row.lateLoads, 1);
-  assert.equal(row.outcome, 'unresolved');
-  assert.deepEqual(row.byView, {});
-});
+}

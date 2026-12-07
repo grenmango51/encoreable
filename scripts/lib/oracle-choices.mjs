@@ -82,8 +82,12 @@ export function watchSimulatorLoads(run, onLoad) {
       if (url.startsWith('file:')) {
         const file = fileURLToPath(url);
         if (!seen.has(file)) {
-          onLoad(inSimulator(file) ? relative(simulatorRoot, file) : file);
+          const module = inSimulator(file) ? relative(simulatorRoot, file) : file;
+          // A diagnostic may veto the load before it reaches the simulator.
+          onLoad(module);
           seen.add(file);
+          console.error(`Unexpected late simulator module load: ${module}`);
+          process.exitCode = 1;
         }
       }
       return nextLoad(url, context);
@@ -103,16 +107,16 @@ export function watchSimulatorLoads(run, onLoad) {
 }
 
 export async function replayWithLoadCheck(run, matches) {
-  let lateLoads = 0;
-  const replay = () => watchSimulatorLoads(run, () => { lateLoads++; });
+  const lateModules = [];
+  const replay = () => watchSimulatorLoads(run, file => lateModules.push(file));
   const output = await replay();
   let matched = matches(output);
-  if (matched && lateLoads) {
-    const before = lateLoads;
+  if (matched && lateModules.length) {
+    const before = lateModules.length;
     const confirmed = await replay();
-    matched = matches(confirmed) && lateLoads === before;
+    matched = matches(confirmed) && lateModules.length === before;
   }
-  return { output, matched, lateLoads };
+  return { output, matched, lateLoads: lateModules.length, lateModules };
 }
 
 export class DiagnosticModuleLoad extends Error {}

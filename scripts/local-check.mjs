@@ -17,7 +17,7 @@ import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKno
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import {
   applyJointChoice, channelLines, CHOICE_COMMANDS, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, simulatorAuditIdentity,
-  replayWithLoadCheck, verifyChoiceWindow, verifySideChoices,
+  replayWithLoadCheck, verifyChoiceWindow, verifySideChoices, watchSimulatorLoads,
 } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
@@ -292,7 +292,9 @@ function checkChoiceOmission() {
     battle.destroy();
   }
 }
-checkChoiceOmission();
+let oracleCheckLoads = 0;
+const watchOracleCheck = run => watchSimulatorLoads(run, () => { oracleCheckLoads++; });
+watchOracleCheck(checkChoiceOmission);
 console.log('PASS: the choice verifier reports omitted orders, failed probes and limits. The oracle replays a new compound preview outcome.');
 
 function checkVerifierOnlyLoad(inputLog, packedTeams, observed) {
@@ -337,6 +339,22 @@ function checkVerifierOnlyLoad(inputLog, packedTeams, observed) {
   }
 }
 
+async function expectLateLoads(count, check) {
+  const { exitCode } = process;
+  const log = console.error;
+  const errors = [];
+  console.error = message => errors.push(message);
+  try {
+    await check();
+    assert.equal(process.exitCode, 1);
+    assert.equal(errors.length, count);
+    for (const error of errors) assert.match(error, /^Unexpected late simulator module load: .*helper\.json$/);
+  } finally {
+    console.error = log;
+    process.exitCode = exitCode;
+  }
+}
+
 async function checkDirectReplayLoad() {
   const dir = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-direct-replay-'));
   const lazyFile = path.join(dir, 'helper.json');
@@ -349,7 +367,7 @@ async function checkDirectReplayLoad() {
         require(lazyFile);
         return ++runs === 1 || confirm;
       }, Boolean);
-      assert.deepEqual(replay, { output: true, matched: confirm, lateLoads: 1 });
+      assert.deepEqual(replay, { output: true, matched: confirm, lateLoads: 1, lateModules: [lazyFile] });
       assert.equal(runs, 2);
       delete require.cache[lazyFile];
     }
@@ -358,7 +376,7 @@ async function checkDirectReplayLoad() {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-await checkDirectReplayLoad();
+await expectLateLoads(2, checkDirectReplayLoad);
 console.log('PASS: direct replays confirm witnesses in a fresh replay after a module load.');
 
 const oldChoiceReport = summarizeChoiceVerification([{ status: 'passed', windows: 3, trials: 15, reasons: [] }]);
@@ -439,16 +457,17 @@ function checkSamplePooling() {
       { ...first, sample: 3, previewMode: 'full-after-late-load', choiceVerification },
     ].map(row => JSON.stringify(row)).join('\n') + '\n');
     const separate = run('--sample-report', file);
-    assert.equal(separate.status, 2, separate.stderr);
+    assert.equal(separate.status, 1, separate.stderr);
     assert.match(separate.stdout, /^Total  2 witnesses/m);
     assert.match(separate.stdout, /^Choice verification \(rows without a simulator fingerprint\) incomplete/m);
     assert.match(separate.stdout, /^Choice verification \(rows after a late module load\) incomplete/m);
 
-    write({ previewMode: 'full-after-late-load', lateLoads: 1, parityVerification: { status: 'incomplete', reason: 'late load' } });
+    write({ previewMode: 'full-after-late-load', lateLoads: 1, lateModules: ['helper.json'], parityVerification: { status: 'incomplete', reason: 'late load' } });
     const incomplete = run('--sample-report', file);
-    assert.equal(incomplete.status, 2, incomplete.stderr);
+    assert.equal(incomplete.status, 1, incomplete.stderr);
+    assert.match(incomplete.stderr, /late simulator module loads: helper\.json/);
     assert.match(incomplete.stdout, /^Rows after a late module load .* 1 late module load$/m);
-    assert.match(incomplete.stdout, /^Parity verification \(rows after a late module load\) incomplete \(late load\), 1 check$/m);
+    assert.doesNotMatch(incomplete.stdout, /^Parity verification .* \(late load\)/m);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -657,23 +676,24 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   console.log('PASS: loopback configuration and format verification successful.');
   checkStarCutoffs();
   await checkUnshownMoveCategory(Dex.forFormat(format), format.id);
-  checkOracleRestore();
+  watchOracleCheck(checkOracleRestore);
   console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
-  checkOracleNodeLimit();
+  await expectLateLoads(4, checkOracleNodeLimit);
   console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
-  checkOracleLateLoadRejection();
+  await expectLateLoads(3, checkOracleLateLoadRejection);
   console.log('PASS: late loads invalidate rejected preview pairs and unfinished exclusions.');
-  checkOracleChoiceOrder();
+  watchOracleCheck(checkOracleChoiceOrder);
   console.log('PASS: screening preserves replay choice order across the fixtures.');
-  checkOracleDecisionOrder();
+  watchOracleCheck(checkOracleDecisionOrder);
   console.log('PASS: both oracle searches keep choice alternatives ahead of sibling dice.');
-  checkOracleReferenceText();
+  watchOracleCheck(checkOracleReferenceText);
   console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
   execFileSync(process.execPath, ['--experimental-test-module-mocks', '--test', path.join(__dirname, 'lib/check-oracle-cli.mjs')], { stdio: 'inherit' });
   if (process.platform !== 'win32') {
     execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
   }
-  process.exit(0);
+  console.log(`Oracle checks: ${oracleCheckLoads} unexpected late module loads.`);
+  process.exit(process.exitCode ?? 0);
 }).catch(err => {
   console.error('Error running checks:', err);
   process.exit(1);

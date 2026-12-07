@@ -422,7 +422,7 @@ function depthFirst(root, limit, visit, onDecision, modules) {
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 14;
+export const SAMPLE_AUDIT_REVISION = 15;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -1040,9 +1040,6 @@ export function summarizeParityVerification(checks) {
   };
 }
 
-export const lateLoadParity = () => process.env.ENCOREABLE_VERIFY_ORACLE === '1'
-  ? { status: 'incomplete', reason: 'late load' } : undefined;
-
 const searchWorkFields = ['states', 'transpositions', 'drawForks', 'choiceForks', 'restores', 'restarts', 'previewProbes', 'choiceProbes'];
 
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
@@ -1053,11 +1050,16 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   const initial = simulatorAuditIdentity();
   const preview = initial.previewMode === 'reviewed';
   const modules = { loads: priorLoads };
+  const lateModules = [];
   const search = () => runReplayOracle(program, observed, channel, nodeLimit, preview, audits, undefined, modules);
-  let result = watchSimulatorLoads(search, () => { modules.loads++; });
+  let result = watchSimulatorLoads(search, file => { lateModules.push(file); modules.loads++; });
   let identity = simulatorAuditIdentity();
   const lateLoad = modules.loads > 0 || identity.simulatorFingerprint !== initial.simulatorFingerprint;
   if (lateLoad) {
+    if (!modules.loads) {
+      console.error('Simulator fingerprint changed during oracle search.');
+      process.exitCode = 1;
+    }
     if (result.verdict !== 'witness') {
       // Reopening preview forks can recover a witness. Earlier rejections
       // elsewhere in the tree have not all been checked under the loaded code.
@@ -1068,16 +1070,16 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     }
     identity = { ...identity, previewMode: 'full-after-late-load' };
   }
-  if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
+  if (!lateLoad && process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
     // Compare the published verdict once, with the original budget and without
     // letting modules loaded for parity change the search identity.
-    const reason = lateLoad ? 'late load' : program.reason;
-    const parityVerification = reason
-      ? { status: 'incomplete', reason }
+    const parityVerification = program.reason
+      ? { status: 'incomplete', reason: program.reason }
       : checkSearchParity('recorded replay', result, () => replayLegacy(program, observed, channel, nodeLimit, { parity: true }), 'verdict');
     if (parityVerification) result.parityVerification = parityVerification;
   }
-  if (!audits) return { ...result, ...identity, lateLoads: modules.loads };
+  const report = { ...result, ...identity, lateLoads: modules.loads, ...(lateModules.length ? { lateModules } : {}) };
+  if (!audits || lateLoad) return report;
 
   // Defer diagnostics until the search has fixed the verdict and identity,
   // and stop a diagnostic-only module load from changing the next search.
@@ -1085,18 +1087,18 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     let trial;
     try {
       trial = fork();
-      sides = verifyChoiceWindow(trial, preferred, { fork, limit, channel, preview: preview && !lateLoad });
+      sides = verifyChoiceWindow(trial, preferred, { fork, limit, channel, preview });
     } catch (error) {
       const reason = `choice verification request failed: ${error instanceof Error ? error.message : String(error)}`;
       sides = sides.map(side => ({ side, status: 'unverified', trials: 0, reason }));
     } finally {
       trial?.destroy();
     }
-    return { ...info, request: i + 1, previewMode: preview && !lateLoad ? 'reviewed' : 'full', sides };
+    return { ...info, request: i + 1, previewMode: preview ? 'reviewed' : 'full', sides };
   }));
   const reasons = result.verdict === 'unresolved' ? result.reasons : [];
   return {
-    ...result, ...identity, lateLoads: modules.loads,
+    ...report,
     choiceVerification: summarizeChoiceVerification([{ version: CHOICE_VERIFICATION_VERSION, requests, reasons }]),
   };
 }
@@ -1148,11 +1150,11 @@ function runReplayOracle({ start, commands, plan, reason }, observed, channel, n
   return { verdict: 'excluded', ...work, divergence };
 }
 
-function classify(fixture, packedTeams, observed, prune = true, choices = null) {
+function classify(fixture, packedTeams, observed, prune = true, choices = null, priorLoads = 0) {
   const legacy = () => classifyLegacy(fixture, packedTeams, observed, prune, choices);
   if (!prune) return legacy();
   const legacyOnly = fixtureHasReferenceText(fixture, packedTeams);
-  const modules = { loads: 0 };
+  const modules = { loads: priorLoads };
   const search = legacyOnly ? legacy : () => classifyFixture(fixture, packedTeams, observed, choices, modules);
   const result = watchSimulatorLoads(() => {
     const found = search();
@@ -1167,11 +1169,10 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
     return { ...found, oracle: 'unresolved', reason: 'late load', reasons: [...new Set(['late load', ...reasons])] };
   }, () => { modules.loads++; });
   let parityVerification;
-  if (modules.loads) parityVerification = lateLoadParity();
-  else if (!legacyOnly && process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
+  if (!modules.loads && !legacyOnly && process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
     parityVerification = checkSearchParity(fixture.id, result, legacy, 'oracle');
   }
-  return { ...result, lateLoads: modules.loads, ...(parityVerification ? { parityVerification } : {}) };
+  return { ...result, lateLoads: modules.loads - priorLoads, ...(parityVerification ? { parityVerification } : {}) };
 }
 
 function classifyFixture(fixture, packedTeams, observed, choices, modules) {
@@ -1367,7 +1368,7 @@ export function checkOracleNodeLimit() {
     const resumed = replayOracle(previewInput, teams, previewObserved, 0, 64);
     if (resumed.previewMode !== 'full-after-late-load' || resumed.verdict !== 'witness'
       || resumed.runs !== 2 || resumed.choiceForks !== 1 || resumed.lateLoads !== 1
-      || resumed.parityVerification?.reason !== 'late load') {
+      || resumed.parityVerification) {
       throw new Error(`expected the omitted preview pair without restarting: ${JSON.stringify(resumed)}`);
     }
     Battle.prototype.choose = chooseBattle;
@@ -1385,8 +1386,8 @@ export function checkOracleNodeLimit() {
     };
     const exhausted = replayOracle(input, teams, observed, 0, 2);
     if (exhausted.previewMode !== 'full-after-late-load' || exhausted.verdict !== 'unresolved'
-      || !exhausted.reasons.includes('node limit') || exhausted.parityVerification?.reason !== 'late load') {
-      throw new Error(`expected incomplete parity at the original two-node limit: ${JSON.stringify(exhausted)}`);
+      || !exhausted.reasons.includes('node limit') || exhausted.parityVerification) {
+      throw new Error(`expected an unresolved verdict at the original two-node limit: ${JSON.stringify(exhausted)}`);
     }
     delete require.cache[lazyFile];
     for (const limit of [4, 512]) {
@@ -1395,7 +1396,7 @@ export function checkOracleNodeLimit() {
       const reference = replayLegacy(program, observed, 0, limit, { parity: true });
       if (late.previewMode !== 'full-after-late-load' || late.verdict !== 'witness'
         || reference.verdict !== 'witness' || late.runs !== 3 + previewDraws || late.lateLoads !== 1
-        || late.parityVerification?.reason !== 'late load') {
+        || late.parityVerification) {
         throw new Error(`expected both witnesses after a late load at limit ${limit}: ${JSON.stringify({ late, reference })}`);
       }
       delete require.cache[lazyFile];
@@ -1698,22 +1699,15 @@ function checkPartnerSlice(base, axes, changes, evaluate) {
   let checked = 0;
   let runs = 0;
   let unresolved = 0;
-  let lateUnresolved = 0;
   for (const candidate of sliceSpreads(base, axes, changes)) {
     const check = evaluate(candidate);
     checked++;
     runs += check.runs;
     if (check.oracle === 'matched') return { oracle: 'matched', checked, runs, witness: candidate };
-    if (check.oracle === 'unresolved') {
-      unresolved++;
-      if (check.reasons?.includes('late load')) lateUnresolved++;
-    }
+    if (check.oracle === 'unresolved') unresolved++;
   }
   if (!checked) throw new Error('empty partner slice');
-  return {
-    oracle: unresolved ? 'unresolved' : 'excluded', checked, runs, unresolved,
-    ...(lateUnresolved && lateUnresolved === unresolved ? { reasons: ['late load'] } : {}),
-  };
+  return { oracle: unresolved ? 'unresolved' : 'excluded', checked, runs, unresolved };
 }
 
 function checkAuditSlice(base, axes, probe) {
@@ -1826,14 +1820,16 @@ export async function* closedOracleCases({ only, views, audit }) {
   for (const fixture of fixtureList) {
     const { id, formatid = defaultFormat, seed: fixtureSeed = seed, turns } = fixture;
     if (only && !only.has(id)) continue;
-    const dex = Dex.forFormat(formatid);
-    const validator = TeamValidator.get(formatid);
+    let setupLoads = 0;
+    const watchSetup = run => watchSimulatorLoads(run, () => { setupLoads++; });
+    const dex = watchSetup(() => Dex.forFormat(formatid));
+    const validator = watchSetup(() => TeamValidator.get(formatid));
     const copyTeam = team => team.map(set => ({
       ...set, evs: fullEvs(set.evs), moves: [...set.moves], ...(set.ivs ? { ivs: { ...set.ivs } } : {}),
     }));
     const teams = fixture.teams.map(copyTeam);
     for (const team of teams) {
-      const problems = validator.validateTeam(team);
+      const problems = watchSetup(() => validator.validateTeam(team));
       if (problems) throw new Error(`${id}: ${problems.join(', ')}`);
     }
     const packed = teams.map(team => Teams.pack(team));
@@ -1844,7 +1840,7 @@ export async function* closedOracleCases({ only, views, audit }) {
       if (views && !views.has(view)) continue;
       const started = Date.now();
       const battle = { ...fixture, formatid, seed: fixtureSeed, channel };
-      const observed = play(battle, packed);
+      const observed = watchSetup(() => play(battle, packed));
       if (!observed?.includes(`|turn|${turns.length + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
       const choiceVerification = verifyFixtureChoices(battle, packed, observed);
       if (observed.some(line => line.startsWith('|showteam|'))) throw new Error(`${id}: fixture published a team sheet`);
@@ -1853,21 +1849,21 @@ export async function* closedOracleCases({ only, views, audit }) {
       }
       const choices = {};
       try {
-        play(battle, packed, { proveChoices: true });
+        watchSetup(() => play(battle, packed, { proveChoices: true }));
       } catch (error) {
         if (!(error instanceof AmbiguousChoices)) throw error;
         choices.unproved = error.message;
       }
-      const read = setsFromLog(observed, side, formatid, { standIn: true }).sets;
+      const read = watchSetup(() => setsFromLog(observed, side, formatid, { standIn: true }).sets);
       const base = set => dex.species.get(set?.species).baseSpecies;
       if (read.length !== teams[unknown].length || read.some((set, i) => base(set) !== base(teams[unknown][i]))) {
         throw new Error(`${id} ${view}: closed sheet does not match preview order`);
       }
       const known = [channel === 1, channel === 2];
       const sets = teams.map((team, s) => known[s] ? team : read);
-      const inf = await inferSpreads({
+      const inf = await watchSetup(() => inferSpreads({
         formatid, sets, known, playerNames, observed, channel, sampleSeed: 1, threads: 1, usage: usageSpreads()?.spreads || null,
-      });
+      }));
       const inferenceMs = Date.now() - started;
       const joints = indexJoints(inf.joints);
       const result = {
@@ -1882,15 +1878,15 @@ export async function* closedOracleCases({ only, views, audit }) {
         if (pid) {
           const i = Number(pid.split(':')[1]);
           changed[unknown] = copyTeam(teams[unknown].map((set, j) => i === j ? { ...set, ...patch } : set));
-          if (validator.validateTeam(changed[unknown]) || changed[unknown][i].species !== teams[unknown][i].species) continue;
+          if (watchSetup(() => validator.validateTeam(changed[unknown])) || changed[unknown][i].species !== teams[unknown][i].species) continue;
         }
         const candidate = packed.slice();
         candidate[unknown] = Teams.pack(changed[unknown]);
         if (seen.has(candidate[unknown])) continue;
         seen.add(candidate[unknown]);
-        const verdict = classify(battle, candidate, observed, true, choices);
+        const verdict = classify(battle, candidate, observed, true, choices, setupLoads);
         if (verdict.parityVerification) parityChecks.push(verdict.parityVerification);
-        if (!pid && verdict.oracle !== 'matched' && !verdict.lateLoads) throw new Error(`${id} ${view}: planted team did not match`);
+        if (!pid && verdict.oracle !== 'matched') result.plantedRegression = true;
         const missing = closedMembership(changed, unknown, read, inf, observed, joints);
         const probe = { field, pid, patch, ...verdict, ...(missing.length ? { missing } : {}) };
         result.checked++;
@@ -1902,30 +1898,21 @@ export async function* closedOracleCases({ only, views, audit }) {
         else if (verdict.oracle === 'matched') result.matched++;
         else result.rejected++;
       }
+      result.lateLoads += setupLoads;
       yield { ...result, parityVerification: summarizeParityVerification(parityChecks), seconds: (Date.now() - started) / 1000 };
+      setupLoads = 0;
     }
   }
 }
 
 export function fixtureRegressions({ planted, joint, pair, projection, exclusions }) {
-  const incompleteAssertions = [];
-  const fails = (probe, expected, description) => {
-    if (probe.oracle === expected) return false;
-    if (probe.oracle !== 'unresolved' || !probe.reasons?.includes('late load')) return true;
-    incompleteAssertions.push(description);
-    return false;
+  return {
+    plantedRegression: !planted.kept || planted.oracle !== 'matched',
+    jointMatchRegression: !!joint && (!joint.kept || joint.oracle !== 'matched'),
+    excludedPairRegression: !!pair && !(pair.projected && pair.ordered && pair.withoutLink && !pair.kept && pair.oracle === 'excluded'),
+    projectionRegression: !!projection && (!projection.unlinked || projection.linked || projection.oracle !== 'excluded'),
+    excludedSpreadRegression: exclusions.some(row => row.projected || row.oracle !== 'excluded'),
   };
-  const plantedRegression = !planted.kept || fails(planted, 'matched', 'planted team replay');
-  const jointMatchRegression = !!joint && (!joint.kept || fails(joint, 'matched', 'joint witness'));
-  const excludedPairRegression = !!pair && (!(pair.projected && pair.ordered && pair.withoutLink && !pair.kept)
-    || fails(pair, 'excluded', 'pair exclusion'));
-  const projectionRegression = !!projection && (!projection.unlinked || projection.linked
-    || fails(projection, 'excluded', 'projection exclusion'));
-  let excludedSpreadRegression = false;
-  for (const row of exclusions) {
-    if (row.projected || fails(row, 'excluded', `marginal exclusion ${JSON.stringify(row.changes)}`)) excludedSpreadRegression = true;
-  }
-  return { plantedRegression, jointMatchRegression, excludedPairRegression, projectionRegression, excludedSpreadRegression, incompleteAssertions };
 }
 
 export async function* oracleCases({ only = null, audit = false, verifyPruning = false } = {}) {
@@ -1937,9 +1924,11 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
       auditSlice, known = [false, false], channel = 0, seed: fixtureSeed = seed,
     } = fixture;
     if (only && !only.has(id)) continue;
+    let setupLoads = 0;
+    const watchSetup = run => watchSimulatorLoads(run, () => { setupLoads++; });
     const battle = { ...fixture, formatid, channel, seed: fixtureSeed };
     for (const team of teams) {
-      const problems = TeamValidator.get(formatid).validateTeam(team.map(set => ({ ...set, evs: fullEvs(set.evs), moves: [...set.moves] })));
+      const problems = watchSetup(() => TeamValidator.get(formatid).validateTeam(team.map(set => ({ ...set, evs: fullEvs(set.evs), moves: [...set.moves] }))));
       if (problems) throw new Error(`${id}: ${problems.join(', ')}`);
     }
     const proveChoices = !!(excludedProjection || excludedPair || excludedSpreads.length || auditSlice);
@@ -1947,7 +1936,7 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
       throw new Error(`${id}: Illusion can hide the chosen actor`);
     }
     const packed = teams.map(team => Teams.pack(team));
-    const observed = play(battle, packed, { proveChoices });
+    const observed = watchSetup(() => play(battle, packed, { proveChoices }));
     for (const required of fixture.shows || []) {
       if (!observed?.some(line => required.test(line))) throw new Error(`${id}: missing expected protocol ${required}`);
     }
@@ -1965,7 +1954,7 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
     ])));
     const options = { formatid, sets, known, playerNames, observed, channel, threads: 1, usage };
     const start = process.cpuUsage();
-    const inf = await inferSpreads(options);
+    const inf = await watchSetup(() => inferSpreads(options));
     const cpu = process.cpuUsage(start);
     const inferenceCpuMs = Math.round((cpu.user + cpu.system) / 1000);
     const joints = indexJoints(inf.joints);
@@ -1981,14 +1970,10 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
       }
       const spreads = spreadsOf(changes);
       const packed = teams.map((team, s) => Teams.pack(team.map((set, i) => ({ ...set, evs: spreads.get(`p${s + 1}:${i}`) }))));
-      const key = packed.join('\n');
-      if (!cache.has(key)) cache.set(key, classify(battle, packed, observed));
+      const key = `${setupLoads}\n${packed.join('\n')}`;
+      if (!cache.has(key)) cache.set(key, classify(battle, packed, observed, true, null, setupLoads));
       const result = cache.get(key);
-      if (verifyPruning && verify) {
-        if (result.lateLoads) {
-          (parity.reasons ??= []).push('late load');
-          return result;
-        }
+      if (verifyPruning && verify && !setupLoads && !result.lateLoads) {
         let reference;
         try {
           reference = withSimulatorDiagnostic(() => classify(battle, packed, observed, false));
@@ -2019,7 +2004,7 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
     let projection = null;
     if (excludedProjection) {
       const defender = fullEvs(excludedProjection['p2:0']);
-      const unlinked = await inferSpreads({ ...options, joints: false });
+      const unlinked = await watchSetup(() => inferSpreads({ ...options, joints: false }));
       const axes = !audit && projectionSlice ? projectionSlice : { 'p1:0': { atk: null, spa: null } };
       projection = {
         axes,
@@ -2056,10 +2041,10 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
       const turnStart = observed.findIndex(line => line === '|turn|1') + 1;
       const simCache = new Map();
       for (const partial of [cutoff, matching, observed.slice(0, turnStart)]) {
-        const pass = await evidencePass({
+        const pass = await watchSetup(() => evidencePass({
           inputLog: inf.built.inputLog, observed: partial, channel, knowledge: cloneKnowledge(inf.knowledge),
           cache: new Map(), simCache, joints: true,
-        });
+        }));
         cutoffRegression ||= hasLink(pass.joints);
       }
     }
@@ -2068,7 +2053,7 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
     yield {
       id, channel, known, inferenceCpuMs, complete: inf.complete, stop: inf.stop, work: inf.work, played,
       projection, exclusions, audit: sweep, ...(verifyPruning ? { parity } : {}),
-      choiceVerification, lateLoads: [...cache.values()].reduce((sum, result) => sum + result.lateLoads, 0),
+      choiceVerification, lateLoads: [...cache.values()].reduce((sum, result) => sum + result.lateLoads, setupLoads),
       parityVerification: summarizeParityVerification([...cache.values()].map(result => result.parityVerification)),
       ...regressions, cutoffRegression,
       pokemon: inf.pokemon.filter(p => p.seen).map(({ id, species, spreads }) => ({ id, species, spreads })),
@@ -2170,11 +2155,19 @@ async function probeFuzzFixture(fixture) {
   const packed = teams.map(team => Teams.pack(team));
   const counts = { matched: 0, rejected: 0, falsePositive: 0, soundnessFailure: 0, unresolved: 0 };
   let lateLoads = 0;
-  const observed = watchSimulatorLoads(() => play(fixture, packed), () => { lateLoads++; });
-  if (lateLoads) {
-    return { counts, runs: 0, lateLoads, findings: [], reasons: ['late load'], parityVerification: lateLoadParity() };
+  const watchSetup = run => watchSimulatorLoads(run, () => { lateLoads++; });
+  const setupFailure = error => ({
+    counts, runs: 0, lateLoads, findings: [], reasons: lateLoads ? ['late load'] : [],
+    ...(error ? { error } : {}),
+  });
+  let observed;
+  try {
+    observed = watchSetup(() => play(fixture, packed));
+  } catch (error) {
+    return setupFailure(error.stack || String(error));
   }
-  if (!observed) throw new Error(`${fixture.id}: the recorded choices do not replay`);
+  if (!observed) return setupFailure(`${fixture.id}: the recorded choices do not replay`);
+  if (lateLoads) return setupFailure();
   const base = new Map(teams.flatMap((team, s) => team.map((set, i) => [
     `p${s + 1}:${i}`, { ...fullEvs(set.evs), nature: set.nature },
   ])));
@@ -2182,7 +2175,8 @@ async function probeFuzzFixture(fixture) {
   const usage = Object.fromEntries(teams.flatMap((team, s) => known[s] ? [] : team.map(set => [
     set.species, [[set.nature, STAT_IDS.map(stat => set.evs?.[stat] || 0).join('/'), 1]],
   ])));
-  const inf = await inferSpreads({ formatid, sets, known, playerNames: names, observed, channel, threads: 1, usage });
+  const inf = await watchSetup(() => inferSpreads({ formatid, sets, known, playerNames: names, observed, channel, threads: 1, usage }));
+  if (lateLoads) return setupFailure();
   const joints = indexJoints(inf.joints);
   const checks = [verifyFixtureChoices(fixture, packed, observed)];
   const parityChecks = [];
@@ -2217,7 +2211,6 @@ async function probeFuzzFixture(fixture) {
     let result;
     if (direct.matched) {
       lateLoads += direct.lateLoads;
-      if (direct.lateLoads) parityChecks.push(lateLoadParity());
       result = { oracle: 'matched', runs: 1 };
     } else {
       const search = replayOracle(inputLog, candidateTeams, observed, channel, fixture.drawLimit ?? 512, { priorLoads: direct.lateLoads });
@@ -2286,13 +2279,16 @@ function prepareFuzzBattle(id, played) {
 export async function fuzzOracleBattle(id, generate, views) {
   simulatorAuditIdentity();
   let lateLoads = 0;
-  const setup = await watchSimulatorLoads(async () => {
-    const played = await generate();
-    if (!lateLoads) return prepareFuzzBattle(id, played);
-  }, () => { lateLoads++; });
-  if (lateLoads) return { byView: {}, lateLoads, parityVerification: lateLoadParity() };
+  let setup;
+  try {
+    setup = await watchSimulatorLoads(async () => prepareFuzzBattle(id, await generate()), () => { lateLoads++; });
+  } catch (error) {
+    return { byView: {}, lateLoads, error: error.stack || String(error) };
+  }
   const { original, prefixes, matches } = setup;
-  if (!matches) throw new Error(`${id}: the fuzz choices do not replay`);
+  if (!matches || lateLoads) return {
+    byView: {}, lateLoads, ...(!matches ? { error: `${id}: the fuzz choices do not replay` } : {}),
+  };
   const result = {};
   for (const [view, { channel, infer }] of Object.entries(views)) {
     const fixture = { ...original, channel, known: [!infer.includes('p1'), !infer.includes('p2')] };
@@ -2304,6 +2300,10 @@ export async function fuzzOracleBattle(id, generate, views) {
       row.choiceVerification = summarizeChoiceVerification([row.choiceVerification, retry.choiceVerification]);
       row.parityVerification = summarizeParityVerification([row.parityVerification, retry.parityVerification]);
       row.lateLoads += retry.lateLoads;
+      if (retry.error) {
+        row.error = retry.error;
+        break;
+      }
       for (const finding of remaining) {
         const shorter = retry.findings.find(f => f.outcome === finding.outcome && f.mechanism === finding.mechanism);
         if (shorter) Object.assign(finding, shorter, { turns });
