@@ -361,10 +361,42 @@ class NeedChoice {
   constructor(options) { this.options = options; }
 }
 
+// Exhaust the newest decision before advancing any ancestor. A visitor can
+// prune a subtree or supply an iterator with screened entries removed.
+function depthFirst(root, limit, visit, onDecision) {
+  const stack = [];
+  let node = root;
+  for (let runs = 1; ; runs++) {
+    const { matched, fork, branch, exhausted } = visit(node);
+    if (matched) return { matched, runs };
+    if (fork) {
+      const draw = fork instanceof NeedDraw;
+      stack.push({
+        kind: draw ? 'draw' : 'choice',
+        options: draw ? drawOptions(fork) : fork.options,
+        branch, exhausted,
+      });
+    }
+    while (stack.length) {
+      const frame = stack.at(-1);
+      const { done, value } = frame.options.next();
+      if (!done) {
+        if (runs >= limit) return { runs, limited: true };
+        node = frame.branch(value, frame.kind);
+        onDecision?.({ depth: stack.length, kind: frame.kind, value });
+        break;
+      }
+      frame.exhausted?.();
+      stack.pop();
+    }
+    if (!stack.length) return { runs };
+  }
+}
+
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 9;
+export const SAMPLE_AUDIT_REVISION = 10;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -421,7 +453,7 @@ function choiceRequest(battle, channel) {
   return { turn: battle.turn, kind: battle.requestState, channel, at: channelLines(battle.log, channel).length };
 }
 
-function freshChoiceStep(start, plan, decisions, observed, channel, seed, { groupedSamples = false } = {}) {
+function freshChoiceStep(start, plan, decisions, observed, channel, seed) {
   const trial = new Battle({ ...start, strictChoices: false });
   const originalRandomizer = trial.randomizer;
   const prefer = new PRNG(start.seed);
@@ -436,8 +468,7 @@ function freshChoiceStep(start, plan, decisions, observed, channel, seed, { grou
       }
       return drawn;
     };
-    enumerateDraws(trial.prng, trial, next, true, prefer);
-    if (groupedSamples) groupSamples(trial.prng, next, prefer);
+    replayDraws(trial.prng, trial, next, prefer);
     playChoicePlan(trial, plan, observed, channel, prefer, () => {
       if (at === decisions.length) throw reachedRequest;
       const choices = decisions[at++];
@@ -525,22 +556,18 @@ function searchProbes(limit, onLimit) {
   };
 }
 
-function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify, preview } = {}) {
-  const choices = [];
-  const stack = [];
+function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify, preview, onDecision } = {}) {
   const unknown = new Set();
   const visited = new Set();
-  let runs = 0;
   let drawForks = 0;
   let choiceForks = 0;
   const { probes, countProbe } = searchProbes(nodeLimit, () => unknown.add('probe limit'));
-  const work = () => ({ runs, choiceForks, drawForks, ...probes });
   let divergence;
   const recordMismatch = (index, actual) => {
     if (!divergence || index > divergence.index) divergence = { index, expected: observed[index] ?? null, actual: actual ?? null };
   };
-  do {
-    runs++;
+  const { matched, runs, limited } = depthFirst(null, nodeLimit, trace => {
+    const choices = decisionPath(trace).map(entry => entry.value);
     let at = 0;
     const prefer = new PRNG(start.seed);
     const take = need => {
@@ -554,8 +581,7 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
         if (at === choices.length) checkPrefix(battle, observed, channel, recordMismatch);
         return take(new NeedDraw(count, preferred));
       };
-      // Use native sampling so parity also checks the snapshot search's grouping.
-      enumerateDraws(prng, battle, next, true, prefer);
+      replayDraws(prng, battle, next, prefer);
     };
     let battle;
     try {
@@ -575,36 +601,28 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
         const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed);
         throw new NeedChoice(requestChoices(battle, observed, channel, preferred, fresh, countProbe, recordMismatch, null, { verify, preview }));
       }, recordMismatch);
-      return { verdict: 'witness', ...work() };
+      return { matched: true };
     } catch (error) {
       if (error instanceof NeedDraw) {
         drawForks++;
-        stack.push(drawOptions(error));
       } else if (error instanceof NeedChoice) {
         choiceForks++;
-        stack.push(error.options);
       } else {
-        choices.pop();
         if (error === unsupported) unknown.add('unsupported draw');
         else if (error === unknownChoice) unknown.add(error);
         else if (error !== diverged) throw error;
+        return {};
       }
+      return { fork: error, branch: (value, kind) => ({ kind, value, previous: trace }) };
     } finally {
       battle?.destroy();
     }
-    while (stack.length && runs < nodeLimit) {
-      const next = stack.at(-1).next();
-      if (!next.done) {
-        choices.push(next.value);
-        break;
-      }
-      stack.pop();
-      choices.pop();
-    }
-  } while (stack.length && runs < nodeLimit);
-  if (stack.length) unknown.add('node limit');
-  if (unknown.size || !divergence) return { verdict: 'unresolved', ...work(), reasons: unknown.size ? [...unknown] : [unknownChoice] };
-  return { verdict: 'excluded', ...work(), divergence };
+  }, onDecision);
+  const work = { runs, choiceForks, drawForks, ...probes };
+  if (matched) return { verdict: 'witness', ...work };
+  if (limited) unknown.add('node limit');
+  if (unknown.size || !divergence) return { verdict: 'unresolved', ...work, reasons: unknown.size ? [...unknown] : [unknownChoice] };
+  return { verdict: 'excluded', ...work, divergence };
 }
 
 const afterAction = Symbol('after simulator action');
@@ -745,20 +763,22 @@ function groupSamples(prng, next, prefer) {
   };
 }
 
+function replayDraws(prng, battle, next, prefer) {
+  enumerateDraws(prng, battle, next, true, prefer);
+  groupSamples(prng, next, prefer);
+}
+
 // A node tries one choice or draw in the current simulator step. The nearest
 // serializable boundary is saved before that step. A draw inside runAction
 // may still have locals on the JS stack, so its continuation is compared only
 // once the simulator returns to a boundary, and only with the same cursor.
 function snapshotSearch({
   initial, step, finish, length = Infinity, startCursor, seed, observed, channel, recordMismatch, limit,
-  maxDraw = 2 ** 32, preferDraws = false, recordedFirst = false,
+  maxDraw = 2 ** 32, preferDraws = false, onDecision,
 }) {
   const dead = new Set();
   const verified = new Set();
   const unknown = new Set();
-  const stack = [];
-  const deferred = [];
-  let runs = 0;
   let states = 0;
   let transpositions = 0;
   let drawForks = 0;
@@ -767,10 +787,9 @@ function snapshotSearch({
   let restarts = 0;
   let incomplete = 0;
   const { probes, countProbe } = searchProbes(limit, () => {
-    if (!unknown.has('probe limit')) incomplete++;
+    incomplete++;
     unknown.add('probe limit');
   });
-  const work = () => ({ runs, states, transpositions, drawForks, choiceForks, restores, restarts, ...probes });
   const check = battle => checkPrefix(battle, observed, channel, recordMismatch);
   const remember = (cache, key) => {
     if (cache.size === 256) cache.delete(cache.values().next().value);
@@ -829,8 +848,7 @@ function snapshotSearch({
         if (value >= count) throw unrestorable;
         return value;
       };
-      enumerateDraws(battle.prng, battle, next, true, prefer);
-      groupSamples(battle.prng, next, prefer);
+      replayDraws(battle.prng, battle, next, prefer);
       if (!witness) installActionCheckpoints(battle);
       const choose = options => decide('choice', () => {
         if (selected !== undefined) return selected;
@@ -901,64 +919,39 @@ function snapshotSearch({
     }
   }
 
-  let node = root;
-  for (;;) {
-    runs++;
+  const search = depthFirst(root, limit, node => {
     const { matched, trace, fork, point, keys, reason } = walk(node);
     if (matched) {
       // Check the concrete witness on a fresh simulator without checkpointing.
       try {
         walk(root, { witness: decisionPath(trace) });
-        return { ...work(), matched: true };
+        return { matched: true };
       } catch (error) {
         if (error !== unrestorable) throw error;
         incomplete++;
         unknown.add(unknownState);
       }
-    } else if (fork instanceof NeedDraw) {
-      drawForks++;
-      stack.push({ point, keys, incomplete, options: drawOptions(fork), kind: 'draw' });
-    } else if (fork instanceof NeedChoice) {
-      choiceForks++;
-      stack.push({ point, keys, incomplete, options: fork.options, kind: 'choice', triedRecorded: false });
+    } else if (fork) {
+      const draw = fork instanceof NeedDraw;
+      if (draw) drawForks++;
+      else choiceForks++;
+      const started = incomplete;
+      return {
+        fork,
+        branch: value => draw ? { ...point, draws: [...point.draws, value] } : { ...point, selected: value },
+        exhausted() {
+          if (started === incomplete) for (const key of keys) remember(dead, key);
+        },
+      };
     } else if (reason) {
       incomplete++;
       unknown.add(reason);
     } else {
       for (const key of keys) remember(dead, key);
     }
-    while (stack.length || deferred.length) {
-      if (!stack.length) {
-        // Prefer a changed choice after the longest reproduced input prefix.
-        const index = deferred.reduce((best, frame, i) => frame.point.cursor.index > deferred[best].point.cursor.index ? i : best, 0);
-        stack.push(...deferred.splice(index, 1));
-      }
-      const frame = stack.at(-1);
-      if (recordedFirst && frame.kind === 'choice' && frame.triedRecorded && !frame.deferred && runs < limit / 2) {
-        // A later choice may still work as written under another earlier
-        // draw. Keep the alternative choices pending while trying those dice.
-        frame.deferred = true;
-        deferred.push(stack.pop());
-        incomplete++;
-        continue;
-      }
-      const option = frame.options.next();
-      if (!option.done) {
-        if (runs >= limit) return { ...work(), limited: true, reasons: [...unknown] };
-        const { point } = frame;
-        if (frame.kind === 'choice') frame.triedRecorded = true;
-        node = frame.kind === 'draw'
-          ? { ...point, draws: [...point.draws, option.value] }
-          : { ...point, selected: option.value };
-        break;
-      }
-      if (frame.incomplete === incomplete) {
-        for (const key of frame.keys) remember(dead, key);
-      }
-      stack.pop();
-    }
-    if (!stack.length) return { ...work(), reasons: [...unknown] };
-  }
+    return {};
+  }, onDecision);
+  return { ...search, states, transpositions, drawForks, choiceForks, restores, restarts, ...probes, reasons: [...unknown] };
 }
 
 function verifySearch(label, result, old, verdict) {
@@ -1049,12 +1042,12 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   };
 }
 
-function runReplayOracle({ start, commands, plan, reason }, observed, channel, nodeLimit, preview, audits) {
+function runReplayOracle({ start, commands, plan, reason }, observed, channel, nodeLimit, preview, audits, onDecision) {
   if (reason) return { verdict: 'unresolved', runs: 0, reasons: [reason] };
   const verify = !audits ? null : (battle, preferred, fork) => {
     audits.push({ info: choiceRequest(battle, channel), preferred, fork, sides: battle.sides.map(side => side.id) });
   };
-  const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, { preview, ...options });
+  const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, { preview, onDecision, ...options });
   if (hasReferenceText(start) || commands.some(({ player }) =>
     player && (hasReferenceText(player) || hasReferenceText(Teams.unpack(player.team))))) return legacy({ verify });
   let divergence;
@@ -1081,14 +1074,14 @@ function runReplayOracle({ start, commands, plan, reason }, observed, channel, n
       // advance the other side's request before Battle.choose returns.
       const choices = choose((decisions, spend) => {
         const seed = prefer.getSeed();
-        const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed, { groupedSamples: true });
+        const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed);
         const snapshot = saveSearchState(battle);
         return requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, snapshot, { verify, preview });
       });
       if (!applyJointChoice(battle, choices)) throw diverged;
     },
     finish: battle => !firstDivergence(observed, channelLines(battle.log, channel)),
-    seed: start.seed, observed, channel, recordMismatch, limit: nodeLimit, preferDraws: true, recordedFirst: true,
+    seed: start.seed, observed, channel, recordMismatch, limit: nodeLimit, preferDraws: true, onDecision,
   });
   if (limited && !reasons.includes('node limit')) reasons.push('node limit');
   if (matched) return { verdict: 'witness', ...work };
@@ -1327,6 +1320,77 @@ export function checkOracleChoiceOrder() {
   }
   if (['teampreview', 'move', 'switch', 'wait', 'guessed spectator move', 'voluntary switch'].some(kind => !covered.has(kind))) {
     throw new Error(`missing request coverage in the choice-order fixtures: ${[...covered].join(', ')}`);
+  }
+}
+
+export function checkOracleDecisionOrder() {
+  const teams = [
+    [{ species: 'Pikachu', ability: 'Static' }, { species: 'Raichu', ability: 'Static' }],
+    [{ species: 'Magikarp', ability: 'Swift Swim' }, { species: 'Eevee', ability: 'Run Away' }],
+  ].map((team, side) => Teams.pack(team.map((set, slot) => ({
+    ...set, gender: 'M', moves: side === 1 && slot === 1 ? ['Agility', 'Splash'] : ['Splash'],
+  }))));
+  const turn = ['move 1, move 1', 'move 1, move 1'];
+  const fixture = {
+    formatid: 'gen9championsvgc2026regmd', seed, channel: 0,
+    preview: ['team 12', 'team 12'], turns: [turn],
+  };
+  const recorded = { ...fixture, turns: [[turn[0], 'move 1, move 2']] };
+  const limit = 64;
+  const preferred = new PRNG(seed).random(1024);
+  const { setPlayer } = Battle.prototype;
+  const { choose } = Side.prototype;
+  try {
+    // Keep an earlier dice fork open and make both legal move pairs sample
+    // before commit. Screening cannot reject the wrong pair in advance.
+    Battle.prototype.setPlayer = function (side, options) {
+      if (side === 'p1' && !this.p1) this.testChoiceDraw = this.random(1024);
+      return setPlayer.call(this, side, options);
+    };
+    Side.prototype.choose = function (input) {
+      const accepted = choose.call(this, input);
+      if (accepted && this.id === 'p2' && this.requestState === 'move') {
+        this.battle.sample([0, 1, 1]);
+        return this.battle.testChoiceDraw === preferred;
+      }
+      return accepted;
+    };
+    const observed = play(fixture, teams);
+    const input = fixtureInputLog(recorded, teams);
+    const program = replaySearchPlan(input, teams);
+    const legacyTrace = [];
+    const legacy = replayLegacy(program, observed, 0, limit, {
+      parity: true,
+      onDecision: decision => legacyTrace.push(decision),
+    });
+    if (legacy.verdict !== 'witness') {
+      throw new Error(`expected the legacy witness after the preferred draw: ${JSON.stringify(legacy)}`);
+    }
+    const snapshotTrace = [];
+    const result = runReplayOracle(program, observed, 0, limit, true, null, decision => snapshotTrace.push(decision));
+    if (result.verdict !== 'witness') {
+      throw new Error(`expected the snapshot to try the second pair before sibling dice: ${JSON.stringify(result)}`);
+    }
+    const pathKeys = decisions => {
+      const path = [];
+      return decisions.map(({ depth, kind, value }) => {
+        path.length = depth - 1;
+        path.push([kind, value]);
+        return JSON.stringify(path);
+      });
+    };
+    const actual = pathKeys(snapshotTrace);
+    const chosen = new Set(actual);
+    const reference = pathKeys(legacyTrace).filter(key => chosen.has(key));
+    if (!isDeepStrictEqual(actual, reference)) throw new Error('choice and draw decisions left replay order');
+    const shape = snapshotTrace.map(({ depth, kind }) => [depth, kind]);
+    const expected = [[1, 'draw'], [2, 'choice'], [3, 'choice'], [4, 'draw'], [4, 'draw'], [3, 'choice'], [4, 'draw']];
+    if (snapshotTrace[0]?.value !== preferred || !isDeepStrictEqual(shape, expected)) {
+      throw new Error(`expected both move pairs under the preferred earlier draw: ${JSON.stringify(snapshotTrace)}`);
+    }
+  } finally {
+    Battle.prototype.setPlayer = setPlayer;
+    Side.prototype.choose = choose;
   }
 }
 

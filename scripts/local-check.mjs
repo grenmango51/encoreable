@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'url';
 import {
-  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkOracleChoiceOrder, checkOracleNodeLimit,
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkOracleChoiceOrder, checkOracleDecisionOrder, checkOracleNodeLimit,
   checkOracleReferenceText, checkOracleRestore,
   replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
@@ -629,6 +629,8 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
   checkOracleChoiceOrder();
   console.log('PASS: screening preserves replay choice order across the fixtures.');
+  checkOracleDecisionOrder();
+  console.log('PASS: both oracle searches keep choice alternatives ahead of sibling dice.');
   checkOracleReferenceText();
   console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
   if (process.platform !== 'win32') {
