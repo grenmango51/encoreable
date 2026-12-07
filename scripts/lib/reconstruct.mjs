@@ -5283,8 +5283,8 @@ export async function reconstructRecorded({ formatid, packedTeams, observed, cha
   const limits = new Set();
   try {
     const built = await reconstructOnce({ formatid, packedTeams, observed, channel, recorded, tally, limits, threads: 1, maxBacktracks: 2 });
-    const { complete, stop, limits } = built.report;
-    return { inputLog: complete ? built.inputLog : null, attempts: tally.plays, stop, limits };
+    const { complete, stop, limits: reportLimits } = built.report;
+    return { inputLog: complete ? built.inputLog : null, attempts: tally.plays, stop, limits: reportLimits };
   } catch (error) {
     return error === attemptLimit
       ? { inputLog: null, attempts: tally.plays, stop: `rebuild attempt limit (${maxAttempts})`, limits: [...limits].sort() }
