@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { containsSpread, freshKnowledge, intersectKnowledge } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
-import { battleLines } from './lib/protocol.mjs';
+import { battleLines, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
@@ -21,6 +21,10 @@ const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
+
+// Dice and target reads index even the raw lines that battleLines drops.
+assert.deepEqual(maskTimestamps(['|t:|1000', '|turn|1', '|', '|t:|1001', '|turn|2']),
+  ['|t:|', '|turn|1', '|', '|t:|', '|turn|2']);
 
 /**
  * The kinds of action the simulator queues, read off its own source: the keys

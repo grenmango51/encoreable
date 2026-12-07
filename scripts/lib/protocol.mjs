@@ -7,9 +7,10 @@
  * before comparing two logs.
  */
 
+const TIMESTAMP = 't:';
 const ROOM_ONLY = new Set([
   '', 'init', 'title', 'users', 'j', 'J', 'join', 'l', 'L', 'leave', 'c', 'c:', 'chat',
-  ':', 't:', 'uhtml', 'uhtmlchange', 'html', 'raw', 'expire', 'askreg', 'inactive',
+  ':', TIMESTAMP, 'uhtml', 'uhtmlchange', 'html', 'raw', 'expire', 'askreg', 'inactive',
   'inactiveoff', 'n', 'N', 'name', 'unlink', 'notify', 'seed', 'message', 'error',
   'debug', 'bigerror', 'chatmsg', 'chatmsg-raw', 'controlshtml', 'fieldhtml',
   'battle', 'b', 'tournament', 'pm', 'popup',
@@ -46,6 +47,12 @@ const STAT_ID = { Attack: 'atk', Defense: 'def' };
 // A format's rules, which upstream spelled "Pokémon" until October 2026 and
 // "Pokemon" since: both sides are brought to the plain spelling.
 const RULE_ACCENT = /^\|rule\|/;
+
+/** Mask the simulator's wall-clock ticks when a comparison needs raw log offsets. */
+export function maskTimestamps(lines) {
+  const prefix = `|${TIMESTAMP}|`;
+  return lines.map(line => line.startsWith(prefix) ? prefix : line);
+}
 
 /** The battle-mechanics lines of a log, with room-level noise removed. */
 export function battleLines(log) {

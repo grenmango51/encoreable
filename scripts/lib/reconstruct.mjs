@@ -33,7 +33,7 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { battleLines, firstDivergence, illusionStays, unmaskIllusion } from './protocol.mjs';
+import { battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllusion } from './protocol.mjs';
 import { install, traceOn, markDraws, atLine } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 
@@ -2957,7 +2957,14 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
 // Keep only the most recent turn's plays: a stalled turn asks for the same
 // pins in its scans, trial rollbacks and later slices of a variant's budget.
 const TURN_PLAYS_KEPT = 128;
-const turnPlaySignature = run => JSON.stringify(run, (_, value) => (value instanceof Map ? [...value] : value));
+
+export class ProbeVerificationError extends Error {}
+
+// Raw offsets index target reads and dice. Keep every line in its slot.
+const turnPlaySignature = run => JSON.stringify(
+  { ...run, rawLog: maskTimestamps(run.rawLog) },
+  (_, value) => (value instanceof Map ? [...value] : value),
+);
 
 /** A run up to turn `t`, from that turn's snapshot when one fits. */
 const runTo = async (common, subs, t, steer = null) => {
@@ -2986,7 +2993,7 @@ const runTo = async (common, subs, t, steer = null) => {
     const reusable = key !== null && fresh.inputLog === null && (common.radices[t] || 0) === radix;
     if (res) {
       if (!reusable || turnPlaySignature(res) !== turnPlaySignature(fresh)) {
-        throw new Error(`VERIFY_PROBES mismatch on turn ${t}, variant ${common.variants[t] || 0}`);
+        throw new ProbeVerificationError(`VERIFY_PROBES mismatch on turn ${t}, variant ${common.variants[t] || 0}`);
       }
       count('turn plays verified');
     } else if (reusable) {
