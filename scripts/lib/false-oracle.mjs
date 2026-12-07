@@ -7,7 +7,7 @@ import { deserialize, serialize } from 'node:v8';
 import { battleLines, firstDivergence } from './protocol.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, choicePlan, choiceStateKey, diverged, explicitHint, jointChoices,
-  DiagnosticModuleLoad, nextChoiceWindow, playChoicePlan, previewChoicePairs, simulatorAuditIdentity,
+  DiagnosticModuleLoad, nextChoiceWindow, orderedChoicePairs, playChoicePlan, previewChoicePairs, simulatorAuditIdentity,
   unknownChoice, verifyChoiceWindow, withSimulatorDiagnostic,
 } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
@@ -364,7 +364,7 @@ class NeedChoice {
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 7;
+export const SAMPLE_AUDIT_REVISION = 8;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -541,10 +541,7 @@ function choiceOptions(side, recorded) {
 }
 
 function legacyChoicePairs(battle, preferred) {
-  const [left, right] = battle.sides.map((side, i) => choiceOptions(side, preferred[i]));
-  return (function* () {
-    for (const a of left) for (const b of right) yield [a, b];
-  })();
+  return orderedChoicePairs(battle.sides.map((side, i) => choiceOptions(side, preferred[i])));
 }
 
 function searchProbes(limit, onLimit) {
@@ -1258,6 +1255,37 @@ export function checkOracleNodeLimit() {
   const short = replayOracle(input, teams, observed, 0, legacy.runs - 1);
   if (short.verdict !== 'unresolved' || !short.reasons.includes('node limit')) {
     throw new Error(`expected an unresolved verdict one node short: ${JSON.stringify(short)}`);
+  }
+}
+
+export function checkOracleChoiceOrder() {
+  const teams = [
+    [
+      { species: 'Pikachu', ability: 'Static' }, { species: 'Raichu', ability: 'Static' },
+      { species: 'Caterpie', ability: 'Shield Dust' }, { species: 'Metapod', ability: 'Shed Skin' },
+    ],
+    [
+      { species: 'Magikarp', ability: 'Swift Swim' }, { species: 'Eevee', ability: 'Run Away' },
+      { species: 'Weedle', ability: 'Shield Dust' }, { species: 'Kakuna', ability: 'Shed Skin' },
+    ],
+  ].map(team => Teams.pack(team.map(set => ({
+    ...set, gender: 'M', moves: ['Splash', 'Harden', 'Growth', 'Agility'],
+  }))));
+  const fixture = {
+    formatid: 'gen9championsvgc2026regmd', seed, channel: 0,
+    preview: ['team 1234', 'team 1234'], turns: [['move 1, move 1', 'move 4, move 4']],
+  };
+  const observed = play(fixture, teams);
+  const input = fixtureInputLog({ ...fixture, turns: [['move 1, move 1', 'move 1, move 1']] }, teams);
+  const { start, commands } = replayProgram(input, teams);
+  const limit = 512;
+  const legacy = replayLegacy({ start, plan: choicePlan(commands) }, observed, 0, limit, { parity: true });
+  if (legacy.verdict !== 'witness' || legacy.drawForks) {
+    throw new Error(`expected the legacy witness without draws: ${JSON.stringify(legacy)}`);
+  }
+  const result = replayOracle(input, teams, observed, 0, limit);
+  if (result.verdict !== 'witness') {
+    throw new Error(`expected the snapshot witness with p1's recorded choices: ${JSON.stringify(result)}`);
   }
 }
 

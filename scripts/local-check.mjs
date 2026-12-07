@@ -6,7 +6,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'url';
 import {
-  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkOracleNodeLimit, checkOracleReferenceText, checkOracleRestore,
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkOracleChoiceOrder, checkOracleNodeLimit,
+  checkOracleReferenceText, checkOracleRestore,
   replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -626,6 +627,8 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
   checkOracleNodeLimit();
   console.log('PASS: the snapshot and legacy oracles reach the witness at the same node cutoff.');
+  checkOracleChoiceOrder();
+  console.log('PASS: the snapshot keeps p1’s recorded choices while searching p2’s alternatives.');
   checkOracleReferenceText();
   console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
   if (process.platform !== 'win32') {

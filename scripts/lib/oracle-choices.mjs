@@ -264,6 +264,13 @@ function* crossProduct(options) {
   }
 }
 
+// Keep p1 fixed while trying p2's alternatives, in replay order. Interleaving
+// the sides can spend the probe allowance before reaching a p2 alternative
+// the replay search reaches within its node budget.
+export function* orderedChoicePairs([left, right]) {
+  for (const a of left) for (const b of right) yield [a, b];
+}
+
 export function applyJointChoice(battle, choices, rejected) {
   // Submitting the only owed choice can open the next request immediately.
   // Validate both sides against the same starting request before submitting.
@@ -579,7 +586,7 @@ export function jointChoices(battle, channel, observed, { preferred = [], spend 
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
   const pairs = battle.requestState === 'teampreview'
     ? previewChoicePairs(battle, channel, observed, { preferred, spend, fork, recordMismatch, preview })
-    : crossProduct(battle.sides.map((side, i) => {
+    : orderedChoicePairs(battle.sides.map((side, i) => {
       const choices = sideChoices(side);
       return explicitHint(preferred[i]) && choices[0] !== null ? [...new Set([preferred[i], ...choices])] : choices;
     }));
