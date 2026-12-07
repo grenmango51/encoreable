@@ -626,9 +626,9 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   checkOracleRestore();
   console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
   checkOracleNodeLimit();
-  console.log('PASS: the snapshot and legacy oracles reach the witness at the same node cutoff.');
+  console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
   checkOracleChoiceOrder();
-  console.log('PASS: the snapshot keeps p1’s recorded choices while searching p2’s alternatives.');
+  console.log('PASS: screening preserves replay choice order across the fixtures.');
   checkOracleReferenceText();
   console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
   if (process.platform !== 'win32') {

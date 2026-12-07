@@ -6,8 +6,8 @@ import { deserialize, serialize } from 'node:v8';
 
 import { battleLines, firstDivergence } from './protocol.mjs';
 import {
-  applyJointChoice, channelLines, checkPrefix, choicePlan, choiceStateKey, diverged, explicitHint, jointChoices,
-  DiagnosticModuleLoad, nextChoiceWindow, orderedChoicePairs, playChoicePlan, previewChoicePairs, simulatorAuditIdentity,
+  applyJointChoice, channelLines, checkPrefix, choicePairs, choicePlan, choiceStateKey, diverged, jointChoices,
+  DiagnosticModuleLoad, nextChoiceWindow, playChoicePlan, simulatorAuditIdentity,
   unknownChoice, verifyChoiceWindow, withSimulatorDiagnostic,
 } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
@@ -22,7 +22,7 @@ import { spreadAt } from './inference/knowledge.mjs';
 import { firstDivergence as firstFuzzDivergence } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
-const { Battle, Dex, PRNG, Teams, TeamValidator, toID } = require('pokemon-showdown');
+const { Battle, Dex, PRNG, Side, Teams, TeamValidator, toID } = require('pokemon-showdown');
 const fixtures = require('../fixtures/false.js');
 const defaultFormat = 'gen9championsvgc2026regmc';
 const playerNames = ['Player 1', 'Player 2'];
@@ -364,7 +364,7 @@ class NeedChoice {
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 8;
+export const SAMPLE_AUDIT_REVISION = 9;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -475,6 +475,17 @@ function replayProgram(inputLog, packedTeams) {
   return { start, commands };
 }
 
+function replaySearchPlan(inputLog, packedTeams) {
+  const program = replayProgram(inputLog, packedTeams);
+  if (!program) return { reason: unknownInput };
+  try {
+    return { ...program, plan: choicePlan(program.commands) };
+  } catch (error) {
+    if (error !== unknownChoice) throw error;
+    return { reason: error };
+  }
+}
+
 function checkReplayFormat(battle) {
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
 }
@@ -495,53 +506,6 @@ function requestChoices(battle, observed, channel, preferred, fresh, spend, reco
   };
   if (verify) verify(battle, preferred, fork);
   return jointChoices(battle, channel, observed, { preferred, recordMismatch, spend, fork, preview });
-}
-
-// Keep main's choice product for snapshot parity. In particular, Showdown
-// decides unavailable switches and disabled moves during the actual replay.
-function choiceOptions(side, recorded) {
-  const { activeRequest: request, battle } = side;
-  if (!request?.side) throw unknownChoice;
-  if (request.wait) return [null];
-  const slots = request.side.pokemon.map((_, i) => i + 1);
-  const hint = explicitHint(recorded) ? [recorded] : [];
-  const requested = request.active || request.forceSwitch;
-  if (requested?.length !== 2 || request.active?.some(slot => slot?.canDynamax || slot?.maxMoves || slot?.canZMove)) {
-    throw unknownChoice;
-  }
-  const switches = slots.map(i => `switch ${i}`);
-  const actions = requested.map((slot, i) => {
-    if (!slot) return ['pass'];
-    const options = ['pass', ...switches];
-    if (request.forceSwitch) return options;
-    const actor = side.active[i];
-    if (!actor || actor.fainted) return ['pass'];
-    options.push('move');
-    const modes = [''];
-    if (slot.canMegaEvo) modes.push(' mega');
-    if (slot.canMegaEvoX) modes.push(' megax');
-    if (slot.canMegaEvoY) modes.push(' megay');
-    if (slot.canUltraBurst) modes.push(' ultra');
-    if (slot.canTerastallize) modes.push(' terastallize');
-    for (const [j, move] of slot.moves.entries()) {
-      const base = `move ${j + 1}`;
-      const targets = battle.actions.targetTypeChoices(move.target)
-        ? [-2, -1, 1, 2].filter(loc => battle.validTargetLoc(loc, actor, move.target))
-        : [0];
-      for (const loc of targets) for (const mode of modes) options.push(base + (loc ? ` ${loc}` : '') + mode);
-      if (!move.target && battle.actions.targetTypeChoices('normal')) {
-        for (const loc of [-2, -1, 1, 2].filter(loc => battle.validTargetLoc(loc, actor, 'normal'))) {
-          for (const mode of modes) options.push(`move ${move.id} ${loc}${mode}`);
-        }
-      }
-    }
-    return options;
-  });
-  return [...new Set([...hint, ...actions[0].flatMap(a => actions[1].map(b => `${a}, ${b}`))])];
-}
-
-function legacyChoicePairs(battle, preferred) {
-  return orderedChoicePairs(battle.sides.map((side, i) => choiceOptions(side, preferred[i])));
 }
 
 function searchProbes(limit, onLimit) {
@@ -600,16 +564,15 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
       checkReplayFormat(battle);
       playChoicePlan(battle, plan, observed, channel, prefer, (preferred, cursor) => {
         if (at < choices.length) return choices[at++];
-        if (parity && battle.requestState !== 'teampreview') throw new NeedChoice(legacyChoicePairs(battle, preferred));
-        const key = JSON.stringify(cursor) + choiceStateKey(battle);
-        if (visited.has(key)) throw diverged;
-        visited.add(key);
+        if (!parity || battle.requestState === 'teampreview') {
+          const key = JSON.stringify(cursor) + choiceStateKey(battle);
+          if (visited.has(key)) throw diverged;
+          visited.add(key);
+        }
+        if (parity) throw new NeedChoice(choicePairs(battle, channel, observed, { preferred, screen: false }));
         const decisions = choices.slice();
         const seed = prefer.getSeed();
         const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed);
-        if (parity) throw new NeedChoice(previewChoicePairs(battle, channel, observed, {
-          preferred, spend: countProbe, fork: fresh, recordMismatch,
-        }));
         throw new NeedChoice(requestChoices(battle, observed, channel, preferred, fresh, countProbe, recordMismatch, null, { verify, preview }));
       }, recordMismatch);
       return { verdict: 'witness', ...work() };
@@ -1028,21 +991,24 @@ const searchWorkFields = ['states', 'transpositions', 'drawForks', 'choiceForks'
 export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit = 512) {
   const limit = choiceVerificationLimit();
   const audits = limit === null ? null : [];
+  const program = replaySearchPlan(inputLog, packedTeams);
+  let parityReason = program.reason;
   let preview = simulatorAuditIdentity().previewMode === 'reviewed';
-  let result = runReplayOracle(inputLog, packedTeams, observed, channel, nodeLimit, preview, audits);
+  let result = runReplayOracle(program, observed, channel, nodeLimit, preview, audits);
   let identity = simulatorAuditIdentity();
   if (preview && identity.previewMode !== 'reviewed') {
     // A lazy load invalidates the preview proof. Search the full product
     // with the remaining node budget before running any diagnostics.
     const remaining = nodeLimit - result.runs;
     if (remaining <= 0) {
+      parityReason = 'simulator changed before a full preview retry could run';
       result = {
         verdict: 'unresolved', reasons: ['node limit', 'simulator modules changed'], runs: result.runs,
         ...Object.fromEntries(searchWorkFields.map(field => [field, result[field] || 0])),
       };
     } else {
       if (audits) audits.length = 0;
-      const full = runReplayOracle(inputLog, packedTeams, observed, channel, remaining, false, audits);
+      const full = runReplayOracle(program, observed, channel, remaining, false, audits);
       const work = Object.fromEntries(['runs', ...searchWorkFields].map(field => [
         field, (result[field] || 0) + (full[field] || 0),
       ]));
@@ -1050,6 +1016,14 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
       preview = false;
     }
     identity = { ...simulatorAuditIdentity(), previewMode: 'full-after-late-load' };
+  }
+  if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
+    // Compare the published verdict once, with the original budget and without
+    // letting modules loaded for parity change the search identity.
+    const parityVerification = parityReason
+      ? { status: 'incomplete', reason: parityReason }
+      : checkSearchParity('recorded replay', result, () => replayLegacy(program, observed, channel, nodeLimit, { parity: true }), 'verdict');
+    if (parityVerification) result.parityVerification = parityVerification;
   }
   if (!audits) return { ...result, ...identity };
 
@@ -1075,17 +1049,8 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   };
 }
 
-function runReplayOracle(inputLog, packedTeams, observed, channel, nodeLimit, preview, audits) {
-  const program = replayProgram(inputLog, packedTeams);
-  if (!program) return { verdict: 'unresolved', runs: 0, reasons: [unknownInput] };
-  const { start, commands } = program;
-  let plan;
-  try {
-    plan = choicePlan(commands);
-  } catch (error) {
-    if (error !== unknownChoice) throw error;
-    return { verdict: 'unresolved', runs: 0, reasons: [error] };
-  }
+function runReplayOracle({ start, commands, plan, reason }, observed, channel, nodeLimit, preview, audits) {
+  if (reason) return { verdict: 'unresolved', runs: 0, reasons: [reason] };
   const verify = !audits ? null : (battle, preferred, fork) => {
     audits.push({ info: choiceRequest(battle, channel), preferred, fork, sides: battle.sides.map(side => side.id) });
   };
@@ -1126,17 +1091,9 @@ function runReplayOracle(inputLog, packedTeams, observed, channel, nodeLimit, pr
     seed: start.seed, observed, channel, recordMismatch, limit: nodeLimit, preferDraws: true, recordedFirst: true,
   });
   if (limited && !reasons.includes('node limit')) reasons.push('node limit');
-  let result;
-  if (matched) result = { verdict: 'witness', ...work };
-  else if (reasons.length || !divergence) result = { verdict: 'unresolved', ...work, reasons: reasons.length ? reasons : [unknownChoice] };
-  else result = { verdict: 'excluded', ...work, divergence };
-  if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
-    if (!preview || simulatorAuditIdentity().previewMode === 'reviewed') {
-      const parityVerification = checkSearchParity('recorded replay', result, () => legacy({ parity: true }), 'verdict');
-      if (parityVerification) result.parityVerification = parityVerification;
-    }
-  }
-  return result;
+  if (matched) return { verdict: 'witness', ...work };
+  if (reasons.length || !divergence) return { verdict: 'unresolved', ...work, reasons: reasons.length ? reasons : [unknownChoice] };
+  return { verdict: 'excluded', ...work, divergence };
 }
 
 function classify(fixture, packedTeams, observed, prune = true, choices = null) {
@@ -1256,6 +1213,30 @@ export function checkOracleNodeLimit() {
   if (short.verdict !== 'unresolved' || !short.reasons.includes('node limit')) {
     throw new Error(`expected an unresolved verdict one node short: ${JSON.stringify(short)}`);
   }
+  const lazyFile = require.resolve('pokemon-showdown/dist/data/text/es/moves.js');
+  const choose = Side.prototype.choose;
+  const verify = process.env.ENCOREABLE_VERIFY_ORACLE;
+  if (require.cache[lazyFile]) throw new Error('late-load parity needs an unloaded simulator file');
+  try {
+    process.env.ENCOREABLE_VERIFY_ORACLE = '1';
+    Side.prototype.choose = function (choice) {
+      if (choice === 'team 12') require(lazyFile);
+      return choose.call(this, choice);
+    };
+    const exhausted = replayOracle(input, teams, observed, 0, 2);
+    if (exhausted.previewMode !== 'full-after-late-load' || exhausted.parityVerification?.status !== 'incomplete') {
+      throw new Error(`expected incomplete parity when a late load used the entire budget: ${JSON.stringify(exhausted)}`);
+    }
+    delete require.cache[lazyFile];
+    // The full retry gets one node. The parity comparison must still give
+    // the replay enough nodes to reach the original witness.
+    throws(() => replayOracle(input, teams, observed, 0, 4), /legacy search found witness .*snapshot search found unresolved/);
+  } finally {
+    Side.prototype.choose = choose;
+    delete require.cache[lazyFile];
+    if (verify === undefined) delete process.env.ENCOREABLE_VERIFY_ORACLE;
+    else process.env.ENCOREABLE_VERIFY_ORACLE = verify;
+  }
 }
 
 export function checkOracleChoiceOrder() {
@@ -1271,21 +1252,81 @@ export function checkOracleChoiceOrder() {
   ].map(team => Teams.pack(team.map(set => ({
     ...set, gender: 'M', moves: ['Splash', 'Harden', 'Growth', 'Agility'],
   }))));
-  const fixture = {
+  const moveCase = {
+    id: 'alternate-move-pair',
     formatid: 'gen9championsvgc2026regmd', seed, channel: 0,
-    preview: ['team 1234', 'team 1234'], turns: [['move 1, move 1', 'move 4, move 4']],
+    preview: ['team 1234', 'team 1234'], turns: [['move 1, move 1', 'move 4, move 4']], packed: teams,
   };
-  const observed = play(fixture, teams);
-  const input = fixtureInputLog({ ...fixture, turns: [['move 1, move 1', 'move 1, move 1']] }, teams);
-  const { start, commands } = replayProgram(input, teams);
+  const previewCase = {
+    ...moveCase, id: 'alternate-preview-leads', preview: ['team 1324', 'team 1324'],
+    turns: [['move 1, move 1', 'move 1, move 1']],
+    packed: [
+      ['Pikachu', 'Raichu', 'Raichu', 'Torkoal', 'Slowbro', 'Raichu'],
+      ['Magikarp', 'Eevee', 'Eevee', 'Weedle', 'Kakuna', 'Eevee'],
+    ].map(roster => Teams.pack(roster.map((species, i) => ({
+      species, gender: 'M', evs: { spe: i }, ability: i === 2 ? 'Pressure' : 'Run Away', moves: ['Splash'],
+    })))),
+  };
+  const guessedSwitch = { ...moveCase, id: 'guessed-voluntary-switch', turns: [['switch 3, move 1', 'move 1, move 1']] };
+  const alternatives = new Map([
+    [moveCase.id, { ...moveCase, turns: [['move 1, move 1', 'move 1, move 1']] }],
+    [previewCase.id, { ...previewCase, preview: ['team 1623', 'team 1623'] }],
+  ]);
   const limit = 512;
-  const legacy = replayLegacy({ start, plan: choicePlan(commands) }, observed, 0, limit, { parity: true });
-  if (legacy.verdict !== 'witness' || legacy.drawForks) {
-    throw new Error(`expected the legacy witness without draws: ${JSON.stringify(legacy)}`);
+  if (simulatorAuditIdentity().previewMode !== 'reviewed') throw new Error('choice-order fixtures need reviewed preview screening');
+  const covered = new Set();
+  for (const fixture of [...fixtures, ...fixtures.audit, ...fixtures.closed, fixtures.closedRestore, moveCase, previewCase, guessedSwitch]) {
+    const battle = { formatid: defaultFormat, seed, channel: 0, ...fixture };
+    const { id, channel } = battle;
+    const packed = battle.packed ?? battle.teams.map(team => Teams.pack(team));
+    const observed = play(battle, packed);
+    if (!observed) throw new Error(`${id}: cannot replay the choice-order fixture`);
+    const recorded = alternatives.get(id) ?? battle;
+    let request = 0;
+    play(battle, packed, {
+      checkChoices(state, choices) {
+        const recordedChoice = [recorded.preview || preview, ...recorded.turns][request++] ?? choices;
+        const preferred = id === guessedSwitch.id ? [null, null] : recordedChoice;
+        const saved = saveSearchState(state);
+        const fork = () => restoreSearchState(saved, state.prng);
+        covered.add(state.requestState);
+        if (state.requestState === 'switch' && state.sides.some(side => side.activeRequest.wait)) covered.add('wait');
+        if (channel === 0 && state.requestState === 'move' && preferred.every(choice => choice === null)) covered.add('guessed spectator move');
+        if (state.requestState === 'move' && choices.some(choice => choice?.includes('switch '))) covered.add('voluntary switch');
+        const ids = [];
+        for (const pair of choicePairs(state, channel, observed, { preferred, preview: true, fork })) {
+          ids.push(JSON.stringify(pair));
+          if (ids.length === limit) break;
+        }
+        const remaining = new Set(ids);
+        let next = 0;
+        let tried = 0;
+        if (remaining.size !== ids.length) throw new Error(`${id}: duplicate choice pair in the screened order`);
+        if (!remaining.size) return;
+        for (const pair of choicePairs(state, channel, observed, { preferred, screen: false })) {
+          if (++tried > 200_000) throw new Error(`${id} request ${request}: screened pairs exceed the fixture's replay prefix`);
+          const key = JSON.stringify(pair);
+          if (!remaining.delete(key)) continue;
+          if (key !== ids[next++]) throw new Error(`${id} request ${request}: preview or move screening reordered ${key}`);
+          if (!remaining.size) break;
+        }
+        if (remaining.size) throw new Error(`${id} request ${request}: choice pairs absent from the replay order`);
+      },
+    });
+    if (!alternatives.has(id)) continue;
+    const input = fixtureInputLog(recorded, packed);
+    const program = replaySearchPlan(input, packed);
+    const legacy = replayLegacy(program, observed, channel, limit, { parity: true });
+    if (legacy.verdict !== 'witness' || legacy.drawForks) {
+      throw new Error(`${id}: expected the legacy witness without draws: ${JSON.stringify(legacy)}`);
+    }
+    const result = replayOracle(input, packed, observed, channel, limit);
+    if (result.verdict !== 'witness') {
+      throw new Error(`${id}: expected the snapshot witness: ${JSON.stringify(result)}`);
+    }
   }
-  const result = replayOracle(input, teams, observed, 0, limit);
-  if (result.verdict !== 'witness') {
-    throw new Error(`expected the snapshot witness with p1's recorded choices: ${JSON.stringify(result)}`);
+  if (['teampreview', 'move', 'switch', 'wait', 'guessed spectator move', 'voluntary switch'].some(kind => !covered.has(kind))) {
+    throw new Error(`missing request coverage in the choice-order fixtures: ${[...covered].join(', ')}`);
   }
 }
 

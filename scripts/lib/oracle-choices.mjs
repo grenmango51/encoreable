@@ -188,34 +188,41 @@ function* previewChoices(pool, remaining, order = []) {
 
 function moveOptions(side, slot, actor) {
   const { battle } = side;
-  const locations = Array.from({ length: battle.activePerHalf }, (_, i) => i + 1).flatMap(loc => [-loc, loc]);
+  const slots = Array.from({ length: battle.activePerHalf }, (_, i) => i + 1);
+  const locations = [...slots.map(loc => -loc).reverse(), ...slots];
   const actions = ['move']; // Showdown's Fight button may select a move with an automatic target.
-  const add = (base, target, suffix = '') => {
-    const targets = battle.actions.targetTypeChoices(target)
-      ? locations.filter(loc => battle.validTargetLoc(loc, actor, target)) : [0];
-    for (const loc of targets) actions.push(base + (loc ? ` ${loc}` : '') + suffix);
+  const add = (base, variants) => {
+    const targets = variants.map(({ target }) => battle.actions.targetTypeChoices(target)
+      ? locations.filter(loc => battle.validTargetLoc(loc, actor, target)) : [0]);
+    // The replay tries each target before advancing to the next target.
+    for (const loc of [0, ...locations]) {
+      for (const [i, { suffix }] of variants.entries()) {
+        if (targets[i].includes(loc)) actions.push(base + (loc ? ` ${loc}` : '') + suffix);
+      }
+    }
   };
   for (const [i, move] of slot.moves.entries()) {
-    const base = `move ${i + 1}`;
     const max = slot.maxMoves?.maxMoves[i];
     // An already Dynamaxed actor's numeric move uses the Max Move target.
-    add(base, max && !slot.canDynamax ? max.target : move.target);
-    // Showdown's name parser defaults a missing request target to 'normal'.
-    if (!move.target) add(`move ${move.id}`, 'normal');
+    const numeric = [{ target: max && !slot.canDynamax ? max.target : move.target, suffix: '' }];
+    const named = [{ target: 'normal', suffix: '' }];
     for (const [field, mode] of Object.entries(modes)) {
       if (!slot[field]) continue;
       const option = mode === 'zmove' ? slot.canZMove[i] : mode === 'dynamax' ? max : move;
       if (!option) continue;
-      add(base, option.target, ` ${mode}`);
-      if (!move.target && option === move) add(`move ${move.id}`, 'normal', ` ${mode}`);
+      numeric.push({ target: option.target, suffix: ` ${mode}` });
+      if (option === move) named.push({ target: 'normal', suffix: ` ${mode}` });
     }
+    add(`move ${i + 1}`, numeric);
+    // Showdown's name parser defaults a missing request target to 'normal'.
+    if (!move.target) add(`move ${move.id}`, named);
   }
   return actions;
 }
 
 const fainted = pokemon => pokemon.condition.endsWith(' fnt');
 
-function sideChoices(side) {
+function sideChoices(side, screen = true) {
   const request = side.activeRequest;
   if (!request?.side) throw unknownChoice;
   assertRequest(request);
@@ -230,10 +237,10 @@ function sideChoices(side) {
   if (slots?.length !== 2) throw unknownChoice;
   const [first, second] = slots.map((slot, i) => {
     const actor = pokemon[i];
-    if (!slot || (!request.forceSwitch && (actor.commanding || fainted(actor)))) return ['pass'];
-    const actions = request.forceSwitch && side.choice.forcedPassesLeft ? ['pass'] : [];
+    if (!slot || (!request.forceSwitch && (fainted(actor) || (screen && actor.commanding)))) return ['pass'];
+    const actions = !screen || (request.forceSwitch && side.choice.forcedPassesLeft) ? ['pass'] : [];
     for (const [j, target] of pokemon.entries()) {
-      if (actor.reviving ? fainted(target) : !target.active && !fainted(target)) actions.push(`switch ${j + 1}`);
+      if (!screen || (actor.reviving ? fainted(target) : !target.active && !fainted(target))) actions.push(`switch ${j + 1}`);
     }
     // A hidden lock or disabled move can change the eventual action.
     // Leave even reported disabled moves to Showdown's choice parser.
@@ -243,31 +250,36 @@ function sideChoices(side) {
   return first.flatMap(a => second.map(b => `${a}, ${b}`));
 }
 
-function* crossProduct(options) {
+function* previewProduct(options) {
   const [left, right] = options.map(inputs => inputs[Symbol.iterator]());
   const first = [];
   const second = [];
-  // Both recorded choices go first. If one must change, try alternatives
-  // for both sides before running through either side's whole list.
-  while (true) {
-    const a = left.next();
-    const b = right.next();
-    if (a.done && b.done) return;
-    if (!b.done) second.push(b.value);
-    if (!a.done) {
-      for (const other of second) yield [a.value, other];
+  // Keep the replay's interleaving by original rank. Compacting either
+  // list after screening would change which pairs are reached first.
+  let a = left.next();
+  let b = right.next();
+  while (!a.done || !b.done) {
+    const i = a.done ? Infinity : a.value.rank;
+    const j = b.done ? Infinity : b.value.rank;
+    if (j <= i) second.push(b.value.input);
+    if (i <= j) {
+      for (const other of second) yield [a.value.input, other];
     }
-    if (!b.done) {
-      for (const other of first) yield [other, b.value];
+    if (j <= i) {
+      for (const other of first) yield [other, b.value.input];
     }
-    if (!a.done) first.push(a.value);
+    if (i <= j) {
+      first.push(a.value.input);
+      a = left.next();
+    }
+    if (j <= i) b = right.next();
   }
 }
 
 // Keep p1 fixed while trying p2's alternatives, in replay order. Interleaving
 // the sides can spend the probe allowance before reaching a p2 alternative
 // the replay search reaches within its node budget.
-export function* orderedChoicePairs([left, right]) {
+function* orderedChoicePairs([left, right]) {
   for (const a of left) for (const b of right) yield [a, b];
 }
 
@@ -370,12 +382,13 @@ function previewGroups(fork, index, inputs) {
   try {
     const side = trial.sides[index];
     const groups = new Map();
-    for (const input of inputs) {
+    for (const entry of inputs) {
+      const { input } = entry;
       if (!side.choose(input)) continue;
       const order = side.choice.actions.map(action => action.pokemon.position);
       const leads = JSON.stringify(order.slice(0, side.active.length));
       if (!groups.has(leads)) groups.set(leads, []);
-      groups.get(leads).push(input);
+      groups.get(leads).push(entry);
     }
     return groups;
   } finally {
@@ -410,22 +423,25 @@ function screenPreview(battle, fork, options, observed, channel, spend, recordMi
     || lines.some((line, slot) => !line.startsWith(`|switch|p${side + 1}${'ab'[slot]}:`)))) return options;
   const survivors = [];
   for (const [side, inputs] of options.entries()) {
-    const kept = [];
+    const kept = new Set();
     for (const group of previewGroups(fork, side, inputs).values()) {
       if (!spend('previewProbes')) return null;
-      const lines = initialSwitches(fork, side, group[0], channel);
+      const lines = initialSwitches(fork, side, group[0].input, channel);
       const mismatch = lines.length === 2 ? lines.findIndex((line, slot) => line !== expected[side][slot]) : -1;
-      if (mismatch < 0) kept.push(...group);
-      else recordMismatch?.(at + 3 + side * 2 + mismatch, lines[mismatch]);
+      if (mismatch < 0) {
+        for (const entry of group) kept.add(entry);
+      } else {
+        recordMismatch?.(at + 3 + side * 2 + mismatch, lines[mismatch]);
+      }
     }
-    if (!kept.length) return null;
-    survivors.push(kept);
+    if (!kept.size) return null;
+    survivors.push(inputs.filter(entry => kept.has(entry)));
   }
   return survivors;
 }
 
 function previewOptions(battle, channel, observed, {
-  preferred = [], spend, fork, recordMismatch, preview, singleOrders = battle.sides.map(sideChoices),
+  preferred = [], spend, fork, recordMismatch, preview, singleOrders = battle.sides.map(side => sideChoices(side)),
 }) {
   const options = (sizes = [], expected) => battle.sides.map((side, index) => {
     const singles = singleOrders[index];
@@ -434,9 +450,16 @@ function previewOptions(battle, channel, observed, {
     const keepSingles = !sizes[0] || sizes[0][index] === expected[index];
     const keepComposites = side.active.length >= 2 && (!sizes[1] || sizes[1][index] === expected[index]);
     return (function* () {
-      if (explicitHint(hint)) yield hint;
-      if (keepSingles) for (const input of singles) if (input !== hint) yield input;
-      if (keepComposites) for (const input of previewComposites(slots, singles)) if (input !== hint) yield input;
+      let rank = 0;
+      if (explicitHint(hint)) yield { input: hint, rank: rank++ };
+      for (const input of singles) {
+        if (input === hint) continue;
+        const entry = { input, rank: rank++ };
+        if (keepSingles) yield entry;
+      }
+      if (keepComposites) for (const input of previewComposites(slots, singles)) {
+        if (input !== hint) yield { input, rank: rank++ };
+      }
     })();
   });
   if (!preview || simulatorAuditIdentity().previewMode !== 'reviewed') return options();
@@ -483,13 +506,13 @@ function previewOptions(battle, channel, observed, {
 
 function* uniquePreviewChoices(inputs, index, fork, spend) {
   const seen = new Set();
-  for (const input of inputs) {
+  for (const entry of inputs) {
     if (!spend('previewProbes')) return;
     const trial = fork();
     try {
       trial.strictChoices = false;
       const side = trial.sides[index];
-      if (side.choose(input) && side.isChoiceDone()) {
+      if (side.choose(entry.input) && side.isChoiceDone()) {
         const key = JSON.stringify(trial.toJSON().sides[index].choice);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -497,11 +520,11 @@ function* uniquePreviewChoices(inputs, index, fork, spend) {
     } finally {
       trial.destroy();
     }
-    yield input;
+    yield entry;
   }
 }
 
-export function previewChoicePairs(battle, channel, observed, options) {
+function previewChoicePairs(battle, channel, observed, options) {
   const { preferred = [], preview, fork, spend } = options;
   const product = (request, settings) => {
     let inputs = previewOptions(request, channel, observed, settings);
@@ -510,12 +533,12 @@ export function previewChoicePairs(battle, channel, observed, options) {
     if (preview && !request.ruleTable.onChooseTeam?.length && simulatorAuditIdentity().previewMode === 'reviewed') {
       inputs = inputs.map((choices, i) => uniquePreviewChoices(choices, i, fork, spend));
     }
-    return crossProduct(inputs);
+    return previewProduct(inputs);
   };
   if (!preview || preferred.length !== battle.sides.length || !preferred.every(explicitHint)) {
     return product(battle, options);
   }
-  const singleOrders = battle.sides.map(sideChoices);
+  const singleOrders = battle.sides.map(side => sideChoices(side));
   return (function* () {
     // Keep screening work for the alternate rosters off the recorded path.
     yield preferred;
@@ -532,7 +555,7 @@ export function previewChoicePairs(battle, channel, observed, options) {
   })();
 }
 
-export function explicitHint(hint) {
+function explicitHint(hint) {
   return hint && !/(?:^|,)\s*(?:auto|default)(?=\s|,|$)/.test(hint);
 }
 
@@ -582,14 +605,18 @@ function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
 // The fork factory owns the request state because the search may consume
 // these options after destroying the live battle. A draw stops the probe
 // and leaves the choice for the caller's draw search.
-export function jointChoices(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch, fork, preview }) {
+export function choicePairs(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch, fork, preview, screen = true } = {}) {
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
-  const pairs = battle.requestState === 'teampreview'
-    ? previewChoicePairs(battle, channel, observed, { preferred, spend, fork, recordMismatch, preview })
+  return battle.requestState === 'teampreview'
+    ? previewChoicePairs(battle, channel, observed, { preferred, spend, fork, recordMismatch, preview: screen && preview })
     : orderedChoicePairs(battle.sides.map((side, i) => {
-      const choices = sideChoices(side);
+      const choices = sideChoices(side, screen);
       return explicitHint(preferred[i]) && choices[0] !== null ? [...new Set([preferred[i], ...choices])] : choices;
     }));
+}
+
+export function jointChoices(battle, channel, observed, { spend = () => true, recordMismatch, fork, ...options }) {
+  const pairs = choicePairs(battle, channel, observed, { ...options, spend, recordMismatch, fork });
   return (function* () {
     const invalidFirst = new Set();
     const successors = new Set();
@@ -752,7 +779,7 @@ function samplePreviewComposites(side, index, channel, trialFor, hint, generated
     let limited = false;
     // Test only choices the active production screen would keep for this
     // outcome. A different spelling may still reproduce the entire step.
-    for (const input of options) {
+    for (const { input } of options) {
       if (!splitPreviewChoice(input)) continue; // The single-order outcomes were already compared.
       if (likely.has(input)) {
         if (run(input) !== key) continue;
