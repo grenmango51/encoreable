@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
+import { checkOracleReferenceText, checkOracleRestore } from './lib/false-oracle.mjs';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { containsSpread, freshKnowledge, intersectKnowledge } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
+import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
 import { battleLines } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
@@ -103,6 +106,87 @@ if (kindFailures.length) {
 }
 console.log(`PASS: every action kind the simulator queues is read (${ACTION_KINDS.read.length}) or ignored with a reason (${Object.keys(ACTION_KINDS.ignored).length}) by the order reader.`);
 
+// Guard the complete sources for request types, request builders and the
+// choice parser's delegates. A changed nested type or helper must stop a pin
+// upgrade even if the outer request fields and Side.choose are unchanged.
+const oracleSources = {
+  'sim/side.ts': '56c7a29703644d080e25267a71e75a926dc63259138d9484d99385e9865f3b72',
+  'sim/battle.ts': '216f99eed18a8110091a27eb32be82d2d303d90caa79280a3a6d4ac0fca43bd8',
+  'sim/pokemon.ts': '7aae6101de77719af63aff8d1afab3a9bed91a6496190c164a992d88efb84f21',
+  'sim/battle-actions.ts': 'b9ccc12accdaa1189dcfdd6807c8d4a955756d46f8299ac9b0ab08edb38f7236',
+  'sim/global-types.ts': '1621992271d807d18ac5c223a9cb5690bebce920e5a3a30a36d6f35189e2fdbd',
+  'sim/dex.ts': 'e4541bdef8f8256e045549969b6b20a27083fd7078af91f59ac378335efee2b5',
+  'sim/dex-data.ts': '6721e00d27766f1f981bd8c67a119cb838a5cd52de54520b807ac3e78eb80b6b',
+  'sim/dex-moves.ts': '050374504829be3c0d449629de2e9e8a02330b293462b694e868ded28d18b1b8',
+  'sim/dex-formats.ts': 'd2297e9e0a320ac536ed62f85008e5f093e2a5cbf89dbf9a4a5e5bc82fbcd5ad',
+  'lib/utils.ts': 'b4a8ff445c043c97dfcbe85cfdf3b39c298ffb186ed3bec9bd86324d962b0978',
+  'data/mods/champions/scripts.ts': '3f93e46ded524a54c329bfab6393d86561eabda7d507466cf86fd25e3dcd6192',
+  'data/mods/championsregmb/scripts.ts': 'efebc59baa78aa99cf6d98d7bf572b8141abbff804d1f9f6d17b77de479b0919',
+};
+const readSource = file => fs.readFileSync(path.join(RUNTIME_DIR, file), 'utf8').replace(/\r\n/g, '\n');
+for (const [file, reviewed] of Object.entries(oracleSources)) {
+  const actual = createHash('sha256').update(readSource(file)).digest('hex');
+  assert.equal(actual, reviewed, `Showdown changed ${file}. Review its request shapes and choice parsing before updating the oracle guard.`);
+}
+
+const sideSource = readSource('sim/side.ts');
+for (const [type, classified] of Object.entries(REQUEST_FIELDS)) {
+  const declarations = [...sideSource.matchAll(new RegExp(`\\binterface\\s+${type}\\b`, 'g'))];
+  assert.equal(declarations.length, 1, `Expected one Showdown declaration for ${type}`);
+  const declaration = /^interface \w+ \{\n([\s\S]*?)^\};?$/m.exec(sideSource.slice(declarations[0].index));
+  assert.ok(declaration?.index === 0, `Cannot read Showdown's ${type} declaration`);
+  const members = declaration[1].replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').split('\n');
+  const fields = members.map(line => line.trim()).filter(Boolean).map(line => {
+    const member = /^(?:readonly\s+)?(\w+)\??:\s*[^;]+;$/.exec(line);
+    assert.ok(member, `Unclassified Showdown declaration in ${type}: ${line}`);
+    return member[1];
+  });
+  assert.deepEqual(fields.sort(), [...classified].sort(), `Classify every Showdown request field in ${type}`);
+}
+const union = /^export type ChoiceRequest = ([^;]+);$/m.exec(sideSource)?.[1];
+assert.deepEqual(union?.split(' | ').sort(), ['MoveRequest', 'SwitchRequest', 'TeamPreviewRequest', 'WaitRequest']);
+const statsSource = readSource('sim/dex.ts');
+assert.match(statsSource, /\btype StatsExceptHPTable = \{ \[stat in StatIDExceptHP\]: number \};/);
+const stats = /\btype StatIDExceptHP = ([^;]+);/.exec(statsSource)?.[1];
+assert.ok(stats, "Cannot read Showdown's stats request keys");
+assert.deepEqual(stats.split(' | ').map(stat => /^'(\w+)'$/.exec(stat)?.[1]).sort(), [...NESTED_REQUEST_FIELDS.stats].sort());
+const nestedEntries = {
+  'maxMoves entry': /^\tmaxMoves: \(\{ ([^{}]+) \}\)\[\];$/m.exec(sideSource)?.[1],
+  'canZMove entry': /^type ZMoveOptions = \(\{ ([^{}]+) \} \| null\)\[\];$/m.exec(readSource('sim/global-types.ts'))?.[1],
+};
+for (const [type, members] of Object.entries(nestedEntries)) {
+  assert.ok(members, `Cannot read Showdown's ${type} declaration`);
+  const fields = members.split(', ').map(member => /^(\w+)\??:\s*\w+$/.exec(member)?.[1]);
+  assert.deepEqual(fields.sort(), [...NESTED_REQUEST_FIELDS[type]].sort(), `Classify every Showdown request field in ${type}`);
+}
+const chooseSource = /^\tchoose\(input: string\) \{\n([\s\S]*?)^\t\}/m.exec(sideSource)?.[1];
+assert.ok(chooseSource, "Cannot read Showdown's choice parser");
+const commands = [...chooseSource.matchAll(/^\t{3}case '(\w+)':/gm)].map(([, command]) => command);
+assert.deepEqual(commands.sort(), [...CHOICE_COMMANDS].sort(), 'Classify every command the Showdown choice parser accepts');
+console.log('PASS: the oracle classifies every Showdown request field and choice command.');
+
+function submittedRound(requests, choices) {
+  const submitted = [];
+  const battle = {
+    sides: requests.map((activeRequest, i) => ({ id: `p${i + 1}`, activeRequest, isChoiceDone: () => i === 1 })),
+    choose(side, choice) {
+      submitted.push([side, choice]);
+      for (const player of this.sides) player.activeRequest = { wait: false };
+      return true;
+    },
+  };
+  return { accepted: applyJointChoice(battle, choices), submitted };
+}
+const replacement = 'switch 3';
+const choosing = { wait: false };
+const waiting = { wait: true };
+const rejected = { accepted: false, submitted: [] };
+assert.deepEqual(submittedRound([choosing, waiting], [replacement, null]), { accepted: true, submitted: [['p1', replacement]] });
+assert.deepEqual(submittedRound([choosing, waiting], [replacement, replacement]), rejected);
+assert.deepEqual(submittedRound([choosing, choosing], [replacement, null]), rejected);
+assert.deepEqual(submittedRound([choosing, null], [replacement, null]), rejected);
+console.log('PASS: the oracle checks both starting requests before submitting either choice.');
+
 // A queue rewrite outside a move would bypass the order reader's move hook.
 // Check the base data and the format's overrides independently on pin changes.
 function checkReseatingMoves(dir, dex) {
@@ -185,6 +269,10 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   checkReseatingMoves(path.join('mods', format.mod), Dex.forFormat(format));
   console.log('PASS: loopback configuration and format verification successful.');
   await checkUnshownMoveCategory(Dex.forFormat(format), format.id);
+  checkOracleRestore();
+  console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
+  checkOracleReferenceText();
+  console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
   process.exit(0);
 }).catch(err => {
   console.error('Error running checks:', err);

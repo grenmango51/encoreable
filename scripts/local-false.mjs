@@ -14,6 +14,10 @@
  *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
  *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
+ *   ENCOREABLE_VERIFY_ORACLE=1 compares snapshot search with replay from the start.
+ *   ENCOREABLE_VERIFY_CHOICES=1 checks omitted choices with a fresh simulator and enumerated draws.
+ *   ENCOREABLE_VERIFY_CHOICES_LIMIT caps simulator trials per request (default 200000).
+ *   Incomplete choice verification is saved separately and exits with status 2 if there was no failure.
  *   npm run false -- --oracle --fuzz 1-300 --turns 1 --shard 0/8 --out <file>
  *                                        enumerate short Reg M-D games from all three views
  *   Paste emitted entries into module.exports.fuzz in fixtures/false.js and replay with --oracle --only <id>.
@@ -34,9 +38,12 @@
  *
  * --joint-samples <first>[:<count>] samples whole teams, conditional on the links
  * and orders. Indices start at 0. It defaults to all three open-sheet views.
- * The true dice get the first try, then a simulator tree explores choices and
- * dice. --sample-seed <seed> defaults to 1, --node-limit <n> to 512 per sample.
- * --out appends one JSON line per sample. --resume skips matching sample units.
+ * The true dice get the first try, then reconstruction searches dice with the
+ * recorded choices. A rebuilt witness must replay exactly in a fresh simulator.
+ * After that a simulator tree explores choices and dice. --sample-seed <seed>
+ * defaults to 1, --node-limit <n> to 512 tree nodes per sample.
+ * --out appends one JSON line per sample. --resume reuses the newest row
+ * with the requested verifier settings and node limit.
  * --shard i/n partitions sample units. --sample-report reads and pools JSONL.
  *
  * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
@@ -52,14 +59,16 @@ import { createRequire } from 'module';
 import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
-import { reconstruct, sampler } from './lib/reconstruct.mjs';
+import { reconstruct, reconstructRecorded, sampler } from './lib/reconstruct.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
 import {
   FLAT, KEY_DEF, KEY_HP, KEY_SPD, aliveOf, cloneKnowledge, containsSpread, fullEvs, maskKeys, spreadAt, spreadsLeft,
 } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
-import { closedOracleCases, oracleCases, ordersAllow, replayOracle } from './lib/false-oracle.mjs';
+import {
+  choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow, replayOracle, summarizeChoiceVerification,
+} from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams } = require('pokemon-showdown');
@@ -68,6 +77,7 @@ const { BATTLES } = require('./fixtures/benchmark.js');
 
 const ROOT = process.cwd();
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
+const REBUILD_ATTEMPTS = 128;
 const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
   'p1@p2': { infer: ['p1'], channel: 2 },
@@ -83,11 +93,24 @@ const flag = name => process.argv.includes(`--${name}`);
 async function replayInputLog(inputLog) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  const recorded = { header: [], turns: [] };
+  let supported = true;
   try {
-    for (const line of inputLog.map(l => String(l).trimEnd()).filter(l => l.startsWith('>'))) await stream.write(line);
+    for (const line of inputLog.map(l => String(l).trimEnd()).filter(l => l.startsWith('>'))) {
+      const player = /^>player p[12] (.*)$/.exec(line);
+      if (line.startsWith('>start ') || (player && JSON.parse(player[1]).team)) {
+        recorded.header.push(line);
+      } else if (player || /^>(?:p[12]|reseed|forcewin|forcelose|forcetie)(?: |$)/.test(line)) {
+        (recorded.turns[stream.battle.turn] ??= []).push(line);
+      } else if (!/^>(?:rng|chat|chat-inputlogonly)(?: |$)/.test(line)) {
+        supported = false;
+      }
+      if (/^>p[12] undo$/.test(line)) supported = false;
+      await stream.write(line);
+    }
     const raw = stream.battle.log.join('\n');
     const channels = extractChannelMessages(raw, [-1, 0, 1, 2]);
-    return { omniscient: channels[-1], channels };
+    return { omniscient: channels[-1], channels, recorded: supported && recorded.header.length === 3 ? recorded : null };
   } finally {
     stream.destroy?.();
     await Promise.race([drain, Promise.resolve()]);
@@ -117,24 +140,22 @@ async function battleOf(id) {
   return { inputLog, replayed, same: true };
 }
 
-/** The true input log played with `packed` teams instead of its own. */
+function withPackedTeam(line, packed) {
+  const m = /^>player (p([1-4])) (.*)$/.exec(line);
+  const player = m && JSON.parse(m[3]);
+  // An avatar update carries no team, and the simulator refuses a second team.
+  const team = player?.team && packed[Number(m[2]) - 1];
+  return team ? `>player ${m[1]} ${JSON.stringify({ ...player, team })}` : line;
+}
+
+/** Play an input log in a fresh simulator, optionally swapping the packed teams. */
 async function replayPacked(inputLog, packed) {
   const lines = inputLog.map(l => String(l).trimEnd()).filter(l => l.startsWith('>'));
   const stream = new BattleStream({ keepAlive: true, noCatch: true });
   // An error the stream raises while draining is a replay that failed, as one thrown by a write is.
   const drain = (async () => { for await (const chunk of stream) { /* discard */ } })().catch(() => {});
   try {
-    for (const raw of lines) {
-      let line = raw;
-      const m = /^>player (p([1-4])) (.*)$/.exec(line);
-      // Only the command that brings a team gets the candidate's: a later
-      // `>player` (a new avatar) carries none, and the simulator refuses a second team.
-      const player = m && JSON.parse(m[3]);
-      if (player?.team && packed[Number(m[2]) - 1]) {
-        line = `>player ${m[1]} ${JSON.stringify({ ...player, team: packed[Number(m[2]) - 1] })}`;
-      }
-      await stream.write(line);
-    }
+    for (const line of lines) await stream.write(packed ? withPackedTeam(line, packed) : line);
     const channels = extractChannelMessages(stream.battle.log.join('\n'), [-1, 0, 1, 2]);
     return channels;
   } catch {
@@ -177,7 +198,7 @@ async function inferCase(id, view) {
     sampleSeed: 1, threads: 1, usage,
     truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
   });
-  return { inputLog, observed, formatid, players, truth, known, inf };
+  return { inputLog, observed, formatid, players, truth, known, inf, recorded: replayed.recorded };
 }
 
 async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}) {
@@ -343,9 +364,9 @@ function samplePicker(parts) {
   };
 }
 
-async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
+async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verification }) {
   const started = performance.now();
-  const { inputLog, observed, truth, known, inf } = await inferCase(id, view);
+  const { inputLog, observed, formatid, truth, known, inf, recorded } = await inferCase(id, view);
   const { channel } = VIEWS[view];
   const lines = battleLines(observed);
   const turns = Number(lines.findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0;
@@ -385,14 +406,33 @@ async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
       rejected++;
     }
     let details;
+    let rebuildWork;
     if (sampled) {
       const packed = packTeams(truth, sampled);
       const got = await replayPacked(inputLog, packed);
       const diff = firstDivergence(lines, battleLines(got?.[channel] || []));
       if (got && !diff) {
-        result = { verdict: 'witness', runs: 0 };
-      } else {
+        result = { verdict: 'witness', runs: 0, witnessSource: 'true-dice' };
+      } else if (recorded) {
+        const built = await reconstructRecorded({
+          formatid, packedTeams: packed, observed, channel, maxAttempts: REBUILD_ATTEMPTS,
+          recorded: { ...recorded, header: recorded.header.map(line => withPackedTeam(line, packed)) },
+        });
+        rebuildWork = { rebuildAttempts: built.attempts };
+        if (built.error) rebuildWork.rebuildError = built.error;
+        else if (!built.inputLog) Object.assign(rebuildWork, { rebuildStop: built.stop, rebuildLimits: built.limits });
+        if (built.inputLog) {
+          const verified = await replayPacked(built.inputLog);
+          if (verified && !firstDivergence(lines, battleLines(verified[channel]))) {
+            result = { verdict: 'witness', runs: 0, witnessSource: 'rebuild', witnessInputLog: built.inputLog };
+          } else {
+            rebuildWork.rebuildVerificationFailed = true;
+          }
+        }
+      }
+      if (!result) {
         result = replayOracle(inputLog, packed, lines, channel, nodeLimit);
+        if (result.verdict === 'witness') result.witnessSource = 'dfs';
         if (result.verdict === 'excluded') {
           const atTurn = ({ index, expected, actual }) => ({
             turn: Number(lines.slice(0, index + 1).findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0,
@@ -412,11 +452,12 @@ async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
       }
     }
     yield {
-      id, view, sample, sampleSeed, nodeLimit, turns, proposals, rejected,
+      id, view, sample, sampleSeed, nodeLimit, verification, turns, proposals, rejected,
       ...(result ?? { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] }),
       inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
       seconds: (performance.now() - start) / 1000,
       ...(sampled ? { spreads: Object.fromEntries([...draw.keys()].map(pid => [pid, sampled.get(pid)])) } : {}),
+      ...rebuildWork,
       ...details,
     };
   }
@@ -454,6 +495,15 @@ function fuzzOutcome(rows) {
   return 'clean';
 }
 
+function printChoiceVerification(checks) {
+  const result = summarizeChoiceVerification(checks);
+  if (!result) return;
+  const { status, passed, incomplete, windows, trials, reasons } = result;
+  const why = reasons.length ? ` (${reasons.join(', ')})` : '';
+  console.log(`Choice verification ${status}, ${passed} passed, ${incomplete} incomplete, ${windows} requests, ${trials} trials${why}`);
+  if (incomplete && process.env.ENCOREABLE_VERIFY_CHOICES === '1') process.exitCode ||= 2;
+}
+
 function printFuzzFindings(row) {
   for (const { outcome, mechanism, changes, diff, fixture } of row.findings) {
     const report = outcome === 'soundnessFailure' ? console.error : console.log;
@@ -482,9 +532,12 @@ async function runOracleFuzz(range, outPath, resume) {
   const [i, n] = shard.split('/').map(Number);
   if (!Number.isSafeInteger(i) || !Number.isSafeInteger(n) || i >= n) throw new Error('--shard <i>/<n>');
   if (resume && !outPath) throw new Error('--resume requires --out');
-  const options = { range, cap, views, shard };
+  const verificationLimit = choiceVerificationLimit();
+  const options = { range, cap, views, shard, ...(verificationLimit === null ? {} : { verificationLimit }) };
   const saved = resume && fs.existsSync(outPath) ? JSON.parse(fs.readFileSync(outPath, 'utf8')) : null;
-  if (saved && JSON.stringify(saved.oracleFuzz) !== JSON.stringify(options)) throw new Error('--resume requires the original fuzz range, turns, views and shard');
+  if (saved && JSON.stringify(saved.oracleFuzz) !== JSON.stringify(options)) {
+    throw new Error('--resume requires the original fuzz range, turns, views, shard and choice verification settings');
+  }
   const done = new Map((saved?.cases || []).filter(row => !row.error).map(row => [row.number, row]));
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
@@ -524,6 +577,7 @@ async function runOracleFuzz(range, outPath, resume) {
   const average = rows.reduce((total, row) => total + row.seconds, 0) / (rows.length || 1);
   console.log(`Oracle fuzz total: ${rows.length} battles, ${count('clean')} clean, ${count('false positive')} false positive, `
     + `${count('soundness failure')} soundness failure, ${count('unresolved')} unresolved, ${average.toFixed(2)}s/battle`);
+  printChoiceVerification(rows.flatMap(row => Object.values(row.byView || {}).map(view => view.choiceVerification)));
   if (count('soundness failure') || rows.some(row => row.error)) process.exitCode = 1;
 }
 
@@ -652,6 +706,7 @@ function reportSamples(samples) {
     }
   }
   print('Total', [...rows.values()]);
+  printChoiceVerification([...rows.values()].map(row => row.choiceVerification));
   if (groups.size > 1) {
     // Pooled counts weight a case by how many of its samples resolved, so the
     // pooled bound above is descriptive only. The rate averaged over cases and
@@ -678,9 +733,22 @@ if (flag('sample-report')) {
   if (!sampleSeed || sampleSeed.startsWith('--')) throw new Error('--sample-seed needs a value');
   const nodeLimit = Number(arg('node-limit', '512'));
   if (!Number.isSafeInteger(nodeLimit) || nodeLimit < 1) throw new Error('--node-limit needs a positive integer');
+  const verification = {
+    oracle: process.env.ENCOREABLE_VERIFY_ORACLE === '1',
+    choiceLimit: choiceVerificationLimit(),
+  };
   const [shard, shards] = shardOf();
   const previous = resume && outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
-  const seen = new Map(previous.map(row => [sampleKey(row), row]));
+  const seen = new Map();
+  for (const row of previous) {
+    const key = sampleKey(row);
+    if (!seen.has(key)) seen.set(key, { sameLimit: false, reusable: null });
+    const saved = seen.get(key);
+    if (row.nodeLimit !== nodeLimit) continue;
+    saved.sameLimit = true;
+    if ((!verification.oracle || row.verification?.oracle === true)
+      && (verification.choiceLimit === null || row.verification?.choiceLimit === verification.choiceLimit)) saved.reusable = row;
+  }
   const rows = [];
   const jobs = casesOf(true);
   if (!jobs.length) throw new Error('no matching benchmark cases');
@@ -690,13 +758,13 @@ if (flag('sample-report')) {
     for (let offset = 0; offset < count; offset++) {
       const sample = first + offset;
       if ((sample % shards + i % shards) % shards !== shard) continue;
-      const row = seen.get(sampleKey({ ...job, sample, sampleSeed }));
-      if (row && row.nodeLimit !== nodeLimit) throw new Error('resume requires the original --node-limit');
-      if (row) rows.push(row);
+      const saved = seen.get(sampleKey({ ...job, sample, sampleSeed }));
+      if (saved && !saved.sameLimit) throw new Error('resume requires the original --node-limit');
+      if (saved?.reusable) rows.push(saved.reusable);
       else indices.push(sample);
     }
     if (!indices.length) continue;
-    for await (const row of sampleCase(job, indices, sampleSeed, nodeLimit)) {
+    for await (const row of sampleCase(job, indices, sampleSeed, { nodeLimit, verification })) {
       rows.push(row);
       if (outPath) fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
     }
@@ -741,6 +809,7 @@ if (flag('sample-report')) {
   const total = field => cases.reduce((sum, row) => sum + row[field].length, 0);
   console.log(`Closed oracle total: ${cases.length} fixture views, ${cases.reduce((sum, row) => sum + row.checked, 0)} teams, `
     + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved`);
+  printChoiceVerification(cases.map(row => row.choiceVerification));
 } else if (oracle) {
   const only = arg('only');
   if (oracleFuzz) {
@@ -792,6 +861,7 @@ if (flag('sample-report')) {
     save();
   }
   if (!oracleFuzz && !cases.length) throw new Error('no matching oracle fixtures');
+  printChoiceVerification(cases.map(row => row.choiceVerification));
   const sweeps = cases.map(row => row.audit).filter(Boolean);
   if (sweeps.length) {
     const total = field => sweeps.reduce((sum, sweep) => sum + sweep[field].length, 0);

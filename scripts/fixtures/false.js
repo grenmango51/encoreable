@@ -255,6 +255,17 @@ const narrowBulk = turn('move 3', hit1, idle, firstAlly);
 const guardedGoodra = moves(goodra, 'Facade', 'Dragon Pulse', 'Protect');
 const shadeSetup = moves(nightShade, 'Night Shade', 'Nasty Plot');
 
+// The tied attackers draw an order before Thunderbolt reaches the hidden redirect.
+module.exports.closedRestore = auditFixture('closed-restore-redirect', [
+  [moves(teams[0][4], 'Thunderbolt'), withEvs(moves(dragonite, 'Thunderbolt'), { spe: 30 })],
+  [slowbro, withEvs(moves(teams[0][3], 'Nasty Plot'), { spe: 1 })],
+], [turn(hit2, hit2)], null, {
+  formatid: 'gen9championsvgc2026regmd@@@!! Picked Team Size = 3',
+  preview: ['team 125', 'team 125'],
+  drawLimit: 256,
+  hidden: { side: 1, slot: 1, patch: { ability: 'Lightning Rod' } },
+});
+
 // Drought and both items are shown on p1. Timid Torkoal moves ahead of
 // Slowbro and its Attack nature also matters to the damage display.
 module.exports.closed = [
