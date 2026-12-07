@@ -6,7 +6,8 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import { checkOracleReferenceText, checkOracleRestore } from './lib/false-oracle.mjs';
 import { evidencePass } from './lib/inference/evidence.mjs';
-import { containsSpread, freshKnowledge, intersectKnowledge } from './lib/inference/knowledge.mjs';
+import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
+import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
@@ -211,6 +212,124 @@ function checkReseatingMoves(dir, dex) {
   }
 }
 
+// Two partners can each support a focal key while requiring different
+// focal Attacks. Exchange the end groups without changing their point budgets.
+function checkStarCutoffs() {
+  const focalKeys = [keyOf(0, 0, 2), keyOf(0, 1, 1), keyOf(0, 2, 0)];
+  const partnerKeys = [keyOf(0, 0, 0), keyOf(0, 1, 0)];
+  const pairs = [[1, 2], [1, 1], [2, 1]];
+  const mask = value => [1 << value, 0];
+  const classes = 10_000;
+  const keyBudget = 10_000;
+  const knowledge = (keys) => {
+    const kn = freshKnowledge({}, false);
+    kn.keys.fill(0);
+    for (const k of keys) kn.keys[k] = 1;
+    kn.dom.atk.fill(0);
+    kn.dom.atk.fill(1, 1, 3);
+    kn.dom.spa.fill(0);
+    kn.dom.spa[0] = 1;
+    kn.dom.spe.fill(0);
+    kn.dom.spe[0] = 1;
+    return kn;
+  };
+  const run = (order, limits = {}, later = () => {}) => {
+    const focal = knowledge(focalKeys);
+    const arms = ['p2:0', 'p2:1'].map((side, i) => {
+      const partner = knowledge(partnerKeys);
+      partner.ties.atk = newTie();
+      partnerKeys.forEach((k, j) => partner.ties.atk.set(mask(j + 1), 2 * k));
+      const [out, back] = indexJoints([
+        { attacker: 'p1:0', defender: side, stat: 'atk', rows: partnerKeys.map((k, j) => [k, ...mask(j + 1)]) },
+        { attacker: side, defender: 'p1:0', stat: 'atk', rows: focalKeys.map((k, j) => [k, ...mask(order[j][i])]) },
+      ]);
+      return { partner, outgoing: [out], incoming: [back], rules: [] };
+    });
+    const work = { star: true, keys: keyBudget, classes, flat: 10_000, planes: 100, profiles: 100, 'speed tests': 0, ...limits };
+    const proofs = [];
+    applyStar(focal, arms, work, proofs);
+    const beforeProofs = { keys: aliveOf(focal.keys), work: work.keys };
+    later(focal, work);
+    applyStarFocalProofs(proofs, work);
+    const keys = [focal, ...arms.map(arm => arm.partner)].map(kn => aliveOf(kn.keys));
+    return { work, keys, beforeProofs, focalAttack: aliveOf(focal.dom.atk), attackTie: focal.ties.atk };
+  };
+
+  const input = [focalKeys, partnerKeys, partnerKeys];
+  for (const order of [pairs, pairs.toReversed()]) {
+    const full = run(order);
+    assert.equal(full.work.capped, undefined);
+    assert.deepEqual(full.keys, [[focalKeys[1]], [partnerKeys[0]], [partnerKeys[0]]]);
+    assert.deepEqual(full.focalAttack, [1]);
+
+    const grouping = run(order, { keys: focalKeys.length - 1 });
+    assert.equal(grouping.work.capped, 'keys');
+    assert.equal(grouping.work.phase, 'grouping keys');
+    assert.deepEqual(grouping.keys, input);
+
+    const matching = run(order, { planes: 2 });
+    assert.equal(matching.work.capped, 'planes');
+    assert.equal(matching.work.phase, 'arm matching');
+    assert.deepEqual(matching.keys, [focalKeys.slice(1), partnerKeys, partnerKeys]);
+    assert.deepEqual(matching.focalAttack, [1, 2]);
+
+    const reverse = run(order, { classes: classes - full.work.classes - 1 });
+    assert.equal(reverse.work.capped, 'classes');
+    assert.equal(reverse.work.phase, 'partner projection');
+    assert.deepEqual(reverse.keys, [full.keys[0], partnerKeys, partnerKeys]);
+    assert.deepEqual(reverse.focalAttack, full.focalAttack);
+
+    for (const capped of [grouping, matching, reverse]) {
+      for (const [i, keys] of full.keys.entries()) {
+        assert(keys.every(k => capped.keys[i].includes(k)), `${capped.work.phase} cut a key kept by the full star`);
+      }
+    }
+  }
+
+  // The two surviving keys require different Attack values. The ordinary
+  // sweep pays for grouping regardless of whether a reverse scan finishes.
+  const tieOrder = [[1, 2], [1, 1], [2, 2]];
+  const keyVisits = focalKeys.length + 2 * partnerKeys.length;
+  const tied = run(tieOrder);
+  assert.equal(tied.work.capped, undefined);
+  assert.equal(tied.work.keys, keyBudget - keyVisits);
+  assert.deepEqual(tied.keys, [focalKeys.slice(1), partnerKeys, partnerKeys]);
+  assert.deepEqual(tied.focalAttack, [1, 2]);
+  const attackByKey = tied.keys[0].map(k => tied.focalAttack.filter(attack => tieHas(tied.attackTie, k, attack)));
+  assert.deepEqual(attackByKey, [[1], [2]]);
+
+  const reverseClasses = classes - tied.work.classes - 1;
+  const publication = focalKeys.length + KEYS + FLAT.length * SPAN;
+  const paid = run(tieOrder, { keys: keyVisits + publication, classes: reverseClasses }, (_, work) => {
+    work.flat = 0;
+  });
+  assert.equal(paid.work.capped, 'classes');
+  assert.equal(paid.work.phase, 'partner projection');
+  assert.deepEqual(paid.beforeProofs, { keys: focalKeys, work: publication });
+  assert.equal(paid.work.keys, 0);
+  assert.deepEqual(paid.keys, tied.keys);
+  assert.deepEqual(paid.focalAttack, tied.focalAttack);
+  assert.deepEqual(paid.attackTie, tied.attackTie);
+
+  const allocation = run(tieOrder, { keys: keyVisits + publication - 1, classes: reverseClasses });
+  assert.equal(allocation.work.capped, 'classes');
+  assert.equal(allocation.work.phase, 'partner projection');
+  assert.equal(allocation.work.keys, publication - 2);
+  assert.deepEqual(allocation.keys, tied.keys);
+  assert.deepEqual(allocation.focalAttack, [1, 2]);
+  assert.equal(allocation.attackTie, undefined);
+
+  const later = run(tieOrder, { classes: reverseClasses }, focal => {
+    focal.keys[focalKeys[1]] = 0;
+    focal.ties.atk = newTie();
+    focal.ties.atk.set(mask(1), 2 * focalKeys[2]);
+  });
+  assert.deepEqual(later.keys[0], [focalKeys[2]]);
+  assert(!tieHas(later.attackTie, focalKeys[2], 1));
+  assert(!tieHas(later.attackTie, focalKeys[2], 2));
+  console.log('PASS: complete damage stars preserve their key budget and cutoff results preserve all full-scan keys.');
+}
+
 // Two spreads can deal the same damage while choosing different categories.
 // The ally-targeted replay leaves that choice hidden.
 async function checkUnshownMoveCategory(dex, formatid) {
@@ -272,6 +391,7 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   checkReseatingMoves('', Dex);
   checkReseatingMoves(path.join('mods', format.mod), Dex.forFormat(format));
   console.log('PASS: loopback configuration and format verification successful.');
+  checkStarCutoffs();
   await checkUnshownMoveCategory(Dex.forFormat(format), format.id);
   checkOracleRestore();
   console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');

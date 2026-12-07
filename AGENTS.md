@@ -88,7 +88,7 @@ next ones; Gen 9 VGC is not planned).
 
 | Command | What it does |
 |---|---|
-| `npm run check` | Checks the loopback binding, format loading, queued action kinds, the oracle's reviewed Showdown request and parser sources, and the oracle's custom-rule and reference-shaped-name regressions. Checks that a hit with an unshown move category keeps the real spread. About 10 s |
+| `npm run check` | Checks the loopback binding, format loading, queued action kinds, damage-star cutoffs, the oracle's reviewed Showdown request and parser sources, and the oracle's custom-rule and reference-shaped-name regressions. Checks that a hit with an unshown move category keeps the real spread. About 10 s |
 | `npm run replay` | The determinism proof: play the fixture (or `--from <log.json>`), re-simulate, diff, and render a replay page. `--force` with `--at` and `--seed` replays with named dice forced |
 | `npm run live -- --at <turn>` | Restore a recording at a turn, playable from both sides in two windows |
 | `npm run battle` | Record a new battle in two windows |
@@ -121,6 +121,9 @@ saved replay is always S4.
 | `recordings/reconstructed/` | Input logs written by `npm run reconstruct` |
 | `.github/workflows/check.yml` | GitHub Actions on every push: `npm run check`, one score case against the baseline, the extension check |
 | `recordings/video/`, `replays/`, `runtime/`, `vendor/`, `extension/dist/`, `.cache/<command>/` | Gitignored: generated or too big. Never hand-edited |
+
+A damage star at its work cap keeps only completed focal proofs. It applies them after the
+ordinary sweep, charging visits and table writes to the key budget the sweep left unused.
 
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
