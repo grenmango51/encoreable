@@ -654,7 +654,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
-  const usage = closedUsageFor(options.usageFormat || formatid, options.battleDate);
+  const usage = channel === 1 || channel === 2 ? closedUsageFor(options.usageFormat || formatid, options.battleDate) : null;
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
   const { items: allItems, validator, itemClause } = formatItems(formatid);

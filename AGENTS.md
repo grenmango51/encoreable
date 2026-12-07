@@ -33,9 +33,9 @@ next ones; Gen 9 VGC is not planned).
    turn-order or status logic, and never modify the simulator. Change only its `config/`, through
    `scripts/provision-local-server.mjs`.
 2. **Never remove a possibility the replay allows.** A spread or set that could have produced the
-   log stays. For closed sheets, unshown items and abilities must have at least 1% species usage
-   where data exists. A line a shortcut cannot read is set aside, never trusted, and a search
-   that ran out of budget proves nothing.
+   log stays. In a player's closed-sheet view, unshown items and abilities must have at least
+   1% species usage where data exists. A line a shortcut cannot read is set aside, never
+   trusted, and a search that ran out of budget proves nothing.
 3. **One hook per mechanism, never one per move.** A fix that names a move is the wrong fix.
 4. **`recordings/local/` cannot be regenerated.** Never delete or rewrite a file there, or a saved
    replay (its owner can take it down).
