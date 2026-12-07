@@ -147,7 +147,7 @@ function sideChoices(side) {
   const request = side.activeRequest;
   if (!request?.side) throw unknownChoice;
   assertRequest(request);
-  if (side.isChoiceDone()) return [null];
+  if (request.wait) return [null];
   const pokemon = request.side.pokemon;
   if (request.teamPreview) {
     const orders = [...previewChoices(pokemon.map((_, i) => i + 1), side.pickedTeamSize())];
@@ -188,8 +188,9 @@ function* crossProduct(options) {
 export function applyJointChoice(battle, choices, rejected) {
   // Submitting the only owed choice can open the next request immediately.
   // Validate both sides against the same starting request before submitting.
-  const done = battle.sides.map(side => side.isChoiceDone());
-  if (choices.some((choice, i) => (choice === null) !== done[i])) return false;
+  const requests = battle.sides.map(side => side.activeRequest);
+  if (choices.length !== requests.length
+    || requests.some((request, i) => !request || (choices[i] === null) !== !!request.wait)) return false;
   for (const [i, choice] of choices.entries()) {
     if (choice === null || battle.choose(battle.sides[i].id, choice)) continue;
     rejected?.(i);
@@ -364,8 +365,9 @@ export function jointChoices(battle, channel, observed, { preferred = [], spend 
 // the preview planner. The reference leaves switch availability, passes
 // and hidden move restrictions to the ordinary Showdown choice parser.
 function referenceChoices(side, hint) {
-  if (side.isChoiceDone()) return [null];
   const { activeRequest: request, battle } = side;
+  if (!request?.side) throw unknownChoice;
+  if (request.wait) return [null];
   const slots = request.side.pokemon.map((_, i) => i + 1);
   const result = explicitHint(hint) ? [hint] : [];
   if (request.teamPreview) {
@@ -418,6 +420,10 @@ function referenceChoices(side, hint) {
 const firstRejected = Symbol('first input rejected');
 
 function referenceStep(trial, choices, observed, channel) {
+  for (const [i, side] of trial.sides.entries()) {
+    const request = side.activeRequest;
+    if (!request || (choices[i] === null) !== !!request.wait) return null;
+  }
   for (const [i, input] of choices.entries()) {
     if (input !== null && !trial.choose(trial.sides[i].id, input)) return i === 0 ? firstRejected : null;
   }
@@ -542,7 +548,8 @@ export function nextChoiceWindow(battle, plan, cursor, prefer, observed, channel
     if (!battle.requestState) throw unknownChoice;
     while (plan.reseeds[cursor.reseed]?.after <= cursor.action) prefer.setSeed(plan.reseeds[cursor.reseed++].arg);
     return battle.sides.map(side => {
-      if (side.isChoiceDone()) return null;
+      if (!side.activeRequest) throw unknownChoice;
+      if (side.activeRequest.wait) return null;
       const hint = plan.hints[cursor.action++];
       return hint?.type === side.id ? hint.arg : null;
     });

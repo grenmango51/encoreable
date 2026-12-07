@@ -8,7 +8,7 @@ import { checkOracleReferenceText, checkOracleRestore } from './lib/false-oracle
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { containsSpread, freshKnowledge, intersectKnowledge } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
-import { CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
+import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
 import { battleLines } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
@@ -164,6 +164,28 @@ assert.ok(chooseSource, "Cannot read Showdown's choice parser");
 const commands = [...chooseSource.matchAll(/^\t{3}case '(\w+)':/gm)].map(([, command]) => command);
 assert.deepEqual(commands.sort(), [...CHOICE_COMMANDS].sort(), 'Classify every command the Showdown choice parser accepts');
 console.log('PASS: the oracle classifies every Showdown request field and choice command.');
+
+function submittedRound(requests, choices) {
+  const submitted = [];
+  const battle = {
+    sides: requests.map((activeRequest, i) => ({ id: `p${i + 1}`, activeRequest, isChoiceDone: () => i === 1 })),
+    choose(side, choice) {
+      submitted.push([side, choice]);
+      for (const player of this.sides) player.activeRequest = { wait: false };
+      return true;
+    },
+  };
+  return { accepted: applyJointChoice(battle, choices), submitted };
+}
+const replacement = 'switch 3';
+const choosing = { wait: false };
+const waiting = { wait: true };
+const rejected = { accepted: false, submitted: [] };
+assert.deepEqual(submittedRound([choosing, waiting], [replacement, null]), { accepted: true, submitted: [['p1', replacement]] });
+assert.deepEqual(submittedRound([choosing, waiting], [replacement, replacement]), rejected);
+assert.deepEqual(submittedRound([choosing, choosing], [replacement, null]), rejected);
+assert.deepEqual(submittedRound([choosing, null], [replacement, null]), rejected);
+console.log('PASS: the oracle checks both starting requests before submitting either choice.');
 
 // A queue rewrite outside a move would bypass the order reader's move hook.
 // Check the base data and the format's overrides independently on pin changes.
