@@ -3588,7 +3588,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
       if (thrown) throw thrown;
       if (ctx && stream.battle.turn >= beforeTurn) break;
       if (!ctx && /^>p[1-4] /.test(line)) {
-        ctx = attachInference(stream.battle, { view, prefix, channel, knowledge, cache, simCache, record, exact, truth, observed, lenient, recordTrace, joints, hidden, hitKeys, natureHits });
+        ctx = attachInference(stream.battle, { view, prefix, channel, knowledge, cache, simCache, record, exact, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits });
       }
       await stream.write(line);
       // Draw ordinals count from installation, and `playThrough` installs right
@@ -3831,7 +3831,7 @@ function snapshotDiff(a, b) {
   return null;
 }
 
-function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits }) {
+function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits }) {
   const st = install(battle);
   const actions = battle.actions;
   // `coupled`: the first turn with a Pain Split between two Pokemon both shown
