@@ -19,7 +19,7 @@
 
 import { count } from './census.mjs';
 import {
-  BUDGET, FLAT, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, containsSpread, keyOf, newTie, pairName, speedOrderKey, tieWords, tighten,
+  BUDGET, FLAT, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, containsSpread, keyOf, newTie, pairName, speedOrderKey, spreadsLeft, tieWords, tighten,
 } from './knowledge.mjs';
 
 const bit = (row, v, at = 0) => ((row[at + (v >>> 5)] >>> (v & 31)) & 1) === 1;
@@ -1832,9 +1832,11 @@ function couplesFocalFields({ outgoing, incoming, rules, through }) {
 
 /** Project each star of paired damage links and speed rules onto its endpoints. */
 function applyStars(neighbors, throughFor) {
+  const study = globalThis.__capStudy;
+  const scale = study?.star ?? 1;
   const work = {
-    star: true, keys: MAX_STAR_KEYS, classes: MAX_STAR_CLASSES, flat: MAX_STAR_FLAT_WORK,
-    'speed tests': MAX_STAR_SPEED_TESTS, profiles: MAX_FLAT_PROFILES,
+    star: true, keys: scale * MAX_STAR_KEYS, classes: scale * MAX_STAR_CLASSES, flat: scale * MAX_STAR_FLAT_WORK,
+    'speed tests': scale * MAX_STAR_SPEED_TESTS, profiles: scale * MAX_FLAT_PROFILES,
   };
   const proofs = [];
   let removed = 0;
@@ -1852,9 +1854,15 @@ function applyStars(neighbors, throughFor) {
       continue;
     }
     count('joint stars tried');
-    work.planes = MAX_STAR_PLANES;
+    work.planes = scale * MAX_STAR_PLANES;
     work.capped = null;
-    removed += applyStar(kn, coupling, work, proofs);
+    const cut = applyStar(kn, coupling, work, proofs);
+    removed += cut;
+    if (study) study.log.push({
+      type: 'star', focal: coupling[0].from, partners: coupling.map(arm => arm.to), cut,
+      deferred: proofs.length, capped: work.capped, phase: work.phase,
+      classes: work.classes, flat: work.flat, keys: work.keys,
+    });
     if (work.capped) {
       count('joint stars capped');
       count(`joint stars capped (${work.capped})`);
@@ -1864,12 +1872,12 @@ function applyStars(neighbors, throughFor) {
     }
     count('joint stars completed');
   }
-  count('joint star keys visited', MAX_STAR_KEYS - work.keys);
+  count('joint star keys visited', scale * MAX_STAR_KEYS - work.keys);
   const { keys } = work;
   removed += applyStarProofs(proofs, work);
   count('joint star deferred projection key work', keys - work.keys);
-  count('joint star class work', MAX_STAR_CLASSES - work.classes);
-  count('joint star flat work', MAX_STAR_FLAT_WORK - work.flat);
+  count('joint star class work', scale * MAX_STAR_CLASSES - work.classes);
+  count('joint star flat work', scale * MAX_STAR_FLAT_WORK - work.flat);
   count('joint star cuts', removed);
   return removed;
 }
@@ -1994,7 +2002,14 @@ export function applyJoints(knowledge, index, orders = []) {
     if (exact && pairs.length === 1 && pairs[0].ab.length + pairs[0].ba.length === index.length) break;
   }
   // Pair propagation may have narrowed the Speed domains of the witnesses.
-  return removed + applyStars(neighbors, sharedSpeedNeighbors(knowledge, orderNeighbors));
+  const study = globalThis.__capStudy;
+  const report = type => {
+    if (study) study.log.push({ type, spreads: [...knowledge].filter(([, kn]) => !kn.known).map(([id, kn]) => [id, spreadsLeft(kn)]) });
+  };
+  report('after-pair');
+  const starCut = applyStars(neighbors, sharedSpeedNeighbors(knowledge, orderNeighbors));
+  report('after-star');
+  return removed + starCut;
 }
 
 /** Up to `n` spreads `kn` still contains, drawn from `seed`. Fewer when the draw keeps missing. */

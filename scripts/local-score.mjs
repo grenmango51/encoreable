@@ -358,12 +358,13 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const usage = usageSpreads()?.spreads || null;
     const dex = Dex.forFormat(formatid);
     const natures = closed ? candidateNatures(dex) : null;
-    const inf = await inferSpreads({
+    const inferenceOptions = {
       formatid, sets, known, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel,
       sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel,
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
       ...(trace ? { onProgress: m => process.stderr.write(`[${id} ${view}] ${m}\n`) } : {}),
-    });
+    };
+    const inf = await inferSpreads(inferenceOptions);
     // A cause with this battle's names taken out, so that cases with one cause
     // count together: every Pokemon is X, and every move, item and ability
     // either sheet has is named by its kind.
@@ -466,8 +467,32 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const limitHit = limits.some(l => SEARCH_LIMITS.has(l)) || !!(closed && limits.includes('searches'));
     const wrongCount = pokemon.find(p => p.miscounted);
     const result = !sound ? 'REMOVED' : wrongCount ? 'CRASH' : inf.complete ? 'PASS' : limitHit ? 'GAVE UP' : 'NO MATCH';
+    const projectionStudy = [];
+    if (trace && !closed && inf.complete) {
+      for (const [name, carried, star, ordered] of [
+        ['original', 1, 1, false],
+        ['carried', 16, 1, false],
+        ['carried-reordered', 16, 1, true],
+        ['both', 16, 16, false],
+        ['both-reordered', 16, 16, true],
+      ]) {
+        const study = { name, carried, star, ordered, log: [] };
+        globalThis.__capStudy = study;
+        try {
+          const r = await inferSpreads({ ...inferenceOptions, parallel: null, onProgress: () => {} });
+          projectionStudy.push({ ...study, complete: r.complete, work: r.work,
+            input: crypto.createHash('sha256').update(JSON.stringify(r.built.inputLog)).digest('hex'),
+            spreads: r.pokemon.filter(p => !p.known).map(p => [
+              p.id, p.species, p.spreads, p.contains(inferenceOptions.truth[p.id]), p.contains(p.used),
+            ]),
+          });
+        } finally {
+          delete globalThis.__capStudy;
+        }
+      }
+    }
     return {
-      ...base, result, sound, complete: inf.complete, limitHit, asSaved, stop: inf.stop, limits, pokemon,
+      ...base, result, sound, complete: inf.complete, limitHit, asSaved, stop: inf.stop, limits, pokemon, projectionStudy,
       ...(wrongCount ? { error: `${wrongCount.id} ${wrongCount.species}: ${wrongCount.miscounted}` } : {}),
       ...(rejectedTeam ? { error: `a cross-Pokémon link ruled out the ${rejectedTeam} team` } : {}),
       ...(certified ? { certified } : {}),

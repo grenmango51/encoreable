@@ -596,6 +596,8 @@ function repeatedSubSupport(groupedAt, reach, broke, s0) {
 // only when we had transitions to test against the extra constraint.
 function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskOf, subJoints = []) {
   const links = new Map();
+  const study = globalThis.__capStudy;
+  const ordinaryOrder = study?.ordered ? new Map() : null;
   const empty = [];
   const sourceValues = new Map();
   const viaValues = via => {
@@ -605,7 +607,8 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
     return sourceValues.get(id);
   };
   const idOf = (via, stat, defender) => `${via.rec.id}|${stat}|${defender.id}`;
-  const linkOf = id => {
+  const linkOf = (id, carriedOnly = false) => {
+    if (ordinaryOrder && !carriedOnly && !ordinaryOrder.has(id)) ordinaryOrder.set(id, ordinaryOrder.size);
     if (!links.has(id)) links.set(id, { masks: new Map(), pairs: new Map(), sums: new Map() });
     return links.get(id);
   };
@@ -915,7 +918,7 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
   // Read two damage amounts along one HP path. A label at an intermediate
   // boundary lists the later hit's damage amounts by stat value, so the first
   // endpoint only reads the bucket for its own stat value.
-  let carriedWork = MAX_CARRIED_WORK;
+  let carriedWork = MAX_CARRIED_WORK * (study?.carried ?? 1);
   const spend = n => {
     carriedWork -= n;
     if (carriedWork >= 0) return true;
@@ -1133,7 +1136,9 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
       }
     }
     // Publish only after the join finishes within its budget.
-    const link = linkOf(idOf(via, via.stat, victim));
+    const id = idOf(via, via.stat, victim);
+    if (study) study.log.push({ type: 'carried', id, first, last, firstHit, lastHit, keys: pending.size });
+    const link = linkOf(id, true);
     for (const [k, row] of pending) savePairs(link, 'hp', k, row);
     count('carried joins published');
   };
@@ -1315,7 +1320,10 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
   }
 
   const out = [];
-  for (const [id, { masks, pairs, sums, crossRows }] of links) {
+  const orderedLinks = ordinaryOrder
+    ? [...links].sort(([a], [b]) => (ordinaryOrder.get(a) ?? Infinity) - (ordinaryOrder.get(b) ?? Infinity))
+    : links;
+  for (const [id, { masks, pairs, sums, crossRows }] of orderedLinks) {
     if (!masks.size) continue;
     const [attacker, stat, defender] = id.split('|');
     const rows = [...masks].map(([k, mask]) => [k, low(mask), +(mask >= WORD)]);
@@ -1350,6 +1358,10 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
     }
     out.push(link);
   }
+  if (study) study.log.push({ type: 'links', links: out.map(j => [
+    `${j.attacker}|${j.stat}|${j.defender}`, j.rows.length,
+    j.pairRows?.map(([stat, rows]) => [stat, rows.length]),
+  ]) });
   return out;
 }
 
