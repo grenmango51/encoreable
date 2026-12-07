@@ -10,7 +10,7 @@ import { deserialize, serialize } from 'node:v8';
 import { battleLines, firstDivergence } from './protocol.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, choicePairs, choicePlan, choiceStateKey, diverged, jointChoices,
-  DiagnosticModuleLoad, nextChoiceWindow, playChoicePlan, replayWithLoadCheck, simulatorAuditIdentity,
+  DiagnosticModuleLoad, nextChoiceWindow, playChoicePlan, replayInputChannels, replayWithLoadCheck, simulatorAuditIdentity,
   simulatorLoadCount, simulatorLoadReport, startSimulatorAudit, unknownChoice, verifyChoiceWindow,
   withInjectedSimulatorLoad, withSimulatorDiagnostic,
 } from './oracle-choices.mjs';
@@ -21,6 +21,7 @@ import { evidencePass } from './inference/evidence.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
 import { usageSpreads } from './mimic.mjs';
+import { reconstructRecorded } from './reconstruct.mjs';
 import { setsFromLog } from './replay-source.mjs';
 import { spreadAt } from './inference/knowledge.mjs';
 import { firstDivergence as firstFuzzDivergence } from './protocol.mjs';
@@ -2152,15 +2153,18 @@ function fuzzDivergence(observed, actual) {
   return { ...diff, expected, actual: diff.actual ?? null, label: label || 'protocol' };
 }
 
-function fixtureInputLog(fixture, packedTeams) {
+function fixtureHeader(fixture, packedTeams) {
   const { formatid, seed, start = { formatid, seed } } = fixture;
   return [
     `>start ${JSON.stringify(start)}`,
     ...packedTeams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: (fixture.names || playerNames)[i], team })}`),
-    ...[fixture.preview || preview, ...fixture.turns].flatMap(choices =>
-      choices.flatMap((choice, i) => choice === null ? [] : [`>p${i + 1} ${choice}`]),
-    ),
   ];
+}
+
+const fixtureChoiceLines = choices => choices.flatMap((choice, i) => choice === null ? [] : [`>p${i + 1} ${choice}`]);
+
+function fixtureInputLog(fixture, packedTeams) {
+  return [...fixtureHeader(fixture, packedTeams), ...[fixture.preview || preview, ...fixture.turns].flatMap(fixtureChoiceLines)];
 }
 
 function verifyFixtureChoices(fixture, packedTeams, observed, limit = choiceVerificationLimit()) {
@@ -2195,7 +2199,7 @@ function verifyFixtureChoices(fixture, packedTeams, observed, limit = choiceVeri
   return summarizeChoiceVerification([{ version: CHOICE_VERIFICATION_VERSION, requests }]);
 }
 
-async function probeFuzzFixture(fixture) {
+async function probeFuzzFixture(fixture, prefixes = null) {
   const { teams, names, formatid, known, channel } = fixture;
   const packed = teams.map(team => Teams.pack(team));
   const counts = { matched: 0, rejected: 0, falsePositive: 0, soundnessFailure: 0, unresolved: 0 };
@@ -2228,6 +2232,8 @@ async function probeFuzzFixture(fixture) {
   const reasons = new Set();
   const findings = new Map();
   const searchWork = Object.fromEntries(searchWorkFields.map(field => [field, 0]));
+  const recordedTurns = prefixes?.length && [fixtureChoiceLines(fixture.preview || preview), ...prefixes.map(turn => turn.flatMap(fixtureChoiceLines))];
+  const rebuild = { attempts: 0, witnesses: 0 };
   let runs = 0;
   for (const candidate of fixture.candidates || fuzzCandidates(base, inf)) {
     const changes = {};
@@ -2267,6 +2273,23 @@ async function probeFuzzFixture(fixture) {
         runs: search.runs,
         reasons: search.reasons,
       };
+      if (recordedTurns && kept && result.oracle === 'unresolved' && !simulatorLoadCount()) {
+        // A rebuild can find a witness past the oracle's cap. Its failure
+        // carries no information about whether the candidate is possible.
+        const recorded = { header: fixtureHeader(fixture, candidateTeams), turns: recordedTurns };
+        const built = await reconstructRecorded({ formatid, packedTeams: candidateTeams, observed, channel, recorded, maxAttempts: 32 });
+        rebuild.attempts += built.attempts;
+        if (built.inputLog) {
+          const replay = await replayWithLoadCheck(
+            () => replayInputChannels(built.inputLog, [channel]),
+            views => !!views && !fuzzDivergence(observed, battleLines(views[channel], { keepPlayerMetadata: true })),
+          );
+          if (replay.matched) {
+            rebuild.witnesses++;
+            result = { oracle: 'matched', runs: search.runs };
+          }
+        }
+      }
       if (result.oracle !== 'matched' && kept && !inf.complete) {
         result = { ...result, oracle: 'unresolved', reasons: [...(result.reasons || []), 'inference incomplete'] };
       }
@@ -2287,7 +2310,7 @@ async function probeFuzzFixture(fixture) {
   }
   if (!inf.complete) reasons.add('inference incomplete');
   return {
-    counts, runs, searchWork, findings: [...findings.values()], reasons: [...reasons],
+    counts, runs, searchWork, rebuild, findings: [...findings.values()], reasons: [...reasons],
     choiceVerification: summarizeChoiceVerification(checks),
     parityVerification: summarizeParityVerification(parityChecks),
   };
@@ -2343,11 +2366,11 @@ export async function fuzzOracleBattle(id, generate, views) {
   const result = {};
   for (const [view, { channel, infer }] of Object.entries(views)) {
     const fixture = { ...original, channel, known: [!infer.includes('p1'), !infer.includes('p2')] };
-    const row = await probeFuzzFixture(fixture);
+    const row = await probeFuzzFixture(fixture, prefixes);
     let remaining = row.findings;
     for (let n = 0; n < prefixes.length && remaining.length && !simulatorLoadCount(); n++) {
       const turns = prefixes.slice(0, n).flat();
-      const retry = await probeFuzzFixture({ ...fixture, turns, candidates: remaining.map(f => f.changes) });
+      const retry = await probeFuzzFixture({ ...fixture, turns, candidates: remaining.map(f => f.changes) }, prefixes.slice(0, n));
       row.choiceVerification = summarizeChoiceVerification([row.choiceVerification, retry.choiceVerification]);
       row.parityVerification = summarizeParityVerification([row.parityVerification, retry.parityVerification]);
       if (retry.error) {
