@@ -15,8 +15,8 @@
  *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   ENCOREABLE_VERIFY_ORACLE=1 compares snapshot search with replay from the start.
- *   ENCOREABLE_VERIFY_CHOICES=1 checks omitted choices with a fresh simulator and enumerated draws.
- *   ENCOREABLE_VERIFY_CHOICES_LIMIT caps simulator trials per request (default 200000).
+ *   ENCOREABLE_VERIFY_CHOICES=1 checks each side's accepted choices before Showdown commits the turn.
+ *   ENCOREABLE_VERIFY_CHOICES_LIMIT caps parser trials per request (default 200000).
  *   Incomplete choice verification is saved separately and exits with status 2 if there was no failure.
  *   npm run false -- --oracle --fuzz 1-300 --turns 1 --shard 0/8 --out <file>
  *                                        enumerate short Reg M-D games from all three views
@@ -498,10 +498,20 @@ function fuzzOutcome(rows) {
 function printChoiceVerification(checks) {
   const result = summarizeChoiceVerification(checks);
   if (!result) return;
-  const { status, passed, incomplete, windows, trials, reasons } = result;
+  const { status, verified, unverified, different, trials, reasons } = result;
   const why = reasons.length ? ` (${reasons.join(', ')})` : '';
-  console.log(`Choice verification ${status}, ${passed} passed, ${incomplete} incomplete, ${windows} requests, ${trials} trials${why}`);
-  if (incomplete && process.env.ENCOREABLE_VERIFY_CHOICES === '1') process.exitCode ||= 2;
+  console.log(`Choice verification ${status}, ${verified} verified, ${unverified} unverified, ${different} different, ${trials} parser trials${why}`);
+  if (different) process.exitCode = 1;
+  else if (status === 'incomplete' && process.env.ENCOREABLE_VERIFY_CHOICES === '1') process.exitCode ||= 2;
+}
+
+function printChoiceRequests(label, check) {
+  for (const { request, turn, kind, at, sides, changes } of check?.requests || []) {
+    const source = changes ? ` candidate ${JSON.stringify(changes)}` : '';
+    const result = sides.map(({ side, status, reason, missing }) => `${side} ${status}`
+      + (reason ? ` (${reason})` : '') + (missing ? ` missing ${JSON.stringify(missing)}` : ''));
+    console.log(`${label}${source} request ${request}, turn ${turn} ${kind}, protocol line ${at + 1}: ${result.join(', ')}`);
+  }
 }
 
 function printFuzzFindings(row) {
@@ -571,7 +581,10 @@ async function runOracleFuzz(range, outPath, resume) {
     const info = `${id} ${row.outcome} ${row.seconds.toFixed(2)}s, ${sum('matched')} matches kept, ${sum('rejected')} rejected, `
       + `${sum('falsePositive')} false positives, ${sum('soundnessFailure')} soundness failures, ${sum('unresolved')} unresolved probes`;
     console.log(info);
-    for (const view of Object.values(row.byView || {})) printFuzzFindings(view);
+    for (const [view, report] of Object.entries(row.byView || {})) {
+      printFuzzFindings(report);
+      printChoiceRequests(`${id} ${view}`, report.choiceVerification);
+    }
   }
   const count = outcome => rows.filter(row => row.outcome === outcome).length;
   const average = rows.reduce((total, row) => total + row.seconds, 0) / (rows.length || 1);
@@ -786,6 +799,7 @@ if (flag('sample-report')) {
   };
   for await (const row of closedOracleCases({ only: selection('only'), views: selection('views'), audit })) {
     cases.push(row);
+    printChoiceRequests(`${row.id} ${row.view}`, row.choiceVerification);
     const { soundnessErrors, falsePositives, unresolved, checked, runs, matched, rejected, seconds, inferenceMs } = row;
     console.log(`${row.id} ${row.view}: ${checked} teams, ${runs} runs, ${matched} matches kept, ${rejected} rejected, `
       + `${soundnessErrors.length} soundness failures, ${falsePositives.length} false positives, ${unresolved.length} unresolved, `
@@ -818,6 +832,7 @@ if (flag('sample-report')) {
   }
   if (only) for await (const row of fuzzOracleFixtures(new Set(only.split(',')))) {
     cases.push(row);
+    printChoiceRequests(row.id, row.choiceVerification);
     const outcome = fuzzOutcome([row]);
     console.log(`${row.id} ${outcome}, ${row.runs} simulator runs`);
     printFuzzFindings(row);
@@ -826,6 +841,7 @@ if (flag('sample-report')) {
   }
   for await (const row of oracleFuzz ? [] : oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
     cases.push(row);
+    printChoiceRequests(row.id, row.choiceVerification);
     const count = (oracle, kept) => row.played.filter(p => p.oracle === oracle && p.kept === kept).length;
     const unresolved = row.played.filter(p => p.oracle === 'unresolved').length;
     const missed = count('matched', false);

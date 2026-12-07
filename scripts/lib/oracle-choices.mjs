@@ -290,9 +290,14 @@ export function explicitHint(hint) {
 
 // State compares the simulator and live requests. Time stamps are room
 // output, so strip their values while preserving all raw log positions.
-export function choiceStateKey(battle) {
+export function choiceStateKey(battle, submittedSide) {
   const state = battle.toJSON();
   state.log = state.log.map(line => line.startsWith('|t:|') ? '|t:|' : line);
+  if (submittedSide !== undefined) {
+    // Side#getChoice reads this spelling only to write the input log.
+    // Keep the entire action, its targets, and all parser side effects.
+    for (const action of state.sides[submittedSide].choice.actions) delete action.originalChoice;
+  }
   return JSON.stringify([state, battle.sides.map(side => [side.activeRequest, side.team]), battle.deserialized]);
 }
 
@@ -326,7 +331,7 @@ function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
 // The fork factory owns the request state because the search may consume
 // these options after destroying the live battle. A draw stops the probe
 // and leaves the choice for the caller's draw search.
-export function jointChoices(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch, merged, fork }) {
+export function jointChoices(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch, fork }) {
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
   let options = battle.sides.map((side, i) => {
     const choices = sideChoices(side);
@@ -336,7 +341,7 @@ export function jointChoices(battle, channel, observed, { preferred = [], spend 
   return (function* () {
     if (!options) return;
     const invalidFirst = new Set();
-    const successors = new Map();
+    const successors = new Set();
     for (const choices of crossProduct(options)) {
       if (invalidFirst.has(choices[0])) continue;
       if (!spend()) return;
@@ -350,149 +355,138 @@ export function jointChoices(battle, channel, observed, { preferred = [], spend 
       // Only a completed step has a comparable state. A mid-draw fork
       // retains its original choice and every possible continuation.
       if (state !== drawPending) {
-        if (successors.has(state)) {
-          merged?.set(JSON.stringify(choices), successors.get(state));
-          continue;
-        }
-        successors.set(state, choices);
+        if (successors.has(state)) continue;
+        successors.add(state);
       }
       yield choices;
     }
   })();
 }
 
-// The old per-slot choice product, kept independent of sideChoices and
-// the preview planner. The reference leaves switch availability, passes
-// and hidden move restrictions to the ordinary Showdown choice parser.
-function referenceChoices(side, hint) {
-  const { activeRequest: request, battle } = side;
-  if (!request?.side) throw unknownChoice;
-  if (request.wait) return [null];
+// Spell the parser's inputs independently of sideChoices. Full team orders
+// cover partial orders and other list spellings. Switch names map to a slot.
+// The parser aliases skip to pass and auto to default.
+function* referenceChoices(side, hint, acceptsPrefix) {
+  const { activeRequest: request } = side;
   const slots = request.side.pokemon.map((_, i) => i + 1);
-  const result = explicitHint(hint) ? [hint] : [];
+  if (hint) yield hint;
+  yield 'default';
   if (request.teamPreview) {
-    const fill = (order, available) => {
-      if (order.length === side.pickedTeamSize()) {
-        result.push(`team [${order.join(',')}]`);
-        return;
+    yield 'team';
+    const size = side.pickedTeamSize();
+    function* fill(order, available) {
+      if (order.length === size) {
+        yield `team [${order.join(',')}]`;
+      } else {
+        for (const slot of available) yield* fill([...order, slot], available.filter(other => other !== slot));
       }
-      for (const slot of available) fill([...order, slot], available.filter(other => other !== slot));
+    }
+    yield* fill([], slots);
+    return;
+  }
+
+  const switches = slots.map(slot => `switch ${slot}`);
+  const actions = (request.active || request.forceSwitch).map(slot => {
+    // Explicit passes also represent the slots Side.getChoiceIndex skips.
+    if (!slot) return ['pass'];
+    const inputs = ['pass', ...switches];
+    if (request.forceSwitch) return [...inputs, 'switch'];
+    inputs.push('move', 'testfight');
+    const add = (input, suffix = '') => {
+      inputs.push(input + suffix);
+      // Side.choose parses locations -3 through 3, excluding zero.
+      // Leave targeting and all restrictions to the parser.
+      for (let loc = -3; loc <= 3; loc++) if (loc) inputs.push(`${input} ${loc}${suffix}`);
     };
-    if (battle.ruleTable.onChooseTeam?.length) result.push('team');
-    fill([], slots);
-  } else {
-    const switches = slots.map(slot => `switch ${slot}`);
-    const actions = (request.active || request.forceSwitch).map((slot, i) => {
-      if (!slot) return ['pass'];
-      const inputs = ['pass', ...switches];
-      if (request.forceSwitch || !side.active[i]) return inputs;
-      inputs.push('move');
-      const add = (input, suffix = '') => {
-        inputs.push(input + suffix);
-        // These are the locations Side.choose can parse. Whether the move
-        // can use one, or needs a target at all, is up to Showdown.
-        for (const loc of [-3, -2, -1, 1, 2, 3]) inputs.push(`${input} ${loc}${suffix}`);
-      };
-      for (const [j, move] of slot.moves.entries()) {
-        const base = `move ${j + 1}`;
-        const max = slot.maxMoves?.maxMoves[j];
-        add(base);
-        if (!move.target) add(`move ${move.id}`);
-        const flags = [
-          [slot.canMegaEvo, 'mega'], [slot.canMegaEvoX, 'megax'], [slot.canMegaEvoY, 'megay'],
-          [slot.canUltraBurst, 'ultra'], [slot.canTerastallize, 'terastallize'],
-        ];
-        for (const [offered, flag] of flags) {
-          if (!offered) continue;
-          add(base, ` ${flag}`);
-          if (!move.target) add(`move ${move.id}`, ` ${flag}`);
-        }
-        if (slot.canDynamax && max) add(base, ' dynamax');
-        if (slot.canZMove?.[j]) add(base, ' zmove');
+    for (const [j, move] of slot.moves.entries()) {
+      const base = `move ${j + 1}`;
+      const flags = [
+        [true, ''], [slot.canMegaEvo, ' mega'], [slot.canMegaEvoX, ' megax'], [slot.canMegaEvoY, ' megay'],
+        [slot.canUltraBurst, ' ultra'], [slot.canTerastallize, ' terastallize'],
+        [slot.canDynamax && slot.maxMoves?.maxMoves[j], ' dynamax'], [slot.canZMove?.[j], ' zmove'],
+      ];
+      for (const [offered, flag] of flags) {
+        if (!offered) continue;
+        add(base, flag);
+        // A name defaults a missing target to normal. With a target, it
+        // selects the same slot and target type as its numeric spelling.
+        if (!move.target) add(`move ${move.id}`, flag);
       }
-      return inputs;
-    });
-    for (const a of actions[0]) for (const b of actions[1]) result.push(`${a}, ${b}`);
+    }
+    return inputs;
+  });
+  for (const a of actions[0]) {
+    if (!acceptsPrefix(a)) continue;
+    yield a;
+    yield `${a}, default`;
+    for (const b of actions[1]) yield `${a}, ${b}`;
   }
-  return [...new Set(result)];
 }
 
-const firstRejected = Symbol('first input rejected');
+const trialLimit = Symbol('choice verification trial limit');
+const restoreFailed = Symbol('choice verification restore failed');
 
-function referenceStep(trial, choices, observed, channel) {
-  for (const [i, side] of trial.sides.entries()) {
-    const request = side.activeRequest;
-    if (!request || (choices[i] === null) !== !!request.wait) return null;
-  }
-  for (const [i, input] of choices.entries()) {
-    if (input !== null && !trial.choose(trial.sides[i].id, input)) return i === 0 ? firstRejected : null;
-  }
-  // Compare only after Showdown has completed the whole step, without the
-  // generator's speculative prefix checks.
-  const got = battleLines(extractChannelMessages(trial.log.join('\n'), [channel])[channel]);
-  return got.every((line, i) => line === observed[i]) ? choiceStateKey(trial) : null;
-}
-
-export function verifyJointChoices(battle, channel, observed, preferred, { fresh, fork, searchDraws, limit }) {
+// Equal parser states represent the same continuation for every opposing
+// input, random continuation and observer. Stop before Showdown commits the
+// choices so acceptance never requires playing a turn or enumerating draws.
+export function verifySideChoices(side, hint, generated, { index, fork, spend }) {
   let trials = 0;
-  const reasons = new Set();
-  const spend = () => {
-    if (trials < limit) {
-      trials++;
-      return true;
+  const probe = (input, prefix = false) => {
+    if (!spend()) throw trialLimit;
+    trials++;
+    const trial = fork();
+    if (!trial) throw restoreFailed;
+    trial.strictChoices = false;
+    trial.commitChoices = () => {};
+    const stop = () => { throw drawPending; };
+    trial.prng.random = trial.prng.randomChance = trial.prng.rng.next = stop;
+    trial.prng.clone = trial.prng.setSeed = trial.resetRNG = stop;
+    try {
+      const player = trial.sides[index];
+      if (prefix) return player.choose(input);
+      return trial.choose(player.id, input) ? choiceStateKey(trial, index) : null;
+    } finally {
+      trial.destroy();
     }
-    reasons.add('choice verification step limit');
-    return false;
   };
-  const result = () => ({ trials, reasons: [...reasons] });
-  const merged = new Map();
-  const options = [...jointChoices(battle, channel, observed, { preferred, merged, spend, fork })];
-  if (reasons.size) return result();
-  const generated = new Set(options.map(choices => JSON.stringify(choices)));
-  const ref = fresh();
-  let reference;
+  const report = (status, details) => ({ side: side.id, status, trials, ...details });
   try {
-    if (ref.turn !== battle.turn || ref.requestState !== battle.requestState
-      || JSON.stringify(ref.sides.map(side => side.activeRequest)) !== JSON.stringify(battle.sides.map(side => side.activeRequest))
-      || JSON.stringify(channelLines(ref.log, channel)) !== JSON.stringify(channelLines(battle.log, channel))) {
-      throw new Error('Fresh Showdown replay did not recover the oracle request');
+    if (side.activeRequest.wait) {
+      return generated.includes(null) ? report('verified') : report('different', { missing: [null] });
     }
-    reference = ref.sides.map((side, i) => referenceChoices(side, preferred[i]));
-  } finally {
-    ref.destroy();
-  }
-  const representatives = new Map();
-  const rejected = new Set();
-  for (const a of reference[0]) for (const b of reference[1]) {
-    if (rejected.has(a)) continue;
-    const choices = [a, b];
-    const key = JSON.stringify(choices);
-    if (generated.has(key)) continue;
-    const kept = merged.get(key);
-    if (kept && !representatives.has(kept)) {
-      const states = new Set();
-      const checked = searchDraws(spend, trial => {
-        const state = referenceStep(trial, kept, observed, channel);
-        if (typeof state === 'string') states.add(state);
-        return null;
-      });
-      for (const reason of checked.reasons) reasons.add(reason);
-      if (reasons.has('choice verification step limit')) return result();
-      representatives.set(kept, checked.reasons.length ? null : states);
+    const seen = new Set(generated);
+    const novel = new Map();
+    for (const input of referenceChoices(side, hint, input => probe(input, true))) {
+      if (seen.has(input)) continue;
+      seen.add(input);
+      const key = probe(input);
+      if (key !== null && !novel.has(key)) novel.set(key, input);
     }
-    const equivalents = representatives.get(kept);
-    if (equivalents === null) continue;
-    const checked = searchDraws(spend, (trial, drew) => {
-      const state = referenceStep(trial, choices, observed, channel);
-      if (state === firstRejected) return drew ? null : firstRejected;
-      return equivalents?.has(state) ? null : state;
-    });
-    if (checked.found === firstRejected) rejected.add(a);
-    else if (checked.found) throw new Error(`Turn ${battle.turn} ${battle.requestState}: choice generator lost ${key}`);
-    for (const reason of checked.reasons) reasons.add(reason);
-    if (reasons.has('choice verification step limit')) return result();
+    for (const input of generated) {
+      if (!novel.size) break;
+      novel.delete(probe(input));
+    }
+    return novel.size ? report('different', { missing: [...novel.values()] }) : report('verified');
+  } catch (error) {
+    const reason = error === trialLimit ? 'choice verification trial limit'
+      : error === drawPending ? 'randomness during choice parsing'
+      : error === restoreFailed ? 'unrestorable choice request' : null;
+    if (!reason) throw error;
+    return report('unverified', { reason });
   }
-  return result();
+}
+
+export function verifyChoiceWindow(battle, preferred, { fork, limit }) {
+  let remaining = limit;
+  const spend = () => remaining-- > 0;
+  return battle.sides.map((side, index) => {
+    try {
+      return verifySideChoices(side, preferred[index], sideChoices(side), { index, fork, spend });
+    } catch (error) {
+      if (error !== unknownChoice) throw error;
+      return { side: side.id, status: 'unverified', trials: 0, reason: error };
+    }
+  });
 }
 
 // Recorded actions and reseeds only order the search. In particular, a

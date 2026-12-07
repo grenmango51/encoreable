@@ -7,7 +7,7 @@ import { deserialize, serialize } from 'node:v8';
 import { battleLines, firstDivergence } from './protocol.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, choicePlan, choiceStateKey, diverged, explicitHint, jointChoices,
-  nextChoiceWindow, playChoicePlan, unknownChoice, verifyJointChoices,
+  nextChoiceWindow, playChoicePlan, unknownChoice, verifyChoiceWindow,
 } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
@@ -191,13 +191,14 @@ function teamPreviewSnapshot(fixture, packedTeams) {
   }
 }
 
-function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardChoices = proveChoices, snapshot, recordMismatch } = {}) {
+function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardChoices = proveChoices, snapshot, recordMismatch, checkChoices } = {}) {
   const { turns, channel, id } = fixture;
   const battle = createBattle(fixture, packedTeams, { setupPrng, proveChoices: guardChoices, snapshot });
   const check = () => { if (observed) checkPrefix(battle, observed, channel, recordMismatch); };
   try {
     const startTurns = snapshot ? turns : [fixture.preview || preview, ...turns];
     for (const choices of startTurns) {
+      checkChoices?.(battle, choices);
       const turn = battle.turn;
       const at = battle.log.length;
       const replacing = battle.requestState === 'switch';
@@ -360,6 +361,7 @@ class NeedChoice {
 }
 
 const unknownInput = 'unsupported input log command';
+const differentChoice = 'choice generator missed accepted actions';
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -369,22 +371,36 @@ export function choiceVerificationLimit() {
 }
 
 export function summarizeChoiceVerification(checks) {
-  let passed = 0;
-  let incomplete = 0;
-  let windows = 0;
+  const reports = checks.filter(Boolean);
+  if (!reports.length) return;
+  const requests = reports.flatMap(check => check.requests);
+  let verified = 0;
+  let unverified = 0;
+  let different = 0;
   let trials = 0;
   const reasons = new Set();
-  for (const check of checks) {
-    if (!check) continue;
-    passed += check.passed ?? Number(check.status === 'passed');
-    incomplete += check.incomplete ?? Number(check.status === 'incomplete');
-    windows += check.windows;
-    trials += check.trials;
-    for (const reason of check.reasons) reasons.add(reason);
+  for (const report of reports) for (const reason of report.reasons) reasons.add(reason);
+  for (const { sides } of requests) {
+    if (sides.some(side => side.status === 'different')) different++;
+    else if (sides.every(side => side.status === 'verified')) verified++;
+    else unverified++;
+    for (const side of sides) {
+      trials += side.trials;
+      if (side.reason) reasons.add(side.reason);
+    }
   }
-  if (passed || incomplete) {
-    return { status: incomplete ? 'incomplete' : 'passed', passed, incomplete, windows, trials, reasons: [...reasons] };
-  }
+  if (!requests.length) reasons.add('no choice requests reached');
+  const status = different ? 'different' : unverified || reasons.size ? 'incomplete' : 'verified';
+  return { status, verified, unverified, different, trials, reasons: [...reasons], requests };
+}
+
+function recordChoiceVerification(requests, battle, channel, preferred, fork, limit) {
+  const sides = verifyChoiceWindow(battle, preferred, { fork, limit });
+  requests.push({
+    request: requests.length + 1, turn: battle.turn, kind: battle.requestState, channel,
+    at: channelLines(battle.log, channel).length, sides,
+  });
+  return sides;
 }
 
 function freshChoiceStep(start, plan, decisions, observed, channel, seed, { groupedSamples = false } = {}) {
@@ -420,49 +436,6 @@ function freshChoiceStep(start, plan, decisions, observed, channel, seed, { grou
     trial.prng = new PRNG(seed);
     return trial;
   }
-}
-
-function referenceChoiceDraws(fresh, spend, inspect) {
-  const stack = [];
-  const tape = [];
-  const reasons = new Set();
-  for (let run = 0; run < 512; run++) {
-    if (!spend()) return { reasons: [...reasons, 'choice verification step limit'] };
-    const trial = fresh();
-    try {
-      const { prng } = trial;
-      const prefer = new PRNG(prng.getSeed());
-      let at = 0;
-      prng.rng.next = prng.clone = prng.setSeed = trial.resetRNG = rejectRandom;
-      enumerateDraws(prng, trial, (count, preferred) => {
-        if (!Number.isSafeInteger(count) || count < 1 || count > 2 ** 32) throw unsupported;
-        if (count === 1) return 0;
-        if (at === tape.length) throw new NeedDraw(count, preferred);
-        return tape[at++];
-      }, true, prefer);
-      const found = inspect(trial, tape.length !== 0);
-      if (found) return { found, reasons: [...reasons] };
-    } catch (error) {
-      if (error instanceof NeedDraw) stack.push(drawOptions(error));
-      else if (error === unsupported) reasons.add('unsupported choice verification draw');
-      else throw error;
-    } finally {
-      trial.destroy();
-    }
-    // The top frame is either the next draw just requested or the latest
-    // draw whose child path completed. Peel off exhausted frames.
-    while (stack.length) {
-      const next = stack.at(-1).next();
-      if (!next.done) {
-        tape[stack.length - 1] = next.value;
-        tape.length = stack.length;
-        break;
-      }
-      stack.pop();
-    }
-    if (!stack.length) return { reasons: [...reasons] };
-  }
-  return { reasons: [...reasons, 'choice verification draw limit'] };
 }
 
 function replayProgram(inputLog, packedTeams) {
@@ -502,7 +475,7 @@ function requestChoices(battle, observed, channel, preferred, fresh, spend, reco
     }
     return fresh();
   };
-  if (verify) verify(battle, preferred, fresh, fork);
+  if (verify) verify(battle, preferred, fork);
   return jointChoices(battle, channel, observed, { preferred, recordMismatch, spend, fork });
 }
 
@@ -632,7 +605,7 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
       } else {
         choices.pop();
         if (error === unsupported) unknown.add('unsupported draw');
-        else if (error === unknownChoice) unknown.add(error);
+        else if (error === unknownChoice || error === differentChoice) unknown.add(error);
         else if (error !== diverged) throw error;
       }
     } finally {
@@ -946,6 +919,7 @@ function snapshotSearch({
       }
       if (error === unsupported) return { keys, reason: 'unsupported draw' };
       if (error === unknownChoice) return { keys, reason: unknownChoice };
+      if (error === differentChoice) return { keys, reason: differentChoice };
       if (error === unrestorable) return { keys, reason: unknownState };
       throw error;
     } finally {
@@ -1024,20 +998,13 @@ function verifySearch(label, result, old, verdict) {
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
 export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit = 512) {
   const limit = choiceVerificationLimit();
-  const verificationReasons = new Set();
-  let verificationWindows = 0;
-  let verificationTrials = 0;
+  const requests = [];
   const report = result => {
     if (limit === null) return result;
-    if (result.verdict === 'unresolved') {
-      for (const reason of result.reasons) verificationReasons.add(reason);
-    }
+    const reasons = result.verdict === 'unresolved' ? result.reasons : [];
     return {
       ...result,
-      choiceVerification: {
-        status: verificationReasons.size ? 'incomplete' : 'passed',
-        windows: verificationWindows, trials: verificationTrials, reasons: [...verificationReasons],
-      },
+      choiceVerification: summarizeChoiceVerification([{ requests, reasons }]),
     };
   };
   const program = replayProgram(inputLog, packedTeams);
@@ -1050,13 +1017,9 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     if (error !== unknownChoice) throw error;
     return report({ verdict: 'unresolved', runs: 0, reasons: [error] });
   }
-  const verify = limit === null ? null : (battle, preferred, fresh, fork) => {
-    const checked = verifyJointChoices(battle, channel, observed, preferred, {
-      fresh, fork, limit, searchDraws: (spend, inspect) => referenceChoiceDraws(fresh, spend, inspect),
-    });
-    verificationWindows++;
-    verificationTrials += checked.trials;
-    for (const reason of checked.reasons) verificationReasons.add(reason);
+  const verify = limit === null ? null : (battle, preferred, fork) => {
+    const sides = recordChoiceVerification(requests, battle, channel, preferred, fork, limit);
+    if (sides.some(side => side.status === 'different')) throw differentChoice;
   };
   const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, options);
   if (hasReferenceText(start) || commands.some(({ player }) =>
@@ -1098,7 +1061,9 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   if (matched) result = { verdict: 'witness', ...work };
   else if (reasons.length || !divergence) result = { verdict: 'unresolved', ...work, reasons: reasons.length ? reasons : [unknownChoice] };
   else result = { verdict: 'excluded', ...work, divergence };
-  if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') verifySearch('recorded replay', result, legacy({ parity: true }), 'verdict');
+  if (process.env.ENCOREABLE_VERIFY_ORACLE === '1' && !reasons.includes(differentChoice)) {
+    verifySearch('recorded replay', result, legacy({ parity: true }), 'verdict');
+  }
   return report(result);
 }
 
@@ -1653,10 +1618,27 @@ function fixtureInputLog(fixture, packedTeams) {
 }
 
 function verifyFixtureChoices(fixture, packedTeams, observed) {
-  if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return;
-  const result = replayOracle(fixtureInputLog(fixture, packedTeams), packedTeams, observed, fixture.channel, fixture.drawLimit);
-  if (result.verdict === 'excluded') throw new Error(`${fixture.id}: the choice oracle excluded the recorded fixture`);
-  return result.choiceVerification;
+  const limit = choiceVerificationLimit();
+  if (limit === null) return;
+  const requests = [];
+  const got = play(fixture, packedTeams, {
+    checkChoices(battle, preferred) {
+      const saved = saveSearchState(battle);
+      const seed = battle.prng.getSeed();
+      const fork = () => {
+        if (!saved) return null;
+        try {
+          return restoreSearchState(saved, new PRNG(seed));
+        } catch (error) {
+          if (error !== unrestorable) throw error;
+          return null;
+        }
+      };
+      recordChoiceVerification(requests, battle, fixture.channel, preferred, fork, limit);
+    },
+  });
+  if (!got || firstDivergence(observed, got)) throw new Error(`${fixture.id}: the choice verifier did not replay the recorded fixture`);
+  return summarizeChoiceVerification([{ requests, reasons: [] }]);
 }
 
 async function probeFuzzFixture(fixture) {
@@ -1706,7 +1688,10 @@ async function probeFuzzFixture(fixture) {
     if (!diff) result = { oracle: 'matched', runs: 1 };
     else {
       const search = replayOracle(inputLog, candidateTeams, observed, channel, fixture.drawLimit ?? 512);
-      if (search.choiceVerification) checks.push(search.choiceVerification);
+      if (search.choiceVerification) {
+        const { requests, reasons } = search.choiceVerification;
+        checks.push({ reasons, requests: requests.map(request => ({ ...request, changes })) });
+      }
       result = {
         oracle: search.verdict === 'witness' ? 'matched' : search.verdict,
         runs: search.runs,

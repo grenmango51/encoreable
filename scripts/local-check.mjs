@@ -10,7 +10,7 @@ import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
-import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
+import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, verifySideChoices } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
@@ -24,7 +24,7 @@ const configPath = path.join(RUNTIME_DIR, 'config', 'config.js');
 const QUEUE = 'runtime/sim/battle-queue.ts';
 const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
 const require = createRequire(import.meta.url);
-const { BattleStream, Teams } = require('pokemon-showdown');
+const { Battle, BattleStream, Teams } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 // Dice and target reads index even the raw lines that battleLines drops.
@@ -192,6 +192,36 @@ assert.deepEqual(submittedRound([choosing, waiting], [replacement, replacement])
 assert.deepEqual(submittedRound([choosing, choosing], [replacement, null]), rejected);
 assert.deepEqual(submittedRound([choosing, null], [replacement, null]), rejected);
 console.log('PASS: the oracle checks both starting requests before submitting either choice.');
+
+function checkChoiceOmission() {
+  const team = Teams.pack([
+    { species: 'Pikachu', ability: 'Static', moves: ['Protect'] },
+    { species: 'Raichu', ability: 'Static', moves: ['Protect'] },
+  ]);
+  const player = { team };
+  const battle = new Battle({ formatid: 'gen9championsvgc2026regmd', p1: player, p2: player, seed: '1,2,3,4' });
+  try {
+    assert.ok(battle.p1.activeRequest?.teamPreview);
+    const fork = () => {
+      const trial = Battle.fromJSON(battle.toJSON());
+      trial.restart(() => {});
+      return trial;
+    };
+    const options = { index: 0, fork, spend: () => true };
+    const full = ['team [1,2]', 'team [2,1]'];
+    assert.equal(verifySideChoices(battle.p1, null, full, options).status, 'verified');
+    const omitted = verifySideChoices(battle.p1, full[1], full.slice(0, 1), options);
+    assert.equal(omitted.status, 'different');
+    assert.deepEqual(omitted.missing, [full[1]]);
+    const limited = verifySideChoices(battle.p1, null, full, { ...options, spend: () => false });
+    assert.equal(limited.status, 'unverified');
+    assert.equal(limited.reason, 'choice verification trial limit');
+  } finally {
+    battle.destroy();
+  }
+}
+checkChoiceOmission();
+console.log('PASS: the choice verifier catches an omitted team order and reports a limited check.');
 
 // A queue rewrite outside a move would bypass the order reader's move hook.
 // Check the base data and the format's overrides independently on pin changes.
