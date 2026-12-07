@@ -7,7 +7,8 @@ import { deserialize, serialize } from 'node:v8';
 import { battleLines, firstDivergence } from './protocol.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, choicePlan, choiceStateKey, diverged, explicitHint, jointChoices,
-  nextChoiceWindow, playChoicePlan, previewChoicePairs, simulatorAuditIdentity, unknownChoice, verifyChoiceWindow,
+  DiagnosticModuleLoad, nextChoiceWindow, playChoicePlan, previewChoicePairs, simulatorAuditIdentity,
+  unknownChoice, verifyChoiceWindow, withSimulatorDiagnostic,
 } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
@@ -363,7 +364,7 @@ class NeedChoice {
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 4;
+export const SAMPLE_AUDIT_REVISION = 5;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -1007,6 +1008,17 @@ function verifySearch(label, result, old, verdict) {
   throw new Error(`${label}: legacy search found ${old[verdict]} (${reasons.join(', ')}), snapshot search found ${result[verdict]} (${result.reasons || result.reason || ''})`);
 }
 
+function checkSearchParity(label, result, reference, verdict) {
+  let old;
+  try {
+    old = withSimulatorDiagnostic(reference);
+  } catch (error) {
+    if (!(error instanceof DiagnosticModuleLoad)) throw error;
+    return { status: 'incomplete', reason: error.message };
+  }
+  verifySearch(label, result, old, verdict);
+}
+
 const searchWorkFields = ['states', 'transpositions', 'drawForks', 'choiceForks', 'restores', 'restarts', 'previewProbes', 'choiceProbes'];
 
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
@@ -1038,9 +1050,9 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   }
   if (!audits) return { ...result, ...identity };
 
-  // Diagnostic forks can load simulator modules too. Defer them until the
-  // verdict and audit identity have been fixed by the search.
-  const requests = audits.map(({ info, preferred, fork, sides }, i) => {
+  // Defer diagnostics until the search has fixed the verdict and identity,
+  // and stop a diagnostic-only module load from changing the next search.
+  const requests = withSimulatorDiagnostic(() => audits.map(({ info, preferred, fork, sides }, i) => {
     let trial;
     try {
       trial = fork();
@@ -1052,7 +1064,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
       trial?.destroy();
     }
     return { ...info, request: i + 1, previewMode: preview ? 'reviewed' : 'full', sides };
-  });
+  }));
   const reasons = result.verdict === 'unresolved' ? result.reasons : [];
   return {
     ...result, ...identity,
@@ -1116,8 +1128,10 @@ function runReplayOracle(inputLog, packedTeams, observed, channel, nodeLimit, pr
   else if (reasons.length || !divergence) result = { verdict: 'unresolved', ...work, reasons: reasons.length ? reasons : [unknownChoice] };
   else result = { verdict: 'excluded', ...work, divergence };
   if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
-    const old = legacy({ parity: true });
-    if (!preview || simulatorAuditIdentity().previewMode === 'reviewed') verifySearch('recorded replay', result, old, 'verdict');
+    if (!preview || simulatorAuditIdentity().previewMode === 'reviewed') {
+      const parityVerification = checkSearchParity('recorded replay', result, () => legacy({ parity: true }), 'verdict');
+      if (parityVerification) result.parityVerification = parityVerification;
+    }
   }
   return result;
 }
@@ -1127,7 +1141,10 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
   if (!prune || fixtureHasReferenceText(fixture, packedTeams)) return legacy();
   const { id, channel, drawLimit: limit = 512 } = fixture;
   const checked = result => {
-    if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') verifySearch(id, result, legacy(), 'oracle');
+    if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
+      const parityVerification = checkSearchParity(id, result, legacy, 'oracle');
+      if (parityVerification) return { ...result, parityVerification };
+    }
     return result;
   };
   let divergence;
@@ -1401,6 +1418,7 @@ function closedMembership(teams, unknown, read, inf, observed, joints) {
 }
 
 export async function* closedOracleCases({ only, views, audit }) {
+  simulatorAuditIdentity();
   const fixtureList = [...fixtures, ...fixtures.closed, ...(audit ? fixtures.audit : [])];
   for (const fixture of fixtureList) {
     const { id, formatid = defaultFormat, seed: fixtureSeed = seed, turns } = fixture;
@@ -1484,6 +1502,7 @@ export async function* closedOracleCases({ only, views, audit }) {
 }
 
 export async function* oracleCases({ only = null, audit = false, verifyPruning = false } = {}) {
+  simulatorAuditIdentity();
   for (const fixture of audit ? [...fixtures, ...fixtures.audit] : fixtures) {
     const {
       id, formatid = defaultFormat, teams, turns, candidates = [], excludedProjection, jointMatch,
@@ -1539,7 +1558,14 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
       if (!cache.has(key)) cache.set(key, classify(battle, packed, observed));
       const result = cache.get(key);
       if (verifyPruning && verify) {
-        const reference = classify(battle, packed, observed, false);
+        let reference;
+        try {
+          reference = withSimulatorDiagnostic(() => classify(battle, packed, observed, false));
+        } catch (error) {
+          if (!(error instanceof DiagnosticModuleLoad)) throw error;
+          (parity.reasons ??= []).push(error.message);
+          return result;
+        }
         verifySearch(`${id} without draw pruning ${JSON.stringify(changes)}`, result, reference, 'oracle');
         parity.checked++;
         parity.prunedRuns += result.runs;
@@ -1681,29 +1707,36 @@ function verifyFixtureChoices(fixture, packedTeams, observed, limit = choiceVeri
   if (limit === null) return;
   const requests = [];
   const canRestore = !fixtureHasReferenceText(fixture, packedTeams);
-  const got = play(fixture, packedTeams, {
-    checkChoices(battle, preferred) {
-      const saved = canRestore ? saveSearchState(battle) : null;
-      const seed = battle.prng.getSeed();
-      const fork = () => {
-        if (!saved) return null;
-        try {
-          return restoreSearchState(saved, new PRNG(seed));
-        } catch (error) {
-          if (error !== unrestorable) throw error;
-          return null;
-        }
-      };
-      const { previewMode } = simulatorAuditIdentity();
-      const sides = verifyChoiceWindow(battle, preferred, { fork, limit, channel: fixture.channel, preview: previewMode === 'reviewed' });
-      requests.push({ ...choiceRequest(battle, fixture.channel), request: requests.length + 1, previewMode, sides });
-    },
-  });
+  const { previewMode } = simulatorAuditIdentity();
+  let got;
+  try {
+    got = withSimulatorDiagnostic(() => play(fixture, packedTeams, {
+      checkChoices(battle, preferred) {
+        const saved = canRestore ? saveSearchState(battle) : null;
+        const seed = battle.prng.getSeed();
+        const fork = () => {
+          if (!saved) return null;
+          try {
+            return restoreSearchState(saved, new PRNG(seed));
+          } catch (error) {
+            if (error !== unrestorable) throw error;
+            return null;
+          }
+        };
+        const sides = verifyChoiceWindow(battle, preferred, { fork, limit, channel: fixture.channel, preview: previewMode === 'reviewed' });
+        requests.push({ ...choiceRequest(battle, fixture.channel), request: requests.length + 1, previewMode, sides });
+      },
+    }));
+  } catch (error) {
+    if (!(error instanceof DiagnosticModuleLoad)) throw error;
+    return summarizeChoiceVerification([{ version: CHOICE_VERIFICATION_VERSION, requests, reasons: [error.message] }]);
+  }
   if (!got || firstDivergence(observed, got)) throw new Error(`${fixture.id}: the choice verifier did not replay the recorded fixture`);
   return summarizeChoiceVerification([{ version: CHOICE_VERIFICATION_VERSION, requests }]);
 }
 
 async function probeFuzzFixture(fixture) {
+  simulatorAuditIdentity();
   const { teams, names, formatid, known, channel } = fixture;
   const packed = teams.map(team => Teams.pack(team));
   const observed = play(fixture, packed);

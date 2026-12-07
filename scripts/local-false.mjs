@@ -909,17 +909,19 @@ if (flag('sample-report')) {
   const jobs = casesOf(true);
   if (!jobs.length) throw new Error('no matching benchmark cases');
   const jobIndices = new Map(jobs.map((job, i) => [`${job.id} ${job.view}`, i]));
-  const seen = new Map();
-  const savedPool = latestSamples(previous.filter(poolableSample));
-  let poolKey;
-  for (const row of savedPool.values()) {
-    const i = jobIndices.get(`${row.id} ${row.view}`);
-    if (i !== undefined && row.nodeLimit !== nodeLimit) {
+  for (const row of previous) {
+    if (jobIndices.has(`${row.id} ${row.view}`) && row.nodeLimit !== nodeLimit) {
       throw new Error(`${row.id} ${row.view}: sample output requires the original --node-limit (${row.nodeLimit})`);
     }
     if (JSON.stringify(sampleVerifierSettings(row)) !== settings) {
       throw new Error('sample output requires the original oracle parity and choice verifier trial limit');
     }
+  }
+  const seen = new Map();
+  const savedPool = latestSamples(previous.filter(poolableSample));
+  const staleKeys = new Set();
+  let poolKey;
+  for (const row of savedPool.values()) {
     if (!active.simulatorFingerprint) continue;
     if (sampleAuditKey(row) === auditKey) {
       poolKey = auditKey;
@@ -932,21 +934,27 @@ if (flag('sample-report')) {
     }
     // Rerun an older revision only when this selection can replace every
     // stale row. Otherwise the resulting file cannot share a bound.
+    const i = jobIndices.get(`${row.id} ${row.view}`);
     if (!resume || i === undefined || row.sampleSeed !== sampleSeed || row.sample < first || row.sample >= first + count
       || (row.sample % shards + i % shards) % shards !== shard || row.auditRevision > active.auditRevision
       || (row.auditRevision === active.auditRevision && sampleVerifierVersion(row) > sampleVerifierVersion(active))) {
       throw new Error('sample output contains incompatible audit or verifier rows outside this resume selection');
     }
+    staleKeys.add(sampleKey(row));
   }
+  const refreshing = staleKeys.size > 0;
+  const replacements = [];
+  if (refreshing) poolKey = auditKey;
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
   for (const [i, job] of jobs.entries()) {
+    const currentAuditKey = sampleAuditKey({ ...active, ...simulatorAuditIdentity() });
     const indices = [];
     for (let offset = 0; offset < count; offset++) {
       const sample = first + offset;
       if ((sample % shards + i % shards) % shards !== shard) continue;
       const saved = seen.get(sampleKey({ ...job, sample, sampleSeed }));
-      if (saved) rows.push(saved);
+      if (saved && sampleAuditKey(saved) === currentAuditKey) rows.push(saved);
       else indices.push(sample);
     }
     if (!indices.length) continue;
@@ -960,7 +968,32 @@ if (flag('sample-report')) {
         }
       }
       rows.push(row);
-      if (outPath) fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
+      if (refreshing && poolableSample(row)) {
+        staleKeys.delete(sampleKey(row));
+        replacements.push(row);
+      } else if (outPath) {
+        fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
+      }
+    }
+  }
+  if (refreshing && staleKeys.size) {
+    console.error(`Sample refresh incomplete. ${staleKeys.size} older samples still need eligible replacements.`);
+    process.exitCode ||= 2;
+  } else if (replacements.length && outPath) {
+    // Publish the ordinary refresh together. An interrupted or unpooled
+    // retry must leave the previous ordinary revision readable as one pool.
+    const dir = fs.mkdtempSync(path.join(path.dirname(path.resolve(outPath)), '.sample-refresh-'));
+    try {
+      const pending = path.join(dir, 'samples.jsonl');
+      fs.copyFileSync(outPath, pending);
+      fs.appendFileSync(pending, replacements.map(row => JSON.stringify(row) + '\n').join(''));
+      const refreshed = latestSamples(readSamples(pending).filter(poolableSample));
+      if ([...refreshed.values()].some(row => sampleAuditKey(row) !== auditKey)) {
+        throw new Error('sample output changed during refresh and would mix audit identities');
+      }
+      fs.renameSync(pending, outPath);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   }
   reportSamples(rows);

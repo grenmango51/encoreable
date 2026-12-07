@@ -16,7 +16,7 @@ import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKno
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import {
   applyJointChoice, channelLines, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, simulatorAuditIdentity,
-  verifySideChoices,
+  verifyChoiceWindow, verifySideChoices,
 } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
@@ -31,7 +31,7 @@ const configPath = path.join(RUNTIME_DIR, 'config', 'config.js');
 const QUEUE = 'runtime/sim/battle-queue.ts';
 const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
 const require = createRequire(import.meta.url);
-const { Battle, BattleStream, Teams } = require('pokemon-showdown');
+const { Battle, BattleStream, Side, Teams } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 // Dice and target reads index even the raw lines that battleLines drops.
@@ -251,8 +251,12 @@ function checkChoiceOmission() {
     assert.ok(expanded.outcome.some(line => line.startsWith('|switch|p1a: Pikachu|')));
     assert.ok(reversed.outcome.some(line => line.startsWith('|switch|p1a: Raichu|')));
     assert.ok(reversed.representative);
-    const fullProduct = verifySideChoices(battle.p1, null, full, { ...options, preview: false });
-    assert.deepEqual(fullProduct.preview.newOutcomes, checked.preview.newOutcomes);
+    const [reviewed] = verifyChoiceWindow(battle, [], { fork, limit: 256, channel: 0, preview: true });
+    const [fullProduct] = verifyChoiceWindow(battle, [], { fork, limit: 256, channel: 0, preview: false });
+    assert.deepEqual(fullProduct.preview.newOutcomes, reviewed.preview.newOutcomes);
+    // The expanded-roster protocol rules out single orders in reviewed mode.
+    // The full selector never spends trials on the production size screen.
+    assert.ok(reviewed.trials > fullProduct.trials, 'reviewed choice verification must run the preview screen');
     assert.ok(omitted.preview.newOutcomes.some(result => !result.representative
       && result.outcome.some(line => line.startsWith('|switch|p1a: Raichu|'))));
     let remaining = checked.trials - 1;
@@ -269,12 +273,52 @@ function checkChoiceOmission() {
     assert.equal(replay.verdict, 'witness', JSON.stringify(replay));
     assert.equal(replay.previewMode, 'reviewed');
     assert.ok(replay.previewProbes > 0);
+    checkVerifierOnlyLoad(inputLog, [team, team], [observed, channelLines(battle.log, 1)]);
   } finally {
     battle.destroy();
   }
 }
 checkChoiceOmission();
 console.log('PASS: the choice verifier reports omitted orders, failed probes and limits. The oracle replays a new compound preview outcome.');
+
+function checkVerifierOnlyLoad(inputLog, packedTeams, observed) {
+  const lazyFile = require.resolve('pokemon-showdown/dist/data/text/es/moves.js');
+  assert.ok(!require.cache[lazyFile]);
+  const choose = Side.prototype.choose;
+  const flags = ['ENCOREABLE_VERIFY_CHOICES', 'ENCOREABLE_VERIFY_ORACLE'];
+  const saved = flags.map(flag => process.env[flag]);
+  let attempts = 0;
+  let plantLoad = false;
+  Side.prototype.choose = function (input) {
+    if (plantLoad && input === 'default') {
+      attempts++;
+      require(lazyFile);
+    }
+    return choose.call(this, input);
+  };
+  const run = channel => replayOracle(inputLog, packedTeams, observed[channel], channel, 256);
+  const outcome = ({ verdict, previewMode, simulatorFingerprint }) => ({ verdict, previewMode, simulatorFingerprint });
+  try {
+    for (const flag of flags) process.env[flag] = '0';
+    const baseline = [outcome(run(0)), outcome(run(1))];
+    for (const flag of flags) process.env[flag] = '1';
+    plantLoad = true;
+    const first = run(0);
+    plantLoad = false;
+    const second = run(1);
+    assert.ok(attempts > 0);
+    assert.ok(!require.cache[lazyFile]);
+    assert.match(first.choiceVerification.reasons.join('\n'), /diagnostic needs an unloaded Showdown module/);
+    assert.deepEqual([outcome(first), outcome(second)], baseline);
+    assert.ok(baseline.every(row => row.verdict === 'witness' && row.previewMode === 'reviewed'));
+  } finally {
+    Side.prototype.choose = choose;
+    for (const [i, flag] of flags.entries()) {
+      if (saved[i] === undefined) delete process.env[flag];
+      else process.env[flag] = saved[i];
+    }
+  }
+}
 
 const oldChoiceReport = summarizeChoiceVerification([{ status: 'passed', windows: 3, trials: 15, reasons: [] }]);
 assert.equal(oldChoiceReport.status, 'incomplete');
@@ -318,6 +362,16 @@ function checkSamplePooling() {
     assert.equal(mismatch.status, 1, mismatch.stderr);
     assert.match(mismatch.stderr, /fuzz:101 p2@p1: sample output requires the original --node-limit \(256\)/);
     assert.equal(fs.readFileSync(file, 'utf8'), contents);
+    const lateContents = write({ nodeLimit: 256, previewMode: 'full-after-late-load' });
+    const lateMismatch = run('--joint-samples', '0:1', '--only', first.id, '--views', first.view, '--resume', '--out', file);
+    assert.equal(lateMismatch.status, 1, lateMismatch.stderr);
+    assert.match(lateMismatch.stderr, /sample output requires the original --node-limit \(256\)/);
+    assert.equal(fs.readFileSync(file, 'utf8'), lateContents);
+    const lateSettings = write({ previewMode: 'full-after-late-load', verification: { oracle: true, choiceLimit: null } });
+    const settingsMismatch = run('--joint-samples', '0:1', '--only', first.id, '--views', first.view, '--resume', '--out', file);
+    assert.equal(settingsMismatch.status, 1, settingsMismatch.stderr);
+    assert.match(settingsMismatch.stderr, /sample output requires the original oracle parity and choice verifier trial limit/);
+    assert.equal(fs.readFileSync(file, 'utf8'), lateSettings);
 
     write({});
     const choiceVerification = { version: CHOICE_VERIFICATION_VERSION, requests: [], reasons: ['choice verification trial limit'] };

@@ -1,33 +1,45 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
 import { dirname, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { battleLines } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
-const { Dex } = require('pokemon-showdown');
+const { Dex, Teams } = require('pokemon-showdown');
+const { DexText } = require('pokemon-showdown/dist/sim/dex-text.js');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 // The startup proof was reviewed on 7aa073f. Include the package entry
 // point, loaders, and every module the installed simulator actually loaded.
-const reviewedFingerprint = 'aa0d43b3ce6a0ea90db1eb73c540c2ef02d2272f1172ead9978e33ea8d04c4bc';
+const reviewedFingerprint = '931ba01c12ba3fccbdd1896204336488e99a3ff64c10f25727e72216868aeb4a';
 const sourceHashes = new Map();
 let simulatorRoot;
-let loadedFormats = false;
+let loadedFormats;
 
 export function simulatorAuditIdentity() {
   let simulatorFingerprint = null;
   try {
     simulatorRoot ??= dirname(require.resolve('pokemon-showdown/package.json')) + sep;
-    if (!loadedFormats) {
-      // Load every Champions format's mod before taking the fingerprint, so
-      // recordings in different Champions formats share a resume identity.
+    if (loadedFormats === undefined) {
+      loadedFormats = false;
+      // Warm the lazy simulator data before search or verification. Loading
+      // a generator's data here does not generate any teams.
+      Dex.loadAliases();
+      DexText.loadRawTextData();
+      require('pokemon-showdown/dist/sim/tools/random-player-ai.js');
+      const generators = new Set();
       for (const format of Dex.formats.all()) {
-        if (format.mod.startsWith('champions')) Dex.forFormat(format);
+        if (!format.mod.startsWith('champions')) continue;
+        Dex.forFormat(format);
+        if (!format.team || generators.has(format.mod)) continue;
+        Teams.getGenerator(format, '1,2,3,4');
+        generators.add(format.mod);
       }
       loadedFormats = true;
     }
+    if (!loadedFormats) return { simulatorFingerprint, previewMode: 'full' };
     const files = Object.keys(require.cache).filter(file => file.startsWith(simulatorRoot)).sort();
     const sources = files.map(file => {
       const { dev, ino, size, mtimeMs, ctimeMs } = statSync(file);
@@ -42,6 +54,29 @@ export function simulatorAuditIdentity() {
     simulatorFingerprint = createHash('sha256').update(JSON.stringify(sources)).digest('hex');
   } catch {} // An unreadable source keeps preview screening off.
   return { simulatorFingerprint, previewMode: simulatorFingerprint === reviewedFingerprint ? 'reviewed' : 'full' };
+}
+
+export class DiagnosticModuleLoad extends Error {}
+
+// Custom paths can still ask for modules outside the warmed simulator.
+// Isolate synchronous diagnostics from those loads before code can run and
+// change the cache used by the current or a later verdict search.
+export function withSimulatorDiagnostic(run) {
+  const root = pathToFileURL(dirname(require.resolve('pokemon-showdown/package.json')) + sep).href;
+  const loaded = new Set(Object.keys(require.cache));
+  const hook = registerHooks({
+    load(url, context, nextLoad) {
+      if (url.startsWith(root) && !loaded.has(fileURLToPath(url))) {
+        throw new DiagnosticModuleLoad(`diagnostic needs an unloaded Showdown module: ${url.slice(root.length)}`);
+      }
+      return nextLoad(url, context);
+    },
+  });
+  try {
+    return run();
+  } finally {
+    hook.deregister();
+  }
 }
 
 export const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);
