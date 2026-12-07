@@ -284,7 +284,7 @@ function screenPreview(battle, fork, options, observed, channel, spend, recordMi
   return survivors;
 }
 
-function explicitHint(hint) {
+export function explicitHint(hint) {
   return hint && !/(?:^|,)\s*(?:auto|default)(?=\s|,|$)/.test(hint);
 }
 

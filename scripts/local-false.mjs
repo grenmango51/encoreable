@@ -42,7 +42,8 @@
  * recorded choices. A rebuilt witness must replay exactly in a fresh simulator.
  * After that a simulator tree explores choices and dice. --sample-seed <seed>
  * defaults to 1, --node-limit <n> to 512 tree nodes per sample.
- * --out appends one JSON line per sample. --resume reuses rows with the requested verification.
+ * --out appends one JSON line per sample. --resume reuses the newest row
+ * with the requested verifier settings and node limit.
  * --shard i/n partitions sample units. --sample-report reads and pools JSONL.
  *
  * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
@@ -738,7 +739,16 @@ if (flag('sample-report')) {
   };
   const [shard, shards] = shardOf();
   const previous = resume && outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
-  const seen = new Map(previous.map(row => [sampleKey(row), row]));
+  const seen = new Map();
+  for (const row of previous) {
+    const key = sampleKey(row);
+    if (!seen.has(key)) seen.set(key, { sameLimit: false, reusable: null });
+    const saved = seen.get(key);
+    if (row.nodeLimit !== nodeLimit) continue;
+    saved.sameLimit = true;
+    if ((!verification.oracle || row.verification?.oracle === true)
+      && (verification.choiceLimit === null || row.verification?.choiceLimit === verification.choiceLimit)) saved.reusable = row;
+  }
   const rows = [];
   const jobs = casesOf(true);
   if (!jobs.length) throw new Error('no matching benchmark cases');
@@ -748,11 +758,9 @@ if (flag('sample-report')) {
     for (let offset = 0; offset < count; offset++) {
       const sample = first + offset;
       if ((sample % shards + i % shards) % shards !== shard) continue;
-      const row = seen.get(sampleKey({ ...job, sample, sampleSeed }));
-      if (row && row.nodeLimit !== nodeLimit) throw new Error('resume requires the original --node-limit');
-      const verified = (!verification.oracle || row?.verification?.oracle === true)
-        && (verification.choiceLimit === null || row?.verification?.choiceLimit === verification.choiceLimit);
-      if (row && verified) rows.push(row);
+      const saved = seen.get(sampleKey({ ...job, sample, sampleSeed }));
+      if (saved && !saved.sameLimit) throw new Error('resume requires the original --node-limit');
+      if (saved?.reusable) rows.push(saved.reusable);
       else indices.push(sample);
     }
     if (!indices.length) continue;

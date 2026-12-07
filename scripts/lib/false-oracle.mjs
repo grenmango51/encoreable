@@ -6,7 +6,7 @@ import { deserialize, serialize } from 'node:v8';
 
 import { battleLines, firstDivergence } from './protocol.mjs';
 import {
-  applyJointChoice, channelLines, checkPrefix, choicePlan, choiceStateKey, diverged, jointChoices,
+  applyJointChoice, channelLines, checkPrefix, choicePlan, choiceStateKey, diverged, explicitHint, jointChoices,
   nextChoiceWindow, playChoicePlan, unknownChoice, verifyJointChoices,
 } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
@@ -506,7 +506,71 @@ function requestChoices(battle, observed, channel, preferred, fresh, spend, reco
   return jointChoices(battle, channel, observed, { preferred, recordMismatch, spend, fork });
 }
 
-function replayLegacy({ start, plan }, observed, channel, nodeLimit, verify) {
+function* previewChoices(pool, remaining, order = []) {
+  if (!remaining) {
+    yield `team [${order.join(',')}]`;
+    return;
+  }
+  for (const slot of pool) {
+    yield* previewChoices(pool.filter(other => other !== slot), remaining - 1, [...order, slot]);
+  }
+}
+
+// Keep main's choice product for snapshot parity. In particular, Showdown
+// decides unavailable switches and disabled moves during the actual replay.
+function choiceOptions(side, recorded) {
+  const { activeRequest: request, battle } = side;
+  if (!request?.side) throw unknownChoice;
+  if (request.wait) return [null];
+  const slots = request.side.pokemon.map((_, i) => i + 1);
+  const hint = explicitHint(recorded) ? [recorded] : [];
+  if (request.teamPreview) {
+    if (battle.ruleTable.onChooseTeam?.length) throw unknownChoice;
+    return [...new Set([...hint, ...previewChoices(slots, side.pickedTeamSize())])];
+  }
+  const requested = request.active || request.forceSwitch;
+  if (requested?.length !== 2 || request.active?.some(slot => slot?.canDynamax || slot?.maxMoves || slot?.canZMove)) {
+    throw unknownChoice;
+  }
+  const switches = slots.map(i => `switch ${i}`);
+  const actions = requested.map((slot, i) => {
+    if (!slot) return ['pass'];
+    const options = ['pass', ...switches];
+    if (request.forceSwitch) return options;
+    const actor = side.active[i];
+    if (!actor || actor.fainted) return ['pass'];
+    options.push('move');
+    const modes = [''];
+    if (slot.canMegaEvo) modes.push(' mega');
+    if (slot.canMegaEvoX) modes.push(' megax');
+    if (slot.canMegaEvoY) modes.push(' megay');
+    if (slot.canUltraBurst) modes.push(' ultra');
+    if (slot.canTerastallize) modes.push(' terastallize');
+    for (const [j, move] of slot.moves.entries()) {
+      const base = `move ${j + 1}`;
+      const targets = battle.actions.targetTypeChoices(move.target)
+        ? [-2, -1, 1, 2].filter(loc => battle.validTargetLoc(loc, actor, move.target))
+        : [0];
+      for (const loc of targets) for (const mode of modes) options.push(base + (loc ? ` ${loc}` : '') + mode);
+      if (!move.target && battle.actions.targetTypeChoices('normal')) {
+        for (const loc of [-2, -1, 1, 2].filter(loc => battle.validTargetLoc(loc, actor, 'normal'))) {
+          for (const mode of modes) options.push(`move ${move.id} ${loc}${mode}`);
+        }
+      }
+    }
+    return options;
+  });
+  return [...new Set([...hint, ...actions[0].flatMap(a => actions[1].map(b => `${a}, ${b}`))])];
+}
+
+function legacyChoicePairs(battle, preferred) {
+  const [left, right] = battle.sides.map((side, i) => choiceOptions(side, preferred[i]));
+  return (function* () {
+    for (const a of left) for (const b of right) yield [a, b];
+  })();
+}
+
+function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify } = {}) {
   const choices = [];
   const stack = [];
   const unknown = new Set();
@@ -548,6 +612,7 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, verify) {
       checkReplayFormat(battle);
       playChoicePlan(battle, plan, observed, channel, prefer, (preferred, cursor) => {
         if (at < choices.length) return choices[at++];
+        if (parity) throw new NeedChoice(legacyChoicePairs(battle, preferred));
         const key = JSON.stringify(cursor) + choiceStateKey(battle);
         if (visited.has(key)) throw diverged;
         visited.add(key);
@@ -993,9 +1058,9 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     verificationTrials += checked.trials;
     for (const reason of checked.reasons) verificationReasons.add(reason);
   };
-  const legacy = check => replayLegacy({ start, plan }, observed, channel, nodeLimit, check);
+  const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, options);
   if (hasReferenceText(start) || commands.some(({ player }) =>
-    player && (hasReferenceText(player) || hasReferenceText(Teams.unpack(player.team))))) return report(legacy(verify));
+    player && (hasReferenceText(player) || hasReferenceText(Teams.unpack(player.team))))) return report(legacy({ verify }));
   let divergence;
   const recordMismatch = (index, actual) => {
     if (!divergence || index > divergence.index) divergence = { index, expected: observed[index] ?? null, actual: actual ?? null };
@@ -1033,7 +1098,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   if (matched) result = { verdict: 'witness', ...work };
   else if (reasons.length || !divergence) result = { verdict: 'unresolved', ...work, reasons: reasons.length ? reasons : [unknownChoice] };
   else result = { verdict: 'excluded', ...work, divergence };
-  if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') verifySearch('recorded replay', result, legacy(null), 'verdict');
+  if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') verifySearch('recorded replay', result, legacy({ parity: true }), 'verdict');
   return report(result);
 }
 
