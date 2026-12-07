@@ -122,8 +122,8 @@ saved replay is always S4.
 | `.github/workflows/check.yml` | GitHub Actions on every push: `npm run check`, one score case against the baseline, the extension check |
 | `recordings/video/`, `replays/`, `runtime/`, `vendor/`, `extension/dist/`, `.cache/<command>/` | Gitignored: generated or too big. Never hand-edited |
 
-A damage star at its work cap keeps only completed focal proofs. It reserves the work to apply
-them before the focal scan and charges new key ties when publishing after a reverse cutoff.
+A damage star at its work cap keeps only completed focal proofs. It applies them after the
+ordinary sweep, charging projection work and new key ties to the budget the sweep left unused.
 
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot

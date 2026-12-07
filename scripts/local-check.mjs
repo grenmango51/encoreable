@@ -4,7 +4,7 @@ import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import { evidencePass } from './lib/inference/evidence.mjs';
-import { applyStar, indexJoints } from './lib/inference/joints.mjs';
+import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
 import { KEYS, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { battleLines } from './lib/protocol.mjs';
@@ -145,7 +145,7 @@ function checkStarCutoffs() {
     kn.dom.spe[0] = 1;
     return kn;
   };
-  const run = (order, limits = {}) => {
+  const run = (order, limits = {}, later = () => {}) => {
     const focal = knowledge(focalKeys);
     const arms = ['p2:0', 'p2:1'].map((side, i) => {
       const partner = knowledge(partnerKeys);
@@ -158,9 +158,13 @@ function checkStarCutoffs() {
       return { partner, outgoing: [out], incoming: [back], rules: [] };
     });
     const work = { star: true, keys: keyBudget, classes, flat: 10_000, planes: 100, profiles: 100, 'speed tests': 0, ...limits };
-    applyStar(focal, arms, work);
+    const proofs = [];
+    applyStar(focal, arms, work, proofs);
+    const beforeProofs = { keys: aliveOf(focal.keys), work: work.keys };
+    later(focal);
+    applyStarFocalProofs(proofs, work);
     const keys = [focal, ...arms.map(arm => arm.partner)].map(kn => aliveOf(kn.keys));
-    return { work, keys, focalAttack: aliveOf(focal.dom.atk), attackTie: focal.ties.atk };
+    return { work, keys, beforeProofs, focalAttack: aliveOf(focal.dom.atk), attackTie: focal.ties.atk };
   };
 
   const input = [focalKeys, partnerKeys, partnerKeys];
@@ -175,11 +179,6 @@ function checkStarCutoffs() {
     assert.equal(grouping.work.phase, 'grouping keys');
     assert.deepEqual(grouping.keys, input);
 
-    const reservation = run(order, { keys: 2 * focalKeys.length + 2 * partnerKeys.length - 1 });
-    assert.equal(reservation.work.capped, 'keys');
-    assert.equal(reservation.work.phase, 'focal reservation');
-    assert.deepEqual(reservation.keys, input);
-
     const matching = run(order, { planes: 2 });
     assert.equal(matching.work.capped, 'planes');
     assert.equal(matching.work.phase, 'arm matching');
@@ -192,17 +191,17 @@ function checkStarCutoffs() {
     assert.deepEqual(reverse.keys, [full.keys[0], partnerKeys, partnerKeys]);
     assert.deepEqual(reverse.focalAttack, full.focalAttack);
 
-    for (const capped of [grouping, reservation, matching, reverse]) {
+    for (const capped of [grouping, matching, reverse]) {
       for (const [i, keys] of full.keys.entries()) {
         assert(keys.every(k => capped.keys[i].includes(k)), `${capped.work.phase} cut a key kept by the full star`);
       }
     }
   }
 
-  // The two surviving keys require different Attack values. A complete
-  // star pays only the grouping visits and the reserved focal key visits.
+  // The two surviving keys require different Attack values. The ordinary
+  // sweep pays for grouping regardless of whether a reverse scan finishes.
   const tieOrder = [[1, 2], [1, 1], [2, 2]];
-  const keyVisits = 2 * focalKeys.length + 2 * partnerKeys.length;
+  const keyVisits = focalKeys.length + 2 * partnerKeys.length;
   const tied = run(tieOrder);
   assert.equal(tied.work.capped, undefined);
   assert.equal(tied.work.keys, keyBudget - keyVisits);
@@ -212,21 +211,31 @@ function checkStarCutoffs() {
   assert.deepEqual(attackByKey, [[1], [2]]);
 
   const reverseClasses = classes - tied.work.classes - 1;
-  const paid = run(tieOrder, { keys: keyVisits + KEYS, classes: reverseClasses });
+  const paid = run(tieOrder, { keys: keyVisits + focalKeys.length + KEYS, classes: reverseClasses });
   assert.equal(paid.work.capped, 'classes');
   assert.equal(paid.work.phase, 'partner projection');
+  assert.deepEqual(paid.beforeProofs, { keys: focalKeys, work: focalKeys.length + KEYS });
   assert.equal(paid.work.keys, 0);
   assert.deepEqual(paid.keys, tied.keys);
   assert.deepEqual(paid.focalAttack, tied.focalAttack);
   assert.deepEqual(paid.attackTie, tied.attackTie);
 
-  const allocation = run(tieOrder, { keys: keyVisits + KEYS - 1, classes: reverseClasses });
+  const allocation = run(tieOrder, { keys: keyVisits + focalKeys.length + KEYS - 1, classes: reverseClasses });
   assert.equal(allocation.work.capped, 'classes');
   assert.equal(allocation.work.phase, 'partner projection');
-  assert.equal(allocation.work.keys, KEYS - 1);
+  assert.equal(allocation.work.keys, KEYS + focalKeys.length - 2);
   assert.deepEqual(allocation.keys, tied.keys);
   assert.deepEqual(allocation.focalAttack, [1, 2]);
   assert.equal(allocation.attackTie, undefined);
+
+  const later = run(tieOrder, { classes: reverseClasses }, focal => {
+    focal.keys[focalKeys[1]] = 0;
+    focal.ties.atk = newTie();
+    focal.ties.atk.set(mask(1), 2 * focalKeys[2]);
+  });
+  assert.deepEqual(later.keys[0], [focalKeys[2]]);
+  assert(!tieHas(later.attackTie, focalKeys[2], 1));
+  assert(!tieHas(later.attackTie, focalKeys[2], 2));
   console.log('PASS: complete damage stars preserve their key budget and cutoff results preserve all full-scan keys.');
 }
 
