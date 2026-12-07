@@ -12,6 +12,7 @@ import {
 } from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
+import { clearCensus, takeCensus } from './lib/inference/census.mjs';
 import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
 import {
@@ -692,6 +693,63 @@ async function checkUnshownMoveCategory(dex, formatid) {
   console.log('PASS: an ally hit with an unshown move category keeps the real spread.');
 }
 
+async function checkIndependentClosedProof(dex, formatid) {
+  const member = (species, ability, moves = ['Protect'], evs = {}, item = '') =>
+    ({ species, ability, moves, evs, item, nature: 'Serious', level: 50 });
+  const attacker = member('Dragonite', 'Inner Focus', ['Dragon Claw', 'Celebrate'], { atk: 32 }, 'Sitrus Berry');
+  const defender = member('Umbreon', 'Inner Focus', ['Celebrate', 'Quick Attack']);
+  const partner = member('Snorlax', 'Immunity');
+  const bench = [member('Raichu', 'Static'), member('Gengar', 'Cursed Body'),
+    member('Torkoal', 'Shell Armor'), member('Pelipper', 'Keen Eye')];
+  const teams = [[defender, partner, ...bench], [attacker, partner, ...bench]];
+  const inputLog = [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: i === 0 ? 'One' : 'Two', team: Teams.pack(team) })}`),
+    '>p1 team 1234', '>p2 team 1234',
+    ...['nocrit', 'maxdmg'].map(rule => armLine(parseSpec(`${rule} p2:dragonite dragonclaw p1:umbreon`))),
+    '>p1 move 1, move 1', '>p2 move 1 1, move 1',
+    armLine(parseSpec('nocrit p1:umbreon quickattack p2:dragonite')),
+    '>p1 move 2 1, move 1', '>p2 move 2, move 1',
+  ];
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  let observed;
+  try {
+    await stream.write(inputLog.join('\n'));
+    observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+  } finally {
+    stream.destroy();
+    await drain;
+  }
+  assert(observed.some(line => line.startsWith('|-damage|p1a: Umbreon|')));
+  assert(observed.some(line => line.startsWith('|-damage|p2a: Dragonite|')));
+  assert(!observed.some(line => line.includes('Sitrus Berry')));
+
+  const knowledge = new Map(teams.flatMap((team, s) => team.map((set, i) =>
+    [`p${s + 1}:${i}`, freshKnowledge(set, set !== attacker, false, dex)])));
+  const hidden = { 'p2:0': { items: ['Sitrus Berry', ''] } };
+  const options = { inputLog, observed, channel: 1, knowledge };
+  const closed = async cache => {
+    clearCensus();
+    const pass = await evidencePass({ ...options, cache, hidden, record: true });
+    assert.equal(pass.cutoff, null);
+    assert(takeCensus().counts['dry questions an unshown item or ability was asked on and answered otherwise'] > 0);
+    assert(pass.events.some(event => event.turn === 1 && event.cuts.some(cut => cut.id === 'p2:0')),
+      'the independent first-hit proof should survive the unresolved item check in turn two');
+    return pass.recs.find(r => r.id === 'p2:0');
+  };
+  const cold = await closed(new Map());
+  const cache = new Map();
+  await evidencePass({ ...options, cache });
+  assert.deepEqual(await closed(cache), cold, 'an open pass must not prime a closed pass\'s dry answers');
+  const { keys, flat, ties } = cold;
+  const attackerKnowledge = knowledge.get('p2:0');
+  intersectKnowledge(attackerKnowledge, keys, flat, ties);
+  assert(containsSpread(attackerKnowledge, attacker.evs, attacker.nature));
+  assert.equal(flat.atk[0], 0, 'the independent first-hit proof should rule out zero Attack investment');
+  console.log('PASS: a closed-sheet dry question leaves an independent hit proof intact.');
+}
+
 async function checkItemTransfers(dex, formatid) {
   const member = (species, ability, item = '', moves = ['Protect']) => ({ species, ability, item, moves, level: 50 });
   const bench = [member('Raichu', 'Static'), member('Gengar', 'Cursed Body'),
@@ -1007,6 +1065,7 @@ checkReseatingMoves(path.join('mods', format.mod), championsDex);
 console.log('PASS: loopback configuration and format verification successful.');
 checkStarCutoffs();
 await checkUnshownMoveCategory(championsDex, format.id);
+await checkIndependentClosedProof(championsDex, format.id);
 await checkClosedUsage(championsDex);
 checkOracleCheckpointKey();
 console.log('PASS: oracle checkpoint keys depend on snapshot values and preserve distinct states.');
