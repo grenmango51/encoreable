@@ -149,8 +149,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   cannot be replayed. A hidden disable can force Struggle, recorded as `move struggle`, which no
   request offered.
 - **Comparing protocol:** go through `battleLines()` in `protocol.mjs`, which normalises room
-  noise, ratings and the newer wording of the ladder. Public replays come from upstream's latest
-  simulator, not our pin.
+  noise, including player updates, and the newer wording of the ladder. Public replays come from
+  upstream's latest simulator, not our pin.
 - **Seeds and state:** seeds are strings (`sodium,…` is SodiumRNG). Never regenerate a team from a
   seed; read the packed teams from the input log's `>player` lines. `State` is not exported, so use
   `Battle.toJSON()` and `Battle.fromJSON()`.
@@ -160,9 +160,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   `stopped:` line of `npm run reconstruct`). A run that reproduced the log is proof whatever limits
   it hit on the way; most finished ones hit some, because wrong guesses get small budgets first. A
   run that did not reproduce it proves nothing about what it did not reach.
-- **Recordings and the pin:** a few recordings no longer play as they were saved under the pinned
-  simulator (regmb-23, regmb-76). `npm run replay` fails on them, and `npm run score` grades the
-  battle their input log plays now.
+- **Recordings and the pin:** `npm run replay` fails on regmb-23 because the pinned simulator
+  rejects its recorded Memento without a target. `npm run score` grades the battle its input log
+  plays now.
 - **Local server:** it rebuilds the simulator when it starts after provisioning. If
   `npm run replay` reports the servers did not come up, start `npm run serve` and wait for ports
   8000 and 8080. A server killed mid-build leaves `runtime/dist` broken, and the next start fails

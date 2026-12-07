@@ -152,7 +152,9 @@ export function withSimulatorDiagnostic(run) {
   }
 }
 
-export const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);
+// Keep player updates as landmarks for the external commands in choicePlan.
+export const channelLines = (raw, channel) =>
+  battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel], { keepPlayerMetadata: true });
 export const diverged = Symbol('immutable protocol differs');
 export const unknownChoice = 'unmodelled choice request';
 

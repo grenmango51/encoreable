@@ -45,6 +45,16 @@ const { simulatorFingerprint, previewMode } = startSimulatorAudit();
 assert.deepEqual(maskTimestamps(['|t:|1000', '|turn|1', '|', '|t:|1001', '|turn|2']),
   ['|t:|', '|turn|1', '|', '|t:|', '|turn|2']);
 
+const protocolWithRejoins = [
+  '|player|p1|Alice|1|1250', '|turn|1', '|player|p1|', '|player|p1|Alice|2|', '|win|Alice', '|player|p2|',
+];
+const protocolWithPlayerMetadata = [
+  '|player|p1|Alice|1', '|turn|1', '|player|p1|', '|player|p1|Alice|2', '|win|Alice', '|player|p2|',
+];
+assert.deepEqual(battleLines(protocolWithRejoins), ['|turn|1', '|win|Alice']);
+assert.deepEqual(battleLines(protocolWithRejoins, { keepPlayerMetadata: true }), protocolWithPlayerMetadata);
+assert.deepEqual(channelLines(protocolWithRejoins, 0), protocolWithPlayerMetadata);
+
 const replayCheck = `import { reportCheck } from './scripts/local-replay.mjs';`;
 for (const passed of [true, false]) {
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `

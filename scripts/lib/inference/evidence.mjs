@@ -413,7 +413,7 @@ function verifiedPrefix(view, observed, beforeTurn = Infinity, lenient = false, 
     }
     const soft = (line) => {
       const kind = String(line).split('|')[1];
-      return kind === 'player' || (k === 0 && SOFT_PRETURN.has(kind));
+      return k === 0 && SOFT_PRETURN.has(kind);
     };
     const a = battleLines(want[k]).filter(l => !soft(l));
     const b = (got[k] || [])

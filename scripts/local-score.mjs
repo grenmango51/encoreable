@@ -204,8 +204,7 @@ async function battleOf(id, mimicDir = null) {
   const inputLog = Array.isArray(data.inputLog) ? data.inputLog : String(data.inputLog || '').split('\n');
   const replayed = await replayInputLog(inputLog);
   const saved = Array.isArray(data.log) ? data.log : String(data.log || '').split('\n');
-  // A branched recording's log repeats `|player|` where the branch began.
-  const lines = l => battleLines(l).filter(x => !x.startsWith('|player|')).join('\n');
+  const lines = l => battleLines(l).join('\n');
   const asSaved = !data.log || lines(replayed.omniscient) === lines(saved);
   return { inputLog, replayed, same: true, asSaved };
 }
@@ -329,8 +328,10 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     if (!same) return { ...base, result: 'CRASH', error: 'the input log does not replay the battle', seconds: 0 };
     // The battle the case plays, as a hash: a change to the fuzz generator, the
     // mimic replay, a recording or the pin can play another battle under the
-    // same name, and its baseline is then not this battle's.
-    base.battle = crypto.createHash('sha256').update(battleLines(replayed.omniscient).join('\n')).digest('hex').slice(0, 16);
+    // same name, and its baseline is then not this battle's. Keep the player
+    // metadata in the hash so existing baseline identities stay comparable.
+    const fingerprintLines = battleLines(replayed.omniscient, { keepPlayerMetadata: true });
+    base.battle = crypto.createHash('sha256').update(fingerprintLines.join('\n')).digest('hex').slice(0, 16);
     const start = inputLog.find(l => l.startsWith('>start '));
     const formatid = JSON.parse(start.slice(start.indexOf('{'))).formatid;
     const players = [];
