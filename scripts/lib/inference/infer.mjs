@@ -1147,7 +1147,8 @@ async function inferOnce({
     return usual ? { ...usual.evs } : defaultSpread(dex, set, hp);
   }));
   let picks = firstGuesses(start);
-  const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !noRestarts ? parallel.ahead(restarts()) : null;
+  const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !partyLookahead && !noRestarts
+    ? parallel.ahead(restarts()) : null;
 
   // Cross-round simulator cache: keyed by full battle-state + move/crit/draws
   // signature, so dry damage rows never re-run `getDamage` across rounds.

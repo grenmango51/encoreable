@@ -132,8 +132,9 @@ prove a die roll. The score census tracks deferred and later-read hits by observ
 Spectator rebuilds reuse identical plays from a turn's snapshot. `npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.
 
-If an open-sheet search stalls on a turn whose simulation read the hidden party, a retry
-conditions the HP lookahead on the chosen party. It uses that reading only to pick guesses.
+If the default open-sheet search's final rebuild stops on a turn that read the hidden party,
+and no earlier retry reproduces the log, another retry conditions HP lookahead on the chosen
+party. It uses that reading only to pick guesses.
 
 A new file goes in the row it fits. If it fits none, ask the owner first, naming the file. `.mjs`
 is a Node module. `.js` under `scripts/client/` and `extension/src/` is browser code; `.js` under
