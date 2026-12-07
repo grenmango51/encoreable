@@ -324,12 +324,13 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const usage = usageSpreads()?.spreads || null;
     const dex = Dex.forFormat(formatid);
     const natures = closed ? candidateNatures(dex) : null;
-    const inf = await inferSpreads({
+    const inferenceOptions = {
       formatid, sets, known, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel,
       sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel, battleDate, usageFormat,
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
       ...(trace ? { onProgress: m => process.stderr.write(`[${id} ${view}] ${m}\n`) } : {}),
-    });
+    };
+    const inf = await inferSpreads(inferenceOptions);
     // A cause with this battle's names taken out, so that cases with one cause
     // count together: every Pokemon is X, and every move, item and ability
     // either sheet has is named by its kind.
@@ -436,8 +437,14 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const limitHit = limits.some(l => SEARCH_LIMITS.has(l)) || !!(closed && limits.includes('searches'));
     const wrongCount = pokemon.find(p => p.miscounted);
     const result = !sound ? 'REMOVED' : wrongCount ? 'CRASH' : inf.complete ? 'PASS' : limitHit ? 'GAVE UP' : 'NO MATCH';
+    // Scratch Aalto experiment. The ordinary grade above uses the unmodified inference.
+    let startStudy;
+    if (!closed && result === 'PASS') {
+      const { measure } = await import(path.join(os.homedir(), 'projects/encoreable-runs/cap16-c90e7bfc5a89/start-study.mjs'));
+      startStudy = await measure(id, view, inf, inferenceOptions);
+    }
     return {
-      ...base, result, sound, complete: inf.complete, limitHit, asSaved, stop: inf.stop, limits, pokemon,
+      ...base, result, sound, complete: inf.complete, limitHit, asSaved, stop: inf.stop, limits, pokemon, startStudy,
       ...(wrongCount ? { error: `${wrongCount.id} ${wrongCount.species}: ${wrongCount.miscounted}` } : {}),
       ...(rejectedTeam ? { error: `a cross-Pokémon link ruled out the ${rejectedTeam} team` } : {}),
       ...(certified ? { certified } : {}),
