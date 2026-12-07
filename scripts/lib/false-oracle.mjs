@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'module';
 
 import { battleLines, firstDivergence } from './protocol.mjs';
-import { channelLines, checkPrefix, choicePlan, diverged, jointChoices, playChoicePlan, unknownChoice, verifyJointChoices } from './oracle-choices.mjs';
+import { channelLines, checkPrefix, choicePlan, choiceStateKey, diverged, jointChoices, playChoicePlan, unknownChoice, verifyJointChoices } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
 import { maskKeys, rangesOf } from './inference/knowledge.mjs';
@@ -320,8 +320,34 @@ class NeedChoice {
 
 const unknownInput = 'unsupported input log command';
 
+function freshChoiceStep(start, trace, draws, seed) {
+  const trial = new Battle({ ...start, strictChoices: false });
+  const originalRandomizer = trial.randomizer;
+  let at = 0;
+  try {
+    // Path draws reconstruct the already-visited candidate state only.
+    // The reference step below this state uses the unmodified simulator.
+    enumerateDraws(trial.prng, trial, count => {
+      if (count === 1) return 0;
+      const drawn = draws[at++];
+      if (drawn?.count !== count) throw new Error('Fresh Showdown replay changed an earlier draw');
+      return drawn.value;
+    });
+    for (const [method, ...args] of trace) {
+      if (trial[method](...args) === false && method === 'choose') throw new Error('Fresh Showdown replay rejected an earlier choice');
+    }
+    if (at !== draws.length) throw new Error('Fresh Showdown replay left an earlier draw unused');
+    trial.randomizer = originalRandomizer;
+    trial.prng = new PRNG(seed);
+    return trial;
+  } catch (error) {
+    trial.destroy();
+    throw error;
+  }
+}
+
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
-export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit) {
+export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit = 512) {
   const [header, ...lines] = inputLogLines(inputLog);
   if (!header?.startsWith('>start ') || lines.some(line => !/^>(player|p[12]|rng|reseed|forcelose|forcewin|forcetie|chat|chat-inputlogonly)(?: |$)/.test(line))) {
     return { verdict: 'unresolved', runs: 0, reasons: [unknownInput] };
@@ -347,6 +373,8 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   const choices = [];
   const stack = [];
   const unknown = new Set();
+  const visited = new Set();
+  const verify = process.env.ENCOREABLE_VERIFY_CHOICES === '1';
   let runs = 0;
   let drawForks = 0;
   let choiceForks = 0;
@@ -357,6 +385,8 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   do {
     runs++;
     let at = 0;
+    const trace = verify ? [] : undefined;
+    const draws = verify ? [] : undefined;
     // The recorded seed orders the branches. Every other outcome is queued
     // as well, even after a reseed or a different sequence of draws.
     const prefer = new PRNG(start.seed);
@@ -368,21 +398,31 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
       if (!Number.isSafeInteger(count) || count < 1 || count > 2 ** 32) throw unsupported;
       if (count === 1) return 0;
       if (at === choices.length) checkPrefix(battle, observed, channel, recordMismatch);
-      return take(new NeedDraw(count, preferred));
+      const value = take(new NeedDraw(count, preferred));
+      draws?.push({ count, value });
+      return value;
     }, true, prefer);
     let battle;
     try {
       battle = createBattle({ start, seed: start.seed }, [], { setupPrng });
+      battle.strictChoices = false;
       if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
-      playChoicePlan(battle, plan, observed, channel, prefer, preferred => {
+      playChoicePlan(battle, plan, observed, channel, prefer, (preferred, cursor) => {
         if (at < choices.length) return choices[at++];
+        const key = JSON.stringify(cursor) + choiceStateKey(battle);
+        if (visited.has(key)) throw diverged;
+        visited.add(key);
+        if (verify) {
+          const seed = prefer.getSeed();
+          verifyJointChoices(battle, channel, observed, preferred, () => freshChoiceStep(start, trace, draws, seed));
+        }
         const spend = () => {
           if (runs < nodeLimit) { runs++; return true; }
           unknown.add('node limit');
           return false;
         };
         throw new NeedChoice(jointChoices(battle, channel, observed, { preferred, recordMismatch, spend }));
-      }, recordMismatch);
+      }, recordMismatch, trace);
       return { verdict: 'witness', runs, choiceForks, drawForks };
     } catch (error) {
       if (error instanceof NeedDraw) {
@@ -863,19 +903,7 @@ function fixtureInputLog(fixture, packedTeams) {
 
 function verifyFixtureChoices(fixture, packedTeams, observed) {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return;
-  const battle = createBattle(fixture, packedTeams);
-  try {
-    for (const choices of [fixture.preview || preview, ...fixture.turns]) {
-      verifyJointChoices(battle, fixture.channel, observed, choices);
-      for (const [i, choice] of choices.entries()) {
-        if (choice !== null && !battle.choose(battle.sides[i].id, choice)) {
-          throw new Error(`${fixture.id}: the recorded choice ${choice} was rejected`);
-        }
-      }
-    }
-  } finally {
-    battle.destroy();
-  }
+  replayOracle(fixtureInputLog(fixture, packedTeams), packedTeams, observed, fixture.channel, fixture.drawLimit);
 }
 
 async function probeFuzzFixture(fixture) {

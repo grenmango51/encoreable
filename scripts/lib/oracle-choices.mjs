@@ -5,6 +5,8 @@ import { battleLines } from './protocol.mjs';
 const require = createRequire(import.meta.url);
 const { Battle } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
+const previewPin = require('../../package.json').dependencies['pokemon-showdown']
+  === 'github:smogon/pokemon-showdown#992df22beea6b6338e2a3f939b4e1f00c7625109';
 
 export const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);
 export const diverged = Symbol('immutable protocol differs');
@@ -108,12 +110,12 @@ function* previewChoices(pool, remaining, order = []) {
   }
 }
 
-function moveOptions(side, slot, actor, reference) {
+function moveOptions(side, slot, actor) {
   const { battle } = side;
   const locations = Array.from({ length: battle.activePerHalf }, (_, i) => i + 1).flatMap(loc => [-loc, loc]);
   const actions = ['move']; // Showdown's Fight button may select a move with an automatic target.
   const add = (base, target, suffix = '') => {
-    const targets = reference ? [0, ...locations] : battle.actions.targetTypeChoices(target)
+    const targets = battle.actions.targetTypeChoices(target)
       ? locations.filter(loc => battle.validTargetLoc(loc, actor, target)) : [0];
     for (const loc of targets) actions.push(base + (loc ? ` ${loc}` : '') + suffix);
   };
@@ -137,7 +139,7 @@ function moveOptions(side, slot, actor, reference) {
 
 const fainted = pokemon => pokemon.condition.endsWith(' fnt');
 
-function sideChoices(side, reference = false) {
+function sideChoices(side) {
   const request = side.activeRequest;
   if (!request?.side) throw unknownChoice;
   assertRequest(request);
@@ -153,13 +155,13 @@ function sideChoices(side, reference = false) {
   const [first, second] = slots.map((slot, i) => {
     const actor = pokemon[i];
     if (!slot || (!request.forceSwitch && (actor.commanding || fainted(actor)))) return ['pass'];
-    const actions = reference || (request.forceSwitch && side.choice.forcedPassesLeft) ? ['pass'] : [];
+    const actions = request.forceSwitch && side.choice.forcedPassesLeft ? ['pass'] : [];
     for (const [j, target] of pokemon.entries()) {
-      if (reference || (actor.reviving ? fainted(target) : !target.active && !fainted(target))) actions.push(`switch ${j + 1}`);
+      if (actor.reviving ? fainted(target) : !target.active && !fainted(target)) actions.push(`switch ${j + 1}`);
     }
     // A hidden lock or disabled move can change the eventual action.
     // Leave even reported disabled moves to Showdown's choice parser.
-    if (request.active) actions.push(...moveOptions(side, slot, side.active[i], reference));
+    if (request.active) actions.push(...moveOptions(side, slot, side.active[i]));
     return actions;
   });
   return first.flatMap(a => second.map(b => `${a}, ${b}`));
@@ -189,6 +191,93 @@ export function applyJointChoice(battle, choices, rejected) {
 }
 
 const drawPending = Symbol('unsettled draw');
+
+// On this pin the team actions just install the ordered rosters. The start
+// action switches in all leads before it runs any queued entry effects.
+// Check every roster member and every callback reachable before those lines.
+// A format or effect outside this proof keeps its whole joint request open.
+function independentPreview(battle) {
+  if (!previewPin || battle.turn !== 0 || battle.requestState !== 'teampreview'
+    || !/^gen9championsvgc2026regm[cd](?:bo3)?$/.test(battle.format.id)
+    || battle.format.customRules || battle.ruleTable.onChooseTeam?.length || battle.format.onBattleStart
+    || battle.queue.list.length !== 1 || battle.queue.list[0].choice !== 'start') return false;
+  for (const id of battle.ruleTable.keys()) {
+    // On this pin Open Team Sheets only emits a room HTML update here.
+    if (!'+*-!'.includes(id[0]) && id !== 'openteamsheets' && battle.dex.formats.get(id).onBattleStart) return false;
+  }
+  const callbacks = ['BeforeSwitchIn', 'ModifyBoost', 'ModifySpe'].flatMap(event =>
+    ['', 'Any', 'Ally', 'Foe', 'Source'].map(scope => `on${scope}${event}`));
+  if (callbacks.some(name => battle.findBattleEventHandlers(name).length || battle.findFieldEventHandlers(battle.field, name).length)) return false;
+  return battle.sides.every(side => side.active.every(pokemon => !pokemon)
+    && side.activeRequest?.teamPreview
+    && !Object.keys(side.sideConditions).length && side.slotConditions.every(slot => !Object.keys(slot).length)
+    && side.pokemon.every(pokemon => !pokemon.illusion && !pokemon.isActive && !pokemon.fainted
+      && !battle.dex.conditions.getByID(pokemon.species.id).onBattleStart
+      && !callbacks.some(name => battle.findPokemonEventHandlers(pokemon, name).length)));
+}
+
+function previewGroups(fork, index, inputs) {
+  const trial = fork();
+  try {
+    const side = trial.sides[index];
+    const groups = new Map();
+    for (const input of inputs) {
+      if (!side.choose(input)) continue;
+      const order = side.choice.actions.map(action => action.pokemon.position);
+      const leads = JSON.stringify(order.slice(0, side.active.length));
+      if (!groups.has(leads)) groups.set(leads, []);
+      groups.get(leads).push(input);
+    }
+    return groups;
+  } finally {
+    trial.destroy();
+  }
+}
+
+function initialSwitches(fork, index, input, channel) {
+  const trial = fork();
+  try {
+    const side = trial.sides[index];
+    if (!side.choose(input)) throw new Error('Showdown rejected a previously accepted preview choice');
+    for (const action of side.choice.actions) trial.runAction(action);
+    const at = trial.log.length;
+    // With no callbacks before the last lead enters, building the queue can
+    // only schedule later work. The actual choice step still runs that queue.
+    trial.queue.insertChoice = () => {};
+    for (const [slot, pokemon] of side.pokemon.slice(0, side.active.length).entries()) {
+      trial.actions.switchIn(pokemon, slot);
+    }
+    return channelLines(trial.log.slice(at), channel);
+  } finally {
+    trial.destroy();
+  }
+}
+
+function screenPreview(battle, fork, options, observed, channel, spend, recordMismatch) {
+  const at = channelLines(battle.log, channel).length;
+  if (observed[at + 2] !== '|start') return options;
+  const expected = options.map((_, side) => observed.slice(at + 3 + side * 2, at + 5 + side * 2));
+  if (expected.some((lines, side) => lines.length !== 2
+    || lines.some((line, slot) => !line.startsWith(`|switch|p${side + 1}${'ab'[slot]}:`)))) return options;
+  const survivors = [];
+  for (const [side, inputs] of options.entries()) {
+    const kept = [];
+    for (const group of previewGroups(fork, side, inputs).values()) {
+      if (!spend()) return null;
+      const lines = initialSwitches(fork, side, group[0], channel);
+      const mismatch = lines.length === 2 ? lines.findIndex((line, slot) => line !== expected[side][slot]) : -1;
+      if (mismatch < 0) kept.push(...group);
+      else recordMismatch?.(at + 3 + side * 2 + mismatch, lines[mismatch]);
+    }
+    if (!kept.length) return null;
+    survivors.push(kept);
+  }
+  return survivors;
+}
+
+function explicitHint(hint) {
+  return hint && !/(?:^|,)\s*(?:auto|default)(?=\s|,|$)/.test(hint);
+}
 
 function forkAtRequest(battle) {
   const state = battle.toJSON();
@@ -221,6 +310,14 @@ function forkAtRequest(battle) {
   };
 }
 
+// State compares the simulator and live requests. Time stamps are room
+// output, so strip their values while preserving all raw log positions.
+export function choiceStateKey(battle) {
+  const state = battle.toJSON();
+  state.log = state.log.map(line => line.startsWith('|t:|') ? '|t:|' : line);
+  return JSON.stringify([state, battle.sides.map(side => [side.activeRequest, side.team]), battle.deserialized]);
+}
+
 function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
   const trial = fork();
   trial.strictChoices = false;
@@ -230,12 +327,12 @@ function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
   try {
     if (!applyJointChoice(trial, choices, rejected)) return false;
     checkPrefix(trial, observed, channel, recordMismatch);
-    return true;
+    return choiceStateKey(trial);
   } catch (error) {
     if (error === drawPending) {
       try {
         checkPrefix(trial, observed, channel, recordMismatch);
-        return true;
+        return drawPending;
       } catch (mismatch) {
         if (mismatch !== diverged) throw mismatch;
         return false;
@@ -251,15 +348,18 @@ function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
 // Snapshot immediately: the search may consume these options after tearing
 // down the live battle. A surviving option that reaches a draw still needs
 // the caller's draw search before it can prove a match or exclusion.
-export function jointChoices(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch } = {}) {
+export function jointChoices(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch, merged } = {}) {
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
-  const options = battle.sides.map((side, i) => {
+  let options = battle.sides.map((side, i) => {
     const choices = sideChoices(side);
-    return preferred[i] && choices[0] !== null ? [...new Set([preferred[i], ...choices])] : choices;
+    return explicitHint(preferred[i]) && choices[0] !== null ? [...new Set([preferred[i], ...choices])] : choices;
   });
   const fork = forkAtRequest(battle);
+  if (independentPreview(battle)) options = screenPreview(battle, fork, options, observed, channel, spend, recordMismatch);
   return (function* () {
+    if (!options) return;
     const invalidFirst = new Set();
+    const successors = new Map();
     for (const choices of crossProduct(options)) {
       if (invalidFirst.has(choices[0])) continue;
       if (!spend()) return;
@@ -268,28 +368,124 @@ export function jointChoices(battle, channel, observed, { preferred = [], spend 
         // any dice. Every pair with this same first input fails identically.
         if (i === 0) invalidFirst.add(choices[0]);
       };
-      if (simulate(fork, choices, observed, channel, recordMismatch, rejected)) yield choices;
+      const state = simulate(fork, choices, observed, channel, recordMismatch, rejected);
+      if (!state) continue;
+      // Only a completed step has a comparable state. A mid-draw fork
+      // retains its original choice and every possible continuation.
+      if (state !== drawPending) {
+        if (successors.has(state)) {
+          merged?.set(JSON.stringify(choices), successors.get(state));
+          continue;
+        }
+        successors.set(state, choices);
+      }
+      yield choices;
     }
   })();
 }
 
-// Compare the frontier with a full product whose inputs also include
-// rejected target locations and switches. A branch stopped at a draw
-// stays in the reference too, since its next line is still undecided.
-export function verifyJointChoices(battle, channel, observed, preferred) {
-  const generated = new Set([...jointChoices(battle, channel, observed, { preferred })].map(choices => JSON.stringify(choices)));
-  const options = battle.sides.map((side, i) => {
-    const choices = sideChoices(side, true);
-    return preferred[i] && choices[0] !== null ? [preferred[i], ...choices] : choices;
-  });
-  const fork = forkAtRequest(battle);
-  if (!generated.has(JSON.stringify(preferred))) {
-    throw new Error(`Turn ${battle.turn} ${battle.requestState}: choice generator lost the recorded choices ${JSON.stringify(preferred)}`);
+// The old per-slot choice product, kept independent of sideChoices and
+// the preview planner. The reference leaves switch availability, passes
+// and hidden move restrictions to the ordinary Showdown choice parser.
+function referenceChoices(side, hint) {
+  if (side.isChoiceDone()) return [null];
+  const { activeRequest: request, battle } = side;
+  const slots = request.side.pokemon.map((_, i) => i + 1);
+  const result = explicitHint(hint) ? [hint] : [];
+  if (request.teamPreview) {
+    const fill = (order, available) => {
+      if (order.length === side.pickedTeamSize()) {
+        result.push(`team [${order.join(',')}]`);
+        return;
+      }
+      for (const slot of available) fill([...order, slot], available.filter(other => other !== slot));
+    };
+    if (battle.ruleTable.onChooseTeam?.length) result.push('team');
+    fill([], slots);
+  } else {
+    const switches = slots.map(slot => `switch ${slot}`);
+    const actions = (request.active || request.forceSwitch).map((slot, i) => {
+      if (!slot) return ['pass'];
+      const inputs = ['pass', ...switches];
+      if (request.forceSwitch || !side.active[i]) return inputs;
+      inputs.push('move');
+      const add = (input, target, suffix = '') => {
+        if (!battle.actions.targetTypeChoices(target)) {
+          inputs.push(input + suffix);
+          return;
+        }
+        for (const loc of [-2, -1, 1, 2]) {
+          if (battle.validTargetLoc(loc, side.active[i], target)) inputs.push(`${input} ${loc}${suffix}`);
+        }
+      };
+      for (const [j, move] of slot.moves.entries()) {
+        const base = `move ${j + 1}`;
+        const max = slot.maxMoves?.maxMoves[j];
+        add(base, max && !slot.canDynamax ? max.target : move.target);
+        if (!move.target) add(`move ${move.id}`, 'normal');
+        const flags = [
+          [slot.canMegaEvo, 'mega'], [slot.canMegaEvoX, 'megax'], [slot.canMegaEvoY, 'megay'],
+          [slot.canUltraBurst, 'ultra'], [slot.canTerastallize, 'terastallize'],
+        ];
+        for (const [offered, flag] of flags) {
+          if (!offered) continue;
+          add(base, move.target, ` ${flag}`);
+          if (!move.target) add(`move ${move.id}`, 'normal', ` ${flag}`);
+        }
+        if (slot.canDynamax && max) add(base, max.target, ' dynamax');
+        if (slot.canZMove?.[j]) add(base, slot.canZMove[j].target, ' zmove');
+      }
+      return inputs;
+    });
+    for (const a of actions[0]) for (const b of actions[1]) result.push(`${a}, ${b}`);
   }
-  for (const choices of crossProduct(options)) {
-    if (!generated.has(JSON.stringify(choices)) && simulate(fork, choices, observed, channel)) {
-      throw new Error(`Turn ${battle.turn} ${battle.requestState}: choice generator lost ${JSON.stringify(choices)}`);
+  return [...new Set(result)];
+}
+
+function referenceStep(fresh, choices, observed, channel) {
+  const trial = fresh();
+  try {
+    for (const [i, input] of choices.entries()) {
+      if (input !== null && !trial.choose(trial.sides[i].id, input)) return null;
     }
+    // Let the whole step run on Showdown's normal PRNG. Compare its
+    // finished display directly, without the mutable-prefix shortcut.
+    const got = battleLines(extractChannelMessages(trial.log.join('\n'), [channel])[channel]);
+    return got.every((line, i) => line === observed[i]) ? choiceStateKey(trial) : null;
+  } finally {
+    trial.destroy();
+  }
+}
+
+export function verifyJointChoices(battle, channel, observed, preferred, fresh) {
+  const merged = new Map();
+  const options = [...jointChoices(battle, channel, observed, { preferred, merged })];
+  const generated = new Set(options.map(choices => JSON.stringify(choices)));
+  const ref = fresh();
+  let reference;
+  try {
+    if (ref.turn !== battle.turn || ref.requestState !== battle.requestState
+      || JSON.stringify(ref.sides.map(side => side.activeRequest)) !== JSON.stringify(battle.sides.map(side => side.activeRequest))
+      || JSON.stringify(channelLines(ref.log, channel)) !== JSON.stringify(channelLines(battle.log, channel))) {
+      throw new Error('Fresh Showdown replay did not recover the oracle request');
+    }
+    reference = ref.sides.map((side, i) => referenceChoices(side, preferred[i]));
+  } finally {
+    ref.destroy();
+  }
+  const representatives = new Map();
+  for (const a of reference[0]) for (const b of reference[1]) {
+    const choices = [a, b];
+    const key = JSON.stringify(choices);
+    if (generated.has(key)) continue;
+    const state = referenceStep(fresh, choices, observed, channel);
+    if (!state) continue;
+    const kept = merged.get(key);
+    if (kept) {
+      if (!representatives.has(kept)) representatives.set(kept, referenceStep(fresh, kept, observed, channel));
+      if (representatives.get(kept) === state) continue;
+    }
+    throw new Error(`Turn ${battle.turn} ${battle.requestState}: choice generator lost ${key}`);
   }
 }
 
@@ -318,7 +514,7 @@ export function choicePlan(commands) {
   return { players, hints, external, reseeds };
 }
 
-export function nextChoiceWindow(battle, plan, cursor, prefer, observed, channel, recordMismatch) {
+export function nextChoiceWindow(battle, plan, cursor, prefer, observed, channel, recordMismatch, trace) {
   while (true) {
     checkPrefix(battle, observed, channel, recordMismatch);
     const got = channelLines(battle.log, channel);
@@ -326,13 +522,16 @@ export function nextChoiceWindow(battle, plan, cursor, prefer, observed, channel
     const prefix = got.length <= observed.length && got.every((line, i) => line === observed[i]);
     const event = plan.external[cursor.external];
     if (prefix && event?.type === 'player' && kind === 'player' && event.side === field) {
+      trace?.push(['setPlayer', event.side, event.player]);
       battle.setPlayer(event.side, event.player);
       cursor.external++;
       continue;
     }
     if (prefix && event?.type.startsWith('force') && got.length === observed.length - 1) {
-      if (event.type === 'forcelose') battle.lose(event.arg);
-      else battle.win(event.arg || null);
+      const method = event.type === 'forcelose' ? 'lose' : 'win';
+      const arg = method === 'lose' ? event.arg : event.arg || null;
+      trace?.push([method, arg]);
+      battle[method](arg);
       cursor.external++;
       continue;
     }
@@ -352,12 +551,19 @@ export function nextChoiceWindow(battle, plan, cursor, prefer, observed, channel
   }
 }
 
-export function playChoicePlan(battle, plan, observed, channel, prefer, nextChoice, recordMismatch) {
-  for (const { side, player } of plan.players) battle.setPlayer(side, player);
+export function playChoicePlan(battle, plan, observed, channel, prefer, nextChoice, recordMismatch, trace) {
+  for (const { side, player } of plan.players) {
+    trace?.push(['setPlayer', side, player]);
+    battle.setPlayer(side, player);
+  }
   const cursor = { action: 0, external: 0, reseed: 0 };
   while (true) {
-    const preferred = nextChoiceWindow(battle, plan, cursor, prefer, observed, channel, recordMismatch);
+    const preferred = nextChoiceWindow(battle, plan, cursor, prefer, observed, channel, recordMismatch, trace);
     if (!preferred) return;
-    if (!applyJointChoice(battle, nextChoice(preferred))) throw diverged;
+    const choices = nextChoice(preferred, cursor);
+    for (const [i, choice] of choices.entries()) {
+      if (choice !== null) trace?.push(['choose', battle.sides[i].id, choice]);
+    }
+    if (!applyJointChoice(battle, choices)) throw diverged;
   }
 }

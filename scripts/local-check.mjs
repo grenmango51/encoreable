@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'node:module';
@@ -104,15 +105,29 @@ if (kindFailures.length) {
 }
 console.log(`PASS: every action kind the simulator queues is read (${ACTION_KINDS.read.length}) or ignored with a reason (${Object.keys(ACTION_KINDS.ignored).length}) by the order reader.`);
 
-const sideSource = fs.readFileSync(path.join(RUNTIME_DIR, 'sim', 'side.ts'), 'utf8');
+const sideSource = fs.readFileSync(path.join(RUNTIME_DIR, 'sim', 'side.ts'), 'utf8').replace(/\r\n/g, '\n');
 for (const [type, classified] of Object.entries(REQUEST_FIELDS)) {
-  const body = new RegExp(`^export interface ${type} \\{\\n([\\s\\S]*?)^\\}`, 'm').exec(sideSource)?.[1];
-  assert.ok(body, `Cannot read Showdown's ${type} declaration`);
-  const fields = [...body.matchAll(/^\t(\w+)\??:/gm)].map(([, field]) => field);
+  const declarations = [...sideSource.matchAll(new RegExp(`\\binterface\\s+${type}\\b`, 'g'))];
+  assert.equal(declarations.length, 1, `Expected one Showdown declaration for ${type}`);
+  const declaration = /^interface \w+ \{\n([\s\S]*?)^\};?$/m.exec(sideSource.slice(declarations[0].index));
+  assert.ok(declaration?.index === 0, `Cannot read Showdown's ${type} declaration`);
+  const members = declaration[1].replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').split('\n');
+  const fields = members.map(line => line.trim()).filter(Boolean).map(line => {
+    const member = /^(?:readonly\s+)?(\w+)\??:\s*[^;]+;$/.exec(line);
+    assert.ok(member, `Unclassified Showdown declaration in ${type}: ${line}`);
+    return member[1];
+  });
   assert.deepEqual(fields.sort(), [...classified].sort(), `Classify every Showdown request field in ${type}`);
 }
+const union = /^export type ChoiceRequest = ([^;]+);$/m.exec(sideSource)?.[1];
+assert.deepEqual(union?.split(' | ').sort(), ['MoveRequest', 'SwitchRequest', 'TeamPreviewRequest', 'WaitRequest']);
 const chooseSource = /^\tchoose\(input: string\) \{\n([\s\S]*?)^\t\}/m.exec(sideSource)?.[1];
 assert.ok(chooseSource, "Cannot read Showdown's choice parser");
+// Check the whole reviewed body, including pre-switch aliases such as
+// testfight and nested move suffixes. A scan of only `case` would miss them.
+assert.equal(createHash('sha256').update(chooseSource).digest('hex'),
+  '8583a009c34ba8c831faa51281cbdee8b7e02a7f38555e8c0bd4a35220f726c1',
+  'Showdown changed Side.choose. Review every parser branch and alias before updating the oracle and hash.');
 const commands = [...chooseSource.matchAll(/^\t{3}case '(\w+)':/gm)].map(([, command]) => command);
 assert.deepEqual(commands.sort(), [...CHOICE_COMMANDS].sort(), 'Classify every command the Showdown choice parser accepts');
 console.log('PASS: the oracle classifies every Showdown request field and choice command.');
