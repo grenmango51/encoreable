@@ -658,7 +658,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach };
 }
 
-function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
+export function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
   const { items: allItems, validator, itemClause } = formatItems(formatid);
   const legalItems = new Map();
   const availableItems = (team, s, i) => {
