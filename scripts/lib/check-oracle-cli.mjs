@@ -16,20 +16,31 @@ import * as rebuild from './reconstruct.mjs';
 
 const require = createRequire(import.meta.url);
 const simulator = require.resolve('pokemon-showdown');
-const { Battle, BattleStream, Side, Teams } = require(simulator);
+const { Battle, BattleStream, Side, Teams, TeamValidator, toID } = require(simulator);
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const { ENCOREABLE_CLI_CHECK: scenario, ENCOREABLE_CLI_CHECK_HELPER: helper } = process.env;
 const view = 'both@spectator';
 
 async function mockAudit() {
   const formatid = 'gen9championsvgc2026regmd';
+  const closedTeam = [
+    ['Gholdengo', 'Good as Gold', 'Leftovers'],
+    ['Garchomp', 'Rough Skin', 'Rocky Helmet'],
+    ['Incineroar', 'Intimidate', 'Sitrus Berry'],
+    ['Sylveon', 'Pixilate', 'Life Orb'],
+    ['Rotom-Wash', 'Levitate', 'Choice Scarf'],
+    ['Pelipper', 'Drizzle', 'Focus Sash'],
+  ].map(([species, ability, item]) => ({ species, ability, item, nature: 'Serious', level: 50, evs: { hp: 12 }, moves: ['Protect'] }));
+  const closed = scenario === 'closed-sample';
+  if (closed) assert.equal(TeamValidator.get(formatid).validateTeam(closedTeam), null);
   const inputLog = [
     `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
-    ...[['Pikachu', 'Raichu'], ['Magikarp', 'Eevee']].map((roster, i) => {
+    ...(closed ? ['p1', 'p2'].map(side => `>player ${side} ${JSON.stringify({ name: side, team: Teams.pack(closedTeam) })}`) : []),
+    ...(closed ? [] : [['Pikachu', 'Raichu'], ['Magikarp', 'Eevee']]).map((roster, i) => {
       const team = Teams.pack(roster.map(species => ({ species, gender: 'M', nature: 'Serious', moves: ['Splash'] })));
       return `>player p${i + 1} ${JSON.stringify({ name: `Player ${i + 1}`, team })}`;
     }),
-    '>p1 team 12', '>p2 team 12',
+    ...(closed ? [] : ['>p1 team 12', '>p2 team 12']),
   ];
   const stream = new BattleStream({ keepAlive: true });
   let ch1;
@@ -50,7 +61,12 @@ async function mockAudit() {
   } });
   mock.module(import.meta.resolve('./inference/infer.mjs'), { namedExports: {
     ...inference,
-    async inferSpreads({ sets }) {
+    async inferSpreads({ sets, battleDate, known }) {
+      if (closed) {
+        assert.equal(battleDate, '2026-12-07');
+        assert.deepEqual(known, [true, false]);
+        assert(sets[1].every(set => set.boxes?.item === 'assumed'));
+      }
       if (scenario === 'sample-setup') {
         require(helper);
         throw new Error('injected sample inference failure');
@@ -184,6 +200,33 @@ if (!scenario) {
       assert.ok(read.stderr.includes(`Saved audit rejected (1 late module load): ${helper}`), read.stderr);
     }
     assert.equal(fs.readFileSync(out, 'utf8'), saved);
+  });
+
+  test('the closed joint audit saves eliminated legal whole-team witnesses', t => {
+    const { dir, helper } = scratch(t);
+    const out = join(dir, 'closed.jsonl');
+    const run = runCli([
+      'scripts/local-false.mjs', '--joint-samples', '0:3', '--sheets', 'closed',
+      '--only', 'fuzz:101', '--views', 'p2@p1/closed', '--out', out,
+    ], 'closed-sample', helper);
+    assert.equal(run.status, 0, run.stderr);
+    const rows = fs.readFileSync(out, 'utf8').trimEnd().split('\n').map(JSON.parse);
+    assert.equal(rows.length, 3);
+    for (const row of rows) {
+      assert.equal(row.usageMonth, '2026-11');
+      assert.equal(row.verdict, 'witness');
+      assert.equal(row.witnessSource, 'true-dice');
+      assert(row.removed.length > 1);
+      const team = Object.values(row.alternatives);
+      assert.equal(team.length, 6);
+      const items = team.map(set => toID(set.item)).filter(Boolean);
+      assert.equal(new Set(items).size, items.length);
+      assert(row.setupEvents + row.sampleEvents > 0);
+    }
+    const report = runCli(['scripts/local-false.mjs', '--sample-report', out]);
+    assert.equal(report.status, 0, report.stderr);
+    assert.match(report.stdout, /fuzz total  1 views, 3 drawn, 0 impossible, 3 possible/);
+    assert.match(report.stdout, /FALSE ELIMINATION sample 0/);
   });
 
   test('joint audit exits on a late rebuild and resume names and counts the saved load', t => {

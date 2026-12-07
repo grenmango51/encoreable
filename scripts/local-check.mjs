@@ -908,18 +908,11 @@ function checkBestOfUsageCut() {
   console.log('PASS: best-of-three combination preserves the published set when a closed sibling excludes its equipment.');
 }
 
-// Test format loading dynamically from the provisioned runtime
-import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (mod) => {
-  const Dex = mod.default.Dex;
-  const format = Dex.formats.get('gen9championsvgc2026regmd');
-  if (!format.exists) {
-    console.error('FAIL: Format gen9championsvgc2026regmd not found in the simulator.');
-    process.exit(1);
-  }
-  checkReseatingMoves('', Dex);
-  checkReseatingMoves(path.join('mods', format.mod), Dex.forFormat(format));
+async function checkUsageAndOracle() {
+  checkReseatingMoves('', runtimeDex);
+  checkReseatingMoves(path.join('mods', format.mod), championsDex);
   console.log('PASS: loopback configuration and format verification successful.');
-  const dex = Dex.forFormat(format);
+  const dex = championsDex;
   const assumed = { species: 'Gholdengo', boxes: { item: 'assumed' } };
   const usage = { items: { Gholdengo: { choicespecs: 0.01, choicescarf: 0.009 } } };
   assert.equal(closedUsageFor(format.id), undefined);
@@ -950,7 +943,7 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   assert(withinUsageCut(beforeAbility, dex, { ...assumed, boxes: { ability: 'assumed' } }, 'ability', 'Good as Gold'));
   const unknownFormat = closedUsageFor(format.id, '2026-05-01');
   assert.equal(unknownFormat?.format, 'gen9championsvgc2026regma');
-  assert.equal(Dex.formats.get(unknownFormat.format).exists, false);
+  assert.equal(runtimeDex.formats.get(unknownFormat.format).exists, false);
   const withUnknownLegality = { ...unknownFormat, items: usage.items };
   assert(withinUsageCut(withUnknownLegality, dex, assumed, 'item', 'Choice Scarf'));
   console.log('PASS: closed usage respects the cutoff, log evidence, date, and source format legality.');
@@ -1010,7 +1003,7 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   checkStarCutoffs();
   await checkUnshownMoveCategory(dex, format.id);
   await checkItemTransfers(dex, format.id);
-  await checkItemGains(Dex);
+  await checkItemGains(runtimeDex);
   checkIllusionItems(dex, format.id);
   checkBestOfUsageCut();
   checkOracleCheckpointKey();
@@ -1033,7 +1026,9 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   }
   console.log(`Oracle checks: ${simulatorLoadCount()} unexpected late module loads.`);
   process.exit(0);
-}).catch(err => {
+}
+
+await checkUsageAndOracle().catch(err => {
   console.error('Error running checks:', err);
   process.exit(1);
 });
