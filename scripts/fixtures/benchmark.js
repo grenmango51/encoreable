@@ -29,8 +29,9 @@ const QUICK = new Set([
   'mimic:gen9championsvgc2026regmdbo3-2723496050',
 ]);
 
+const TRANSFORM_PROBE = 'recordings/local/probes/gen9championsvgc2026regmd-901.log.json';
 const CLOSED = new Set([
-  'recordings/local/probes/gen9championsvgc2026regmd-901.log.json',
+  TRANSFORM_PROBE,
   'mimic:gen9championsvgc2026regmdbo3-2723324884',
   'mimic:gen9championsvgc2026regmdbo3-2723148976',
   'mimic:gen9championsvgc2026regmdbo3-2723572696',
@@ -41,7 +42,7 @@ const CLOSED = new Set([
 const CLOSED_QUICK = new Set(['fuzz:102 p1@p2/closed']);
 
 const RECORDINGS = [
-  'recordings/local/probes/gen9championsvgc2026regmd-901.log.json', // a Transform copy flinched with its source's unseen +1 move queued, the source Mega Evolving after the copy
+  TRANSFORM_PROBE, // a Transform copy flinched with its source's unseen +1 move queued, the source Mega Evolving after the copy
   'recordings/local/branched/gen9championsvgc2026regmb-144.log.json',
   'recordings/local/branched/gen9championsvgc2026regmb-145.log.json',
   'recordings/local/branched/gen9championsvgc2026regmb-199.log.json',
@@ -323,7 +324,8 @@ const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...PLANTED, ...S
   quick: QUICK.has(id),
   closed: CLOSED.has(id),
   // The cut is graded as of a fixed date for generated battles and scripted probes.
-  battleDate: CLOSED.has(id) ? (id.startsWith('recordings/') ? '2026-12-06' : '2026-12-07') : null,
+  battleDate: id === TRANSFORM_PROBE ? '2026-12-06'
+    : CLOSED.has(id) && /^(?:fuzz|mimic):/.test(id) ? '2026-12-07' : null,
   closedQuick: [...CLOSED_QUICK].filter(key => key.startsWith(`${id} `)).map(key => key.slice(id.length + 1)),
 }));
 

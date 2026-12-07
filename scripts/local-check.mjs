@@ -441,7 +441,8 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   const [unrevealed] = setsFromLog(log, 'p2', format.id).sets;
   assert.equal(unrevealed.boxes.item, 'assumed');
   assert(!withinUsageCut(snapshot, dex, unrevealed, 'item', ''));
-  for (const lines of [transfer, transfer.map(line => line.replace('[from] move: Trick', '[from] move: Switcheroo'))]) {
+  const switcheroo = transfer.map(line => line.replace('|Trick|', '|Switcheroo|').replace('[from] move: Trick', '[from] move: Switcheroo'));
+  for (const lines of [transfer, switcheroo]) {
     const [revealed] = setsFromLog([...log, ...lines], 'p2', format.id).sets;
     assert.equal(revealed.boxes.item, 'read');
     assert.equal(revealed.item, '');
