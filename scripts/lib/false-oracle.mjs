@@ -610,6 +610,9 @@ function saveSearchState(battle) {
   try {
     const state = battle.toJSON();
     delete state.prng;
+    // Showdown's timestamps carry no battle state, and battleLines drops them.
+    // Normalize them as the simulator does when comparing serialized battles.
+    state.log = state.log.map(line => line.startsWith('|t:|') ? '|t:|' : line);
     const requests = battle.sides.map(side => side.activeRequest);
     const teams = battle.sides.map((side, i) => {
       // The original team can still include Pokémon omitted at preview.
@@ -909,6 +912,10 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
   const legacy = () => classifyLegacy(fixture, packedTeams, observed, prune, choices);
   if (!prune) return legacy();
   const { id, channel, drawLimit: limit = 512 } = fixture;
+  const checked = result => {
+    if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') verifySearch(id, result, legacy(), 'oracle');
+    return result;
+  };
   let divergence;
   const kind = line => line?.split('|')[1];
   const recordMismatch = choices && ((index, actual) => {
@@ -921,11 +928,11 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
   let result;
   try {
     const got = play(fixture, packedTeams, { observed });
-    if (got?.length === observed.length && !disagrees(got, observed)) return { oracle: 'matched', runs: 1 };
+    if (got?.length === observed.length && !disagrees(got, observed)) return checked({ oracle: 'matched', runs: 1 });
   } catch (error) {
     if (error !== diverged) throw error;
   }
-  if (choices?.unproved) return { oracle: 'unresolved', runs: 1, reason: choices.unproved };
+  if (choices?.unproved) return checked({ oracle: 'unresolved', runs: 1, reason: choices.unproved });
   const windows = [fixture.preview || preview, ...fixture.turns];
   try {
     const { matched, limited, reasons = [], ...work } = snapshotSearch({
@@ -961,8 +968,7 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
     if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') throw new Error(`${id}: snapshot search could not restore its state`);
     return { ...legacy(), snapshotFallback: true };
   }
-  if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') verifySearch(id, result, legacy(), 'oracle');
-  return result;
+  return checked(result);
 }
 
 export function ordersAllow(orders, spreads, knowledge) {
@@ -1265,9 +1271,7 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
       const result = cache.get(key);
       if (verifyPruning && verify) {
         const reference = classify(battle, packed, observed, false);
-        if (reference.oracle !== result.oracle) {
-          throw new Error(`${id}: pruning changed ${JSON.stringify(changes)} from ${reference.oracle} to ${result.oracle}`);
-        }
+        verifySearch(`${id} without draw pruning ${JSON.stringify(changes)}`, result, reference, 'oracle');
         parity.checked++;
         parity.prunedRuns += result.runs;
         parity.unprunedRuns += reference.runs;
