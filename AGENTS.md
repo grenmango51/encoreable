@@ -127,6 +127,8 @@ ordinary sweep, charging visits and table writes to the key budget the sweep lef
 
 The fuzz audit retries unresolved kept sets with the recorded choices. The rebuilt input log
 counts as a witness only when it reproduces the observed view in a fresh simulator.
+The joint audit retries its recorded-choice rebuild at the higher attempt cap only if the
+first rebuild hits its cap and the oracle leaves the sample unresolved.
 
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot

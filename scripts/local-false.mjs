@@ -84,6 +84,7 @@ const { BATTLES } = require('./fixtures/benchmark.js');
 const ROOT = process.cwd();
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const REBUILD_ATTEMPTS = 128;
+const REBUILD_RETRY_ATTEMPTS = 512;
 const FUZZ_AUDIT_REVISION = 6;
 const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
@@ -499,24 +500,26 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
       const replay = (log, changed) => replayWithLoadCheck(() => replayPacked(log, changed), channels => !!channels && !divergenceOf(channels));
       const trueDice = await replay(inputLog, packed);
       const diff = divergenceOf(trueDice.output);
+      const tryRebuild = async maxAttempts => {
+        const built = await reconstructRecorded({
+          formatid, packedTeams: packed, observed, channel, maxAttempts,
+          recorded: { ...recorded, header: recorded.header.map(line => withPackedTeam(line, packed)) },
+        });
+        const work = { rebuildAttempts: built.attempts };
+        if (built.error) work.rebuildError = built.error;
+        else if (!built.inputLog) Object.assign(work, { rebuildStop: built.stop, rebuildLimits: built.limits });
+        if (!built.inputLog) return { work };
+        const verified = await replay(built.inputLog);
+        if (verified.matched) return { work, witnessInputLog: built.inputLog };
+        work.rebuildVerificationFailed = true;
+        return { work };
+      };
       if (trueDice.matched) {
         result = { verdict: 'witness', runs: 0, witnessSource: 'true-dice' };
       } else if (recorded) {
-        const built = await reconstructRecorded({
-          formatid, packedTeams: packed, observed, channel, maxAttempts: REBUILD_ATTEMPTS,
-          recorded: { ...recorded, header: recorded.header.map(line => withPackedTeam(line, packed)) },
-        });
-        rebuildWork = { rebuildAttempts: built.attempts };
-        if (built.error) rebuildWork.rebuildError = built.error;
-        else if (!built.inputLog) Object.assign(rebuildWork, { rebuildStop: built.stop, rebuildLimits: built.limits });
-        if (built.inputLog) {
-          const verified = await replay(built.inputLog);
-          if (verified.matched) {
-            result = { verdict: 'witness', runs: 0, witnessSource: 'rebuild', witnessInputLog: built.inputLog };
-          } else {
-            rebuildWork.rebuildVerificationFailed = true;
-          }
-        }
+        const { work, witnessInputLog } = await tryRebuild(REBUILD_ATTEMPTS);
+        rebuildWork = work;
+        if (witnessInputLog) result = { verdict: 'witness', runs: 0, witnessSource: 'rebuild', witnessInputLog };
       }
       if (!result) {
         result = replayOracle(inputLog, packed, lines, channel, nodeLimit);
@@ -536,6 +539,15 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
               return stats.length ? [{ pid, species: truth[Number(pid[1]) - 1][Number(pid.slice(3))].species, stats }] : [];
             }),
           };
+        }
+      }
+      if (result.verdict === 'unresolved'
+        && rebuildWork?.rebuildStop === `rebuild attempt limit (${REBUILD_ATTEMPTS})` && !simulatorLoadCount()) {
+        const { work, witnessInputLog } = await tryRebuild(REBUILD_RETRY_ATTEMPTS);
+        rebuildWork.rebuildRetry = work;
+        if (witnessInputLog) {
+          const { reasons, ...searchWork } = result;
+          result = { ...searchWork, verdict: 'witness', witnessSource: 'rebuild-retry', witnessInputLog };
         }
       }
     }
