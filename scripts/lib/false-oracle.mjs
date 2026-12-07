@@ -10,9 +10,9 @@ import { deserialize, serialize } from 'node:v8';
 import { battleLines, firstDivergence } from './protocol.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, choicePairs, choicePlan, choiceStateKey, diverged, jointChoices,
-  DiagnosticModuleLoad, nextChoiceWindow, playChoicePlan, replayInputChannels, replayWithLoadCheck, simulatorAuditIdentity,
+  DiagnosticModuleLoad, nextChoiceWindow, playChoicePlan, replayWithLoadCheck, simulatorAuditIdentity,
   simulatorLoadCount, simulatorLoadReport, startSimulatorAudit, unknownChoice, verifyChoiceWindow,
-  withInjectedSimulatorLoad, withSimulatorDiagnostic,
+  verifyRebuiltWitness, withInjectedSimulatorLoad, withSimulatorDiagnostic,
 } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
@@ -2279,15 +2279,9 @@ async function probeFuzzFixture(fixture, prefixes = null) {
         const recorded = { header: fixtureHeader(fixture, candidateTeams), turns: recordedTurns };
         const built = await reconstructRecorded({ formatid, packedTeams: candidateTeams, observed, channel, recorded, maxAttempts: 32 });
         rebuild.attempts += built.attempts;
-        if (built.inputLog) {
-          const replay = await replayWithLoadCheck(
-            () => replayInputChannels(built.inputLog, [channel]),
-            views => !!views && !fuzzDivergence(observed, battleLines(views[channel], { keepPlayerMetadata: true })),
-          );
-          if (replay.matched) {
-            rebuild.witnesses++;
-            result = { oracle: 'matched', runs: search.runs };
-          }
+        if (built.inputLog && await verifyRebuiltWitness(built.inputLog, observed, channel)) {
+          rebuild.witnesses++;
+          result = { oracle: 'matched', runs: search.runs };
         }
       }
       if (result.oracle !== 'matched' && kept && !inf.complete) {

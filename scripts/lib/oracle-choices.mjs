@@ -4,7 +4,7 @@ import { createRequire, registerHooks } from 'node:module';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { battleLines } from './protocol.mjs';
+import { battleLines, firstDivergence } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Dex } = require('pokemon-showdown');
@@ -169,6 +169,14 @@ export async function replayInputChannels(inputLog, channels = [-1, 0, 1, 2]) {
     stream.destroy?.();
     await Promise.race([drain, Promise.resolve()]);
   }
+}
+
+export async function verifyRebuiltWitness(inputLog, observed, channel) {
+  const replay = await replayWithLoadCheck(
+    () => replayInputChannels(inputLog, [channel]),
+    views => !!views && !firstDivergence(observed, battleLines(views[channel], { keepPlayerMetadata: true })),
+  );
+  return replay.matched;
 }
 
 export const diverged = Symbol('immutable protocol differs');
