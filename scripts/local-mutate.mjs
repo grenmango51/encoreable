@@ -18,12 +18,16 @@
  *   npm run mutate -- --list                                   how many mutants each file gives, and a sample
  *   npm run mutate -- --sample 300 --shard 3/27 --out <file>   screen one share of a 300-mutant sample
  *   npm run mutate -- --merge <file>...                        the shares together: caught, missed, and how
+ *   node scripts/local-mutate.mjs --queue-units --sample 270 --seed 3
+ *                                                           write units for audit.sh on the same commit
+ *   node scripts/local-mutate.mjs --merge-queue <run-dir>     report a finished background mutation run
  *   npm run mutate -- --only <mutant>                          screen that one mutant
  *   npm run mutate -- --hunt <mutant> --seeds 1001-1030        battles beyond the benchmark that catch it
  *   npm run mutate -- --hunt real --seeds 1001-1030            the real code's grades of them, kept for every hunt
  *
  * Flags: --sample <n> --seed <s> --only <id> --shard <i>/<n> --out <file> --threads <n>
  *        --views <v>[,<v>...] --timeout <minutes> --merge <file>... --hunt <id> --seeds <a>-<b>
+ *        --queue-units --merge-queue <run-dir> --queue-unit <id> (used by the background worker)
  *
  * A mutant's id is `<file>:<line>:<column>:<kind>`. Each runs in a copy of
  * `scripts/` under the system's temporary directory, beside links to the rest
@@ -182,8 +186,8 @@ function sample(n, seed) {
  * A checkout with one mutant in it: `scripts/` copied with the change, every
  * other entry a link to this checkout's own.
  */
-function checkoutWith(m) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-mutant-'));
+function checkoutWith(m, scratch = os.tmpdir()) {
+  const dir = fs.mkdtempSync(path.join(scratch, 'encoreable-mutant-'));
   for (const entry of fs.readdirSync(ROOT)) {
     if (entry === 'scripts' || entry === '.cache') continue;
     fs.symlinkSync(path.join(ROOT, entry), path.join(dir, entry));
@@ -194,13 +198,18 @@ function checkoutWith(m) {
 }
 
 /** `npm run score` with these arguments in a checkout, cut off after `minutes`. */
-function score(dir, args, minutes) {
+function score(dir, args, minutes, detached = true) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['scripts/local-score.mjs', ...args], { cwd: dir, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, ['scripts/local-score.mjs', ...args], { cwd: dir, detached, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', () => {});
-    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }, minutes * 60000);
+    const timer = setTimeout(() => {
+      if (detached) {
+        try { process.kill(-child.pid, 'SIGKILL'); return; } catch { /* the group is gone or unavailable */ }
+      }
+      child.kill('SIGKILL');
+    }, minutes * 60000);
     child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout }); });
   });
 }
@@ -208,12 +217,14 @@ function score(dir, args, minutes) {
 // ------------------------------------------------------------------ screen
 
 /** One mutant against the quick slice: caught, how, or missed. */
-async function screen(m, { threads, views, minutes }) {
-  const dir = checkoutWith(m);
+async function screen(m, { threads, views, minutes, scratch }) {
+  const dir = checkoutWith(m, scratch);
   const started = Date.now();
   try {
     const out = path.join(dir, 'mutant-run.json');
-    const res = await score(dir, ['--tier', 'quick', '--views', views, '--threads', String(threads), '--out', out], minutes);
+    // A background unit is preempted by killing its process group. Its score
+    // must stay in that group and its checkout in the queue's scratch space.
+    const res = await score(dir, ['--tier', 'quick', '--views', views, '--threads', String(threads), '--out', out], minutes, !scratch);
     const seconds = Math.round((Date.now() - started) / 1000);
     if (res.signal) return { ...m, caught: 'hang', seconds };
     const lines = res.stdout.split('\n');
@@ -311,12 +322,65 @@ function report(results) {
   for (const r of missed) console.log(`  ${r.id}\n      ${line(r)}`);
 }
 
+const shellArg = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
+const unitPrefix = id => `node scripts/local-mutate.mjs --queue-unit ${shellArg(id)} `;
+
+function queuedResults(dir) {
+  const read = name => fs.readFileSync(path.join(dir, name), 'utf8');
+  const spec = JSON.parse(read('spec.json'));
+  const done = JSON.parse(read('done'));
+  if (done.why || done.crashed) throw new Error(`queue run did not finish cleanly (${done.why || `${done.crashed} crashed`})`);
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim();
+  if (!head || !/^[0-9a-f]{12,40}$/.test(spec.commit) || !head.startsWith(spec.commit)) {
+    throw new Error(`report the queue run from its own commit (${spec.commit})`);
+  }
+  const rows = read('records.jsonl').trimEnd().split('\n').map(line => JSON.parse(line));
+  const byUnit = new Map(rows.map(row => [row.unit, row]));
+  if (byUnit.size !== rows.length || rows.length !== spec.cases.length) throw new Error('incomplete or duplicate mutation queue results');
+  return spec.cases.map(({ unit, command }) => {
+    const row = byUnit.get(unit);
+    const result = row?.records?.[0];
+    if (row?.result === 'CRASH' || row?.records?.length !== 1 || typeof result?.id !== 'string' ||
+        !command.startsWith(unitPrefix(result.id))) {
+      throw new Error(`invalid mutation result for queue unit ${unit}`);
+    }
+    return result;
+  });
+}
+
 // ------------------------------------------------------------------ main
 
 async function main() {
   const threads = Number(opt('threads', String(Math.max(1, os.availableParallelism() - 1))));
   const views = opt('views', VIEWS);
   const minutes = Number(opt('timeout', '20'));
+  if (process.argv.includes('--queue-units')) {
+    const size = Number(opt('sample', '100'));
+    if (!Number.isSafeInteger(size) || size < 1 || !Number.isFinite(minutes) || minutes <= 0) {
+      throw new Error('--queue-units needs a positive whole sample size and a positive timeout');
+    }
+    if (/[\r\n]/.test(views)) throw new Error('--queue-units needs the views on one line');
+    const picked = sample(size, opt('seed', '1'));
+    if (!picked.length) throw new Error('no mutants to queue');
+    for (const { id } of picked) console.log(`${unitPrefix(id)}--views ${shellArg(views)} --timeout ${shellArg(minutes)}`);
+    return;
+  }
+  if (process.argv.includes('--queue-unit')) {
+    const output = process.env.ENCOREABLE_OUT;
+    if (!output) throw new Error('--queue-unit needs the background queue’s ENCOREABLE_OUT');
+    const id = opt('queue-unit');
+    const mutant = allMutants().find(m => m.id === id);
+    if (!mutant) throw new Error(`no mutant ${id}`);
+    const result = await screen(mutant, { threads: 1, views, minutes, scratch: path.dirname(path.resolve(output)) });
+    fs.writeFileSync(output, JSON.stringify(result) + '\n');
+    return;
+  }
+  if (process.argv.includes('--merge-queue')) {
+    const dir = opt('merge-queue');
+    if (!dir) throw new Error('--merge-queue needs a background run directory');
+    report(queuedResults(dir));
+    return;
+  }
   if (process.argv.includes('--list')) {
     const all = allMutants();
     for (const file of TARGETS) console.log(`${file}: ${all.filter(m => m.file === file).length} mutants`);
