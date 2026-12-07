@@ -45,7 +45,8 @@
  * --out appends one JSON line per sample. --resume reuses the newest row
  * with the current revision, simulator fingerprint, preview mode, verifier settings and node limit.
  * --sample-report pools the newest fingerprinted revision of each sample when
- * the audit identities match. Rows without a fingerprint are counted separately.
+ * the audit identities match. Rows without a fingerprint and late-load retries
+ * are counted separately.
  * --shard i/n partitions sample units. --sample-report reads and pools JSONL.
  *
  * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
@@ -579,12 +580,13 @@ function fuzzOutcome(rows) {
   return 'clean';
 }
 
-function printChoiceVerification(checks) {
+function printChoiceVerification(checks, scope = '') {
   const result = summarizeChoiceVerification(checks);
   if (!result) return;
   const { status, passed, incomplete, windows, trials, reasons } = result;
+  const label = scope ? `Choice verification (${scope})` : 'Choice verification';
   const why = reasons.length ? ` (${reasons.join(', ')})` : '';
-  console.log(`Choice verification ${status}, ${passed} passed, ${incomplete} incomplete, ${windows} requests, ${trials} trials${why}`);
+  console.log(`${label} ${status}, ${passed} passed, ${incomplete} incomplete, ${windows} requests, ${trials} trials${why}`);
   if (incomplete && process.env.ENCOREABLE_VERIFY_CHOICES === '1') process.exitCode ||= 2;
 }
 
@@ -748,18 +750,20 @@ function upper95(excluded, resolved, alpha = 0.05) {
 
 function reportSamples(samples) {
   const rows = new Map();
-  const unknown = { witness: 0, excluded: 0, unresolved: 0 };
+  const unknown = [];
+  const lateLoads = [];
+  const ordinary = [];
   for (const row of samples) {
-    if (!row.simulatorFingerprint) {
-      unknown[row.verdict]++;
-      continue;
-    }
+    if (!row.simulatorFingerprint) unknown.push(row);
+    else if (row.previewMode === 'full-after-late-load') lateLoads.push(row);
+    else ordinary.push(row);
+  }
+  for (const row of ordinary) {
     const key = sampleKey(row);
     const previous = rows.get(key);
     if (!previous || previous.auditRevision < row.auditRevision) rows.set(key, row);
   }
-  for (const row of samples) {
-    if (!row.simulatorFingerprint) continue;
+  for (const row of ordinary) {
     const key = sampleKey(row);
     const previous = rows.get(key);
     if (previous.auditRevision !== row.auditRevision) continue;
@@ -781,7 +785,7 @@ function reportSamples(samples) {
     groups.get(key).push(row);
   }
   const percent = (n, d) => d ? `${(100 * n / d).toFixed(2)}%` : 'n/a';
-  const print = (name, batch) => {
+  const print = (name, batch, pooled = true) => {
     const counts = { witness: 0, excluded: 0, unresolved: 0 };
     const reasons = new Map();
     let proposals = 0;
@@ -796,10 +800,15 @@ function reportSamples(samples) {
       seconds += row.seconds;
       for (const reason of row.reasons || []) reasons.set(reason, (reasons.get(reason) || 0) + 1);
     }
+    const verdicts = `${counts.witness} witnesses, ${counts.excluded} excluded, ${counts.unresolved} unresolved`;
+    if (!pooled) {
+      console.log(`${name}  ${verdicts}`);
+      return;
+    }
     const resolved = counts.witness + counts.excluded;
     const n = batch.length;
     const upper = upper95(counts.excluded, resolved);
-    console.log(`${name}  ${counts.witness} witnesses, ${counts.excluded} excluded, ${counts.unresolved} unresolved (${percent(counts.unresolved, n)})  `
+    console.log(`${name}  ${verdicts} (${percent(counts.unresolved, n)})  `
       + `joint rejection ${rejected}/${proposals} (${percent(rejected, proposals)})  `
       + `excluded among resolved ${percent(counts.excluded, resolved)}, one-sided 95% CP upper ${upper === null ? 'n/a' : percent(Math.ceil(upper * 10_000), 10_000)}  `
       + `${n ? (nodes / n).toFixed(1) : 0} nodes/sample, ${(n ? seconds / n : 0).toFixed(3)}s/sample after inference`);
@@ -813,10 +822,12 @@ function reportSamples(samples) {
     }
   }
   if (rows.size) print('Total', [...rows.values()]);
-  if (unknown.witness || unknown.excluded || unknown.unresolved) {
-    console.log(`Rows without a simulator fingerprint  ${unknown.witness} witnesses, ${unknown.excluded} excluded, ${unknown.unresolved} unresolved`);
-  }
   printChoiceVerification([...rows.values()].map(row => row.choiceVerification));
+  for (const [name, batch] of [['Rows without a simulator fingerprint', unknown], ['Rows after a late module load', lateLoads]]) {
+    if (!batch.length) continue;
+    print(name, batch, false);
+    printChoiceVerification(batch.map(row => row.choiceVerification), name.toLowerCase());
+  }
   if (groups.size > 1) {
     // Pooled counts weight a case by how many of its samples resolved, so the
     // pooled bound above is descriptive only. The rate averaged over cases and
