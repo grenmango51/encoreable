@@ -19,7 +19,7 @@
 
 import { count } from './census.mjs';
 import {
-  BUDGET, FLAT, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, containsSpread, keyOf, newTie, pairName, speedOrderKey, tieWords, tighten,
+  BUDGET, FLAT, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, containsSpread, keyOf, newTie, pairName, speedOrderKey, tieWords, tighten,
 } from './knowledge.mjs';
 
 const bit = (row, v, at = 0) => ((row[at + (v >>> 5)] >>> (v & 31)) & 1) === 1;
@@ -1663,6 +1663,13 @@ export function applyStar(kn, spokes, work) {
     work.phase = 'focal projection';
     focal = projectionOf(a, support, work);
   }
+  if (focal) {
+    // A new key tie allocates a row for every key, including dead keys.
+    // Updating an existing tie only needs the visits reserved above.
+    const newTies = FLAT.filter((stat, i) => focal.keyTies[i] && !kn.ties?.[stat]).length;
+    work.phase = 'focal key tie allocation';
+    if (!spendStar(work, 'keys', newTies * KEYS)) focal = null;
+  }
   if (!focal) {
     // A fully checked group with no support has no completion in the star.
     // An unchecked group can still supply any flat value or partner witness.
@@ -1741,7 +1748,9 @@ function applyStars(neighbors, throughFor) {
     if (work.capped) {
       count('joint stars capped');
       count(`joint stars capped (${work.capped})`);
-      if (work.capped === 'flat' || work.capped === 'classes') count(`joint stars capped (${work.capped} ${work.phase})`);
+      if (work.capped === 'flat' || work.capped === 'classes' || work.capped === 'keys') {
+        count(`joint stars capped (${work.capped} ${work.phase})`);
+      }
       if (cut) {
         count('joint stars capped with focal cuts');
         count('joint star focal cuts before a cap', cut);

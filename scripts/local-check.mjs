@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, indexJoints } from './lib/inference/joints.mjs';
-import { aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie } from './lib/inference/knowledge.mjs';
+import { KEYS, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { battleLines } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
@@ -159,7 +159,7 @@ function checkStarCutoffs() {
     const work = { star: true, keys: 10_000, classes, flat: 10_000, planes: 100, profiles: 100, 'speed tests': 0, ...limits };
     applyStar(focal, arms, work);
     const keys = [focal, ...arms.map(arm => arm.partner)].map(kn => aliveOf(kn.keys));
-    return { work, keys, focalAttack: aliveOf(focal.dom.atk) };
+    return { work, keys, focalAttack: aliveOf(focal.dom.atk), attackTie: focal.ties.atk };
   };
 
   const input = [focalKeys, partnerKeys, partnerKeys];
@@ -197,7 +197,26 @@ function checkStarCutoffs() {
       }
     }
   }
-  console.log('PASS: damage-star cutoffs preserve all keys supported by the full scan in either group order.');
+
+  // Both surviving keys allow Attack, but each requires a different value.
+  const tieOrder = [[1, 2], [1, 1], [2, 2]];
+  const keyVisits = 2 * focalKeys.length + 2 * partnerKeys.length;
+  const tied = run(tieOrder, { keys: keyVisits + KEYS });
+  assert.equal(tied.work.capped, undefined);
+  assert.equal(tied.work.keys, 0);
+  assert.deepEqual(tied.keys, [focalKeys.slice(1), partnerKeys, partnerKeys]);
+  assert.deepEqual(tied.focalAttack, [1, 2]);
+  const attackByKey = tied.keys[0].map(k => tied.focalAttack.filter(attack => tieHas(tied.attackTie, k, attack)));
+  assert.deepEqual(attackByKey, [[1], [2]]);
+
+  const allocation = run(tieOrder, { keys: keyVisits + KEYS - 1 });
+  assert.equal(allocation.work.capped, 'keys');
+  assert.equal(allocation.work.phase, 'focal key tie allocation');
+  assert.equal(allocation.work.keys, KEYS - 1);
+  assert.deepEqual(allocation.keys, tied.keys);
+  assert.deepEqual(allocation.focalAttack, [1, 2]);
+  assert.equal(allocation.attackTie, undefined);
+  console.log('PASS: damage-star cutoffs preserve full-scan keys, including when a key tie cannot be allocated.');
 }
 
 // Two spreads can deal the same damage while choosing different categories.
