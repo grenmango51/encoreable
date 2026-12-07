@@ -54,12 +54,16 @@ export function maskTimestamps(lines) {
   return lines.map(line => line.startsWith(prefix) ? prefix : line);
 }
 
-/** The battle-mechanics lines of a log, with room-level noise removed. */
-export function battleLines(log) {
+/**
+ * The battle-mechanics lines of a log. The room also emits player metadata on
+ * joins and leaves. Only the score baseline's existing hash needs those lines.
+ */
+export function battleLines(log, { keepPlayerMetadata = false } = {}) {
   const lines = Array.isArray(log) ? log : String(log).split('\n');
   return lines.filter((line) => {
     if (!line.startsWith('|') || RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line)) return false;
-    return !ROOM_ONLY.has(line.split('|')[1]);
+    const kind = line.split('|')[1];
+    return kind === 'player' ? keepPlayerMetadata : !ROOM_ONLY.has(kind);
   }).map((line) => {
     // the server appends a rating field to |player| that the sim does not
     if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');

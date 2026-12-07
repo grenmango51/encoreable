@@ -104,9 +104,10 @@ async function mockAudit() {
       const exclusions = [];
       if (scenario === 'cached-exclusion') {
         const cache = new Map();
-        const actual = battleLines(ch1);
-        const impossible = actual.slice();
-        impossible[impossible.findIndex(line => line.startsWith('|player|p1|'))] = '|player|p1|Other';
+        const impossible = battleLines(ch1);
+        const gametype = impossible.indexOf('|gametype|doubles');
+        assert.ok(gametype >= 0);
+        impossible[gametype] = '|gametype|singles';
         const probe = key => oracle.cachedFixtureVerdict(cache, key, () => {
           if (key === 'load') require(helper);
           const trial = oracle.replayOracle(inputLog, [], impossible, 1);
