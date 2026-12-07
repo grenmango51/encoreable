@@ -1,3 +1,5 @@
+import benchmark from '../fixtures/benchmark.js';
+
 export const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
   'p1@p2': { infer: ['p1'], channel: 2 },
@@ -8,3 +10,25 @@ export const VIEWS = {
   'p2@p1/closed': { infer: ['p2'], channel: 1, closed: true },
   'p1@p2/closed': { infer: ['p1'], channel: 2, closed: true },
 };
+
+export function benchmarkCases({ tier, only, views }) {
+  const { BATTLES } = benchmark;
+  const picked = views.length < Object.keys(VIEWS).length;
+  const battles = BATTLES.filter(b => (only ? only.includes(b.id) : tier !== 'quick' || b.quick));
+  // Any fuzz number plays a battle, so one outside the list can be graded too:
+  // it has no baseline to compare with (`npm run mutate -- --hunt`).
+  for (const id of only || []) {
+    if (battles.some(b => b.id === id)) continue;
+    if (/^fuzz:\d+$/.test(id)) battles.push({ id });
+    else throw new Error(`${id} is not in the benchmark list`);
+  }
+  // The fast tier: every battle from both players' views only. The
+  // spectator's cases are nine tenths of the full tier's work and its longest
+  // ones take hours, while a player's view takes minutes and shows most of
+  // what a change breaks; the full tier still grades everything before a
+  // merge.
+  const shown = (b, view) => (VIEWS[view].closed
+    ? (tier === 'quick' && !only ? (b.closedQuick || []).includes(view) : b.closed || (picked && !!only))
+    : tier !== 'fast' || only || VIEWS[view].infer.length === 1);
+  return battles.flatMap(b => views.filter(view => shown(b, view)).map(view => ({ id: b.id, view })));
+}

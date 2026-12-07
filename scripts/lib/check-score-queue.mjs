@@ -305,4 +305,47 @@ if (process.argv[2] === 'guard-parent') {
     noBaseline[0].records[0].passed = false;
     assert.match(merge(noBaseline).stderr, /no successful unmutated score/);
   });
+
+  test('a queued hunt rejects missing or partial reports and keeps complete nonzero grades', t => {
+    const q = sandbox(t);
+    const inference = path.join(q.root, 'scripts', 'lib', 'inference');
+    fs.mkdirSync(inference, { recursive: true });
+    for (const name of ['evidence', 'knowledge', 'speed', 'infer']) {
+      fs.writeFileSync(path.join(inference, name + '.mjs'), 'export const check = x => x < 3 || x >= 5;\n');
+    }
+    const real = { id: 'fuzz:1001', view: 'p2@p1', result: 'PASS' };
+    const cached = path.join(q.root, '.cache', 'mutate');
+    fs.mkdirSync(cached, { recursive: true });
+    fs.writeFileSync(path.join(cached, 'real-1001-1001-p2@p1.json'), JSON.stringify({ records: [real] }));
+    fs.writeFileSync(path.join(q.root, 'scripts', 'local-score.mjs'), `
+      import fs from 'node:fs';
+      if (process.env.MOCK_HUNT === 'timeout') {
+        setInterval(() => {}, 1000);
+      } else {
+        const out = process.argv[process.argv.indexOf('--out') + 1];
+        const records = process.env.MOCK_HUNT === 'partial' ? [] : [${JSON.stringify({ ...real, result: 'REMOVED' })}];
+        fs.writeFileSync(out, JSON.stringify({ records }));
+        process.exitCode = 1;
+      }
+    `);
+    const id = execFileSync(process.execPath, [mutate, '--list', '--sample', '1'], { cwd: q.root, encoding: 'utf8' })
+      .trimEnd().split('\n').at(-1).trim();
+    const output = path.join(q.root, 'result.jsonl');
+    const hunt = (mode, timeout) => spawnSync(process.execPath,
+      [mutate, '--queue-hunt', '--hunt', id, '--seeds', '1001-1001', '--views', 'p2@p1', '--timeout', timeout],
+      { cwd: q.root, encoding: 'utf8', env: { ...process.env, MOCK_HUNT: mode, ENCOREABLE_OUT: output } });
+    for (const [mode, timeout, message] of [
+      ['timeout', '0.01', /hunt score did not finish/],
+      ['partial', '0.1', /incomplete hunt report/],
+    ]) {
+      const failed = hunt(mode, timeout);
+      assert.equal(failed.status, 1);
+      assert.match(failed.stderr, message);
+      assert.equal(fs.existsSync(output), false);
+    }
+    const succeeded = hunt('complete', '0.1');
+    assert.equal(succeeded.status, 0, succeeded.stderr);
+    assert.deepEqual(JSON.parse(read(output)).caught,
+      [{ battle: real.id, view: real.view, why: 'removed a real spread' }]);
+  });
 }

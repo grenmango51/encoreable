@@ -106,7 +106,7 @@ import { fileURLToPath } from 'url';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines } from './lib/protocol.mjs';
-import { VIEWS } from './lib/score-views.mjs';
+import { benchmarkCases, VIEWS } from './lib/score-views.mjs';
 import { loadSource, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
@@ -547,23 +547,7 @@ function casesOf({ tier, only, views, mimicDir = null }) {
     }
     return ids.flatMap(id => views.filter(view => picked || !VIEWS[view].closed).map(view => ({ id, view })));
   }
-  const battles = BATTLES.filter(b => (only ? only.includes(b.id) : tier !== 'quick' || b.quick));
-  // Any fuzz number plays a battle, so one outside the list can be graded too:
-  // it has no baseline to compare with (`npm run mutate -- --hunt`).
-  for (const id of only || []) {
-    if (battles.some(b => b.id === id)) continue;
-    if (/^fuzz:\d+$/.test(id)) battles.push({ id });
-    else throw new Error(`${id} is not in the benchmark list`);
-  }
-  // The fast tier: every battle from both players' views only. The
-  // spectator's cases are nine tenths of the full tier's work and its longest
-  // ones take hours, while a player's view takes minutes and shows most of
-  // what a change breaks; the full tier still grades everything before a
-  // merge.
-  const shown = (b, view) => (VIEWS[view].closed
-    ? (tier === 'quick' && !only ? (b.closedQuick || []).includes(view) : b.closed || (picked && !!only))
-    : tier !== 'fast' || only || VIEWS[view].infer.length === 1);
-  return battles.flatMap(b => views.filter(view => shown(b, view)).map(view => ({ id: b.id, view })));
+  return benchmarkCases({ tier, only, views });
 }
 
 /**

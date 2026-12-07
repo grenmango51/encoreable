@@ -42,7 +42,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawn, spawnSync } from 'child_process';
-import { VIEWS as SCORE_VIEWS } from './lib/score-views.mjs';
+import { benchmarkCases, VIEWS as SCORE_VIEWS } from './lib/score-views.mjs';
 
 const ROOT = process.cwd();
 const TARGETS = [
@@ -273,29 +273,50 @@ async function hunt(id, { seeds, threads, views, minutes, scratch }) {
   const m = id === 'real' ? null : allMutants().find(x => x.id === id);
   if (m === undefined) throw new Error(`no mutant ${id}`);
   const [a, b] = seeds.split('-').map(Number);
-  const only = Array.from({ length: b - a + 1 }, (_, k) => `fuzz:${a + k}`).join(',');
-  const args = out => ['--only', only, '--views', views, '--threads', String(threads), '--out', out];
+  const only = Array.from({ length: b - a + 1 }, (_, k) => `fuzz:${a + k}`);
+  const keyOf = ({ id, view }) => `${id} ${view}`;
+  const expected = new Set(benchmarkCases({ tier: 'quick', only, views: [...new Set(views.split(','))] }).map(keyOf));
+  const read = file => {
+    const { records } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(records) || !expected.size || records.length !== expected.size ||
+        new Set(records.map(keyOf)).size !== expected.size ||
+        records.some(record => !expected.has(keyOf(record)) || !Object.hasOwn(RANK, record.result))) {
+      throw new Error(`incomplete hunt report: ${file}`);
+    }
+    return records;
+  };
+  const grade = async (dir, out) => {
+    const args = ['--only', only.join(','), '--views', views, '--threads', String(threads), '--out', out];
+    const result = await score(dir, args, minutes, !scratch);
+    // A completed comparison can report worse results and exit nonzero.
+    // A timed-out process or an incomplete file supplies no hunt result.
+    if (result.signal || !fs.existsSync(out)) throw new Error(`hunt score did not finish (${result.signal || result.code})`);
+    return read(out);
+  };
   const realDir = checkoutWith(null, scratch);
   const mutDir = m ? checkoutWith(m, scratch) : null;
   try {
     // The real code's grades of these battles are the same for every mutant:
     // played once and kept beside the checkout, shared by every host.
     const cached = path.join(ROOT, '.cache', 'mutate', `real-${a}-${b}-${views.replace(/[^\w@,-]/g, '')}.json`);
-    if (!fs.existsSync(cached)) {
+    let real;
+    try { real = read(cached); } catch { /* a missing or incomplete cache needs a fresh grade */ }
+    if (!real) {
       console.error(`grading fuzz ${a}-${b} (${views}) with the real code`);
-      await score(realDir, args(path.join(realDir, 'real.json')), minutes, !scratch);
+      const out = path.join(realDir, 'real.json');
+      real = await grade(realDir, out);
       fs.mkdirSync(path.dirname(cached), { recursive: true });
-      fs.copyFileSync(path.join(realDir, 'real.json'), `${cached}.${process.pid}`);
-      fs.renameSync(`${cached}.${process.pid}`, cached);
+      const pending = `${cached}.${os.hostname()}.${process.pid}`;
+      fs.copyFileSync(out, pending);
+      fs.renameSync(pending, cached);
     }
     if (!m) return null;
     console.error(`hunting ${id} on fuzz ${a}-${b}, views ${views}`);
-    await score(mutDir, args(path.join(mutDir, 'mutant.json')), minutes, !scratch);
-    const read = f => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')).records : []);
-    const real = new Map(read(cached).map(r => [`${r.id} ${r.view}`, r]));
+    const mutant = await grade(mutDir, path.join(mutDir, 'mutant.json'));
+    const baseline = new Map(real.map(r => [keyOf(r), r]));
     const caught = [];
-    for (const r of read(path.join(mutDir, 'mutant.json'))) {
-      const base = real.get(`${r.id} ${r.view}`);
+    for (const r of mutant) {
+      const base = baseline.get(keyOf(r));
       const why = base && base.result !== 'REMOVED' && worseThan(r, base);
       if (why) caught.push({ battle: r.id, view: r.view, why });
     }
