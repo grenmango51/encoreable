@@ -16,7 +16,7 @@
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   ENCOREABLE_VERIFY_ORACLE=1 compares snapshot search with replay from the start.
  *   ENCOREABLE_VERIFY_CHOICES=1 checks each side's accepted choices before Showdown commits the turn.
- *   ENCOREABLE_VERIFY_CHOICES_LIMIT caps parser trials per request (default 200000).
+ *   ENCOREABLE_VERIFY_CHOICES_LIMIT caps parser and preview trials per request (default 200000).
  *   Incomplete choice verification is saved separately and exits with status 2 if there was no failure.
  *   npm run false -- --oracle --fuzz 1-300 --turns 1 --shard 0/8 --out <file>
  *                                        enumerate short Reg M-D games from all three views
@@ -499,9 +499,10 @@ function fuzzOutcome(rows) {
 function printChoiceVerification(checks) {
   const result = summarizeChoiceVerification(checks);
   if (!result) return;
-  const { status, verified, unverified, different, trials, reasons } = result;
+  const { status, verified, unverified, different, trials, reasons, previewRequests, previewRequestsWithNewOutcomes } = result;
   const why = reasons.length ? ` (${reasons.join(', ')})` : '';
-  console.log(`Choice verification ${status}, ${verified} verified, ${unverified} unverified, ${different} different, ${trials} parser trials${why}`);
+  console.log(`Choice verification ${status}, ${verified} verified, ${unverified} unverified, ${different} different, ${trials} trials${why}`);
+  if (previewRequests) console.log(`Preview composites reached new outcomes in ${previewRequestsWithNewOutcomes} of ${previewRequests} requests`);
   if (different) process.exitCode = 1;
   else if (status === 'incomplete' && process.env.ENCOREABLE_VERIFY_CHOICES === '1') process.exitCode ||= 2;
 }
@@ -509,8 +510,9 @@ function printChoiceVerification(checks) {
 function printChoiceRequests(label, check) {
   for (const { request, turn, kind, at, sides, changes } of check?.requests || []) {
     const source = changes ? ` candidate ${JSON.stringify(changes)}` : '';
-    const result = sides.map(({ side, status, reason, missing }) => `${side} ${status}`
-      + (reason ? ` (${reason})` : '') + (missing ? ` missing ${JSON.stringify(missing)}` : ''));
+    const result = sides.map(({ side, status, reason, missing, preview }) => `${side} ${status}`
+      + (reason ? ` (${reason})` : '') + (missing ? ` missing ${JSON.stringify(missing)}` : '')
+      + (preview?.newOutcomes.length ? ` new preview outcomes ${JSON.stringify(preview.newOutcomes)}` : ''));
     console.log(`${label}${source} request ${request}, turn ${turn} ${kind}, protocol line ${at + 1}: ${result.join(', ')}`);
   }
 }
@@ -671,6 +673,13 @@ function upper95(excluded, resolved, alpha = 0.05) {
   return high;
 }
 
+function sampleVerificationSettings(row) {
+  const limit = row.verification?.choiceLimit ?? null;
+  const version = row.verification?.choiceVersion ?? row.choiceVerification?.version
+    ?? (limit !== null || row.choiceVerification ? 0 : null);
+  return JSON.stringify([row.verification?.oracle ?? false, limit, version]);
+}
+
 function reportSamples(samples) {
   const rows = new Map();
   for (const row of samples) {
@@ -683,11 +692,17 @@ function reportSamples(samples) {
       const currentVersion = row.verification?.choiceVersion ?? 0;
       const previousVersion = previous.verification?.choiceVersion ?? 0;
       if (currentVersion < previousVersion) continue;
-      if (currentVersion === previousVersion && previous.verdict !== row.verdict) {
-        throw new Error(`${key}: conflicting results for the same sample`);
+      if (currentVersion === previousVersion) {
+        if (sampleVerificationSettings(previous) !== sampleVerificationSettings(row)) {
+          throw new Error(`${key}: mixed verifier settings for the same sample`);
+        }
+        if (previous.verdict !== row.verdict) throw new Error(`${key}: conflicting results for the same sample`);
       }
     }
     rows.set(key, row);
+  }
+  if (new Set([...rows.values()].map(sampleVerificationSettings)).size > 1) {
+    throw new Error('--sample-report requires matching choice verifier versions, trial limits and oracle parity settings for a pooled bound');
   }
   const groups = new Map();
   for (const row of rows.values()) {

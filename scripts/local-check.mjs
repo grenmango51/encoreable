@@ -4,13 +4,13 @@ import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
-import { checkOracleReferenceText, checkOracleRestore, summarizeChoiceVerification } from './lib/false-oracle.mjs';
+import { checkOracleReferenceText, checkOracleRestore, replayOracle, summarizeChoiceVerification } from './lib/false-oracle.mjs';
 import { execFileSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
-import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, verifySideChoices } from './lib/oracle-choices.mjs';
+import { applyJointChoice, channelLines, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, verifySideChoices } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
@@ -118,6 +118,7 @@ console.log(`PASS: every action kind the simulator queues is read (${ACTION_KIND
 const oracleSources = {
   'sim/side.ts': '56c7a29703644d080e25267a71e75a926dc63259138d9484d99385e9865f3b72',
   'sim/battle.ts': '216f99eed18a8110091a27eb32be82d2d303d90caa79280a3a6d4ac0fca43bd8',
+  'sim/battle-queue.ts': '029c257b2a8ef4ada6c96d63319b4d2290ad3f6b4ee168b18c232e4d05b98b87',
   'sim/pokemon.ts': '7aae6101de77719af63aff8d1afab3a9bed91a6496190c164a992d88efb84f21',
   'sim/battle-actions.ts': 'b9ccc12accdaa1189dcfdd6807c8d4a955756d46f8299ac9b0ab08edb38f7236',
   'sim/global-types.ts': 'b7a6d28af138023ed5dff3154b7e97ee8ab2645014857ebdfca859b65a4af4f5',
@@ -203,7 +204,7 @@ function checkChoiceOmission() {
   try {
     assert.ok(battle.p1.activeRequest?.teamPreview);
     const fork = () => {
-      const trial = Battle.fromJSON(battle.toJSON());
+      const trial = Battle.fromJSON(JSON.stringify(battle.toJSON()));
       trial.restart(() => {});
       return trial;
     };
@@ -219,17 +220,37 @@ function checkChoiceOmission() {
     const limited = verifySideChoices(battle.p1, null, full, { ...options, spend: () => false });
     assert.equal(limited.status, 'unverified');
     assert.equal(limited.reason, 'choice verification trial limit');
+    const failed = verifySideChoices(battle.p1, null, full, {
+      ...options,
+      fork() {
+        const trial = fork();
+        trial.choose = (_id, input) => { throw new Error(`planted autoChoose failure on ${input}`); };
+        return trial;
+      },
+    });
+    assert.equal(failed.status, 'unverified');
+    assert.equal(failed.input, 'default');
+    assert.match(failed.reason, /planted autoChoose failure/);
     const checked = verifySideChoices(battle.p1, null, full, options);
     assert.equal(checked.status, 'unverified');
-    assert.match(checked.reason, /compound team preview/);
-    assert.equal(battle.choose('p1', 'default, team 21'), true);
-    assert.equal(battle.p1.choice.actions.length, 2 * battle.p1.pickedTeamSize());
+    assert.equal(checked.reason, 'composites sampled, new outcomes covered');
+    const [expanded] = checked.preview.newOutcomes;
+    assert.ok(expanded.representative);
+    assert.notEqual(expanded.single[0], expanded.outcome[0]);
+    // The recorded hints supply only single orders. The oracle has to
+    // discover a compound that matches the simulator's expanded roster.
+    const inputLog = [...battle.inputLog, '>p1 team 12', '>p2 team 12'];
+    assert.equal(applyJointChoice(battle, ['default, team 12', 'team 12']), true);
+    const observed = channelLines(battle.log, 0);
+    assert.ok(observed.includes(expanded.outcome[0]));
+    const replay = replayOracle(inputLog, [team, team], observed, 0, 256);
+    assert.equal(replay.verdict, 'witness', JSON.stringify(replay));
   } finally {
     battle.destroy();
   }
 }
 checkChoiceOmission();
-console.log('PASS: the choice verifier catches an omitted team order and reports compound preview and budget gaps.');
+console.log('PASS: the choice verifier reports omitted orders, failed probes and limits. The oracle replays a new compound preview outcome.');
 
 const oldChoiceReport = summarizeChoiceVerification([{ status: 'passed', windows: 3, trials: 15, reasons: [] }]);
 assert.equal(oldChoiceReport.status, 'incomplete');

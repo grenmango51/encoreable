@@ -5,7 +5,7 @@ import { battleLines } from './protocol.mjs';
 const require = createRequire(import.meta.url);
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const previewPin = require('../../package.json').dependencies['pokemon-showdown']
-  === 'github:smogon/pokemon-showdown#992df22beea6b6338e2a3f939b4e1f00c7625109';
+  === 'github:smogon/pokemon-showdown#7aa073fb2e466ad984fa24619312f87e42543a46';
 
 export const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);
 export const diverged = Symbol('immutable protocol differs');
@@ -172,16 +172,23 @@ function sideChoices(side) {
 }
 
 function* crossProduct(options) {
-  const [left, right] = options;
+  const [left, right] = options.map(inputs => inputs[Symbol.iterator]());
+  const first = [];
+  const second = [];
   // Both recorded choices go first. If one must change, try alternatives
   // for both sides before running through either side's whole list.
-  for (let i = 0; i < Math.max(left.length, right.length); i++) {
-    if (i < left.length) {
-      for (let j = 0; j <= i && j < right.length; j++) yield [left[i], right[j]];
+  while (true) {
+    const a = left.next();
+    const b = right.next();
+    if (a.done && b.done) return;
+    if (!b.done) second.push(b.value);
+    if (!a.done) {
+      for (const other of second) yield [a.value, other];
     }
-    if (i < right.length) {
-      for (let j = 0; j < i && j < left.length; j++) yield [left[j], right[i]];
+    if (!b.done) {
+      for (const other of first) yield [other, b.value];
     }
+    if (!a.done) first.push(a.value);
   }
 }
 
@@ -200,88 +207,100 @@ export function applyJointChoice(battle, choices, rejected) {
 }
 
 const drawPending = Symbol('unsettled draw');
+const previewStarted = Symbol('preview start prefix');
 
-// On this pin the team actions just install the ordered rosters. The start
-// action switches in all leads before it runs any queued entry effects.
-// Check every roster member and every callback reachable before those lines.
-// A format or effect outside this proof keeps its whole joint request open.
-function independentPreview(battle) {
+// On this pin chooseTeam queues a complete order per command. The queue
+// sorts team actions by their position priority before speed or ties.
+// The position-zero actions reset only their own roster, then the remaining
+// actions append to it. Start logs each roster's size before any callbacks.
+// Thus the size measured by Showdown depends only on how many orders that
+// side submitted, even when the resulting leads or bench order vary.
+function comparablePreviewSizes(battle) {
   if (!previewPin || battle.turn !== 0 || battle.requestState !== 'teampreview'
     || !/^gen9championsvgc2026regm[cd](?:bo3)?$/.test(battle.format.id)
-    || battle.format.customRules || battle.ruleTable.onChooseTeam?.length || battle.format.onBattleStart
+    || battle.format.customRules || battle.ruleTable.onChooseTeam?.length
     || battle.queue.list.length !== 1 || battle.queue.list[0].choice !== 'start') return false;
-  for (const id of battle.ruleTable.keys()) {
-    // On this pin Open Team Sheets only emits a room HTML update here.
-    if (!'+*-!'.includes(id[0]) && id !== 'openteamsheets' && battle.dex.formats.get(id).onBattleStart) return false;
-  }
-  const callbacks = ['BeforeSwitchIn', 'ModifyBoost', 'ModifySpe'].flatMap(event =>
-    ['', 'Any', 'Ally', 'Foe', 'Source'].map(scope => `on${scope}${event}`));
-  if (callbacks.some(name => battle.findBattleEventHandlers(name).length || battle.findFieldEventHandlers(battle.field, name).length)) return false;
-  return battle.sides.every(side => side.active.every(pokemon => !pokemon)
-    && side.activeRequest?.teamPreview
-    && !Object.keys(side.sideConditions).length && side.slotConditions.every(slot => !Object.keys(slot).length)
-    && side.pokemon.every(pokemon => !pokemon.illusion && !pokemon.isActive && !pokemon.fainted
-      && !battle.dex.conditions.getByID(pokemon.species.id).onBattleStart
-      && !callbacks.some(name => battle.findPokemonEventHandlers(pokemon, name).length)));
+  return battle.sides.every(side => side.activeRequest?.teamPreview && side.active.every(pokemon => !pokemon)
+    && side.pokemon.every(pokemon => !pokemon.isActive && !battle.findEventHandlers(pokemon, 'ModifyBoost').length
+      && !battle.findEventHandlers(pokemon, 'ModifySpe').length));
 }
 
-function previewGroups(fork, index, inputs) {
-  const trial = fork();
+function previewProtocol(trial, choices, channel) {
+  const at = trial.log.length;
+  const add = trial.add;
+  trial.strictChoices = false;
+  trial.add = function (kind, ...parts) {
+    add.call(this, kind, ...parts);
+    if (kind === 'start') throw previewStarted;
+  };
   try {
-    const side = trial.sides[index];
-    const groups = new Map();
-    for (const input of inputs) {
-      if (!side.choose(input)) continue;
-      const order = side.choice.actions.map(action => action.pokemon.position);
-      const leads = JSON.stringify(order.slice(0, side.active.length));
-      if (!groups.has(leads)) groups.set(leads, []);
-      groups.get(leads).push(input);
-    }
-    return groups;
-  } finally {
-    trial.destroy();
-  }
-}
-
-function initialSwitches(fork, index, input, channel) {
-  const trial = fork();
-  try {
-    const side = trial.sides[index];
-    if (!side.choose(input)) throw new Error('Showdown rejected a previously accepted preview choice');
-    for (const action of side.choice.actions) trial.runAction(action);
-    const at = trial.log.length;
-    // With no callbacks before the last lead enters, building the queue can
-    // only schedule later work. The actual choice step still runs that queue.
-    trial.queue.insertChoice = () => {};
-    for (const [slot, pokemon] of side.pokemon.slice(0, side.active.length).entries()) {
-      trial.actions.switchIn(pokemon, slot);
-    }
+    applyJointChoice(trial, choices);
+    return null;
+  } catch (error) {
+    if (error !== previewStarted) throw error;
     return channelLines(trial.log.slice(at), channel);
-  } finally {
-    trial.destroy();
   }
 }
 
-function screenPreview(battle, fork, options, observed, channel, spend, recordMismatch) {
-  const at = channelLines(battle.log, channel).length;
-  if (observed[at + 2] !== '|start') return options;
-  const expected = options.map((_, side) => observed.slice(at + 3 + side * 2, at + 5 + side * 2));
-  if (expected.some((lines, side) => lines.length !== 2
-    || lines.some((line, slot) => !line.startsWith(`|switch|p${side + 1}${'ab'[slot]}:`)))) return options;
-  const survivors = [];
-  for (const [side, inputs] of options.entries()) {
-    const kept = [];
-    for (const group of previewGroups(fork, side, inputs).values()) {
-      if (!spend()) return null;
-      const lines = initialSwitches(fork, side, group[0], channel);
-      const mismatch = lines.length === 2 ? lines.findIndex((line, slot) => line !== expected[side][slot]) : -1;
-      if (mismatch < 0) kept.push(...group);
-      else recordMismatch?.(at + 3 + side * 2 + mismatch, lines[mismatch]);
+function previewSizeLines(lines) {
+  return lines?.length === 3 && /^\|teamsize\|p1\|\d+$/.test(lines[0])
+    && /^\|teamsize\|p2\|\d+$/.test(lines[1]) && lines[2] === '|start' ? lines : null;
+}
+
+function* previewComposites(slots, singles) {
+  // Side.choose treats a leading 'team ' as a single command. With a
+  // leading space it splits the commands first, then trims each one.
+  // A comma inside either order would split it too. With ten or more
+  // Pokémon the team parser requires commas for multiple positions, so
+  // compound orders can only use an automatic order or supply one slot.
+  const parts = slots < 10 ? [...new Set(['team', ...singles.map(input => input.replace(/[\[\],]/g, ''))])]
+    : ['team', ...Array.from({ length: slots }, (_, i) => `team ${i + 1}`)];
+  for (const a of parts) for (const b of parts) yield ` ${a}, ${b}`;
+}
+
+function splitPreviewChoice(input) {
+  return input && !input.startsWith('team ') && input.includes(',');
+}
+
+export function previewChoicePairs(battle, channel, observed, { preferred, spend, fork, recordMismatch }) {
+  let expected;
+  const sizes = [];
+  if (comparablePreviewSizes(battle)) {
+    const at = channelLines(battle.log, channel).length;
+    expected = previewSizeLines(observed.slice(at, at + 3));
+    if (expected) for (const inputs of [['team', 'team'], ['team, team', 'team, team']]) {
+      if (!spend()) break;
+      let trial;
+      try {
+        trial = fork();
+        sizes.push(previewSizeLines(previewProtocol(trial, inputs, channel)));
+      } catch {
+        // A failed size probe leaves the corresponding choices in the search.
+        sizes.push(null);
+      } finally {
+        trial?.destroy();
+      }
     }
-    if (!kept.length) return null;
-    survivors.push(kept);
+    // Let an exclusion retain simulator evidence if both size classes fail.
+    if (sizes[0] && sizes[1]) for (const [index, measured] of sizes[0].slice(0, 2).entries()) {
+      if (measured !== expected[index] && sizes[1][index] !== expected[index]) {
+        recordMismatch?.(at + index, measured);
+      }
+    }
   }
-  return survivors;
+  const options = battle.sides.map((side, index) => {
+    const singles = sideChoices(side);
+    const hint = preferred[index];
+    const slots = side.activeRequest.side.pokemon.length;
+    const keepSingles = !sizes[0] || sizes[0][index] === expected[index];
+    const keepComposites = side.active.length >= 2 && (!sizes[1] || sizes[1][index] === expected[index]);
+    return (function* () {
+      if (explicitHint(hint)) yield hint;
+      if (keepSingles) for (const input of singles) if (input !== hint) yield input;
+      if (keepComposites) for (const input of previewComposites(slots, singles)) if (input !== hint) yield input;
+    })();
+  });
+  return crossProduct(options);
 }
 
 export function explicitHint(hint) {
@@ -303,6 +322,7 @@ export function choiceStateKey(battle, submittedSide) {
 
 function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
   const trial = fork();
+  const compoundPreview = trial.requestState === 'teampreview' && choices.some(splitPreviewChoice);
   trial.strictChoices = false;
   const stop = () => { throw drawPending; };
   trial.prng.random = trial.prng.randomChance = trial.prng.rng.next = stop;
@@ -310,7 +330,9 @@ function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
   try {
     if (!applyJointChoice(trial, choices, rejected)) return false;
     checkPrefix(trial, observed, channel, recordMismatch);
-    return choiceStateKey(trial);
+    // A compound preview can leave repeated Pokémon references in a
+    // roster. Keep the continuation instead of merging serialized states.
+    return compoundPreview ? drawPending : choiceStateKey(trial);
   } catch (error) {
     if (error === drawPending) {
       try {
@@ -333,16 +355,16 @@ function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
 // and leaves the choice for the caller's draw search.
 export function jointChoices(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch, fork }) {
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
-  let options = battle.sides.map((side, i) => {
-    const choices = sideChoices(side);
-    return explicitHint(preferred[i]) && choices[0] !== null ? [...new Set([preferred[i], ...choices])] : choices;
-  });
-  if (independentPreview(battle)) options = screenPreview(battle, fork, options, observed, channel, spend, recordMismatch);
+  const pairs = battle.requestState === 'teampreview'
+    ? previewChoicePairs(battle, channel, observed, { preferred, spend, fork, recordMismatch })
+    : crossProduct(battle.sides.map((side, i) => {
+      const choices = sideChoices(side);
+      return explicitHint(preferred[i]) && choices[0] !== null ? [...new Set([preferred[i], ...choices])] : choices;
+    }));
   return (function* () {
-    if (!options) return;
     const invalidFirst = new Set();
     const successors = new Set();
-    for (const choices of crossProduct(options)) {
+    for (const choices of pairs) {
       if (invalidFirst.has(choices[0])) continue;
       if (!spend()) return;
       const rejected = i => {
@@ -426,29 +448,72 @@ function* referenceChoices(side, hint, acceptsPrefix) {
 const trialLimit = Symbol('choice verification trial limit');
 const restoreFailed = Symbol('choice verification restore failed');
 
+function samplePreviewComposites(side, index, channel, trialFor, hint) {
+  const slots = side.activeRequest.side.pokemon.length;
+  const picked = side.pickedTeamSize();
+  const lastOrder = slots < 10
+    ? Array.from({ length: picked }, (_, i) => slots - i).join('')
+    : String(slots);
+  const protocol = input => trialFor(input, trial => {
+    const choices = ['team', 'team'];
+    choices[index] = input;
+    return previewProtocol(trial, choices, channel);
+  });
+  const single = protocol('team');
+  const comparable = comparablePreviewSizes(side.battle) && previewSizeLines(single);
+  const representative = previewComposites(slots, []).next().value;
+  let representativeProtocol;
+  const candidates = new Set([
+    representative, `default, team ${lastOrder}`, `team, team ${lastOrder}`,
+    ` team ${lastOrder}, team`, 'team, default', ...(hint ? [hint] : []),
+  ]);
+  const newOutcomes = [];
+  let sampled = 0;
+  for (const input of candidates) {
+    const outcome = protocol(input);
+    if (!outcome) continue;
+    sampled++;
+    const sizes = previewSizeLines(outcome);
+    if (input === representative) representativeProtocol = sizes;
+    if (!comparable || !sizes || sizes[index] === single[index]
+      || newOutcomes.some(result => result.outcome[index] === sizes[index])) continue;
+    newOutcomes.push({
+      input, outcome, single, representative: representativeProtocol?.[index] === sizes[index] ? representative : null,
+    });
+  }
+  const reason = !comparable || !sampled ? 'compound preview outcomes could not be compared'
+    : newOutcomes.length ? 'composites sampled, new outcomes covered' : 'composites sampled, none new';
+  return { sampled, newOutcomes, reason };
+}
+
 // Equal parser states represent the same continuation for every opposing
 // input, random continuation and observer. Stop before Showdown commits the
-// choices so acceptance never requires playing a turn or enumerating draws.
-export function verifySideChoices(side, hint, generated, { index, fork, spend }) {
+// choices for the parser audit. The preview sample only runs through |start|.
+export function verifySideChoices(side, hint, generated, { index, fork, spend, channel = 0 }) {
   let trials = 0;
-  const probe = (input, prefix = false) => {
+  let probeInput;
+  const trialFor = (input, inspect) => {
     if (!spend()) throw trialLimit;
     trials++;
+    probeInput = input;
     const trial = fork();
     if (!trial) throw restoreFailed;
+    try {
+      return inspect(trial);
+    } finally {
+      trial.destroy();
+    }
+  };
+  const probe = (input, prefix = false) => trialFor(input, trial => {
     trial.strictChoices = false;
     trial.commitChoices = () => {};
     const stop = () => { throw drawPending; };
     trial.prng.random = trial.prng.randomChance = trial.prng.rng.next = stop;
     trial.prng.clone = trial.prng.setSeed = trial.resetRNG = stop;
-    try {
-      const player = trial.sides[index];
-      if (prefix) return player.choose(input);
-      return trial.choose(player.id, input) ? choiceStateKey(trial, index) : null;
-    } finally {
-      trial.destroy();
-    }
-  };
+    const player = trial.sides[index];
+    if (prefix) return player.choose(input);
+    return trial.choose(player.id, input) ? choiceStateKey(trial, index) : null;
+  });
   const report = (status, details) => ({ side: side.id, status, trials, ...details });
   try {
     if (side.activeRequest.wait) {
@@ -456,8 +521,10 @@ export function verifySideChoices(side, hint, generated, { index, fork, spend })
     }
     const seen = new Set(generated);
     const novel = new Map();
+    const compound = side.activeRequest.teamPreview && side.active.length > 1;
+    const compoundHint = compound && splitPreviewChoice(hint) ? hint : null;
     let hintKey;
-    for (const input of referenceChoices(side, hint, input => probe(input, true))) {
+    for (const input of referenceChoices(side, compoundHint ? null : hint, input => probe(input, true))) {
       if (seen.has(input)) continue;
       seen.add(input);
       const key = probe(input);
@@ -468,35 +535,36 @@ export function verifySideChoices(side, hint, generated, { index, fork, spend })
       if (!novel.size) break;
       novel.delete(probe(input));
     }
-    if (novel.size) {
-      const missing = [...novel.values()];
-      // jointChoices also tries an explicit recorded hint even when the
-      // generator did not produce it.
-      novel.delete(hintKey);
-      return report('different', { missing, unexplored: [...novel.values()] });
+    const missing = [...novel.values()];
+    // jointChoices also tries an explicit recorded hint even when the
+    // generator did not produce it.
+    novel.delete(hintKey);
+    const unexplored = [...novel.values()];
+    if (compound) {
+      const { reason, ...preview } = samplePreviewComposites(side, index, channel, trialFor, compoundHint);
+      for (const { input, representative } of preview.newOutcomes) {
+        if (representative) continue;
+        missing.push(input);
+        if (input !== hint || !explicitHint(hint)) unexplored.push(input);
+      }
+      return missing.length ? report('different', { missing, unexplored, preview }) : report('unverified', { reason, preview });
     }
-    // Side.choose can split a preview input into multiple commands when
-    // it does not start with 'team '. A later team command can append
-    // another roster; testing single orders does not cover that state.
-    if (side.activeRequest.teamPreview && side.active.length > 1) {
-      return report('unverified', { reason: 'compound team preview inputs not exhaustively checked' });
-    }
-    return report('verified');
+    return missing.length ? report('different', { missing, unexplored }) : report('verified');
   } catch (error) {
     const reason = error === trialLimit ? 'choice verification trial limit'
       : error === drawPending ? 'randomness during choice parsing'
-      : error === restoreFailed ? 'unrestorable choice request' : null;
-    if (!reason) throw error;
-    return report('unverified', { reason });
+      : error === restoreFailed ? 'unrestorable choice request'
+      : `choice verification probe failed: ${error instanceof Error ? error.message : String(error)}`;
+    return report('unverified', { reason, input: probeInput });
   }
 }
 
-export function verifyChoiceWindow(battle, preferred, { fork, limit }) {
+export function verifyChoiceWindow(battle, preferred, { fork, limit, channel }) {
   let remaining = limit;
   const spend = () => remaining-- > 0;
   return battle.sides.map((side, index) => {
     try {
-      return verifySideChoices(side, preferred[index], sideChoices(side), { index, fork, spend });
+      return verifySideChoices(side, preferred[index], sideChoices(side), { index, fork, spend, channel });
     } catch (error) {
       if (error !== unknownChoice) throw error;
       return { side: side.id, status: 'unverified', trials: 0, reason: error };

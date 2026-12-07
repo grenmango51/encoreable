@@ -7,7 +7,7 @@ import { deserialize, serialize } from 'node:v8';
 import { battleLines, firstDivergence } from './protocol.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, choicePlan, choiceStateKey, diverged, explicitHint, jointChoices,
-  nextChoiceWindow, playChoicePlan, unknownChoice, verifyChoiceWindow,
+  nextChoiceWindow, playChoicePlan, previewChoicePairs, unknownChoice, verifyChoiceWindow,
 } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
@@ -362,7 +362,7 @@ class NeedChoice {
 
 const unknownInput = 'unsupported input log command';
 const differentChoice = 'choice generator missed accepted actions';
-export const CHOICE_VERIFICATION_VERSION = 1;
+export const CHOICE_VERIFICATION_VERSION = 2;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -391,7 +391,13 @@ export function summarizeChoiceVerification(checks) {
   let unverified = legacyWindows;
   let different = 0;
   let trials = 0;
-  for (const { sides } of requests) {
+  let previewRequests = 0;
+  let previewRequestsWithNewOutcomes = 0;
+  for (const { kind, sides } of requests) {
+    if (kind === 'teampreview') {
+      previewRequests++;
+      if (sides.some(side => side.preview?.newOutcomes.length)) previewRequestsWithNewOutcomes++;
+    }
     if (sides.some(side => side.status === 'different')) different++;
     else if (sides.every(side => side.status === 'verified')) verified++;
     else unverified++;
@@ -404,12 +410,13 @@ export function summarizeChoiceVerification(checks) {
   const status = different ? 'different' : unverified || reasons.size ? 'incomplete' : 'verified';
   return {
     version: CHOICE_VERIFICATION_VERSION, status, verified, unverified, different, trials,
+    previewRequests, previewRequestsWithNewOutcomes,
     reasons: [...reasons], requests, ...(legacyWindows ? { legacyWindows } : {}),
   };
 }
 
 function recordChoiceVerification(requests, battle, channel, preferred, fork, limit) {
-  const sides = verifyChoiceWindow(battle, preferred, { fork, limit });
+  const sides = verifyChoiceWindow(battle, preferred, { fork, limit, channel });
   requests.push({
     request: requests.length + 1, turn: battle.turn, kind: battle.requestState, channel,
     at: channelLines(battle.log, channel).length, sides,
@@ -492,16 +499,6 @@ function requestChoices(battle, observed, channel, preferred, fresh, spend, reco
   return jointChoices(battle, channel, observed, { preferred, recordMismatch, spend, fork });
 }
 
-function* previewChoices(pool, remaining, order = []) {
-  if (!remaining) {
-    yield `team [${order.join(',')}]`;
-    return;
-  }
-  for (const slot of pool) {
-    yield* previewChoices(pool.filter(other => other !== slot), remaining - 1, [...order, slot]);
-  }
-}
-
 // Keep main's choice product for snapshot parity. In particular, Showdown
 // decides unavailable switches and disabled moves during the actual replay.
 function choiceOptions(side, recorded) {
@@ -510,10 +507,6 @@ function choiceOptions(side, recorded) {
   if (request.wait) return [null];
   const slots = request.side.pokemon.map((_, i) => i + 1);
   const hint = explicitHint(recorded) ? [recorded] : [];
-  if (request.teamPreview) {
-    if (battle.ruleTable.onChooseTeam?.length) throw unknownChoice;
-    return [...new Set([...hint, ...previewChoices(slots, side.pickedTeamSize())])];
-  }
   const requested = request.active || request.forceSwitch;
   if (requested?.length !== 2 || request.active?.some(slot => slot?.canDynamax || slot?.maxMoves || slot?.canZMove)) {
     throw unknownChoice;
@@ -598,13 +591,16 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
       checkReplayFormat(battle);
       playChoicePlan(battle, plan, observed, channel, prefer, (preferred, cursor) => {
         if (at < choices.length) return choices[at++];
-        if (parity) throw new NeedChoice(legacyChoicePairs(battle, preferred));
+        if (parity && battle.requestState !== 'teampreview') throw new NeedChoice(legacyChoicePairs(battle, preferred));
         const key = JSON.stringify(cursor) + choiceStateKey(battle);
         if (visited.has(key)) throw diverged;
         visited.add(key);
         const decisions = choices.slice();
         const seed = prefer.getSeed();
         const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed);
+        if (parity) throw new NeedChoice(previewChoicePairs(battle, channel, observed, {
+          preferred, spend, fork: fresh, recordMismatch,
+        }));
         throw new NeedChoice(requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, null, verify));
       }, recordMismatch);
       return { verdict: 'witness', runs, choiceForks, drawForks };
