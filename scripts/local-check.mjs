@@ -15,7 +15,7 @@ import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from
 import { usageSpreads } from './lib/mimic.mjs';
 import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
-import { battleDateOf, loadSource, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, chosenMovesMissing, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
@@ -443,7 +443,7 @@ async function checkItemTransfers(dex, formatid) {
 }
 
 async function checkItemGains(Dex) {
-  const { formatid, pickup, pickpocket } = itemGains;
+  const { formatid, pickup, pickpocket, illusionReturn } = itemGains;
   const play = async ({ teams, choices }) => {
     for (const team of teams) assert.equal(TeamValidator.get(formatid).validateTeam(structuredClone(team)), null);
     const stream = new BattleStream({ keepAlive: true });
@@ -475,10 +475,11 @@ async function checkItemGains(Dex) {
     assert.equal(set.item, '');
     assert.equal(set.boxes.item, 'read');
     assert(!outsideUsageFields(snapshot, dex, set, real).includes('item'));
+    // The equipment read on the same fixtures at 229ca81.
+    const legacyItem = log === pickupLog ? ['', 'assumed'] : ['Air Balloon', 'read'];
     for (const [viewFormat, channel] of [[formatid, 0], ['gen9vgc2025regi', 2]]) {
       const [legacy] = setsFromLog(log, 'p1', viewFormat, { channel }).sets;
-      assert.equal(legacy.boxes.item, 'assumed');
-      assert.equal(legacy.item, '');
+      assert.deepEqual([legacy.item, legacy.boxes.item], legacyItem);
     }
   }
   const [dedenneWithoutGain] = setsFromLog(pickupLog.slice(0, pickupLog.indexOf('|turn|1')), 'p1', formatid, { channel: 2 }).sets;
@@ -487,6 +488,23 @@ async function checkItemGains(Dex) {
   assert.equal(donor.item, 'Air Balloon');
   assert.equal(donor.boxes.item, 'read');
   console.log('PASS: donorless and early-announced item gains preserve starting equipment in the closed grade through a later loss.');
+  console.log('PASS: the same transfers preserve the base spectator and non-Champions equipment reads.');
+
+  const returned = await play(illusionReturn);
+  const flung = returned.findIndex(line => line.startsWith('|-enditem|p1a: Meowscarada|Wide Lens'));
+  const sentOut = returned.findLastIndex(line => line.startsWith('|switch|p1a: Meowscarada|'));
+  const hit = returned.findLastIndex(line => line.startsWith('|-damage|p1a: Meowscarada|'));
+  const thief = returned.findIndex(line => line.startsWith('|-item|p1a: Meowscarada|Leftovers|[from] move: Thief'));
+  assert(flung > 0 && flung < sentOut && sentOut < hit && hit < thief);
+  const read = lines => setsFromLog(lines, 'p1', formatid, { channel: 2 }).sets;
+  const before = read(returned.slice(0, sentOut));
+  assert.deepEqual(before[0].boxes.assumedItems, ['Wide Lens']);
+  assert.deepEqual(before[3].boxes.assumedItems, ['Wide Lens']);
+  const [after] = read(returned);
+  assert.equal(after.boxes.item, 'assumed');
+  assert.equal(after.item, 'Wide Lens');
+  assert(after.boxes.assumedItems.includes('Wide Lens'));
+  console.log('PASS: a switch after an ambiguous item loss preserves the starting item as a candidate through a later settled gain.');
 }
 
 function checkIllusionItems(dex, formatid) {
@@ -514,6 +532,12 @@ function checkIllusionItems(dex, formatid) {
   assert.equal(unmasked.boxes.item, 'read');
   assert.equal(unmasked.boxes.assumedItems, undefined);
   console.log('PASS: every ambiguous starting item, including an empty slot, stays eligible for each possible Illusion origin.');
+
+  const real = { species: 'Zoroark', moves: ['Protect', 'Nasty Plot'] };
+  const chosen = [...log, '|move|p2a: Incineroar|Nasty Plot|p2a: Incineroar',
+    '|replace|p2a: Zoroark|Zoroark, L50|100/100'];
+  assert.deepEqual(chosenMovesMissing(chosen, 'p2', real, { moves: [] }, dex), ['Nasty Plot']);
+  assert.deepEqual(chosenMovesMissing(chosen, 'p2', real, { moves: ['Nasty Plot'] }, dex), []);
 }
 
 // Test format loading dynamically from the provisioned runtime

@@ -80,11 +80,11 @@ import { battleLines } from './lib/protocol.mjs';
 import { listLogFiles, newestLogFile, posix as toPosix } from './lib/recordings.mjs';
 import { certifyRanges, combineGames, inferSpreads, inferenceRecord } from './lib/inference/infer.mjs';
 import { containsSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
-import { closedUsageFor, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
+import { closedPlayerView, closedUsageFor, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
 import { reconstruct, unpackTeams } from './lib/reconstruct.mjs';
 import {
-  alignSpeciesToSheet, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
+  alignSpeciesToSheet, bestOfFromLog, chosenMovesMissing, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
   teamsForSides, unreplayableChoices, withLogIdentity,
 } from './lib/replay-source.mjs';
 
@@ -206,7 +206,7 @@ const isNeutral = (dex, nature) => !nature || !dex.natures.get(nature).plus;
  * published sheet), whether it is right. `wrong` lists every assumption or
  * reading the truth contradicts.
  */
-function setReport(read, truth, formatid, side, inference = null) {
+function setReport(read, truth, formatid, side, inference, gradeLog) {
   const dex = Dex.forFormat(formatid);
   const lines = [];
   const wrong = [];
@@ -255,7 +255,10 @@ function setReport(read, truth, formatid, side, inference = null) {
       const has = realMoves.some(m => toID(m) === toID(move));
       row(name(), 'move', 'read', move, real ? (has ? 'truth has it' : verdict('move', move, realMoves.join(', '), false)) : '');
     }
-    const unseen = realMoves.filter(m => !set.moves.some(s => !assumedMoves.has(s) && toID(s) === toID(m)));
+    const finalSet = inference?.sets?.[Number(side[1]) - 1]?.[j] || set;
+    const missing = real && gradeLog ? chosenMovesMissing(gradeLog, side, real, finalSet, dex, set) : [];
+    for (const move of missing) row(name(), 'move', 'missing', move, verdict('move', 'not read', move, false));
+    const unseen = realMoves.filter(m => !missing.includes(m) && !set.moves.some(s => !assumedMoves.has(s) && toID(s) === toID(m)));
     if (real && unseen.length) row(name(), 'move', 'unseen', '', `truth ${unseen.join(', ')}`);
   }
   return { lines, wrong };
@@ -378,6 +381,7 @@ async function runOne({
   let truthSets = [null, null];
   const readOffLog = [false, false];
   const setReports = [];
+  const gradeRevealed = closedPlayerView(source.formatid, channel);
   if (inferred.length) {
     // What the inferred side's sheet publishes, and nothing else. Its real
     // spreads - a recording's own, or the fixture's - are kept only as the check.
@@ -424,7 +428,8 @@ async function runOne({
     for (const i of [0, 1]) {
       if (!reads[i]) continue;
       say(`  p${i + 1}'s sets are read off the log${closed ? ', its team sheet withheld' : ' - it published no team sheet'}:`);
-      const report = setReport(reads[i], truthSets[i] || publishedSheets[i], source.formatid, `p${i + 1}`, inference);
+      const report = setReport(reads[i], truthSets[i] || publishedSheets[i], source.formatid, `p${i + 1}`,
+        inference, gradeRevealed ? observed : null);
       for (const line of report.lines) say(line);
       setReports.push(report);
     }
@@ -505,7 +510,7 @@ async function runOne({
   const removed = [];
   const outsideCut = new Set();
   const dex = Dex.forFormat(source.formatid);
-  const snapshot = readOffLog.some(Boolean) && (channel === 1 || channel === 2)
+  const snapshot = readOffLog.some(Boolean) && gradeRevealed
     && closedUsageFor(source.formatid, source.battleDate, source.usageFormat);
   const gradeSpread = (p, contains) => {
     const side = Number(p.side[1]) - 1;
@@ -633,7 +638,7 @@ async function runOne({
   }
 
   const setWrong = setReports.flatMap(x => x.wrong);
-  const revealedWrong = setWrong.some(({ box, how }) => how === 'read' && ['item', 'ability', 'move'].includes(box));
+  const revealedWrong = gradeRevealed && setWrong.some(({ box, how }) => how === 'read' && ['item', 'ability', 'move'].includes(box));
   return {
     file, label, rung, ok: complete && selfConsistent && truthKept && !revealedWrong, report: { ...r, complete }, accuracy, selfConsistent, outFile, seconds,
     removed: [...new Set(removed)], spreadTruth, outsideUsageCut: outsideCut.size,

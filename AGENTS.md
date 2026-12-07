@@ -68,7 +68,8 @@ next ones; Gen 9 VGC is not planned).
   that ended before it started, preferring its regulation. Undated battles keep all legal
   equipment. Synthetic graded battles use fixed dates. In those player views a proved empty
   starting slot is revealed equipment. Items seen under unresolved Illusion, including an
-  empty slot, remain candidates for each possible origin until the log settles it. A complete
+  empty slot, remain candidates for each possible origin until the log settles it. An
+  unresolved item change carries through switches. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
   pass Showdown's Item Clause.
   The final reading unions each hit's damage and each speed across the candidates and leaves

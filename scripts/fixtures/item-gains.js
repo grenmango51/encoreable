@@ -22,5 +22,18 @@ const pickpocket = {
   ],
   choices: ['>p1 move 1, move 1', '>p2 move 1 1, move 1', '>p1 move 2, move 1', '>p2 move 1 1, move 1'],
 };
+const illusionReturn = {
+  teams: [
+    [mon('Meowscarada', 'Overgrow', 'Wide Lens', ['Fling', 'Thief']),
+      bench[0], scizor, mon('Zoroark', 'Illusion'), ...bench.slice(1, 3)],
+    [mon('Snorlax', 'Immunity', 'Leftovers', ['Amnesia', 'Crunch']), scizor, ...bench],
+  ],
+  choices: [
+    '>p1 move 1 2, move 1', '>p2 move 1, move 1',
+    '>p1 switch 3, move 1', '>p2 move 1, move 1',
+    '>p1 switch 3, move 1', '>p2 move 2 1, move 1',
+    '>p1 move 2 1, move 1', '>p2 move 1, move 1',
+  ],
+};
 
-module.exports = { formatid, pickup, pickpocket };
+module.exports = { formatid, pickup, pickpocket, illusionReturn };

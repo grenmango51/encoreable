@@ -107,7 +107,7 @@ import { fileURLToPath } from 'url';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines } from './lib/protocol.mjs';
-import { battleDateOf, loadSource, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, chosenMovesMissing, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
@@ -270,55 +270,9 @@ function closedMissed(lines, side, team, i, read, dex, asRead = read) {
   // claiming an item or ability no line ever printed.
   if (asRead.boxes?.ability === 'read' && toID(asRead.ability) !== toID(real.ability)) out.push(`ability ${real.ability}`);
   if (asRead.boxes?.item === 'read' && toID(asRead.item) !== toID(real.item)) out.push(`item ${real.item || 'none'}`);
-  const sp = dex.species.get(real.species);
-  const names = new Set([real.name, real.species, sp.name, sp.baseSpecies].filter(Boolean));
-  const realMoves = new Set((real.moves || []).map(m => toID(m)));
-  const have = new Set([...(read.moves || []), ...(asRead.moves || [])].map(m => toID(m)));
-  const transformed = new Set();
-  // The moves shown in each position since its last switch-in, with the name
-  // each was shown under, kept until it leaves or a `|replace|` names who
-  // showed them.
-  const pending = new Map();
-  const missing = new Set();
-  const settle = (pos, by = null) => {
-    for (const { name, move } of pending.get(pos) || []) if (names.has(by ?? name)) missing.add(move);
-    pending.delete(pos);
-  };
-  for (const line of lines) {
-    const p = String(line).split('|');
-    const who = String(p[2] || '');
-    if (!who.startsWith(side)) continue;
-    const pos = who.slice(0, 3);
-    const name = who.split(': ').slice(1).join(': ');
-    if (p[1] === 'switch' || p[1] === 'drag') { settle(pos); transformed.delete(pos); }
-    if (p[1] === 'replace') settle(pos, name);
-    if (p[1] === '-transform') transformed.add(pos);
-    if (p[1] === 'swap') {
-      const from = 'abcd'.indexOf(String(p[2] || '')[2]);
-      const to = Number(p[3]);
-      if (from >= 0 && to >= 0) {
-        const a = `${side}${'abcd'[from]}`, b = `${side}${'abcd'[to]}`;
-        const pa = pending.get(a), pb = pending.get(b);
-        if (pb === undefined) pending.delete(a); else pending.set(a, pb);
-        if (pa === undefined) pending.delete(b); else pending.set(b, pa);
-        const ta = transformed.has(a), tb = transformed.has(b);
-        if (tb) transformed.add(a); else transformed.delete(a);
-        if (ta) transformed.add(b); else transformed.delete(b);
-      }
-    }
-    const shown = p[1] === 'move' ? p[3] : p[1] === 'cant' && p[4] && !/^ability: /.test(p[3] || '') ? p[4] : null;
-    if (!shown || transformed.has(pos)) continue;
-    const from = /\|\[from\]\s*([^|]*)/.exec(line)?.[1] || '';
-    if (from && from !== 'lockedmove') continue;
-    const move = toID(shown);
-    if (move === 'struggle' || !realMoves.has(move) || have.has(move)) continue;
-    if (!pending.has(pos)) pending.set(pos, []);
-    pending.get(pos).push({ name, move: dex.moves.get(move).name });
-  }
-  for (const pos of [...pending.keys()]) settle(pos);
-  for (const m of missing) out.push(`move ${m}`);
-  return out;
+  return out.concat(chosenMovesMissing(lines, side, real, read, dex, asRead).map(move => `move ${move}`));
 }
+
 /** One battle from one view, graded. */
 // The shortcuts `--verify` can check the slow way in a fleet run, by the name
 // of their switch (`ENCOREABLE_VERIFY_<NAME>`): those read when they are asked.
