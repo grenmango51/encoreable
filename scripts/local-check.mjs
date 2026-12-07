@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
+import { checkOracleRestore } from './lib/false-oracle.mjs';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { containsSpread, freshKnowledge, intersectKnowledge } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
@@ -185,6 +186,8 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   checkReseatingMoves(path.join('mods', format.mod), Dex.forFormat(format));
   console.log('PASS: loopback configuration and format verification successful.');
   await checkUnshownMoveCategory(Dex.forFormat(format), format.id);
+  checkOracleRestore();
+  console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
   process.exit(0);
 }).catch(err => {
   console.error('Error running checks:', err);

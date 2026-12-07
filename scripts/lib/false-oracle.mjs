@@ -1,5 +1,7 @@
+import { throws } from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'module';
+import { isDeepStrictEqual } from 'node:util';
 import { deserialize, serialize } from 'node:v8';
 
 import { battleLines, firstDivergence } from './protocol.mjs';
@@ -154,21 +156,21 @@ function searchPrng(seed) {
   return prng;
 }
 
-function installPrng(battle, prng) {
-  battle.resetRNG = rejectRandom;
-  Object.defineProperty(battle, 'prng', { get: () => prng, set: rejectRandom });
+function armBattle(battle, { id, proveChoices, prng, setupPrng }) {
+  if (proveChoices) guardChoiceEvents(battle, id);
+  if (prng) {
+    battle.resetRNG = rejectRandom;
+    Object.defineProperty(battle, 'prng', { get: () => prng, set: rejectRandom });
+    setupPrng(prng, battle);
+  }
 }
 
 function createBattle(fixture, packedTeams, { setupPrng, proveChoices, snapshot } = {}) {
   const { formatid, seed, id, start = { formatid, seed } } = fixture;
   // Constructor-time randomness would also be outside the draw search.
   const prng = setupPrng && searchPrng(seed);
-  const battle = snapshot ? Battle.fromJSON(JSON.parse(snapshot)) : new Battle({ ...start, prng });
-  if (proveChoices) guardChoiceEvents(battle, id);
-  if (prng) {
-    installPrng(battle, prng);
-    setupPrng(prng, battle);
-  }
+  const battle = snapshot ? restoreSearchState(snapshot, prng) : new Battle({ ...start, prng });
+  armBattle(battle, { id, proveChoices, prng, setupPrng });
   if (!snapshot) {
     for (const [s, team] of packedTeams.entries()) {
       battle.setPlayer(`p${s + 1}`, { name: (fixture.names || playerNames)[s], team });
@@ -184,9 +186,13 @@ function teamPreviewSnapshot(fixture, packedTeams) {
     for (const [s, choice] of (fixture.preview || preview).entries()) {
       if (!battle.sides[s].activeRequest || !battle.choose(`p${s + 1}`, choice)) return null;
     }
-    return { snapshot: JSON.stringify(battle.toJSON()), startLog: channelLines(battle.log, channel) };
+    const snapshot = saveSearchState(battle);
+    if (!snapshot) return null;
+    const restored = restoreSearchState(snapshot, battle.prng);
+    restored.destroy();
+    return { snapshot, startLog: channelLines(battle.log, channel) };
   } catch (error) {
-    if (error === unsupported) return null;
+    if (error === unsupported || error === unrestorable) return null;
     throw error;
   } finally {
     battle.destroy();
@@ -315,7 +321,7 @@ function classifyLegacy(fixture, packedTeams, observed, prune = true, choices = 
   const snapshot = snapped?.snapshot || null;
   const pending = [[]];
   let runs = 1;
-  let unknown;
+  const reasons = new Set();
   while (pending.length && runs <= limit) {
     const draws = pending.pop();
     runs++;
@@ -342,14 +348,15 @@ function classifyLegacy(fixture, packedTeams, observed, prune = true, choices = 
     } catch (error) {
       if (error === diverged) continue;
       if (error === unsupported || error instanceof AmbiguousChoices) {
-        unknown = error === unsupported ? 'unsupported draw' : error.message;
+        reasons.add(error === unsupported ? 'unsupported draw' : error.message);
         continue;
       }
       if (!(error instanceof NeedDraw)) throw error;
       for (let i = error.count - 1; i >= 0; i--) pending.push([...draws, i]);
     }
   }
-  if (pending.length || unknown) return { oracle: 'unresolved', runs, reason: pending.length ? 'draw limit' : unknown };
+  if (pending.length) reasons.add('draw limit');
+  if (reasons.size) return { oracle: 'unresolved', runs, reason: [...reasons].at(-1), reasons: [...reasons] };
   return excluded(runs);
 }
 
@@ -606,45 +613,70 @@ function resumeTurnLoop(battle) {
   if (battle.log.length - battle.sentLogPos > 500) battle.sendUpdates();
 }
 
-function saveSearchState(battle) {
+function searchStateOf(battle) {
   if (!battle.sides.every(Boolean) || battle.eventDepth) return null;
+  const state = battle.toJSON();
+  delete state.prng;
+  const { id, customRules } = battle.format;
+  state.formatid = customRules?.length ? `${id}@@@${customRules.join(',')}` : id;
+  const { onChooseTeam, checkCanLearn, ...rules } = battle.ruleTable;
+  const ruleTable = {
+    entries: [...battle.ruleTable],
+    rules,
+    onChooseTeam: onChooseTeam && [sourceHash(onChooseTeam[0]), onChooseTeam[1]],
+    checkCanLearn: checkCanLearn && [sourceHash(checkCanLearn[0]), checkCanLearn[1]],
+  };
+  // Showdown's timestamps carry no battle state, and battleLines drops them.
+  state.log = state.log.map(line => line.startsWith('|t:|') ? '|t:|' : line);
+  const requests = battle.sides.map(side => side.activeRequest);
+  const teams = battle.sides.map((side, i) => {
+    // Keep the original roster too, including Pokémon omitted at preview.
+    const entries = side.team.map(set => ({ slot: side.pokemon.findIndex(p => p.set === set), set }));
+    const slots = entries.filter(({ slot }) => slot !== -1).map(({ slot }) => slot + 1);
+    if (slots.length !== side.pokemon.length || new Set(slots).size !== slots.length) throw unrestorable;
+    state.sides[i].team = slots.join(slots.length > 9 ? ',' : '');
+    // fromJSON otherwise rebuilds requests and can mutate trapping state.
+    state.sides[i].activeRequest = null;
+    return entries.map(({ slot, set }) => slot === -1 ? { slot, set } : { slot });
+  });
+  return { state, ruleTable, requests, teams, deserialized: battle.deserialized };
+}
+
+function saveSearchState(battle) {
   try {
-    const state = battle.toJSON();
-    delete state.prng;
-    // Showdown's timestamps carry no battle state, and battleLines drops them.
-    // Normalize them as the simulator does when comparing serialized battles.
-    state.log = state.log.map(line => line.startsWith('|t:|') ? '|t:|' : line);
-    const requests = battle.sides.map(side => side.activeRequest);
-    const teams = battle.sides.map((side, i) => {
-      // The original team can still include Pokémon omitted at preview.
-      // Decode the simulator's selected roster, then put the full team back.
-      const entries = side.team.map(set => ({ slot: side.pokemon.findIndex(p => p.set === set), set }));
-      const slots = entries.filter(({ slot }) => slot !== -1).map(({ slot }) => slot + 1);
-      if (slots.length !== side.pokemon.length || new Set(slots).size !== slots.length) throw unrestorable;
-      state.sides[i].team = slots.join(slots.length > 9 ? ',' : '');
-      // fromJSON otherwise rebuilds requests and can mutate trapping state.
-      state.sides[i].activeRequest = null;
-      return entries.map(({ slot, set }) => slot === -1 ? { slot, set } : { slot });
-    });
-    return serialize({ state, requests, teams, deserialized: battle.deserialized });
+    const data = searchStateOf(battle);
+    return data && serialize(data);
   } catch {
     return null;
   }
 }
 
+function matchesSearchState(battle, bytes) {
+  try {
+    return isDeepStrictEqual(searchStateOf(battle), deserialize(bytes));
+  } catch {
+    return false;
+  }
+}
+
 function restoreSearchState(bytes, prng) {
+  let battle;
   try {
     const { state, requests, teams, deserialized } = deserialize(bytes);
     state.prng = prng.getSeed();
-    const battle = Battle.fromJSON(state);
+    battle = Battle.fromJSON(state);
     battle.restart(() => {});
     battle.deserialized = deserialized;
     for (const [i, side] of battle.sides.entries()) {
       side.activeRequest = requests[i];
       side.team = teams[i].map(({ slot, set }) => slot === -1 ? set : side.pokemon[slot].set);
     }
+    // fromJSON can change constructor data in place. Compare against a
+    // separate decode of the untouched snapshot, including the rule table.
+    if (!matchesSearchState(battle, bytes)) throw unrestorable;
     return battle;
   } catch {
+    battle?.destroy();
     throw unrestorable;
   }
 }
@@ -652,6 +684,12 @@ function restoreSearchState(bytes, prng) {
 function* drawOptions({ count, preferred }) {
   yield preferred;
   for (let i = 0; i < count; i++) if (i !== preferred) yield i;
+}
+
+function decisionPath(trace) {
+  const path = [];
+  for (let entry = trace; entry; entry = entry.previous) path.push(entry);
+  return path.reverse();
 }
 
 // Equal sample values have the same continuation even before the next
@@ -683,6 +721,7 @@ function snapshotSearch({
   recordedFirst = false,
 }) {
   const dead = new Set();
+  const verified = new Set();
   const unknown = new Set();
   const stack = [];
   const deferred = [];
@@ -691,38 +730,36 @@ function snapshotSearch({
   let transpositions = 0;
   let drawForks = 0;
   let choiceForks = 0;
+  let restores = 0;
+  let restarts = 0;
   let incomplete = 0;
-  const work = () => ({ runs, states, transpositions, drawForks, choiceForks });
+  const work = () => ({ runs, states, transpositions, drawForks, choiceForks, restores, restarts });
   const check = battle => checkPrefix(battle, observed, channel, recordMismatch);
-  const remember = keys => {
-    for (const key of keys) {
-      if (dead.size === 256) dead.delete(dead.values().next().value);
-      dead.add(key);
-    }
+  const remember = (cache, key) => {
+    if (cache.size === 256) cache.delete(cache.values().next().value);
+    cache.add(key);
   };
-  const root = { cursor: { index: 0, following: [], inTurn: false }, preferredSeed: seed, draws: [] };
-  const start = node => {
-    if (!node.state) return initial(() => {});
-    const prng = searchPrng(seed);
-    const battle = restoreSearchState(node.state, prng);
-    installPrng(battle, prng);
-    return battle;
-  };
-  function walk(node, witness) {
+  // The saved raw log already fixes the position in every view.
+  const keyOf = (cursor, state) => `${cursor.index}:${cursor.inTurn}:${cursor.following.join(',')}:${state.toString('latin1')}`;
+  const root = { cursor: { index: 0, steps: 0, following: [], inTurn: false }, preferredSeed: seed, draws: [] };
+  function walk(node, { witness, replay = node !== root && !node.state } = {}) {
     const keys = [];
-    const cursor = { ...node.cursor };
-    const prefer = preferDraws ? new PRNG(node.preferredSeed) : null;
+    const origin = replay ? root : node;
+    const cursor = { ...origin.cursor };
+    const prefer = preferDraws ? new PRNG(origin.preferredSeed) : null;
+    const decisions = witness || (replay && decisionPath(node.trace));
+    let rebuilding = replay;
     let battle;
     let point;
     let drawAt = 0;
     let draws = node.draws;
     let selected = node.selected;
-    let nextWitness = 0;
+    let nextDecision = 0;
     let trace = node.trace;
     let arrivesFromFork = false;
     const decide = (kind, take) => {
-      if (witness) {
-        const entry = witness[nextWitness++];
+      if (witness || rebuilding) {
+        const entry = decisions[nextDecision++];
         if (entry?.kind !== kind) throw unrestorable;
         return entry.value;
       }
@@ -731,15 +768,29 @@ function snapshotSearch({
       return value;
     };
     try {
-      battle = start(node);
+      if (replay) restarts++;
+      try {
+        battle = initial(() => {}, origin.state);
+      } catch (error) {
+        // Replay this branch's decisions on a fresh battle if its checkpoint
+        // failed validation. The same node budget applies to its descendants.
+        if (error === unrestorable && origin.state) return walk(node, { replay: true });
+        throw error;
+      }
+      if (origin.state) {
+        restores++;
+        remember(verified, keyOf(cursor, origin.state));
+      }
       const next = (count, preferred) => {
         if (!Number.isSafeInteger(count) || count < 1 || count > maxDraw) throw unsupported;
         if (count === 1) return 0;
-        return decide('draw', () => {
+        const value = decide('draw', () => {
           if (drawAt < draws.length) return draws[drawAt++];
           check(battle);
           throw new NeedDraw(count, preferred);
         });
+        if (value >= count) throw unrestorable;
+        return value;
       };
       enumerateDraws(battle.prng, battle, next, true, prefer);
       groupSamples(battle.prng, next, prefer);
@@ -749,12 +800,16 @@ function snapshotSearch({
         throw new NeedChoice(options());
       });
       while (cursor.index < length) {
-        if (!witness) {
-          const state = (point || !node.state) ? saveSearchState(battle) : node.state;
+        if (rebuilding && cursor.steps === node.cursor.steps) {
+          if (nextDecision !== decisions.length || !isDeepStrictEqual(cursor, node.cursor)) throw unrestorable;
+          if (node.state && !matchesSearchState(battle, node.state)) throw unrestorable;
+          rebuilding = false;
+        }
+        if (!witness && !rebuilding) {
+          const state = (point || !origin.state) ? saveSearchState(battle) : origin.state;
           if (arrivesFromFork && state) {
-            // The saved raw log already fixes the position in every view.
-            const key = `${cursor.index}:${cursor.inTurn}:${cursor.following.join(',')}:${state.toString('latin1')}`;
-            if (dead.has(key)) {
+            const key = keyOf(cursor, state);
+            if (dead.has(key) && verified.has(key)) {
               transpositions++;
               return { keys };
             }
@@ -772,20 +827,23 @@ function snapshotSearch({
           if (error !== afterAction) throw error;
           cursor.inTurn = true;
         }
+        cursor.steps++;
         if (!witness) check(battle);
+        if (rebuilding) continue;
         arrivesFromFork = draws.length > 0 || selected !== undefined;
         draws = [];
         drawAt = 0;
         selected = undefined;
       }
       const matched = finish(battle);
-      if (witness && (!matched || nextWitness !== witness.length)) throw unrestorable;
+      if (rebuilding || (witness && (!matched || nextDecision !== witness.length))) throw unrestorable;
       return { matched, trace, keys };
     } catch (error) {
       if (witness) throw unrestorable;
+      if (rebuilding && error === diverged) return { keys, reason: unknownState };
       if (error === diverged) return { keys };
       if (error instanceof NeedChoice || error instanceof NeedDraw) {
-        if (!point?.state) return { keys, reason: unknownState };
+        if (!point) return { keys, reason: unknownState };
         return { point, fork: error, keys };
       }
       if (error instanceof AmbiguousChoices) {
@@ -793,7 +851,7 @@ function snapshotSearch({
           check(battle);
         } catch (mismatch) {
           if (mismatch !== diverged) throw mismatch;
-          return { keys };
+          return rebuilding ? { keys, reason: unknownState } : { keys };
         }
         return { keys, reason: error.message };
       }
@@ -811,11 +869,9 @@ function snapshotSearch({
     runs++;
     const { matched, trace, fork, point, keys, reason } = walk(node);
     if (matched) {
-      const witness = [];
-      for (let entry = trace; entry; entry = entry.previous) witness.push(entry);
       // Check the concrete witness on a fresh simulator without checkpointing.
       try {
-        walk(root, witness.reverse());
+        walk(root, { witness: decisionPath(trace) });
         return { ...work(), matched: true };
       } catch (error) {
         if (error !== unrestorable) throw error;
@@ -832,7 +888,7 @@ function snapshotSearch({
       incomplete++;
       unknown.add(reason);
     } else {
-      remember(keys);
+      for (const key of keys) remember(dead, key);
     }
     while (stack.length || deferred.length) {
       if (!stack.length) {
@@ -859,7 +915,9 @@ function snapshotSearch({
           : { ...point, selected: option.value };
         break;
       }
-      if (frame.incomplete === incomplete) remember(frame.keys);
+      if (frame.incomplete === incomplete) {
+        for (const key of frame.keys) remember(dead, key);
+      }
       stack.pop();
     }
     if (!stack.length) return { ...work(), reasons: [...unknown] };
@@ -867,9 +925,11 @@ function snapshotSearch({
 }
 
 function verifySearch(label, result, old, verdict) {
-  if (old[verdict] !== 'unresolved' && old[verdict] !== result[verdict]) {
-    throw new Error(`${label}: legacy search found ${old[verdict]}, snapshot search found ${result[verdict]} (${result.reasons || result.reason || ''})`);
-  }
+  if (old[verdict] === result[verdict]) return;
+  const reasons = old.reasons || (old.reason ? [old.reason] : []);
+  const budgetOnly = reasons.length > 0 && reasons.every(reason => reason === 'node limit' || reason === 'draw limit');
+  if (old[verdict] === 'unresolved' && (result[verdict] !== 'excluded' || budgetOnly)) return;
+  throw new Error(`${label}: legacy search found ${old[verdict]} (${reasons.join(', ')}), snapshot search found ${result[verdict]} (${result.reasons || result.reason || ''})`);
 }
 
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
@@ -884,8 +944,8 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   };
   let result;
   const { matched, limited, reasons = [], ...work } = snapshotSearch({
-    initial(setupPrng) {
-      const battle = createBattle({ start, seed: start.seed }, [], { setupPrng });
+    initial(setupPrng, snapshot) {
+      const battle = createBattle({ start, seed: start.seed }, [], { setupPrng, snapshot });
       checkReplayFormat(battle);
       return battle;
     },
@@ -936,7 +996,7 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
   if (choices?.unproved) return checked({ oracle: 'unresolved', runs: 1, reason: choices.unproved });
   const windows = [fixture.preview || preview, ...fixture.turns];
   const { matched, limited, reasons = [], ...work } = snapshotSearch({
-    initial: setupPrng => createBattle(fixture, packedTeams, { setupPrng, proveChoices: !!choices }),
+    initial: (setupPrng, snapshot) => createBattle(fixture, packedTeams, { setupPrng, proveChoices: !!choices, snapshot }),
     length: windows.length * 2,
     step(battle, { index }) {
       const s = index % 2;
@@ -961,9 +1021,32 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
   });
   work.runs++;
   if (matched) result = { oracle: 'matched', ...work };
-  else if (limited || reasons.length) result = { oracle: 'unresolved', ...work, reason: limited ? 'draw limit' : reasons.at(-1) };
+  else if (limited || reasons.length) {
+    if (limited) reasons.push('draw limit');
+    result = { oracle: 'unresolved', ...work, reason: reasons.at(-1), reasons };
+  }
   else result = { oracle: 'excluded', ...work, ...(choices ? { divergence } : {}) };
   return checked(result);
+}
+
+export function checkOracleRestore() {
+  const fixture = { ...fixtures.closedRestore, seed };
+  const packed = fixture.teams.map(team => Teams.pack(team));
+  const observed = play(fixture, packed, { proveChoices: true });
+  if (!observed?.includes('|turn|2') || observed.some(line => line.startsWith('|showteam|'))) {
+    throw new Error(`${fixture.id}: the fixture must show a full turn with closed sheets`);
+  }
+  const { side, slot, patch } = fixture.hidden;
+  const candidate = packed.slice();
+  candidate[side] = Teams.pack(fixture.teams[side].map((set, i) => i === slot ? { ...set, ...patch } : set));
+  const result = classify(fixture, candidate, observed, true, {});
+  const legacy = classifyLegacy(fixture, candidate, observed, true, {});
+  verifySearch(fixture.id, result, legacy, 'oracle');
+  const ambiguous = verdict => (verdict.reasons || [verdict.reason]).some(reason => reason?.includes('(RedirectTarget)'));
+  if (result.oracle !== 'unresolved' || !ambiguous(result) || !ambiguous(legacy) || !result.restores || result.restarts) {
+    throw new Error(`${fixture.id}: expected a guarded restore with custom rules: ${JSON.stringify(result)}`);
+  }
+  throws(() => verifySearch(fixture.id, { oracle: 'excluded' }, legacy, 'oracle'), /ambiguous choice \(RedirectTarget\)/);
 }
 
 export function ordersAllow(orders, spreads, knowledge) {
