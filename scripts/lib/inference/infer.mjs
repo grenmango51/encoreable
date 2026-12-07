@@ -28,7 +28,7 @@ import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
   ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, MAX_VARIANTS, SOFT_PRETURN, disguisableStays, hpRank, identName,
-  identSide, reconstruct, sampler, splitTurns, tagsOf, unsettledDisguises,
+  identSide, reconstruct, sameButHp, sampler, splitTurns, tagsOf, unsettledDisguises,
 } from '../reconstruct.mjs';
 import { sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
@@ -388,7 +388,7 @@ function setsWithPinnedItem(sets, formatid, pin) {
  * How far a battle log matches the replay on one channel: the first turn
  * whose lines differ and the line within it, or Infinity where none differ.
  */
-function reachOf(rawLog, observed, channel) {
+function reachOf(rawLog, observed, channel, lenient = false) {
   const view = extractChannelMessages(rawLog.join('\n'), [channel])[channel] || [];
   const want = splitTurns(observed.filter(l => typeof l === 'string'));
   const got = splitTurns(view.map(l => (l.startsWith('|t:|') ? '|t:|' : l)));
@@ -396,7 +396,9 @@ function reachOf(rawLog, observed, channel) {
     const a = battleLines(want[t]).filter(l => l.split('|')[1] !== 'player');
     const b = battleLines(got[t] || []).filter(l => l.split('|')[1] !== 'player');
     for (let k = 0; k < Math.max(a.length, b.length); k++) {
-      if (a[k] !== b[k]) return { turn: t, index: k, expected: a[k], actual: b[k] };
+      if (a[k] !== b[k] && !(lenient && a[k] && b[k] && sameButHp(a[k], b[k]))) {
+        return { turn: t, index: k, expected: a[k], actual: b[k] };
+      }
     }
   }
   return { turn: Infinity, index: Infinity };
@@ -649,7 +651,11 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
     const testSets = cloneTeamsWithBoxes(candSets, (s, i) => (s === sideIdx && i === monIdx ? patch : {}));
     if (announcedAbilityOf(reach, testSets, observed, formatid)) impossible = true;
   }
-  return { acted: acted || calledRelevant, allyQueries, impossible, reach };
+  // The old spread and dice can make a good equipment guess miss an HP line.
+  // Read past those lines for deciding which guesses get a fresh rebuild.
+  const hpReach = reach.expected && reach.actual && sameButHp(reach.expected, reach.actual)
+    ? reachOf(rawLog, observed, channel, true) : reach;
+  return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach };
 }
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
@@ -773,9 +779,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   // evidence on. Only where the search looks: nothing here narrows anything.
   // It steps past every entry-announced ability the replay did not print, then
   // climbs, each step trying the changes whose probe on the last rebuild's
-  // choices and dice gets at least as far through the replay as that rebuild,
-  // furthest first: an item or ability that prints what the replay does not
-  // earlier on is not where the rebuild gets past its line.
+  // choices and dice still follows the replay at least as far as that rebuild,
+  // allowing different HP amounts in the probe. Exact reach orders the guesses.
   let exhausted = false;
   const hookCount = effect => Object.entries(effect || {}).filter(([name, value]) => name.startsWith('on') && typeof value === 'function').length;
   const itemHooks = value => {
@@ -792,10 +797,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     const shares = closedUsageShares(usage, dex, set, field);
     const weight = value => shares?.[toID(value)] || 0;
-    // Prefer items with fewer simulator callbacks for the first rebuild.
-    // Everything that survives the cut is still available to the probes.
+    // Break ties in usage by starting with fewer simulator callbacks.
     const chosen = candidates.map(value => ({ value, hooks: field === 'item' ? itemHooks(value) : 0 }))
-      .sort((a, b) => a.hooks - b.hooks || weight(b.value) - weight(a.value))[0].value;
+      .sort((a, b) => weight(b.value) - weight(a.value) || a.hooks - b.hooks)[0].value;
     return { [field]: chosen };
   };
   let bestSets = cloneTeamsWithBoxes(currentSets, (s, i, set) => (
@@ -821,7 +825,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const coupled = [];
     const activeAbilsBySlot = new Map();
     const activeItemsBySlot = new Map();
-    const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.reach);
+    const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.hpReach);
     for (const { s, i, key } of fielded) {
       const actA = [];
       for (const a of searchAbilities(s, i)) {

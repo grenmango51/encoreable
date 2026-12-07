@@ -26,7 +26,10 @@ export function closedUsageFor(battleFormat, battleDate, usageFormat = battleFor
   const sameReg = matching ? rows.filter(row => regulation(row.format) === regulation(usageFormat)) : rows;
   const snapshot = sameReg.find(row => row.format === usageFormat)
     || sameReg.find(row => isBo3(row.format) === isBo3(usageFormat)) || sameReg[0];
-  return snapshot && { ...snapshot, battleFormat, formatFallback: snapshot.format !== usageFormat };
+  return snapshot && {
+    ...snapshot, battleFormat,
+    formatFallback: snapshot.format !== usageFormat || regulation(snapshot.format) !== regulation(battleFormat),
+  };
 }
 
 /** The species a set is counted under: a Mega forme by the species it evolves from. */
@@ -64,7 +67,7 @@ export function withinUsageCut(snapshot, dex, set, field, value) {
   const shares = closedUsageShares(snapshot, dex, set, field);
   if (!shares || (shares[id] ?? 0) >= CLOSED_USAGE_CUT) return true;
   // A format that could not observe this item or ability supplies no usage evidence for it.
-  return Boolean(snapshot.formatFallback
+  return Boolean(snapshot.battleFormat && snapshot.format !== snapshot.battleFormat
     && allowsEquipment(snapshot.battleFormat, set, field, id)
     && !allowsEquipment(snapshot.format, set, field, id));
 }
