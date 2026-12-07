@@ -99,6 +99,7 @@ import path from 'path';
 import readline from 'readline';
 import { StringDecoder } from 'string_decoder';
 import { execFileSync, spawn } from 'child_process';
+import { once } from 'node:events';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
@@ -1221,30 +1222,25 @@ function submitQueue(qdir, lane, spec, onRecord, complete) {
 async function followQueue(qdir, dir, onRecord, complete = () => false) {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(1));
   const offsets = { 'records.jsonl': 0, 'notes.log': 0 };
-  const fresh = (name, each) => {
+  const fresh = async (name, each) => {
     const file = path.join(dir, name);
     let size;
     try { size = fs.statSync(file).size; } catch { return; }
     if (size <= offsets[name]) return;
-    const fd = fs.openSync(file, 'r');
-    let text;
-    try {
-      const buf = Buffer.alloc(size - offsets[name]);
-      const read = fs.readSync(fd, buf, 0, buf.length, offsets[name]);
-      text = buf.toString('utf8', 0, read);
-    } finally { fs.closeSync(fd); }
-    const end = text.lastIndexOf('\n');
-    if (end < 0) return;
-    offsets[name] += Buffer.byteLength(text.slice(0, end + 1));
-    for (const line of text.slice(0, end).split('\n')) if (line) each(line);
+    for (const line of linesOf(file, { complete: true, start: offsets[name], end: size })) {
+      offsets[name] += Buffer.byteLength(line) + 1;
+      if (!line) continue;
+      const drained = each(line);
+      if (drained) await drained;
+    }
   };
   let warned = 0;
   for (;;) {
     // `done` is written after the last record: seen first, the records are read once more.
     const done = path.join(dir, 'done');
     const ended = fs.existsSync(done);
-    fresh('notes.log', line => console.error(line));
-    fresh('records.jsonl', line => onRecord?.(JSON.parse(line)));
+    await fresh('notes.log', line => console.error(line));
+    await fresh('records.jsonl', line => onRecord?.(JSON.parse(line)));
     if (ended) return JSON.parse(fs.readFileSync(done, 'utf8'));
     if (complete()) return null;
     let beat = 0;
@@ -1319,7 +1315,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       const file = path.join(dir, 'records.jsonl');
       if (fs.existsSync(file)) {
         let bytes = 0;
-        for (const line of linesOf(file, true)) {
+        for (const line of linesOf(file, { complete: true })) {
           bytes += Buffer.byteLength(line) + 1;
           try {
             const record = JSON.parse(line);
@@ -1932,13 +1928,17 @@ function readLog(file, head) {
 }
 
 /** A file's lines, read a block at a time; the last is what follows the last newline. */
-function* linesOf(file, complete = false) {
+function* linesOf(file, { complete = false, start = 0, end = Infinity } = {}) {
   const fd = fs.openSync(file, 'r');
-  const buf = Buffer.alloc(1 << 24);
+  const buf = Buffer.alloc(Math.min(1 << 20, end - start));
   const decoder = new StringDecoder('utf8');
   let rest = '';
   try {
-    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) {
+    let position = start;
+    while (position < end) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, end - position), position);
+      if (!n) break;
+      position += n;
       const parts = (rest + decoder.write(buf.subarray(0, n))).split('\n');
       rest = parts.pop();
       yield* parts;
@@ -1979,7 +1979,9 @@ async function main() {
     const qdir = path.resolve(opt('--queue'));
     const dir = path.join(qdir, ref);
     if (!fs.existsSync(path.join(dir, 'spec.json'))) throw new Error(`--reattach: no queued run at ${dir}`);
-    const done = await followQueue(qdir, dir, record => console.log(JSON.stringify(record)));
+    const done = await followQueue(qdir, dir, record => {
+      if (!process.stdout.write(JSON.stringify(record) + '\n')) return once(process.stdout, 'drain');
+    });
     if (done.why) console.error(`run ended: ${done.why}`);
     if (done.crashed || done.why) process.exitCode = 1;
     return;

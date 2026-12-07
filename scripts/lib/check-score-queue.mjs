@@ -54,7 +54,7 @@ function sandbox(t) {
       child.once('close', (code, signal) => resolve({ code, signal, stdout, stderr }));
     });
     children.push({ child, result });
-    return { child, result, stderr: () => stderr };
+    return { child, result, stdout: () => stdout, stderr: () => stderr };
   };
   const dispatch = hosts => {
     const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -154,6 +154,24 @@ if (process.argv[2] === 'worker') {
     assert.equal(watched.code, 0, watched.stderr);
     assert.deepEqual(jsonLines(watched.stdout).map(row => row.unit), [1, 2]);
     assert.deepEqual(fs.readdirSync(path.dirname(dir)), [id]);
+  });
+
+  test('reattach streams complete records across chunk and poll boundaries', async t => {
+    const q = sandbox(t);
+    const dir = q.submit('run', ['first', 'second']);
+    const file = path.join(dir, 'records.jsonl');
+    const prefix = '{"id":"first","payload":"';
+    const first = prefix + 'x'.repeat((1 << 20) - 1 - Buffer.byteLength(prefix)) + 'é"}\n';
+    const second = '{"id":"second","result":"PASS"}';
+    fs.writeFileSync(file, first + second);
+    const watcher = q.start(['--queue', q.root, '--reattach', 'runs/run']);
+    await until(() => watcher.stdout().endsWith('\n'));
+    assert.equal(watcher.stdout(), first);
+    fs.appendFileSync(file, '\n');
+    fs.writeFileSync(path.join(dir, 'done'), '{"why":null,"crashed":0}\n');
+    const watched = await watcher.result;
+    assert.equal(watched.code, 0, watched.stderr);
+    assert.equal(watched.stdout, first + second + '\n');
   });
 
   test('a stalled startup is closed and the same host is retried after backoff', async t => {

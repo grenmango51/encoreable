@@ -186,7 +186,9 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   checkReseatingMoves(path.join('mods', format.mod), Dex.forFormat(format));
   console.log('PASS: loopback configuration and format verification successful.');
   await checkUnshownMoveCategory(Dex.forFormat(format), format.id);
-  execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
+  if (process.platform !== 'win32') {
+    execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
+  }
   process.exit(0);
 }).catch(err => {
   console.error('Error running checks:', err);
