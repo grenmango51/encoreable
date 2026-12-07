@@ -550,7 +550,7 @@ function snapshotJointResult(joints, recs, verifiedAll, allowed, viaAliveOf, sou
 
 const MAX_WINDOW = 4;
 const MAX_SUB_JOINT_WORK = 400_000;
-const MAX_CARRIED_WORK = 16 * 1_000_000;
+const MAX_CARRIED_WORK = 64 * 1_000_000;
 const MAX_CROSS_WORK = 400_000;
 const hpList = hs => hs instanceof Map ? [...hs.keys()] : hs || [];
 const sameHps = (a, b) => {
