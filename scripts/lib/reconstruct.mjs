@@ -2611,6 +2611,16 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   let curTargetRead = null;
   let targetsWatched = false;
   const targetVariants = new Map();
+  const choiceSlots = new WeakMap();
+  const choiceSlot = action => {
+    let slotKey = choiceSlots.get(action);
+    if (slotKey === undefined) {
+      // The queue can recalculate speed after the actor has changed slots.
+      slotKey = `${action.pokemon.side.id}:${action.pokemon.position}`;
+      choiceSlots.set(action, slotKey);
+    }
+    return slotKey;
+  };
   // Ignore only the action's targetLoc read that supplies priority resolution.
   // Once the resolver is called, priority callbacks can read the queue as usual.
   let readingSpeedTarget = null;
@@ -2623,7 +2633,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (!curTargetRead || action.choice !== 'move' || !action.pokemon) {
       return origGetActionSpeed.call(this, action);
     }
-    const slotKey = `${action.pokemon.side.id}:${action.pokemon.position}`;
+    const slotKey = choiceSlot(action);
     const logBefore = battle.log.length;
     if (curTargetRead.get(slotKey) <= logBefore) return origGetActionSpeed.call(this, action);
     const variant = targetVariants.get(slotKey);
@@ -2663,7 +2673,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       const targetRead = curTargetRead;
       for (const action of this.list) {
         if ((action.choice === 'move' || action.choice === 'beforeTurnMove') && action.pokemon && action.targetLoc) {
-          const slotKey = `${action.pokemon.side.id}:${action.pokemon.position}`;
+          const slotKey = choiceSlot(action);
           let tl = action.targetLoc;
           let ot = action.originalTarget;
           Object.defineProperty(action, 'targetLoc', {
