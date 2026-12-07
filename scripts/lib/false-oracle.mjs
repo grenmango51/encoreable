@@ -1,4 +1,4 @@
-import { throws } from 'node:assert/strict';
+import { equal, notEqual, throws } from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'module';
@@ -423,7 +423,7 @@ function depthFirst(root, limit, visit, onDecision, loadCount = simulatorLoadCou
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 16;
+export const SAMPLE_AUDIT_REVISION = 17;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -762,6 +762,34 @@ function saveSearchState(battle) {
   }
 }
 
+// V8 can encode equal snapshots differently, including packed and holey
+// arrays with the same contents. Use their decoded values for memoization.
+// Retain collection order, own properties and shared references.
+function checkpointKey(bytes) {
+  const seen = new Map();
+  const encode = value => {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+    if (typeof value === 'number') {
+      if (Object.is(value, -0)) return ['number', '-0'];
+      return Number.isFinite(value) ? value : ['number', String(value)];
+    }
+    if (value === undefined) return ['undefined'];
+    if (typeof value === 'bigint') return ['bigint', String(value)];
+    if (seen.has(value)) return ['ref', seen.get(value)];
+    seen.set(value, seen.size);
+    if (value instanceof Map) return ['map', [...value].map(([key, item]) => [encode(key), encode(item)])];
+    if (value instanceof Set) return ['set', [...value].map(encode)];
+    if (Array.isArray(value)) return ['array', value.length, Object.entries(value).map(([key, item]) => [key, encode(item)])];
+    if (Object.getPrototypeOf(value) !== Object.prototype) throw unrestorable;
+    return ['object', Object.entries(value).map(([key, item]) => [key, encode(item)])];
+  };
+  try {
+    return JSON.stringify(encode(deserialize(bytes)));
+  } catch {
+    return null;
+  }
+}
+
 function matchesSearchState(battle, bytes) {
   try {
     return isDeepStrictEqual(searchStateOf(battle), deserialize(bytes));
@@ -833,6 +861,7 @@ function snapshotSearch({
 }) {
   const dead = new Set();
   const verified = new Set();
+  const checkpointKeys = new WeakMap();
   const unknown = new Set();
   let states = 0;
   let transpositions = 0;
@@ -847,11 +876,19 @@ function snapshotSearch({
   });
   const check = battle => checkPrefix(battle, observed, channel, recordMismatch);
   const remember = (cache, key) => {
+    if (key === null) return;
     if (cache.size === 256) cache.delete(cache.values().next().value);
     cache.add(key);
   };
   // The saved raw log already fixes the position in every view.
-  const keyOf = ({ steps, ...cursor }, state) => JSON.stringify(cursor) + state.toString('latin1');
+  const keyOf = ({ steps, ...cursor }, state) => {
+    let key = checkpointKeys.get(state);
+    if (key === undefined) {
+      key = checkpointKey(state);
+      checkpointKeys.set(state, key);
+    }
+    return key === null ? null : JSON.stringify(cursor) + key;
+  };
   const root = { cursor: { index: 0, steps: 0, inTurn: false, ...startCursor }, preferredSeed: seed, draws: [] };
   function walk(node, { witness, replay = node !== root && !node.state } = {}) {
     const keys = [];
@@ -925,7 +962,7 @@ function snapshotSearch({
               return { keys };
             }
             states++;
-            keys.push(key);
+            if (key !== null) keys.push(key);
           }
           point = { state, cursor: { ...cursor }, preferredSeed: prefer?.getSeed(), draws, selected, trace };
         }
@@ -1221,6 +1258,21 @@ function classifyFixture(fixture, packedTeams, observed, choices) {
   }
   else result = { oracle: 'excluded', ...work, ...(choices ? { divergence } : {}) };
   return result;
+}
+
+export function checkOracleCheckpointKey() {
+  const key = value => checkpointKey(serialize(value));
+  const packed = ['|t:|', '|gametype|doubles'];
+  const holey = new Array(packed.length);
+  for (const [i, line] of packed.entries()) holey[i] = line;
+  const packedKey = key({ log: packed });
+  notEqual(packedKey, null);
+  equal(packedKey, key({ log: holey }));
+  notEqual(key([undefined]), key(new Array(1)));
+  notEqual(key({ hp: -0 }), key({ hp: 0 }));
+  notEqual(key(new Map([['a', 1], ['b', 2]])), key(new Map([['b', 2], ['a', 1]])));
+  const set = { moves: [] };
+  notEqual(key([set, set]), key([set, { moves: [] }]));
 }
 
 export function checkOracleRestore() {
