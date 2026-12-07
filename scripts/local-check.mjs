@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { containsSpread, freshKnowledge, intersectKnowledge } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
+import { CHOICE_COMMANDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
 import { battleLines } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
@@ -102,6 +103,19 @@ if (kindFailures.length) {
   process.exit(1);
 }
 console.log(`PASS: every action kind the simulator queues is read (${ACTION_KINDS.read.length}) or ignored with a reason (${Object.keys(ACTION_KINDS.ignored).length}) by the order reader.`);
+
+const sideSource = fs.readFileSync(path.join(RUNTIME_DIR, 'sim', 'side.ts'), 'utf8');
+for (const [type, classified] of Object.entries(REQUEST_FIELDS)) {
+  const body = new RegExp(`^export interface ${type} \\{\\n([\\s\\S]*?)^\\}`, 'm').exec(sideSource)?.[1];
+  assert.ok(body, `Cannot read Showdown's ${type} declaration`);
+  const fields = [...body.matchAll(/^\t(\w+)\??:/gm)].map(([, field]) => field);
+  assert.deepEqual(fields.sort(), [...classified].sort(), `Classify every Showdown request field in ${type}`);
+}
+const chooseSource = /^\tchoose\(input: string\) \{\n([\s\S]*?)^\t\}/m.exec(sideSource)?.[1];
+assert.ok(chooseSource, "Cannot read Showdown's choice parser");
+const commands = [...chooseSource.matchAll(/^\t{3}case '(\w+)':/gm)].map(([, command]) => command);
+assert.deepEqual(commands.sort(), [...CHOICE_COMMANDS].sort(), 'Classify every command the Showdown choice parser accepts');
+console.log('PASS: the oracle classifies every Showdown request field and choice command.');
 
 // A queue rewrite outside a move would bypass the order reader's move hook.
 // Check the base data and the format's overrides independently on pin changes.

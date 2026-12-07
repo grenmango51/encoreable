@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'module';
 
 import { battleLines, firstDivergence } from './protocol.mjs';
+import { channelLines, checkPrefix, choicePlan, diverged, jointChoices, playChoicePlan, unknownChoice, verifyJointChoices } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
 import { maskKeys, rangesOf } from './inference/knowledge.mjs';
@@ -15,14 +16,12 @@ import { firstDivergence as firstFuzzDivergence } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, Dex, PRNG, Teams, TeamValidator, toID } = require('pokemon-showdown');
-const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const fixtures = require('../fixtures/false.js');
 const defaultFormat = 'gen9championsvgc2026regmc';
 const playerNames = ['Player 1', 'Player 2'];
 const seed = '1,2,3,4';
 const preview = ['team 1234', 'team 1234'];
 
-const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);
 const disagrees = (lines, observed, offset = 0) => lines.some((line, i) => line !== observed[offset + i]);
 
 class NeedDraw {
@@ -32,37 +31,7 @@ class NeedDraw {
   }
 }
 const unsupported = Symbol('unsupported random draw');
-const diverged = Symbol('immutable protocol differs');
 const rejectRandom = () => { throw unsupported; };
-
-// In the pinned simulator, addMove sets the only index attrLastMove and
-// retargetLastMove can edit. attrLastMove can delete an animation, but a
-// |move| line stays one visible line in every channel. A raw split block
-// projects to its own channel before any offsets are compared.
-function checkPrefix(battle, observed, channel, recordMismatch) {
-  const { lastMoveLine, log } = battle;
-  const check = (lines, offset = 0) => {
-    const i = lines.findIndex((line, at) => line !== observed[offset + at]);
-    if (i < 0) return;
-    recordMismatch?.(offset + i, lines[i]);
-    throw diverged;
-  };
-  if (lastMoveLine < 0) {
-    check(channelLines(log, channel));
-    return;
-  }
-  const prefix = channelLines(log.slice(0, lastMoveLine), channel);
-  check(prefix);
-  const move = log[lastMoveLine];
-  if (!move.startsWith('|move|')) return;
-  // Showdown only edits the target and attributes of this line.
-  const identity = move.split('|', 4).join('|') + '|';
-  if (!observed[prefix.length]?.startsWith(identity)) {
-    recordMismatch?.(prefix.length, move);
-    throw diverged;
-  }
-  check(channelLines(log.slice(lastMoveLine + 1), channel), prefix.length + 1);
-}
 
 // A fixture proof uses plain move choices, with each actor and each explicit
 // target visible in the selected channel. Check the request that Showdown
@@ -349,68 +318,7 @@ class NeedChoice {
   constructor(options) { this.options = options; }
 }
 
-function* previewChoices(pool, remaining, order = []) {
-  if (!remaining) {
-    yield `team [${order.join(',')}]`;
-    return;
-  }
-  for (const slot of pool) {
-    yield* previewChoices(pool.filter(other => other !== slot), remaining - 1, [...order, slot]);
-  }
-}
-
-// Keep even disabled moves and unavailable switches in this list. Showdown
-// checks the choice against its live state, including hidden locks and traps.
-function choiceOptions(side, recorded) {
-  const request = side.activeRequest;
-  const slots = request.side.pokemon.map((_, i) => i + 1);
-  if (request.teamPreview) {
-    const size = side.pickedTeamSize();
-    return (function* () {
-      yield recorded;
-      yield* previewChoices(slots, size);
-    })();
-  }
-  const switches = slots.map(i => `switch ${i}`);
-  const actions = (request.active || request.forceSwitch).map((slot, i) => {
-    if (!slot) return ['pass'];
-    const options = ['pass', ...switches];
-    if (request.forceSwitch) return options;
-    const actor = side.active[i];
-    if (!actor || actor.fainted) return ['pass'];
-    options.push('move'); // The simulator may supply the target for an automatic selection.
-    const modes = [''];
-    if (slot.canMegaEvo) modes.push(' mega');
-    if (slot.canMegaEvoX) modes.push(' megax');
-    if (slot.canMegaEvoY) modes.push(' megay');
-    if (slot.canUltraBurst) modes.push(' ultra');
-    if (slot.canTerastallize) modes.push(' terastallize');
-    for (const [j, move] of slot.moves.entries()) {
-      const { battle } = side;
-      const base = `move ${j + 1}`;
-      const targets = battle.actions.targetTypeChoices(move.target)
-        ? [-2, -1, 1, 2].filter(loc => battle.validTargetLoc(loc, actor, move.target))
-        : [0];
-      for (const loc of targets) for (const mode of modes) options.push(base + (loc ? ` ${loc}` : '') + mode);
-      if (!move.target && battle.actions.targetTypeChoices('normal')) {
-        for (const loc of [-2, -1, 1, 2].filter(loc => battle.validTargetLoc(loc, actor, 'normal'))) {
-          for (const mode of modes) options.push(`move ${move.id} ${loc}${mode}`);
-        }
-      }
-    }
-    return options;
-  });
-  return (function* () {
-    yield recorded;
-    for (const a of actions[0]) for (const b of actions[1]) {
-      const choice = `${a}, ${b}`;
-      if (choice !== recorded) yield choice;
-    }
-  })();
-}
-
 const unknownInput = 'unsupported input log command';
-const unknownChoice = 'unmodelled choice request';
 
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
 export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit) {
@@ -429,6 +337,13 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     if (player.team) player.team = packedTeams[Number(side[1]) - 1];
     return { type, side, player };
   });
+  let plan;
+  try {
+    plan = choicePlan(commands);
+  } catch (error) {
+    if (error !== unknownChoice) throw error;
+    return { verdict: 'unresolved', runs: 0, reasons: [error] };
+  }
   const choices = [];
   const stack = [];
   const unknown = new Set();
@@ -459,55 +374,16 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     try {
       battle = createBattle({ start, seed: start.seed }, [], { setupPrng });
       if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
-      let following = new Set();
-      for (const { type, arg, side, player } of commands) {
-        switch (type) {
-        case 'player':
-          battle.setPlayer(side, player);
-          break;
-        case 'rng':
-          // Every ordinal can take every supported outcome in this search.
-          break;
-        case 'reseed':
-          prefer.setSeed(arg);
-          break;
-        case 'p1':
-        case 'p2': {
-          const current = battle.sides[Number(type[1]) - 1];
-          if (!following.size) following = new Set(battle.sides.filter(s => s.requestState).map(s => s.id));
-          if (!following.delete(type) || arg === 'undo') throw unknownChoice;
-          const req = current.activeRequest;
-          if (!req?.side || (!req.teamPreview && (req.active || req.forceSwitch)?.length !== 2)
-            || (req.teamPreview && battle.ruleTable.onChooseTeam?.length)
-            || req.active?.some(slot => slot?.canDynamax || slot?.maxMoves || slot?.canZMove)) throw unknownChoice;
-          if (at === choices.length) throw new NeedChoice(choiceOptions(current, arg));
-          const choice = choices[at++];
-          if (!battle.choose(type, choice)) throw diverged;
-          break;
-        }
-        case 'forcelose':
-        case 'forcewin':
-        case 'forcetie': {
-          const prefix = channelLines(battle.log, channel);
-          if (prefix.length !== observed.length - 1) throw unknownChoice;
-          if (type === 'forcelose') battle.lose(arg);
-          else battle.win(arg || null);
-          break;
-        }
-        case 'chat':
-        case 'chat-inputlogonly':
-          break;
-        }
-        checkPrefix(battle, observed, channel, recordMismatch);
-      }
-      const got = channelLines(battle.log, channel);
-      const diff = firstDivergence(observed, got);
-      if (!diff) return { verdict: 'witness', runs, choiceForks, drawForks };
-      if (!battle.ended && got.length <= observed.length) throw unknownChoice;
-      recordMismatch(diff.index, diff.actual);
-      // A finished path that differs ends like one cut short: its last choice
-      // gives way to the next, or the stack and the choices fall out of step.
-      throw diverged;
+      playChoicePlan(battle, plan, observed, channel, prefer, preferred => {
+        if (at < choices.length) return choices[at++];
+        const spend = () => {
+          if (runs < nodeLimit) { runs++; return true; }
+          unknown.add('node limit');
+          return false;
+        };
+        throw new NeedChoice(jointChoices(battle, channel, observed, { preferred, recordMismatch, spend }));
+      }, recordMismatch);
+      return { verdict: 'witness', runs, choiceForks, drawForks };
     } catch (error) {
       if (error instanceof NeedDraw) {
         drawForks++;
@@ -528,7 +404,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     } finally {
       battle?.destroy();
     }
-    while (stack.length) {
+    while (stack.length && runs < nodeLimit) {
       const next = stack.at(-1).next();
       if (!next.done) {
         choices.push(next.value);
@@ -731,6 +607,7 @@ export async function* closedOracleCases({ only, views, audit }) {
       const started = Date.now();
       const battle = { ...fixture, formatid, seed: fixtureSeed, channel };
       const observed = play(battle, packed);
+      verifyFixtureChoices(battle, packed, observed);
       if (!observed?.includes(`|turn|${turns.length + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
       if (observed.some(line => line.startsWith('|showteam|'))) throw new Error(`${id}: fixture published a team sheet`);
       for (const required of fixture.shows || []) {
@@ -806,7 +683,9 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
     if (proveChoices && teams.flat().some(set => toID(set.ability) === 'illusion')) {
       throw new Error(`${id}: Illusion can hide the chosen actor`);
     }
-    const observed = play(battle, teams.map(team => Teams.pack(team)), { proveChoices });
+    const packed = teams.map(team => Teams.pack(team));
+    const observed = play(battle, packed, { proveChoices });
+    verifyFixtureChoices(battle, packed, observed);
     for (const required of fixture.shows || []) {
       if (!observed?.some(line => required.test(line))) throw new Error(`${id}: missing expected protocol ${required}`);
     }
@@ -971,6 +850,34 @@ function fuzzDivergence(observed, actual) {
   return { ...diff, expected, actual: diff.actual ?? null, label: label || 'protocol' };
 }
 
+function fixtureInputLog(fixture, packedTeams) {
+  const { formatid, seed, start = { formatid, seed } } = fixture;
+  return [
+    `>start ${JSON.stringify(start)}`,
+    ...packedTeams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: (fixture.names || playerNames)[i], team })}`),
+    ...[fixture.preview || preview, ...fixture.turns].flatMap(choices =>
+      choices.flatMap((choice, i) => choice === null ? [] : [`>p${i + 1} ${choice}`]),
+    ),
+  ];
+}
+
+function verifyFixtureChoices(fixture, packedTeams, observed) {
+  if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return;
+  const battle = createBattle(fixture, packedTeams);
+  try {
+    for (const choices of [fixture.preview || preview, ...fixture.turns]) {
+      verifyJointChoices(battle, fixture.channel, observed, choices);
+      for (const [i, choice] of choices.entries()) {
+        if (choice !== null && !battle.choose(battle.sides[i].id, choice)) {
+          throw new Error(`${fixture.id}: the recorded choice ${choice} was rejected`);
+        }
+      }
+    }
+  } finally {
+    battle.destroy();
+  }
+}
+
 async function probeFuzzFixture(fixture) {
   const { teams, names, formatid, known, channel } = fixture;
   const packed = teams.map(team => Teams.pack(team));
@@ -985,14 +892,8 @@ async function probeFuzzFixture(fixture) {
   ])));
   const inf = await inferSpreads({ formatid, sets, known, playerNames: names, observed, channel, threads: 1, usage });
   const joints = indexJoints(inf.joints);
-  let choiceLimit;
-  try {
-    if (teams.flat().some(set => toID(set.ability) === 'illusion')) throw new AmbiguousChoices('Illusion can hide the chosen actor');
-    play(fixture, packed, { proveChoices: true });
-  } catch (error) {
-    if (!(error instanceof AmbiguousChoices)) throw error;
-    choiceLimit = error.message;
-  }
+  verifyFixtureChoices(fixture, packed, observed);
+  const inputLog = fixtureInputLog(fixture, packed);
   const seen = new Set();
   const counts = { matched: 0, rejected: 0, falsePositive: 0, soundnessFailure: 0, unresolved: 0 };
   const reasons = new Set();
@@ -1022,13 +923,19 @@ async function probeFuzzFixture(fixture) {
     const diff = fuzzDivergence(observed, got);
     let result;
     if (!diff) result = { oracle: 'matched', runs: 1 };
-    else if (kept && (choiceLimit || !inf.complete)) {
-      result = { oracle: 'unresolved', runs: 1, reason: choiceLimit ? 'unproved choices' : 'inference incomplete' };
-    } else result = classify(fixture, candidateTeams, observed);
+    else if (kept && !inf.complete) result = { oracle: 'unresolved', runs: 1, reason: 'inference incomplete' };
+    else {
+      const search = replayOracle(inputLog, candidateTeams, observed, channel, fixture.drawLimit ?? 512);
+      result = {
+        oracle: search.verdict === 'witness' ? 'matched' : search.verdict,
+        runs: search.runs,
+        reasons: search.reasons,
+      };
+    }
     runs += result.runs;
-    if (result.oracle === 'unresolved' || (result.oracle === 'excluded' && choiceLimit)) {
+    if (result.oracle === 'unresolved') {
       counts.unresolved++;
-      reasons.add(result.reason || 'unproved choices');
+      for (const reason of result.reasons || [result.reason]) reasons.add(reason);
     } else if (result.oracle === 'matched' ? !kept : kept) {
       const outcome = kept ? 'falsePositive' : 'soundnessFailure';
       counts[outcome]++;
