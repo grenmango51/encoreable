@@ -701,7 +701,7 @@ function reportSamples(samples) {
     }
     rows.set(key, row);
   }
-  if (new Set([...rows.values()].map(sampleVerificationSettings)).size > 1) {
+  if (new Set([...rows.values()].map(row => sampleVerificationSettings(row))).size > 1) {
     throw new Error('--sample-report requires matching choice verifier versions, trial limits and oracle parity settings for a pooled bound');
   }
   const groups = new Map();
@@ -793,8 +793,11 @@ if (flag('sample-report')) {
   // A stale version can be rerun in place when this selection replaces
   // every older-only row. Otherwise appending would mix verifier versions.
   for (const row of previous) {
-    if (currentKeys.has(sampleKey(row))) continue;
     const i = jobIndices.get(`${row.id} ${row.view}`);
+    if (i !== undefined && row.nodeLimit !== nodeLimit) {
+      throw new Error(`${row.id} ${row.view}: sample output requires the original --node-limit (${row.nodeLimit})`);
+    }
+    if (currentKeys.has(sampleKey(row))) continue;
     if (!resume || i === undefined || row.sampleSeed !== sampleSeed || row.sample < first || row.sample >= first + count
       || (row.sample % shards + i % shards) % shards !== shard) {
       throw new Error('sample output contains stale verifier rows outside this resume selection');
@@ -802,12 +805,7 @@ if (flag('sample-report')) {
   }
   const seen = new Map();
   for (const row of resume ? previous : []) {
-    const key = sampleKey(row);
-    if (!seen.has(key)) seen.set(key, { sameLimit: false, reusable: null });
-    const saved = seen.get(key);
-    if (row.nodeLimit !== nodeLimit) continue;
-    saved.sameLimit = true;
-    if (sampleVerificationSettings(row) === settings) saved.reusable = row;
+    if (sampleVerificationSettings(row) === settings) seen.set(sampleKey(row), row);
   }
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
@@ -817,8 +815,7 @@ if (flag('sample-report')) {
       const sample = first + offset;
       if ((sample % shards + i % shards) % shards !== shard) continue;
       const saved = seen.get(sampleKey({ ...job, sample, sampleSeed }));
-      if (saved && !saved.sameLimit) throw new Error('resume requires the original --node-limit');
-      if (saved?.reusable) rows.push(saved.reusable);
+      if (saved) rows.push(saved);
       else indices.push(sample);
     }
     if (!indices.length) continue;

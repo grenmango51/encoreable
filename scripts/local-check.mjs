@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'url';
 import { checkOracleReferenceText, checkOracleRestore, replayOracle, summarizeChoiceVerification } from './lib/false-oracle.mjs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
@@ -269,6 +270,42 @@ assert.equal(oldChoiceReport.unverified, 3);
 assert.ok(oldChoiceReport.reasons.includes('outdated choice verification report'));
 assert.equal(summarizeChoiceVerification([oldChoiceReport]).unverified, 3);
 console.log('PASS: legacy choice verification reports stay incomplete when pooled.');
+
+function checkSamplePooling() {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-samples-'));
+  try {
+    const file = path.join(dir, 'samples.jsonl');
+    const first = {
+      id: 'fuzz:101', view: 'p2@p1', sample: 0, sampleSeed: '1', nodeLimit: 512, verdict: 'witness',
+      turns: 1, proposals: 1, rejected: 0, runs: 5, seconds: 0.1, verification: { oracle: false, choiceLimit: null },
+    };
+    const write = second => {
+      const contents = [first, { ...first, sample: 1, ...second }].map(row => JSON.stringify(row)).join('\n') + '\n';
+      fs.writeFileSync(file, contents);
+      return contents;
+    };
+    const run = (...args) => spawnSync(process.execPath, [path.join(__dirname, 'local-false.mjs'), ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, ENCOREABLE_VERIFY_ORACLE: '0', ENCOREABLE_VERIFY_CHOICES: '0' },
+    });
+    write({});
+    const pooled = run('--sample-report', file);
+    assert.equal(pooled.status, 0, pooled.stderr);
+    assert.match(pooled.stdout, /^Total  2 witnesses, 0 excluded/m);
+
+    // Sample 0 can be reused without playing a battle. Sample 1 still
+    // affects the case's bound even though it is outside this resume range.
+    const contents = write({ nodeLimit: 256 });
+    const mismatch = run('--joint-samples', '0:1', '--only', first.id, '--views', first.view, '--resume', '--out', file);
+    assert.equal(mismatch.status, 1, mismatch.stderr);
+    assert.match(mismatch.stderr, /fuzz:101 p2@p1: sample output requires the original --node-limit \(256\)/);
+    assert.equal(fs.readFileSync(file, 'utf8'), contents);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+checkSamplePooling();
+console.log('PASS: sample reports pool matching rows and resume checks the case node limit before writing.');
 
 // A queue rewrite outside a move would bypass the order reader's move hook.
 // Check the base data and the format's overrides independently on pin changes.
