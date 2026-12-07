@@ -319,14 +319,15 @@ const SWEPT = [
   'mimic:gen9championsvgc2026regmcbo3-2712822452', // 2026-11-12: a locked Electro Shot whose charge turn's dice change with its target
 ];
 
+// Include explicitly graded synthetic battles outside the benchmark list.
+const gradeBattleDate = id => id === TRANSFORM_PROBE ? '2026-12-06'
+  : /^(?:fuzz|mimic):/.test(id) ? '2026-12-07' : null;
+
 const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...PLANTED, ...SWEPT].map(id => ({
   id,
   quick: QUICK.has(id),
   closed: CLOSED.has(id),
-  // The cut is graded as of a fixed date for generated battles and scripted probes.
-  battleDate: id === TRANSFORM_PROBE ? '2026-12-06'
-    : CLOSED.has(id) && /^(?:fuzz|mimic):/.test(id) ? '2026-12-07' : null,
   closedQuick: [...CLOSED_QUICK].filter(key => key.startsWith(`${id} `)).map(key => key.slice(id.length + 1)),
 }));
 
-module.exports = { BATTLES };
+module.exports = { BATTLES, gradeBattleDate };

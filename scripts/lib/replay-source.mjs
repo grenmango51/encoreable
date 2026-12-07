@@ -534,6 +534,21 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     held.set(key, null);
     return h;
   };
+  // A transfer names a donor and an empty recipient. Frisk uses the same
+  // fields for a reveal, with the observer in [of].
+  const transferDonor = (parts, tags) => parts[1] === '-item'
+    && /^(?:move|ability): /.test(tags.from || '') && tags.from !== 'ability: Frisk'
+    && keyOf(identOf(tags.of));
+  const transferItem = (donor, recipient, item) => {
+    const empty = holding(recipient);
+    const moved = holding(donor);
+    nameItem(empty, '');
+    nameItem(moved, item);
+    held.set(donor, null);
+    held.set(recipient, moved);
+    if (!ambiguousStay.has(donor) && settledHeld.get(donor) === moved) settledHeld.set(donor, null);
+    if (!ambiguousStay.has(recipient) && !empty?.ambiguous && !moved?.ambiguous) settledHeld.set(recipient, moved);
+  };
   const switchedIn = new Map();
   const abilities = new Map();
   const abilityOf = (key) => {
@@ -590,7 +605,6 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
 
   let lastMover = null;
   let trick = null;
-  let transit = null;
   const eating = new Map();
   const ateOwn = new Set();
 
@@ -644,9 +658,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
 
     // Items. Trick and Switcheroo swap what two Pokemon hold, then name what each
     // now holds (`-item`) or what one gave and got nothing back for (`-enditem`,
-    // silent). Thief and Pickpocket take an item (`-enditem`) and give it to the
-    // taker (`-item`); Covet and Magician print only the `-item`, its source in
-    // `[of]`. Symbiosis passes its holder's item to an ally.
+    // silent). A one-way transfer prints `-item` with its donor in `[of]`,
+    // sometimes preceded by a silent `-enditem` for the same transfer.
     if (kind === '-activate' && /^move: (Trick|Switcheroo)$/.test(p[3] || '') && sKey && oKey) {
       const mine = holding(sKey);
       const theirs = holding(oKey);
@@ -668,13 +681,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         nameItem(received, '');
         held.set(sKey, null);
         if (!ambiguousStay.has(sKey) && settledHeld.get(sKey) === received) settledHeld.set(sKey, null);
-      }
-      else if (/^move: Thief$|^ability: Pickpocket$/.test(from)) {
-        nameItem(holding(sKey), p[3]);
-        transit = holding(sKey);
-        if (!ambiguousStay.has(sKey) && !transit?.ambiguous && settledHeld.get(sKey) === transit) settledHeld.set(sKey, null);
-        held.set(sKey, null);
       } else {
+        const next = unmasked[idx + 1] || '';
+        const nextParts = next.split('|');
+        const nextTags = tagsOf(next);
+        // The gain line accounts for both halves of a paired transfer.
+        if (tags.silent !== undefined && from === nextTags.from && toID(p[3]) === toID(nextParts[3])
+          && transferDonor(nextParts, nextTags) === sKey && keyOf(identOf(nextParts[2])) !== sKey) continue;
         // Used up, knocked off, flung, or eaten by a Bug Bite or Pluck, whose
         // user then eats a Berry it did not bring.
         if (tags.eat !== undefined && !from) ateOwn.add(sKey);
@@ -686,16 +699,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     if (kind === '-item' && sKey) {
       const sClear = !ambiguousStay.has(sKey) && !holding(sKey)?.ambiguous;
       if (/^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
-      else if (/^move: (Thief|Covet)$|^ability: (Magician|Pickpocket)$/.test(from)) {
-        const taken = transit || holding(oKey);
-        if (!transit && oKey) {
-          if (!ambiguousStay.has(oKey) && !taken?.ambiguous && settledHeld.get(oKey) === taken) settledHeld.set(oKey, null);
-          held.set(oKey, null);
-        }
-        transit = null;
-        nameItem(taken, p[3]);
-        held.set(sKey, taken);
-        if (sClear && !taken?.ambiguous) settledHeld.set(sKey, taken);
+      else if (oKey !== sKey && transferDonor(p, tags)) {
+        transferItem(oKey, sKey, p[3]);
       } else if (/^ability: Harvest$|^move: Recycle$/.test(from)) {
         const restored = lost.get(sKey) || { origin: sKey };
         held.set(sKey, restored);
@@ -708,15 +713,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       } else nameItem(holding(sKey), p[3]);
     }
     if (kind === '-activate' && /^ability: Symbiosis$/.test(p[3] || '') && oKey) {
-      const oClear = !ambiguousStay.has(oKey) && !holding(oKey)?.ambiguous;
-      const passed = holding(sKey);
-      nameItem(passed, p[4]);
-      held.set(oKey, passed);
-      held.set(sKey, null);
-      if (!passed?.ambiguous) {
-        if (oClear) settledHeld.set(oKey, passed);
-        if (!ambiguousStay.has(sKey) && settledHeld.get(sKey) === passed) settledHeld.set(sKey, null);
-      }
+      transferItem(sKey, oKey, p[4]);
     }
     if (kind === '-activate' && /^item: /.test(p[3] || '')) nameItem(itemOf(sKey), p[3].slice(6));
     if (kind === '-activate' && p[3] === 'move: Poltergeist') nameItem(holding(sKey), p[4]);

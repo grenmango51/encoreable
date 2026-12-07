@@ -119,7 +119,7 @@ import { spareThreads } from './lib/speculate.mjs';
 const require = createRequire(import.meta.url);
 const { BattleStream, Dex, Teams, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
-const { BATTLES } = require('./fixtures/benchmark.js');
+const { BATTLES, gradeBattleDate } = require('./fixtures/benchmark.js');
 const { GAMES: PROBLEMS } = require('./fixtures/problems.js');
 
 const ROOT = process.cwd();
@@ -190,7 +190,7 @@ function usagePrint() {
  * either way it is a battle the real teams played, which is all a grade needs.
  */
 async function battleOf(id, mimicDir = null) {
-  const fixtureDate = BATTLES.find(battle => battle.id === id)?.battleDate;
+  const fixtureDate = gradeBattleDate(id);
   if (id.startsWith('fuzz:')) {
     fuzzPool ||= fuzzTeams().teams;
     const played = await playFuzz(fuzzRecipe(Number(id.slice(5)), fuzzPool, FUZZ_TURNS));

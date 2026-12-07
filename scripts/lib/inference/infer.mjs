@@ -248,6 +248,7 @@ function handOn(built, rolls, coupled = Infinity) {
 // ------------------------------------------------------ closed-sheet hypotheses
 
 const FORMAT_ITEMS = new Map();
+const playerView = channel => channel === 1 || channel === 2;
 const PASSIVE_ABILITY_EVENTS = new Set(['Start', 'SwitchIn', 'AnySwitchIn', 'Update', 'Residual', 'End', 'Weather']);
 const SEARCH_LIMITS = new Set([
   'probes', 'redrawProbes', 'variants', 'choiceRounds', 'backtracks', 'dieBacktracks',
@@ -660,7 +661,8 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
-  const usage = channel === 1 || channel === 2 ? closedUsageFor(formatid, options.battleDate, options.usageFormat) : null;
+  const player = playerView(channel);
+  const usage = player ? closedUsageFor(formatid, options.battleDate, options.usageFormat) : null;
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
   const { items: allItems, validator, itemClause } = formatItems(formatid);
@@ -742,13 +744,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   };
 
   const setsSig = candSets => fielded.map(({ s, i }) => `${s}:${i}:${toID(candSets[s][i].ability)}:${toID(candSets[s][i].item)}`).join('|');
+  const ineligibleEquipment = teams => teams.some((team, s) => !known?.[s] && team.some((set, i) =>
+    ['item', 'ability'].some(field => set.boxes?.[field] === 'assumed'
+      && !candidatesFor(s, i, field, teams).some(value => toID(value) === toID(set[field])))));
   const cache = new Map();
   const runHypothesis = async (candSets, extra = {}) => {
     const sig = `${setsSig(candSets)}${extra.noRestarts === false ? '|full' : ''}`;
     // Unused slots cannot change the playback but can violate Item Clause.
-    const key = candSets.some(team => itemClauseProblems(formatid, team)?.length) ? `${sig}|item-clause` : sig;
+    const key = player && candSets.some(team => itemClauseProblems(formatid, team)?.length) ? `${sig}|item-clause` : sig;
     if (cache.has(key)) return cache.get(key);
-    options.onProgress?.(`closed equipment: ${sig}`);
+    if (player) options.onProgress?.(`closed equipment: ${sig}`);
     const freshSpend = { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() };
     const res = absorb(await inferSpreads({
       ...options,
@@ -760,13 +765,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       hidden: hiddenOf(candSets),
       joints: false,
     }));
+    if (res.complete && usage && ineligibleEquipment(res.sets || candSets)) {
+      Object.assign(res, { complete: false, stop: 'equipment-cut' });
+    }
     const out = !res.complete && announcedAbilityOf(res.built.report.diffs[0], candSets, observed, formatid);
     if (out) {
       ruled.get(`${out.side}:${out.index}`)?.add(toID(out.ability));
       res.ruledOutAbility = out;
     }
     const diff = res.built.report.diffs[0];
-    options.onProgress?.(`closed equipment result: ${res.complete ? 'rebuilt' : `turn ${diff?.turn ?? '?'} at line ${diff?.index ?? '?'} (${res.stop})`}`);
+    if (player) options.onProgress?.(`closed equipment result: ${res.complete ? 'rebuilt' : `turn ${diff?.turn ?? '?'} at line ${diff?.index ?? '?'} (${res.stop})`}`);
     cache.set(key, res);
     return res;
   };
@@ -809,7 +817,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   };
   // Repair a conflicting guess without changing any slot's candidate pool.
   // Hold a probed item fixed, then try the most constrained slots first.
-  const withItemClause = (teams, changedSide = -1, changedIndex = -1) => teams.map((team, s) => {
+  const withItemClause = (teams, changedSide = -1, changedIndex = -1) => !player ? teams : teams.map((team, s) => {
     if (known?.[s] || !itemClauseProblems(formatid, team)?.length) return team;
     const movable = (set, i) => set.boxes?.item === 'assumed' && (s !== changedSide || i !== changedIndex);
     const holders = team.filter((set, i) => !movable(set, i));
@@ -4077,7 +4085,7 @@ async function inferOnce({
     return res;
   };
 
-  const itemConflict = built.report.complete && (pin || sets.some(team => team.some(set => set?.boxes)))
+  const itemConflict = built.report.complete && (pin || (playerView(channel) && sets.some(team => team.some(set => set?.boxes))))
     && sets.some(team => itemClauseProblems(formatid, team)?.length);
   const plain = await spareDisguises({
     complete: built.report.complete && !itemConflict,
@@ -4482,11 +4490,14 @@ export async function inferSpreads(options) {
 export async function certifyRanges(inf, {
   formatid, sets, playerNames, observed, channel = 1, sampleSeed = 1, maxProbes = 600, threads, outside = false, onProgress = () => {},
 }) {
+  const baseSets = inf.sets || sets;
+  // Every range probe uses these same items. Changing Stat Points cannot make
+  // an equipment hypothesis eligible or fix a duplicate item.
+  if (inf.stop === 'equipment-cut' || baseSets.some(team => itemClauseProblems(formatid, team)?.length)) return {};
   const seed = sampler(sampleSeed ^ 0x5eed).seed();
   const tried = new Map();
   const signature = picks => JSON.stringify(picks.map(team => team.map(e => (e.nature ? [...STAT_IDS.map(s => e[s]), e.nature] : STAT_IDS.map(s => e[s])))));
   if (inf.complete) tried.set(signature(inf.picks), true);
-  const baseSets = inf.sets || sets;
   const witness = async (picks) => {
     const sig = signature(picks);
     if (!tried.has(sig)) {

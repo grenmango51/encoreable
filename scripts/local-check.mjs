@@ -30,6 +30,7 @@ const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
+const { BATTLES, gradeBattleDate } = require('./fixtures/benchmark.js');
 
 // Dice and target reads index even the raw lines that battleLines drops.
 assert.deepEqual(maskTimestamps(['|t:|1000', '|turn|1', '|', '|t:|1001', '|turn|2']),
@@ -385,6 +386,61 @@ async function checkUnshownMoveCategory(dex, formatid) {
   console.log('PASS: an ally hit with an unshown move category keeps the real spread.');
 }
 
+async function checkItemTransfers(dex, formatid) {
+  const member = (species, ability, item = '', moves = ['Protect']) => ({ species, ability, item, moves, level: 50 });
+  const bench = [member('Raichu', 'Static'), member('Gengar', 'Cursed Body'),
+    member('Torkoal', 'Shell Armor'), member('Pelipper', 'Keen Eye')];
+  const foes = [
+    member('Dusknoir', 'Frisk', 'Leftovers', ['Leer']),
+    member('Snorlax', 'Immunity', 'Black Glasses', ['Amnesia']),
+    ...bench,
+  ];
+  const play = async item => {
+    const teams = [
+      [member('Meowscarada', 'Overgrow', item, ['Thief', 'Protect', 'Fling']),
+        member('Delphox', 'Magician', '', ['Psychic', 'Protect']), ...bench],
+      foes,
+    ];
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+    try {
+      await stream.write([
+        `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+        ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: `Player ${i + 1}`, team: Teams.pack(team) })}`),
+        '>p1 team 1234', '>p2 team 1234',
+        item ? '>p1 move 3 1, move 2' : '>p1 move 2, move 2', '>p2 move 1, move 1',
+        '>p1 move 1 1, move 1 2', '>p2 move 1, move 1',
+      ].join('\n'));
+      return battleLines(extractChannelMessages(stream.battle.log.join('\n'), [0])[0]);
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+  };
+  const log = await play('');
+  const thief = log.findIndex(l => l.startsWith('|-item|p1a: Meowscarada|Leftovers|[from] move: Thief'));
+  assert(thief > 0 && log[thief - 1].startsWith('|-enditem|p2a: Dusknoir|Leftovers|[silent]'));
+  assert(log.some(l => l.startsWith('|-item|p1b: Delphox|Black Glasses|[from] ability: Magician')));
+  const [unrevealed] = setsFromLog(log.slice(0, log.indexOf('|turn|2')), 'p1', formatid).sets;
+  const snapshot = closedUsageFor(formatid, '2026-12-07', `${formatid}bo3`);
+  assert.equal(unrevealed.boxes.item, 'assumed');
+  assert(!withinUsageCut(snapshot, dex, unrevealed, 'item', ''));
+  for (const recipient of setsFromLog(log, 'p1', formatid).sets.slice(0, 2)) {
+    assert.equal(recipient.boxes.item, 'read');
+    assert.equal(recipient.item, '');
+    assert(withinUsageCut(snapshot, dex, recipient, 'item', ''));
+  }
+  const donors = setsFromLog(log, 'p2', formatid).sets;
+  assert.deepEqual(donors.slice(0, 2).map(set => [set.item, set.boxes.item]),
+    [['Leftovers', 'read'], ['Black Glasses', 'read']]);
+  const afterFling = await play('Wide Lens');
+  assert(afterFling.some(l => l.startsWith('|-item|p1a: Meowscarada|Leftovers|[from] move: Thief')));
+  const [spent] = setsFromLog(afterFling, 'p1', formatid).sets;
+  assert.equal(spent.item, 'Wide Lens');
+  assert.equal(spent.boxes.item, 'read');
+  console.log('PASS: simulator item transfers reveal empty recipients and preserve the original donor and spent items.');
+}
+
 // Test format loading dynamically from the provisioned runtime
 import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (mod) => {
   const Dex = mod.default.Dex;
@@ -406,6 +462,10 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   assert.equal(closedUsageFor('gen9ou', '2026-12-01'), undefined);
   assert.equal(closedUsageFor('gen9championsvgc2026regmc', '2026-10-04')?.month, '2026-09');
   assert.equal(closedUsageFor(format.id, '2026-11-30')?.month, '2026-10');
+  for (const id of ['fuzz:9999', 'mimic:gen9championsvgc2026regmdbo3-9999999999']) {
+    assert(!BATTLES.some(battle => battle.id === id));
+    assert.equal(closedUsageFor(format.id, gradeBattleDate(id))?.month, '2026-11');
+  }
   assert(withinUsageCut(usage, dex, assumed, 'item', 'Choice Specs'));
   assert(!withinUsageCut(usage, dex, assumed, 'item', 'Choice Scarf'));
   assert(withinUsageCut(usage, dex, { ...assumed, boxes: { item: 'read' } }, 'item', 'Choice Scarf'));
@@ -480,6 +540,7 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   console.log('PASS: the production spread prior uses the original Modest Rotom-Wash start.');
   checkStarCutoffs();
   await checkUnshownMoveCategory(dex, format.id);
+  await checkItemTransfers(dex, format.id);
   checkOracleRestore();
   console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
   checkOracleReferenceText();

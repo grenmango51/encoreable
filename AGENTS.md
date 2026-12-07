@@ -66,8 +66,8 @@ next ones; Gen 9 VGC is not planned).
   unavailable. A snapshot from another format supplies no usage for equipment its validator
   disallows or whose historical legality is unknown. A battle uses only snapshots for months
   that ended before it started, preferring its regulation. Undated battles keep all legal
-  equipment. Synthetic graded battles use fixed dates. The search runs under one set at a time
-  and a complete rebuild must pass Showdown's Item Clause.
+  equipment. Synthetic graded battles use fixed dates. A complete closed player rebuild
+  has eligible equipment for every slot and passes Showdown's Item Clause.
   The final reading unions each hit's damage and each speed across the candidates and leaves
   other questions open when an alternative changes their answer. The grade counts real sets
   outside the cut separately, including when their spreads are dropped. Losing an in-cut
