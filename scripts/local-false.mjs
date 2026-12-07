@@ -17,7 +17,8 @@
  *   ENCOREABLE_VERIFY_ORACLE=1 compares snapshot search with replay from the start.
  *   ENCOREABLE_VERIFY_CHOICES=1 checks each side's accepted choices before Showdown commits the turn.
  *   ENCOREABLE_VERIFY_CHOICES_LIMIT caps parser and preview trials per request (default 200000).
- *   Incomplete choice verification is saved separately and exits with status 2 if there was no failure.
+ *   Incomplete verification (including parity after a late load) exits with status 2 if there was no failure.
+ *   Oracle reports include the number of late module loads during verdict replay and search.
  *   npm run false -- --oracle --fuzz 1-300 --turns 1 --shard 0/8 --out <file>
  *                                        enumerate short Reg M-D games from all three views
  *   Paste emitted entries into module.exports.fuzz in fixtures/false.js and replay with --oracle --only <id>.
@@ -62,7 +63,7 @@ import { createRequire } from 'module';
 import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
-import { simulatorAuditIdentity } from './lib/oracle-choices.mjs';
+import { replayWithLoadCheck, simulatorAuditIdentity } from './lib/oracle-choices.mjs';
 import { reconstruct, reconstructRecorded, sampler } from './lib/reconstruct.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
 import {
@@ -71,7 +72,7 @@ import {
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
 import {
-  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow,
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, choiceVerificationLimit, closedOracleCases, lateLoadParity, oracleCases, ordersAllow,
   replayOracle, summarizeChoiceVerification, summarizeParityVerification,
 } from './lib/false-oracle.mjs';
 
@@ -491,9 +492,12 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
     let rebuildWork;
     if (sampled) {
       const packed = packTeams(truth, sampled);
-      const got = await replayPacked(inputLog, packed);
-      const diff = firstDivergence(lines, battleLines(got?.[channel] || []));
-      if (got && !diff) {
+      const divergenceOf = channels => firstDivergence(lines, battleLines(channels?.[channel] || []));
+      const replay = (log, changed) => replayWithLoadCheck(() => replayPacked(log, changed), channels => !!channels && !divergenceOf(channels));
+      const trueDice = await replay(inputLog, packed);
+      const diff = divergenceOf(trueDice.output);
+      let replayLoads = trueDice.lateLoads;
+      if (trueDice.matched) {
         result = { verdict: 'witness', runs: 0, witnessSource: 'true-dice' };
       } else if (recorded) {
         const built = await reconstructRecorded({
@@ -504,8 +508,9 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
         if (built.error) rebuildWork.rebuildError = built.error;
         else if (!built.inputLog) Object.assign(rebuildWork, { rebuildStop: built.stop, rebuildLimits: built.limits });
         if (built.inputLog) {
-          const verified = await replayPacked(built.inputLog);
-          if (verified && !firstDivergence(lines, battleLines(verified[channel]))) {
+          const verified = await replay(built.inputLog);
+          replayLoads += verified.lateLoads;
+          if (verified.matched) {
             result = { verdict: 'witness', runs: 0, witnessSource: 'rebuild', witnessInputLog: built.inputLog };
           } else {
             rebuildWork.rebuildVerificationFailed = true;
@@ -515,7 +520,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
       if (!result) {
         result = replayOracle(inputLog, packed, lines, channel, nodeLimit);
         if (result.verdict === 'witness') result.witnessSource = 'dfs';
-        if (result.verdict === 'excluded') {
+        if (result.verdict === 'excluded' && !replayLoads) {
           const atTurn = ({ index, expected, actual }) => ({
             turn: Number(lines.slice(0, index + 1).findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0,
             index, expected: expected ?? null, actual: actual ?? null,
@@ -532,12 +537,22 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
           };
         }
       }
+      if (replayLoads) {
+        if (result.verdict !== 'witness') {
+          const { divergence, ...work } = result;
+          result = { ...work, verdict: 'unresolved', reasons: [...new Set(['late load', ...(result.reasons || [])])] };
+        }
+        Object.assign(result, simulatorAuditIdentity(), {
+          previewMode: 'full-after-late-load', lateLoads: replayLoads + (result.lateLoads ?? 0),
+          parityVerification: lateLoadParity() ?? result.parityVerification,
+        });
+      }
     }
     yield {
       id, view, sample, sampleSeed, auditRevision: SAMPLE_AUDIT_REVISION, nodeLimit, verification, turns, proposals, rejected,
       ...(result?.previewMode ? {} : simulatorAuditIdentity()),
       ...(fallbackProposals === undefined ? {} : { fallbackProposals }),
-      ...(result ?? { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] }),
+      lateLoads: 0, ...(result ?? { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] }),
       inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
       seconds: (performance.now() - start) / 1000,
       ...(sampled ? { spreads: Object.fromEntries([...draw.keys()].map(pid => [pid, sampled.get(pid)])) } : {}),
@@ -594,8 +609,17 @@ function printChoiceVerification(checks, scope = '') {
 function printParityVerification(checks, scope) {
   const result = summarizeParityVerification(checks);
   if (!result) return;
-  console.log(`Parity verification${scope ? ` (${scope})` : ''} incomplete (${result.reasons.join(', ')})`);
+  const { incomplete, reasons } = result;
+  console.log(`Parity verification${scope ? ` (${scope})` : ''} incomplete (${reasons.join(', ')}), ${incomplete} ${incomplete === 1 ? 'check' : 'checks'}`);
   process.exitCode ||= 2;
+}
+
+function lateLoadReport(rows) {
+  const known = rows.filter(row => Number.isSafeInteger(row.lateLoads));
+  if (!known.length) return 'late module loads unrecorded';
+  const loads = known.reduce((sum, row) => sum + row.lateLoads, 0);
+  const count = `${loads} late module ${loads === 1 ? 'load' : 'loads'}`;
+  return known.length < rows.length ? `${count} (${rows.length - known.length} unrecorded)` : count;
 }
 
 function printChoiceRequests(label, check) {
@@ -675,10 +699,12 @@ async function runOracleFuzz(range, outPath, resume) {
       }
     }
     rows.push(row);
-    const counts = Object.values(row.byView || {}).map(v => v.counts);
+    const reports = Object.values(row.byView || {});
+    const counts = reports.map(v => v.counts);
     const sum = key => counts.reduce((total, c) => total + c[key], 0);
     const info = `${id} ${row.outcome} ${row.seconds.toFixed(2)}s, ${sum('matched')} matches kept, ${sum('rejected')} rejected, `
-      + `${sum('falsePositive')} false positives, ${sum('soundnessFailure')} soundness failures, ${sum('unresolved')} unresolved probes`;
+      + `${sum('falsePositive')} false positives, ${sum('soundnessFailure')} soundness failures, ${sum('unresolved')} unresolved probes, `
+      + lateLoadReport(reports.length ? reports : [row]);
     console.log(info);
     for (const [view, report] of Object.entries(row.byView || {})) {
       printFuzzFindings(report);
@@ -689,7 +715,8 @@ async function runOracleFuzz(range, outPath, resume) {
   const count = outcome => rows.filter(row => row.outcome === outcome).length;
   const average = rows.reduce((total, row) => total + row.seconds, 0) / (rows.length || 1);
   console.log(`Oracle fuzz total: ${rows.length} battles, ${count('clean')} clean, ${count('false positive')} false positive, `
-    + `${count('soundness failure')} soundness failure, ${count('unresolved')} unresolved, ${average.toFixed(2)}s/battle`);
+    + `${count('soundness failure')} soundness failure, ${count('unresolved')} unresolved, ${average.toFixed(2)}s/battle, `
+    + lateLoadReport(rows.flatMap(row => row.byView ? Object.values(row.byView) : [row])));
   printChoiceVerification(rows.flatMap(row => Object.values(row.byView || {}).map(view => view.choiceVerification)));
   if (count('soundness failure') || rows.some(row => row.error)) process.exitCode = 1;
 }
@@ -854,7 +881,7 @@ function reportSamples(samples) {
     }
     const verdicts = `${counts.witness} witnesses, ${counts.excluded} excluded, ${counts.unresolved} unresolved`;
     if (!pooled) {
-      console.log(`${name}  ${verdicts}`);
+      console.log(`${name}  ${verdicts}, ${lateLoadReport(batch)}`);
       return;
     }
     const resolved = counts.witness + counts.excluded;
@@ -863,7 +890,7 @@ function reportSamples(samples) {
     console.log(`${name}  ${verdicts} (${percent(counts.unresolved, n)})  `
       + `joint rejection ${rejected}/${proposals} (${percent(rejected, proposals)})  `
       + `excluded among resolved ${percent(counts.excluded, resolved)}, one-sided 95% CP upper ${upper === null ? 'n/a' : percent(Math.ceil(upper * 10_000), 10_000)}  `
-      + `${n ? (nodes / n).toFixed(1) : 0} nodes/sample, ${(n ? seconds / n : 0).toFixed(3)}s/sample after inference`);
+      + `${n ? (nodes / n).toFixed(1) : 0} nodes/sample, ${(n ? seconds / n : 0).toFixed(3)}s/sample after inference, ${lateLoadReport(batch)}`);
     if (reasons.size) console.log(`  unresolved limits  ${[...reasons].map(([reason, count]) => `${reason} ${count}`).join(', ')}`);
   };
   for (const [name, batch] of groups) {
@@ -986,7 +1013,7 @@ if (flag('sample-report')) {
     const { soundnessErrors, falsePositives, unresolved, checked, runs, matched, rejected, seconds, inferenceMs } = row;
     console.log(`${row.id} ${row.view}: ${checked} teams, ${runs} runs, ${matched} matches kept, ${rejected} rejected, `
       + `${soundnessErrors.length} soundness failures, ${falsePositives.length} false positives, ${unresolved.length} unresolved, `
-      + `${seconds.toFixed(2)} s (inference ${(inferenceMs / 1000).toFixed(2)} s)`);
+      + `${lateLoadReport([row])}, ${seconds.toFixed(2)} s (inference ${(inferenceMs / 1000).toFixed(2)} s)`);
     if (!row.complete) console.log(`  inference stopped at ${row.stop}`);
     for (const probe of soundnessErrors) console.error(`  SOUNDNESS FAILURE ${JSON.stringify(probe)}`);
     const counts = new Map();
@@ -1005,7 +1032,7 @@ if (flag('sample-report')) {
   if (!cases.length) throw new Error('no matching closed oracle fixture views');
   const total = field => cases.reduce((sum, row) => sum + row[field].length, 0);
   console.log(`Closed oracle total: ${cases.length} fixture views, ${cases.reduce((sum, row) => sum + row.checked, 0)} teams, `
-    + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved`);
+    + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved, ${lateLoadReport(cases)}`);
   printChoiceVerification(cases.map(row => row.choiceVerification));
 } else if (oracle) {
   const only = arg('only');
@@ -1018,7 +1045,7 @@ if (flag('sample-report')) {
     printChoiceRequests(row.id, row.choiceVerification);
     printParityVerification([row.parityVerification], row.id);
     const outcome = fuzzOutcome([row]);
-    console.log(`${row.id} ${outcome}, ${row.runs} simulator runs`);
+    console.log(`${row.id} ${outcome}, ${row.runs} simulator runs, ${lateLoadReport([row])}`);
     printFuzzFindings(row);
     if (outcome === 'soundness failure') process.exitCode = 1;
     save();
@@ -1032,7 +1059,7 @@ if (flag('sample-report')) {
     const missed = count('matched', false);
     console.log(`${row.id}: ${count('matched', true)} matches kept, ${missed} lost, `
       + `${count('excluded', true)} exclusions still kept, ${count('excluded', false)} rejected, `
-      + `${unresolved} unresolved, inference CPU ${row.inferenceCpuMs} ms`);
+      + `${unresolved} unresolved, ${lateLoadReport([row])}, inference CPU ${row.inferenceCpuMs} ms`);
     if (row.projection) console.log(`${row.id}: projected defender checked against ${row.projection.checked} legal Attack and Special Attack allocations`);
     for (const exclusion of row.exclusions) {
       console.log(`${row.id}: marginal ${JSON.stringify(exclusion.changes)} checked against ${exclusion.checked} partner allocations, ${exclusion.oracle}`);
@@ -1041,7 +1068,10 @@ if (flag('sample-report')) {
     if (row.parity) {
       const { checked, prunedRuns, unprunedRuns } = row.parity;
       console.log(`${row.id}: ${checked} identical verdicts, ${prunedRuns} pruned runs, ${unprunedRuns} unpruned runs`);
-      printParityVerification([{ status: 'incomplete', reasons: row.parity.reasons ?? [] }], `${row.id} without draw pruning`);
+      if (row.parity.reasons?.length) {
+        const { reasons } = row.parity;
+        printParityVerification([{ status: 'incomplete', incomplete: reasons.length, reasons }], `${row.id} without draw pruning`);
+      }
     }
     if (row.audit) {
       const { checked, runs, matched, rejected, soundnessErrors, falsePositives, unresolved: pending } = row.audit;
@@ -1069,7 +1099,7 @@ if (flag('sample-report')) {
     const total = field => sweeps.reduce((sum, sweep) => sum + sweep[field].length, 0);
     const checked = sweeps.reduce((sum, sweep) => sum + sweep.checked, 0);
     console.log(`Audit total: ${sweeps.length} fixtures, ${checked} teams, ${total('falsePositives')} false positives, `
-      + `${total('soundnessErrors')} soundness errors, ${total('unresolved')} unresolved`);
+      + `${total('soundnessErrors')} soundness errors, ${total('unresolved')} unresolved, ${lateLoadReport(cases.filter(row => row.audit))}`);
   }
 } else {
   for (const job of jobs) {

@@ -17,7 +17,7 @@ import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKno
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import {
   applyJointChoice, channelLines, CHOICE_COMMANDS, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, simulatorAuditIdentity,
-  verifyChoiceWindow, verifySideChoices,
+  replayWithLoadCheck, verifyChoiceWindow, verifySideChoices,
 } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
@@ -296,8 +296,9 @@ checkChoiceOmission();
 console.log('PASS: the choice verifier reports omitted orders, failed probes and limits. The oracle replays a new compound preview outcome.');
 
 function checkVerifierOnlyLoad(inputLog, packedTeams, observed) {
-  const lazyFile = require.resolve('pokemon-showdown/dist/data/text/es/moves.js');
-  assert.ok(!require.cache[lazyFile]);
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-choice-verifier-'));
+  const lazyFile = path.join(dir, 'helper.json');
+  fs.writeFileSync(lazyFile, '{}');
   const choose = Side.prototype.choose;
   const flags = ['ENCOREABLE_VERIFY_CHOICES', 'ENCOREABLE_VERIFY_ORACLE'];
   const saved = flags.map(flag => process.env[flag]);
@@ -327,12 +328,38 @@ function checkVerifierOnlyLoad(inputLog, packedTeams, observed) {
     assert.ok(baseline.every(row => row.verdict === 'witness' && row.previewMode === 'reviewed'));
   } finally {
     Side.prototype.choose = choose;
+    delete require.cache[lazyFile];
+    fs.rmSync(dir, { recursive: true, force: true });
     for (const [i, flag] of flags.entries()) {
       if (saved[i] === undefined) delete process.env[flag];
       else process.env[flag] = saved[i];
     }
   }
 }
+
+async function checkDirectReplayLoad() {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-direct-replay-'));
+  const lazyFile = path.join(dir, 'helper.json');
+  try {
+    fs.writeFileSync(lazyFile, '{}');
+    for (const confirm of [true, false]) {
+      let runs = 0;
+      const replay = await replayWithLoadCheck(async () => {
+        await Promise.resolve();
+        require(lazyFile);
+        return ++runs === 1 || confirm;
+      }, Boolean);
+      assert.deepEqual(replay, { output: true, matched: confirm, lateLoads: 1 });
+      assert.equal(runs, 2);
+      delete require.cache[lazyFile];
+    }
+  } finally {
+    delete require.cache[lazyFile];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+await checkDirectReplayLoad();
+console.log('PASS: direct replays confirm witnesses in a fresh replay after a module load.');
 
 const oldChoiceReport = summarizeChoiceVerification([{ status: 'passed', windows: 3, trials: 15, reasons: [] }]);
 assert.equal(oldChoiceReport.status, 'incomplete');
@@ -349,7 +376,7 @@ function checkSamplePooling() {
     const first = {
       id: 'fuzz:101', view: 'p2@p1', sample: 0, sampleSeed: '1', nodeLimit: 512, verdict: 'witness',
       turns: 1, proposals: 1, rejected: 0, runs: 5, seconds: 0.1, verification: { oracle: false, choiceLimit: null },
-      auditRevision: SAMPLE_AUDIT_REVISION, simulatorFingerprint, previewMode,
+      auditRevision: SAMPLE_AUDIT_REVISION, simulatorFingerprint, previewMode, lateLoads: 0,
     };
     const write = second => {
       const contents = [first, { ...first, sample: 1, ...second }].map(row => JSON.stringify(row)).join('\n') + '\n';
@@ -365,6 +392,7 @@ function checkSamplePooling() {
     const pooled = run('--sample-report', file);
     assert.equal(pooled.status, 0, pooled.stderr);
     assert.match(pooled.stdout, /^Total  2 witnesses, 0 excluded/m);
+    assert.match(pooled.stdout, /^Total .* 0 late module loads$/m);
     write({ previewMode: 'full' });
     const mixed = run('--sample-report', file);
     assert.equal(mixed.status, 1, mixed.stderr);
@@ -415,6 +443,12 @@ function checkSamplePooling() {
     assert.match(separate.stdout, /^Total  2 witnesses/m);
     assert.match(separate.stdout, /^Choice verification \(rows without a simulator fingerprint\) incomplete/m);
     assert.match(separate.stdout, /^Choice verification \(rows after a late module load\) incomplete/m);
+
+    write({ previewMode: 'full-after-late-load', lateLoads: 1, parityVerification: { status: 'incomplete', reason: 'late load' } });
+    const incomplete = run('--sample-report', file);
+    assert.equal(incomplete.status, 2, incomplete.stderr);
+    assert.match(incomplete.stdout, /^Rows after a late module load .* 1 late module load$/m);
+    assert.match(incomplete.stdout, /^Parity verification \(rows after a late module load\) incomplete \(late load\), 1 check$/m);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

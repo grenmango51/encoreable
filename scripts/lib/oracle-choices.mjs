@@ -1,47 +1,66 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
-import { dirname, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dirname, join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { battleLines } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
-const { Dex, Teams } = require('pokemon-showdown');
+const { Dex } = require('pokemon-showdown');
 const { DexText } = require('pokemon-showdown/dist/sim/dex-text.js');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 // The startup proof was reviewed on 7aa073f. Include the package entry
-// point, loaders, and every module the installed simulator actually loaded.
-const reviewedFingerprint = '931ba01c12ba3fccbdd1896204336488e99a3ff64c10f25727e72216868aeb4a';
+// point, code, data, and the dependencies loaded by the simulator and its formats.
+const reviewedFingerprint = '42de5f788b5d6019bf8f56ba19e6649daf9baaacd8a82800871bbbb211d01b5e';
 const sourceHashes = new Map();
-let simulatorRoot;
+const simulatorRoot = dirname(require.resolve('pokemon-showdown/package.json'));
+const inSimulator = file => file.startsWith(simulatorRoot + sep);
 let loadedFormats;
+
+function preloadSimulator() {
+  const dist = join(simulatorRoot, 'dist');
+  const example = join(dist, 'sim', 'examples') + sep;
+  for (const dir of ['sim', 'data']) {
+    const files = readdirSync(join(dist, dir), { recursive: true, withFileTypes: true });
+    for (const file of files) {
+      const path = join(file.parentPath, file.name);
+      // The example is an executable that starts a demonstration battle on import.
+      if (!path.startsWith(example) && file.isFile() && /\.(?:js|json)$/.test(file.name)) require(path);
+    }
+  }
+  // Use the simulator's loader for formats and their custom config and helpers.
+  Dex.loadAliases();
+  DexText.loadRawTextData();
+  for (const format of Dex.formats.all()) {
+    if (format.mod.startsWith('champions')) Dex.forFormat(format);
+  }
+}
+
+function simulatorSources() {
+  const files = new Set();
+  const add = mod => {
+    if (files.has(mod.filename) || require.cache[mod.filename] !== mod) return;
+    files.add(mod.filename);
+    for (const child of mod.children) add(child);
+  };
+  for (const file of Object.keys(require.cache)) {
+    if (inSimulator(file)) add(require.cache[file]);
+  }
+  return [...files].sort();
+}
 
 export function simulatorAuditIdentity() {
   let simulatorFingerprint = null;
   try {
-    simulatorRoot ??= dirname(require.resolve('pokemon-showdown/package.json')) + sep;
     if (loadedFormats === undefined) {
       loadedFormats = false;
-      // Warm the usual format data before search or verification. Other
-      // simulator paths can still load modules. No teams are generated here.
-      Dex.loadAliases();
-      DexText.loadRawTextData();
-      require('pokemon-showdown/dist/sim/tools/random-player-ai.js');
-      const generators = new Set();
-      for (const format of Dex.formats.all()) {
-        if (!format.mod.startsWith('champions')) continue;
-        Dex.forFormat(format);
-        if (!format.team || generators.has(format.mod)) continue;
-        Teams.getGenerator(format, '1,2,3,4');
-        generators.add(format.mod);
-      }
+      preloadSimulator();
       loadedFormats = true;
     }
     if (!loadedFormats) return { simulatorFingerprint, previewMode: 'full' };
-    const files = Object.keys(require.cache).filter(file => file.startsWith(simulatorRoot)).sort();
-    const sources = files.map(file => {
+    const sources = simulatorSources().map(file => {
       const { dev, ino, size, mtimeMs, ctimeMs } = statSync(file);
       const stamp = `${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`;
       let saved = sourceHashes.get(file);
@@ -49,7 +68,7 @@ export function simulatorAuditIdentity() {
         saved = { stamp, hash: createHash('sha256').update(readFileSync(file)).digest('hex') };
         sourceHashes.set(file, saved);
       }
-      return [file.slice(simulatorRoot.length).split(sep).join('/'), saved.hash];
+      return [relative(simulatorRoot, file).split(sep).join('/'), saved.hash];
     });
     simulatorFingerprint = createHash('sha256').update(JSON.stringify(sources)).digest('hex');
   } catch {} // An unreadable source keeps preview screening off.
@@ -57,21 +76,43 @@ export function simulatorAuditIdentity() {
 }
 
 export function watchSimulatorLoads(run, onLoad) {
-  const root = pathToFileURL(dirname(require.resolve('pokemon-showdown/package.json')) + sep).href;
-  const loaded = new Set(Object.keys(require.cache));
+  const seen = new Set(Object.keys(require.cache));
   const hook = registerHooks({
     load(url, context, nextLoad) {
-      if (url.startsWith(root) && !loaded.has(fileURLToPath(url))) {
-        onLoad(url.slice(root.length));
+      if (url.startsWith('file:')) {
+        const file = fileURLToPath(url);
+        if (!seen.has(file)) {
+          onLoad(inSimulator(file) ? relative(simulatorRoot, file) : file);
+          seen.add(file);
+        }
       }
       return nextLoad(url, context);
     },
   });
+  let pending = false;
   try {
-    return run();
+    const result = run();
+    if (typeof result?.then === 'function') {
+      pending = true;
+      return Promise.resolve(result).finally(() => hook.deregister());
+    }
+    return result;
   } finally {
-    hook.deregister();
+    if (!pending) hook.deregister();
   }
+}
+
+export async function replayWithLoadCheck(run, matches) {
+  let lateLoads = 0;
+  const replay = () => watchSimulatorLoads(run, () => { lateLoads++; });
+  const output = await replay();
+  let matched = matches(output);
+  if (matched && lateLoads) {
+    const before = lateLoads;
+    const confirmed = await replay();
+    matched = matches(confirmed) && lateLoads === before;
+  }
+  return { output, matched, lateLoads };
 }
 
 export class DiagnosticModuleLoad extends Error {}
@@ -444,8 +485,11 @@ function screenPreview(battle, fork, options, observed, channel, spend, recordMi
   return survivors;
 }
 
+const previewIsReviewed = () => simulatorAuditIdentity().previewMode === 'reviewed';
+
 function previewOptions(battle, channel, observed, {
-  preferred = [], spend, fork, recordMismatch, preview, singleOrders = battle.sides.map(side => sideChoices(side)),
+  preferred = [], spend, fork, recordMismatch, preview, previewCurrent = previewIsReviewed,
+  singleOrders = battle.sides.map(side => sideChoices(side)),
 }) {
   const options = (sizes = [], expected) => battle.sides.map((side, index) => {
     const singles = singleOrders[index];
@@ -466,7 +510,7 @@ function previewOptions(battle, channel, observed, {
       }
     })();
   });
-  if (!preview || simulatorAuditIdentity().previewMode !== 'reviewed') return options();
+  if (!preview || !previewCurrent()) return options();
 
   let expected;
   const sizes = [];
@@ -494,7 +538,7 @@ function previewOptions(battle, channel, observed, {
       }
     }
   }
-  if (simulatorAuditIdentity().previewMode !== 'reviewed') return options();
+  if (!previewCurrent()) return options();
   let candidates = options(sizes, expected);
   // The lead proof applies to single orders. Compounds can repeat roster
   // references and reorder leads, so only use it after both sizes rule them out.
@@ -502,7 +546,7 @@ function previewOptions(battle, channel, observed, {
     && !preferred.some(splitPreviewChoice) && independentPreview(battle)) {
     const singles = candidates.map(inputs => [...inputs]);
     candidates = screenPreview(battle, fork, singles, observed, channel, spend, (...args) => mismatches.push(args)) || [[], []];
-    if (simulatorAuditIdentity().previewMode !== 'reviewed') return options();
+    if (!previewCurrent()) return options();
   }
   for (const mismatch of mismatches) recordMismatch?.(...mismatch);
   return candidates;
@@ -529,12 +573,12 @@ function* uniquePreviewChoices(inputs, index, fork, spend) {
 }
 
 function previewChoicePairs(battle, channel, observed, options) {
-  const { preferred = [], preview, fork, spend } = options;
+  const { preferred = [], preview, previewCurrent = previewIsReviewed, fork, spend } = options;
   const product = (request, settings) => {
     let inputs = previewOptions(request, channel, observed, settings);
     // On the reviewed parser, without a format's team choice callback,
     // an accepted preview command only sets the side's pending choice.
-    if (preview && !request.ruleTable.onChooseTeam?.length && simulatorAuditIdentity().previewMode === 'reviewed') {
+    if (preview && !request.ruleTable.onChooseTeam?.length && previewCurrent()) {
       inputs = inputs.map((choices, i) => uniquePreviewChoices(choices, i, fork, spend));
     }
     return previewProduct(inputs);
@@ -609,10 +653,12 @@ function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
 // The fork factory owns the request state because the search may consume
 // these options after destroying the live battle. A draw stops the probe
 // and leaves the choice for the caller's draw search.
-export function choicePairs(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch, fork, preview, screen = true } = {}) {
+export function choicePairs(battle, channel, observed, {
+  preferred = [], spend = () => true, recordMismatch, fork, preview, previewCurrent, screen = true,
+} = {}) {
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
   return battle.requestState === 'teampreview'
-    ? previewChoicePairs(battle, channel, observed, { preferred, spend, fork, recordMismatch, preview: screen && preview })
+    ? previewChoicePairs(battle, channel, observed, { preferred, spend, fork, recordMismatch, preview: screen && preview, previewCurrent })
     : orderedChoicePairs(battle.sides.map((side, i) => {
       const choices = sideChoices(side, screen);
       return explicitHint(preferred[i]) && choices[0] !== null ? [...new Set([preferred[i], ...choices])] : choices;
