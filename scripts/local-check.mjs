@@ -132,6 +132,7 @@ function checkStarCutoffs() {
   const pairs = [[1, 2], [1, 1], [2, 1]];
   const mask = value => [1 << value, 0];
   const classes = 10_000;
+  const keyBudget = 10_000;
   const knowledge = (keys) => {
     const kn = freshKnowledge({}, false);
     kn.keys.fill(0);
@@ -156,7 +157,7 @@ function checkStarCutoffs() {
       ]);
       return { partner, outgoing: [out], incoming: [back], rules: [] };
     });
-    const work = { star: true, keys: 10_000, classes, flat: 10_000, planes: 100, profiles: 100, 'speed tests': 0, ...limits };
+    const work = { star: true, keys: keyBudget, classes, flat: 10_000, planes: 100, profiles: 100, 'speed tests': 0, ...limits };
     applyStar(focal, arms, work);
     const keys = [focal, ...arms.map(arm => arm.partner)].map(kn => aliveOf(kn.keys));
     return { work, keys, focalAttack: aliveOf(focal.dom.atk), attackTie: focal.ties.atk };
@@ -198,25 +199,35 @@ function checkStarCutoffs() {
     }
   }
 
-  // Both surviving keys allow Attack, but each requires a different value.
+  // The two surviving keys require different Attack values. A complete
+  // star pays only the grouping visits and the reserved focal key visits.
   const tieOrder = [[1, 2], [1, 1], [2, 2]];
   const keyVisits = 2 * focalKeys.length + 2 * partnerKeys.length;
-  const tied = run(tieOrder, { keys: keyVisits + KEYS });
+  const tied = run(tieOrder);
   assert.equal(tied.work.capped, undefined);
-  assert.equal(tied.work.keys, 0);
+  assert.equal(tied.work.keys, keyBudget - keyVisits);
   assert.deepEqual(tied.keys, [focalKeys.slice(1), partnerKeys, partnerKeys]);
   assert.deepEqual(tied.focalAttack, [1, 2]);
   const attackByKey = tied.keys[0].map(k => tied.focalAttack.filter(attack => tieHas(tied.attackTie, k, attack)));
   assert.deepEqual(attackByKey, [[1], [2]]);
 
-  const allocation = run(tieOrder, { keys: keyVisits + KEYS - 1 });
-  assert.equal(allocation.work.capped, 'keys');
-  assert.equal(allocation.work.phase, 'focal key tie allocation');
+  const reverseClasses = classes - tied.work.classes - 1;
+  const paid = run(tieOrder, { keys: keyVisits + KEYS, classes: reverseClasses });
+  assert.equal(paid.work.capped, 'classes');
+  assert.equal(paid.work.phase, 'partner projection');
+  assert.equal(paid.work.keys, 0);
+  assert.deepEqual(paid.keys, tied.keys);
+  assert.deepEqual(paid.focalAttack, tied.focalAttack);
+  assert.deepEqual(paid.attackTie, tied.attackTie);
+
+  const allocation = run(tieOrder, { keys: keyVisits + KEYS - 1, classes: reverseClasses });
+  assert.equal(allocation.work.capped, 'classes');
+  assert.equal(allocation.work.phase, 'partner projection');
   assert.equal(allocation.work.keys, KEYS - 1);
   assert.deepEqual(allocation.keys, tied.keys);
   assert.deepEqual(allocation.focalAttack, [1, 2]);
   assert.equal(allocation.attackTie, undefined);
-  console.log('PASS: damage-star cutoffs preserve full-scan keys, including when a key tie cannot be allocated.');
+  console.log('PASS: complete damage stars preserve their key budget and cutoff results preserve all full-scan keys.');
 }
 
 // Two spreads can deal the same damage while choosing different categories.

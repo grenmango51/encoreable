@@ -1636,6 +1636,29 @@ function scanStarFocal(a, spokes, arms, support, work) {
   return result;
 }
 
+// Only checked groups with no completion can cut a key by themselves.
+function dropEmptyFocalKeys(kn, empty) {
+  let cut = 0;
+  for (const { keys } of empty) {
+    for (const k of keys) kn.keys[k] = 0;
+    cut += keys.length;
+  }
+  return cut;
+}
+
+function applyFocalAfterReverseCutoff(a, focal, empty, work) {
+  // The key visits were reserved before scanning. Each new tie needs an
+  // extra row for every possible key, including keys outside the projection.
+  const newTies = FLAT.filter((stat, i) => focal.keyTies[i] && !a.kn.ties?.[stat]).length;
+  const tieRows = newTies * KEYS;
+  if (work.keys < tieRows) {
+    count('joint star focal key tie allocation declined after a cap');
+    return dropEmptyFocalKeys(a.kn, empty);
+  }
+  work.keys -= tieRows;
+  return applyProjection(a, focal);
+}
+
 export function applyStar(kn, spokes, work) {
   work.phase = 'grouping keys';
   const keysBefore = work.keys;
@@ -1663,30 +1686,13 @@ export function applyStar(kn, spokes, work) {
     work.phase = 'focal projection';
     focal = projectionOf(a, support, work);
   }
-  if (focal) {
-    // A new key tie allocates a row for every key, including dead keys.
-    // Updating an existing tie only needs the visits reserved above.
-    const newTies = FLAT.filter((stat, i) => focal.keyTies[i] && !kn.ties?.[stat]).length;
-    work.phase = 'focal key tie allocation';
-    if (!spendStar(work, 'keys', newTies * KEYS)) focal = null;
-  }
-  if (!focal) {
-    // A fully checked group with no support has no completion in the star.
-    // An unchecked group can still supply any flat value or partner witness.
-    let cut = 0;
-    for (const { keys } of empty) {
-      for (const k of keys) kn.keys[k] = 0;
-      cut += keys.length;
-    }
-    return cut;
-  }
+  if (!focal) return dropEmptyFocalKeys(kn, empty);
   // The focal projection has considered every arm. Partner projections
   // additionally need a complete reverse scan before any of them can cut.
-  let cut = applyProjection(a, focal);
   const projections = [];
   const dropKeys = [];
   for (const arm of arms) {
-    if (!projectStarArm(arm, work)) return cut;
+    if (!projectStarArm(arm, work)) return applyFocalAfterReverseCutoff(a, focal, empty, work);
     if (arm.keyOnly) {
       const options = arm.options.get(null);
       if (options) {
@@ -1697,10 +1703,11 @@ export function applyStar(kn, spokes, work) {
     } else {
       work.phase = 'partner projection';
       const projection = projectEndpoint(arm.b, work);
-      if (!projection) return cut;
+      if (!projection) return applyFocalAfterReverseCutoff(a, focal, empty, work);
       projections.push([arm.b, projection]);
     }
   }
+  let cut = applyProjection(a, focal);
   for (const [endpoint, projection] of projections) cut += applyProjection(endpoint, projection);
   for (const [partner, keys] of dropKeys) {
     for (const k of keys) partner.keys[k] = 0;
@@ -1748,9 +1755,7 @@ function applyStars(neighbors, throughFor) {
     if (work.capped) {
       count('joint stars capped');
       count(`joint stars capped (${work.capped})`);
-      if (work.capped === 'flat' || work.capped === 'classes' || work.capped === 'keys') {
-        count(`joint stars capped (${work.capped} ${work.phase})`);
-      }
+      if (work.capped === 'flat' || work.capped === 'classes') count(`joint stars capped (${work.capped} ${work.phase})`);
       if (cut) {
         count('joint stars capped with focal cuts');
         count('joint star focal cuts before a cap', cut);
