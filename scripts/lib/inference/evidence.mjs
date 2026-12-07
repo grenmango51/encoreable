@@ -8871,6 +8871,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function observe(line, token, at, ahead = false, survived = false, hitKey = hitKeys?.get(at)) {
     const rec = recOf(line, at);
     if (!rec) return;
+    // At a divergent switch-in, the displayed name can match even when the
+    // reconstruction sent in a different Pokemon under a disguise.
+    if (at === prefix.cutoffAt && !line.changes && rec.name !== line.name) return;
     const first = !rec.chain;
     if (first) initChain(rec);
     const due = rec.pending.splice(0);
@@ -9116,7 +9119,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const mine = hpLine(entry.line);
       const direct = atCut ? hpLine(prefix.observedLine) : mine;
       const shown = direct || (atCut && mine ? survivedLine(mine) : null);
-      if (mine && shown && shown.side === mine.side && shown.name === mine.name && shown.kind === mine.kind) {
+      if (mine && shown && shown.side === mine.side && shown.slot === mine.slot && shown.name === mine.name && shown.kind === mine.kind
+        && (!atCut || mine.changes || sameButHp(entry.line, prefix.observedLine))) {
         const lethal = !direct || survived === `${mine.side}:${mine.name}`;
         // A survival line shifts the replay's HP line past the cutoff: key the
         // hit by the observed line, not the scaffold's.

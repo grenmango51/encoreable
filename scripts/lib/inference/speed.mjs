@@ -9,7 +9,7 @@
  */
 
 import { battleLines } from '../protocol.mjs';
-import { ACTION_START, SOFT_PRETURN, identName, identSide, override, tagsOf } from '../reconstruct.mjs';
+import { ACTION_START, SOFT_PRETURN, identName, identSide, override, sameButHp as sameDisplay, tagsOf } from '../reconstruct.mjs';
 import { SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
 
 const OPENS_MOVE = /^\|(move|cant)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
@@ -1235,8 +1235,23 @@ export function attachSpeed(battle, {
       }
     }
     if (yo && cutSort && !tainted.has(cutSort.turn) && !movedAfter(yo.action, cutSort)) {
+      // The reconstruction may have queued a switch for the other slot only
+      // as a guess. Compare its order only if the replay shows that switch
+      // in the same sequence of switches.
+      const cutSwitchSeen = () => {
+        for (const line of prefix.observedAfter) {
+          const kind = line.split('|')[1];
+          if (kind === 'switch' && opens(line)?.kind === 'switch') {
+            if (sameDisplay(cut.line, line)) return true;
+          } else if (ACTION_START.has(kind) || kind === 'faint' || kind === 'swap') {
+            return false;
+          }
+        }
+        return false;
+      };
       if (cutItem && cutItem !== yo && ofKind(cutItem.action, got.kind) && cutItem.pokemon && cutItem.pokemon !== yo.pokemon
-        && cutItem.order === yo.order && !movedAfter(cutItem.action, cutSort)) {
+        && cutItem.order === yo.order && !movedAfter(cutItem.action, cutSort)
+        && (got.kind !== 'switch' || cutSwitchSeen())) {
         pairs.push({ u: yo, v: cutItem, S: cutSort, atCutoff: true });
       }
       for (const z of cutSort.list) {
