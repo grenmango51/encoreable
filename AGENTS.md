@@ -88,7 +88,7 @@ next ones; Gen 9 VGC is not planned).
 
 | Command | What it does |
 |---|---|
-| `npm run check` | Checks the loopback binding, that the format loads, that `speed.mjs` handles every queued action kind, and that a hit with an unshown move category keeps the real spread. About 10 s |
+| `npm run check` | Checks loopback binding, format loading, queued action kinds, damage-star cutoffs, and soundness for a hit with an unshown move category. About 10 s |
 | `npm run replay` | The determinism proof: play the fixture (or `--from <log.json>`), re-simulate, diff, and render a replay page. `--force` with `--at` and `--seed` replays with named dice forced |
 | `npm run live -- --at <turn>` | Restore a recording at a turn, playable from both sides in two windows |
 | `npm run battle` | Record a new battle in two windows |
@@ -122,7 +122,8 @@ saved replay is always S4.
 | `.github/workflows/check.yml` | GitHub Actions on every push: `npm run check`, one score case against the baseline, the extension check |
 | `recordings/video/`, `replays/`, `runtime/`, `vendor/`, `extension/dist/`, `.cache/<command>/` | Gitignored: generated or too big. Never hand-edited |
 
-A damage star at its work cap keeps only completed focal proofs.
+A damage star at its work cap keeps only completed focal proofs. It reserves the work to apply
+them before the focal scan.
 
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
