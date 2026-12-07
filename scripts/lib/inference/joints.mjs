@@ -1235,6 +1235,7 @@ function transposeStarMask(words, work) {
 }
 
 function matchStarArm(a, ca, arm, rows, work) {
+  work.phase = 'arm matching';
   const key = ca.keys[0];
   const keyId = keyedSignature(arm.keyed, key, 0);
   const fitKey = keyedSignature(arm.keyedInFits, key, 0);
@@ -1258,6 +1259,7 @@ function matchStarArm(a, ca, arm, rows, work) {
   if (arm.matches.has(id)) return arm.matches.get(id);
   const options = starOptions(arm, rows, work);
   if (!options || !spendStar(work, 'planes')) return null;
+  work.phase = 'arm matching';
   const size = 2 + (SPAN - 1) * (arm.atkStride + arm.spaStride);
   const words = new Uint32Array(size);
   const live = new Uint32Array(size);
@@ -1548,25 +1550,16 @@ function projectSharedStar(a, fit, arms, matches, support, work) {
   return true;
 }
 
-function applyStar(kn, spokes, work) {
-  const a = groupKeys(kn, [], spokes.flatMap(arm => arm.outgoing),
-    spokes.some(arm => arm.rules.length || arm.through), work.classes, work, spokes);
-  if (!a) return null;
-  const arms = [];
-  for (const spoke of spokes) {
-    const arm = starArm(a, spoke, work);
-    if (!arm) return null;
-    arms.push(arm);
-  }
-
-  const support = new Uint32Array(projectionSize);
+// Return the number of focal groups whose support was checked in full. A
+// cutoff inside a group may leave both its own and the reverse masks partial.
+function scanStarFocal(a, spokes, arms, support, work) {
   const localFits = new Map();
   const slicedSupport = new Map();
   const sliceMemo = new Map();
   const matches = new Array(arms.length);
   const canSlice = arms.every(arm => !(arm.atkStride && arm.spaStride));
   const sharedMasks = !canSlice && a.groups.length > 1 && !a.keyed.length && spokes.every(arm => !arm.incoming.length);
-  const widest = sharedMasks && !kn.spent && FLAT.every(s => !kn.ties?.[s])
+  const widest = sharedMasks && !a.kn.spent && FLAT.every(s => !a.kn.ties?.[s])
     ? a.groups.reduce((widest, group) => group.local.room > widest.local.room ? group : widest) : null;
   let domains = sharedMasks && !widest ? null : a.domains;
   const fitFor = (local, allowed) => {
@@ -1574,13 +1567,13 @@ function applyStar(kn, spokes, work) {
     if (!localFits.has(id)) localFits.set(id, flatChoices(local, openRow, allowed));
     return localFits.get(id);
   };
-  for (const ca of a.groups) {
+  for (const [groupIndex, ca] of a.groups.entries()) {
     let any = true;
-    for (let i = 0; i < arms.length; i++) {
-      const match = matchStarArm(a, ca, arms[i], ca.rows[i], work);
-      if (!match) return null;
+    for (const [armIndex, arm] of arms.entries()) {
+      const match = matchStarArm(a, ca, arm, ca.rows[armIndex], work);
+      if (!match) return groupIndex;
       if (!match.any) { any = false; break; }
-      matches[i] = match;
+      matches[armIndex] = match;
     }
     if (!any) {
       if (sharedMasks) break;
@@ -1588,14 +1581,14 @@ function applyStar(kn, spokes, work) {
     }
     work.phase = 'focal intersection';
     domains ||= sharedStarDomains(arms, matches, a.domains, work);
-    if (!domains) return null;
+    if (!domains) return groupIndex;
     const allowed = domains.slice();
     for (const match of matches) {
       for (let i = 0; i < allowed.length; i++) allowed[i] &= match.support[i];
     }
     if (widest) {
       const fit = fitFor(widest.local, allowed);
-      if (!projectSharedStar(a, fit, arms, matches, support, work)) return null;
+      if (!projectSharedStar(a, fit, arms, matches, support, work)) return groupIndex;
       break;
     }
     if (canSlice) {
@@ -1604,7 +1597,7 @@ function applyStar(kn, spokes, work) {
         const id = matches.map(match => match.id).join('|');
         if (!sliceMemo.has(id)) {
           slices = speedSlices(arms, matches, allowed, work);
-          if (!slices) return null;
+          if (!slices) return groupIndex;
           sliceMemo.set(id, slices);
         } else {
           slices = sliceMemo.get(id);
@@ -1616,7 +1609,7 @@ function applyStar(kn, spokes, work) {
         let projected = slicedSupport.get(fit);
         if (!projected) {
           projected = flatSupport(a, fit, fit.speedLo, fit.speedHi, work);
-          if (!projected) return null;
+          if (!projected) return groupIndex;
           slicedSupport.set(fit, projected);
           for (let i = 0; i < projected.length; i++) support[i] |= projected[i];
         }
@@ -1632,17 +1625,48 @@ function applyStar(kn, spokes, work) {
       addFlatSupport(ca.support ||= new Uint32Array(6), null, atk, spa, lo, hi);
       addFlatSupport(support, a.pairTies, atk, spa, lo, hi);
       keepArmMasks(matches, offsets, lo, hi);
-    })) return null;
+    })) return groupIndex;
+  }
+  return a.groups.length;
+}
+
+function applyStar(kn, spokes, work) {
+  work.phase = 'grouping keys';
+  const a = groupKeys(kn, [], spokes.flatMap(arm => arm.outgoing),
+    spokes.some(arm => arm.rules.length || arm.through), work.classes, work, spokes);
+  if (!a) return 0;
+  const arms = [];
+  for (const spoke of spokes) {
+    const arm = starArm(a, spoke, work);
+    if (!arm) return 0;
+    arms.push(arm);
   }
 
-  // Keep the projections tentative until every arm has finished.
-  work.phase = 'focal projection';
-  const focal = projectionOf(a, support, work);
-  if (!focal) return null;
+  const support = new Uint32Array(projectionSize);
+  const checked = scanStarFocal(a, spokes, arms, support, work);
+  let focal;
+  if (checked === a.groups.length) {
+    work.phase = 'focal projection';
+    focal = projectionOf(a, support, work);
+  }
+  if (!focal) {
+    // A fully checked group with no support has no completion in the star.
+    // An unchecked group can still supply any flat value or partner witness.
+    let cut = 0;
+    for (let i = 0; i < checked; i++) {
+      const { keys, support: own } = a.groups[i];
+      if (own) continue;
+      for (const k of keys) kn.keys[k] = 0;
+      cut += keys.length;
+    }
+    return cut;
+  }
+  // The focal projection has considered every arm. Partner projections
+  // additionally need a complete reverse scan before any of them can cut.
   const projections = [[a, focal]];
   const dropKeys = [];
   for (const arm of arms) {
-    if (!projectStarArm(arm, work)) return null;
+    if (!projectStarArm(arm, work)) return applyProjection(a, focal);
     if (arm.keyOnly) {
       const options = arm.options.get(null);
       if (options) {
@@ -1653,7 +1677,7 @@ function applyStar(kn, spokes, work) {
     } else {
       work.phase = 'partner projection';
       const projection = projectEndpoint(arm.b, work);
-      if (!projection) return null;
+      if (!projection) return applyProjection(a, focal);
       projections.push([arm.b, projection]);
     }
   }
@@ -1698,16 +1722,21 @@ function applyStars(neighbors, throughFor) {
     }
     count('joint stars tried');
     work.planes = MAX_STAR_PLANES;
+    work.capped = null;
     const cut = applyStar(kn, coupling, work);
-    if (cut === null) {
+    removed += cut;
+    if (work.capped) {
       count('joint stars capped');
       count(`joint stars capped (${work.capped})`);
-      if (work.capped === 'flat') count(`joint stars capped (flat ${work.phase})`);
+      if (work.capped === 'flat' || work.capped === 'classes') count(`joint stars capped (${work.capped} ${work.phase})`);
+      if (cut) {
+        count('joint stars capped with focal cuts');
+        count('joint star focal cuts before a cap', cut);
+      }
       if (work.capped !== 'planes') break;
       continue;
     }
     count('joint stars completed');
-    removed += cut;
   }
   count('joint star keys visited', MAX_STAR_KEYS - work.keys);
   count('joint star class work', MAX_STAR_CLASSES - work.classes);
