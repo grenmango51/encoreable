@@ -126,7 +126,8 @@ A damage star at its work cap keeps only completed focal proofs. It applies them
 ordinary sweep, charging visits and table writes to the key budget the sweep left unused.
 
 At a divergent switch, the order reader requires the replay to show the other switch in the same
-sequence. The HP reader sets aside a divergent switch-in when the rebuild shows a disguise.
+sequence and each outgoing Pokémon to be shown by its own name. The HP reader sets aside a
+divergent switch-in when the rebuild shows a disguise.
 
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot

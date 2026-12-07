@@ -1138,11 +1138,17 @@ export function attachSpeed(battle, {
     const cutSort = cutEx?.sort;
     const cutItem = cutSort?.list.find(item => item.action === cutEx.action) || null;
     const chosenMove = diverged && was.kind === 'move' ? chosen() : null;
+    // At a divergent switch, the replay names the incoming Pokemon only.
+    // A switch out of a disguised slot cannot identify the outgoing actor.
+    const switcherShown = item => {
+      const out = cutEx.standing.get(`${item.side}${'abcd'[item.slot]}`);
+      return out && out.pokemon === item.pokemon && out.name === out.pokemon.name;
+    };
     const yo = (() => {
       if (!diverged || !cutSort || tainted.has(cutSort.turn) || firstReorder.has(cutSort.turn)) return null;
       if (was.kind === 'switch') {
         return cutSort.list.find(it => it !== cutItem && ofKind(it.action, 'switch') && !movedAfter(it.action, cutSort)
-          && it.side === identSide(was.ident) && it.slot === 'abcd'.indexOf(String(was.ident)[2])) || null;
+          && it.side === identSide(was.ident) && it.slot === 'abcd'.indexOf(String(was.ident)[2]) && switcherShown(it)) || null;
       }
       const P = named(was.ident);
       if (!P) return null;
@@ -1251,7 +1257,7 @@ export function attachSpeed(battle, {
       };
       if (cutItem && cutItem !== yo && ofKind(cutItem.action, got.kind) && cutItem.pokemon && cutItem.pokemon !== yo.pokemon
         && cutItem.order === yo.order && !movedAfter(cutItem.action, cutSort)
-        && (got.kind !== 'switch' || cutSwitchSeen())) {
+        && (got.kind !== 'switch' || (switcherShown(cutItem) && cutSwitchSeen()))) {
         pairs.push({ u: yo, v: cutItem, S: cutSort, atCutoff: true });
       }
       for (const z of cutSort.list) {
