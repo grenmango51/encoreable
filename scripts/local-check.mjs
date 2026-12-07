@@ -12,7 +12,7 @@ import {
 } from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
-import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
+import { applyStar, applyStarProofs, indexJoints } from './lib/inference/joints.mjs';
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import {
@@ -553,7 +553,7 @@ function checkStarCutoffs() {
     applyStar(focal, arms, work, proofs);
     const beforeProofs = { keys: aliveOf(focal.keys), work: work.keys };
     later(focal, work);
-    applyStarFocalProofs(proofs, work);
+    applyStarProofs(proofs, work);
     const keys = [focal, ...arms.map(arm => arm.partner)].map(kn => aliveOf(kn.keys));
     return { work, keys, beforeProofs, focalAttack: aliveOf(focal.dom.atk), attackTie: focal.ties.atk };
   };
@@ -579,7 +579,7 @@ function checkStarCutoffs() {
     const reverse = run(order, { classes: classes - full.work.classes - 1 });
     assert.equal(reverse.work.capped, 'classes');
     assert.equal(reverse.work.phase, 'partner projection');
-    assert.deepEqual(reverse.keys, [full.keys[0], partnerKeys, partnerKeys]);
+    assert.deepEqual(reverse.keys, [full.keys[0], full.keys[1], partnerKeys]);
     assert.deepEqual(reverse.focalAttack, full.focalAttack);
 
     for (const capped of [grouping, matching, reverse]) {
@@ -603,6 +603,19 @@ function checkStarCutoffs() {
 
   const reverseClasses = classes - tied.work.classes - 1;
   const publication = focalKeys.length + KEYS + FLAT.length * SPAN;
+  const partial = run(tieOrder, { planes: 3 });
+  assert.equal(partial.work.capped, 'planes');
+  assert.deepEqual(partial.keys, [focalKeys.slice(1), partnerKeys, partnerKeys]);
+  // The cheap fixture cannot allocate a full-sized tie at this cap. With
+  // enough key budget the completed middle group excludes Attack 2 there.
+  assert.equal(partial.attackTie, undefined);
+  const partialPaid = run(tieOrder, { planes: 3, keys: keyBudget + KEYS });
+  assert.deepEqual(partialPaid.focalAttack, [1, 2]);
+  assert(tieHas(partialPaid.attackTie, focalKeys[1], 1));
+  assert(!tieHas(partialPaid.attackTie, focalKeys[1], 2));
+  assert(tieHas(partialPaid.attackTie, focalKeys[2], 1));
+  assert(tieHas(partialPaid.attackTie, focalKeys[2], 2));
+
   const paid = run(tieOrder, { keys: keyVisits + publication, classes: reverseClasses }, (_, work) => {
     work.flat = 0;
   });
@@ -617,7 +630,8 @@ function checkStarCutoffs() {
   const allocation = run(tieOrder, { keys: keyVisits + publication - 1, classes: reverseClasses });
   assert.equal(allocation.work.capped, 'classes');
   assert.equal(allocation.work.phase, 'partner projection');
-  assert.equal(allocation.work.keys, publication - 2);
+  const partnerPublication = partnerKeys.length + FLAT.length * SPAN;
+  assert.equal(allocation.work.keys, publication - 2 - partnerPublication);
   assert.deepEqual(allocation.keys, tied.keys);
   assert.deepEqual(allocation.focalAttack, [1, 2]);
   assert.equal(allocation.attackTie, undefined);
