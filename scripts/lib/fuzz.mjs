@@ -218,7 +218,9 @@ export async function playFuzz(recipe, players = recipe.ai.map(seed => new FuzzP
     for (const [i, team] of recipe.sides.entries()) {
       await stream.write(`>player p${i + 1} ${JSON.stringify({ name: i ? 'Hidden' : 'Known', team: Teams.pack(team) })}`);
     }
-    for (let guard = 0; guard < 4000 && !battle.ended && battle.turn <= recipe.cap; guard++) {
+    // A turn can contain several choice rounds, including separate requests
+    // that ask just one side for a replacement.
+    for (let round = 0; round < 4000 && !battle.ended && battle.turn <= recipe.cap; round++) {
       const owing = battle.sides.filter(s => s.activeRequest && !s.activeRequest.wait && !s.isChoiceDone());
       if (!owing.length) throw new Error('battle: no side owes a choice and the battle goes on');
       for (const side of owing) {
@@ -243,7 +245,7 @@ export async function playFuzz(recipe, players = recipe.ai.map(seed => new FuzzP
           written[side.id] = ai.chosen;
           await stream.write(`>${side.id} ${ai.chosen}`);
           if (!side.choice.error) {
-            choices.push({ turn, side: side.id, raw: ai.chosen, offered, choice: describeChoice(request, ai.chosen), ...ai.note });
+            choices.push({ turn, round, side: side.id, raw: ai.chosen, offered, choice: describeChoice(request, ai.chosen), ...ai.note });
             break;
           }
           // An unavailable choice (a trap the request could not show) updates
