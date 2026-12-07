@@ -36,6 +36,8 @@
  *
  * Flags: --tier quick|fast|full|problem --why <reason>[,<reason>...] --timings <run.json> --only <id>[,<id>...] --views <v>[,<v>...] --threads <n> --budget <n> --certify <n>
  *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...>|@<file> --remote <command> --queue <dir> --dispatch <dir> --prepare <command> --background <units-file> --commit <sha> --out <file> --merge <file>...
+ *   --audit-record --mimic-dir <dir> --only <id> --views <view>
+ *      write one detailed corpus score record to stdout for a background unit
  *        --baseline <file> --accept --census --verify hidden,probes
  *
  * A view is who is inferred and from whose screen:
@@ -147,14 +149,15 @@ const RANK = { PASS: 0, 'GAVE UP': 1, 'NO MATCH': 1, CRASH: 2, REMOVED: 3 };
 // ------------------------------------------------------------------ one case
 
 /** Play an input log in-process: the whole log, and each channel's view of it. */
-async function replayInputLog(inputLog) {
+async function replayInputLog(inputLog, audit = false) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
   try {
     for (const line of inputLog.map(l => l.trimEnd()).filter(l => l.startsWith('>'))) await stream.write(line);
     const raw = stream.battle.log.join('\n');
     const channels = extractChannelMessages(raw, [-1, 0, 1, 2]);
-    return { omniscient: channels[-1], channels };
+    const brought = audit ? stream.battle.sides.map(side => side.pokemon.map(p => p.set.species)) : null;
+    return { omniscient: channels[-1], channels, brought };
   } finally {
     stream.destroy?.();
     await Promise.race([drain, Promise.resolve()]);
@@ -189,7 +192,7 @@ function usagePrint() {
  * simulator, which a few no longer play the way they were saved (`asSaved`):
  * either way it is a battle the real teams played, which is all a grade needs.
  */
-async function battleOf(id, mimicDir = null) {
+async function battleOf(id, mimicDir = null, audit = false) {
   const fixtureDate = gradeBattleDate(id);
   if (id.startsWith('fuzz:')) {
     fuzzPool ||= fuzzTeams().teams;
@@ -202,12 +205,15 @@ async function battleOf(id, mimicDir = null) {
     const name = `${id.slice('mimic:'.length)}.json`;
     const dirs = mimicDir ? mimicDirsOf(mimicDir) : [];
     const file = dirs.map(d => path.join(d, name)).find(f => fs.existsSync(f)) || (dirs.length ? path.join(dirs[0], name) : null);
-    const recipe = file ? mimicRecipe(id, loadSource(file)) : mimicRecipe(id);
+    const source = file ? loadSource(file) : null;
+    const recipe = source ? mimicRecipe(id, source) : mimicRecipe(id);
     if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
     const played = await playMimic(recipe);
-    const replayed = await replayInputLog(played.inputLog);
+    const replayed = await replayInputLog(played.inputLog, audit);
     const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
-    return { inputLog: played.inputLog, replayed, same, asSaved: null, battleDate: fixtureDate, usageFormat: id.slice(6).replace(/-\d+$/, '') };
+    return { inputLog: played.inputLog, replayed, same, asSaved: null,
+      battleDate: source ? source.battleDate : fixtureDate,
+      usageFormat: source?.usageFormat || id.slice(6).replace(/-\d+$/, '') };
   }
   const data = JSON.parse(fs.readFileSync(path.join(ROOT, id), 'utf8'));
   const inputLog = Array.isArray(data.inputLog) ? data.inputLog : String(data.inputLog || '').split('\n');
@@ -326,7 +332,7 @@ const VERIFIABLE = ['hidden', 'probes'];
 
 const realRemoved = p => !!p.misread?.length || (!p.kept && !p.outsideUsageCut?.length);
 
-async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [] } = {}) {
+async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [], audit = false } = {}) {
   const started = Date.now();
   // A shortcut checked the slow way as the case runs (`--verify`): read where
   // it is asked, so a worker that serves many cases takes each job's own.
@@ -337,12 +343,16 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
   const base = { id, view };
   try {
     const { infer, channel, closed } = VIEWS[view];
-    const { inputLog, replayed, same, asSaved, battleDate, usageFormat } = await battleOf(id, mimicDir);
+    const { inputLog, replayed, same, asSaved, battleDate, usageFormat } = await battleOf(id, mimicDir, audit);
     if (!same) return { ...base, result: 'CRASH', error: 'the input log does not replay the battle', seconds: 0 };
     // The battle the case plays, as a hash: a change to the fuzz generator, the
     // mimic replay, a recording or the pin can play another battle under the
     // same name, and its baseline is then not this battle's.
     base.battle = crypto.createHash('sha256').update(battleLines(replayed.omniscient).join('\n')).digest('hex').slice(0, 16);
+    if (audit) Object.assign(base, {
+      battleWithoutPlayers: crypto.createHash('sha256').update(battleLines(replayed.omniscient).filter(line => !line.startsWith('|player|')).join('\n')).digest('hex').slice(0, 16),
+      battleDate,
+    });
     const start = inputLog.find(l => l.startsWith('>start '));
     const formatid = JSON.parse(start.slice(start.indexOf('{'))).formatid;
     const snapshot = closed ? closedUsageFor(formatid, battleDate, usageFormat) : null;
@@ -375,11 +385,15 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const usage = usageSpreads()?.spreads || null;
     const dex = Dex.forFormat(formatid);
     const natures = closed ? candidateNatures(dex) : null;
+    let closedReading;
     const inf = await inferSpreads({
       formatid, sets, known, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel,
       sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel, battleDate, usageFormat,
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
-      ...(trace ? { onProgress: m => process.stderr.write(`[${id} ${view}] ${m}\n`) } : {}),
+      ...(trace || audit ? { onProgress: m => {
+        if (audit && m.startsWith('closed sheet:')) closedReading = m;
+        if (trace) process.stderr.write(`[${id} ${view}] ${m}\n`);
+      } } : {}),
     });
     // A cause with this battle's names taken out, so that cases with one cause
     // count together: every Pokemon is X, and every move, item and ability
@@ -428,6 +442,12 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       pokemon.push({
         id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && !misread.length, spreads: p.spreads,
         ...(closed ? { usageData: fields.filter(field => closedUsageShares(snapshot, dex, sets[s][i], field)), outsideUsageCut } : {}),
+        ...(audit ? {
+          brought: replayed.brought[s].some(species => toID(species) === toID(truth[s][i].species)),
+          rangeNarrowed: STATS.some(stat => p.stats[stat] && (p.stats[stat].min > 0 || p.stats[stat].max < 32)),
+          spreadNarrowed: p.spreads < p.from,
+          ...(outsideUsageCut.length ? { outsideEquipment: Object.fromEntries(outsideUsageCut.map(field => [field, truth[s][i][field] || 'none'])) } : {}),
+        } : {}),
         ...(misread.length ? { misread } : {}),
         // The spread the rebuild used: when the rebuild reproduces the log, it is
         // a spread the log allows, so it must have survived too.
@@ -489,6 +509,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const result = !sound ? 'REMOVED' : wrongCount ? 'CRASH' : inf.complete ? 'PASS' : limitHit ? 'GAVE UP' : 'NO MATCH';
     return {
       ...base, result, sound, complete: inf.complete, limitHit, asSaved, stop: inf.stop, limits, pokemon,
+      ...(closedReading ? { closedReading } : {}),
       ...(wrongCount ? { error: `${wrongCount.id} ${wrongCount.species}: ${wrongCount.miscounted}` } : {}),
       ...(rejectedTeam ? { error: `a cross-Pokémon link ruled out the ${rejectedTeam} team` } : {}),
       ...(certified ? { certified } : {}),
@@ -2018,6 +2039,17 @@ async function main() {
     });
     console.error(`${commands.length} unit(s), ${done.crashed} crashed${done.why ? `: ${done.why}` : ''}`);
     if (done.crashed || done.why) process.exitCode = 1;
+    return;
+  }
+  if (flag('--audit-record')) {
+    const id = opt('--only');
+    const view = opt('--views');
+    const mimicDir = opt('--mimic-dir');
+    if (!mimicDir || !id?.startsWith('mimic:') || id.includes(',') || !VIEWS[view]) {
+      throw new Error('--audit-record requires --mimic-dir, one mimic --only id and one --views view');
+    }
+    const record = await runCase(id, view, { mimicDir, trace: flag('--trace'), audit: true });
+    console.log(JSON.stringify(record));
     return;
   }
   let merge = null;
