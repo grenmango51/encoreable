@@ -717,7 +717,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const searchAbilities = (s, i) => {
     const allowed = candidatesFor(s, i, 'ability');
     const untried = allowed.filter(ability => !ruled.get(`${s}:${i}`)?.has(toID(ability)));
-    return untried.length ? untried : [currentSets[s][i].ability];
+    if (untried.length) return untried;
+    return usage ? allowed : [currentSets[s][i].ability];
   };
   // The damage and speed unions use the same candidates as the search, with
   // all in-cut abilities included even if a failed rebuild tried one.
@@ -854,7 +855,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     best = await runHypothesis(bestSets);
     if (exhausted || !best.ruledOutAbility || Date.now() >= deadline) break;
     const { side, index } = best.ruledOutAbility;
-    if (searchAbilities(side, index).every(a => toID(a) === toID(bestSets[side][index].ability))) break;
+    if (!searchAbilities(side, index).some(a => toID(a) !== toID(bestSets[side][index].ability)
+      && !ruled.get(`${side}:${index}`)?.has(toID(a)))) break;
   }
 
   for (let step = 0; !exhausted && !best.complete && step < 4 && Date.now() < deadline; step++) {
