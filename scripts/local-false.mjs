@@ -63,7 +63,7 @@ import { createRequire } from 'module';
 import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
-import { replayWithLoadCheck, simulatorAuditIdentity, watchSimulatorLoads } from './lib/oracle-choices.mjs';
+import { replayWithLoadCheck, simulatorAuditIdentity, simulatorLoadCount, simulatorLoadReport, startSimulatorAudit } from './lib/oracle-choices.mjs';
 import { reconstruct, reconstructRecorded, sampler } from './lib/reconstruct.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
 import {
@@ -84,7 +84,7 @@ const { BATTLES } = require('./fixtures/benchmark.js');
 const ROOT = process.cwd();
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const REBUILD_ATTEMPTS = 128;
-const FUZZ_AUDIT_REVISION = 2;
+const FUZZ_AUDIT_REVISION = 3;
 const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
   'p1@p2': { infer: ['p1'], channel: 2 },
@@ -433,8 +433,7 @@ function drawComponents(components, real, draw, pick, knowledge) {
 
 async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verification }) {
   const started = performance.now();
-  const lateModules = [];
-  const { inputLog, observed, formatid, truth, known, inf, recorded } = await watchSimulatorLoads(() => inferCase(id, view), file => lateModules.push(file));
+  const { inputLog, observed, formatid, truth, known, inf, recorded } = await inferCase(id, view);
   const { channel } = VIEWS[view];
   const lines = battleLines(observed);
   const turns = Number(lines.findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0;
@@ -498,20 +497,18 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
       const replay = (log, changed) => replayWithLoadCheck(() => replayPacked(log, changed), channels => !!channels && !divergenceOf(channels));
       const trueDice = await replay(inputLog, packed);
       const diff = divergenceOf(trueDice.output);
-      lateModules.push(...trueDice.lateModules);
       if (trueDice.matched) {
         result = { verdict: 'witness', runs: 0, witnessSource: 'true-dice' };
       } else if (recorded) {
-        const built = await watchSimulatorLoads(() => reconstructRecorded({
+        const built = await reconstructRecorded({
           formatid, packedTeams: packed, observed, channel, maxAttempts: REBUILD_ATTEMPTS,
           recorded: { ...recorded, header: recorded.header.map(line => withPackedTeam(line, packed)) },
-        }), file => lateModules.push(file));
+        });
         rebuildWork = { rebuildAttempts: built.attempts };
         if (built.error) rebuildWork.rebuildError = built.error;
         else if (!built.inputLog) Object.assign(rebuildWork, { rebuildStop: built.stop, rebuildLimits: built.limits });
         if (built.inputLog) {
           const verified = await replay(built.inputLog);
-          lateModules.push(...verified.lateModules);
           if (verified.matched) {
             result = { verdict: 'witness', runs: 0, witnessSource: 'rebuild', witnessInputLog: built.inputLog };
           } else {
@@ -520,8 +517,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
         }
       }
       if (!result) {
-        result = replayOracle(inputLog, packed, lines, channel, nodeLimit, { priorLoads: lateModules.length });
-        lateModules.push(...(result.lateModules || []));
+        result = replayOracle(inputLog, packed, lines, channel, nodeLimit);
         if (result.verdict === 'witness') result.witnessSource = 'dfs';
         if (result.verdict === 'excluded') {
           const atTurn = ({ index, expected, actual }) => ({
@@ -542,15 +538,15 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
       }
     }
     result ??= { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] };
-    if (lateModules.length) {
-      Object.assign(result, simulatorAuditIdentity(), { previewMode: 'full-after-late-load', lateLoads: lateModules.length, lateModules });
+    if (simulatorLoadCount()) {
+      Object.assign(result, simulatorAuditIdentity(), { previewMode: 'full-after-late-load' });
       if (result.verdict === 'unresolved' && !result.reasons?.includes('late load')) result.reasons = ['late load', ...(result.reasons || [])];
     }
     yield {
       id, view, sample, sampleSeed, auditRevision: SAMPLE_AUDIT_REVISION, nodeLimit, verification, turns, proposals, rejected,
-      ...(result?.previewMode ? {} : simulatorAuditIdentity()),
+      ...auditIdentity,
       ...(fallbackProposals === undefined ? {} : { fallbackProposals }),
-      lateLoads: 0, ...result,
+      ...result, ...simulatorLoadReport(),
       inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
       seconds: (performance.now() - start) / 1000,
       ...(sampled ? { spreads: Object.fromEntries([...draw.keys()].map(pid => [pid, sampled.get(pid)])) } : {}),
@@ -607,9 +603,7 @@ function printChoiceVerification(checks, scope = '') {
 function printParityVerification(checks, scope) {
   const result = summarizeParityVerification(checks);
   if (!result) return;
-  const { incomplete } = result;
-  const reasons = result.reasons.filter(reason => reason !== 'late load'); // Older saved audits used this as incomplete parity.
-  if (!reasons.length) return;
+  const { incomplete, reasons } = result;
   console.log(`Parity verification${scope ? ` (${scope})` : ''} incomplete (${reasons.join(', ')}), ${incomplete} ${incomplete === 1 ? 'check' : 'checks'}`);
   process.exitCode ||= 2;
 }
@@ -666,6 +660,8 @@ async function runOracleFuzz(range, outPath, resume) {
     ...(process.env.ENCOREABLE_VERIFY_ORACLE === '1' ? { verifyOracle: true } : {}),
   };
   const saved = resume && fs.existsSync(outPath) ? JSON.parse(fs.readFileSync(outPath, 'utf8')) : null;
+  const marked = (saved?.cases || []).flatMap(row => sampleLoadedLate(row) ? [row] : Object.values(row.byView || {}).filter(sampleLoadedLate));
+  if (marked.length) throw new Error(savedLateLoadMessage(marked));
   if (saved && JSON.stringify(saved.oracleFuzz) !== JSON.stringify(options)) {
     throw new Error('--resume requires the original fuzz range, turns, views, shard and verifier settings');
   }
@@ -692,7 +688,7 @@ async function runOracleFuzz(range, outPath, resume) {
         }, selectedViews);
         row = { id, number, ...result, outcome: result.error || result.lateLoads ? 'unresolved' : fuzzOutcome(Object.values(result.byView)) };
       } catch (error) {
-        row = { id, number, outcome: 'unresolved', error: error.message };
+        row = { id, number, outcome: 'unresolved', ...simulatorLoadReport(), error: error.message };
       }
       row.seconds = (Date.now() - started) / 1000;
       if (outPath) {
@@ -708,7 +704,7 @@ async function runOracleFuzz(range, outPath, resume) {
     const sum = key => counts.reduce((total, c) => total + c[key], 0);
     const info = `${id} ${row.outcome} ${row.seconds.toFixed(2)}s, ${sum('matched')} matches kept, ${sum('rejected')} rejected, `
       + `${sum('falsePositive')} false positives, ${sum('soundnessFailure')} soundness failures, ${sum('unresolved')} unresolved probes, `
-      + lateLoadReport([row, ...reports]);
+      + lateLoadReport([row]);
     console.log(info);
     if (row.error) console.error(`${id} ERROR ${row.error}`);
     for (const [view, report] of Object.entries(row.byView || {})) {
@@ -717,12 +713,13 @@ async function runOracleFuzz(range, outPath, resume) {
       printChoiceRequests(`${id} ${view}`, report.choiceVerification);
       printParityVerification([report.parityVerification], `${id} ${view}`);
     }
+    if (simulatorLoadCount()) break;
   }
   const count = outcome => rows.filter(row => row.outcome === outcome).length;
   const average = rows.reduce((total, row) => total + row.seconds, 0) / (rows.length || 1);
   console.log(`Oracle fuzz total: ${rows.length} battles, ${count('clean')} clean, ${count('false positive')} false positive, `
     + `${count('soundness failure')} soundness failure, ${count('unresolved')} unresolved, ${average.toFixed(2)}s/battle, `
-    + lateLoadReport(rows.flatMap(row => [row, ...Object.values(row.byView || {})])));
+    + lateLoadReport(rows));
   printChoiceVerification(rows.flatMap(row => Object.values(row.byView || {}).map(view => view.choiceVerification)));
   if (count('soundness failure') || rows.some(row => row.error || Object.values(row.byView || {}).some(report => report.error))) process.exitCode = 1;
 }
@@ -751,6 +748,7 @@ const sampleMode = flag('joint-samples') || flag('sample-report');
 if (sampleMode && (oracle || rebuild || (flag('joint-samples') && flag('sample-report')))) {
   throw new Error('choose one of --joint-samples, --sample-report, --oracle or --rebuild');
 }
+const auditIdentity = oracle || flag('joint-samples') ? startSimulatorAudit() : null;
 const jobs = oracle || sampleMode ? [] : casesOf();
 let cases = [];
 if (!oracle && !sampleMode && resume && outPath && fs.existsSync(outPath)) {
@@ -819,8 +817,13 @@ function sampleAuditKey(row) {
     ...sampleVerifierSettings(row), sampleVerifierVersion(row)]);
 }
 
-const sampleLoadedLate = row => row.lateLoads > 0 || row.previewMode === 'full-after-late-load';
+const sampleLoadedLate = row => row.lateLoads > 0 || row.lateModules?.length > 0 || row.previewMode === 'full-after-late-load';
 const poolableSample = row => row.simulatorFingerprint && !sampleLoadedLate(row);
+
+function savedLateLoadMessage(rows) {
+  const modules = new Set(rows.flatMap(row => row.lateModules || []));
+  return `Saved audit rejected (${lateLoadReport(rows)})${modules.size ? `: ${[...modules].join(', ')}` : ' (module names unrecorded)'}`;
+}
 
 function latestSamples(samples) {
   const rows = new Map();
@@ -859,11 +862,10 @@ function reportSamples(samples) {
   }
   if (lateLoads.length) {
     process.exitCode = 1;
-    if (flag('sample-report')) {
-      const modules = new Set(lateLoads.flatMap(row => row.lateModules || []));
-      console.error(`Saved audit contains late simulator module loads${modules.size ? `: ${[...modules].join(', ')}` : ' (module names unrecorded)'}`);
-    }
+    if (flag('sample-report')) console.error(savedLateLoadMessage(lateLoads));
+    console.log(`Rows after a late module load  ${lateLoadReport(lateLoads)}`);
   }
+  if (simulatorLoadCount()) return;
   const rows = latestSamples(ordinary);
   if (new Set([...rows.values()].map(sampleAuditKey)).size > 1) {
     throw new Error('pooled bounds require matching audit revisions, simulator fingerprints, preview modes and verifier settings');
@@ -920,11 +922,11 @@ function reportSamples(samples) {
   const diagnostics = ordinary.filter(row => sampleAuditKey(row) === sampleAuditKey(rows.get(sampleKey(row))));
   printChoiceVerification(diagnostics.map(row => row.choiceVerification));
   printParityVerification(diagnostics.map(row => row.parityVerification));
-  for (const [name, batch] of [['Rows without a simulator fingerprint', unknown], ['Rows after a late module load', lateLoads]]) {
-    if (!batch.length) continue;
-    print(name, batch, false);
-    printChoiceVerification(batch.map(row => row.choiceVerification), name.toLowerCase());
-    printParityVerification(batch.map(row => row.parityVerification), name.toLowerCase());
+  if (unknown.length) {
+    const name = 'Rows without a simulator fingerprint';
+    print(name, unknown, false);
+    printChoiceVerification(unknown.map(row => row.choiceVerification), name.toLowerCase());
+    printParityVerification(unknown.map(row => row.parityVerification), name.toLowerCase());
   }
   if (groups.size > 1) {
     // Pooled counts weight a case by how many of its samples resolved, so the
@@ -960,7 +962,9 @@ if (flag('sample-report')) {
   };
   const [shard, shards] = shardOf();
   const previous = outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
-  const active = { auditRevision: SAMPLE_AUDIT_REVISION, ...simulatorAuditIdentity(), verification };
+  const marked = previous.filter(sampleLoadedLate);
+  if (marked.length) throw new Error(savedLateLoadMessage(marked));
+  const active = { auditRevision: SAMPLE_AUDIT_REVISION, ...auditIdentity, verification };
   const auditKey = sampleAuditKey(active);
   const settings = JSON.stringify(sampleVerifierSettings(active));
   const jobs = casesOf(true);
@@ -978,28 +982,21 @@ if (flag('sample-report')) {
     }
   }
   const savedPool = latestSamples(previous.filter(poolableSample));
-  let poolKey = savedPool.size ? auditKey : undefined;
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
   sampling: for (const [i, job] of jobs.entries()) {
-    const currentAuditKey = sampleAuditKey({ ...active, ...simulatorAuditIdentity() });
     const indices = [];
     for (let offset = 0; offset < count; offset++) {
       const sample = first + offset;
       if ((sample % shards + i % shards) % shards !== shard) continue;
       const saved = resume && savedPool.get(sampleKey({ ...job, sample, sampleSeed }));
-      if (saved && sampleAuditKey(saved) === currentAuditKey) rows.push(saved);
+      if (saved) rows.push(saved);
       else indices.push(sample);
     }
     if (!indices.length) continue;
     for await (const row of sampleCase(job, indices, sampleSeed, { nodeLimit, verification })) {
-      if (poolableSample(row)) {
-        const key = sampleAuditKey(row);
-        poolKey ??= key;
-        if (key !== poolKey) {
-          reportSamples(rows);
-          throw new Error('sample audit identity changed during the run. Start a new --out file.');
-        }
+      if (poolableSample(row) && sampleAuditKey(row) !== auditKey) {
+        throw new Error('sample audit identity changed during the run. Start a new --out file.');
       }
       rows.push(row);
       if (outPath) fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
@@ -1067,7 +1064,7 @@ if (flag('sample-report')) {
     if (row.error || outcome === 'soundness failure') process.exitCode = 1;
     save();
   }
-  for await (const row of oracleFuzz ? [] : oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
+  for await (const row of oracleFuzz || simulatorLoadCount() ? [] : oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
     cases.push(row);
     printChoiceRequests(row.id, row.choiceVerification);
     printParityVerification([row.parityVerification], row.id);

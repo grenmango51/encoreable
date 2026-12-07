@@ -75,57 +75,81 @@ export function simulatorAuditIdentity() {
   return { simulatorFingerprint, previewMode: simulatorFingerprint === reviewedFingerprint ? 'reviewed' : 'full' };
 }
 
-export function watchSimulatorLoads(run, onLoad) {
-  const seen = new Set(Object.keys(require.cache));
-  const hook = registerHooks({
+const lateModules = [];
+let auditIdentity;
+let diagnostic = false;
+let injected;
+
+export function startSimulatorAudit() {
+  if (auditIdentity) return auditIdentity;
+  auditIdentity = simulatorAuditIdentity();
+  registerHooks({
     load(url, context, nextLoad) {
       if (url.startsWith('file:')) {
         const file = fileURLToPath(url);
-        if (!seen.has(file)) {
-          const module = inSimulator(file) ? relative(simulatorRoot, file) : file;
-          // A diagnostic may veto the load before it reaches the simulator.
-          onLoad(module);
-          seen.add(file);
-          console.error(`Unexpected late simulator module load: ${module}`);
+        const name = inSimulator(file) ? relative(simulatorRoot, file) : file;
+        if (diagnostic) throw new DiagnosticModuleLoad(`diagnostic needs an unloaded Showdown module: ${name}`);
+        if (injected?.file === file) injected.loads.push(name);
+        else {
+          lateModules.push(name);
           process.exitCode = 1;
         }
       }
       return nextLoad(url, context);
     },
   });
-  let pending = false;
+  process.once('exit', () => {
+    if (!lateModules.length) return;
+    process.exitCode = 1;
+    console.error(`Unexpected late simulator module loads (${lateModules.length}): ${[...new Set(lateModules)].join(', ')}`);
+  });
+  return auditIdentity;
+}
+
+export const simulatorLoadCount = () => lateModules.length + (injected?.loads.length ?? 0);
+
+export function simulatorLoadReport() {
+  return simulatorLoadCount()
+    ? { lateLoads: simulatorLoadCount(), lateModules: [...lateModules, ...(injected?.loads ?? [])] }
+    : { lateLoads: 0 };
+}
+
+// Only this file is exempt during a regression that deliberately injects a load.
+export function withInjectedSimulatorLoad(file, run) {
+  injected = { file, loads: [] };
   try {
     const result = run();
-    if (typeof result?.then === 'function') {
-      pending = true;
-      return Promise.resolve(result).finally(() => hook.deregister());
-    }
+    if (typeof result?.then === 'function') return result.finally(() => { injected = undefined; });
+    injected = undefined;
     return result;
-  } finally {
-    if (!pending) hook.deregister();
+  } catch (error) {
+    injected = undefined;
+    throw error;
   }
 }
 
 export async function replayWithLoadCheck(run, matches) {
-  const lateModules = [];
-  const replay = () => watchSimulatorLoads(run, file => lateModules.push(file));
-  const output = await replay();
+  const started = simulatorLoadCount();
+  const output = await run();
   let matched = matches(output);
-  if (matched && lateModules.length) {
-    const before = lateModules.length;
-    const confirmed = await replay();
-    matched = matches(confirmed) && lateModules.length === before;
+  if (matched && simulatorLoadCount() !== started) {
+    const before = simulatorLoadCount();
+    matched = matches(await run()) && simulatorLoadCount() === before;
   }
-  return { output, matched, lateLoads: lateModules.length, lateModules };
+  return { output, matched };
 }
 
 export class DiagnosticModuleLoad extends Error {}
 
 // Isolate synchronous diagnostics from modules outside the warmed simulator.
 export function withSimulatorDiagnostic(run) {
-  return watchSimulatorLoads(run, file => {
-    throw new DiagnosticModuleLoad(`diagnostic needs an unloaded Showdown module: ${file}`);
-  });
+  const prior = diagnostic;
+  diagnostic = true;
+  try {
+    return run();
+  } finally {
+    diagnostic = prior;
+  }
 }
 
 export const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);

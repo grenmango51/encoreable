@@ -16,8 +16,8 @@ import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/jo
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import {
-  applyJointChoice, channelLines, CHOICE_COMMANDS, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, simulatorAuditIdentity,
-  replayWithLoadCheck, verifyChoiceWindow, verifySideChoices, watchSimulatorLoads,
+  applyJointChoice, channelLines, CHOICE_COMMANDS, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
+  replayWithLoadCheck, simulatorLoadCount, startSimulatorAudit, verifyChoiceWindow, verifySideChoices, withInjectedSimulatorLoad,
 } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
@@ -34,6 +34,12 @@ const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Side, Teams } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
+// The server copy has its own Dex. Load it before watching the oracle's simulator.
+const { Dex: runtimeDex } = require(path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js'));
+const format = runtimeDex.formats.get('gen9championsvgc2026regmd');
+assert.ok(format.exists, 'Format gen9championsvgc2026regmd not found in the simulator.');
+const championsDex = runtimeDex.forFormat(format);
+const { simulatorFingerprint, previewMode } = startSimulatorAudit();
 
 // Dice and target reads index even the raw lines that battleLines drops.
 assert.deepEqual(maskTimestamps(['|t:|1000', '|turn|1', '|', '|t:|1001', '|turn|2']),
@@ -143,7 +149,6 @@ for (const [file, reviewed] of Object.entries(oracleSources)) {
   const actual = createHash('sha256').update(readSource(file)).digest('hex');
   assert.equal(actual, reviewed, `Showdown changed ${file}. Review its request shapes and choice parsing before updating the oracle guard.`);
 }
-const { simulatorFingerprint, previewMode } = simulatorAuditIdentity();
 assert.equal(previewMode, 'reviewed', `Review Showdown startup before updating the preview fingerprint (${simulatorFingerprint}).`);
 console.log('PASS: the loaded Showdown modules match the reviewed preview fingerprint.');
 
@@ -292,9 +297,7 @@ function checkChoiceOmission() {
     battle.destroy();
   }
 }
-let oracleCheckLoads = 0;
-const watchOracleCheck = run => watchSimulatorLoads(run, () => { oracleCheckLoads++; });
-watchOracleCheck(checkChoiceOmission);
+checkChoiceOmission();
 console.log('PASS: the choice verifier reports omitted orders, failed probes and limits. The oracle replays a new compound preview outcome.');
 
 function checkVerifierOnlyLoad(inputLog, packedTeams, observed) {
@@ -339,22 +342,6 @@ function checkVerifierOnlyLoad(inputLog, packedTeams, observed) {
   }
 }
 
-async function expectLateLoads(count, check) {
-  const { exitCode } = process;
-  const log = console.error;
-  const errors = [];
-  console.error = message => errors.push(message);
-  try {
-    await check();
-    assert.equal(process.exitCode, 1);
-    assert.equal(errors.length, count);
-    for (const error of errors) assert.match(error, /^Unexpected late simulator module load: .*helper\.json$/);
-  } finally {
-    console.error = log;
-    process.exitCode = exitCode;
-  }
-}
-
 async function checkDirectReplayLoad() {
   const dir = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-direct-replay-'));
   const lazyFile = path.join(dir, 'helper.json');
@@ -362,12 +349,12 @@ async function checkDirectReplayLoad() {
     fs.writeFileSync(lazyFile, '{}');
     for (const confirm of [true, false]) {
       let runs = 0;
-      const replay = await replayWithLoadCheck(async () => {
+      const replay = await withInjectedSimulatorLoad(lazyFile, () => replayWithLoadCheck(async () => {
         await Promise.resolve();
         require(lazyFile);
         return ++runs === 1 || confirm;
-      }, Boolean);
-      assert.deepEqual(replay, { output: true, matched: confirm, lateLoads: 1, lateModules: [lazyFile] });
+      }, Boolean));
+      assert.deepEqual(replay, { output: true, matched: confirm });
       assert.equal(runs, 2);
       delete require.cache[lazyFile];
     }
@@ -376,7 +363,7 @@ async function checkDirectReplayLoad() {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-await expectLateLoads(2, checkDirectReplayLoad);
+await checkDirectReplayLoad();
 console.log('PASS: direct replays confirm witnesses in a fresh replay after a module load.');
 
 const oldChoiceReport = summarizeChoiceVerification([{ status: 'passed', windows: 3, trials: 15, reasons: [] }]);
@@ -423,16 +410,11 @@ function checkSamplePooling() {
     assert.equal(mismatch.status, 1, mismatch.stderr);
     assert.match(mismatch.stderr, /fuzz:101 p2@p1: sample output requires the original --node-limit \(256\)/);
     assert.equal(fs.readFileSync(file, 'utf8'), contents);
-    const lateContents = write({ nodeLimit: 256, previewMode: 'full-after-late-load' });
-    const lateMismatch = run(...resume);
-    assert.equal(lateMismatch.status, 1, lateMismatch.stderr);
-    assert.match(lateMismatch.stderr, /sample output requires the original --node-limit \(256\)/);
-    assert.equal(fs.readFileSync(file, 'utf8'), lateContents);
-    const lateSettings = write({ previewMode: 'full-after-late-load', verification: { oracle: true, choiceLimit: null } });
+    const changedSettings = write({ verification: { oracle: true, choiceLimit: null } });
     const settingsMismatch = run(...resume);
     assert.equal(settingsMismatch.status, 1, settingsMismatch.stderr);
     assert.match(settingsMismatch.stderr, /sample output requires the original oracle parity and choice verifier trial limit/);
-    assert.equal(fs.readFileSync(file, 'utf8'), lateSettings);
+    assert.equal(fs.readFileSync(file, 'utf8'), changedSettings);
     const stale = write({ sample: 0, auditRevision: SAMPLE_AUDIT_REVISION - 1 });
     const staleResume = run(...resume);
     assert.equal(staleResume.status, 1, staleResume.stderr);
@@ -460,13 +442,13 @@ function checkSamplePooling() {
     assert.equal(separate.status, 1, separate.stderr);
     assert.match(separate.stdout, /^Total  2 witnesses/m);
     assert.match(separate.stdout, /^Choice verification \(rows without a simulator fingerprint\) incomplete/m);
-    assert.match(separate.stdout, /^Choice verification \(rows after a late module load\) incomplete/m);
+    assert.match(separate.stdout, /^Rows after a late module load  0 late module loads$/m);
 
     write({ previewMode: 'full-after-late-load', lateLoads: 1, lateModules: ['helper.json'], parityVerification: { status: 'incomplete', reason: 'late load' } });
     const incomplete = run('--sample-report', file);
     assert.equal(incomplete.status, 1, incomplete.stderr);
-    assert.match(incomplete.stderr, /late simulator module loads: helper\.json/);
-    assert.match(incomplete.stdout, /^Rows after a late module load .* 1 late module load$/m);
+    assert.match(incomplete.stderr, /Saved audit rejected \(1 late module load\): helper\.json/);
+    assert.match(incomplete.stdout, /^Rows after a late module load  1 late module load$/m);
     assert.doesNotMatch(incomplete.stdout, /^Parity verification .* \(late load\)/m);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -663,38 +645,25 @@ async function checkUnshownMoveCategory(dex, formatid) {
   console.log('PASS: an ally hit with an unshown move category keeps the real spread.');
 }
 
-// Test format loading dynamically from the provisioned runtime
-import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (mod) => {
-  const Dex = mod.default.Dex;
-  const format = Dex.formats.get('gen9championsvgc2026regmd');
-  if (!format.exists) {
-    console.error('FAIL: Format gen9championsvgc2026regmd not found in the simulator.');
-    process.exit(1);
-  }
-  checkReseatingMoves('', Dex);
-  checkReseatingMoves(path.join('mods', format.mod), Dex.forFormat(format));
-  console.log('PASS: loopback configuration and format verification successful.');
-  checkStarCutoffs();
-  await checkUnshownMoveCategory(Dex.forFormat(format), format.id);
-  watchOracleCheck(checkOracleRestore);
-  console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
-  await expectLateLoads(4, checkOracleNodeLimit);
-  console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
-  await expectLateLoads(3, checkOracleLateLoadRejection);
-  console.log('PASS: late loads invalidate rejected preview pairs and unfinished exclusions.');
-  watchOracleCheck(checkOracleChoiceOrder);
-  console.log('PASS: screening preserves replay choice order across the fixtures.');
-  watchOracleCheck(checkOracleDecisionOrder);
-  console.log('PASS: both oracle searches keep choice alternatives ahead of sibling dice.');
-  watchOracleCheck(checkOracleReferenceText);
-  console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
-  execFileSync(process.execPath, ['--experimental-test-module-mocks', '--test', path.join(__dirname, 'lib/check-oracle-cli.mjs')], { stdio: 'inherit' });
-  if (process.platform !== 'win32') {
-    execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
-  }
-  console.log(`Oracle checks: ${oracleCheckLoads} unexpected late module loads.`);
-  process.exit(process.exitCode ?? 0);
-}).catch(err => {
-  console.error('Error running checks:', err);
-  process.exit(1);
-});
+checkReseatingMoves('', runtimeDex);
+checkReseatingMoves(path.join('mods', format.mod), championsDex);
+console.log('PASS: loopback configuration and format verification successful.');
+checkStarCutoffs();
+await checkUnshownMoveCategory(championsDex, format.id);
+checkOracleRestore();
+console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
+checkOracleNodeLimit();
+console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
+checkOracleLateLoadRejection();
+console.log('PASS: late loads invalidate rejected preview pairs and unfinished exclusions.');
+checkOracleChoiceOrder();
+console.log('PASS: screening preserves replay choice order across the fixtures.');
+checkOracleDecisionOrder();
+console.log('PASS: both oracle searches keep choice alternatives ahead of sibling dice.');
+checkOracleReferenceText();
+console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
+execFileSync(process.execPath, ['--experimental-test-module-mocks', '--test', path.join(__dirname, 'lib/check-oracle-cli.mjs')], { stdio: 'inherit' });
+if (process.platform !== 'win32') {
+  execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
+}
+console.log(`Oracle checks: ${simulatorLoadCount()} unexpected late module loads.`);
