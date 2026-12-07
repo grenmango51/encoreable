@@ -18,8 +18,9 @@ const championsVgc = /^gen9championsvgc2026regm[a-d](?:bo3)?$/;
 /** Use completed months only, preferring the battle's regulation. */
 export function closedUsageFor(battleFormat, battleDate, usageFormat = battleFormat) {
   if (!championsVgc.test(battleFormat) || !championsVgc.test(usageFormat) || !Dex.formats.get(battleFormat).exists) return;
-  const day = battleDate?.slice(0, 10);
-  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+  if (typeof battleDate !== 'string' || !Number.isFinite(Date.parse(battleDate))) return;
+  const day = battleDate.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
   const date = new Date(day);
   if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return;
   const regulation = format => format.replace(/bo3$/, '');

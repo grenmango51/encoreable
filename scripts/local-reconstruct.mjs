@@ -458,7 +458,8 @@ async function runOne({
   const accuracy = truth ? hpAccuracy(truth, built.log, 'p2') : null;
 
   const r = built.report;
-  const verdict = r.complete ? 'MATCH' : `PARTIAL (verified through turn ${r.verifiedThroughTurn})`;
+  const complete = inference?.complete ?? r.complete;
+  const verdict = complete ? 'MATCH' : `PARTIAL (verified through turn ${r.verifiedThroughTurn})`;
   say(`  ${rung.toUpperCase()} ${label}`);
   say(`     ${verdict}  ${r.turns} turns  ${seconds}s  ` +
       `forced ${r.forcedDraws}/${r.drawsSeen} draws  variants ${r.variantsUsed}  backtracks ${r.backtracks}`);
@@ -562,7 +563,7 @@ async function runOne({
   if (inference && withFiles.length) {
     const others = withFiles.map(f => ({ recording: toPosix(ROOT, f), ...JSON.parse(fs.readFileSync(f, 'utf8')) }));
     const game = {
-      recording: label, bestOf, complete: r.complete, p1: source.players[0], p2: source.players[1], format: source.formatid,
+      recording: label, bestOf, complete, p1: source.players[0], p2: source.players[1], format: source.formatid,
       inference: inferenceRecord(inference, inferred),
     };
     const set = combineGames(game, others);
@@ -597,7 +598,7 @@ async function runOne({
       reconstructedFrom: toPosix(ROOT, file),
       rung,
       verifiedThroughTurn: r.verifiedThroughTurn,
-      complete: r.complete,
+      complete,
       sampleSeed,
       winner: r.winner,
       seed: built.seed,
@@ -611,13 +612,15 @@ async function runOne({
       inputLog: built.inputLog,
       log: built.log,
       format: source.formatid,
+      battleDate: source.battleDate,
+      usageFormat: source.usageFormat,
       timestamp: new Date().toISOString(),
     }, null, 2)}\n`);
     say(`     wrote ${toPosix(ROOT, outFile)}`);
   }
 
   return {
-    file, label, rung, ok: r.complete && selfConsistent && truthKept, report: r, accuracy, selfConsistent, outFile, seconds,
+    file, label, rung, ok: complete && selfConsistent && truthKept, report: { ...r, complete }, accuracy, selfConsistent, outFile, seconds,
     removed, spreadTruth, setWrong: setReports.flatMap(x => x.wrong), readOffLog: readOffLog.some(Boolean), work, countsConfig,
   };
 }

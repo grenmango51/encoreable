@@ -966,7 +966,11 @@ export function loadSource(file) {
       kind: 'recording',
       file,
       formatid: options.formatid || toID(data.format || ''),
-      battleDate: /(?:^|[\\/])scripted[\\/]/.test(file) ? null : battleDateOf(data.log, data.timestamp),
+      // Re-simulation writes fresh protocol timestamps. The date of the
+      // original battle is known only if reconstruction carried it forward.
+      battleDate: data.reconstructed ? data.battleDate ?? data.inference?.source?.battleDate ?? null
+        : /(?:^|[\\/])scripted[\\/]/.test(file) ? null : battleDateOf(data.log, data.timestamp),
+      usageFormat: data.usageFormat ?? data.inference?.source?.usageFormat,
       players: players.map(p => p.name),
       packedTeams: players.map(p => p.team),
       sheets: sheetsFromLog(data.log || []),

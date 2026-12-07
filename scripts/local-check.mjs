@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
@@ -14,7 +15,7 @@ import { closedUsageFor, usualSpreads, withinUsageCut } from './lib/inference/us
 import { usageSpreads } from './lib/mimic.mjs';
 import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
-import { battleDateOf, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
@@ -400,6 +401,7 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   const usage = { items: { Gholdengo: { choicespecs: 0.01, choicescarf: 0.009 } } };
   assert.equal(closedUsageFor(format.id), undefined);
   assert.equal(closedUsageFor(format.id, '2026-02-31'), undefined);
+  assert.equal(closedUsageFor(format.id, '2026-12-01-invalid'), undefined);
   assert.equal(closedUsageFor(format.id, '2026-03-31'), undefined);
   assert.equal(closedUsageFor('gen9ou', '2026-12-01'), undefined);
   assert.equal(closedUsageFor('gen9championsvgc2026regmc', '2026-10-04')?.month, '2026-09');
@@ -451,6 +453,24 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   assert.equal(consumed.boxes.item, 'read');
   assert.equal(battleDateOf(log), null);
   console.log('PASS: a late one-way item swap preserves a revealed empty starting slot through the cutoff.');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-battle-date-'));
+  try {
+    const replay = path.join(tmp, 'replay.json');
+    fs.writeFileSync(replay, JSON.stringify({
+      log: '|tier|[Gen 9 Champions] VGC 2026 Reg M-D', uploadtime: 1796601600,
+    }));
+    assert.equal(loadSource(replay).battleDate, null);
+    const rebuilt = path.join(tmp, 'reconstructed.log.json');
+    const data = { reconstructed: true, log: ['|t:|1796601600'], timestamp: '2026-12-07T00:00:00.000Z' };
+    fs.writeFileSync(rebuilt, JSON.stringify(data));
+    assert.equal(loadSource(rebuilt).battleDate, null);
+    fs.writeFileSync(rebuilt, JSON.stringify({ ...data, battleDate: '2026-10-04' }));
+    assert.equal(loadSource(rebuilt).battleDate, '2026-10-04');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('PASS: upload and reconstruction timestamps cannot date an undated replay.');
 
   const spreadPrior = usageSpreads();
   assert.equal(createHash('sha256').update(JSON.stringify(spreadPrior)).digest('hex').slice(0, 16), '52468dff24156b2b');
