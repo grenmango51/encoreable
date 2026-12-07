@@ -3434,9 +3434,10 @@ async function inferOnce({
     const hintCounts = partyLookahead && hint
       ? new Map(baseOrder.map(([s, i]) => [`${s}:${i}`, spreadsLeft(hint.get(`p${s + 1}:${i}`))]))
       : null;
-    const seq = byHeld(hintCounts
-      ? baseOrder.slice().sort(([s, i], [p, j]) => hintCounts.get(`${s}:${i}`) - hintCounts.get(`${p}:${j}`))
-      : baseOrder);
+    if (hintCounts) {
+      baseOrder.sort(([s, i], [p, j]) => hintCounts.get(`${s}:${i}`) - hintCounts.get(`${p}:${j}`));
+    }
+    const seq = byHeld(baseOrder);
     const blocked = new Map();
     const isDead = map => [...map.values()].some(kn => !kn.known && emptied(kn));
     const blocks = (map, n) => {
@@ -3826,12 +3827,14 @@ async function inferOnce({
     lastMark = mark;
     const again = failed.has(mark);
     failed.add(mark);
-    // Preserve the guess that rebuilt a turn using the hidden party before
-    // trying new stats, which can lose the earlier hits it already matched.
+    // Retry from the party-dependent prefix. If the next mismatch is visibly
+    // different (such as an effect out of order), start with the whole guess
+    // that reached it. Replacing stats can lose the earlier hits it matched.
     const partyPrefix = partyLookahead && built.partyReads?.some(turn => turn < failTurn);
     if (unchanged || again || read < 2 || partyPrefix) {
       const rawStart = picks.map((team, s) => team.map((e, i) => (containsSpread(knowledge.get(`p${s + 1}:${i}`), e, e.nature) ? e : next[s][i])));
-      const start = partyPrefix ? picks : !ordersAllow(rawStart) && ordersAllow(next) ? next : rawStart;
+      const start = partyPrefix && !hpTokenOf(diff?.expected)
+        ? picks : !ordersAllow(rawStart) && ordersAllow(next) ? next : rawStart;
       const found = await fallback(seen, start, exact ? { picks: next, exact, pins } : null, cutoffSpeeds);
       if (found) {
         activeSample = roundSample;
