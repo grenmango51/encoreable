@@ -197,9 +197,12 @@ function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardCh
       const replacing = battle.requestState === 'switch';
       const expected = guardChoices && turn
         ? (replacing ? visibleReplacements(battle, choices, id) : visibleChoices(battle, choices, id)) : null;
+      // Capture the requests together: the last owed choice can immediately
+      // advance the battle and replace the waiting side's request.
+      const requests = battle.sides.map(side => side.activeRequest);
       for (const [s, choice] of choices.entries()) {
-        const request = battle.sides[s].activeRequest;
-        if (choice === null ? !request?.wait : !request || !battle.choose(`p${s + 1}`, choice)) {
+        const request = requests[s];
+        if (!request || (choice === null ? !request.wait : request.wait || !battle.choose(`p${s + 1}`, choice))) {
           if (guardChoices) throw new AmbiguousChoices(`${id}: turn ${turn} cannot replay ${choice}`);
           return null;
         }
@@ -1050,12 +1053,14 @@ export async function fuzzOracleBattle(id, played, views) {
   const teams = players.map(player => Teams.unpack(player.team));
   const start = JSON.parse(played.inputLog.find(line => line.startsWith('>start ')).slice(7));
   const choicesByTurn = new Map();
-  for (const { turn, side, raw } of played.choices) {
+  let lastRound = -1;
+  for (const { turn, round, side, raw } of played.choices) {
     if (!choicesByTurn.has(turn)) choicesByTurn.set(turn, []);
     const steps = choicesByTurn.get(turn);
     const s = Number(side[1]) - 1;
-    if (!steps.length || steps.at(-1)[s] !== null || s === 0) steps.push([null, null]);
+    if (round !== lastRound) steps.push([null, null]);
     steps.at(-1)[s] = raw;
+    lastRound = round;
   }
   const prefixes = [...choicesByTurn.values()].slice(1);
   const battle = { id, formatid: start.formatid, seed: start.seed, names: players.map(p => p.name), teams, preview: choicesByTurn.get(0)?.[0] };
