@@ -273,14 +273,15 @@ module.exports.closed = [
       ],
     }),
   // Two Round users on one side: while the first readies, before its damage,
-  // Round moves the second one's queued action up (`prioritizeAction`). A
+  // Round moves the second one's queued action up (`prioritizeAction`), which
+  // its line shows (`[from] move: Round`). A
   // readying run again under an unshown item or ability (Flash Fire's TryHit
   // on the Arcanine it hits) must hand that action back as it was.
   auditFixture('closed-round-readying',
     [[moves(teams[0][4], 'Round'), moves(teams[0][5], 'Round')], [arcanineSupport, moves(slowbro, 'Iron Defense')]],
     [turn(hit1, hit1)], null,
     {
-      shows: [/^\|move\|p1a: Gengar\|Round\|p2a: Arcanine$/, /^\|move\|p1b: Clefable\|Round\|p2a: Arcanine$/],
+      shows: [/^\|move\|p1a: Gengar\|Round\|p2a: Arcanine$/, /^\|move\|p1b: Clefable\|Round\|p2a: Arcanine\|\[from\] move: Round$/],
       census: { view: 'p2@p1/closed', some: [/readied alike under each$/] },
     }),
   // A spread move that misses its first target and hits the second: the hit
@@ -303,7 +304,7 @@ module.exports.closed = [
     [turn(hit1)], null,
     {
       shows: [/^\|move\|p1a: Torkoal\|Flamethrower\|p2a: Arcanine$/, /^\|-damage\|p2a: Arcanine\|/],
-      census: { view: 'p2@p1/closed', some: [/readied otherwise$/], none: [/readied alike under each$/] },
+      census: { view: 'p2@p1/closed', some: [/readied otherwise in a copy$/], none: [/readied alike under each$/] },
     }),
 ];
 

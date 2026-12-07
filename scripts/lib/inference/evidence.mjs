@@ -3902,6 +3902,41 @@ function intoCopy(v, map) {
   return out;
 }
 
+/**
+ * Whether the simulator's serialization loses part of a move in flight
+ * (`serializeActiveMove`): a field the dex's move holds as an object or a
+ * function is taken back from the dex, so one the battle changed, removed or
+ * added in a function is lost, and a copy made from it would ready another.
+ */
+function moveLoses(battle, move) {
+  if (!move || typeof move !== 'object' || typeof move.hit !== 'number') return false;
+  const base = battle.dex.moves.get(move.id);
+  for (const key of Object.keys(base)) if (!Object.hasOwn(move, key)) return true;
+  for (const key of Object.keys(move)) {
+    const v = move[key];
+    const was = Object.hasOwn(base, key) ? base[key] : undefined;
+    if (typeof v === 'function' ? v !== was
+      : Object.hasOwn(base, key) && typeof was === 'object' && plainData(v) !== plainData(was)) return true;
+  }
+  return false;
+}
+
+/** The moves in flight a serialization of `battle` holds that it loses part of. */
+function movesLost(battle) {
+  const moves = [battle.activeMove, battle.lastMove, ...battle.queue.list.map(action => action.move),
+    ...battle.getAllActive().map(p => p.lastMove)];
+  return moves.some(move => moveLoses(battle, move));
+}
+
+/** Two values of plain data alike, whatever the order of their keys. */
+function sameData(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every(k => Object.hasOwn(b, k) && sameData(a[k], b[k]));
+}
+
 function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits }) {
   const st = install(battle);
   const actions = battle.actions;
@@ -4630,8 +4665,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (slots.length) {
         try { json = serialized(battle, false); } catch { json = null; }
       }
+      let lost = null;
+      if (json) {
+        ownReads++;
+        try { if (movesLost(battle)) lost = 'a move the serializer loses part of'; } finally { ownReads--; }
+      }
       prepStart = {
-        json, slots,
+        json, slots, lost,
         // Who each Pokemon of a copy is, in the order the serialization holds them.
         order: battle.sides.map(side => side.pokemon.slice()),
         logAt: battle.log.length,
@@ -4963,12 +5003,34 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (HIDDEN_DEBUG) process.stderr.write(`[readying] call ${call.at} ${call.source?.name}>${call.target?.name}: ${why}\n`);
       return false;
     };
+    // A copy made from what the serializer keeps is the battle's only where
+    // nothing it holds was lost: a format of custom rules (only its id is
+    // kept), a move in flight it loses part of (`movesLost`, as the move
+    // began), or a copy that serializes otherwise than the battle did.
+    const copyLoses = (b) => {
+      if (start.lost) return start.lost;
+      const rules = x => [[...x.ruleTable], [...x.ruleTable.valueRules]];
+      if (b.format !== battle.format || battle.format.customRules?.length || !sameData(rules(b), rules(battle))) return 'custom rules';
+      try {
+        if (!sameData(JSON.parse(serialized(b, false)), JSON.parse(start.json))) return 'a copy that serializes otherwise';
+      } catch {
+        return 'a copy that serializes otherwise';
+      }
+      return null;
+    };
     const STOP = Symbol('the damage call');
     const DECLINE = Symbol('another die');
     const ready = (assign) => {
       count('readyings run again in a copy');
       let b;
       try { b = battle.constructor.fromJSON(start.json); } catch { return { ok: false, why: 'no copy', looked: new Map() }; }
+      if (!assign.length) {
+        const lost = copyLoses(b);
+        if (lost) {
+          count(`readyings set aside: ${lost}`);
+          return { ok: false, why: lost, looked: new Map() };
+        }
+      }
       b.log = battle.log.slice(0, start.logAt);
       if (start.lastMoveLine >= 0 && start.lastMoveLine < b.log.length) b.log[start.lastMoveLine] = start.lastLine;
       const toCopy = new Map([[battle, b], [battle.field, b.field]]);
@@ -5022,6 +5084,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         p[stateKey] = b.initEffectState({ id, target: p }, order);
       }
       const args = [intoCopy(start.move, toCopy), ...start.rest.map(a => intoCopy(a, toCopy))];
+      const from = stateOf(b);
       let why = null;
       const { looked } = recording(() => runArmed(() => {
         try {
@@ -5035,27 +5098,52 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!why && (stop.source !== call.source || stop.target !== call.target)) why = 'another pair';
       if (!why && stop.dice !== rows.length) why = 'fewer dice';
       if (why) return { ok: false, why, looked };
-      return { ok: true, move: stop.move, lines: stop.lines, looked, held: stateOf(b) };
+      return { ok: true, move: stop.move, lines: stop.lines, looked, held: changed(from, stateOf(b)) };
     };
-    // The state a readying left, every field of the field, both sides and the
-    // Pokemon on it, as plain data. A volatile one alternative adds and no
-    // line shows (a Choice item's lock) is a difference, and the hit is set
-    // aside.
+    // The state of a copy, every field of the field, both sides and the
+    // Pokemon on it, as plain data, and what a readying changed of it from
+    // where it began, under its own assignment: an item or ability put in
+    // place of the rebuild's is no change, but anything the readying wrote
+    // is, the slot it was put in and its state too. A volatile one
+    // alternative adds and no line shows (a Choice item's lock) is a
+    // difference, and the hit is set aside.
+    const changed = (a, z) => {
+      const flat = (v, path, out) => {
+        if (v && typeof v === 'object') {
+          const keys = Object.keys(v);
+          if (!keys.length) out.set(path, Array.isArray(v) ? '[]' : '{}');
+          for (const k of keys) flat(v[k], `${path}/${k}`, out);
+        } else {
+          out.set(path, v);
+        }
+        return out;
+      };
+      const was = flat(a, '', new Map());
+      const now = flat(z, '', new Map());
+      const out = [];
+      for (const [k, v] of now) if (!was.has(k) || !Object.is(was.get(k), v)) out.push([k, v]);
+      for (const k of was.keys()) if (!now.has(k)) out.push([k, '#gone']);
+      return JSON.stringify(out.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)));
+    };
     const stateOf = (b) => {
       const UP = new Set(['battle', 'side', 'foe', 'sides', 'pokemon', 'team', 'active', 'allySide']);
       const own = (obj) => {
         const out = {};
-        for (const k of Object.keys(obj)) if (!UP.has(k)) out[k] = plainData(obj[k], false);
+        for (const k of Object.keys(obj)) if (!UP.has(k)) out[k] = data(obj[k]);
         return out;
+      };
+      const data = (v) => {
+        const text = plainData(v, false);
+        return text === 'undefined' ? null : JSON.parse(text);
       };
       ownReads++;
       try {
-        return JSON.stringify({
+        return {
           field: own(b.field),
           sides: b.sides.map(own),
           active: b.getAllActive().map(own),
-          queue: b.queue.list.map(action => plainData(action, false)),
-        });
+          queue: b.queue.list.map(data),
+        };
       } finally {
         ownReads--;
       }
@@ -5076,15 +5164,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       };
       add(readied);
       add(own.looked);
+      // Whether an alternative, run through, reached another outcome: another
+      // move, line, change of state or die, or another damage call or none.
+      let otherwise = false;
+      const OUTCOMES = new Set(['another die', 'fewer dice', 'another pair', 'no damage call']);
       const again = (assign) => {
         const alt = ready(assign);
         add(alt.looked);
-        return {
-          same: alt.ok && alt.move === own.move && alt.held === own.held && sameLines(alt.lines, own.lines),
-          looked: alt.looked,
-        };
+        const same = alt.ok && alt.move === own.move && alt.held === own.held && sameLines(alt.lines, own.lines);
+        if (!same && (alt.ok || OUTCOMES.has(alt.why))) otherwise = true;
+        return { same, looked: alt.looked };
       };
-      if (alikeUnder(new Map(all), again, start.slots) === false) return debug('readied otherwise');
+      if (alikeUnder(new Map(all), again, start.slots) === false) {
+        if (otherwise) count('hits an unshown item or ability readied otherwise in a copy');
+        return debug(otherwise ? 'readied otherwise' : 'not every alternative read');
+      }
       const late = call.slots.filter(sl => !start.slots.some(t => t.rec.pokemon === sl.rec.pokemon && t.kind === sl.kind
         && t.ids.length === sl.ids.length && t.ids.every(id => sl.ids.includes(id))));
       if (late.some(sl => sl.ids.some(id => id && bearing(sl, id, all)))) return debug('a slot live only at the call bore on it');
@@ -5997,7 +6091,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Powder on one that hit) leaves the rows as they start.
       // The slots as the move began too: an item it consumed on the way is
       // no longer live at its damage.
-      const preparedBy = [...(hitPrepStart?.start.slots || []), ...liveSlots()]
+      const preparedBy = [...(hitPrepStart?.start.slots || []), ...(hitPrepStart?.slots || liveSlots())]
         .find(slot => [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)]
           .some(id => bearing(slot, id, readied)));
       const readiedAlike = !!preparedBy && prepAlike(readied);
