@@ -1675,7 +1675,8 @@ function publishStarProjection(endpoint, projection, keyVisits, work) {
 
 // A finished group can exclude a flat value for its own keys. Even if an
 // unfinished group could use that value, it cannot complete these keys.
-function publishSolvedStarGroups({ kn, keyTies }, solved, work) {
+// A full projection can express the same cut with a flat-pair tie.
+function publishSolvedStarGroups(kn, solved, work) {
   let removed = 0;
   for (const { keys, local, support } of solved) {
     if (work.keys < FLAT.length) break;
@@ -1683,7 +1684,6 @@ function publishSolvedStarGroups({ kn, keyTies }, solved, work) {
     const { words, room } = local;
     const minima = FLAT.map((_, i) => firstValue(words[2 * i], words[2 * i + 1]));
     for (const [i, stat] of FLAT.entries()) {
-      if (!keyTies[i]) continue;
       const at = 2 * i;
       const max = room - minima[(i + 1) % 3] - minima[(i + 2) % 3];
       // Avoid creating a tie for values the point budget already rules out.
@@ -1732,7 +1732,7 @@ export function applyStarProofs(proofs, work) {
       }
       count('joint star focal projection declined after a cap');
     }
-    if (solved.length) pendingGroups.push([a, solved]);
+    if (solved.length) pendingGroups.push([a.kn, solved]);
     // Only groups whose completed scan proved them empty can cut here.
     for (const { keys } of empty) {
       if (work.keys < keys.length) break;
@@ -1746,8 +1746,8 @@ export function applyStarProofs(proofs, work) {
   }
   count('joint star deferred focal cuts', removed);
   let groupCuts = 0;
-  for (const [a, solved] of pendingGroups) {
-    groupCuts += publishSolvedStarGroups(a, solved, work);
+  for (const [kn, solved] of pendingGroups) {
+    groupCuts += publishSolvedStarGroups(kn, solved, work);
   }
   count('joint star deferred group cuts', groupCuts);
   let partnerCuts = 0;

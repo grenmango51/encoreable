@@ -649,31 +649,39 @@ function checkStarCutoffs() {
   // budget, but there is no work left for the full projection.
   const wider = keyOf(30, 30, 2);
   const narrower = keyOf(30, 30, 3);
-  const focal = knowledge([wider, narrower]);
-  focal.dom.spa.set(focal.dom.atk);
   const [partnerKey] = partnerKeys;
-  const arms = ['p2:0', 'p2:1'].map((side, i) => ({
-    partner: knowledge([partnerKey]),
-    outgoing: indexJoints([{
-      attacker: 'p1:0', defender: side, stat: 'atk', rows: [[partnerKey, 6, 0]],
-      ...(i === 0 ? { pairRows: [['spa', [[partnerKey, [1, 2, 2, 4]]]]] } : {}),
-    }]),
-    incoming: [], rules: [],
-  }));
-  const work = { star: true, keys: 2 * KEYS + keyBudget, classes, flat: 2 * FLAT.length * SPAN + 17,
-    planes: 100, profiles: 100, 'speed tests': 0 };
-  const proofs = [];
-  applyStar(focal, arms, work, proofs);
-  assert.equal(work.capped, 'flat');
-  assert.equal(work.phase, 'focal projection');
-  assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
-  applyStarProofs(proofs, work);
-  assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
-  for (const stat of ['atk', 'spa']) {
-    assert(tieHas(focal.ties[stat], narrower, 1));
-    assert(!tieHas(focal.ties[stat], narrower, 2));
-    assert(tieHas(focal.ties[stat], wider, 1));
-    assert(tieHas(focal.ties[stat], wider, 2));
+  const attackRow = { attacker: 'p1:0', defender: 'p2:0', stat: 'atk' };
+  const matchedRows = partnerKeys.map((k, i) => [k, ...mask(i + 1)]);
+  const ordinaryRows = [
+    { ...attackRow, rows: matchedRows },
+    { ...attackRow, stat: 'spa', rows: matchedRows },
+  ];
+  const pairRow = { ...attackRow, rows: [[partnerKey, 6, 0]], pairRows: [['spa', [[partnerKey, [1, 2, 2, 4]]]]] };
+  for (const [keys, rows] of [[[partnerKey], [pairRow]], [partnerKeys, ordinaryRows]]) {
+    const focal = knowledge([wider, narrower]);
+    focal.dom.spa.set(focal.dom.atk);
+    const arms = [
+      { partner: knowledge(keys), outgoing: indexJoints(rows), incoming: [], rules: [] },
+      { partner: knowledge([partnerKey]), incoming: [], rules: [],
+        outgoing: indexJoints([{ ...attackRow, defender: 'p2:1', rows: [[partnerKey, 6, 0]] }]) },
+    ];
+    const work = { star: true, keys: 2 * KEYS + keyBudget, classes, flat: 2 * FLAT.length * SPAN + 17,
+      planes: 100, profiles: 100, 'speed tests': 0 };
+    const proofs = [];
+    applyStar(focal, arms, work, proofs);
+    assert.equal(work.capped, 'flat');
+    assert.equal(work.phase, 'focal projection');
+    assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
+    const keysLeft = work.keys;
+    applyStarProofs(proofs, work);
+    assert.equal(work.keys, keysLeft - 2 * FLAT.length - 2 * (KEYS + 1));
+    assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
+    for (const stat of ['atk', 'spa']) {
+      assert(tieHas(focal.ties[stat], narrower, 1));
+      assert(!tieHas(focal.ties[stat], narrower, 2));
+      assert(tieHas(focal.ties[stat], wider, 1));
+      assert(tieHas(focal.ties[stat], wider, 2));
+    }
   }
   console.log('PASS: complete damage stars preserve their key budget and cutoff results preserve all full-scan keys.');
 }
