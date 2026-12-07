@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +11,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../local-score.mjs', import.meta.url));
+const mutate = fileURLToPath(new URL('../local-mutate.mjs', import.meta.url));
+const guardian = fileURLToPath(new URL('./background-unit.mjs', import.meta.url));
 const self = fileURLToPath(import.meta.url);
 const commit = '123456789abc';
 const otherCommit = 'abcdef123456';
@@ -87,6 +91,11 @@ function worker(root, host, ref, background) {
   const first = !jsonLines(read(log)).some(row => row.host === host);
   report('start');
   const input = readline.createInterface({ input: process.stdin });
+  if (host === 'slow-eof' && background) input.on('close', async () => {
+    report('draining');
+    await until(() => fs.existsSync(path.join(root, 'release')));
+    report('drained');
+  });
   if (host === 'stuck' && first) return;
   const send = msg => console.log('@score ' + JSON.stringify(msg));
   const pace = host === 'replacement' && ref === commit ? 300 : 100;
@@ -99,6 +108,7 @@ function worker(root, host, ref, background) {
     if (!job) return input.close();
     if (job.beat) return;
     report(job.id ?? job.command);
+    if (host === 'slow-eof' && background) return;
     if ((host === 'original' && ref === commit) || ref === otherCommit) return;
     if (host === 'memory' && !handedBack) {
       await until(() => jsonLines(read(log)).some(row => row.event === 'no-room'));
@@ -113,7 +123,13 @@ function worker(root, host, ref, background) {
   });
 }
 
-if (process.argv[2] === 'worker') {
+if (process.argv[2] === 'guard-parent') {
+  const [lock, marker] = process.argv.slice(3);
+  const fd = fs.openSync(lock, 'a+');
+  execFileSync('flock', ['-nx', '3'], { stdio: ['ignore', 'ignore', 'inherit', fd] });
+  const command = `echo $$ > '${marker}'; exec sleep 60`;
+  spawn(process.execPath, [guardian, command], { detached: true, stdio: ['pipe', 'ignore', 'inherit', fd] });
+} else if (process.argv[2] === 'worker') {
   worker(process.argv[3], process.argv[4], process.argv[5], process.argv.includes('--serve-background'));
 } else {
   test('score restart keeps complete records and drops both kinds of unfinished tail', async t => {
@@ -206,5 +222,130 @@ if (process.argv[2] === 'worker') {
     assert.equal((await results(dir)).length, 2);
     assert.match(dispatcher.stderr(), /handed back .*memory low/);
     assert.equal(q.log().filter(row => row.event === 'first').length, 2);
+  });
+
+  test('foreground waits for a background worker with delayed EOF on the same host', async t => {
+    const q = sandbox(t);
+    const dir = path.join(q.root, 'background', 'audit');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'spec.json'), JSON.stringify({ commit, cases: [{ unit: 1, command: 'long-unit' }] }));
+    q.dispatch(['slow-eof']);
+    await until(() => q.log().some(row => row.event === 'long-unit'));
+    const foreground = q.submit('score', ['case']);
+    await until(() => q.log().some(row => row.event === 'draining'));
+    await sleep(250);
+    assert.equal(q.log().filter(row => row.event === 'start').length, 1);
+    fs.writeFileSync(path.join(dir, 'cancel'), '');
+    fs.writeFileSync(path.join(q.root, 'release'), '');
+    assert.equal((await results(foreground))[0].host, 'slow-eof');
+    const events = q.log().map(row => row.event);
+    assert(events.indexOf('drained') < events.lastIndexOf('start'));
+  });
+
+  test('a hard-killed background parent loses its unit before releasing its host lock', { skip: process.platform !== 'linux' }, async t => {
+    const q = sandbox(t);
+    const lock = path.join(q.root, 'lock');
+    const marker = path.join(q.root, 'command-pid');
+    const parent = spawn(process.execPath, [self, 'guard-parent', lock, marker], { stdio: 'ignore' });
+    const closed = once(parent, 'close');
+    t.after(() => { parent.kill('SIGKILL'); return closed; });
+    const pid = Number(await until(() => read(marker).trim()));
+    const probe = () => spawnSync('flock', ['-ns', lock, 'true']).status;
+    assert.equal(probe(), 1);
+    parent.kill('SIGKILL');
+    await closed;
+    await until(() => probe() === 0);
+    const state = read(`/proc/${pid}/stat`).split(') ')[1]?.[0];
+    assert(!state || state === 'Z' || state === 'X', `background command still running (${state})`);
+  });
+
+  test('invalid views produce no mutation units', () => {
+    const run = spawnSync(process.execPath, [mutate, '--queue-units', '--sample', '1', '--views', 'p2@pl'], { encoding: 'utf8' });
+    assert.equal(run.status, 1);
+    assert.equal(run.stdout, '');
+    assert.match(run.stderr, /known score views/);
+  });
+
+  test('mutation merge rejects results swapped from a run with different grading options', t => {
+    const q = sandbox(t);
+    const dir = path.join(q.root, 'background', 'mutation');
+    fs.mkdirSync(dir, { recursive: true });
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const file = 'scripts/lib/inference/infer.mjs';
+    const id = `${file}:1:1:mock`;
+    const minutes = 20;
+    const make = (views, commit = head, ids = [id]) => {
+      const manifest = createHash('sha256').update(JSON.stringify([commit, views, minutes, ids])).digest('hex');
+      return ['baseline', ...ids].map((id, i) => {
+        const command = `node scripts/local-mutate.mjs --queue-unit '${id}' --commit '${commit}' --manifest '${manifest}' --views '${views}' --timeout '${minutes}'`;
+        return {
+          unit: i + 1, command,
+          records: [{ id, file, line: 1, passed: id === 'baseline', commit, manifest, views, minutes }],
+        };
+      });
+    };
+    const expected = make('p1@p2');
+    const swapped = make('p2@p1');
+    assert.deepEqual(expected.map(row => row.records[0].id), swapped.map(row => row.records[0].id));
+    fs.writeFileSync(path.join(dir, 'spec.json'), JSON.stringify({
+      commit: expected[0].records[0].commit.slice(0, 12),
+      cases: expected.map(({ unit, command }) => ({ unit, command })),
+    }));
+    fs.writeFileSync(path.join(dir, 'done'), '{"why":null,"crashed":0}\n');
+    const merge = rows => {
+      fs.writeFileSync(path.join(dir, 'records.jsonl'), rows.map(row => JSON.stringify(row) + '\n').join(''));
+      return spawnSync(process.execPath, [mutate, '--merge-queue', dir], { encoding: 'utf8' });
+    };
+    assert.match(merge(expected).stdout, /^planted bugs: 1;/);
+    const rejected = merge(swapped);
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /invalid mutation result/);
+    assert.match(merge(make('p1@p2', '0'.repeat(40))).stderr, /invalid mutation result/);
+    const noBaseline = structuredClone(expected);
+    noBaseline[0].records[0].passed = false;
+    assert.match(merge(noBaseline).stderr, /no successful unmutated score/);
+  });
+
+  test('a queued hunt rejects missing or partial reports and keeps complete nonzero grades', t => {
+    const q = sandbox(t);
+    const inference = path.join(q.root, 'scripts', 'lib', 'inference');
+    fs.mkdirSync(inference, { recursive: true });
+    for (const name of ['evidence', 'knowledge', 'speed', 'infer']) {
+      fs.writeFileSync(path.join(inference, name + '.mjs'), 'export const check = x => x < 3 || x >= 5;\n');
+    }
+    const real = { id: 'fuzz:1001', view: 'p2@p1', result: 'PASS' };
+    const cached = path.join(q.root, '.cache', 'mutate');
+    fs.mkdirSync(cached, { recursive: true });
+    fs.writeFileSync(path.join(cached, 'real-1001-1001-p2@p1.json'), JSON.stringify({ records: [real] }));
+    fs.writeFileSync(path.join(q.root, 'scripts', 'local-score.mjs'), `
+      import fs from 'node:fs';
+      if (process.env.MOCK_HUNT === 'timeout') {
+        setInterval(() => {}, 1000);
+      } else {
+        const out = process.argv[process.argv.indexOf('--out') + 1];
+        const records = process.env.MOCK_HUNT === 'partial' ? [] : [${JSON.stringify({ ...real, result: 'REMOVED' })}];
+        fs.writeFileSync(out, JSON.stringify({ records }));
+        process.exitCode = 1;
+      }
+    `);
+    const id = execFileSync(process.execPath, [mutate, '--list', '--sample', '1'], { cwd: q.root, encoding: 'utf8' })
+      .trimEnd().split('\n').at(-1).trim();
+    const output = path.join(q.root, 'result.jsonl');
+    const hunt = (mode, timeout) => spawnSync(process.execPath,
+      [mutate, '--queue-hunt', '--hunt', id, '--seeds', '1001-1001', '--views', 'p2@p1', '--timeout', timeout],
+      { cwd: q.root, encoding: 'utf8', env: { ...process.env, MOCK_HUNT: mode, ENCOREABLE_OUT: output } });
+    for (const [mode, timeout, message] of [
+      ['timeout', '0.01', /hunt score did not finish/],
+      ['partial', '0.1', /incomplete hunt report/],
+    ]) {
+      const failed = hunt(mode, timeout);
+      assert.equal(failed.status, 1);
+      assert.match(failed.stderr, message);
+      assert.equal(fs.existsSync(output), false);
+    }
+    const succeeded = hunt('complete', '0.1');
+    assert.equal(succeeded.status, 0, succeeded.stderr);
+    assert.deepEqual(JSON.parse(read(output)).caught,
+      [{ battle: real.id, view: real.view, why: 'removed a real spread' }]);
   });
 }
