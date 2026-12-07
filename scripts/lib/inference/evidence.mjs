@@ -8871,9 +8871,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function observe(line, token, at, ahead = false, survived = false, hitKey = hitKeys?.get(at)) {
     const rec = recOf(line, at);
     if (!rec) return;
-    // At a divergent switch-in, the displayed name can match even when the
-    // reconstruction sent in a different Pokemon under a disguise.
-    if (at === prefix.cutoffAt && !line.changes && rec.name !== line.name) return;
+    // At a divergent switch-in, either log can name the same teammate while
+    // showing a disguised Pokemon's HP. A reveal identifies the real Pokemon.
+    if (at === prefix.cutoffAt && !line.changes) {
+      const couldBeDisguise = line.kind !== 'replace' && recs.some(other => other !== rec
+        && other.side === rec.side && other.pokemon.baseAbility === 'illusion');
+      if (rec.name !== line.name || couldBeDisguise) return;
+    }
     const first = !rec.chain;
     if (first) initChain(rec);
     const due = rec.pending.splice(0);
