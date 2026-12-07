@@ -379,14 +379,19 @@ function checkSamplePooling() {
     assert.match(staleResume.stderr, /different audit key\. Start a new --out file/);
     assert.equal(fs.readFileSync(file, 'utf8'), stale);
 
-    write({ parityVerification: { status: 'incomplete', reason: 'diagnostic needs an unloaded Showdown module' } });
-    const parity = run('--sample-report', file);
-    assert.equal(parity.status, 2, parity.stderr);
-    assert.match(parity.stdout, /^Total  2 witnesses/m);
-    assert.match(parity.stdout, /^Parity verification incomplete \(diagnostic needs an unloaded Showdown module\)/m);
+    const choiceVerification = { version: CHOICE_VERIFICATION_VERSION, requests: [], reasons: ['choice verification trial limit'] };
+    const parityVerification = { status: 'incomplete', reason: 'diagnostic needs an unloaded Showdown module' };
+    const audited = { ...first, verification: { oracle: true, choiceLimit: 32, choiceVersion: CHOICE_VERIFICATION_VERSION } };
+    const duplicate = path.join(dir, 'duplicate.jsonl');
+    fs.writeFileSync(file, JSON.stringify({ ...audited, choiceVerification, parityVerification }) + '\n');
+    fs.writeFileSync(duplicate, JSON.stringify(audited) + '\n');
+    const repeated = run('--sample-report', `${file},${duplicate}`);
+    assert.equal(repeated.status, 2, repeated.stderr);
+    assert.match(repeated.stdout, /^Total  1 witnesses/m);
+    assert.match(repeated.stdout, /^Parity verification incomplete \(diagnostic needs an unloaded Showdown module\)/m);
+    assert.match(repeated.stdout, /^Choice verification incomplete, .*choice verification trial limit/m);
 
     write({});
-    const choiceVerification = { version: CHOICE_VERIFICATION_VERSION, requests: [], reasons: ['choice verification trial limit'] };
     fs.appendFileSync(file, [
       { ...first, sample: 2, simulatorFingerprint: null, previewMode: 'full', choiceVerification },
       { ...first, sample: 3, previewMode: 'full-after-late-load', choiceVerification },

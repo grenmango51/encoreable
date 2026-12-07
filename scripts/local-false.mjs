@@ -874,8 +874,11 @@ function reportSamples(samples) {
     }
   }
   if (rows.size) print('Total', [...rows.values()]);
-  printChoiceVerification([...rows.values()].map(row => row.choiceVerification));
-  printParityVerification([...rows.values()].map(row => row.parityVerification));
+  // Count each chosen verdict once, but keep the diagnostics from every
+  // matching audit of that sample.
+  const diagnostics = ordinary.filter(row => sampleAuditKey(row) === sampleAuditKey(rows.get(sampleKey(row))));
+  printChoiceVerification(diagnostics.map(row => row.choiceVerification));
+  printParityVerification(diagnostics.map(row => row.parityVerification));
   for (const [name, batch] of [['Rows without a simulator fingerprint', unknown], ['Rows after a late module load', lateLoads]]) {
     if (!batch.length) continue;
     print(name, batch, false);
