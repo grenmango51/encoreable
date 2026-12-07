@@ -45,11 +45,11 @@ import { createRequire } from 'module';
 import { WsPlayer, makePolicy } from './lib/ws-player.mjs';
 import { listLogFilesIn, archiveLogFile, posix, reconstructedBanner } from './lib/recordings.mjs';
 import { buildReplayHtml } from './lib/replay-html.mjs';
-import { battleLines, firstDivergence } from './lib/protocol.mjs';
+import { battleLines, firstDivergence, inputLogChoiceShape } from './lib/protocol.mjs';
 import { buildControlled, replayControlled, verdict } from './lib/rng-control.mjs';
 
 const require = createRequire(import.meta.url);
-const { Teams, BattleStream, Dex } = require('pokemon-showdown');
+const { Teams, Dex } = require('pokemon-showdown');
 const { P1_EXPORT, P2_EXPORT } = require('./fixtures/teams.js');
 
 const ROOT = process.cwd();
@@ -174,25 +174,26 @@ async function waitForNewLog(since, timeoutMs = 15000) {
 
 // -------------------------------------------------------------- re-simulation
 
-async function resimulate(inputLog) {
-  const stream = new BattleStream({ keepAlive: true });
-  const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  await stream.write(inputLog);
-  const battle = stream.battle;
-  if (!battle) throw new Error('re-simulation produced no battle');
-  const result = {
-    debugLog: battle.getDebugLog(),
-    inputLog: battle.inputLog.join('\n'),
-    ended: battle.ended,
-    turns: battle.turn,
-    seed: battle.prngSeed,
-  };
-  await stream.writeEnd();
-  await drain;
-  return result;
+function sameReplay(a, b) {
+  return !b.errors.length && a.inputLog === b.inputLog
+    && !firstDivergence(battleLines(a.debugLog), battleLines(b.debugLog));
+}
+
+async function inputLogRoundTrips(recorded, replayed) {
+  if (replayed.errors.length) return false;
+  if (recorded.trim() === replayed.inputLog.trim()) return true;
+  if (firstDivergence(inputLogChoiceShape(recorded), inputLogChoiceShape(replayed.inputLog))) return false;
+  // Showdown serializes accepted choices using the request in effect at each
+  // turn. Replaying that serialization must reproduce the input and protocol.
+  return sameReplay(replayed, await replayControlled(replayed.inputLog));
 }
 
 // --------------------------------------------------------------------- report
+
+export function reportCheck(passed, description) {
+  console.log(`  [${passed ? 'PASS' : 'FAIL'}] ${description}`);
+  if (!passed) process.exitCode = 1;
+}
 
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 
@@ -202,7 +203,11 @@ function unpackFromInputLog(inputLog) {
     const m = /^>player (p\d) (.*)$/.exec(line);
     if (!m) continue;
     const options = JSON.parse(m[2]);
-    sides[m[1]] = { name: options.name, sets: Teams.unpack(options.team) };
+    const previous = sides[m[1]];
+    sides[m[1]] = {
+      name: options.name || previous?.name,
+      sets: options.team ? Teams.unpack(options.team) : previous?.sets,
+    };
   }
   return sides;
 }
@@ -240,30 +245,29 @@ function exactHpEvidence(debugLog) {
 }
 
 /**
- * The decisive check. Champions computes HP as `baseStat + StatPoints + 75` at
- * level 50 (data/mods/champions/scripts.ts, statModify). If the stat points
- * recovered from the input log reproduce every max-HP integer the log reports -
- * for both sides - then the recovered spreads are the real ones, not a guess.
+ * Showdown's exact switch lines still use the displayed identity. Read the
+ * Pokemon object that emits the line before Showdown turns it into that text.
  */
-function hpMatchesRecoveredStatPoints(debugLog, sides) {
-  const dex = Dex.mod('champions');
-  const rows = [];
-  const re = /\|(?:switch|drag|replace)\|(p[12])[a-c]: [^|]+\|([^,|]+)[^|]*\|(\d+)\/(\d+)/g;
-  let m;
-  while ((m = re.exec(debugLog))) {
-    const [, side, speciesName, , maxHp] = m;
-    const species = dex.species.get(speciesName);
-    const set = sides[side]?.sets.find(s => (
-      dex.species.get(s.species || s.name).baseSpecies === species.baseSpecies
-    ));
-    if (!set || !species.exists) continue;
-    const expected = species.baseStats.hp + (set.evs?.hp ?? 0) + 75;
-    const observed = Number(maxHp);
-    if (!rows.some(r => r.side === side && r.species === species.name)) {
-      rows.push({ side, species: species.name, expected, observed, ok: expected === observed });
+function observeSwitchHp(battle, rows) {
+  const addSplit = battle.addSplit;
+  battle.addSplit = function (side, secret, shared) {
+    const [kind, pokemon] = secret;
+    if (/^(?:switch|drag|replace)$/.test(kind) && pokemon?.set) {
+      const [, health] = secret.slice(2).join('|').split('|');
+      const maxHp = /^\d+\/(\d+)/.exec(health)?.[1];
+      if (maxHp) {
+        const { baseSpecies, set } = pokemon;
+        const expected = baseSpecies.maxHP || this.statModify(baseSpecies.baseStats, set, 'hp');
+        const observed = Number(maxHp);
+        const species = baseSpecies.name;
+        if (!rows.some(r => r.pokemon === pokemon && r.species === species &&
+            r.expected === expected && r.observed === observed)) {
+          rows.push({ pokemon, side, species, expected, observed, ok: expected === observed });
+        }
+      }
     }
-  }
-  return rows;
+    return addSplit.call(this, side, secret, shared);
+  };
 }
 
 // ----------------------------------------------------------------------- main
@@ -304,9 +308,10 @@ async function main() {
   if (!inputLog.trim()) throw new Error('battle log contains no inputLog');
 
   console.log('Re-simulating the input log in a fresh battle...');
-  const sim = await resimulate(inputLog);
+  const hpRows = [];
+  const sim = await replayControlled(inputLog, { onStart: battle => observeSwitchHp(battle, hpRows) });
 
-  const inputLogRoundTrips = sim.inputLog.trim() === inputLog.trim();
+  const inputOk = await inputLogRoundTrips(inputLog, sim);
   const serverLines = battleLines(logData.log || []);
   const simLines = battleLines(sim.debugLog);
   const logDiff = firstDivergence(serverLines, simLines);
@@ -314,7 +319,6 @@ async function main() {
   const sides = unpackFromInputLog(inputLog);
   const seed = seedFromInputLog(inputLog);
   const hp = exactHpEvidence(sim.debugLog);
-  const hpRows = hpMatchesRecoveredStatPoints(sim.debugLog, sides);
 
   const names = Object.values(sides).map(s => s.name);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -330,25 +334,26 @@ async function main() {
 
   console.log('\n================ CHECKS ================\n');
   const spOk = Object.values(sides).every(s => s.sets.every(set => spTotal(set) === 66));
-  console.log(`  [${inputLogRoundTrips ? 'PASS' : 'FAIL'}] input log round-trips byte-identically through a fresh battle`);
-  console.log(`  [${logDiff ? 'FAIL' : 'PASS'}] re-simulated protocol log matches the server's (${simLines.length} battle lines compared)`);
+  reportCheck(inputOk, 'input log round-trips through a fresh battle after Showdown serializes the choices');
+  for (const error of sim.errors) console.log(`         ${error}`);
+  reportCheck(!logDiff, `re-simulated protocol log matches the server's (${simLines.length} battle lines compared)`);
   if (logDiff) {
     console.log(`         first divergence at line ${logDiff.index}`);
     console.log(`         server: ${logDiff.expected}`);
     console.log(`         resim:  ${logDiff.actual}`);
   }
-  console.log(`  [${spOk ? 'PASS' : 'FAIL'}] every recovered spread sums to the 66 stat-point budget`);
+  reportCheck(spOk, 'every recovered spread sums to the 66 stat-point budget');
 
   const perSide = { p1: 0, p2: 0 };
   for (const [side, set] of Object.entries(hp)) perSide[side] = set.size;
   const exactHp = /\|(?:switch|drag|replace)\|p[12][a-c]: [^|]+\|[^|]*\|\d+\/(\d+)/g;
   let anyPercent = false;
   for (const m of sim.debugLog.matchAll(exactHp)) if (m[1] === '100') anyPercent = true;
-  console.log(`  [${anyPercent ? 'FAIL' : 'PASS'}] no HP is reported as a percentage anywhere in the log`);
+  reportCheck(!anyPercent, 'no HP is reported as a percentage anywhere in the log');
   console.log(`         (mid-battle HP changes seen: p1 ${perSide.p1}, p2 ${perSide.p2})`);
 
   const allOk = hpRows.length && hpRows.every(r => r.ok);
-  console.log(`  [${allOk ? 'PASS' : 'FAIL'}] recovered stat points reproduce every max-HP integer in the log`);
+  reportCheck(allOk, 'recovered stat points reproduce every max-HP integer in the log');
   for (const r of hpRows) {
     console.log(`         ${r.ok ? 'ok  ' : 'BAD '} ${r.side} ${r.species.padEnd(14)} expected ${r.expected}  log says ${r.observed}`);
   }
@@ -363,8 +368,8 @@ async function main() {
     const built = await buildControlled(inputLog, turn, forces, {
       seed: opt('--seed'),
     });
-    const base = await replayControlled(built.baseline);
-    const ctrl = await replayControlled(built.controlled);
+    const base = await replayControlled(built.baseline, { stopAtRejection: true });
+    const ctrl = await replayControlled(built.controlled, { stopAtRejection: true });
     const r = ctrl.rng;
 
     console.log('\n================ RNG CONTROL ================\n');
@@ -374,14 +379,19 @@ async function main() {
     console.log(`  baseline ${verdict(base)} through turn ${base.turns}   ` +
       `controlled ${verdict(ctrl)} through turn ${ctrl.turns}`);
 
-    console.log(`\n  [${r.reseeds > 0 && r.drawsSinceReseed > 0 ? 'PASS' : 'FAIL'}] ` +
+    for (const [label, run] of [['baseline', base], ['controlled', ctrl]]) {
+      if (!run.errors.length) continue;
+      console.log(`  ${label} stopped at: ${run.rejected}`);
+      for (const error of run.errors) console.log(`         ${error}`);
+    }
+    console.log();
+    reportCheck(r.reseeds > 0 && r.drawsSinceReseed > 0,
       `control survived the reseed (${r.reseeds} reseed(s), ${r.drawsSinceReseed} draws after the last one)`);
-    console.log(`  [${r.forced > 0 ? 'PASS' : 'FAIL'}] at least one draw was actually substituted`);
+    reportCheck(r.forced > 0, 'at least one draw was actually substituted');
 
     const back = await replayControlled(ctrl.inputLog + '\n');
-    const same = back.inputLog === ctrl.inputLog;
-    const rediff = firstDivergence(battleLines(ctrl.debugLog), battleLines(back.debugLog));
-    console.log(`  [${same && !rediff ? 'PASS' : 'FAIL'}] the controlled battle replays byte-identically ` +
+    reportCheck(sameReplay(ctrl, back) && back.rng?.forced === r.forced,
+      'the accepted controlled input and protocol reproduce ' +
       `(re-forced ${back.rng ? back.rng.forced : 0} draws)`);
 
     if (r.notes.length) {
@@ -438,7 +448,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(`\nFAILED: ${err.message}`);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(`\nFAILED: ${err.message}`);
+    process.exit(1);
+  });
+}

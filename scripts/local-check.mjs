@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'fs';
+import { tmpdir } from 'node:os';
 import path from 'path';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'url';
 import {
   CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkOracleCheckpointKey, checkOracleChoiceOrder, checkOracleDecisionOrder, checkOracleNodeLimit,
@@ -19,7 +19,7 @@ import {
   applyJointChoice, channelLines, CHOICE_COMMANDS, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
   replayWithLoadCheck, simulatorLoadCount, startSimulatorAudit, verifyChoiceWindow, verifySideChoices, withInjectedSimulatorLoad,
 } from './lib/oracle-choices.mjs';
-import { battleLines, maskTimestamps } from './lib/protocol.mjs';
+import { battleLines, inputLogChoiceShape, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
@@ -44,6 +44,34 @@ const { simulatorFingerprint, previewMode } = startSimulatorAudit();
 // Dice and target reads index even the raw lines that battleLines drops.
 assert.deepEqual(maskTimestamps(['|t:|1000', '|turn|1', '|', '|t:|1001', '|turn|2']),
   ['|t:|', '|turn|1', '|', '|t:|', '|turn|2']);
+
+const replayCheck = `import { reportCheck } from './scripts/local-replay.mjs';`;
+for (const passed of [true, false]) {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    ${replayCheck}
+    reportCheck(${passed}, 'first check');
+    reportCheck(true, 'last check');
+  `], { encoding: 'utf8' });
+  assert.equal(result.status, passed ? 0 : 1, result.stderr);
+  assert.equal(result.stdout, `  [${passed ? 'PASS' : 'FAIL'}] first check\n  [PASS] last check\n`);
+}
+
+assert.deepEqual(inputLogChoiceShape('>p1 team 1234\n>p2 move 1 2\n>rng at 2 3\n>reseed seed\n'),
+  ['>p1 ', '>p2 ', '>rng at 2 3', '>reseed seed']);
+
+// A fatal error must exit even if a fixture connection keeps Node alive.
+const replayCwd = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-replay-check-'));
+try {
+  fs.writeFileSync(path.join(replayCwd, 'replays'), '');
+  const preload = `data:text/javascript,${encodeURIComponent('setInterval(() => {}, 60_000);')}`;
+  const result = spawnSync(process.execPath, ['--import', preload, path.join(__dirname, 'local-replay.mjs')], {
+    cwd: replayCwd, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.status, 1, result.error?.message || result.stderr);
+  assert.match(result.stderr, /FAILED: EEXIST/);
+} finally {
+  fs.rmSync(replayCwd, { recursive: true, force: true });
+}
 
 /**
  * The kinds of action the simulator queues, read off its own source: the keys

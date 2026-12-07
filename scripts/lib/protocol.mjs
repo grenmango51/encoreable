@@ -69,6 +69,14 @@ export function battleLines(log) {
 }
 
 /**
+ * Check where each side submitted a choice before comparing simulator-serialized
+ * choices. Keep every other input command intact, including seeds and RNG rules.
+ */
+export function inputLogChoiceShape(log) {
+  return log.trim().split('\n').map(line => line.replace(/^(>p[1-4] )\S.*$/, '$1'));
+}
+
+/**
  * A log with every Illusion seen through. A Pokemon with Illusion is sent in
  * shown as someone else - that one's name and details - until a hit breaks it
  * and `|replace|` shows who it really was. Every line from its switch-in to the
