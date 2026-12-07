@@ -2954,9 +2954,48 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   return result;
 }
 
+// Keep only the most recent turn's plays: a stalled turn asks for the same
+// pins in its scans, trial rollbacks and later slices of a variant's budget.
+const TURN_PLAYS_KEPT = 128;
+const turnPlaySignature = run => JSON.stringify(run, (_, value) => (value instanceof Map ? [...value] : value));
+
 /** A run up to turn `t`, from that turn's snapshot when one fits. */
 const runTo = async (common, subs, t, steer = null) => {
-  const res = await playThrough({ ...common, subs, stopAt: t, steer, from: snapshotFor(common, subs, t) });
+  const from = snapshotFor(common, subs, t);
+  const memo = common.turnPlays;
+  const radix = common.radices[t] || 0;
+  let key = null;
+  let res;
+  if (memo && from?.turn === t) {
+    if (memo.turn !== t) {
+      memo.turn = t;
+      memo.runs.clear();
+    }
+    key = `${common.id}|${from.id}|${common.variants[t] || 0}|${radix}|${steer}|${pinsBefore(subs, Infinity)}`;
+    res = memo.runs.get(key);
+  }
+  if (res && !memo.verify) {
+    // The search still spends a logical play and reads its target accesses.
+    // Only the duplicate simulator work goes away.
+    common.tally.plays++;
+    count('turn plays reused');
+  } else {
+    const fresh = await playThrough({ ...common, subs, stopAt: t, steer, from });
+    // A failed restore plays from the beginning. A play that learns a radix
+    // also changes later variant decoding. Leave both on the normal path.
+    const reusable = key !== null && fresh.inputLog === null && (common.radices[t] || 0) === radix;
+    if (res) {
+      if (!reusable || turnPlaySignature(res) !== turnPlaySignature(fresh)) {
+        throw new Error(`VERIFY_PROBES mismatch on turn ${t}, variant ${common.variants[t] || 0}`);
+      }
+      count('turn plays verified');
+    } else if (reusable) {
+      if (memo.runs.size >= TURN_PLAYS_KEPT) memo.runs.delete(memo.runs.keys().next().value);
+      // The interceptor's trace.push closes over the whole battle.
+      memo.runs.set(key, { ...fresh, trace: [...fresh.trace] });
+    }
+    res = fresh;
+  }
   if (common.onRun) common.onRun(res);
   return res;
 };
@@ -4403,6 +4442,9 @@ async function reconstructOnce({
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
     id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally: { plays: 0 }, radices: {}, maxVariants,
+    turnPlays: channel === 0 && guessed?.length === 2
+      ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
+      : null,
     // Every limit that cut a search short somewhere in this rebuild, even one
     // that later got past the turn some other way (`report.limits`).
     limits: new Set(),
