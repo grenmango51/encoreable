@@ -23,6 +23,7 @@ import fs from 'fs';
 
 import { createRequire } from 'module';
 
+import { closedPlayerView } from './inference/usage.mjs';
 import { unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
@@ -443,15 +444,17 @@ export function illusionSheetsFromLog(lines, formatid) {
  * `standIn` gives a Pokemon with a move slot the log left empty one more move
  * to choose (`standInMove`), named in `boxes` as `standIn`, so a rebuild can
  * play a choice that never ran, or a Pokemon that never used a move any.
+ * Only a supported closed player view marks a proved empty slot as read.
  */
-export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
+export function setsFromLog(lines, side, formatid, { standIn = false, channel = 0 } = {}) {
   const dex = Dex.forFormat(formatid);
+  const readEmpty = closedPlayerView(formatid, channel);
   const mons = [];
   for (const line of lines) {
     const p = line.split('|');
     if (p[1] === 'poke' && p[2] === side) {
       const d = parseDetails(p[3]);
-      mons.push({ ...d, name: null, moves: [], assumedMoves: [], item: null, assumedItem: null, ability: null });
+      mons.push({ ...d, name: null, moves: [], assumedMoves: [], item: null, assumedItems: new Set(), ability: null });
     }
   }
   const baseOf = species => toID(dex.species.get(species).baseSpecies || species);
@@ -515,10 +518,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     if (!h?.origin || item == null) return;
     const resolved = item ? dex.items.get(item).name || item : '';
     if (h.ambiguous) {
-      if (!resolved) return;
       for (const key of [h.origin, h.ambiguous]) {
-        const mon = monOf(key);
-        if (mon && mon.assumedItem === null) mon.assumedItem = resolved;
+        monOf(key)?.assumedItems.add(resolved);
       }
       return;
     }
@@ -820,11 +821,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       standInName = spare;
       moves = [...moves, standInName];
     }
+    // Keep the first nonempty observation as the search's starting guess.
+    // The full set of possible observations is used for eligibility.
+    const assumedItem = [...mon.assumedItems].find(Boolean);
     boxes.push({
-      item: mon.item === null ? 'assumed' : 'read',
+      item: mon.item === null || (mon.item === '' && !readEmpty) ? 'assumed' : 'read',
       ability: ability ? 'read' : abilities.length === 1 ? 'only' : 'assumed',
       nature: 'unknown',
-      ...(mon.item === null && mon.assumedItem ? { assumedItem: mon.assumedItem } : {}),
+      ...(mon.item === null && assumedItem ? { assumedItem } : {}),
+      ...(mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
       ...(standInName ? { standIn: standInName } : {}),
     });
@@ -833,7 +838,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       ability = abilities[0] || '';
       notes.push(`ability ${ability || 'none'} (one of ${abilities.join(', ')})`);
     }
-    if (mon.item === null) notes.push(mon.assumedItem ? `item ${mon.assumedItem} (under a possible Illusion)` : 'no item');
+    if (mon.item === null) notes.push(assumedItem ? `item ${assumedItem} (under a possible Illusion)` : 'no item');
     notes.push('any nature');
     if (mon.moves.length < 4) notes.push(`${mon.moves.length} move${mon.moves.length === 1 ? '' : 's'} seen`);
     if (extraMoves.length) notes.push(`${extraMoves.join(', ')} seen under a possible Illusion`);
@@ -841,7 +846,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     const set = {
       name,
       species: species.name,
-      item: mon.item ?? mon.assumedItem ?? '',
+      item: mon.item ?? assumedItem ?? '',
       ability,
       moves,
       nature: '',

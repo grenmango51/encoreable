@@ -66,13 +66,17 @@ next ones; Gen 9 VGC is not planned).
   unavailable. A snapshot from another format supplies no usage for equipment its validator
   disallows or whose historical legality is unknown. A battle uses only snapshots for months
   that ended before it started, preferring its regulation. Undated battles keep all legal
-  equipment. Synthetic graded battles use fixed dates. A complete closed player rebuild
-  has eligible equipment for every slot and passes Showdown's Item Clause.
+  equipment. Synthetic graded battles use fixed dates. In those player views a proved empty
+  starting slot is revealed equipment. Items seen under unresolved Illusion, including an
+  empty slot, remain candidates for each possible origin until the log settles it. A complete
+  closed player rebuild and each range witness have eligible equipment for every slot and
+  pass Showdown's Item Clause.
   The final reading unions each hit's damage and each speed across the candidates and leaves
   other questions open when an alternative changes their answer. The grade counts real sets
-  outside the cut separately, including when their spreads are dropped. Losing an in-cut
-  spread under its real nature, or misreading a revealed item, ability or chosen move, is
-  REMOVED. After changing that, run the closed cases with `--verify hidden`.
+  outside the cut separately, including when their spreads are dropped. Reconstruction uses the
+  same classification. Losing an in-cut spread under its real nature, or misreading a revealed
+  item, ability or chosen move, fails both checks. The score counts each as REMOVED. After
+  changing that, run the closed cases with `--verify hidden`.
   A score run fails on any removed possibility, any crash, any case whose result got worse,
   any Pokémon left with more spreads than the baseline (`scripts/fixtures/score-baseline.json`),
   any case breaking more of the proofs it was handed than the baseline (a turn the evidence

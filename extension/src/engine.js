@@ -423,7 +423,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         readOffLog[i] = !supplied(i) && !source.sheets?.[i];
         if (supplied(i)) return Teams.unpack(packedTeams[i]);
         if (source.sheets?.[i]) return withLogIdentity(setsFromSheet(source.sheets[i]), observed, `p${i + 1}`, source.formatid);
-        return setsFromLog(observed, `p${i + 1}`, source.formatid, { standIn: true }).sets;
+        return setsFromLog(observed, `p${i + 1}`, source.formatid, { standIn: true, channel }).sets;
       });
       inferenceSource = {
         formatid: source.formatid, sets, known: [supplied(0), supplied(1)], playerNames: source.players,
@@ -450,7 +450,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
     const teamEvidence = packedTeams.map((packed, i) => {
       if (supplied(i)) return Teams.unpack(packed);
       if (source.sheets?.[i]) return setsFromSheet(source.sheets[i]);
-      const read = setsFromLog(observed, `p${i + 1}`, source.formatid);
+      const read = setsFromLog(observed, `p${i + 1}`, source.formatid, { channel });
       return read.sets.map((set, j) => ({
         ...set, nature: null,
         moves: set.moves.filter(m => !read.boxes[j].assumedMoves?.includes(m)),

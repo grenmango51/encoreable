@@ -362,7 +362,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     // With closed sheets the inferred side is what its log shows, in team
     // preview order, which is the team's: everything else is assumed.
     const sets = truth.map((team, s) => (known[s] ? team
-      : closed ? setsFromLog(replayed.channels[channel], `p${s + 1}`, formatid, { standIn: true }).sets
+      : closed ? setsFromLog(replayed.channels[channel], `p${s + 1}`, formatid, { standIn: true, channel }).sets
         : team.map(set => ({ ...set, evs: { ...zero } }))));
     if (closed) {
       const base = species => Dex.forFormat(formatid).species.get(species).baseSpecies;

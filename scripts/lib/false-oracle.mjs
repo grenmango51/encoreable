@@ -1421,7 +1421,7 @@ export async function* closedOracleCases({ only, views, audit }) {
         if (!(error instanceof AmbiguousChoices)) throw error;
         choices.unproved = error.message;
       }
-      const read = setsFromLog(observed, side, formatid, { standIn: true }).sets;
+      const read = setsFromLog(observed, side, formatid, { standIn: true, channel }).sets;
       const base = set => dex.species.get(set?.species).baseSpecies;
       if (read.length !== teams[unknown].length || read.some((set, i) => base(set) !== base(teams[unknown][i]))) {
         throw new Error(`${id} ${view}: closed sheet does not match preview order`);

@@ -15,6 +15,10 @@ export const CLOSED_USAGE_CUT = 0.01;
 
 const championsVgc = /^gen9championsvgc2026regm[a-d](?:bo3)?$/;
 
+export function closedPlayerView(formatid, channel) {
+  return (channel === 1 || channel === 2) && championsVgc.test(formatid) && Dex.formats.get(formatid).exists;
+}
+
 /** Use completed months only, preferring the battle's regulation. */
 export function closedUsageFor(battleFormat, battleDate, usageFormat = battleFormat) {
   if (!championsVgc.test(battleFormat) || !championsVgc.test(usageFormat) || !Dex.formats.get(battleFormat).exists) return;
@@ -72,7 +76,8 @@ function allowsEquipment(format, set, field, id) {
 export function withinUsageCut(snapshot, dex, set, field, value) {
   if (set.boxes?.[field] !== 'assumed') return true;
   const id = toID(value);
-  if (field === 'item' && set.boxes.assumedItem && id === toID(set.boxes.assumedItem)) return true;
+  if (field === 'item' && (set.boxes.assumedItems || [set.boxes.assumedItem])
+    .some(item => item != null && id === toID(item))) return true;
   const shares = closedUsageShares(snapshot, dex, set, field);
   if (!shares || (shares[id] ?? 0) >= CLOSED_USAGE_CUT) return true;
   // A format that could not observe this item or ability supplies no usage evidence for it.

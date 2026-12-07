@@ -422,11 +422,11 @@ async function checkItemTransfers(dex, formatid) {
   const thief = log.findIndex(l => l.startsWith('|-item|p1a: Meowscarada|Leftovers|[from] move: Thief'));
   assert(thief > 0 && log[thief - 1].startsWith('|-enditem|p2a: Dusknoir|Leftovers|[silent]'));
   assert(log.some(l => l.startsWith('|-item|p1b: Delphox|Black Glasses|[from] ability: Magician')));
-  const [unrevealed] = setsFromLog(log.slice(0, log.indexOf('|turn|2')), 'p1', formatid).sets;
+  const [unrevealed] = setsFromLog(log.slice(0, log.indexOf('|turn|2')), 'p1', formatid, { channel: 2 }).sets;
   const snapshot = closedUsageFor(formatid, '2026-12-07', `${formatid}bo3`);
   assert.equal(unrevealed.boxes.item, 'assumed');
   assert(!withinUsageCut(snapshot, dex, unrevealed, 'item', ''));
-  for (const recipient of setsFromLog(log, 'p1', formatid).sets.slice(0, 2)) {
+  for (const recipient of setsFromLog(log, 'p1', formatid, { channel: 2 }).sets.slice(0, 2)) {
     assert.equal(recipient.boxes.item, 'read');
     assert.equal(recipient.item, '');
     assert(withinUsageCut(snapshot, dex, recipient, 'item', ''));
@@ -442,7 +442,7 @@ async function checkItemTransfers(dex, formatid) {
   console.log('PASS: simulator item transfers reveal empty recipients and preserve the original donor and spent items.');
 }
 
-async function checkItemGains() {
+async function checkItemGains(Dex) {
   const { formatid, pickup, pickpocket } = itemGains;
   const play = async ({ teams, choices }) => {
     for (const team of teams) assert.equal(TeamValidator.get(formatid).validateTeam(structuredClone(team)), null);
@@ -467,15 +467,53 @@ async function checkItemGains() {
   assert(gain >= 2 && pickpocketLog[gain - 2] === '|-item|p1a: Grimmsnarl|Air Balloon');
   const loss = pickpocketLog.findIndex(l => l.startsWith('|-enditem|p1a: Grimmsnarl|Air Balloon'));
   assert(loss > gain);
+  const dex = Dex.forFormat(formatid);
+  const snapshot = closedUsageFor(formatid, '2026-12-07');
   for (const log of [pickupLog, pickpocketLog.slice(0, gain + 1), pickpocketLog]) {
-    const [set] = setsFromLog(log, 'p1', formatid).sets;
+    const [set] = setsFromLog(log, 'p1', formatid, { channel: 2 }).sets;
+    const real = log === pickupLog ? pickup.teams[0][0] : pickpocket.teams[0][0];
     assert.equal(set.item, '');
     assert.equal(set.boxes.item, 'read');
+    assert(!outsideUsageFields(snapshot, dex, set, real).includes('item'));
+    for (const [viewFormat, channel] of [[formatid, 0], ['gen9vgc2025regi', 2]]) {
+      const [legacy] = setsFromLog(log, 'p1', viewFormat, { channel }).sets;
+      assert.equal(legacy.boxes.item, 'assumed');
+      assert.equal(legacy.item, '');
+    }
   }
+  const [dedenneWithoutGain] = setsFromLog(pickupLog.slice(0, pickupLog.indexOf('|turn|1')), 'p1', formatid, { channel: 2 }).sets;
+  assert(outsideUsageFields(snapshot, dex, dedenneWithoutGain, pickup.teams[0][0]).includes('item'));
   const [donor] = setsFromLog(pickpocketLog, 'p2', formatid).sets;
   assert.equal(donor.item, 'Air Balloon');
   assert.equal(donor.boxes.item, 'read');
-  console.log('PASS: donorless gains and early item-start messages preserve starting equipment through a later loss.');
+  console.log('PASS: donorless and early-announced item gains preserve starting equipment in the closed grade through a later loss.');
+}
+
+function checkIllusionItems(dex, formatid) {
+  const log = [
+    '|poke|p2|Zoroark, L50|', '|poke|p2|Scizor, L50|', '|poke|p2|Persian-Alola, L50|', '|poke|p2|Incineroar, L50|',
+    '|switch|p1a: Dusknoir|Dusknoir, L50|100/100',
+    '|switch|p2a: Scizor|Scizor, L50|100/100',
+    '|-item|p2a: Scizor|Air Balloon',
+    '|switch|p2a: Persian|Persian-Alola, L50|100/100',
+    '|-item|p2a: Persian|Wide Lens|[from] move: Thief|[of] p1a: Dusknoir',
+    '|switch|p2a: Incineroar|Incineroar, L50|94/100',
+    '|-heal|p2a: Incineroar|100/100|[from] item: Leftovers',
+  ];
+  const { sets } = setsFromLog(log, 'p2', formatid, { channel: 1 });
+  const items = ['Air Balloon', '', 'Leftovers'];
+  assert.deepEqual(sets.map(set => set.boxes.assumedItems), [items, ...items.map(item => [item])]);
+  const snapshot = { items: Object.fromEntries(sets.map(set => [set.species, {}])) };
+  for (const set of sets) {
+    assert.equal(set.boxes.item, 'assumed');
+    for (const item of set.boxes.assumedItems) assert(withinUsageCut(snapshot, dex, set, 'item', item));
+    assert(!withinUsageCut(snapshot, dex, set, 'item', 'Wide Lens'));
+  }
+  const [unmasked] = setsFromLog([...log, '|replace|p2a: Zoroark|Zoroark, L50|100/100'], 'p2', formatid, { channel: 1 }).sets;
+  assert.equal(unmasked.item, 'Leftovers');
+  assert.equal(unmasked.boxes.item, 'read');
+  assert.equal(unmasked.boxes.assumedItems, undefined);
+  console.log('PASS: every ambiguous starting item, including an empty slot, stays eligible for each possible Illusion origin.');
 }
 
 // Test format loading dynamically from the provisioned runtime
@@ -542,7 +580,7 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   assert(!withinUsageCut(snapshot, dex, unrevealed, 'item', ''));
   const switcheroo = transfer.map(line => line.replace('|Trick|', '|Switcheroo|').replace('[from] move: Trick', '[from] move: Switcheroo'));
   for (const lines of [transfer, switcheroo]) {
-    const [revealed] = setsFromLog([...log, ...lines], 'p2', format.id).sets;
+    const [revealed] = setsFromLog([...log, ...lines], 'p2', format.id, { channel: 1 }).sets;
     assert.equal(revealed.boxes.item, 'read');
     assert.equal(revealed.item, '');
     assert(withinUsageCut(snapshot, dex, revealed, 'item', ''));
@@ -580,7 +618,8 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   checkStarCutoffs();
   await checkUnshownMoveCategory(dex, format.id);
   await checkItemTransfers(dex, format.id);
-  await checkItemGains();
+  await checkItemGains(Dex);
+  checkIllusionItems(dex, format.id);
   checkOracleRestore();
   console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
   checkOracleReferenceText();

@@ -15,6 +15,7 @@ const require = createRequire(import.meta.url);
 const { BattleStream, Teams, TeamValidator } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const { TEAM_SETS } = require('../../scripts/fixtures/teams.js');
+const { pickup } = require('../../scripts/fixtures/item-gains.js');
 
 const playerNamesForCheck = ['Open', 'Hidden'];
 const checkMon = (species, ability, item = '') => ({
@@ -38,6 +39,13 @@ async function previewBattle(formatid, teams, orders) {
   const views = extractChannelMessages(stream.battle.log.join('\n'), [0, 1]);
   stream.destroy();
   return [battleLines(views[0]), battleLines(views[1])];
+}
+
+async function checkLegacyCertification(result, options) {
+  assert(result.complete);
+  assert(itemClauseProblems(options.formatid, result.sets[1])?.length);
+  const certificate = await certifyRanges(result, { ...options, maxProbes: 0 });
+  assert(Object.values(certificate).some(stats => Object.values(stats).some(range => range.min || range.max)));
 }
 
 async function checkIllusion() {
@@ -72,23 +80,43 @@ async function checkIllusion() {
     assert(invalid.built.report.complete, 'The simulator alone can replay the illegal team');
     assert.equal(invalid.complete, false);
     assert.equal(invalid.stop, 'item-clause');
-    assert.deepEqual(await certifyRanges(invalid, { ...illegal, outside: true }), {});
+    if (illegal.channel === 1) assert.deepEqual(await certifyRanges(invalid, { ...illegal, outside: true }), {});
   }
   console.log('  [PASS] the closed-sheet Illusion pin drops the conflicting guess and refuses an Item Clause violation');
 
   assert(!observed.some(line => line.startsWith('|showteam|')));
   const sets = [1, 2].map(n => setsFromLog(observed, `p${n}`, formatid, { standIn: true }).sets);
-  const spectator = await inferSpreads({
+  const spectatorOptions = {
     formatid, playerNames: playerNamesForCheck, sets, known: [false, false], observed,
     channel: 0, battleDate: '2026-12-07', threads: 1,
-  });
+  };
+  const spectator = await inferSpreads(spectatorOptions);
   // The result at 229ca81. The duplicate assumption comes from the unsettled Illusion.
   assert.equal(spectator.complete, true);
   assert.equal(spectator.stop, 'complete');
   assert.deepEqual(spectator.sets[1].map(set => set.item), ['Air Balloon', '', 'Air Balloon', '', '', '']);
   assert.deepEqual(spectator.pokemon.map(p => p.spreads), Array(12).fill(2869926885));
   assert.equal(spectator.work.events, 10121);
-  console.log('  [PASS] a spectator replay with no sheets matches the base equipment, spread counts and work');
+  await checkLegacyCertification(spectator, spectatorOptions);
+  console.log('  [PASS] a no-sheet spectator replay preserves the base equipment, spread counts, work and certification');
+}
+
+async function checkOtherFormat() {
+  const formatid = 'gen9vgc2025regi';
+  const teams = structuredClone(pickup.teams);
+  teams[1].splice(0, 3,
+    checkMon('Zoroark', 'Illusion'), checkMon('Scizor', 'Technician'), checkMon('Persian-Alola', 'Technician', 'Air Balloon'));
+  for (const set of teams[1].slice(0, 3)) set.evs.hp = 1;
+  const [, observed] = await previewBattle(formatid, teams, ['1342', '3241']);
+  const read = setsFromLog(observed, 'p2', formatid, { standIn: true, channel: 1 }).sets;
+  const options = {
+    formatid, playerNames: playerNamesForCheck, sets: [teams[0], read], known: [true, false],
+    observed, channel: 1, battleDate: '2026-12-07', threads: 1,
+  };
+  const result = await inferSpreads(options);
+  assert.deepEqual(result.sets[1].map(set => set.item), ['Air Balloon', '', 'Air Balloon', '', '', '']);
+  await checkLegacyCertification(result, options);
+  console.log('  [PASS] a dated non-Champions player view preserves the no-sheet Illusion scaffold and certification');
 }
 
 async function checkEquipmentCut() {
@@ -98,7 +126,7 @@ async function checkEquipmentCut() {
   teams[1][1].item = 'Banettite';
   teams[1][5] = checkMon('Banette', 'Frisk');
   const [, observed] = await previewBattle(formatid, teams, ['2134', '2134']);
-  const read = setsFromLog(observed, 'p2', formatid, { standIn: true }).sets;
+  const read = setsFromLog(observed, 'p2', formatid, { standIn: true, channel: 1 }).sets;
   assert.equal(read[1].item, 'Banettite');
   assert.equal(read[1].boxes.item, 'read');
   assert.equal(read[5].boxes.item, 'assumed');
@@ -121,6 +149,7 @@ async function checkEquipmentCut() {
 
 export async function run({ root, dist, headful, screenshotDir }) {
   await checkIllusion();
+  await checkOtherFormat();
   await checkEquipmentCut();
   const dir = path.join(root, 'recordings/showdown/full-sheets');
   const name = fs.readdirSync(dir).find(f => /hoaianhgianlan \(1\)\.html$/.test(f));

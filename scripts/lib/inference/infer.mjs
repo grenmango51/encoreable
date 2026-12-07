@@ -36,7 +36,7 @@ import {
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
-import { closedUsageFor, closedUsageShares, orderedNatures, usualSpreads, withinUsageCut } from './usage.mjs';
+import { closedPlayerView, closedUsageFor, closedUsageShares, orderedNatures, usualSpreads, withinUsageCut } from './usage.mjs';
 import { SURVIVAL, evidencePass } from './evidence.mjs';
 import { applyJoints, indexJoints } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
@@ -248,7 +248,6 @@ function handOn(built, rolls, coupled = Infinity) {
 // ------------------------------------------------------ closed-sheet hypotheses
 
 const FORMAT_ITEMS = new Map();
-const playerView = channel => channel === 1 || channel === 2;
 const PASSIVE_ABILITY_EVENTS = new Set(['Start', 'SwitchIn', 'AnySwitchIn', 'Update', 'Residual', 'End', 'Weather']);
 const SEARCH_LIMITS = new Set([
   'probes', 'redrawProbes', 'variants', 'choiceRounds', 'backtracks', 'dieBacktracks',
@@ -275,7 +274,7 @@ function cloneTeamsWithBoxes(sets, mut = null) {
   return sets.map((team, s) => team.map((set, i) => cloneSetWithBoxes(set, mut?.(s, i, set) || {})));
 }
 
-function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned) {
+function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, channel) {
   if (!forcedAts?.length || !baseSets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))) return baseSets;
   const dex = Dex.forFormat(formatid);
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
@@ -314,7 +313,7 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned) {
   const { itemClause } = formatItems(formatid);
   return baseSets.map((team, s) => {
     if (known?.[s] || !team.some(x => x?.boxes)) return team;
-    const rebuilt = setsFromLog(patched, `p${s + 1}`, formatid, { standIn: true }).sets;
+    const rebuilt = setsFromLog(patched, `p${s + 1}`, formatid, { standIn: true, channel }).sets;
     const readItems = new Set(itemClause
       ? rebuilt.filter(r => r.boxes?.item === 'read' && r.item).map(r => toID(r.item))
       : []);
@@ -699,7 +698,7 @@ function hasIneligibleEquipment(teams, known, candidatesFor) {
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
-  const player = playerView(channel);
+  const player = closedPlayerView(formatid, channel);
   const usage = player ? closedUsageFor(formatid, options.battleDate, options.usageFormat) : null;
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
@@ -3995,7 +3994,7 @@ async function inferOnce({
       const nextForced = [...given, at];
       if (stays.canExtend && !stays.canExtend(nextForced)) continue;
       onProgress(`reading the switch-in at line ${at} as the Illusion user`);
-      const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id);
+      const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id, channel);
       const other = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true }));
       triedReadings.set([...nextForced].sort((a, b) => a - b).join(','), other);
       if (!other.complete) continue;
@@ -4094,7 +4093,7 @@ async function inferOnce({
     return res;
   };
 
-  const itemConflict = built.report.complete && (pin || (playerView(channel) && sets.some(team => team.some(set => set?.boxes))))
+  const itemConflict = built.report.complete && (pin || (closedPlayerView(formatid, channel) && sets.some(team => team.some(set => set?.boxes))))
     && sets.some(team => itemClauseProblems(formatid, team)?.length);
   const plain = await spareDisguises({
     complete: built.report.complete && !itemConflict,
@@ -4294,7 +4293,7 @@ async function inferOnce({
       const nextForced = [...given, ...ats];
       const key = [...nextForced].sort((a, b) => a - b).join(',');
       if (memo.has(key)) return memo.get(key);
-      const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id);
+      const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id, channel);
       const out = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true }));
       memo.set(key, out);
       return out;
@@ -4503,8 +4502,9 @@ export async function certifyRanges(inf, {
   const baseSets = inf.sets || sets;
   // Every range probe uses these same items. Changing Stat Points cannot make
   // an equipment hypothesis eligible or fix a duplicate item.
-  if (inf.stop === 'equipment-cut' || baseSets.some(team => itemClauseProblems(formatid, team)?.length)) return {};
-  const snapshot = playerView(channel) && closedUsageFor(formatid, battleDate, usageFormat);
+  const closed = closedPlayerView(formatid, channel) && baseSets.some(team => team.some(set => set?.boxes));
+  if (closed && (inf.stop === 'equipment-cut' || baseSets.some(team => itemClauseProblems(formatid, team)?.length))) return {};
+  const snapshot = closed && closedUsageFor(formatid, battleDate, usageFormat);
   if (snapshot && hasIneligibleEquipment(baseSets, known,
     closedEquipmentCandidates(formatid, Dex.forFormat(formatid), snapshot, sets || baseSets))) return {};
   const seed = sampler(sampleSeed ^ 0x5eed).seed();

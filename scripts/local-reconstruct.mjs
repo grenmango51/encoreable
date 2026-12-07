@@ -391,7 +391,7 @@ async function runOne({
       readOffLog[i] = !supplied(i) && (closed || (source.kind === 'replay' && !source.sheets?.[i]));
       if (supplied(i)) return Teams.unpack(packedTeams[i]);
       if (readOffLog[i]) {
-        reads[i] = setsFromLog(observed, `p${i + 1}`, source.formatid, { standIn: true });
+        reads[i] = setsFromLog(observed, `p${i + 1}`, source.formatid, { standIn: true, channel });
         return reads[i].sets;
       }
       if (source.kind === 'replay' && source.sheets?.[i]) {
@@ -505,7 +505,8 @@ async function runOne({
   const removed = [];
   const outsideCut = new Set();
   const dex = Dex.forFormat(source.formatid);
-  const snapshot = (channel === 1 || channel === 2) && closedUsageFor(source.formatid, source.battleDate, source.usageFormat);
+  const snapshot = readOffLog.some(Boolean) && (channel === 1 || channel === 2)
+    && closedUsageFor(source.formatid, source.battleDate, source.usageFormat);
   const gradeSpread = (p, contains) => {
     const side = Number(p.side[1]) - 1;
     const index = Number(p.id.split(':')[1]);
@@ -631,10 +632,12 @@ async function runOne({
     say(`     wrote ${toPosix(ROOT, outFile)}`);
   }
 
+  const setWrong = setReports.flatMap(x => x.wrong);
+  const revealedWrong = setWrong.some(({ box, how }) => how === 'read' && ['item', 'ability', 'move'].includes(box));
   return {
-    file, label, rung, ok: complete && selfConsistent && truthKept, report: { ...r, complete }, accuracy, selfConsistent, outFile, seconds,
+    file, label, rung, ok: complete && selfConsistent && truthKept && !revealedWrong, report: { ...r, complete }, accuracy, selfConsistent, outFile, seconds,
     removed: [...new Set(removed)], spreadTruth, outsideUsageCut: outsideCut.size,
-    setWrong: setReports.flatMap(x => x.wrong), readOffLog: readOffLog.some(Boolean), work, countsConfig,
+    setWrong, readOffLog: readOffLog.some(Boolean), work, countsConfig,
   };
 }
 
