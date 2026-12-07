@@ -581,15 +581,25 @@ function checkBestOfUsageCut() {
   assert(keepsReal(combined));
   assert.match(combined.skipped[0].reason, /2026-11.*usage cut excludes equipment/);
   assert(!cut.equipmentCut.teams[1][0].items.includes('ironball'));
-  const { equipmentCut, ...legacy } = cut;
-  assert.equal(combineGames(own, [{ ...sibling, inference: legacy }]).combined.length, 0);
-
   const revealed = { ...closed, sets: [[partner], [{ ...gholdengo, boxes: { item: 'read', ability: 'read' } }]] };
-  for (const source of [open, revealed, { ...closed, battleDate: null }]) {
+  const spectator = { ...closed, channel: 0 };
+  const undated = { ...closed, battleDate: null };
+  for (const source of [closed, spectator, undated]) {
+    const legacy = build(source, 27);
+    delete legacy.equipmentCut;
+    const result = combineGames(own, [{ ...sibling, inference: legacy }]);
+    assert.equal(result.combined.length, 0, 'a legacy closed sibling has unknown cut status');
+    assert(keepsReal(result));
+  }
+  for (const source of [open, revealed, spectator, undated]) {
     const allowed = combineGames(own, [{ ...sibling, inference: build(source, 32) }]);
     assert.equal(allowed.combined.length, 1);
     assert(keepsReal(allowed));
   }
+  for (const source of [open, spectator, undated]) assert.equal(build(source).equipmentCut, null);
+  const legacyOpen = build(open, 32);
+  delete legacyOpen.equipmentCut;
+  assert.equal(combineGames(own, [{ ...sibling, inference: legacyOpen }]).combined.length, 1);
   console.log('PASS: best-of-three combination preserves the published set when a closed sibling excludes its equipment.');
 }
 

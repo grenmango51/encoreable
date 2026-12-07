@@ -4332,10 +4332,8 @@ async function inferOnce({
   }
 }
 
-function recordingUsageCut(source) {
-  if (!source || !closedPlayerView(source.formatid, source.channel)
-    || !source.sets?.some((team, s) => !source.known?.[s] && team.some(set => set.boxes))) return;
-  return closedUsageFor(source.formatid, source.battleDate, source.usageFormat);
+function usesLogSets(source) {
+  return source.sets.some((team, s) => !source.known?.[s] && team.some(set => set.boxes));
 }
 
 /**
@@ -4344,8 +4342,9 @@ function recordingUsageCut(source) {
  * recording opened later shows what the replay showed.
  */
 export function inferenceRecord(inf, inferred, certified = null, source = null) {
-  const snapshot = recordingUsageCut(source);
-  let equipmentCut;
+  const snapshot = source && closedPlayerView(source.formatid, source.channel) && usesLogSets(source)
+    ? closedUsageFor(source.formatid, source.battleDate, source.usageFormat) : null;
+  let equipmentCut = null;
   if (snapshot) {
     const dex = Dex.forFormat(source.formatid);
     const candidates = closedEquipmentCandidates(source.formatid, dex, snapshot, source.sets);
@@ -4368,13 +4367,15 @@ export function inferenceRecord(inf, inferred, certified = null, source = null) 
     events: inf.events,
     checks: inf.checks,
     ...(certified ? { certified } : {}),
-    ...(equipmentCut ? { equipmentCut } : {}),
-    ...(source ? { source: {
-      ...source,
-      // The room log can contain chat and links to private games in the set.
-      observed: battleLines(source.observed),
-      sets: source.sets.map(team => team.map(set => ({ ...set, ...(set.boxes ? { boxes: set.boxes } : {}) }))),
-    } } : {}),
+    ...(source ? {
+      equipmentCut,
+      source: {
+        ...source,
+        // The room log can contain chat and links to private games in the set.
+        observed: battleLines(source.observed),
+        sets: source.sets.map(team => team.map(set => ({ ...set, ...(set.boxes ? { boxes: set.boxes } : {}) }))),
+      },
+    } : {}),
   };
 }
 
@@ -4388,8 +4389,9 @@ export function inferenceRecord(inf, inferred, certified = null, source = null) 
  *
  * A game goes in only when it is certainly the same set and the same team -
  * the same set, format and player on each side, both sheets alike in every
- * field but gender, and their equipment eligible under the game's usage cut
- * - and only when it rebuilt line for line, as the game
+ * field but gender, and their equipment eligible under the game's saved usage
+ * cut. A sibling inferred from the log must record whether a cut was used.
+ * A game goes in only when it rebuilt line for line, as the game
  * narrowed must have too. A game that never reproduced its whole log can stand
  * on a reading the rest of the log would have overturned - an Illusion user
  * taken for what it showed - or on a mechanic the inference does not model, and
@@ -4446,8 +4448,8 @@ export function combineGames(game, others) {
             || !items.includes(toID(set.item)) || !abilities.includes(toID(set.ability));
         })) return `its ${cut.month} ${cut.format} usage cut excludes equipment on the published sheets`;
       }
-    } else if (recordingUsageCut(o.inference.source)) {
-      return 'it was saved with a usage cut but without its eligible equipment';
+    } else if (cut === undefined && (!o.inference.source?.sets || usesLogSets(o.inference.source))) {
+      return 'its saved inference does not establish whether equipment was limited by usage';
     }
     const misplaced = inf.pokemon.some((p) => {
       const q = o.inference.pokemon.find(x => x.id === p.id);
