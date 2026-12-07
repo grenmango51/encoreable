@@ -27,7 +27,8 @@
  *
  * Flags: --sample <n> --seed <s> --only <id> --shard <i>/<n> --out <file> --threads <n>
  *        --views <v>[,<v>...] --timeout <minutes> --merge <file>... --hunt <id> --seeds <a>-<b>
- *        --queue-units --merge-queue <run-dir> --queue-unit <id> (used by the background worker)
+ *        --queue-units --merge-queue <run-dir> --queue-unit <id|baseline> --commit <sha> --manifest <hash>
+ *        --queue-hunt with --hunt and --seeds runs a hunt in one background slot and writes its JSONL
  *
  * A mutant's id is `<file>:<line>:<column>:<kind>`. Each runs in a copy of
  * `scripts/` under the system's temporary directory, beside links to the rest
@@ -41,6 +42,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawn, spawnSync } from 'child_process';
+import { VIEWS as SCORE_VIEWS } from './lib/score-views.mjs';
 
 const ROOT = process.cwd();
 const TARGETS = [
@@ -216,6 +218,9 @@ function score(dir, args, minutes, detached = true) {
 
 // ------------------------------------------------------------------ screen
 
+const screenArgs = (views, threads, out) =>
+  ['--tier', 'quick', '--views', views, '--threads', String(threads), '--out', out];
+
 /** One mutant against the quick slice: caught, how, or missed. */
 async function screen(m, { threads, views, minutes, scratch }) {
   const dir = checkoutWith(m, scratch);
@@ -224,7 +229,7 @@ async function screen(m, { threads, views, minutes, scratch }) {
     const out = path.join(dir, 'mutant-run.json');
     // A background unit is preempted by killing its process group. Its score
     // must stay in that group and its checkout in the queue's scratch space.
-    const res = await score(dir, ['--tier', 'quick', '--views', views, '--threads', String(threads), '--out', out], minutes, !scratch);
+    const res = await score(dir, screenArgs(views, threads, out), minutes, !scratch);
     const seconds = Math.round((Date.now() - started) / 1000);
     if (res.signal) return { ...m, caught: 'hang', seconds };
     const lines = res.stdout.split('\n');
@@ -263,29 +268,29 @@ function worseThan(mut, real) {
   return null;
 }
 
-async function hunt(id, { seeds, threads, views, minutes }) {
+async function hunt(id, { seeds, threads, views, minutes, scratch }) {
   // `real` grades the battles with the real code only, for the cache.
   const m = id === 'real' ? null : allMutants().find(x => x.id === id);
   if (m === undefined) throw new Error(`no mutant ${id}`);
   const [a, b] = seeds.split('-').map(Number);
   const only = Array.from({ length: b - a + 1 }, (_, k) => `fuzz:${a + k}`).join(',');
   const args = out => ['--only', only, '--views', views, '--threads', String(threads), '--out', out];
-  const realDir = checkoutWith(null);
-  const mutDir = m ? checkoutWith(m) : null;
+  const realDir = checkoutWith(null, scratch);
+  const mutDir = m ? checkoutWith(m, scratch) : null;
   try {
     // The real code's grades of these battles are the same for every mutant:
     // played once and kept beside the checkout, shared by every host.
     const cached = path.join(ROOT, '.cache', 'mutate', `real-${a}-${b}-${views.replace(/[^\w@,-]/g, '')}.json`);
     if (!fs.existsSync(cached)) {
       console.error(`grading fuzz ${a}-${b} (${views}) with the real code`);
-      await score(realDir, args(path.join(realDir, 'real.json')), minutes);
+      await score(realDir, args(path.join(realDir, 'real.json')), minutes, !scratch);
       fs.mkdirSync(path.dirname(cached), { recursive: true });
       fs.copyFileSync(path.join(realDir, 'real.json'), `${cached}.${process.pid}`);
       fs.renameSync(`${cached}.${process.pid}`, cached);
     }
     if (!m) return null;
     console.error(`hunting ${id} on fuzz ${a}-${b}, views ${views}`);
-    await score(mutDir, args(path.join(mutDir, 'mutant.json')), minutes);
+    await score(mutDir, args(path.join(mutDir, 'mutant.json')), minutes, !scratch);
     const read = f => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')).records : []);
     const real = new Map(read(cached).map(r => [`${r.id} ${r.view}`, r]));
     const caught = [];
@@ -323,29 +328,61 @@ function report(results) {
 }
 
 const shellArg = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
-const unitPrefix = id => `node scripts/local-mutate.mjs --queue-unit ${shellArg(id)} `;
+const headCommit = () => spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim();
+const sampleHash = (commit, views, minutes, ids) =>
+  crypto.createHash('sha256').update(JSON.stringify([commit, views, minutes, ids])).digest('hex');
+const unitCommand = ({ id, commit, manifest, views, minutes }) =>
+  `node scripts/local-mutate.mjs --queue-unit ${shellArg(id)} --commit ${shellArg(commit)} --manifest ${shellArg(manifest)} --views ${shellArg(views)} --timeout ${shellArg(minutes)}`;
+const validOptions = (views, minutes) =>
+  typeof views === 'string' && views.split(',').every(view => Object.hasOwn(SCORE_VIEWS, view)) &&
+  Number.isFinite(minutes) && minutes > 0;
+
+async function checkBaseline({ views, minutes, scratch }) {
+  const dir = checkoutWith(null, scratch);
+  try {
+    const out = path.join(dir, 'baseline-run.json');
+    const res = await score(dir, screenArgs(views, 1, out), minutes, false);
+    if (res.code !== 0 || !fs.existsSync(out)) {
+      throw new Error(`unmutated score failed (${res.signal || res.code}): ${res.stdout.slice(-1000)}`);
+    }
+    const { records } = JSON.parse(fs.readFileSync(out, 'utf8'));
+    if (!Array.isArray(records) || !records.length) throw new Error('unmutated score produced no cases');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
 
 function queuedResults(dir) {
   const read = name => fs.readFileSync(path.join(dir, name), 'utf8');
   const spec = JSON.parse(read('spec.json'));
   const done = JSON.parse(read('done'));
   if (done.why || done.crashed) throw new Error(`queue run did not finish cleanly (${done.why || `${done.crashed} crashed`})`);
-  const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim();
+  const head = headCommit();
   if (!head || !/^[0-9a-f]{12,40}$/.test(spec.commit) || !head.startsWith(spec.commit)) {
     throw new Error(`report the queue run from its own commit (${spec.commit})`);
   }
   const rows = read('records.jsonl').trimEnd().split('\n').map(line => JSON.parse(line));
   const byUnit = new Map(rows.map(row => [row.unit, row]));
   if (byUnit.size !== rows.length || rows.length !== spec.cases.length) throw new Error('incomplete or duplicate mutation queue results');
-  return spec.cases.map(({ unit, command }) => {
+  const results = spec.cases.map(({ unit, command }) => {
     const row = byUnit.get(unit);
     const result = row?.records?.[0];
     if (row?.result === 'CRASH' || row?.records?.length !== 1 || typeof result?.id !== 'string' ||
-        !command.startsWith(unitPrefix(result.id))) {
+        result.commit !== head || command !== unitCommand(result)) {
       throw new Error(`invalid mutation result for queue unit ${unit}`);
     }
     return result;
   });
+  const [baseline, ...mutants] = results;
+  if (!baseline || baseline.id !== 'baseline' || baseline.passed !== true || !mutants.length) {
+    throw new Error('mutation queue run has no successful unmutated score or no mutants');
+  }
+  const ids = mutants.map(row => row.id);
+  const { views, minutes } = baseline;
+  const manifest = sampleHash(head, views, minutes, ids);
+  if (new Set(ids).size !== ids.length || ids.includes('baseline') || !validOptions(views, minutes) ||
+      results.some(row => row.manifest !== manifest || row.views !== views || row.minutes !== minutes)) {
+    throw new Error('mixed or duplicate mutation queue results');
+  }
+  return mutants;
 }
 
 // ------------------------------------------------------------------ main
@@ -354,25 +391,52 @@ async function main() {
   const threads = Number(opt('threads', String(Math.max(1, os.availableParallelism() - 1))));
   const views = opt('views', VIEWS);
   const minutes = Number(opt('timeout', '20'));
+  if (process.argv.includes('--queue-hunt')) {
+    const output = process.env.ENCOREABLE_OUT;
+    const id = opt('hunt');
+    const seeds = opt('seeds');
+    const timeout = Number(opt('timeout', '120'));
+    if (!output || !id || !/^\d+-\d+$/.test(seeds) || !validOptions(views, timeout)) {
+      throw new Error('--queue-hunt needs ENCOREABLE_OUT, --hunt <id>, --seeds <a>-<b>, and valid score options');
+    }
+    const [first, last] = seeds.split('-').map(Number);
+    if (!Number.isSafeInteger(last) || last < first) throw new Error('invalid hunt seed range');
+    const result = await hunt(id, { seeds, threads: 1, views, minutes: timeout, scratch: path.dirname(path.resolve(output)) });
+    fs.writeFileSync(output, JSON.stringify(result ?? { id, seeds, views, cached: true }) + '\n');
+    return;
+  }
   if (process.argv.includes('--queue-units')) {
     const size = Number(opt('sample', '100'));
-    if (!Number.isSafeInteger(size) || size < 1 || !Number.isFinite(minutes) || minutes <= 0) {
-      throw new Error('--queue-units needs a positive whole sample size and a positive timeout');
+    if (!Number.isSafeInteger(size) || size < 1 || !validOptions(views, minutes)) {
+      throw new Error('--queue-units needs a positive whole sample size, known score views, and a positive timeout');
     }
-    if (/[\r\n]/.test(views)) throw new Error('--queue-units needs the views on one line');
-    const picked = sample(size, opt('seed', '1'));
-    if (!picked.length) throw new Error('no mutants to queue');
-    for (const { id } of picked) console.log(`${unitPrefix(id)}--views ${shellArg(views)} --timeout ${shellArg(minutes)}`);
+    const commit = headCommit();
+    if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error('--queue-units needs a Git checkout');
+    const ids = sample(size, opt('seed', '1')).map(m => m.id);
+    if (!ids.length) throw new Error('no mutants to queue');
+    const manifest = sampleHash(commit, views, minutes, ids);
+    for (const id of ['baseline', ...ids]) console.log(unitCommand({ id, commit, manifest, views, minutes }));
     return;
   }
   if (process.argv.includes('--queue-unit')) {
     const output = process.env.ENCOREABLE_OUT;
     if (!output) throw new Error('--queue-unit needs the background queue’s ENCOREABLE_OUT');
     const id = opt('queue-unit');
-    const mutant = allMutants().find(m => m.id === id);
-    if (!mutant) throw new Error(`no mutant ${id}`);
-    const result = await screen(mutant, { threads: 1, views, minutes, scratch: path.dirname(path.resolve(output)) });
-    fs.writeFileSync(output, JSON.stringify(result) + '\n');
+    const commit = opt('commit');
+    const manifest = opt('manifest');
+    if (!validOptions(views, minutes) || !/^[0-9a-f]{40}$/.test(commit) || commit !== headCommit() ||
+        !/^[0-9a-f]{64}$/.test(manifest)) throw new Error('invalid mutation unit options, commit or manifest');
+    const scratch = path.dirname(path.resolve(output));
+    let result;
+    if (id === 'baseline') {
+      await checkBaseline({ views, minutes, scratch });
+      result = { id, passed: true };
+    } else {
+      const mutant = allMutants().find(m => m.id === id);
+      if (!mutant) throw new Error(`no mutant ${id}`);
+      result = await screen(mutant, { threads: 1, views, minutes, scratch });
+    }
+    fs.writeFileSync(output, JSON.stringify({ ...result, commit, manifest, views, minutes }) + '\n');
     return;
   }
   if (process.argv.includes('--merge-queue')) {

@@ -106,6 +106,7 @@ import { fileURLToPath } from 'url';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines } from './lib/protocol.mjs';
+import { VIEWS } from './lib/score-views.mjs';
 import { loadSource, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
@@ -126,16 +127,6 @@ const WORKER_ROLE = 'score-worker';
 const BASELINE = 'scripts/fixtures/score-baseline.json';
 const OUT_DIR = '.cache/score';
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
-const VIEWS = {
-  'p2@p1': { infer: ['p2'], channel: 1 },
-  'p1@p2': { infer: ['p1'], channel: 2 },
-  'both@spectator': { infer: ['p1', 'p2'], channel: 0 },
-  // Closed team sheets: the inferred side's sets read off the log
-  // (`setsFromLog`), as a replay with no sheet gives them - its items,
-  // abilities, natures and unseen moves assumed - from a player's screen.
-  'p2@p1/closed': { infer: ['p2'], channel: 1, closed: true },
-  'p1@p2/closed': { infer: ['p1'], channel: 2, closed: true },
-};
 // A search limit that left a candidate untried. The rounds' own endings -
 // `searches`, `stalled`, `rounds` - end every inference that does not rebuild,
 // so they tell a give-up from a dead end no better than the result does.
@@ -1062,9 +1053,37 @@ const QUEUE_IDLE_MS = 600_000;
 // Machines serving at once per host: one winding down, one starting.
 const SESSIONS_PER_HOST = 2;
 
-function killGroup(child) {
-  if (!child.pid) return;
-  try { process.kill(-child.pid, 'SIGKILL'); } catch (err) { if (err.code !== 'ESRCH') throw err; }
+// Every queue worker locks the same machine-local file. Background takes it
+// exclusively and passes the descriptor to unit supervisors. Score workers
+// share it so two foreground commits can overlap during a handoff.
+function lockQueueHost(background) {
+  const uid = process.getuid();
+  const file = `/tmp/encoreable-score-${uid}.lock`;
+  const fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW, 0o600);
+  const stat = fs.fstatSync(fd);
+  if (stat.uid !== uid || !stat.isFile()) throw new Error(`unowned queue host lock: ${file}`);
+  try {
+    execFileSync('flock', ['-n', background ? '-x' : '-s', '3'], { stdio: ['ignore', 'ignore', 'inherit', fd] });
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    console.error('another queue lane still owns this machine');
+    process.exit(TAKEN_EXIT);
+  }
+  return fd;
+}
+
+function serveQueuedScore() {
+  const fd = lockQueueHost(false);
+  const child = spawn(process.execPath, ['scripts/local-score.mjs', '--serve'], { stdio: ['inherit', 'inherit', 'inherit', fd] });
+  return new Promise((resolve, reject) => {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => child.kill(signal));
+    child.once('error', reject);
+    child.once('close', code => {
+      fs.closeSync(fd);
+      process.exitCode = code ?? 1;
+      resolve();
+    });
+  });
 }
 
 /** CPU time of this SSH session, including its commands and their children. */
@@ -1082,21 +1101,30 @@ function sessionCpu() {
 /** One command per idle slot, under the nice level inherited from run-branch.sh. */
 function serveBackground(threads) {
   if (occupied()) process.exit(TAKEN_EXIT);
+  const fd = lockQueueHost(true);
   const say = msg => process.stdout.write(`${TAG}${JSON.stringify(msg)}\n`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-background-'));
+  const supervisor = fileURLToPath(new URL('./lib/background-unit.mjs', import.meta.url));
   const jobs = new Map();
-  const stop = (at, back) => {
-    const child = jobs.get(at);
-    if (!child) return;
-    jobs.delete(at);
-    killGroup(child);
-    if (back) say({ at, back });
+  const halted = new Map();
+  let exiting = null;
+  const exitWhenDrained = () => {
+    if (exiting !== null && !jobs.size) process.stdout.write('', () => process.exit(exiting));
   };
-  process.on('exit', () => {
-    for (const at of jobs.keys()) stop(at);
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(1));
+  const stop = (at, back) => {
+    if (halted.has(at)) return;
+    halted.set(at, back);
+    jobs.get(at).stdin.end();
+  };
+  const shutdown = (code, back) => {
+    if (exiting !== null) return;
+    exiting = code;
+    input.close();
+    for (const at of jobs.keys()) stop(at, back);
+    exitWhenDrained();
+  };
+  process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => shutdown(1));
   process.stdout.on('error', () => process.exit(1));
 
   const cores = os.availableParallelism();
@@ -1110,12 +1138,13 @@ function serveBackground(threads) {
   let calm = 0;
   const room = () => jobs.size < capacity && memAvailable() >= MEM_ROOM;
   const ask = () => {
-    if (memAvailable() < MEM_ROOM) return;
+    if (exiting !== null || memAvailable() < MEM_ROOM) return;
     while (jobs.size + waiting < capacity) { waiting++; say({ want: true }); }
   };
   const input = readline.createInterface({ input: process.stdin });
-  input.on('close', () => process.exit(0));
+  input.on('close', () => shutdown(0));
   input.on('line', line => {
+    if (exiting !== null) return;
     lastMessage = Date.now();
     const job = JSON.parse(line);
     if (job?.beat) return;
@@ -1124,30 +1153,32 @@ function serveBackground(threads) {
     const { at, command } = job;
     if (!room()) { say({ at, back: 'room' }); return; }
     const output = path.join(dir, `${at}.jsonl`);
-    const child = spawn('bash', ['-c', command], {
+    const child = spawn(process.execPath, [supervisor, command], {
       detached: true,
       env: { ...process.env, ENCOREABLE_OUT: output },
-      stdio: ['ignore', 'ignore', 'pipe'],
+      stdio: ['pipe', 'ignore', 'pipe', fd],
     });
     jobs.set(at, child);
+    child.stdin.on('error', () => {});
     let stderr = '';
     let error = '';
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-2000); });
     child.on('error', err => { error = err.message; });
-    // A process the command left running may still be writing: what is there is not the unit's.
-    let leftover = false;
-    child.on('exit', () => {
-      if (!jobs.has(at)) return;
-      try { process.kill(-child.pid, 0); leftover = true; } catch { /* the group is gone */ }
-      killGroup(child);
-    });
     child.on('close', (code, signal) => {
-      if (!jobs.delete(at)) { fs.rmSync(output, { force: true }); return; }
+      jobs.delete(at);
+      if (halted.has(at)) {
+        const back = halted.get(at);
+        halted.delete(at);
+        fs.rmSync(output, { force: true });
+        if (back) say({ at, back });
+        ask();
+        exitWhenDrained();
+        return;
+      }
       let record;
       try {
         if (code !== 0) throw new Error(error || `command exited with ${signal || code}${stderr.trim() ? `: ${stderr.trim()}` : ''}`);
-        if (leftover) throw new Error('the command exited with processes of its own still running');
         const data = fs.readFileSync(output, 'utf8');
         if (data && !data.endsWith('\n')) throw new Error('incomplete JSON line at the end of the output');
         record = { records: data.split('\n').slice(0, -1).map(line => JSON.parse(line)) };
@@ -1160,14 +1191,13 @@ function serveBackground(threads) {
     });
   });
   setInterval(() => {
+    if (exiting !== null) return;
     const now = snapshot();
-    if (now.at - lastMessage >= BACKGROUND_LEASE_MS) process.exit(0);
+    if (now.at - lastMessage >= BACKGROUND_LEASE_MS) { shutdown(0); return; }
     if (now.at - lastCheck >= LOAD_MS) {
       lastCheck = now.at;
       if (occupied()) {
-        for (const at of jobs.keys()) stop(at, 'leave');
-        input.pause();
-        process.stdout.write('', () => process.exit(TAKEN_EXIT));
+        shutdown(TAKEN_EXIT, 'leave');
         return;
       }
     }
@@ -1464,7 +1494,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     const m = machine(host, background);
     // The audit commit need not know the worker protocol. The controller's
     // script is also on the shared home filesystem, and runs in the audit checkout.
-    const script = background ? `'${fileURLToPath(import.meta.url).replaceAll("'", "'\\''")}' --serve-background` : 'scripts/local-score.mjs --serve';
+    const script = `'${fileURLToPath(import.meta.url).replaceAll("'", "'\\''")}' ${background ? '--serve-background' : '--serve-queued-score'}`;
     const cmd = `exec ${remote.replaceAll('{host}', host).replaceAll('{commit}', commit.slice(0, 12))} node ${script}`;
     const child = spawn('sh', ['-c', cmd], { stdio: ['pipe', 'pipe', 'pipe'] });
     children.add(child);
@@ -1553,8 +1583,9 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
   const canStart = (host, R) => {
     const m = machine(host, R.background);
     const onHost = live().filter(s => s.host === host);
+    const conflicts = R.background ? onHost.length > 0 : onHost.some(s => s.background);
     const mine = onHost.filter(s => s.background === R.background);
-    return Date.now() >= m.next && (!R.background || !onHost.length) &&
+    return Date.now() >= m.next && !conflicts &&
       mine.length < SESSIONS_PER_HOST && !mine.some(s => s.commit === R.commit);
   };
   const starting = (R) => {
@@ -1967,6 +1998,7 @@ function writeRun(file, run) {
 async function main() {
   const threads = Number(opt('--threads', String(Math.max(1, os.availableParallelism() - 1))));
   if (flag('--serve')) return serve(threads);
+  if (flag('--serve-queued-score')) return serveQueuedScore();
   if (flag('--serve-background')) return serveBackground(threads);
   if (opt('--dispatch')) {
     if (!opt('--hosts') || !opt('--remote') || !opt('--prepare')) throw new Error('--dispatch <dir> needs --hosts, --remote <command> ({host}, {commit}) and --prepare <command> ({commit})');
