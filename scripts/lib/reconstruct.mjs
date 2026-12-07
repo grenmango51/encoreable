@@ -5300,6 +5300,7 @@ async function reconstructOnce({
     variantsTried: complete ? null : { turn: run.diffs[0]?.turn ?? null, variants: variantsAt.get(run.diffs[0]?.turn) || [] },
     brokenProof: broken,
     ahead: readOn,
+    partyReads: run.party,
     reseeds: reseeds.map((s, i) => (s ? { turn: i, seed: s } : null)).filter(Boolean),
     report: {
       complete,

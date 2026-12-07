@@ -3525,11 +3525,12 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
   };
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, joints = false, traceOnly = false, hidden = null, natureHits = false }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false }) {
   // The reads under every hidden item and ability have no trace: a pass with
   // any is never replayed from one, nor records one.
   const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
   if (lenient && (exact || record)) throw new Error('a lenient pass is a lookahead: it proves nothing and records nothing');
+  if (fixedParty && !lenient) throw new Error('a fixed party is only a guess for the lookahead');
   const traceKey = `trace|${channel}|${beforeTurn}`;
   if (traceOnly && (record || lenient || truth || hiddenAny || !cache.has(traceKey) || !cache.has('raw'))) return null;
   const lines = (Array.isArray(inputLog) ? inputLog : String(inputLog).split('\n'))
@@ -3561,10 +3562,10 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   }
   if (traceOnly) return null;
   const recordTrace = !lenient && !truth && !hiddenAny && !cache.has(traceKey);
-  return evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints, hidden, hitKeys, natureHits });
+  return evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -5219,7 +5220,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     if (!candRecs.length) return null;
     const ownRec = candRecs.find(r => r.pokemon === backMember) || null;
-    const ordered = ownRec ? [ownRec, ...candRecs.filter(r => r !== ownRec)] : candRecs;
+    const ordered = ownRec ? [ownRec, ...(fixedParty ? [] : candRecs.filter(r => r !== ownRec))] : candRecs;
     const expandSets = (r) => {
       const recIdx = recs.indexOf(r);
       const known = r.kn.known;
