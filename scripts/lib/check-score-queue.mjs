@@ -47,8 +47,8 @@ function sandbox(t) {
     Date.now = () => now() + Number(fs.readFileSync(${JSON.stringify(clock)}, 'utf8'));
     globalThis.setTimeout = (fn, delay, ...args) => timer(fn, delay === 2000 ? 100 : delay, ...args);
   `);
-  const start = args => {
-    const child = spawn(process.execPath, ['--import', clockScript, script, ...args]);
+  const start = (args, cwd) => {
+    const child = spawn(process.execPath, ['--import', clockScript, script, ...args], { cwd });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
@@ -99,7 +99,8 @@ function worker(root, host, ref, background) {
   if (host === 'stuck' && first) return;
   const send = msg => console.log('@score ' + JSON.stringify(msg));
   const pace = host === 'replacement' && ref === commit ? 300 : 100;
-  send({ hello: { commit: ref, dirty: false, threads: 1, pace } });
+  const scoreMeta = JSON.parse(read(path.join(root, 'mock-score-meta.json')) || '{}');
+  send({ hello: { ...scoreMeta, commit: ref, dirty: false, threads: 1, pace } });
   if (host === 'no-room') { report('no-room'); return; }
   send({ want: true });
   let handedBack = false;
@@ -170,6 +171,46 @@ if (process.argv[2] === 'guard-parent') {
     assert.equal(watched.code, 0, watched.stderr);
     assert.deepEqual(jsonLines(watched.stdout).map(row => row.unit), [1, 2]);
     assert.deepEqual(fs.readdirSync(path.dirname(dir)), [id]);
+  });
+
+  test('scores and audits can submit and collect without a waiting client', async t => {
+    const q = sandbox(t);
+    const checkout = path.join(q.root, 'checkout');
+    fs.mkdirSync(checkout);
+    execFileSync('git', ['init', '-q', '--template='], { cwd: checkout });
+    execFileSync('git', ['-c', 'user.name=Queue Test', '-c', 'user.email=queue@example.test',
+      'commit', '-qm', 'test checkout', '--allow-empty'], { cwd: checkout });
+    const cli = (...args) => q.start(['--queue', q.root, ...args], checkout).result;
+    const units = path.join(q.root, 'units');
+    fs.writeFileSync(units, 'first\nsecond\n');
+    const [score, audit] = await Promise.all([
+      cli('--submit-only', '--only', 'fuzz:101', '--views', 'p2@p1', '--budget', '2'),
+      cli('--submit-only', '--background', units, '--commit', commit),
+    ]);
+    assert.equal(score.code, 0, score.stderr);
+    assert.equal(audit.code, 0, audit.stderr);
+    const scoreRef = score.stdout.trim();
+    const auditRef = audit.stdout.trim();
+    assert.match(scoreRef, /^runs\/[\w.-]+$/);
+    assert.match(auditRef, /^background\/[\w.-]+$/);
+    const status = await cli('--queue-status', `${scoreRef},${auditRef}`);
+    assert.equal(status.code, 0, status.stderr);
+    assert.deepEqual(JSON.parse(status.stdout), [scoreRef, auditRef].map(ref => ({ ref, done: null, bytes: 0 })));
+    const pending = await cli('--collect', scoreRef);
+    assert.equal(pending.code, 75, pending.stderr);
+    const dir = path.join(q.root, scoreRef);
+    const { pool, usage } = JSON.parse(read(path.join(dir, 'spec.json')));
+    fs.writeFileSync(path.join(q.root, 'mock-score-meta.json'), JSON.stringify({ pool, usage }));
+    q.dispatch(['worker']);
+    assert.equal((await results(dir)).length, 1);
+    assert.equal((await results(path.join(q.root, auditRef))).length, 2);
+    const collected = await Promise.all([cli('--collect', scoreRef), cli('--collect', scoreRef)]);
+    for (const result of collected) assert.equal(result.code, 0, result.stderr);
+    const run = JSON.parse(read(path.join(dir, 'run.json')));
+    assert.equal(run.tier, 'quick');
+    assert.equal(run.budget, 2);
+    assert.deepEqual(run.records.map(({ id, result }) => [id, result]), [['fuzz:101', 'PASS']]);
+    assert.deepEqual(fs.readdirSync(path.join(q.root, 'runs')), [path.basename(scoreRef)]);
   });
 
   test('reattach streams complete records across chunk and poll boundaries', async t => {

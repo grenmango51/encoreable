@@ -12,6 +12,9 @@
  *   npm run score -- --tier full --queue <dir>   the cases handed to the shared queue's dispatcher: runs of any commit wait
  *                                           in one line, each case going out as a thread frees up, and the records come back here
  *                                           disconnecting stops the wait; create cancel in the printed run directory to cancel
+ *   --submit-only                            publish a queued score or audit and print its runs/<id> or background/<id>
+ *   --queue-status runs/<id>,background/<id> report progress for existing runs in one request
+ *   --collect runs/<id>                      grade a completed submit-only score in its original checkout
  *   node scripts/local-score.mjs --queue <dir> --reattach runs/<id>   stream an existing run's JSONL through done
  *                                           use background/<id> for an audit
  *   npm run score -- --dispatch <dir> --hosts @<file> --remote 'ssh {host} ... {commit}' --prepare '... {commit}'
@@ -1208,13 +1211,12 @@ function serveBackground(threads) {
  */
 async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
   const me = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint() };
-  if (me.dirty !== false || !me.commit) throw new Error('--queue: the machines run the commit, and this checkout has changes it does not name');
   const at = new Map(cases.map((c, i) => [keyOf(c), i]));
   const out = new Array(cases.length);
   let done = 0;
   const started = Date.now();
-  const spec = { ...me, job, cases: cases.map(c => ({ id: c.id, view: c.view, cost: cost(c) })) };
-  await submitQueue(qdir, 'runs', spec, record => {
+  const dir = publishScore(qdir, me, job, cases, cost);
+  await followQueue(qdir, dir, record => {
     const i = at.get(keyOf(record));
     if (i === undefined || out[i]) return;
     out[i] = record;
@@ -1224,15 +1226,58 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
   return Array.from(out, (r, i) => r || { ...cases[i], result: 'CRASH', error: 'the queue ended the run without it' });
 }
 
-function submitQueue(qdir, lane, spec, onRecord, complete) {
+function publishScore(qdir, me, job, cases, cost, grade, logged) {
+  if (me.dirty !== false || !me.commit) throw new Error('--queue: the machines run the commit, and this checkout has changes it does not name');
+  return publishQueue(qdir, 'runs', { ...me, job, grade, cases: cases.map(c => ({ id: c.id, view: c.view, cost: cost(c) })) }, logged);
+}
+
+function publishQueue(qdir, lane, spec, logged) {
   const id = `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}-${os.hostname()}-${process.pid}`;
   const dir = path.join(qdir, lane, id);
   fs.mkdirSync(dir, { recursive: true });
+  if (logged?.size) {
+    const fd = fs.openSync(path.join(dir, 'records.jsonl'), 'wx');
+    try { for (const row of logged.values()) fs.writeSync(fd, `${JSON.stringify(row)}\n`); }
+    finally { fs.closeSync(fd); }
+  }
   fs.writeFileSync(path.join(dir, 'spec.tmp'), JSON.stringify({ ...spec, submitted: Date.now() }));
   fs.renameSync(path.join(dir, 'spec.tmp'), path.join(dir, 'spec.json'));
   console.error(`queued as ${dir}`);
   console.error(`to cancel, create ${path.join(dir, 'cancel')}`);
-  return followQueue(qdir, dir, onRecord, complete);
+  return dir;
+}
+
+function queuedDir(qdir, ref) {
+  if (!qdir || !/^(?:runs|background)\/[a-z\d][a-z\d._-]*$/i.test(ref || '')) {
+    throw new Error('expected --queue <dir> and a run in runs/<id> or background/<id>');
+  }
+  const dir = path.join(path.resolve(qdir), ref);
+  if (!fs.existsSync(path.join(dir, 'spec.json'))) throw new Error(`no queued run at ${dir}`);
+  return dir;
+}
+
+function queueDone(dir) {
+  const file = path.join(dir, 'done');
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+}
+
+function collectScore(dir) {
+  const { grade: meta, cases } = JSON.parse(fs.readFileSync(path.join(dir, 'spec.json'), 'utf8'));
+  if (!meta) throw new Error('--collect needs a score submitted with --submit-only');
+  if (commitOf() !== meta.commit || dirtyOf() !== false) throw new Error('--collect needs a clean checkout of the submitted commit');
+  const done = queueDone(dir);
+  if (!done) return null;
+  const file = path.join(dir, 'records.jsonl');
+  const records = new Map();
+  if (fs.existsSync(file)) for (const line of linesOf(file, { complete: true })) {
+    const row = JSON.parse(line);
+    if (records.has(keyOf(row))) throw new Error(`duplicate queued result for ${keyOf(row)}`);
+    records.set(keyOf(row), row);
+  }
+  if (done.why && !cases.some(c => !records.has(keyOf(c)))) throw new Error(`queued run ended: ${done.why}`);
+  return { ...meta, records: cases.map(c => records.get(keyOf(c)) || {
+    id: c.id, view: c.view, result: 'CRASH', error: done.why || 'the queue ended the run without it',
+  }) };
 }
 
 async function followQueue(qdir, dir, onRecord, complete = () => false) {
@@ -1980,6 +2025,17 @@ function writeRun(file, run) {
   }
 }
 
+function writeCollectedRun(file, run) {
+  const tmp = fs.mkdtempSync(path.join(path.dirname(file), '.score-'));
+  const staged = path.join(tmp, 'run.json');
+  try {
+    writeRun(staged, run);
+    fs.renameSync(staged, file);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const threads = Number(opt('--threads', String(Math.max(1, os.availableParallelism() - 1))));
   if (flag('--serve')) return serve(threads);
@@ -1989,15 +2045,24 @@ async function main() {
     if (!opt('--hosts') || !opt('--remote') || !opt('--prepare')) throw new Error('--dispatch <dir> needs --hosts, --remote <command> ({host}, {commit}) and --prepare <command> ({commit})');
     return dispatchQueue(path.resolve(opt('--dispatch')), opt('--hosts').split(/[\s,]+/).filter(Boolean), opt('--remote'), opt('--prepare'));
   }
+  const queueRoot = opt('--queue');
+  const submitOnly = flag('--submit-only');
+  if (submitOnly && (!queueRoot || ['--hosts', '--accept', '--merge', '--reattach', '--collect', '--queue-status'].some(flag))) {
+    throw new Error('--submit-only needs a new score or audit with --queue <dir>');
+  }
+  if (flag('--queue-status')) {
+    const refs = (opt('--queue-status') || '').split(',');
+    console.log(JSON.stringify(refs.map(ref => {
+      const dir = queuedDir(queueRoot, ref);
+      const done = queueDone(dir);
+      const bytes = fs.statSync(path.join(dir, 'records.jsonl'), { throwIfNoEntry: false })?.size ?? 0;
+      return { ref, done, bytes };
+    })));
+    return;
+  }
   if (flag('--reattach')) {
-    const ref = opt('--reattach') || '';
-    if (!opt('--queue') || !/^(?:runs|background)\/[a-z\d][a-z\d._-]*$/i.test(ref)) {
-      throw new Error('--reattach needs --queue <dir> and a run in runs/<id> or background/<id>');
-    }
-    const qdir = path.resolve(opt('--queue'));
-    const dir = path.join(qdir, ref);
-    if (!fs.existsSync(path.join(dir, 'spec.json'))) throw new Error(`--reattach: no queued run at ${dir}`);
-    const done = await followQueue(qdir, dir, record => {
+    const dir = queuedDir(queueRoot, opt('--reattach'));
+    const done = await followQueue(path.resolve(queueRoot), dir, record => {
       if (!process.stdout.write(JSON.stringify(record) + '\n')) return once(process.stdout, 'drain');
     });
     if (done.why) console.error(`run ended: ${done.why}`);
@@ -2012,7 +2077,10 @@ async function main() {
     const commands = fs.readFileSync(opt('--background'), 'utf8').split(/\r?\n/).filter(line => line.trim());
     if (!commands.length) throw new Error('--background: the units file is empty');
     const ids = commands.map((command, i) => ({ unit: i + 1, command }));
-    const done = await submitQueue(path.resolve(opt('--queue')), 'background', { commit: ref.slice(0, 12), cases: ids }, record => {
+    const qdir = path.resolve(queueRoot);
+    const dir = publishQueue(qdir, 'background', { commit: ref.slice(0, 12), cases: ids });
+    if (submitOnly) { console.log(path.relative(qdir, dir).split(path.sep).join('/')); return; }
+    const done = await followQueue(qdir, dir, record => {
       if (record.result === 'CRASH') console.error(`unit ${record.unit} on ${record.host}: ${record.error}`);
     });
     console.error(`${commands.length} unit(s), ${done.crashed} crashed${done.why ? `: ${done.why}` : ''}`);
@@ -2026,7 +2094,11 @@ async function main() {
     merge = end < 0 ? after : after.slice(0, end);
   }
   let run;
-  if (merge) {
+  if (flag('--collect')) {
+    const dir = queuedDir(queueRoot, opt('--collect'));
+    run = collectScore(dir);
+    if (!run) { console.error('run still queued or running'); process.exitCode = 75; return; }
+  } else if (merge) {
     const parts = merge.map(f => JSON.parse(fs.readFileSync(f, 'utf8')));
     const tiers = new Set(parts.map(p => p.tier));
     if (parts.some(p => p.dirty !== false)) throw new Error('--merge: a share from a checkout with uncommitted changes, or one that does not say, cannot be told apart from another at its commit');
@@ -2075,12 +2147,19 @@ async function main() {
     const hosts = opt('--hosts') ? opt('--hosts').split(/[\s,]+/).filter(Boolean) : null;
     if (hosts && !opt('--remote')) throw new Error('--hosts needs --remote <command>, {host} the machine');
     const logFile = opt('--log') ? path.resolve(opt('--log')) : null;
-    const logged = logFile ? readLog(logFile, { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified }) : new Map();
+    const meta = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified };
+    const logged = logFile ? readLog(logFile, meta) : new Map();
     const todo = cases.filter(c => !logged.has(keyOf(c)));
     const onRecord = logFile ? record => fs.appendFileSync(logFile, `${JSON.stringify(record)}\n`) : null;
     console.error(`score: ${todo.length} case(s)${logged.size ? ` (${cases.length - todo.length} more already in ${logFile})` : ''} on ${hosts ? (hosts[0].startsWith('@') ? `the machines in ${hosts[0].slice(1)}` : `${hosts.length} machine(s)`) : `${threads} thread(s)`}`);
     const queue = opt('--queue') ? path.resolve(opt('--queue')) : null;
     if (queue && hosts) throw new Error('--queue and --hosts: the dispatcher of the queue chooses the machines');
+    if (submitOnly) {
+      const dir = publishScore(queue, meta, job, cases, cost, { ...meta, host: os.hostname(), queue },
+        new Map(cases.filter(c => logged.has(keyOf(c))).map(c => [keyOf(c), logged.get(keyOf(c))])));
+      console.log(path.relative(queue, dir).split(path.sep).join('/'));
+      return;
+    }
     const fresh = !todo.length ? [] : queue ? await runQueue(todo, queue, job, onRecord, cost)
       : hosts ? await runHosts(todo, hosts, opt('--remote'), job, onRecord, cost) : await runCases(todo, threads, job, onRecord);
     const now = new Map(fresh.map(r => [keyOf(r), r]));
@@ -2088,9 +2167,12 @@ async function main() {
     run = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified, host: os.hostname(), ...(hosts ? { hosts } : {}), ...(queue ? { queue } : {}), records };
   }
 
-  const out = opt('--out') || path.join(OUT_DIR, `${run.tier}-${run.commit || 'local'}${run.budget > 1 ? `-budget${run.budget}` : ''}${run.verify?.length ? `-verify-${run.verify.join('+')}` : ''}.json`);
-  fs.mkdirSync(path.dirname(path.resolve(ROOT, out)), { recursive: true });
-  writeRun(path.resolve(ROOT, out), run);
+  const out = opt('--out') || (flag('--collect') ? path.join(path.resolve(queueRoot), opt('--collect'), 'run.json')
+    : path.join(OUT_DIR, `${run.tier}-${run.commit || 'local'}${run.budget > 1 ? `-budget${run.budget}` : ''}${run.verify?.length ? `-verify-${run.verify.join('+')}` : ''}.json`));
+  const outputFile = path.resolve(ROOT, out);
+  fs.mkdirSync(path.dirname(outputFile), { recursive: true });
+  if (flag('--collect')) writeCollectedRun(outputFile, run);
+  else writeRun(outputFile, run);
   console.error(`wrote ${out}`);
 
   printGrade(run.records, run.tier);
