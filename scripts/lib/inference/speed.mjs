@@ -1333,7 +1333,7 @@ export function attachSpeed(battle, {
       const h = battleLines([rawLine])[0];
       if (h === undefined) return undefined;
       const kind = h.split('|')[1];
-      return kind === 'player' || (turnZero && SOFT_PRETURN.has(kind)) ? undefined : h;
+      return turnZero && SOFT_PRETURN.has(kind) ? undefined : h;
     };
     const nextAfter = (at, turnZero = false) => {
       for (let i = firstAt(at); i < view.length; i++) {

@@ -56,7 +56,8 @@ export function maskTimestamps(lines) {
 
 /**
  * The battle-mechanics lines of a log. The room also emits player metadata on
- * joins and leaves. Only the score baseline's existing hash needs those lines.
+ * joins and leaves. Score fingerprints retain those lines for compatibility,
+ * and the oracle uses them to place recorded player updates.
  */
 export function battleLines(log, { keepPlayerMetadata = false } = {}) {
   const lines = Array.isArray(log) ? log : String(log).split('\n');

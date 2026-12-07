@@ -446,7 +446,8 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
   }
   const { inputLog, observed, formatid, truth, known, inf, recorded } = setup;
   const { channel } = VIEWS[view];
-  const lines = battleLines(observed);
+  const oracleLines = log => battleLines(log, { keepPlayerMetadata: true });
+  const lines = oracleLines(observed);
   const turns = Number(lines.findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0;
   const index = indexJoints(inf.joints || []);
   const real = new Map();
@@ -504,7 +505,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
     let rebuildWork;
     if (sampled) {
       const packed = packTeams(truth, sampled);
-      const divergenceOf = channels => firstDivergence(lines, battleLines(channels?.[channel] || []));
+      const divergenceOf = channels => firstDivergence(lines, oracleLines(channels?.[channel] || []));
       const replay = (log, changed) => replayWithLoadCheck(() => replayPacked(log, changed), channels => !!channels && !divergenceOf(channels));
       const trueDice = await replay(inputLog, packed);
       const diff = divergenceOf(trueDice.output);

@@ -104,7 +104,7 @@ async function mockAudit() {
       const exclusions = [];
       if (scenario === 'cached-exclusion') {
         const cache = new Map();
-        const impossible = battleLines(ch1);
+        const impossible = battleLines(ch1, { keepPlayerMetadata: true });
         const gametype = impossible.indexOf('|gametype|doubles');
         assert.ok(gametype >= 0);
         impossible[gametype] = '|gametype|singles';
@@ -118,7 +118,7 @@ async function mockAudit() {
         assert.equal(probe('fresh').oracle, 'unresolved');
         exclusions.push({ projected: false, changes: {}, ...oracle.checkPartnerSlice(new Map(), {}, {}, () => probe('cached')) });
       } else {
-        const trial = oracle.replayOracle(inputLog, [], battleLines(ch1), 1);
+        const trial = oracle.replayOracle(inputLog, [], battleLines(ch1, { keepPlayerMetadata: true }), 1);
         planted = { ...trial, oracle: trial.verdict, kept: true };
       }
       yield {

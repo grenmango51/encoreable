@@ -2270,7 +2270,7 @@ function prepareFuzzBattle(id, played) {
   const battle = { id, formatid: start.formatid, seed: start.seed, names: players.map(p => p.name), teams, preview: choicesByTurn.get(0)?.[0] };
   const original = { ...battle, turns: prefixes.flat() };
   const reproduced = play({ ...original, channel: 1 }, players.map(p => p.team));
-  const matches = reproduced && !firstFuzzDivergence(battleLines(played.ch1), reproduced);
+  const matches = reproduced && !firstFuzzDivergence(battleLines(played.ch1, { keepPlayerMetadata: true }), reproduced);
   return { original, prefixes, matches };
 }
 
