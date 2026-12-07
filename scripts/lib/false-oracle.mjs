@@ -8,7 +8,7 @@ import { battleLines, firstDivergence } from './protocol.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, choicePairs, choicePlan, choiceStateKey, diverged, jointChoices,
   DiagnosticModuleLoad, nextChoiceWindow, playChoicePlan, simulatorAuditIdentity,
-  unknownChoice, verifyChoiceWindow, withSimulatorDiagnostic,
+  unknownChoice, verifyChoiceWindow, watchSimulatorLoads, withSimulatorDiagnostic,
 } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
@@ -358,33 +358,54 @@ function classifyLegacy(fixture, packedTeams, observed, prune = true, choices = 
 }
 
 class NeedChoice {
-  constructor(options) { this.options = options; }
+  constructor(options, resume) {
+    this.options = options;
+    this.resume = resume;
+  }
 }
 
 // Exhaust the newest decision before advancing any ancestor. A visitor can
 // prune a subtree or supply an iterator with screened entries removed.
-function depthFirst(root, limit, visit, onDecision) {
+function depthFirst(root, limit, visit, onDecision, modules) {
   const stack = [];
+  const screened = [];
   let node = root;
+  let depth = 0;
   for (let runs = 1; ; runs++) {
     const { matched, fork, branch, exhausted } = visit(node);
     if (matched) return { matched, runs };
     if (fork) {
       const draw = fork instanceof NeedDraw;
       stack.push({
+        depth: depth + 1,
         kind: draw ? 'draw' : 'choice',
         options: draw ? drawOptions(fork) : fork.options,
-        branch, exhausted,
+        branch, exhausted, resume: fork.resume,
       });
     }
-    while (stack.length) {
+    while (stack.length || (modules?.changed && screened.length)) {
+      if (modules?.changed && screened.length) {
+        // Reopen previously screened forks in their original traversal order.
+        stack.push(...screened.splice(0).reverse());
+      }
       const frame = stack.at(-1);
+      if (modules?.changed && frame.resume) {
+        frame.options = frame.resume();
+        frame.resume = null;
+      }
       const { done, value } = frame.options.next();
       if (!done) {
         if (runs >= limit) return { runs, limited: true };
         node = frame.branch(value, frame.kind);
-        onDecision?.({ depth: stack.length, kind: frame.kind, value });
+        depth = frame.depth;
+        onDecision?.({ depth, kind: frame.kind, value });
         break;
+      }
+      if (frame.resume) {
+        // A load during iterator advancement can invalidate this very frame.
+        if (modules?.changed) continue;
+        const { depth, kind, branch, resume } = frame;
+        screened.push({ depth, kind, branch, resume });
       }
       frame.exhausted?.();
       stack.pop();
@@ -396,7 +417,7 @@ function depthFirst(root, limit, visit, onDecision) {
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 10;
+export const SAMPLE_AUDIT_REVISION = 11;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -521,7 +542,7 @@ function checkReplayFormat(battle) {
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
 }
 
-function requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, snapshot, { verify, preview }) {
+function requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, snapshot, { verify, preview, modules }) {
   let saved = snapshot;
   const seed = battle.prng.getSeed();
   const fork = () => {
@@ -536,7 +557,21 @@ function requestChoices(battle, observed, channel, preferred, fresh, spend, reco
     return fresh();
   };
   if (verify) verify(battle, preferred, fork);
-  return jointChoices(battle, channel, observed, { preferred, recordMismatch, spend, fork, preview });
+  const reviewed = preview && !modules?.changed;
+  const attempted = reviewed && modules && battle.requestState === 'teampreview' ? new Set() : undefined;
+  const options = {
+    preferred, recordMismatch, fork, preview: reviewed, attempted,
+    spend: attempted ? kind => !modules.changed && spend(kind) : spend,
+  };
+  const resume = attempted && (() => {
+    const trial = fork();
+    try {
+      return jointChoices(trial, channel, observed, { ...options, preview: false, spend });
+    } finally {
+      trial.destroy();
+    }
+  });
+  return new NeedChoice(jointChoices(battle, channel, observed, options), resume);
 }
 
 function searchProbes(limit, onLimit) {
@@ -556,7 +591,7 @@ function searchProbes(limit, onLimit) {
   };
 }
 
-function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify, preview, onDecision } = {}) {
+function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify, preview, onDecision, modules } = {}) {
   const unknown = new Set();
   const visited = new Set();
   let drawForks = 0;
@@ -590,7 +625,7 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
       checkReplayFormat(battle);
       playChoicePlan(battle, plan, observed, channel, prefer, (preferred, cursor) => {
         if (at < choices.length) return choices[at++];
-        if (!parity || battle.requestState === 'teampreview') {
+        if (!modules?.changed && (!parity || battle.requestState === 'teampreview')) {
           const key = JSON.stringify(cursor) + choiceStateKey(battle);
           if (visited.has(key)) throw diverged;
           visited.add(key);
@@ -599,7 +634,7 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
         const decisions = choices.slice();
         const seed = prefer.getSeed();
         const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed);
-        throw new NeedChoice(requestChoices(battle, observed, channel, preferred, fresh, countProbe, recordMismatch, null, { verify, preview }));
+        throw requestChoices(battle, observed, channel, preferred, fresh, countProbe, recordMismatch, null, { verify, preview, modules });
       }, recordMismatch);
       return { matched: true };
     } catch (error) {
@@ -617,7 +652,7 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
     } finally {
       battle?.destroy();
     }
-  }, onDecision);
+  }, onDecision, modules);
   const work = { runs, choiceForks, drawForks, ...probes };
   if (matched) return { verdict: 'witness', ...work };
   if (limited) unknown.add('node limit');
@@ -774,7 +809,7 @@ function replayDraws(prng, battle, next, prefer) {
 // once the simulator returns to a boundary, and only with the same cursor.
 function snapshotSearch({
   initial, step, finish, length = Infinity, startCursor, seed, observed, channel, recordMismatch, limit,
-  maxDraw = 2 ** 32, preferDraws = false, onDecision,
+  maxDraw = 2 ** 32, preferDraws = false, onDecision, modules,
 }) {
   const dead = new Set();
   const verified = new Set();
@@ -852,7 +887,7 @@ function snapshotSearch({
       if (!witness) installActionCheckpoints(battle);
       const choose = options => decide('choice', () => {
         if (selected !== undefined) return selected;
-        throw new NeedChoice(options(decisionPath(trace).map(entry => entry.value), countProbe));
+        throw options(decisionPath(trace).map(entry => entry.value), countProbe);
       });
       while (cursor.index < length) {
         if (rebuilding && cursor.steps === node.cursor.steps) {
@@ -864,7 +899,7 @@ function snapshotSearch({
           const state = (point || !origin.state) ? saveSearchState(battle) : origin.state;
           if (arrivesFromFork && state) {
             const key = keyOf(cursor, state);
-            if (dead.has(key) && verified.has(key)) {
+            if (!modules?.changed && dead.has(key) && verified.has(key)) {
               transpositions++;
               return { keys };
             }
@@ -920,6 +955,8 @@ function snapshotSearch({
   }
 
   const search = depthFirst(root, limit, node => {
+    // Building the choice iterator can itself spend a preview probe.
+    const started = incomplete;
     const { matched, trace, fork, point, keys, reason } = walk(node);
     if (matched) {
       // Check the concrete witness on a fresh simulator without checkpointing.
@@ -935,22 +972,21 @@ function snapshotSearch({
       const draw = fork instanceof NeedDraw;
       if (draw) drawForks++;
       else choiceForks++;
-      const started = incomplete;
       return {
         fork,
         branch: value => draw ? { ...point, draws: [...point.draws, value] } : { ...point, selected: value },
         exhausted() {
-          if (started === incomplete) for (const key of keys) remember(dead, key);
+          if (started === incomplete && !modules?.changed) for (const key of keys) remember(dead, key);
         },
       };
     } else if (reason) {
       incomplete++;
       unknown.add(reason);
-    } else {
+    } else if (started === incomplete && !modules?.changed) {
       for (const key of keys) remember(dead, key);
     }
     return {};
-  }, onDecision);
+  }, onDecision, modules);
   return { ...search, states, transpositions, drawForks, choiceForks, restores, restarts, ...probes, reasons: [...unknown] };
 }
 
@@ -985,36 +1021,28 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   const limit = choiceVerificationLimit();
   const audits = limit === null ? null : [];
   const program = replaySearchPlan(inputLog, packedTeams);
-  let parityReason = program.reason;
-  let preview = simulatorAuditIdentity().previewMode === 'reviewed';
-  let result = runReplayOracle(program, observed, channel, nodeLimit, preview, audits);
+  const preview = simulatorAuditIdentity().previewMode === 'reviewed';
+  const modules = preview ? { changed: false } : null;
+  const search = () => runReplayOracle(program, observed, channel, nodeLimit, preview, audits, undefined, modules);
+  let result = modules ? watchSimulatorLoads(search, () => { modules.changed = true; }) : search();
   let identity = simulatorAuditIdentity();
-  if (preview && identity.previewMode !== 'reviewed') {
-    // A lazy load invalidates the preview proof. Search the full product
-    // with the remaining node budget before running any diagnostics.
-    const remaining = nodeLimit - result.runs;
-    if (remaining <= 0) {
-      parityReason = 'simulator changed before a full preview retry could run';
+  const lateLoad = preview && (modules.changed || identity.previewMode !== 'reviewed');
+  if (lateLoad) {
+    if (!modules.changed && result.verdict === 'excluded') {
+      // A fingerprint change outside the module loader did not reopen the
+      // screened branches. It cannot invalidate a concrete replay witness.
       result = {
-        verdict: 'unresolved', reasons: ['node limit', 'simulator modules changed'], runs: result.runs,
+        verdict: 'unresolved', reasons: ['simulator modules changed'], runs: result.runs,
         ...Object.fromEntries(searchWorkFields.map(field => [field, result[field] || 0])),
       };
-    } else {
-      if (audits) audits.length = 0;
-      const full = runReplayOracle(program, observed, channel, remaining, false, audits);
-      const work = Object.fromEntries(['runs', ...searchWorkFields].map(field => [
-        field, (result[field] || 0) + (full[field] || 0),
-      ]));
-      result = { ...full, ...work };
-      preview = false;
     }
-    identity = { ...simulatorAuditIdentity(), previewMode: 'full-after-late-load' };
+    identity = { ...identity, previewMode: 'full-after-late-load' };
   }
   if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
     // Compare the published verdict once, with the original budget and without
     // letting modules loaded for parity change the search identity.
-    const parityVerification = parityReason
-      ? { status: 'incomplete', reason: parityReason }
+    const parityVerification = program.reason
+      ? { status: 'incomplete', reason: program.reason }
       : checkSearchParity('recorded replay', result, () => replayLegacy(program, observed, channel, nodeLimit, { parity: true }), 'verdict');
     if (parityVerification) result.parityVerification = parityVerification;
   }
@@ -1026,14 +1054,14 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     let trial;
     try {
       trial = fork();
-      sides = verifyChoiceWindow(trial, preferred, { fork, limit, channel, preview });
+      sides = verifyChoiceWindow(trial, preferred, { fork, limit, channel, preview: preview && !lateLoad });
     } catch (error) {
       const reason = `choice verification request failed: ${error instanceof Error ? error.message : String(error)}`;
       sides = sides.map(side => ({ side, status: 'unverified', trials: 0, reason }));
     } finally {
       trial?.destroy();
     }
-    return { ...info, request: i + 1, previewMode: preview ? 'reviewed' : 'full', sides };
+    return { ...info, request: i + 1, previewMode: preview && !lateLoad ? 'reviewed' : 'full', sides };
   }));
   const reasons = result.verdict === 'unresolved' ? result.reasons : [];
   return {
@@ -1042,12 +1070,12 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   };
 }
 
-function runReplayOracle({ start, commands, plan, reason }, observed, channel, nodeLimit, preview, audits, onDecision) {
+function runReplayOracle({ start, commands, plan, reason }, observed, channel, nodeLimit, preview, audits, onDecision, modules) {
   if (reason) return { verdict: 'unresolved', runs: 0, reasons: [reason] };
   const verify = !audits ? null : (battle, preferred, fork) => {
     audits.push({ info: choiceRequest(battle, channel), preferred, fork, sides: battle.sides.map(side => side.id) });
   };
-  const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, { preview, onDecision, ...options });
+  const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, { preview, onDecision, modules, ...options });
   if (hasReferenceText(start) || commands.some(({ player }) =>
     player && (hasReferenceText(player) || hasReferenceText(Teams.unpack(player.team))))) return legacy({ verify });
   let divergence;
@@ -1076,12 +1104,12 @@ function runReplayOracle({ start, commands, plan, reason }, observed, channel, n
         const seed = prefer.getSeed();
         const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed);
         const snapshot = saveSearchState(battle);
-        return requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, snapshot, { verify, preview });
+        return requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, snapshot, { verify, preview, modules });
       });
       if (!applyJointChoice(battle, choices)) throw diverged;
     },
     finish: battle => !firstDivergence(observed, channelLines(battle.log, channel)),
-    seed: start.seed, observed, channel, recordMismatch, limit: nodeLimit, preferDraws: true, onDecision,
+    seed: start.seed, observed, channel, recordMismatch, limit: nodeLimit, preferDraws: true, onDecision, modules,
   });
   if (limited && !reasons.includes('node limit')) reasons.push('node limit');
   if (matched) return { verdict: 'witness', ...work };
@@ -1193,8 +1221,8 @@ export function checkOracleNodeLimit() {
   };
   const observed = play(fixture, teams);
   const input = fixtureInputLog(fixture, teams);
-  const { start, commands } = replayProgram(input, teams);
-  const legacy = replayLegacy({ start, plan: choicePlan(commands) }, observed, 0, 3, { parity: true });
+  const program = replaySearchPlan(input, teams);
+  const legacy = replayLegacy(program, observed, 0, 3, { parity: true });
   if (legacy.verdict !== 'witness' || legacy.runs !== 3) {
     throw new Error(`expected the legacy witness at the third node: ${JSON.stringify(legacy)}`);
   }
@@ -1206,25 +1234,98 @@ export function checkOracleNodeLimit() {
   if (short.verdict !== 'unresolved' || !short.reasons.includes('node limit')) {
     throw new Error(`expected an unresolved verdict one node short: ${JSON.stringify(short)}`);
   }
+  const probeLimit = 5;
+  const incompletePreview = snapshotSearch({
+    initial: (setupPrng, snapshot) => createBattle(fixture, teams, { setupPrng, snapshot }),
+    observed,
+    channel: 0,
+    limit: probeLimit,
+    step(battle, cursor, prefer, choosePair) {
+      if (!cursor.index) {
+        battle.random(3);
+        return;
+      }
+      choosePair((_, spend) => {
+        // The first branch restores this checkpoint without disproving it.
+        // Later branches reach the same state after the preview allowance ends.
+        for (let i = 0; i < probeLimit; i++) {
+          if (!spend('previewProbes')) return new NeedChoice([][Symbol.iterator]());
+        }
+        return new NeedChoice([fixture.preview][Symbol.iterator]());
+      });
+      throw unsupported;
+    },
+  });
+  if (!incompletePreview.reasons.includes('probe limit') || incompletePreview.choiceForks !== 3 || incompletePreview.transpositions) {
+    throw new Error(`an incomplete preview must not enter the dead-state cache: ${JSON.stringify(incompletePreview)}`);
+  }
+  const modules = { changed: false };
+  const reopened = depthFirst('draw', 5, stage => {
+    if (stage === 'draw') return { fork: new NeedDraw(2), branch: value => value ? 'load' : 'preview' };
+    if (stage === 'preview') return {
+      fork: new NeedChoice(['screened'].values(), () => ['restored'].values()),
+      branch: choice => choice,
+    };
+    if (stage === 'load') modules.changed = true;
+    return { matched: stage === 'restored' };
+  }, undefined, modules);
+  if (!reopened.matched || reopened.runs !== 5) throw new Error('an exhausted preview fork must resume within the same search');
   const lazyFile = require.resolve('pokemon-showdown/dist/data/text/es/moves.js');
+  const chooseBattle = Battle.prototype.choose;
   const choose = Side.prototype.choose;
   const verify = process.env.ENCOREABLE_VERIFY_ORACLE;
   if (require.cache[lazyFile]) throw new Error('late-load parity needs an unloaded simulator file');
   try {
     process.env.ENCOREABLE_VERIFY_ORACLE = '1';
+    const previewOnly = { ...fixture, turns: [] };
+    const previewObserved = play(previewOnly, teams);
+    const previewInput = fixtureInputLog({ ...previewOnly, preview: [null, null] }, teams);
+    Battle.prototype.choose = function (side, choice) {
+      if (side === 'p1' && this.requestState === 'teampreview') {
+        // The size probes see the normal compound. Once a generated single
+        // order loads the module, only a previously screened compound works.
+        if (choice.startsWith('team [')) {
+          require(lazyFile);
+          return false;
+        }
+        if (choice === ' team, team' && require.cache[lazyFile]) choice = 'team 12';
+      }
+      return chooseBattle.call(this, side, choice);
+    };
+    const resumed = replayOracle(previewInput, teams, previewObserved, 0, 64);
+    if (resumed.previewMode !== 'full-after-late-load' || resumed.verdict !== 'witness'
+      || resumed.runs !== 2 || resumed.choiceForks !== 1 || resumed.parityVerification) {
+      throw new Error(`expected the omitted preview pair without restarting: ${JSON.stringify(resumed)}`);
+    }
+    Battle.prototype.choose = chooseBattle;
+    delete require.cache[lazyFile];
+
+    let previewDraws = 0;
     Side.prototype.choose = function (choice) {
-      if (choice === 'team 12') require(lazyFile);
+      if (choice === 'team 12' && this.id === 'p1') {
+        require(lazyFile);
+        for (let i = 0; i < previewDraws; i++) this.battle.random(2);
+      }
       return choose.call(this, choice);
     };
     const exhausted = replayOracle(input, teams, observed, 0, 2);
-    if (exhausted.previewMode !== 'full-after-late-load' || exhausted.parityVerification?.status !== 'incomplete') {
-      throw new Error(`expected incomplete parity when a late load used the entire budget: ${JSON.stringify(exhausted)}`);
+    if (exhausted.previewMode !== 'full-after-late-load' || exhausted.verdict !== 'unresolved'
+      || !exhausted.reasons.includes('node limit') || exhausted.parityVerification) {
+      throw new Error(`expected unresolved parity at the original two-node limit: ${JSON.stringify(exhausted)}`);
     }
     delete require.cache[lazyFile];
-    // The full retry gets one node. The parity comparison must still give
-    // the replay enough nodes to reach the original witness.
-    throws(() => replayOracle(input, teams, observed, 0, 4), /legacy search found witness .*snapshot search found unresolved/);
+    for (const limit of [4, 512]) {
+      previewDraws = limit === 512 ? 509 : 0;
+      const late = replayOracle(input, teams, observed, 0, limit);
+      const reference = replayLegacy(program, observed, 0, limit, { parity: true });
+      if (late.previewMode !== 'full-after-late-load' || late.verdict !== 'witness'
+        || reference.verdict !== 'witness' || late.runs !== 3 + previewDraws || late.parityVerification) {
+        throw new Error(`expected both witnesses after a late load at limit ${limit}: ${JSON.stringify({ late, reference })}`);
+      }
+      delete require.cache[lazyFile];
+    }
   } finally {
+    Battle.prototype.choose = chooseBattle;
     Side.prototype.choose = choose;
     delete require.cache[lazyFile];
     if (verify === undefined) delete process.env.ENCOREABLE_VERIFY_ORACLE;

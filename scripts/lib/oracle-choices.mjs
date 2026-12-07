@@ -56,18 +56,13 @@ export function simulatorAuditIdentity() {
   return { simulatorFingerprint, previewMode: simulatorFingerprint === reviewedFingerprint ? 'reviewed' : 'full' };
 }
 
-export class DiagnosticModuleLoad extends Error {}
-
-// Custom paths can still ask for modules outside the warmed simulator.
-// Isolate synchronous diagnostics from those loads before code can run and
-// change the cache used by the current or a later verdict search.
-export function withSimulatorDiagnostic(run) {
+export function watchSimulatorLoads(run, onLoad) {
   const root = pathToFileURL(dirname(require.resolve('pokemon-showdown/package.json')) + sep).href;
   const loaded = new Set(Object.keys(require.cache));
   const hook = registerHooks({
     load(url, context, nextLoad) {
       if (url.startsWith(root) && !loaded.has(fileURLToPath(url))) {
-        throw new DiagnosticModuleLoad(`diagnostic needs an unloaded Showdown module: ${url.slice(root.length)}`);
+        onLoad(url.slice(root.length));
       }
       return nextLoad(url, context);
     },
@@ -77,6 +72,15 @@ export function withSimulatorDiagnostic(run) {
   } finally {
     hook.deregister();
   }
+}
+
+export class DiagnosticModuleLoad extends Error {}
+
+// Isolate synchronous diagnostics from modules outside the warmed simulator.
+export function withSimulatorDiagnostic(run) {
+  return watchSimulatorLoads(run, file => {
+    throw new DiagnosticModuleLoad(`diagnostic needs an unloaded Showdown module: ${file}`);
+  });
 }
 
 export const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);
@@ -615,14 +619,17 @@ export function choicePairs(battle, channel, observed, { preferred = [], spend =
     }));
 }
 
-export function jointChoices(battle, channel, observed, { spend = () => true, recordMismatch, fork, ...options }) {
+export function jointChoices(battle, channel, observed, { spend = () => true, recordMismatch, fork, attempted, ...options }) {
   const pairs = choicePairs(battle, channel, observed, { ...options, spend, recordMismatch, fork });
   return (function* () {
     const invalidFirst = new Set();
     const successors = new Set();
     for (const choices of pairs) {
       if (invalidFirst.has(choices[0])) continue;
+      const key = attempted && JSON.stringify(choices);
+      if (attempted?.has(key)) continue;
       if (!spend('choiceProbes')) return;
+      attempted?.add(key);
       const rejected = i => {
         // The simulator rejected p1 before receiving p2's input or drawing
         // any dice. Every pair with this same first input fails identically.
