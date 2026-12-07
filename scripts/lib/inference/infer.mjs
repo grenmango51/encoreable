@@ -3831,7 +3831,7 @@ async function inferOnce({
     const partyPrefix = partyLookahead && built.partyReads?.some(turn => turn < failTurn);
     if (unchanged || again || read < 2 || partyPrefix) {
       const rawStart = picks.map((team, s) => team.map((e, i) => (containsSpread(knowledge.get(`p${s + 1}:${i}`), e, e.nature) ? e : next[s][i])));
-      const start = !ordersAllow(rawStart) && ordersAllow(next) ? next : rawStart;
+      const start = partyPrefix ? picks : !ordersAllow(rawStart) && ordersAllow(next) ? next : rawStart;
       const found = await fallback(seen, start, exact ? { picks: next, exact, pins } : null, cutoffSpeeds);
       if (found) {
         activeSample = roundSample;
