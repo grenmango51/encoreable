@@ -1539,7 +1539,7 @@ function keepArmMasks(matches, offsets, lo, hi) {
 // If the room is the only constraint that varies by key, the cheapest
 // witness for each value answers every room. The widest room suffices for
 // the global and reverse projections.
-function projectSharedStar(a, fit, arms, matches, support, empty, work) {
+function projectSharedStar(a, fit, arms, matches, support, { empty, solved }, work) {
   const costs = FLAT.map(() => new Uint8Array(SPAN).fill(BUDGET + 1));
   const speedCosts = new Map();
   if (!intersectStarFlats(a, fit, arms, matches, work, (atk, spa, lo, hi, offsets) => {
@@ -1566,14 +1566,18 @@ function projectSharedStar(a, fit, arms, matches, support, empty, work) {
         if (costs[i][v] <= room) own[2 * i + (v >>> 5)] |= 1 << (v & 31);
       }
     }
-    if (own[4] | own[5]) ca.support = own;
-    else empty.push(ca);
+    if (own[4] | own[5]) {
+      ca.support = own;
+      solved.push(ca);
+    } else {
+      empty.push(ca);
+    }
   }
   return true;
 }
 
-// Record empty groups only after checking all their support. A cutoff inside
-// a group can leave its own and the reverse masks partial.
+// Record a group only after checking all its support. A cutoff inside a
+// group can leave its own and the reverse masks partial.
 function scanStarFocal(a, spokes, arms, support, work) {
   const result = { complete: false, empty: [], solved: [] };
   const localFits = new Map();
@@ -1612,7 +1616,7 @@ function scanStarFocal(a, spokes, arms, support, work) {
     }
     if (widest) {
       const fit = fitFor(widest.local, allowed);
-      if (!projectSharedStar(a, fit, arms, matches, support, result.empty, work)) return result;
+      if (!projectSharedStar(a, fit, arms, matches, support, result, work)) return result;
       break;
     }
     if (canSlice) {
@@ -1716,7 +1720,8 @@ function publishSolvedStarGroups({ kn, keyTies }, solved, work) {
 // focal proofs their usual budget before publishing completed partner proofs.
 export function applyStarProofs(proofs, work) {
   let removed = 0;
-  for (const { a, focal, empty, focalKeys } of proofs) {
+  const pendingGroups = [];
+  for (const { a, focal, empty, focalKeys, solved } of proofs) {
     const before = removed;
     if (focal) {
       const cut = publishStarProjection(a, focal, focalKeys, work);
@@ -1727,6 +1732,7 @@ export function applyStarProofs(proofs, work) {
       }
       count('joint star focal projection declined after a cap');
     }
+    if (solved.length) pendingGroups.push([a, solved]);
     // Only groups whose completed scan proved them empty can cut here.
     for (const { keys } of empty) {
       if (work.keys < keys.length) break;
@@ -1740,8 +1746,8 @@ export function applyStarProofs(proofs, work) {
   }
   count('joint star deferred focal cuts', removed);
   let groupCuts = 0;
-  for (const { a, focal, solved } of proofs) {
-    if (!focal) groupCuts += publishSolvedStarGroups(a, solved, work);
+  for (const [a, solved] of pendingGroups) {
+    groupCuts += publishSolvedStarGroups(a, solved, work);
   }
   count('joint star deferred group cuts', groupCuts);
   let partnerCuts = 0;

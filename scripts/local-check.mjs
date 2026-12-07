@@ -630,11 +630,10 @@ function checkStarCutoffs() {
   const allocation = run(tieOrder, { keys: keyVisits + publication - 1, classes: reverseClasses });
   assert.equal(allocation.work.capped, 'classes');
   assert.equal(allocation.work.phase, 'partner projection');
-  const partnerPublication = partnerKeys.length + FLAT.length * SPAN;
-  assert.equal(allocation.work.keys, publication - 2 - partnerPublication);
+  assert.equal(allocation.work.keys, publication - 2 - KEYS - 2 * (FLAT.length + 1));
   assert.deepEqual(allocation.keys, tied.keys);
   assert.deepEqual(allocation.focalAttack, [1, 2]);
-  assert.equal(allocation.attackTie, undefined);
+  assert.deepEqual(allocation.keys[0].map(k => allocation.focalAttack.filter(attack => tieHas(allocation.attackTie, k, attack))), attackByKey);
 
   const later = run(tieOrder, { classes: reverseClasses }, focal => {
     focal.keys[focalKeys[1]] = 0;
@@ -644,6 +643,38 @@ function checkStarCutoffs() {
   assert.deepEqual(later.keys[0], [focalKeys[2]]);
   assert(!tieHas(later.attackTie, focalKeys[2], 1));
   assert(!tieHas(later.attackTie, focalKeys[2], 2));
+
+  // Both key groups share the same arm masks, which allow (1, 1) and (2, 2).
+  // Only the wider group has room for (2, 2). The scan fits in the flat
+  // budget, but there is no work left for the full projection.
+  const wider = keyOf(30, 30, 2);
+  const narrower = keyOf(30, 30, 3);
+  const focal = knowledge([wider, narrower]);
+  focal.dom.spa.set(focal.dom.atk);
+  const [partnerKey] = partnerKeys;
+  const arms = ['p2:0', 'p2:1'].map((side, i) => ({
+    partner: knowledge([partnerKey]),
+    outgoing: indexJoints([{
+      attacker: 'p1:0', defender: side, stat: 'atk', rows: [[partnerKey, 6, 0]],
+      ...(i === 0 ? { pairRows: [['spa', [[partnerKey, [1, 2, 2, 4]]]]] } : {}),
+    }]),
+    incoming: [], rules: [],
+  }));
+  const work = { star: true, keys: 2 * KEYS + keyBudget, classes, flat: 2 * FLAT.length * SPAN + 17,
+    planes: 100, profiles: 100, 'speed tests': 0 };
+  const proofs = [];
+  applyStar(focal, arms, work, proofs);
+  assert.equal(work.capped, 'flat');
+  assert.equal(work.phase, 'focal projection');
+  assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
+  applyStarProofs(proofs, work);
+  assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
+  for (const stat of ['atk', 'spa']) {
+    assert(tieHas(focal.ties[stat], narrower, 1));
+    assert(!tieHas(focal.ties[stat], narrower, 2));
+    assert(tieHas(focal.ties[stat], wider, 1));
+    assert(tieHas(focal.ties[stat], wider, 2));
+  }
   console.log('PASS: complete damage stars preserve their key budget and cutoff results preserve all full-scan keys.');
 }
 
