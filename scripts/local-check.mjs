@@ -600,6 +600,10 @@ function checkBestOfUsageCut() {
   const legacyOpen = build(open, 32);
   delete legacyOpen.equipmentCut;
   assert.equal(combineGames(own, [{ ...sibling, inference: legacyOpen }]).combined.length, 1);
+  delete legacyOpen.source;
+  const preCut = combineGames(own, [{ ...sibling, inference: legacyOpen }]);
+  assert.equal(preCut.combined.length, 1, 'recordings saved before source metadata predate the usage cut');
+  assert(keepsReal(preCut));
   console.log('PASS: best-of-three combination preserves the published set when a closed sibling excludes its equipment.');
 }
 

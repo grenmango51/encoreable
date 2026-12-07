@@ -4436,7 +4436,8 @@ export function combineGames(game, others) {
     if (!o.inference) return 'it inferred no Stat Points';
     if (o.complete !== true || o.inference.complete !== true) return 'it did not rebuild line for line';
     if (assumes(o) && !assumes(game)) return 'it assumed every Stat Point spent';
-    const cut = o.inference.equipmentCut;
+    // Recordings without source metadata were written before the usage cut existed.
+    const { equipmentCut: cut, source } = o.inference;
     if (cut) {
       const dex = Dex.forFormat(o.format);
       for (const [s, team] of cut.teams.entries()) {
@@ -4448,7 +4449,7 @@ export function combineGames(game, others) {
             || !items.includes(toID(set.item)) || !abilities.includes(toID(set.ability));
         })) return `its ${cut.month} ${cut.format} usage cut excludes equipment on the published sheets`;
       }
-    } else if (cut === undefined && (!o.inference.source?.sets || usesLogSets(o.inference.source))) {
+    } else if (cut === undefined && source && (!source.sets || usesLogSets(source))) {
       return 'its saved inference does not establish whether equipment was limited by usage';
     }
     const misplaced = inf.pokemon.some((p) => {
