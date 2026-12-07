@@ -5271,17 +5271,22 @@ async function reconstructOnce({
   };
 }
 
-/** Search only dice, keeping the recorded commands by turn, with a total play limit. */
+/**
+ * Search only dice, keeping the recorded commands by turn, with a total play limit.
+ * Dice are free here, as in the exact oracle's tree: each forced value must be a
+ * legal outcome of its own draw, and no single seed has to produce them all.
+ * Only a complete rebuild is a witness; any other stop proves nothing.
+ */
 export async function reconstructRecorded({ formatid, packedTeams, observed, channel, recorded, maxAttempts }) {
   const tally = { plays: 0, limit: maxAttempts };
   try {
     const built = await reconstructOnce({ formatid, packedTeams, observed, channel, recorded, tally, threads: 1, maxBacktracks: 2 });
-    return { inputLog: built.report.complete ? built.inputLog : null, attempts: tally.plays };
+    const { complete, stop, limits } = built.report;
+    return { inputLog: complete ? built.inputLog : null, attempts: tally.plays, stop, limits };
   } catch (error) {
-    return {
-      inputLog: null, attempts: tally.plays,
-      ...(error === attemptLimit ? {} : { error: error.message || String(error) }),
-    };
+    return error === attemptLimit
+      ? { inputLog: null, attempts: tally.plays, stop: `rebuild attempt limit (${maxAttempts})`, limits: [] }
+      : { inputLog: null, attempts: tally.plays, error: error.message || String(error) };
   }
 }
 

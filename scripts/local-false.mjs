@@ -413,6 +413,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, nodeLimit) {
         });
         rebuildWork = { rebuildAttempts: built.attempts };
         if (built.error) rebuildWork.rebuildError = built.error;
+        else if (!built.inputLog) Object.assign(rebuildWork, { rebuildStop: built.stop, rebuildLimits: built.limits });
         if (built.inputLog) {
           const verified = await replayPacked(built.inputLog);
           if (verified && !firstDivergence(lines, battleLines(verified[channel]))) {
