@@ -609,6 +609,7 @@ function saveSearchState(battle) {
   if (!battle.sides.every(Boolean) || battle.eventDepth) return null;
   try {
     const state = battle.toJSON();
+    delete state.prng;
     const requests = battle.sides.map(side => side.activeRequest);
     const teams = battle.sides.map((side, i) => {
       // The original team can still include Pokémon omitted at preview.
@@ -627,9 +628,10 @@ function saveSearchState(battle) {
   }
 }
 
-function restoreSearchState(bytes) {
+function restoreSearchState(bytes, prng) {
   try {
     const { state, requests, teams, deserialized } = deserialize(bytes);
+    state.prng = prng.getSeed();
     const battle = Battle.fromJSON(state);
     battle.restart(() => {});
     battle.deserialized = deserialized;
@@ -674,10 +676,12 @@ function groupSamples(prng, next, prefer) {
 // once the simulator returns to a boundary, and only with the same cursor.
 function snapshotSearch({
   initial, step, finish, length, seed, observed, channel, recordMismatch, limit, maxDraw = 2 ** 32, preferDraws = false,
+  recordedFirst = false,
 }) {
   const dead = new Set();
   const unknown = new Set();
   const stack = [];
+  const deferred = [];
   let runs = 0;
   let states = 0;
   let transpositions = 0;
@@ -695,8 +699,9 @@ function snapshotSearch({
   const root = { cursor: { index: 0, following: [], inTurn: false }, preferredSeed: seed, draws: [] };
   const start = node => {
     if (!node.state) return initial(() => {});
-    const battle = restoreSearchState(node.state);
-    installPrng(battle, searchPrng(seed));
+    const prng = searchPrng(seed);
+    const battle = restoreSearchState(node.state, prng);
+    installPrng(battle, prng);
     return battle;
   };
   function walk(node, witness) {
@@ -743,8 +748,8 @@ function snapshotSearch({
         if (!witness) {
           const state = (point || !node.state) ? saveSearchState(battle) : node.state;
           if (arrivesFromFork && state) {
-            const { state: { prng, ...withoutPrng }, ...extras } = deserialize(state);
-            const key = serialize([cursor, channelLines(withoutPrng.log, channel).length, withoutPrng, extras]).toString('base64');
+            // The saved raw log already fixes the position in every view.
+            const key = `${cursor.index}:${cursor.inTurn}:${cursor.following.join(',')}:${state.toString('latin1')}`;
             if (dead.has(key)) {
               transpositions++;
               return { keys };
@@ -812,19 +817,33 @@ function snapshotSearch({
       stack.push({ point, keys, incomplete, options: drawOptions(fork), kind: 'draw' });
     } else if (fork instanceof NeedChoice) {
       choiceForks++;
-      stack.push({ point, keys, incomplete, options: fork.options, kind: 'choice' });
+      stack.push({ point, keys, incomplete, options: fork.options, kind: 'choice', triedRecorded: false });
     } else if (reason) {
       incomplete++;
       unknown.add(reason);
     } else {
       remember(keys);
     }
-    while (stack.length) {
+    while (stack.length || deferred.length) {
+      if (!stack.length) {
+        // Prefer a changed choice after the longest reproduced input prefix.
+        const index = deferred.reduce((best, frame, i) => frame.point.cursor.index > deferred[best].point.cursor.index ? i : best, 0);
+        stack.push(...deferred.splice(index, 1));
+      }
       const frame = stack.at(-1);
+      if (recordedFirst && frame.kind === 'choice' && frame.triedRecorded && !frame.deferred && runs < limit / 2) {
+        // A later choice may still work as written under another earlier
+        // draw. Keep the alternative choices pending while trying those dice.
+        frame.deferred = true;
+        deferred.push(stack.pop());
+        incomplete++;
+        continue;
+      }
       const option = frame.options.next();
       if (!option.done) {
         if (runs >= limit) return { ...work(), limited: true, reasons: [...unknown] };
         const { point } = frame;
+        if (frame.kind === 'choice') frame.triedRecorded = true;
         node = frame.kind === 'draw'
           ? { ...point, draws: [...point.draws, option.value] }
           : { ...point, selected: option.value };
@@ -871,7 +890,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
         recordMismatch(diff.index, diff.actual);
         return false;
       },
-      seed: start.seed, observed, channel, recordMismatch, limit: nodeLimit, preferDraws: true,
+      seed: start.seed, observed, channel, recordMismatch, limit: nodeLimit, preferDraws: true, recordedFirst: true,
     });
     if (limited) reasons.push('node limit');
     if (matched) result = { verdict: 'witness', ...work };
@@ -1424,9 +1443,12 @@ async function probeFuzzFixture(fixture) {
     const diff = fuzzDivergence(observed, got);
     let result;
     if (!diff) result = { oracle: 'matched', runs: 1 };
-    else if (kept && (choiceLimit || !inf.complete)) {
-      result = { oracle: 'unresolved', runs: 1, reason: choiceLimit ? 'unproved choices' : 'inference incomplete' };
-    } else result = classify(fixture, candidateTeams, observed);
+    else {
+      result = classify(fixture, candidateTeams, observed);
+      if (result.oracle !== 'matched' && kept && (choiceLimit || !inf.complete)) {
+        result = { ...result, oracle: 'unresolved', reason: choiceLimit ? 'unproved choices' : 'inference incomplete' };
+      }
+    }
     runs += result.runs;
     if (result.oracle === 'unresolved' || (result.oracle === 'excluded' && choiceLimit)) {
       counts.unresolved++;
