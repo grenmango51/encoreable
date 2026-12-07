@@ -1664,11 +1664,12 @@ export function applyStarFocalProofs(proofs, work) {
     const before = removed;
     if (focal) {
       const newTies = FLAT.filter((stat, i) => focal.keyTies[i] && !kn.ties?.[stat]).length;
-      const keys = focalKeys + newTies * KEYS;
-      const flat = FLAT.length * SPAN + focal.pairTies.filter(Boolean).length * SPAN * (2 * SPAN + 1);
-      if (work.keys >= keys && work.flat >= flat) {
-        work.keys -= keys;
-        work.flat -= flat;
+      // The flat search is over. Charge the remaining visits and table
+      // writes to the spare key budget, even if the search used all its flats.
+      const projectionRows = FLAT.length * SPAN + focal.pairTies.filter(Boolean).length * SPAN * (2 * SPAN + 1);
+      const publicationCost = focalKeys + newTies * KEYS + projectionRows;
+      if (work.keys >= publicationCost) {
+        work.keys -= publicationCost;
         removed += applyProjection({ kn, groups }, focal, true);
         if (removed > before) count('joint stars capped with focal cuts');
         continue;
@@ -1686,7 +1687,7 @@ export function applyStarFocalProofs(proofs, work) {
     }
     if (removed > before) count('joint stars capped with focal cuts');
   }
-  count('joint star focal cuts before a cap', removed);
+  count('joint star deferred focal cuts', removed);
   return removed;
 }
 
@@ -1791,12 +1792,11 @@ function applyStars(neighbors, throughFor) {
     count('joint stars completed');
   }
   count('joint star keys visited', MAX_STAR_KEYS - work.keys);
-  const { keys, flat } = work;
+  const { keys } = work;
   removed += applyStarFocalProofs(proofs, work);
   count('joint star focal projection key work', keys - work.keys);
-  count('joint star focal projection flat work', flat - work.flat);
   count('joint star class work', MAX_STAR_CLASSES - work.classes);
-  count('joint star flat work', MAX_STAR_FLAT_WORK - flat);
+  count('joint star flat work', MAX_STAR_FLAT_WORK - work.flat);
   count('joint star cuts', removed);
   return removed;
 }

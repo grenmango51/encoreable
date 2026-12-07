@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
-import { KEYS, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
+import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { battleLines } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
@@ -161,7 +161,7 @@ function checkStarCutoffs() {
     const proofs = [];
     applyStar(focal, arms, work, proofs);
     const beforeProofs = { keys: aliveOf(focal.keys), work: work.keys };
-    later(focal);
+    later(focal, work);
     applyStarFocalProofs(proofs, work);
     const keys = [focal, ...arms.map(arm => arm.partner)].map(kn => aliveOf(kn.keys));
     return { work, keys, beforeProofs, focalAttack: aliveOf(focal.dom.atk), attackTie: focal.ties.atk };
@@ -211,19 +211,22 @@ function checkStarCutoffs() {
   assert.deepEqual(attackByKey, [[1], [2]]);
 
   const reverseClasses = classes - tied.work.classes - 1;
-  const paid = run(tieOrder, { keys: keyVisits + focalKeys.length + KEYS, classes: reverseClasses });
+  const publication = focalKeys.length + KEYS + FLAT.length * SPAN;
+  const paid = run(tieOrder, { keys: keyVisits + publication, classes: reverseClasses }, (_, work) => {
+    work.flat = 0;
+  });
   assert.equal(paid.work.capped, 'classes');
   assert.equal(paid.work.phase, 'partner projection');
-  assert.deepEqual(paid.beforeProofs, { keys: focalKeys, work: focalKeys.length + KEYS });
+  assert.deepEqual(paid.beforeProofs, { keys: focalKeys, work: publication });
   assert.equal(paid.work.keys, 0);
   assert.deepEqual(paid.keys, tied.keys);
   assert.deepEqual(paid.focalAttack, tied.focalAttack);
   assert.deepEqual(paid.attackTie, tied.attackTie);
 
-  const allocation = run(tieOrder, { keys: keyVisits + focalKeys.length + KEYS - 1, classes: reverseClasses });
+  const allocation = run(tieOrder, { keys: keyVisits + publication - 1, classes: reverseClasses });
   assert.equal(allocation.work.capped, 'classes');
   assert.equal(allocation.work.phase, 'partner projection');
-  assert.equal(allocation.work.keys, KEYS + focalKeys.length - 2);
+  assert.equal(allocation.work.keys, publication - 2);
   assert.deepEqual(allocation.keys, tied.keys);
   assert.deepEqual(allocation.focalAttack, [1, 2]);
   assert.equal(allocation.attackTie, undefined);

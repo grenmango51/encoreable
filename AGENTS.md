@@ -123,7 +123,7 @@ saved replay is always S4.
 | `recordings/video/`, `replays/`, `runtime/`, `vendor/`, `extension/dist/`, `.cache/<command>/` | Gitignored: generated or too big. Never hand-edited |
 
 A damage star at its work cap keeps only completed focal proofs. It applies them after the
-ordinary sweep, charging projection work and new key ties to the budget the sweep left unused.
+ordinary sweep, charging visits and table writes to the key budget the sweep left unused.
 
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
