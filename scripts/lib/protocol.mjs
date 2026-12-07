@@ -54,18 +54,31 @@ export function maskTimestamps(lines) {
   return lines.map(line => line.startsWith(prefix) ? prefix : line);
 }
 
-/** The battle-mechanics lines of a log, with room-level noise removed. */
-export function battleLines(log) {
+/**
+ * The battle-mechanics lines of a log. The room also emits player metadata on
+ * joins and leaves. Score fingerprints retain those lines for compatibility,
+ * and the oracle uses them to place recorded player updates.
+ */
+export function battleLines(log, { keepPlayerMetadata = false } = {}) {
   const lines = Array.isArray(log) ? log : String(log).split('\n');
   return lines.filter((line) => {
     if (!line.startsWith('|') || RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line)) return false;
-    return !ROOM_ONLY.has(line.split('|')[1]);
+    const kind = line.split('|')[1];
+    return kind === 'player' ? keepPlayerMetadata : !ROOM_ONLY.has(kind);
   }).map((line) => {
     // the server appends a rating field to |player| that the sim does not
     if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');
     if (RULE_ACCENT.test(line)) return line.replace(/é/g, 'e');
     return line.replace(UNBOOST_BY_NAME, (all, head, name, tail) => `${head}${STAT_ID[name]}${tail}`);
   });
+}
+
+/**
+ * Check where each side submitted a choice before comparing simulator-serialized
+ * choices. Keep every other input command intact, including seeds and RNG rules.
+ */
+export function inputLogChoiceShape(log) {
+  return log.trim().split('\n').map(line => line.replace(/^(>p[1-4] )\S.*$/, '$1'));
 }
 
 /**
