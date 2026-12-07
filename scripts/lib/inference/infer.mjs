@@ -1100,6 +1100,7 @@ async function inferOnce({
   widest = false,
   // The lookahead with both sides guessed too: the `ahead` start (`restarts`).
   readAhead = false,
+  partyLookahead = false,
   noRestarts = false,
   // Keep the cross-Pokémon links on the final reading. The search is
   // unchanged. 'final' and true are the same. `false` leaves a spread a hit
@@ -1228,7 +1229,8 @@ async function inferOnce({
     return usual ? { ...usual.evs } : defaultSpread(dex, set, hp);
   }));
   let picks = firstGuesses(start);
-  const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !noRestarts ? parallel.ahead(restarts()) : null;
+  const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !partyLookahead && !noRestarts
+    ? parallel.ahead(restarts()) : null;
 
   // Cross-round simulator cache: keyed by full battle-state + move/crit/draws
   // signature, so dry damage rows never re-run `getDamage` across rounds.
@@ -1328,7 +1330,7 @@ async function inferOnce({
         // tables before running another simulation.
         readJoints = null;
         const before = watch ? cloneKnowledge(knowledge) : null;
-        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient, joints: wantJoints ? 'deferred' : false, hidden });
+        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient, fixedParty: lenient && partyLookahead, joints: wantJoints ? 'deferred' : false, hidden });
         if (pass.readJoints) {
           readJoints = pass.readJoints;
           delete pass.readJoints;
@@ -1885,7 +1887,7 @@ async function inferOnce({
   // rebuilds (2026-11-28, full tier: spectator rounds x0.81, events x1.07),
   // but it rebuilds some that give up from every other start.
   const oneSide = sets.filter((_, s) => !known[s]).length === 1;
-  const readsAhead = oneSide || readAhead;
+  const readsAhead = oneSide || readAhead || partyLookahead;
   const lookahead = async (diff) => {
     const log = built?.ahead?.inputLog || built?.inputLog;
     if (!readsAhead || !/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
@@ -3453,6 +3455,7 @@ async function inferOnce({
     // of the evidence passes, with no spread changed and the same rounds in
     // all but 11 of 392.
     const loneIn = (id, map) => {
+      if (partyLookahead && steered) return false;
       const open = o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1;
       if ((partners?.get(id) || []).some(open)) return false;
       if (oneSide) return true;
@@ -3511,6 +3514,12 @@ async function inferOnce({
     const tryBudget = Math.max(32, 16 * order.length) * S * W;
     let tries = tryBudget;
     let checks = 128 * S * W;
+    const hintCounts = partyLookahead && hint
+      ? new Map(baseOrder.map(([s, i]) => [`${s}:${i}`, spreadsLeft(hint.get(`p${s + 1}:${i}`))]))
+      : null;
+    if (hintCounts) {
+      baseOrder.sort(([s, i], [p, j]) => hintCounts.get(`${s}:${i}`) - hintCounts.get(`${p}:${j}`));
+    }
     const seq = byHeld(baseOrder);
     const blocked = new Map();
     const isDead = map => [...map.values()].some(kn => !kn.known && emptied(kn));
@@ -3520,6 +3529,15 @@ async function inferOnce({
       }
       return seq.some(([s2, i2]) => emptied(map.get(`p${s2 + 1}:${i2}`)));
     };
+    // The projected ranges of a lookahead lose how the candidates depend on
+    // one another. Read the same scaffold after pinning a guess, with its own
+    // cache: neither these cuts nor its party choice are evidence.
+    const aheadCache = partyLookahead && hint ? new Map() : null;
+    const settlePicker = (cond, beforeTurn, who, onePass = false) => (
+      aheadCache && steered && beforeTurn === Infinity
+        ? settle(built.ahead?.inputLog || built.inputLog, cond, aheadCache, false, false, keep, Infinity, who, true, true)
+        : settle(built.inputLog, cond, cache, false, false, keep, beforeTurn, who, false, onePass)
+    );
     const choose = async (n, cond, beforeTurn = Infinity, preferPrev = null) => {
       if (n === seq.length) {
         tries--;
@@ -3546,7 +3564,7 @@ async function inferOnce({
       // the key, so the pick on it is drawn from that.
       const settleKey = async (entry) => {
         tries--;
-        const settled = loneIn(id, entry.keyed) ? (count('picker key settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, entry.keyed, cache, false, false, keep, beforeTurn, 'picker key');
+        const settled = loneIn(id, entry.keyed) ? (count('picker key settles left out, nothing shares a hit'), { passes: 1 }) : await settlePicker(entry.keyed, beforeTurn, 'picker key');
         if (!settled.passes) tries++;
         entry.flatFixed = FLAT.every(x => aliveOf(entry.pinned.dom[x]).length === 1);
         entry.blocked = blocks(entry.keyed, n) || isDead(entry.keyed);
@@ -3625,7 +3643,7 @@ async function inferOnce({
                 }
                 if (blocks(narrowed, n) || isDead(narrowed)) continue;
                 tries--;
-                const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, narrowed, cache, false, false, keep, beforeTurn, 'picker pick', false, true);
+                const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settlePicker(narrowed, beforeTurn, 'picker pick', true);
                 if (!settled.passes) tries++;
                 if (blocks(narrowed, n) || isDead(narrowed)) continue;
               }
@@ -3708,7 +3726,7 @@ async function inferOnce({
             }
             if (blocks(narrowed, n) || isDead(narrowed)) continue;
             tries--;
-            const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settle(built.inputLog, narrowed, cache, false, false, keep, beforeTurn, 'picker pick', false, true);
+            const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settlePicker(narrowed, beforeTurn, 'picker pick', true);
             if (!settled.passes) tries++;
             if (blocks(narrowed, n) || isDead(narrowed)) continue;
           }
@@ -3892,9 +3910,14 @@ async function inferOnce({
     lastMark = mark;
     const again = failed.has(mark);
     failed.add(mark);
-    if (unchanged || again || read < 2) {
+    // Retry from the party-dependent prefix. If the next mismatch is visibly
+    // different (such as an effect out of order), start with the whole guess
+    // that reached it. Replacing stats can lose the earlier hits it matched.
+    const partyPrefix = partyLookahead && built.partyReads?.some(turn => turn < failTurn);
+    if (unchanged || again || read < 2 || partyPrefix) {
       const rawStart = picks.map((team, s) => team.map((e, i) => (containsSpread(knowledge.get(`p${s + 1}:${i}`), e, e.nature) ? e : next[s][i])));
-      const start = !ordersAllow(rawStart) && ordersAllow(next) ? next : rawStart;
+      const start = partyPrefix && !hpTokenOf(diff?.expected)
+        ? picks : !ordersAllow(rawStart) && ordersAllow(next) ? next : rawStart;
       const found = await fallback(seen, start, exact ? { picks: next, exact, pins } : null, cutoffSpeeds);
       if (found) {
         activeSample = roundSample;
@@ -4134,13 +4157,15 @@ async function inferOnce({
   // as `--budget` widens them, and no wider after that: a battle any earlier
   // start rebuilds never gets there.
   const provedImpossible = plain.stop === 'impossible' && [...plain.knowledge.values()].some(kn => !kn.known && emptied(kn));
-  if (plain.complete || itemConflict || provedImpossible || noRestarts || wide || readAhead || start !== 'default' || Date.now() >= deadline) {
+  if (plain.complete || itemConflict || provedImpossible || noRestarts || wide || readAhead || partyLookahead || start !== 'default' || Date.now() >= deadline) {
     ahead?.cancel();
     if (plain.complete || (!wide && !readAhead && start === 'default' && readings)) await resolvePlainChecks(plain);
     return plain;
   }
   const starts = [plain];
-  for (const next of restarts()) {
+  const partyStop = !widest && sets.every(team => team.every(set => set.nature && !set.boxes))
+    && plain.built.partyReads?.includes(plain.built.report.diffs[0]?.turn);
+  for (const next of restarts(partyStop)) {
     if (next.key !== 'plain' && (starts.some(r => r.complete) || Date.now() >= deadline)) break;
     onProgress(next.note);
     starts.push(absorb(await (ahead?.take(next.key) ?? inferSpreads(next.options))));
@@ -4175,7 +4200,7 @@ async function inferOnce({
    * boosts, where that is another start; the fallback and the joint guesses wider;
    * reading on past HP figures, with both sides guessed; every limit wider. `need` is how many starts each runs next in turn.
    */
-  function restarts() {
+  function restarts(partyStop = false) {
     const from = { first: firstGuesses('default'), plain: firstGuesses('plain') };
     const differs = sets.some((team, s) => team.some((set, i) => !sameGuess(from.first[s][i], from.plain[s][i])));
     const list = [];
@@ -4202,6 +4227,12 @@ async function inferOnce({
       list.push({
         key: 'ahead', need: 0, note: 'the search gave up; searching again reading on past the HP figures it stops on',
         options: { ...options, readAhead: true, spend: { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() } },
+      });
+    }
+    if (partyStop) {
+      list.push({
+        key: 'party', need: 0, note: 'the search gave up where a hit read the hidden party; searching again with its chosen party in the lookahead',
+        options: { ...options, partyLookahead: true, spend: { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() } },
       });
     }
     if (!widest) {
