@@ -166,11 +166,26 @@ function sideChoices(side, reference = false) {
 }
 
 function* crossProduct(options) {
-  for (const a of options[0]) for (const b of options[1]) yield [a, b];
+  const [left, right] = options;
+  // Both recorded choices go first. If one must change, try alternatives
+  // for both sides before running through either side's whole list.
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    if (i < left.length) {
+      for (let j = 0; j <= i && j < right.length; j++) yield [left[i], right[j]];
+    }
+    if (i < right.length) {
+      for (let j = 0; j < i && j < left.length; j++) yield [left[j], right[i]];
+    }
+  }
 }
 
-export function applyJointChoice(battle, choices) {
-  return choices.every((choice, i) => choice === null || battle.choose(battle.sides[i].id, choice));
+export function applyJointChoice(battle, choices, rejected) {
+  for (const [i, choice] of choices.entries()) {
+    if (choice === null || battle.choose(battle.sides[i].id, choice)) continue;
+    rejected?.(i);
+    return false;
+  }
+  return true;
 }
 
 const drawPending = Symbol('unsettled draw');
@@ -206,16 +221,14 @@ function forkAtRequest(battle) {
   };
 }
 
-function simulate(fork, choices, observed, channel, recordMismatch, stopAtDraw = true) {
+function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
   const trial = fork();
   trial.strictChoices = false;
-  if (stopAtDraw) {
-    const stop = () => { throw drawPending; };
-    trial.prng.random = trial.prng.randomChance = trial.prng.rng.next = stop;
-    trial.prng.clone = trial.prng.setSeed = trial.resetRNG = stop;
-  }
+  const stop = () => { throw drawPending; };
+  trial.prng.random = trial.prng.randomChance = trial.prng.rng.next = stop;
+  trial.prng.clone = trial.prng.setSeed = trial.resetRNG = stop;
   try {
-    if (!applyJointChoice(trial, choices)) return false;
+    if (!applyJointChoice(trial, choices, rejected)) return false;
     checkPrefix(trial, observed, channel, recordMismatch);
     return true;
   } catch (error) {
@@ -246,9 +259,16 @@ export function jointChoices(battle, channel, observed, { preferred = [], spend 
   });
   const fork = forkAtRequest(battle);
   return (function* () {
+    const invalidFirst = new Set();
     for (const choices of crossProduct(options)) {
+      if (invalidFirst.has(choices[0])) continue;
       if (!spend()) return;
-      if (simulate(fork, choices, observed, channel, recordMismatch)) yield choices;
+      const rejected = i => {
+        // The simulator rejected p1 before receiving p2's input or drawing
+        // any dice. Every pair with this same first input fails identically.
+        if (i === 0) invalidFirst.add(choices[0]);
+      };
+      if (simulate(fork, choices, observed, channel, recordMismatch, rejected)) yield choices;
     }
   })();
 }
