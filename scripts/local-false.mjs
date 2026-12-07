@@ -364,6 +364,66 @@ function samplePicker(parts) {
   };
 }
 
+// Links and orders only couple their two endpoints. With known spreads
+// fixed, disconnected components can be sampled independently.
+function proposalComponents(draw, links, orders) {
+  const pending = new Set(draw.keys());
+  const neighbors = new Map([...pending].map(pid => [pid, []]));
+  const attach = (a, b, rule, field) => {
+    neighbors.get(a)?.push({ other: b, rule, field });
+    if (b !== a) neighbors.get(b)?.push({ other: a, rule, field });
+  };
+  for (const link of links) attach(link.attacker, link.defender, link, 'links');
+  for (const order of orders || []) attach(order.fast, order.slow, order, 'orders');
+  const components = [];
+  while (pending.size) {
+    const component = [];
+    // Visit constrained slots first so failed proposals avoid drawing a
+    // full roster. Close each constraint as soon as both ends are assigned.
+    let frontier = pending;
+    while (frontier.size) {
+      const pid = [...frontier].reduce((a, b) => neighbors.get(a).length >= neighbors.get(b).length ? a : b);
+      if (frontier === pending) frontier = new Set();
+      frontier.delete(pid);
+      pending.delete(pid);
+      const step = { pid, roll: draw.get(pid), links: [], orders: [] };
+      component.push(step);
+      for (const { other, rule, field } of neighbors.get(pid)) {
+        if (pending.has(other)) frontier.add(other);
+        else step[field].push(rule);
+      }
+    }
+    components.push(component);
+  }
+  return components;
+}
+
+function drawComponents(components, real, draw, pick, knowledge) {
+  const spreads = new Map([...real].filter(([pid]) => !draw.has(pid)));
+  let fallbackProposals = 0;
+  for (const component of components) {
+    let accepted = false;
+    for (let attempt = 0; attempt < 100_000; attempt++) {
+      fallbackProposals++;
+      accepted = true;
+      for (const { pid, roll, links, orders } of component) {
+        const spread = roll(pick);
+        if (!spread) return { fallbackProposals, reason: 'spread proposal limit' };
+        spreads.set(pid, spread);
+        if (linksAllow(links, spreads) && ordersAllow(orders, spreads, knowledge)) continue;
+        // This partial proposal failed a fully assigned constraint. The
+        // unread draws would have been independent, so skipping them gives
+        // the same uniform distribution conditional on acceptance.
+        accepted = false;
+        break;
+      }
+      if (accepted) break;
+    }
+    if (!accepted) return { fallbackProposals, reason: 'joint proposal limit' };
+  }
+  return { fallbackProposals, sampled: spreads };
+}
+
 async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verification }) {
   const started = performance.now();
   const { inputLog, observed, formatid, truth, known, inf, recorded } = await inferCase(id, view);
@@ -380,6 +440,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
     if (!known[s]) draw.set(pid, spreadSampler(inf.knowledge.get(pid), spread.nature));
   }
   const inferenceSeconds = (performance.now() - started) / 1000;
+  let components;
   for (const sample of indices) {
     const start = performance.now();
     const pick = samplePicker([id, view, sample, sampleSeed]);
@@ -404,6 +465,22 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
         break;
       }
       rejected++;
+    }
+    let fallbackProposals;
+    if (!sampled && !result) {
+      // Retain the original proposal stream up to its cap. Every accepted
+      // component is uniform on its own support, independent of the other
+      // components and of the earlier rejected whole-team proposals.
+      components ??= proposalComponents(draw, index, inf.orders);
+      const fallback = drawComponents(components, real, draw, pick, inf.knowledge);
+      fallbackProposals = fallback.fallbackProposals;
+      if (fallback.reason) result = { verdict: 'unresolved', runs: 0, reasons: [fallback.reason] };
+      else {
+        sampled = fallback.sampled;
+        if (!linksAllow(index, sampled) || !ordersAllow(inf.orders, sampled, inf.knowledge)) {
+          throw new Error(`${id} ${view}: component sampler accepted a forbidden spread`);
+        }
+      }
     }
     let details;
     let rebuildWork;
@@ -453,6 +530,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
     }
     yield {
       id, view, sample, sampleSeed, nodeLimit, verification, turns, proposals, rejected,
+      ...(fallbackProposals === undefined ? {} : { fallbackProposals }),
       ...(result ?? { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] }),
       inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
       seconds: (performance.now() - start) / 1000,
