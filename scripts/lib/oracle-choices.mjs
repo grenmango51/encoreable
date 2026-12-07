@@ -1,11 +1,48 @@
+import { createHash } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { dirname, sep } from 'node:path';
 
 import { battleLines } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
+const { Dex } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
-const previewPin = require('../../package.json').dependencies['pokemon-showdown']
-  === 'github:smogon/pokemon-showdown#7aa073fb2e466ad984fa24619312f87e42543a46';
+
+// The startup proof was reviewed on 7aa073f. Include the package entry
+// point, loaders, and every module the installed simulator actually loaded.
+const reviewedFingerprint = 'aa0d43b3ce6a0ea90db1eb73c540c2ef02d2272f1172ead9978e33ea8d04c4bc';
+const sourceHashes = new Map();
+let simulatorRoot;
+let loadedFormats = false;
+
+export function simulatorAuditIdentity() {
+  let simulatorFingerprint = null;
+  try {
+    simulatorRoot ??= dirname(require.resolve('pokemon-showdown/package.json')) + sep;
+    if (!loadedFormats) {
+      // Load every Champions format's mod before taking the fingerprint, so
+      // recordings in different Champions formats share a resume identity.
+      for (const format of Dex.formats.all()) {
+        if (format.mod.startsWith('champions')) Dex.forFormat(format);
+      }
+      loadedFormats = true;
+    }
+    const files = Object.keys(require.cache).filter(file => file.startsWith(simulatorRoot)).sort();
+    const sources = files.map(file => {
+      const { dev, ino, size, mtimeMs, ctimeMs } = statSync(file);
+      const stamp = `${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`;
+      let saved = sourceHashes.get(file);
+      if (saved?.stamp !== stamp) {
+        saved = { stamp, hash: createHash('sha256').update(readFileSync(file)).digest('hex') };
+        sourceHashes.set(file, saved);
+      }
+      return [file.slice(simulatorRoot.length).split(sep).join('/'), saved.hash];
+    });
+    simulatorFingerprint = createHash('sha256').update(JSON.stringify(sources)).digest('hex');
+  } catch {} // An unreadable source keeps preview screening off.
+  return { simulatorFingerprint, previewMode: simulatorFingerprint === reviewedFingerprint ? 'reviewed' : 'full' };
+}
 
 export const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);
 export const diverged = Symbol('immutable protocol differs');
@@ -216,7 +253,7 @@ const previewStarted = Symbol('preview start prefix');
 // Thus the size measured by Showdown depends only on how many orders that
 // side submitted, even when the resulting leads or bench order vary.
 function comparablePreviewSizes(battle) {
-  if (!previewPin || battle.turn !== 0 || battle.requestState !== 'teampreview'
+  if (battle.turn !== 0 || battle.requestState !== 'teampreview'
     || !/^gen9championsvgc2026regm[cd](?:bo3)?$/.test(battle.format.id)
     || battle.format.customRules || battle.ruleTable.onChooseTeam?.length
     || battle.queue.list.length !== 1 || battle.queue.list[0].choice !== 'start') return false;
@@ -262,14 +299,114 @@ function splitPreviewChoice(input) {
   return input && !input.startsWith('team ') && input.includes(',');
 }
 
-export function previewChoicePairs(battle, channel, observed, { preferred, spend, fork, recordMismatch }) {
+// On this pin the team actions just install the ordered rosters. The start
+// action switches in all leads before it runs any queued entry effects.
+// Check every roster member and every callback reachable before those lines.
+// A format or effect outside this proof keeps its whole joint request open.
+function independentPreview(battle) {
+  if (battle.turn !== 0 || battle.requestState !== 'teampreview'
+    || !/^gen9championsvgc2026regm[cd](?:bo3)?$/.test(battle.format.id)
+    || battle.format.customRules || battle.ruleTable.onChooseTeam?.length || battle.format.onBattleStart
+    || battle.queue.list.length !== 1 || battle.queue.list[0].choice !== 'start') return false;
+  for (const id of battle.ruleTable.keys()) {
+    // On this pin Open Team Sheets only emits a room HTML update here.
+    if (!'+*-!'.includes(id[0]) && id !== 'openteamsheets' && battle.dex.formats.get(id).onBattleStart) return false;
+  }
+  const callbacks = ['BeforeSwitchIn', 'ModifyBoost', 'ModifySpe'].flatMap(event =>
+    ['', 'Any', 'Ally', 'Foe', 'Source'].map(scope => `on${scope}${event}`));
+  if (callbacks.some(name => battle.findBattleEventHandlers(name).length || battle.findFieldEventHandlers(battle.field, name).length)) return false;
+  return battle.sides.every(side => side.active.every(pokemon => !pokemon)
+    && side.activeRequest?.teamPreview
+    && !Object.keys(side.sideConditions).length && side.slotConditions.every(slot => !Object.keys(slot).length)
+    && side.pokemon.every(pokemon => !pokemon.illusion && !pokemon.isActive && !pokemon.fainted
+      && !battle.dex.conditions.getByID(pokemon.species.id).onBattleStart
+      && !callbacks.some(name => battle.findPokemonEventHandlers(pokemon, name).length)));
+}
+
+function previewGroups(fork, index, inputs) {
+  const trial = fork();
+  try {
+    const side = trial.sides[index];
+    const groups = new Map();
+    for (const input of inputs) {
+      if (!side.choose(input)) continue;
+      const order = side.choice.actions.map(action => action.pokemon.position);
+      const leads = JSON.stringify(order.slice(0, side.active.length));
+      if (!groups.has(leads)) groups.set(leads, []);
+      groups.get(leads).push(input);
+    }
+    return groups;
+  } finally {
+    trial.destroy();
+  }
+}
+
+function initialSwitches(fork, index, input, channel) {
+  const trial = fork();
+  try {
+    const side = trial.sides[index];
+    if (!side.choose(input)) throw new Error('Showdown rejected a previously accepted preview choice');
+    for (const action of side.choice.actions) trial.runAction(action);
+    const at = trial.log.length;
+    // With no callbacks before the last lead enters, building the queue can
+    // only schedule later work. The actual choice step still runs that queue.
+    trial.queue.insertChoice = () => {};
+    for (const [slot, pokemon] of side.pokemon.slice(0, side.active.length).entries()) {
+      trial.actions.switchIn(pokemon, slot);
+    }
+    return channelLines(trial.log.slice(at), channel);
+  } finally {
+    trial.destroy();
+  }
+}
+
+function screenPreview(battle, fork, options, observed, channel, spend, recordMismatch) {
+  const at = channelLines(battle.log, channel).length;
+  if (observed[at + 2] !== '|start') return options;
+  const expected = options.map((_, side) => observed.slice(at + 3 + side * 2, at + 5 + side * 2));
+  if (expected.some((lines, side) => lines.length !== 2
+    || lines.some((line, slot) => !line.startsWith(`|switch|p${side + 1}${'ab'[slot]}:`)))) return options;
+  const survivors = [];
+  for (const [side, inputs] of options.entries()) {
+    const kept = [];
+    for (const group of previewGroups(fork, side, inputs).values()) {
+      if (!spend('previewProbes')) return null;
+      const lines = initialSwitches(fork, side, group[0], channel);
+      const mismatch = lines.length === 2 ? lines.findIndex((line, slot) => line !== expected[side][slot]) : -1;
+      if (mismatch < 0) kept.push(...group);
+      else recordMismatch?.(at + 3 + side * 2 + mismatch, lines[mismatch]);
+    }
+    if (!kept.length) return null;
+    survivors.push(kept);
+  }
+  return survivors;
+}
+
+function previewOptions(battle, channel, observed, {
+  preferred = [], spend, fork, recordMismatch, preview, singleOrders = battle.sides.map(sideChoices),
+}) {
+  const options = (sizes = [], expected) => battle.sides.map((side, index) => {
+    const singles = singleOrders[index];
+    const hint = preferred[index];
+    const slots = side.activeRequest.side.pokemon.length;
+    const keepSingles = !sizes[0] || sizes[0][index] === expected[index];
+    const keepComposites = side.active.length >= 2 && (!sizes[1] || sizes[1][index] === expected[index]);
+    return (function* () {
+      if (explicitHint(hint)) yield hint;
+      if (keepSingles) for (const input of singles) if (input !== hint) yield input;
+      if (keepComposites) for (const input of previewComposites(slots, singles)) if (input !== hint) yield input;
+    })();
+  });
+  if (!preview || simulatorAuditIdentity().previewMode !== 'reviewed') return options();
+
   let expected;
   const sizes = [];
+  const mismatches = [];
   if (comparablePreviewSizes(battle)) {
     const at = channelLines(battle.log, channel).length;
     expected = previewSizeLines(observed.slice(at, at + 3));
     if (expected) for (const inputs of [['team', 'team'], ['team, team', 'team, team']]) {
-      if (!spend()) break;
+      if (!spend('previewProbes')) break;
       let trial;
       try {
         trial = fork();
@@ -284,23 +421,26 @@ export function previewChoicePairs(battle, channel, observed, { preferred, spend
     // Let an exclusion retain simulator evidence if both size classes fail.
     if (sizes[0] && sizes[1]) for (const [index, measured] of sizes[0].slice(0, 2).entries()) {
       if (measured !== expected[index] && sizes[1][index] !== expected[index]) {
-        recordMismatch?.(at + index, measured);
+        mismatches.push([at + index, measured]);
       }
     }
   }
-  const options = battle.sides.map((side, index) => {
-    const singles = sideChoices(side);
-    const hint = preferred[index];
-    const slots = side.activeRequest.side.pokemon.length;
-    const keepSingles = !sizes[0] || sizes[0][index] === expected[index];
-    const keepComposites = side.active.length >= 2 && (!sizes[1] || sizes[1][index] === expected[index]);
-    return (function* () {
-      if (explicitHint(hint)) yield hint;
-      if (keepSingles) for (const input of singles) if (input !== hint) yield input;
-      if (keepComposites) for (const input of previewComposites(slots, singles)) if (input !== hint) yield input;
-    })();
-  });
-  return crossProduct(options);
+  if (simulatorAuditIdentity().previewMode !== 'reviewed') return options();
+  let candidates = options(sizes, expected);
+  // The lead proof applies to single orders. Compounds can repeat roster
+  // references and reorder leads, so only use it after both sizes rule them out.
+  if (sizes[1] && sizes[1].slice(0, 2).every((line, i) => line !== expected[i])
+    && !preferred.some(splitPreviewChoice) && independentPreview(battle)) {
+    const singles = candidates.map(inputs => [...inputs]);
+    candidates = screenPreview(battle, fork, singles, observed, channel, spend, (...args) => mismatches.push(args)) || [[], []];
+    if (simulatorAuditIdentity().previewMode !== 'reviewed') return options();
+  }
+  for (const mismatch of mismatches) recordMismatch?.(...mismatch);
+  return candidates;
+}
+
+export function previewChoicePairs(battle, channel, observed, options) {
+  return crossProduct(previewOptions(battle, channel, observed, options));
 }
 
 export function explicitHint(hint) {
@@ -353,10 +493,10 @@ function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
 // The fork factory owns the request state because the search may consume
 // these options after destroying the live battle. A draw stops the probe
 // and leaves the choice for the caller's draw search.
-export function jointChoices(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch, fork }) {
+export function jointChoices(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch, fork, preview }) {
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
   const pairs = battle.requestState === 'teampreview'
-    ? previewChoicePairs(battle, channel, observed, { preferred, spend, fork, recordMismatch })
+    ? previewChoicePairs(battle, channel, observed, { preferred, spend, fork, recordMismatch, preview })
     : crossProduct(battle.sides.map((side, i) => {
       const choices = sideChoices(side);
       return explicitHint(preferred[i]) && choices[0] !== null ? [...new Set([preferred[i], ...choices])] : choices;
@@ -366,7 +506,7 @@ export function jointChoices(battle, channel, observed, { preferred = [], spend 
     const successors = new Set();
     for (const choices of pairs) {
       if (invalidFirst.has(choices[0])) continue;
-      if (!spend()) return;
+      if (!spend('choiceProbes')) return;
       const rejected = i => {
         // The simulator rejected p1 before receiving p2's input or drawing
         // any dice. Every pair with this same first input fails identically.
@@ -448,7 +588,7 @@ function* referenceChoices(side, hint, acceptsPrefix) {
 const trialLimit = Symbol('choice verification trial limit');
 const restoreFailed = Symbol('choice verification restore failed');
 
-function samplePreviewComposites(side, index, channel, trialFor, hint, generated) {
+function samplePreviewComposites(side, index, channel, trialFor, hint, generated, { preview, fork, charge }) {
   const slots = side.activeRequest.side.pokemon.length;
   const picked = side.pickedTeamSize();
   const lastOrder = slots < 10
@@ -489,7 +629,6 @@ function samplePreviewComposites(side, index, channel, trialFor, hint, generated
   ]);
   if (hint && !candidates.has(hint)) candidates.set(hint, hint);
   const novel = new Map();
-  const preferred = new Set();
   let sampled = 0;
   for (const [input, likelyRepresentative] of candidates) {
     const outcome = protocol(input);
@@ -497,55 +636,68 @@ function samplePreviewComposites(side, index, channel, trialFor, hint, generated
     sampled++;
     const key = JSON.stringify(outcome);
     if (!single || singleOutcomes.has(key)) continue;
-    if (!novel.has(key)) novel.set(key, { input, outcome, single, representative: null });
-    preferred.add(likelyRepresentative);
+    if (!novel.has(key)) novel.set(key, { input, outcome, single, representative: null, likely: new Set() });
+    novel.get(key).likely.add(likelyRepresentative);
   }
   if (!novel.size) {
     const reason = single && sampled ? 'composites sampled, none new' : 'compound preview outcomes could not be compared';
     return { sampled, newOutcomes: [], reason };
   }
 
-  const unmatched = new Map(novel);
-  const compare = input => {
-    const key = JSON.stringify(protocol(input));
-    const match = unmatched.get(key);
-    if (match) {
-      match.representative = input;
-      unmatched.delete(key);
-    }
+  const battle = side.battle;
+  const prefix = channelLines(battle.log, channel);
+  const singleOrders = battle.sides.map((player, i) => i === index ? generated : sideChoices(player));
+  const protocols = new Map();
+  const run = input => {
+    if (!protocols.has(input)) protocols.set(input, JSON.stringify(protocol(input)));
+    return protocols.get(input);
   };
-  const fallback = [];
-  let limited = false;
-  // Only test representatives the search actually generates. An omitted
-  // spelling may still have the same outcome as another generated pair.
-  for (const input of previewComposites(slots, generated)) {
-    if (preferred.has(input)) compare(input);
-    else if (fallback.length < 32) fallback.push(input);
-    else limited = true;
-    if (!unmatched.size) break;
+  let incomplete = false;
+  const missing = [];
+  const newOutcomes = [];
+  for (const [key, { likely, ...result }] of novel) {
+    const options = previewOptions(battle, channel, [...prefix, ...result.outcome], {
+      preview, singleOrders, fork, spend: charge,
+    })[index];
+    const fallback = [];
+    let limited = false;
+    // Test only choices the active production screen would keep for this
+    // outcome. A different spelling may still reproduce the entire step.
+    for (const input of options) {
+      if (!splitPreviewChoice(input)) continue; // The single-order outcomes were already compared.
+      if (likely.has(input)) {
+        if (run(input) !== key) continue;
+        result.representative = input;
+        break;
+      }
+      if (fallback.length < 32) fallback.push(input);
+      else limited = true;
+    }
+    result.representative ??= fallback.find(input => run(input) === key) ?? null;
+    if (!result.representative) {
+      if (limited) incomplete = true;
+      else missing.push(result.input);
+    }
+    newOutcomes.push(result);
   }
-  for (const input of fallback) {
-    if (!unmatched.size) break;
-    compare(input);
-  }
-  const incomplete = unmatched.size > 0 && limited;
   const reason = incomplete ? 'compound preview representative limit'
     : 'composites sampled, new outcomes covered';
-  return {
-    sampled, newOutcomes: [...novel.values()], reason, incomplete,
-    missing: incomplete ? [] : [...unmatched.values()].map(({ input }) => input),
-  };
+  return { sampled, newOutcomes, reason, incomplete, missing };
 }
 
 // Equal parser states represent the same continuation for every opposing
 // input, random continuation and observer. Stop before Showdown commits the
 // choices for the parser audit. The preview sample runs to the next request.
-export function verifySideChoices(side, hint, generated, { index, fork, spend, channel = 0 }) {
+export function verifySideChoices(side, hint, generated, { index, fork, spend, channel = 0, preview }) {
   let trials = 0;
   let probeInput;
-  const trialFor = (input, inspect) => {
+  const charge = () => {
     if (!spend()) throw trialLimit;
     trials++;
+    return true;
+  };
+  const trialFor = (input, inspect) => {
+    charge();
     probeInput = input;
     const trial = fork();
     if (!trial) throw restoreFailed;
@@ -592,14 +744,15 @@ export function verifySideChoices(side, hint, generated, { index, fork, spend, c
     novel.delete(hintKey);
     const unexplored = [...novel.values()];
     if (compound) {
-      const { reason, incomplete, missing: missingCompounds = [], ...preview } =
-        samplePreviewComposites(side, index, channel, trialFor, compoundHint, generated);
+      const { reason, incomplete, missing: missingCompounds = [], ...compoundCheck } =
+        samplePreviewComposites(side, index, channel, trialFor, compoundHint, generated, { preview, fork, charge });
       for (const input of missingCompounds) {
         missing.push(input);
         if (input !== hint || !explicitHint(hint)) unexplored.push(input);
       }
-      if (incomplete) return report('unverified', { reason, preview });
-      return missing.length ? report('different', { missing, unexplored, preview }) : report('unverified', { reason, preview });
+      if (incomplete) return report('unverified', { reason, preview: compoundCheck });
+      return missing.length ? report('different', { missing, unexplored, preview: compoundCheck })
+        : report('unverified', { reason, preview: compoundCheck });
     }
     return missing.length ? report('different', { missing, unexplored }) : report('verified');
   } catch (error) {
@@ -611,12 +764,21 @@ export function verifySideChoices(side, hint, generated, { index, fork, spend, c
   }
 }
 
-export function verifyChoiceWindow(battle, preferred, { fork, limit, channel }) {
+export function verifyChoiceWindow(battle, preferred, { fork, limit, channel, preview }) {
   let remaining = limit;
   const spend = () => remaining-- > 0;
+  const reviewedPreview = preview && battle.requestState === 'teampreview';
+  const changed = () => simulatorAuditIdentity().previewMode !== 'reviewed';
   return battle.sides.map((side, index) => {
     try {
-      return verifySideChoices(side, preferred[index], sideChoices(side), { index, fork, spend, channel });
+      if (reviewedPreview && changed()) {
+        return { side: side.id, status: 'unverified', trials: 0, reason: 'simulator modules changed before preview verification' };
+      }
+      const result = verifySideChoices(side, preferred[index], sideChoices(side), { index, fork, spend, channel, preview });
+      if (reviewedPreview && changed()) {
+        return { side: side.id, status: 'unverified', trials: result.trials, reason: 'simulator modules changed during preview verification' };
+      }
+      return result;
     } catch (error) {
       if (error !== unknownChoice) throw error;
       return { side: side.id, status: 'unverified', trials: 0, reason: error };

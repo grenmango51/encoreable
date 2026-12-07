@@ -43,7 +43,10 @@
  * After that a simulator tree explores choices and dice. --sample-seed <seed>
  * defaults to 1, --node-limit <n> to 512 tree nodes per sample.
  * --out appends one JSON line per sample. --resume reuses the newest row
- * with the requested verifier settings and node limit.
+ * with the current revision, simulator fingerprint, preview mode, verifier settings and node limit.
+ * --sample-report pools the newest fingerprinted revision of each sample when
+ * the audit identities match. Rows without a fingerprint and late-load retries
+ * are counted separately.
  * --shard i/n partitions sample units. --sample-report reads and pools JSONL.
  *
  * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
@@ -59,6 +62,7 @@ import { createRequire } from 'module';
 import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
+import { simulatorAuditIdentity } from './lib/oracle-choices.mjs';
 import { reconstruct, reconstructRecorded, sampler } from './lib/reconstruct.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
 import {
@@ -67,7 +71,7 @@ import {
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
 import {
-  CHOICE_VERIFICATION_VERSION, choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow,
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow,
   replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
 
@@ -365,6 +369,66 @@ function samplePicker(parts) {
   };
 }
 
+// Links and orders only couple their two endpoints. With known spreads
+// fixed, disconnected components can be sampled independently.
+function proposalComponents(draw, links, orders) {
+  const pending = new Set(draw.keys());
+  const neighbors = new Map([...pending].map(pid => [pid, []]));
+  const attach = (a, b, rule, field) => {
+    neighbors.get(a)?.push({ other: b, rule, field });
+    if (b !== a) neighbors.get(b)?.push({ other: a, rule, field });
+  };
+  for (const link of links) attach(link.attacker, link.defender, link, 'links');
+  for (const order of orders || []) attach(order.fast, order.slow, order, 'orders');
+  const components = [];
+  while (pending.size) {
+    const component = [];
+    // Visit constrained slots first so failed proposals avoid drawing a
+    // full roster. Close each constraint as soon as both ends are assigned.
+    let frontier = pending;
+    while (frontier.size) {
+      const pid = [...frontier].reduce((a, b) => neighbors.get(a).length >= neighbors.get(b).length ? a : b);
+      if (frontier === pending) frontier = new Set();
+      frontier.delete(pid);
+      pending.delete(pid);
+      const step = { pid, roll: draw.get(pid), links: [], orders: [] };
+      component.push(step);
+      for (const { other, rule, field } of neighbors.get(pid)) {
+        if (pending.has(other)) frontier.add(other);
+        else step[field].push(rule);
+      }
+    }
+    components.push(component);
+  }
+  return components;
+}
+
+function drawComponents(components, real, draw, pick, knowledge) {
+  const spreads = new Map([...real].filter(([pid]) => !draw.has(pid)));
+  let fallbackProposals = 0;
+  for (const component of components) {
+    let accepted = false;
+    for (let attempt = 0; attempt < 100_000; attempt++) {
+      fallbackProposals++;
+      accepted = true;
+      for (const { pid, roll, links, orders } of component) {
+        const spread = roll(pick);
+        if (!spread) return { fallbackProposals, reason: 'spread proposal limit' };
+        spreads.set(pid, spread);
+        if (linksAllow(links, spreads) && ordersAllow(orders, spreads, knowledge)) continue;
+        // This partial proposal failed a fully assigned constraint. The
+        // unread draws would have been independent, so skipping them gives
+        // the same uniform distribution conditional on acceptance.
+        accepted = false;
+        break;
+      }
+      if (accepted) break;
+    }
+    if (!accepted) return { fallbackProposals, reason: 'joint proposal limit' };
+  }
+  return { fallbackProposals, sampled: spreads };
+}
+
 async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verification }) {
   const started = performance.now();
   const { inputLog, observed, formatid, truth, known, inf, recorded } = await inferCase(id, view);
@@ -381,6 +445,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
     if (!known[s]) draw.set(pid, spreadSampler(inf.knowledge.get(pid), spread.nature));
   }
   const inferenceSeconds = (performance.now() - started) / 1000;
+  let components;
   for (const sample of indices) {
     const start = performance.now();
     const pick = samplePicker([id, view, sample, sampleSeed]);
@@ -405,6 +470,22 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
         break;
       }
       rejected++;
+    }
+    let fallbackProposals;
+    if (!sampled && !result) {
+      // Retain the original proposal stream up to its cap. Every accepted
+      // component is uniform on its own support, independent of the other
+      // components and of the earlier rejected whole-team proposals.
+      components ??= proposalComponents(draw, index, inf.orders);
+      const fallback = drawComponents(components, real, draw, pick, inf.knowledge);
+      fallbackProposals = fallback.fallbackProposals;
+      if (fallback.reason) result = { verdict: 'unresolved', runs: 0, reasons: [fallback.reason] };
+      else {
+        sampled = fallback.sampled;
+        if (!linksAllow(index, sampled) || !ordersAllow(inf.orders, sampled, inf.knowledge)) {
+          throw new Error(`${id} ${view}: component sampler accepted a forbidden spread`);
+        }
+      }
     }
     let details;
     let rebuildWork;
@@ -453,7 +534,9 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
       }
     }
     yield {
-      id, view, sample, sampleSeed, nodeLimit, verification, turns, proposals, rejected,
+      id, view, sample, sampleSeed, auditRevision: SAMPLE_AUDIT_REVISION, nodeLimit, verification, turns, proposals, rejected,
+      ...(result?.previewMode ? {} : simulatorAuditIdentity()),
+      ...(fallbackProposals === undefined ? {} : { fallbackProposals }),
       ...(result ?? { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] }),
       inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
       seconds: (performance.now() - start) / 1000,
@@ -496,15 +579,16 @@ function fuzzOutcome(rows) {
   return 'clean';
 }
 
-function printChoiceVerification(checks) {
+function printChoiceVerification(checks, scope = '') {
   const result = summarizeChoiceVerification(checks);
   if (!result) return;
   const { status, verified, unverified, different, trials, reasons, previewRequests, previewRequestsWithNewOutcomes } = result;
+  const label = scope ? `Choice verification (${scope})` : 'Choice verification';
   const why = reasons.length ? ` (${reasons.join(', ')})` : '';
-  console.log(`Choice verification ${status}, ${verified} verified, ${unverified} unverified, ${different} different, ${trials} trials${why}`);
+  console.log(`${label} ${status}, ${verified} verified, ${unverified} unverified, ${different} different, ${trials} trials${why}`);
   if (previewRequests) console.log(`Preview composites reached new outcomes in ${previewRequestsWithNewOutcomes} of ${previewRequests} requests`);
   if (different) process.exitCode = 1;
-  else if (status === 'incomplete' && process.env.ENCOREABLE_VERIFY_CHOICES === '1') process.exitCode ||= 2;
+  else if (status === 'incomplete' && (scope || process.env.ENCOREABLE_VERIFY_CHOICES === '1')) process.exitCode ||= 2;
 }
 
 function printChoiceRequests(label, check) {
@@ -641,7 +725,12 @@ const sampleKey = ({ id, view, sample, sampleSeed }) => JSON.stringify([id, view
 function readSamples(file) {
   return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => {
     const row = JSON.parse(line);
+    row.auditRevision ??= 0;
     if (!row.id || !VIEWS[row.view] || !Number.isSafeInteger(row.sample) || !row.sampleSeed
+      || !Number.isSafeInteger(row.auditRevision) || row.auditRevision < 0
+      || (row.auditRevision >= 2 && ((row.simulatorFingerprint !== null
+        && (typeof row.simulatorFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(row.simulatorFingerprint)))
+        || !['reviewed', 'full', 'full-after-late-load'].includes(row.previewMode)))
       || !['witness', 'excluded', 'unresolved'].includes(row.verdict)) throw new Error(`${file}: expected a sample record`);
     return row;
   });
@@ -673,36 +762,59 @@ function upper95(excluded, resolved, alpha = 0.05) {
   return high;
 }
 
-function sampleVerificationSettings(row, includeVersion = true) {
-  const limit = row.verification?.choiceLimit ?? null;
-  const version = row.verification?.choiceVersion ?? row.choiceVerification?.version
-    ?? (limit !== null || row.choiceVerification ? 0 : null);
-  return JSON.stringify([row.verification?.oracle ?? false, limit, ...(includeVersion ? [version] : [])]);
+function sampleVerifierVersion(row) {
+  return row.verification?.choiceVersion ?? row.choiceVerification?.version ?? 0;
 }
 
-function reportSamples(samples) {
+function sampleVerifierSettings(row) {
+  return [row.verification?.oracle ?? false, row.verification?.choiceLimit ?? null];
+}
+
+function sampleAuditKey(row) {
+  return JSON.stringify([row.auditRevision, row.simulatorFingerprint, row.previewMode,
+    ...sampleVerifierSettings(row), sampleVerifierVersion(row)]);
+}
+
+const poolableSample = row => row.simulatorFingerprint && row.previewMode !== 'full-after-late-load';
+
+function latestSamples(samples) {
   const rows = new Map();
   for (const row of samples) {
     const key = sampleKey(row);
     const previous = rows.get(key);
-    if (previous) {
-      if (previous.nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits for the same sample`);
-      // A resumed audit can supersede an exclusion after finding a missing
-      // continuation. Keep conflict detection within each verifier version.
-      const currentVersion = row.verification?.choiceVersion ?? 0;
-      const previousVersion = previous.verification?.choiceVersion ?? 0;
-      if (currentVersion < previousVersion) continue;
-      if (currentVersion === previousVersion) {
-        if (sampleVerificationSettings(previous) !== sampleVerificationSettings(row)) {
-          throw new Error(`${key}: mixed verifier settings for the same sample`);
-        }
-        if (previous.verdict !== row.verdict) throw new Error(`${key}: conflicting results for the same sample`);
-      }
+    if (!previous || previous.auditRevision < row.auditRevision
+      || (previous.auditRevision === row.auditRevision && sampleVerifierVersion(previous) < sampleVerifierVersion(row))) {
+      rows.set(key, row);
     }
+  }
+  for (const row of samples) {
+    const key = sampleKey(row);
+    const previous = rows.get(key);
+    if (previous.auditRevision !== row.auditRevision) continue;
+    if (previous.simulatorFingerprint !== row.simulatorFingerprint || previous.previewMode !== row.previewMode) {
+      throw new Error(`${key}: mixed simulator fingerprints or preview modes`);
+    }
+    if (sampleVerifierVersion(previous) !== sampleVerifierVersion(row)) continue;
+    if (sampleAuditKey(previous) !== sampleAuditKey(row)) throw new Error(`${key}: mixed verifier settings for the same sample`);
+    if (previous.nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits for the same sample`);
+    if (previous.verdict !== row.verdict) throw new Error(`${key}: conflicting results for the same sample`);
     rows.set(key, row);
   }
-  if (new Set([...rows.values()].map(row => sampleVerificationSettings(row))).size > 1) {
-    throw new Error('--sample-report requires matching choice verifier versions, trial limits and oracle parity settings for a pooled bound');
+  return rows;
+}
+
+function reportSamples(samples) {
+  const unknown = [];
+  const lateLoads = [];
+  const ordinary = [];
+  for (const row of samples) {
+    if (!row.simulatorFingerprint) unknown.push(row);
+    else if (row.previewMode === 'full-after-late-load') lateLoads.push(row);
+    else ordinary.push(row);
+  }
+  const rows = latestSamples(ordinary);
+  if (new Set([...rows.values()].map(sampleAuditKey)).size > 1) {
+    throw new Error('pooled bounds require matching audit revisions, simulator fingerprints, preview modes and verifier settings');
   }
   const groups = new Map();
   for (const row of rows.values()) {
@@ -714,7 +826,7 @@ function reportSamples(samples) {
     groups.get(key).push(row);
   }
   const percent = (n, d) => d ? `${(100 * n / d).toFixed(2)}%` : 'n/a';
-  const print = (name, batch) => {
+  const print = (name, batch, pooled = true) => {
     const counts = { witness: 0, excluded: 0, unresolved: 0 };
     const reasons = new Map();
     let proposals = 0;
@@ -729,10 +841,15 @@ function reportSamples(samples) {
       seconds += row.seconds;
       for (const reason of row.reasons || []) reasons.set(reason, (reasons.get(reason) || 0) + 1);
     }
+    const verdicts = `${counts.witness} witnesses, ${counts.excluded} excluded, ${counts.unresolved} unresolved`;
+    if (!pooled) {
+      console.log(`${name}  ${verdicts}`);
+      return;
+    }
     const resolved = counts.witness + counts.excluded;
     const n = batch.length;
     const upper = upper95(counts.excluded, resolved);
-    console.log(`${name}  ${counts.witness} witnesses, ${counts.excluded} excluded, ${counts.unresolved} unresolved (${percent(counts.unresolved, n)})  `
+    console.log(`${name}  ${verdicts} (${percent(counts.unresolved, n)})  `
       + `joint rejection ${rejected}/${proposals} (${percent(rejected, proposals)})  `
       + `excluded among resolved ${percent(counts.excluded, resolved)}, one-sided 95% CP upper ${upper === null ? 'n/a' : percent(Math.ceil(upper * 10_000), 10_000)}  `
       + `${n ? (nodes / n).toFixed(1) : 0} nodes/sample, ${(n ? seconds / n : 0).toFixed(3)}s/sample after inference`);
@@ -745,8 +862,13 @@ function reportSamples(samples) {
         + `true-dice divergence ${JSON.stringify(row.trueDiceAt)}  changes ${JSON.stringify(row.changes)}`);
     }
   }
-  print('Total', [...rows.values()]);
+  if (rows.size) print('Total', [...rows.values()]);
   printChoiceVerification([...rows.values()].map(row => row.choiceVerification));
+  for (const [name, batch] of [['Rows without a simulator fingerprint', unknown], ['Rows after a late module load', lateLoads]]) {
+    if (!batch.length) continue;
+    print(name, batch, false);
+    printChoiceVerification(batch.map(row => row.choiceVerification), name.toLowerCase());
+  }
   if (groups.size > 1) {
     // Pooled counts weight a case by how many of its samples resolved, so the
     // pooled bound above is descriptive only. The rate averaged over cases and
@@ -781,31 +903,40 @@ if (flag('sample-report')) {
   };
   const [shard, shards] = shardOf();
   const previous = outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
-  const settings = sampleVerificationSettings({ verification });
-  const runSettings = sampleVerificationSettings({ verification }, false);
-  if (previous.some(row => sampleVerificationSettings(row, false) !== runSettings)) {
-    throw new Error('sample output requires the original oracle parity and choice verifier trial limit');
-  }
+  const active = { auditRevision: SAMPLE_AUDIT_REVISION, ...simulatorAuditIdentity(), verification };
+  const auditKey = sampleAuditKey(active);
+  const settings = JSON.stringify(sampleVerifierSettings(active));
   const jobs = casesOf(true);
   if (!jobs.length) throw new Error('no matching benchmark cases');
   const jobIndices = new Map(jobs.map((job, i) => [`${job.id} ${job.view}`, i]));
-  const currentKeys = new Set(previous.filter(row => sampleVerificationSettings(row) === settings).map(sampleKey));
-  // A stale version can be rerun in place when this selection replaces
-  // every older-only row. Otherwise appending would mix verifier versions.
-  for (const row of previous) {
+  const seen = new Map();
+  const savedPool = latestSamples(previous.filter(poolableSample));
+  let poolKey;
+  for (const row of savedPool.values()) {
     const i = jobIndices.get(`${row.id} ${row.view}`);
     if (i !== undefined && row.nodeLimit !== nodeLimit) {
       throw new Error(`${row.id} ${row.view}: sample output requires the original --node-limit (${row.nodeLimit})`);
     }
-    if (currentKeys.has(sampleKey(row))) continue;
-    if (!resume || i === undefined || row.sampleSeed !== sampleSeed || row.sample < first || row.sample >= first + count
-      || (row.sample % shards + i % shards) % shards !== shard) {
-      throw new Error('sample output contains stale verifier rows outside this resume selection');
+    if (JSON.stringify(sampleVerifierSettings(row)) !== settings) {
+      throw new Error('sample output requires the original oracle parity and choice verifier trial limit');
     }
-  }
-  const seen = new Map();
-  for (const row of resume ? previous : []) {
-    if (sampleVerificationSettings(row) === settings) seen.set(sampleKey(row), row);
+    if (!active.simulatorFingerprint) continue;
+    if (sampleAuditKey(row) === auditKey) {
+      poolKey = auditKey;
+      if (resume) seen.set(sampleKey(row), row);
+      continue;
+    }
+    if (row.auditRevision === active.auditRevision
+      && (row.simulatorFingerprint !== active.simulatorFingerprint || row.previewMode !== active.previewMode)) {
+      throw new Error('sample output requires the original simulator fingerprint and preview mode for this audit revision');
+    }
+    // Rerun an older revision only when this selection can replace every
+    // stale row. Otherwise the resulting file cannot share a bound.
+    if (!resume || i === undefined || row.sampleSeed !== sampleSeed || row.sample < first || row.sample >= first + count
+      || (row.sample % shards + i % shards) % shards !== shard || row.auditRevision > active.auditRevision
+      || (row.auditRevision === active.auditRevision && sampleVerifierVersion(row) > sampleVerifierVersion(active))) {
+      throw new Error('sample output contains incompatible audit or verifier rows outside this resume selection');
+    }
   }
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
@@ -820,6 +951,14 @@ if (flag('sample-report')) {
     }
     if (!indices.length) continue;
     for await (const row of sampleCase(job, indices, sampleSeed, { nodeLimit, verification })) {
+      if (poolableSample(row)) {
+        const key = sampleAuditKey(row);
+        poolKey ??= key;
+        if (key !== poolKey || (!active.simulatorFingerprint && savedPool.size)) {
+          reportSamples(rows);
+          throw new Error('sample audit identity changed during the run');
+        }
+      }
       rows.push(row);
       if (outPath) fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
     }

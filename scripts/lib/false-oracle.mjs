@@ -7,7 +7,7 @@ import { deserialize, serialize } from 'node:v8';
 import { battleLines, firstDivergence } from './protocol.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, choicePlan, choiceStateKey, diverged, explicitHint, jointChoices,
-  nextChoiceWindow, playChoicePlan, previewChoicePairs, unknownChoice, verifyChoiceWindow,
+  nextChoiceWindow, playChoicePlan, previewChoicePairs, simulatorAuditIdentity, unknownChoice, verifyChoiceWindow,
 } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
@@ -361,7 +361,9 @@ class NeedChoice {
 }
 
 const unknownInput = 'unsupported input log command';
-export const CHOICE_VERIFICATION_VERSION = 3;
+export const CHOICE_VERIFICATION_VERSION = 4;
+// Bump when sampling or verdict search changes which samples can resolve.
+export const SAMPLE_AUDIT_REVISION = 4;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -414,12 +416,8 @@ export function summarizeChoiceVerification(checks) {
   };
 }
 
-function recordChoiceVerification(requests, battle, channel, preferred, fork, limit) {
-  const sides = verifyChoiceWindow(battle, preferred, { fork, limit, channel });
-  requests.push({
-    request: requests.length + 1, turn: battle.turn, kind: battle.requestState, channel,
-    at: channelLines(battle.log, channel).length, sides,
-  });
+function choiceRequest(battle, channel) {
+  return { turn: battle.turn, kind: battle.requestState, channel, at: channelLines(battle.log, channel).length };
 }
 
 function freshChoiceStep(start, plan, decisions, observed, channel, seed, { groupedSamples = false } = {}) {
@@ -480,7 +478,7 @@ function checkReplayFormat(battle) {
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
 }
 
-function requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, snapshot, verify) {
+function requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, snapshot, { verify, preview }) {
   let saved = snapshot;
   const seed = battle.prng.getSeed();
   const fork = () => {
@@ -495,7 +493,7 @@ function requestChoices(battle, observed, channel, preferred, fresh, spend, reco
     return fresh();
   };
   if (verify) verify(battle, preferred, fork);
-  return jointChoices(battle, channel, observed, { preferred, recordMismatch, spend, fork });
+  return jointChoices(battle, channel, observed, { preferred, recordMismatch, spend, fork, preview });
 }
 
 // Keep main's choice product for snapshot parity. In particular, Showdown
@@ -548,7 +546,7 @@ function legacyChoicePairs(battle, preferred) {
   })();
 }
 
-function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify } = {}) {
+function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify, preview } = {}) {
   const choices = [];
   const stack = [];
   const unknown = new Set();
@@ -556,12 +554,18 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
   let runs = 0;
   let drawForks = 0;
   let choiceForks = 0;
+  const probes = { previewProbes: 0, choiceProbes: 0 };
+  const work = () => ({ runs, choiceForks, drawForks, ...probes });
   let divergence;
   const recordMismatch = (index, actual) => {
     if (!divergence || index > divergence.index) divergence = { index, expected: observed[index] ?? null, actual: actual ?? null };
   };
-  const spend = () => {
-    if (runs < nodeLimit) { runs++; return true; }
+  const spend = kind => {
+    if (runs < nodeLimit) {
+      runs++;
+      probes[kind]++;
+      return true;
+    }
     unknown.add('node limit');
     return false;
   };
@@ -600,9 +604,9 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
         if (parity) throw new NeedChoice(previewChoicePairs(battle, channel, observed, {
           preferred, spend, fork: fresh, recordMismatch,
         }));
-        throw new NeedChoice(requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, null, verify));
+        throw new NeedChoice(requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, null, { verify, preview }));
       }, recordMismatch);
-      return { verdict: 'witness', runs, choiceForks, drawForks };
+      return { verdict: 'witness', ...work() };
     } catch (error) {
       if (error instanceof NeedDraw) {
         drawForks++;
@@ -630,9 +634,8 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
     }
   } while (stack.length && runs < nodeLimit);
   if (stack.length) unknown.add('node limit');
-  const work = { runs, choiceForks, drawForks };
-  if (unknown.size || !divergence) return { verdict: 'unresolved', ...work, reasons: unknown.size ? [...unknown] : [unknownChoice] };
-  return { verdict: 'excluded', ...work, divergence };
+  if (unknown.size || !divergence) return { verdict: 'unresolved', ...work(), reasons: unknown.size ? [...unknown] : [unknownChoice] };
+  return { verdict: 'excluded', ...work(), divergence };
 }
 
 const afterAction = Symbol('after simulator action');
@@ -793,12 +796,14 @@ function snapshotSearch({
   let choiceForks = 0;
   let restores = 0;
   let restarts = 0;
+  const probes = { previewProbes: 0, choiceProbes: 0 };
   let incomplete = 0;
-  const work = () => ({ runs, states, transpositions, drawForks, choiceForks, restores, restarts });
+  const work = () => ({ runs, states, transpositions, drawForks, choiceForks, restores, restarts, ...probes });
   const check = battle => checkPrefix(battle, observed, channel, recordMismatch);
-  const spend = () => {
+  const spend = kind => {
     if (runs < limit) {
       runs++;
+      probes[kind]++;
       return true;
     }
     if (!unknown.has('node limit')) incomplete++;
@@ -1002,34 +1007,76 @@ function verifySearch(label, result, old, verdict) {
   throw new Error(`${label}: legacy search found ${old[verdict]} (${reasons.join(', ')}), snapshot search found ${result[verdict]} (${result.reasons || result.reason || ''})`);
 }
 
+const searchWorkFields = ['states', 'transpositions', 'drawForks', 'choiceForks', 'restores', 'restarts', 'previewProbes', 'choiceProbes'];
+
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
 export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit = 512) {
   const limit = choiceVerificationLimit();
-  const requests = [];
-  const report = result => {
-    if (limit === null) return result;
-    const reasons = result.verdict === 'unresolved' ? result.reasons : [];
-    return {
-      ...result,
-      choiceVerification: summarizeChoiceVerification([{ version: CHOICE_VERIFICATION_VERSION, requests, reasons }]),
-    };
+  const audits = limit === null ? null : [];
+  let preview = simulatorAuditIdentity().previewMode === 'reviewed';
+  let result = runReplayOracle(inputLog, packedTeams, observed, channel, nodeLimit, preview, audits);
+  let identity = simulatorAuditIdentity();
+  if (preview && identity.previewMode !== 'reviewed') {
+    // A lazy load invalidates the preview proof. Search the full product
+    // with the remaining node budget before running any diagnostics.
+    const remaining = nodeLimit - result.runs;
+    if (remaining <= 0) {
+      result = {
+        verdict: 'unresolved', reasons: ['node limit', 'simulator modules changed'], runs: result.runs,
+        ...Object.fromEntries(searchWorkFields.map(field => [field, result[field] || 0])),
+      };
+    } else {
+      if (audits) audits.length = 0;
+      const full = runReplayOracle(inputLog, packedTeams, observed, channel, remaining, false, audits);
+      const work = Object.fromEntries(['runs', ...searchWorkFields].map(field => [
+        field, (result[field] || 0) + (full[field] || 0),
+      ]));
+      result = { ...full, ...work };
+      preview = false;
+    }
+    identity = { ...simulatorAuditIdentity(), previewMode: 'full-after-late-load' };
+  }
+  if (!audits) return { ...result, ...identity };
+
+  // Diagnostic forks can load simulator modules too. Defer them until the
+  // verdict and audit identity have been fixed by the search.
+  const requests = audits.map(({ info, preferred, fork, sides }, i) => {
+    let trial;
+    try {
+      trial = fork();
+      sides = verifyChoiceWindow(trial, preferred, { fork, limit, channel, preview });
+    } catch (error) {
+      const reason = `choice verification request failed: ${error instanceof Error ? error.message : String(error)}`;
+      sides = sides.map(side => ({ side, status: 'unverified', trials: 0, reason }));
+    } finally {
+      trial?.destroy();
+    }
+    return { ...info, request: i + 1, previewMode: preview ? 'reviewed' : 'full', sides };
+  });
+  const reasons = result.verdict === 'unresolved' ? result.reasons : [];
+  return {
+    ...result, ...identity,
+    choiceVerification: summarizeChoiceVerification([{ version: CHOICE_VERIFICATION_VERSION, requests, reasons }]),
   };
+}
+
+function runReplayOracle(inputLog, packedTeams, observed, channel, nodeLimit, preview, audits) {
   const program = replayProgram(inputLog, packedTeams);
-  if (!program) return report({ verdict: 'unresolved', runs: 0, reasons: [unknownInput] });
+  if (!program) return { verdict: 'unresolved', runs: 0, reasons: [unknownInput] };
   const { start, commands } = program;
   let plan;
   try {
     plan = choicePlan(commands);
   } catch (error) {
     if (error !== unknownChoice) throw error;
-    return report({ verdict: 'unresolved', runs: 0, reasons: [error] });
+    return { verdict: 'unresolved', runs: 0, reasons: [error] };
   }
-  const verify = limit === null ? null : (battle, preferred, fork) => {
-    recordChoiceVerification(requests, battle, channel, preferred, fork, limit);
+  const verify = !audits ? null : (battle, preferred, fork) => {
+    audits.push({ info: choiceRequest(battle, channel), preferred, fork, sides: battle.sides.map(side => side.id) });
   };
-  const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, options);
+  const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, { preview, ...options });
   if (hasReferenceText(start) || commands.some(({ player }) =>
-    player && (hasReferenceText(player) || hasReferenceText(Teams.unpack(player.team))))) return report(legacy({ verify }));
+    player && (hasReferenceText(player) || hasReferenceText(Teams.unpack(player.team))))) return legacy({ verify });
   let divergence;
   const recordMismatch = (index, actual) => {
     if (!divergence || index > divergence.index) divergence = { index, expected: observed[index] ?? null, actual: actual ?? null };
@@ -1055,7 +1102,8 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
       const choices = choose((decisions, spend) => {
         const seed = prefer.getSeed();
         const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed, { groupedSamples: true });
-        return requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, saveSearchState(battle), verify);
+        const snapshot = saveSearchState(battle);
+        return requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, snapshot, { verify, preview });
       });
       if (!applyJointChoice(battle, choices)) throw diverged;
     },
@@ -1068,9 +1116,10 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   else if (reasons.length || !divergence) result = { verdict: 'unresolved', ...work, reasons: reasons.length ? reasons : [unknownChoice] };
   else result = { verdict: 'excluded', ...work, divergence };
   if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
-    verifySearch('recorded replay', result, legacy({ parity: true }), 'verdict');
+    const old = legacy({ parity: true });
+    if (!preview || simulatorAuditIdentity().previewMode === 'reviewed') verifySearch('recorded replay', result, old, 'verdict');
   }
-  return report(result);
+  return result;
 }
 
 function classify(fixture, packedTeams, observed, prune = true, choices = null) {
@@ -1645,7 +1694,9 @@ function verifyFixtureChoices(fixture, packedTeams, observed, limit = choiceVeri
           return null;
         }
       };
-      recordChoiceVerification(requests, battle, fixture.channel, preferred, fork, limit);
+      const { previewMode } = simulatorAuditIdentity();
+      const sides = verifyChoiceWindow(battle, preferred, { fork, limit, channel: fixture.channel, preview: previewMode === 'reviewed' });
+      requests.push({ ...choiceRequest(battle, fixture.channel), request: requests.length + 1, previewMode, sides });
     },
   });
   if (!got || firstDivergence(observed, got)) throw new Error(`${fixture.id}: the choice verifier did not replay the recorded fixture`);
@@ -1672,6 +1723,7 @@ async function probeFuzzFixture(fixture) {
   const counts = { matched: 0, rejected: 0, falsePositive: 0, soundnessFailure: 0, unresolved: 0 };
   const reasons = new Set();
   const findings = new Map();
+  const searchWork = Object.fromEntries(searchWorkFields.map(field => [field, 0]));
   let runs = 0;
   for (const candidate of fixture.candidates || fuzzCandidates(base, inf)) {
     const changes = {};
@@ -1699,6 +1751,7 @@ async function probeFuzzFixture(fixture) {
     if (!diff) result = { oracle: 'matched', runs: 1 };
     else {
       const search = replayOracle(inputLog, candidateTeams, observed, channel, fixture.drawLimit ?? 512);
+      for (const field of searchWorkFields) searchWork[field] += search[field] || 0;
       if (search.choiceVerification) {
         const { version, requests, reasons } = search.choiceVerification;
         checks.push({ version, reasons, requests: requests.map(request => ({ ...request, changes })) });
@@ -1727,7 +1780,7 @@ async function probeFuzzFixture(fixture) {
   }
   if (!inf.complete) reasons.add('inference incomplete');
   return {
-    counts, runs, findings: [...findings.values()], reasons: [...reasons],
+    counts, runs, searchWork, findings: [...findings.values()], reasons: [...reasons],
     choiceVerification: summarizeChoiceVerification(checks),
   };
 }

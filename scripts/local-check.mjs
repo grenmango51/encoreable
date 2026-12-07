@@ -5,13 +5,19 @@ import path from 'path';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'url';
-import { checkOracleReferenceText, checkOracleRestore, replayOracle, summarizeChoiceVerification } from './lib/false-oracle.mjs';
+import {
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkOracleReferenceText, checkOracleRestore,
+  replayOracle, summarizeChoiceVerification,
+} from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
-import { applyJointChoice, channelLines, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, verifySideChoices } from './lib/oracle-choices.mjs';
+import {
+  applyJointChoice, channelLines, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, simulatorAuditIdentity,
+  verifySideChoices,
+} from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
@@ -136,6 +142,9 @@ for (const [file, reviewed] of Object.entries(oracleSources)) {
   const actual = createHash('sha256').update(readSource(file)).digest('hex');
   assert.equal(actual, reviewed, `Showdown changed ${file}. Review its request shapes and choice parsing before updating the oracle guard.`);
 }
+const { simulatorFingerprint, previewMode } = simulatorAuditIdentity();
+assert.equal(previewMode, 'reviewed', `Review Showdown startup before updating the preview fingerprint (${simulatorFingerprint}).`);
+console.log('PASS: the loaded Showdown modules match the reviewed preview fingerprint.');
 
 const sideSource = readSource('sim/side.ts');
 for (const [type, classified] of Object.entries(REQUEST_FIELDS)) {
@@ -209,7 +218,7 @@ function checkChoiceOmission() {
       trial.restart(() => {});
       return trial;
     };
-    const options = { index: 0, fork, spend: () => true };
+    const options = { index: 0, fork, spend: () => true, preview: true };
     const full = ['team [1,2]', 'team [2,1]'];
     const omitted = verifySideChoices(battle.p1, null, full.slice(0, 1), options);
     assert.equal(omitted.status, 'different');
@@ -242,6 +251,8 @@ function checkChoiceOmission() {
     assert.ok(expanded.outcome.some(line => line.startsWith('|switch|p1a: Pikachu|')));
     assert.ok(reversed.outcome.some(line => line.startsWith('|switch|p1a: Raichu|')));
     assert.ok(reversed.representative);
+    const fullProduct = verifySideChoices(battle.p1, null, full, { ...options, preview: false });
+    assert.deepEqual(fullProduct.preview.newOutcomes, checked.preview.newOutcomes);
     assert.ok(omitted.preview.newOutcomes.some(result => !result.representative
       && result.outcome.some(line => line.startsWith('|switch|p1a: Raichu|'))));
     let remaining = checked.trials - 1;
@@ -256,6 +267,8 @@ function checkChoiceOmission() {
     assert.ok(observed.includes('|teamsize|p1|3'));
     const replay = replayOracle(inputLog, [team, team], observed, 0, 256);
     assert.equal(replay.verdict, 'witness', JSON.stringify(replay));
+    assert.equal(replay.previewMode, 'reviewed');
+    assert.ok(replay.previewProbes > 0);
   } finally {
     battle.destroy();
   }
@@ -278,6 +291,7 @@ function checkSamplePooling() {
     const first = {
       id: 'fuzz:101', view: 'p2@p1', sample: 0, sampleSeed: '1', nodeLimit: 512, verdict: 'witness',
       turns: 1, proposals: 1, rejected: 0, runs: 5, seconds: 0.1, verification: { oracle: false, choiceLimit: null },
+      auditRevision: SAMPLE_AUDIT_REVISION, simulatorFingerprint, previewMode,
     };
     const write = second => {
       const contents = [first, { ...first, sample: 1, ...second }].map(row => JSON.stringify(row)).join('\n') + '\n';
@@ -292,6 +306,10 @@ function checkSamplePooling() {
     const pooled = run('--sample-report', file);
     assert.equal(pooled.status, 0, pooled.stderr);
     assert.match(pooled.stdout, /^Total  2 witnesses, 0 excluded/m);
+    write({ previewMode: 'full' });
+    const mixed = run('--sample-report', file);
+    assert.equal(mixed.status, 1, mixed.stderr);
+    assert.match(mixed.stderr, /pooled bounds require matching audit revisions, simulator fingerprints, preview modes and verifier settings/);
 
     // Sample 0 can be reused without playing a battle. Sample 1 still
     // affects the case's bound even though it is outside this resume range.
@@ -300,6 +318,18 @@ function checkSamplePooling() {
     assert.equal(mismatch.status, 1, mismatch.stderr);
     assert.match(mismatch.stderr, /fuzz:101 p2@p1: sample output requires the original --node-limit \(256\)/);
     assert.equal(fs.readFileSync(file, 'utf8'), contents);
+
+    write({});
+    const choiceVerification = { version: CHOICE_VERIFICATION_VERSION, requests: [], reasons: ['choice verification trial limit'] };
+    fs.appendFileSync(file, [
+      { ...first, sample: 2, simulatorFingerprint: null, previewMode: 'full', choiceVerification },
+      { ...first, sample: 3, previewMode: 'full-after-late-load', choiceVerification },
+    ].map(row => JSON.stringify(row)).join('\n') + '\n');
+    const separate = run('--sample-report', file);
+    assert.equal(separate.status, 2, separate.stderr);
+    assert.match(separate.stdout, /^Total  2 witnesses/m);
+    assert.match(separate.stdout, /^Choice verification \(rows without a simulator fingerprint\) incomplete/m);
+    assert.match(separate.stdout, /^Choice verification \(rows after a late module load\) incomplete/m);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
