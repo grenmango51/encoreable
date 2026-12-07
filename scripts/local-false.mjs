@@ -63,7 +63,7 @@ import { createRequire } from 'module';
 import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
-import { replayWithLoadCheck, simulatorAuditIdentity } from './lib/oracle-choices.mjs';
+import { replayWithLoadCheck, simulatorAuditIdentity, watchSimulatorLoads } from './lib/oracle-choices.mjs';
 import { reconstruct, reconstructRecorded, sampler } from './lib/reconstruct.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
 import {
@@ -84,6 +84,7 @@ const { BATTLES } = require('./fixtures/benchmark.js');
 const ROOT = process.cwd();
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const REBUILD_ATTEMPTS = 128;
+const FUZZ_AUDIT_REVISION = 1;
 const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
   'p1@p2': { infer: ['p1'], channel: 2 },
@@ -496,20 +497,20 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
       const replay = (log, changed) => replayWithLoadCheck(() => replayPacked(log, changed), channels => !!channels && !divergenceOf(channels));
       const trueDice = await replay(inputLog, packed);
       const diff = divergenceOf(trueDice.output);
-      let replayLoads = trueDice.lateLoads;
+      let candidateLoads = trueDice.lateLoads;
       if (trueDice.matched) {
         result = { verdict: 'witness', runs: 0, witnessSource: 'true-dice' };
       } else if (recorded) {
-        const built = await reconstructRecorded({
+        const built = await watchSimulatorLoads(() => reconstructRecorded({
           formatid, packedTeams: packed, observed, channel, maxAttempts: REBUILD_ATTEMPTS,
           recorded: { ...recorded, header: recorded.header.map(line => withPackedTeam(line, packed)) },
-        });
+        }), () => { candidateLoads++; });
         rebuildWork = { rebuildAttempts: built.attempts };
         if (built.error) rebuildWork.rebuildError = built.error;
         else if (!built.inputLog) Object.assign(rebuildWork, { rebuildStop: built.stop, rebuildLimits: built.limits });
         if (built.inputLog) {
           const verified = await replay(built.inputLog);
-          replayLoads += verified.lateLoads;
+          candidateLoads += verified.lateLoads;
           if (verified.matched) {
             result = { verdict: 'witness', runs: 0, witnessSource: 'rebuild', witnessInputLog: built.inputLog };
           } else {
@@ -518,9 +519,9 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
         }
       }
       if (!result) {
-        result = replayOracle(inputLog, packed, lines, channel, nodeLimit);
+        result = replayOracle(inputLog, packed, lines, channel, nodeLimit, { priorLoads: candidateLoads });
         if (result.verdict === 'witness') result.witnessSource = 'dfs';
-        if (result.verdict === 'excluded' && !replayLoads) {
+        if (result.verdict === 'excluded') {
           const atTurn = ({ index, expected, actual }) => ({
             turn: Number(lines.slice(0, index + 1).findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0,
             index, expected: expected ?? null, actual: actual ?? null,
@@ -536,15 +537,9 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
             }),
           };
         }
-      }
-      if (replayLoads) {
-        if (result.verdict !== 'witness') {
-          const { divergence, ...work } = result;
-          result = { ...work, verdict: 'unresolved', reasons: [...new Set(['late load', ...(result.reasons || [])])] };
-        }
+      } else if (candidateLoads) {
         Object.assign(result, simulatorAuditIdentity(), {
-          previewMode: 'full-after-late-load', lateLoads: replayLoads + (result.lateLoads ?? 0),
-          parityVerification: lateLoadParity() ?? result.parityVerification,
+          previewMode: 'full-after-late-load', lateLoads: candidateLoads, parityVerification: lateLoadParity(),
         });
       }
     }
@@ -669,7 +664,8 @@ async function runOracleFuzz(range, outPath, resume) {
   if (saved && JSON.stringify(saved.oracleFuzz) !== JSON.stringify(options)) {
     throw new Error('--resume requires the original fuzz range, turns, views, shard and verifier settings');
   }
-  const done = new Map((saved?.cases || []).filter(row => !row.error && (verificationLimit === null
+  const compatible = saved?.fuzzAuditRevision === FUZZ_AUDIT_REVISION ? saved.cases || [] : [];
+  const done = new Map(compatible.filter(row => !row.error && Number.isSafeInteger(row.lateLoads) && (row.lateLoads || verificationLimit === null
     || views.every(view => row.byView?.[view]?.choiceVerification?.version === CHOICE_VERIFICATION_VERSION)))
     .map(row => [row.number, row]));
   const rows = [];
@@ -681,11 +677,12 @@ async function runOracleFuzz(range, outPath, resume) {
     let row = done.get(number);
     if (!row) {
       const started = Date.now();
-      teams ||= fuzzTeams().teams;
       try {
-        const played = await playFuzz(fuzzRecipe(number, teams, cap));
-        const byView = await fuzzOracleBattle(id, played, selectedViews);
-        row = { id, number, outcome: fuzzOutcome(Object.values(byView)), byView };
+        const result = await fuzzOracleBattle(id, () => {
+          teams ||= fuzzTeams().teams;
+          return playFuzz(fuzzRecipe(number, teams, cap));
+        }, selectedViews);
+        row = { id, number, ...result, outcome: result.lateLoads ? 'unresolved' : fuzzOutcome(Object.values(result.byView)) };
       } catch (error) {
         row = { id, number, outcome: 'unresolved', error: error.message };
         console.error(`${id} ERROR ${error.stack}`);
@@ -694,7 +691,7 @@ async function runOracleFuzz(range, outPath, resume) {
       if (outPath) {
         // Include resumed rows yet to be visited if the run is interrupted.
         done.set(row.number, row);
-        fs.writeFileSync(`${outPath}.tmp`, JSON.stringify({ oracleFuzz: options, cases: [...done.values()] }, null, 2));
+        fs.writeFileSync(`${outPath}.tmp`, JSON.stringify({ oracleFuzz: options, fuzzAuditRevision: FUZZ_AUDIT_REVISION, cases: [...done.values()] }, null, 2));
         fs.renameSync(`${outPath}.tmp`, outPath);
       }
     }
@@ -704,8 +701,9 @@ async function runOracleFuzz(range, outPath, resume) {
     const sum = key => counts.reduce((total, c) => total + c[key], 0);
     const info = `${id} ${row.outcome} ${row.seconds.toFixed(2)}s, ${sum('matched')} matches kept, ${sum('rejected')} rejected, `
       + `${sum('falsePositive')} false positives, ${sum('soundnessFailure')} soundness failures, ${sum('unresolved')} unresolved probes, `
-      + lateLoadReport(reports.length ? reports : [row]);
+      + lateLoadReport([row, ...reports]);
     console.log(info);
+    printParityVerification([row.parityVerification], id);
     for (const [view, report] of Object.entries(row.byView || {})) {
       printFuzzFindings(report);
       printChoiceRequests(`${id} ${view}`, report.choiceVerification);
@@ -716,7 +714,7 @@ async function runOracleFuzz(range, outPath, resume) {
   const average = rows.reduce((total, row) => total + row.seconds, 0) / (rows.length || 1);
   console.log(`Oracle fuzz total: ${rows.length} battles, ${count('clean')} clean, ${count('false positive')} false positive, `
     + `${count('soundness failure')} soundness failure, ${count('unresolved')} unresolved, ${average.toFixed(2)}s/battle, `
-    + lateLoadReport(rows.flatMap(row => row.byView ? Object.values(row.byView) : [row])));
+    + lateLoadReport(rows.flatMap(row => [row, ...Object.values(row.byView || {})])));
   printChoiceVerification(rows.flatMap(row => Object.values(row.byView || {}).map(view => view.choiceVerification)));
   if (count('soundness failure') || rows.some(row => row.error)) process.exitCode = 1;
 }
@@ -967,7 +965,7 @@ if (flag('sample-report')) {
   let poolKey = savedPool.size ? auditKey : undefined;
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
-  for (const [i, job] of jobs.entries()) {
+  sampling: for (const [i, job] of jobs.entries()) {
     const currentAuditKey = sampleAuditKey({ ...active, ...simulatorAuditIdentity() });
     const indices = [];
     for (let offset = 0; offset < count; offset++) {
@@ -989,6 +987,11 @@ if (flag('sample-report')) {
       }
       rows.push(row);
       if (outPath) fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
+      if (row.lateLoads && row.simulatorFingerprint !== active.simulatorFingerprint) {
+        console.log('Sample audit incomplete. The simulator fingerprint changed after a late module load.');
+        process.exitCode ||= 2;
+        break sampling;
+      }
     }
   }
   reportSamples(rows);
@@ -1083,12 +1086,17 @@ if (flag('sample-report')) {
       if (soundnessErrors.length) process.exitCode = 1;
     }
     if (!row.complete) console.error(`${row.id}: inference did not complete (${row.stop})`);
+    if (row.plantedRegression) console.error(`${row.id}: expected the planted team to replay and remain possible`);
     if (row.projectionRegression) console.error(`${row.id}: expected a simulator exclusion that survives with links off`);
     if (row.jointMatchRegression) console.error(`${row.id}: expected both changed spreads to match together`);
     if (row.cutoffRegression) console.error(`${row.id}: expected the link only for a fully verified replay`);
     if (row.excludedPairRegression) console.error(`${row.id}: expected an exclusion proved only by the tested link`);
     if (row.excludedSpreadRegression) console.error(`${row.id}: expected a simulator exclusion to be absent from the inferred spreads`);
-    if (!row.complete || row.played[0].oracle !== 'matched' || missed || row.projectionRegression || row.jointMatchRegression
+    if (row.incompleteAssertions.length) {
+      console.log(`${row.id}: fixture assertions incomplete after a late load (${row.incompleteAssertions.join(', ')})`);
+      process.exitCode ||= 2;
+    }
+    if (!row.complete || row.plantedRegression || missed || row.projectionRegression || row.jointMatchRegression
       || row.cutoffRegression || row.excludedPairRegression || row.excludedSpreadRegression) process.exitCode = 1;
     save();
   }

@@ -422,7 +422,7 @@ function depthFirst(root, limit, visit, onDecision, modules) {
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 13;
+export const SAMPLE_AUDIT_REVISION = 14;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -1046,13 +1046,13 @@ export const lateLoadParity = () => process.env.ENCOREABLE_VERIFY_ORACLE === '1'
 const searchWorkFields = ['states', 'transpositions', 'drawForks', 'choiceForks', 'restores', 'restarts', 'previewProbes', 'choiceProbes'];
 
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
-export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit = 512) {
+export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit = 512, { priorLoads = 0 } = {}) {
   const limit = choiceVerificationLimit();
   const audits = limit === null ? null : [];
   const program = replaySearchPlan(inputLog, packedTeams);
   const initial = simulatorAuditIdentity();
   const preview = initial.previewMode === 'reviewed';
-  const modules = { loads: 0 };
+  const modules = { loads: priorLoads };
   const search = () => runReplayOracle(program, observed, channel, nodeLimit, preview, audits, undefined, modules);
   let result = watchSimulatorLoads(search, () => { modules.loads++; });
   let identity = simulatorAuditIdentity();
@@ -1698,15 +1698,22 @@ function checkPartnerSlice(base, axes, changes, evaluate) {
   let checked = 0;
   let runs = 0;
   let unresolved = 0;
+  let lateUnresolved = 0;
   for (const candidate of sliceSpreads(base, axes, changes)) {
     const check = evaluate(candidate);
     checked++;
     runs += check.runs;
     if (check.oracle === 'matched') return { oracle: 'matched', checked, runs, witness: candidate };
-    if (check.oracle === 'unresolved') unresolved++;
+    if (check.oracle === 'unresolved') {
+      unresolved++;
+      if (check.reasons?.includes('late load')) lateUnresolved++;
+    }
   }
   if (!checked) throw new Error('empty partner slice');
-  return { oracle: unresolved ? 'unresolved' : 'excluded', checked, runs, unresolved };
+  return {
+    oracle: unresolved ? 'unresolved' : 'excluded', checked, runs, unresolved,
+    ...(lateUnresolved && lateUnresolved === unresolved ? { reasons: ['late load'] } : {}),
+  };
 }
 
 function checkAuditSlice(base, axes, probe) {
@@ -1900,6 +1907,27 @@ export async function* closedOracleCases({ only, views, audit }) {
   }
 }
 
+export function fixtureRegressions({ planted, joint, pair, projection, exclusions }) {
+  const incompleteAssertions = [];
+  const fails = (probe, expected, description) => {
+    if (probe.oracle === expected) return false;
+    if (probe.oracle !== 'unresolved' || !probe.reasons?.includes('late load')) return true;
+    incompleteAssertions.push(description);
+    return false;
+  };
+  const plantedRegression = !planted.kept || fails(planted, 'matched', 'planted team replay');
+  const jointMatchRegression = !!joint && (!joint.kept || fails(joint, 'matched', 'joint witness'));
+  const excludedPairRegression = !!pair && (!(pair.projected && pair.ordered && pair.withoutLink && !pair.kept)
+    || fails(pair, 'excluded', 'pair exclusion'));
+  const projectionRegression = !!projection && (!projection.unlinked || projection.linked
+    || fails(projection, 'excluded', 'projection exclusion'));
+  let excludedSpreadRegression = false;
+  for (const row of exclusions) {
+    if (row.projected || fails(row, 'excluded', `marginal exclusion ${JSON.stringify(row.changes)}`)) excludedSpreadRegression = true;
+  }
+  return { plantedRegression, jointMatchRegression, excludedPairRegression, projectionRegression, excludedSpreadRegression, incompleteAssertions };
+}
+
 export async function* oracleCases({ only = null, audit = false, verifyPruning = false } = {}) {
   simulatorAuditIdentity();
   for (const fixture of audit ? [...fixtures, ...fixtures.audit] : fixtures) {
@@ -2014,7 +2042,6 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
       };
     });
     const sweep = auditSlice && checkAuditSlice(base, auditSlice, probe);
-    const projectionRegression = !!projection && (!projection.unlinked || projection.linked || projection.oracle !== 'excluded');
     let cutoffRegression = false;
     if (cutoffLink) {
       // Keep the same Pokémon and HP token while changing the effect on the
@@ -2037,15 +2064,13 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
       }
     }
     const pair = excludedPair && played.find(probe => probe.changes === excludedPair);
-    const excludedPairRegression = !!pair && !(pair.projected && pair.ordered && pair.withoutLink && !pair.kept && pair.oracle === 'excluded');
-    const excludedSpreadRegression = exclusions.some(row => row.projected || row.oracle !== 'excluded');
-    const jointMatchRegression = !!jointMatch && (played[1].oracle !== 'matched' || !played[1].kept);
+    const regressions = fixtureRegressions({ planted: played[0], joint: jointMatch && played[1], pair, projection, exclusions });
     yield {
       id, channel, known, inferenceCpuMs, complete: inf.complete, stop: inf.stop, work: inf.work, played,
       projection, exclusions, audit: sweep, ...(verifyPruning ? { parity } : {}),
       choiceVerification, lateLoads: [...cache.values()].reduce((sum, result) => sum + result.lateLoads, 0),
       parityVerification: summarizeParityVerification([...cache.values()].map(result => result.parityVerification)),
-      projectionRegression, jointMatchRegression, cutoffRegression, excludedPairRegression, excludedSpreadRegression,
+      ...regressions, cutoffRegression,
       pokemon: inf.pokemon.filter(p => p.seen).map(({ id, species, spreads }) => ({ id, species, spreads })),
     };
   }
@@ -2143,7 +2168,12 @@ async function probeFuzzFixture(fixture) {
   simulatorAuditIdentity();
   const { teams, names, formatid, known, channel } = fixture;
   const packed = teams.map(team => Teams.pack(team));
-  const observed = play(fixture, packed);
+  const counts = { matched: 0, rejected: 0, falsePositive: 0, soundnessFailure: 0, unresolved: 0 };
+  let lateLoads = 0;
+  const observed = watchSimulatorLoads(() => play(fixture, packed), () => { lateLoads++; });
+  if (lateLoads) {
+    return { counts, runs: 0, lateLoads, findings: [], reasons: ['late load'], parityVerification: lateLoadParity() };
+  }
   if (!observed) throw new Error(`${fixture.id}: the recorded choices do not replay`);
   const base = new Map(teams.flatMap((team, s) => team.map((set, i) => [
     `p${s + 1}:${i}`, { ...fullEvs(set.evs), nature: set.nature },
@@ -2158,12 +2188,10 @@ async function probeFuzzFixture(fixture) {
   const parityChecks = [];
   const inputLog = fixtureInputLog(fixture, packed);
   const seen = new Set();
-  const counts = { matched: 0, rejected: 0, falsePositive: 0, soundnessFailure: 0, unresolved: 0 };
   const reasons = new Set();
   const findings = new Map();
   const searchWork = Object.fromEntries(searchWorkFields.map(field => [field, 0]));
   let runs = 0;
-  let lateLoads = 0;
   for (const candidate of fixture.candidates || fuzzCandidates(base, inf)) {
     const changes = {};
     for (const pid of Object.keys(candidate).sort()) {
@@ -2186,14 +2214,15 @@ async function probeFuzzFixture(fixture) {
     const candidateTeams = teams.map((team, s) => Teams.pack(team.map((set, i) => ({ ...set, evs: spreads.get(`p${s + 1}:${i}`) }))));
     const direct = await replayWithLoadCheck(() => play(fixture, candidateTeams), got => !fuzzDivergence(observed, got));
     const diff = fuzzDivergence(observed, direct.output);
-    lateLoads += direct.lateLoads;
-    let parity = direct.lateLoads ? lateLoadParity() : undefined;
     let result;
-    if (direct.matched) result = { oracle: 'matched', runs: 1 };
-    else {
-      const search = replayOracle(inputLog, candidateTeams, observed, channel, fixture.drawLimit ?? 512);
+    if (direct.matched) {
+      lateLoads += direct.lateLoads;
+      if (direct.lateLoads) parityChecks.push(lateLoadParity());
+      result = { oracle: 'matched', runs: 1 };
+    } else {
+      const search = replayOracle(inputLog, candidateTeams, observed, channel, fixture.drawLimit ?? 512, { priorLoads: direct.lateLoads });
       lateLoads += search.lateLoads;
-      parity ??= search.parityVerification;
+      if (search.parityVerification) parityChecks.push(search.parityVerification);
       for (const field of searchWorkFields) searchWork[field] += search[field] || 0;
       if (search.choiceVerification) {
         const { version, requests, reasons } = search.choiceVerification;
@@ -2204,15 +2233,10 @@ async function probeFuzzFixture(fixture) {
         runs: search.runs,
         reasons: search.reasons,
       };
-      if (result.oracle !== 'matched' && direct.lateLoads) {
-        result.oracle = 'unresolved';
-        result.reasons = [...new Set(['late load', ...(result.reasons || [])])];
-      }
       if (result.oracle !== 'matched' && kept && !inf.complete) {
         result = { ...result, oracle: 'unresolved', reasons: [...(result.reasons || []), 'inference incomplete'] };
       }
     }
-    if (parity) parityChecks.push(parity);
     runs += result.runs;
     if (result.oracle === 'unresolved') {
       counts.unresolved++;
@@ -2234,9 +2258,7 @@ async function probeFuzzFixture(fixture) {
   };
 }
 
-// Retain the recorded preview and any replacement requests. Only a prefix
-// ending at a whole turn is considered during reduction.
-export async function fuzzOracleBattle(id, played, views) {
+function prepareFuzzBattle(id, played) {
   const playerLines = played.inputLog.filter(line => /^>player p[12] /.test(line));
   const players = playerLines.map(line => JSON.parse(line.slice(line.indexOf('{'))));
   const teams = players.map(player => Teams.unpack(player.team));
@@ -2255,7 +2277,22 @@ export async function fuzzOracleBattle(id, played, views) {
   const battle = { id, formatid: start.formatid, seed: start.seed, names: players.map(p => p.name), teams, preview: choicesByTurn.get(0)?.[0] };
   const original = { ...battle, turns: prefixes.flat() };
   const reproduced = play({ ...original, channel: 1 }, players.map(p => p.team));
-  if (!reproduced || firstFuzzDivergence(battleLines(played.ch1), reproduced)) throw new Error(`${id}: the fuzz choices do not replay`);
+  const matches = reproduced && !firstFuzzDivergence(battleLines(played.ch1), reproduced);
+  return { original, prefixes, matches };
+}
+
+// Retain the recorded preview and any replacement requests. Only a prefix
+// ending at a whole turn is considered during reduction.
+export async function fuzzOracleBattle(id, generate, views) {
+  simulatorAuditIdentity();
+  let lateLoads = 0;
+  const setup = await watchSimulatorLoads(async () => {
+    const played = await generate();
+    if (!lateLoads) return prepareFuzzBattle(id, played);
+  }, () => { lateLoads++; });
+  if (lateLoads) return { byView: {}, lateLoads, parityVerification: lateLoadParity() };
+  const { original, prefixes, matches } = setup;
+  if (!matches) throw new Error(`${id}: the fuzz choices do not replay`);
   const result = {};
   for (const [view, { channel, infer }] of Object.entries(views)) {
     const fixture = { ...original, channel, known: [!infer.includes('p1'), !infer.includes('p2')] };
@@ -2283,7 +2320,7 @@ export async function fuzzOracleBattle(id, played, views) {
     }
     result[view] = row;
   }
-  return result;
+  return { byView: result, lateLoads };
 }
 
 export async function* fuzzOracleFixtures(only) {

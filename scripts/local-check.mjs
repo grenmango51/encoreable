@@ -669,6 +669,7 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   console.log('PASS: both oracle searches keep choice alternatives ahead of sibling dice.');
   checkOracleReferenceText();
   console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
+  execFileSync(process.execPath, ['--experimental-test-module-mocks', '--test', path.join(__dirname, 'lib/check-oracle-cli.mjs')], { stdio: 'inherit' });
   if (process.platform !== 'win32') {
     execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
   }
