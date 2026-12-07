@@ -1003,6 +1003,7 @@ const QUEUE_POLL_MS = 2_000;
 const WORKER_START_MS = 15_000;
 // A severed SSH connection may not deliver EOF promptly.
 const BACKGROUND_LEASE_MS = 4 * QUEUE_POLL_MS;
+const WORKER_DRAIN_MS = BACKGROUND_LEASE_MS + 2 * QUEUE_POLL_MS;
 // A dispatcher with no run and no machine left this long ends.
 const QUEUE_IDLE_MS = 600_000;
 // Machines serving at once per host: one winding down, one starting.
@@ -1398,6 +1399,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
   const ready = R => prepared.get(R.commit) === 'ready';
   // The first run with a case left whose commit is ready: what free threads take.
   const foreground = () => [...runs.values()].some(R => !R.background);
+  const scoreWaiting = () => [...runs.values()].some(R => !R.background && R.queue.length);
   const first = (background) => [...runs.values()].find(R => R.background === background && R.queue.length && ready(R)) || null;
   const straggler = (s) => {
     let best = null;
@@ -1425,7 +1427,6 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     s.send(R.background ? { at: k, command: c.command } : { at: k, ...R.job, id: c.id, view: c.view });
   };
   const dispatch = () => {
-    const score = foreground();
     const quickest = live().filter(s => !s.background && s.hello);
     const fastest = Math.min(...quickest.map(s => s.hello.pace));
     for (let j = wants.length; j--;) if (wants[j].ended || wants[j].closing) wants.splice(j, 1);
@@ -1434,8 +1435,8 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       let k = 0;
       for (let j = 1; j < wants.length; j++) if (wants[j].held.size < wants[k].held.size) k = j;
       const [s] = wants.splice(k, 1);
-      if (s.background && score) continue;
       if (s.retired) { s.send(null); continue; }
+      if (s.background && scoreWaiting()) { parked.push(s); continue; }
       const F = first(s.background);
       if (F && F.commit === s.commit) {
         const fits = (at) => {
@@ -1525,7 +1526,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
         wants.push(s);
       } else if (msg.back) {
         // A machine leaving (its user is back) is asked for nothing more.
-        if (background && msg.back === 'leave') s.closing = true;
+        if (background && msg.back === 'leave') closeSession(s, 'background host in use');
         if (s.held.delete(msg.at)) {
           const c = cases.get(msg.at);
           cases.delete(msg.at);
@@ -1542,7 +1543,12 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     child.on('close', (code) => {
       children.delete(child);
       s.ended = true;
-      if (!s.closing && (!s.hello || code !== 0)) {
+      if (s.drainTimedOut) {
+        for (const lane of [false, true]) {
+          const entry = machine(host, lane);
+          entry.next = Math.max(entry.next, Date.now() + RETRY_MS);
+        }
+      } else if (!s.closing && (!s.hello || code !== 0)) {
         m.next = Date.now() + (m.wrong ? RETRY_MOST_MS : m.delay);
         m.delay = Math.min(RETRY_MOST_MS, m.delay * 2);
       } else m.next = Date.now();
@@ -1574,13 +1580,14 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
   };
   const closeSession = (s, why) => {
     s.closing = true;
+    s.closingUntil = Date.now() + WORKER_DRAIN_MS;
     console.error(`[${s.host} ${s.commit}] ${why}: stopping ${s.background ? `background session with ${s.held.size} unit(s)` : 'it'}`);
     s.child.stdin.end();
   };
-  const canStart = (host, R) => {
+  const canStart = (host, R, preempt = false) => {
     const m = machine(host, R.background);
     const onHost = live().filter(s => s.host === host);
-    const conflicts = R.background ? onHost.length > 0 : onHost.some(s => s.background);
+    const conflicts = R.background ? onHost.length > 0 : onHost.some(s => s.background && (!preempt || s.drainTimedOut));
     const mine = onHost.filter(s => s.background === R.background);
     return Date.now() >= m.next && !conflicts &&
       mine.length < SESSIONS_PER_HOST && !mine.some(s => s.commit === R.commit);
@@ -1589,6 +1596,16 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     const now = Date.now();
     return live().filter(s => !s.closing && !s.retired && s.commit === R.commit &&
       s.background === R.background && s.startingUntil > now).length;
+  };
+  const reclaim = (R, hosts, needed, why) => {
+    const workers = live().filter(s => s.background && hosts.includes(s.host) && canStart(s.host, R, true));
+    needed -= workers.filter(s => s.closing).length;
+    for (const s of workers) {
+      if (needed <= 0) break;
+      if (s.closing) continue;
+      closeSession(s, why);
+      needed--;
+    }
   };
   let idleSince = Date.now();
   let upAt = Date.now();
@@ -1609,18 +1626,27 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       }
     }
     const score = foreground();
-    if (score) {
-      for (const R of runs.values()) if (!R.background) prepareCommit(R.commit);
-    } else {
+    for (const R of runs.values()) if (!R.background) prepareCommit(R.commit);
+    if (!scoreWaiting()) {
       const B = [...runs.values()].find(R => R.background && R.queue.length);
       if (B) prepareCommit(B.commit);
     }
-    const F = first(!score);
+    const F = first(true);
     // A machine serving a commit no run needs any longer is stopped: its
     // threads may never ask again (a machine its user took back, a case of a
     // cancelled run), and it holds one of its host's slots and keeps this
     // dispatcher from ending.
     for (const s of live()) {
+      if (s.closing) {
+        if (Date.now() >= s.closingUntil && !s.child.killed) {
+          console.error(`[${s.host} ${s.commit}] worker drain timed out`);
+          s.drainTimedOut = true;
+          // Keep the host reserved through close. The remote host lock,
+          // inherited by the jobs, also covers a severed SSH transport.
+          s.child.kill('SIGKILL');
+        }
+        continue;
+      }
       if (s.startingUntil && s.startingUntil <= Date.now()) {
         if (!s.child.killed) {
           console.error(`[${s.host} ${s.commit}] worker startup timed out`);
@@ -1628,8 +1654,6 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
         }
         continue;
       }
-      if (s.closing) continue;
-      if (s.background && score) { closeSession(s, 'foreground work arrived'); continue; }
       if (s.background && F && s.commit !== F.commit && !s.held.size) {
         closeSession(s, 'background commit changed');
         continue;
@@ -1654,7 +1678,9 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     // Give existing workers the available cases before opening connections.
     // At most one new machine per still-waiting case, including starts in flight.
     dispatch();
-    const next = first(!score);
+    const next = first(false);
+    const hosts = [...wanted];
+    let retryWaiting = false;
     if (next) {
       let needed = next.queue.length - starting(next);
       for (const host of wanted) {
@@ -1663,16 +1689,44 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
         start(host, next);
         needed--;
       }
+      if (needed > 0) reclaim(next, hosts, needed, 'foreground work arrived');
     } else if (score) {
       // A small run may have no idle worker for a warranted straggler copy.
       // Open one connection at a time for such copies on each commit.
       for (const R of runs.values()) {
-        if (R.background || !R.running.size || starting(R)) continue;
-        for (const host of wanted) {
-          if (!canStart(host, R) || !straggler({ host, commit: R.commit })) continue;
-          start(host, R);
-          break;
+        if (R.background || !R.running.size) continue;
+        const eligible = hosts.filter(host => canStart(host, R, true) && straggler({ host, commit: R.commit }));
+        if (!eligible.length) continue;
+        retryWaiting = true;
+        if (starting(R)) continue;
+        const free = eligible.find(host => canStart(host, R));
+        if (free) {
+          start(free, R);
+          continue;
         }
+        reclaim(R, eligible, 1, 'foreground copy due');
+      }
+    }
+    const audit = scoreWaiting() || retryWaiting ? null : first(true);
+    if (audit) {
+      const parked = hosts.map(host => live().filter(s => s.host === host)).filter(onHost =>
+        onHost.length && Date.now() >= machine(onHost[0].host, true).next &&
+        onHost.every(s => !s.background && !s.startingUntil && !s.drainTimedOut && !s.held.size));
+      let needed = audit.queue.length - starting(audit) - parked.filter(onHost => onHost.every(s => s.closing)).length;
+      for (const host of wanted) {
+        if (needed <= 0) break;
+        if (!canStart(host, audit)) continue;
+        start(host, audit);
+        needed--;
+      }
+      // Parked score workers retain their host for possible later copies.
+      // Release one only when an audit has demand and the host holds no cases.
+      for (const onHost of parked) {
+        if (needed <= 0) break;
+        const open = onHost.filter(s => !s.closing);
+        if (!open.length) continue;
+        for (const s of open) closeSession(s, 'idle foreground host available to background');
+        needed--;
       }
     }
     if (live().some(s => !s.background && s.hello && !s.startingUntil && !s.closing) || !score) upAt = Date.now();
