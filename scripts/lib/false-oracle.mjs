@@ -564,6 +564,7 @@ function replayLegacy({ start, commands }, observed, channel, nodeLimit) {
 
 const afterAction = Symbol('after simulator action');
 const unrestorable = Symbol('unrestorable battle state');
+const unknownState = 'unrestorable battle state';
 const { turnLoop, commitChoices } = Battle.prototype;
 // The continuation below uses the loop's two log writes on entry and
 // commitChoices' sendUpdates on return. A changed simulator uses command
@@ -627,7 +628,7 @@ function saveSearchState(battle) {
     });
     return serialize({ state, requests, teams, deserialized: battle.deserialized });
   } catch {
-    throw unrestorable;
+    return null;
   }
 }
 
@@ -784,7 +785,7 @@ function snapshotSearch({
       if (witness) throw unrestorable;
       if (error === diverged) return { keys };
       if (error instanceof NeedChoice || error instanceof NeedDraw) {
-        if (!point?.state && point?.cursor.index !== 0) throw unrestorable;
+        if (!point?.state) return { keys, reason: unknownState };
         return { point, fork: error, keys };
       }
       if (error instanceof AmbiguousChoices) {
@@ -798,6 +799,7 @@ function snapshotSearch({
       }
       if (error === unsupported) return { keys, reason: 'unsupported draw' };
       if (error === unknownChoice) return { keys, reason: unknownChoice };
+      if (error === unrestorable) return { keys, reason: unknownState };
       throw error;
     } finally {
       battle?.destroy();
@@ -812,10 +814,15 @@ function snapshotSearch({
       const witness = [];
       for (let entry = trace; entry; entry = entry.previous) witness.push(entry);
       // Check the concrete witness on a fresh simulator without checkpointing.
-      walk(root, witness.reverse());
-      return { ...work(), matched: true };
-    }
-    if (fork instanceof NeedDraw) {
+      try {
+        walk(root, witness.reverse());
+        return { ...work(), matched: true };
+      } catch (error) {
+        if (error !== unrestorable) throw error;
+        incomplete++;
+        unknown.add(unknownState);
+      }
+    } else if (fork instanceof NeedDraw) {
       drawForks++;
       stack.push({ point, keys, incomplete, options: drawOptions(fork), kind: 'draw' });
     } else if (fork instanceof NeedChoice) {
@@ -876,34 +883,28 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     if (!divergence || index > divergence.index) divergence = { index, expected: observed[index] ?? null, actual: actual ?? null };
   };
   let result;
-  try {
-    const { matched, limited, reasons = [], ...work } = snapshotSearch({
-      initial(setupPrng) {
-        const battle = createBattle({ start, seed: start.seed }, [], { setupPrng });
-        checkReplayFormat(battle);
-        return battle;
-      },
-      length: commands.length,
-      step: (battle, cursor, prefer, choose) => replayCommand(battle, commands[cursor.index], cursor, prefer, choose, observed, channel),
-      finish(battle) {
-        const got = channelLines(battle.log, channel);
-        const diff = firstDivergence(observed, got);
-        if (!diff) return true;
-        if (!battle.ended && got.length <= observed.length) throw unknownChoice;
-        recordMismatch(diff.index, diff.actual);
-        return false;
-      },
-      seed: start.seed, observed, channel, recordMismatch, limit: nodeLimit, preferDraws: true, recordedFirst: true,
-    });
-    if (limited) reasons.push('node limit');
-    if (matched) result = { verdict: 'witness', ...work };
-    else if (reasons.length || !divergence) result = { verdict: 'unresolved', ...work, reasons: reasons.length ? reasons : [unknownChoice] };
-    else result = { verdict: 'excluded', ...work, divergence };
-  } catch (error) {
-    if (error !== unrestorable) throw error;
-    if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') throw new Error('recorded replay: snapshot search could not restore its state');
-    return { ...legacy(), snapshotFallback: true };
-  }
+  const { matched, limited, reasons = [], ...work } = snapshotSearch({
+    initial(setupPrng) {
+      const battle = createBattle({ start, seed: start.seed }, [], { setupPrng });
+      checkReplayFormat(battle);
+      return battle;
+    },
+    length: commands.length,
+    step: (battle, cursor, prefer, choose) => replayCommand(battle, commands[cursor.index], cursor, prefer, choose, observed, channel),
+    finish(battle) {
+      const got = channelLines(battle.log, channel);
+      const diff = firstDivergence(observed, got);
+      if (!diff) return true;
+      if (!battle.ended && got.length <= observed.length) throw unknownChoice;
+      recordMismatch(diff.index, diff.actual);
+      return false;
+    },
+    seed: start.seed, observed, channel, recordMismatch, limit: nodeLimit, preferDraws: true, recordedFirst: true,
+  });
+  if (limited) reasons.push('node limit');
+  if (matched) result = { verdict: 'witness', ...work };
+  else if (reasons.length || !divergence) result = { verdict: 'unresolved', ...work, reasons: reasons.length ? reasons : [unknownChoice] };
+  else result = { verdict: 'excluded', ...work, divergence };
   if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') verifySearch('recorded replay', result, legacy(), 'verdict');
   return result;
 }
@@ -934,40 +935,34 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
   }
   if (choices?.unproved) return checked({ oracle: 'unresolved', runs: 1, reason: choices.unproved });
   const windows = [fixture.preview || preview, ...fixture.turns];
-  try {
-    const { matched, limited, reasons = [], ...work } = snapshotSearch({
-      initial: setupPrng => createBattle(fixture, packedTeams, { setupPrng, proveChoices: !!choices }),
-      length: windows.length * 2,
-      step(battle, { index }) {
-        const s = index % 2;
-        const window = windows[Math.floor(index / 2)];
-        const choice = window[s];
-        if (!s && choices && battle.turn) {
-          if (battle.requestState === 'switch') visibleReplacements(battle, window, id);
-          else visibleChoices(battle, window, id);
-        }
-        const request = battle.sides[s].activeRequest;
-        if (choice === null ? !request?.wait : !request || !battle.choose(`p${s + 1}`, choice)) {
-          if (choices) throw new AmbiguousChoices(`${id}: turn ${battle.turn} cannot replay ${choice}`);
-          throw diverged;
-        }
-      },
-      finish(battle) {
-        const diff = firstDivergence(observed, channelLines(battle.log, channel));
-        if (diff) recordMismatch?.(diff.index, diff.actual);
-        return !diff;
-      },
-      seed: fixture.seed, observed, channel, recordMismatch, limit: limit + 1, maxDraw: limit,
-    });
-    work.runs++;
-    if (matched) result = { oracle: 'matched', ...work };
-    else if (limited || reasons.length) result = { oracle: 'unresolved', ...work, reason: limited ? 'draw limit' : reasons.at(-1) };
-    else result = { oracle: 'excluded', ...work, ...(choices ? { divergence } : {}) };
-  } catch (error) {
-    if (error !== unrestorable) throw error;
-    if (process.env.ENCOREABLE_VERIFY_ORACLE === '1') throw new Error(`${id}: snapshot search could not restore its state`);
-    return { ...legacy(), snapshotFallback: true };
-  }
+  const { matched, limited, reasons = [], ...work } = snapshotSearch({
+    initial: setupPrng => createBattle(fixture, packedTeams, { setupPrng, proveChoices: !!choices }),
+    length: windows.length * 2,
+    step(battle, { index }) {
+      const s = index % 2;
+      const window = windows[Math.floor(index / 2)];
+      const choice = window[s];
+      if (!s && choices && battle.turn) {
+        if (battle.requestState === 'switch') visibleReplacements(battle, window, id);
+        else visibleChoices(battle, window, id);
+      }
+      const request = battle.sides[s].activeRequest;
+      if (choice === null ? !request?.wait : !request || !battle.choose(`p${s + 1}`, choice)) {
+        if (choices) throw new AmbiguousChoices(`${id}: turn ${battle.turn} cannot replay ${choice}`);
+        throw diverged;
+      }
+    },
+    finish(battle) {
+      const diff = firstDivergence(observed, channelLines(battle.log, channel));
+      if (diff) recordMismatch?.(diff.index, diff.actual);
+      return !diff;
+    },
+    seed: fixture.seed, observed, channel, recordMismatch, limit: limit + 1, maxDraw: limit,
+  });
+  work.runs++;
+  if (matched) result = { oracle: 'matched', ...work };
+  else if (limited || reasons.length) result = { oracle: 'unresolved', ...work, reason: limited ? 'draw limit' : reasons.at(-1) };
+  else result = { oracle: 'excluded', ...work, ...(choices ? { divergence } : {}) };
   return checked(result);
 }
 
