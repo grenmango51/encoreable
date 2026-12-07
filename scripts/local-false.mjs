@@ -44,7 +44,8 @@
  * defaults to 1, --node-limit <n> to 512 tree nodes per sample.
  * --out appends one JSON line per sample. --resume reuses the newest row
  * with the current revision, simulator fingerprint, preview mode, verifier settings and node limit.
- * --sample-report uses the newest revision of each sample and pools matching audit identities.
+ * --sample-report pools the newest fingerprinted revision of each sample when
+ * the audit identities match. Rows without a fingerprint are counted separately.
  * --shard i/n partitions sample units. --sample-report reads and pools JSONL.
  *
  * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
@@ -81,7 +82,7 @@ const ROOT = process.cwd();
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const REBUILD_ATTEMPTS = 128;
 // Bump when sampling or verdict search changes which samples can resolve.
-const AUDIT_REVISION = 2;
+const AUDIT_REVISION = 3;
 const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
   'p1@p2': { infer: ['p1'], channel: 2 },
@@ -713,7 +714,7 @@ function readSamples(file) {
       || !Number.isSafeInteger(row.auditRevision) || row.auditRevision < 0
       || (row.auditRevision >= 2 && ((row.simulatorFingerprint !== null
         && (typeof row.simulatorFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(row.simulatorFingerprint)))
-        || !['reviewed', 'full'].includes(row.previewMode)))
+        || !['reviewed', 'full', 'full-after-late-load'].includes(row.previewMode)))
       || !['witness', 'excluded', 'unresolved'].includes(row.verdict)) throw new Error(`${file}: expected a sample record`);
     return row;
   });
@@ -747,12 +748,18 @@ function upper95(excluded, resolved, alpha = 0.05) {
 
 function reportSamples(samples) {
   const rows = new Map();
+  const unknown = { witness: 0, excluded: 0, unresolved: 0 };
   for (const row of samples) {
+    if (!row.simulatorFingerprint) {
+      unknown[row.verdict]++;
+      continue;
+    }
     const key = sampleKey(row);
     const previous = rows.get(key);
     if (!previous || previous.auditRevision < row.auditRevision) rows.set(key, row);
   }
   for (const row of samples) {
+    if (!row.simulatorFingerprint) continue;
     const key = sampleKey(row);
     const previous = rows.get(key);
     if (previous.auditRevision !== row.auditRevision) continue;
@@ -764,7 +771,6 @@ function reportSamples(samples) {
   if (new Set([...rows.values()].map(auditIdentityKey)).size > 1) {
     throw new Error('mixed audit revisions, simulator fingerprints or preview modes');
   }
-  const canBound = !!rows.values().next().value?.simulatorFingerprint;
   const groups = new Map();
   for (const row of rows.values()) {
     const key = `${row.id} ${row.view}`;
@@ -792,7 +798,7 @@ function reportSamples(samples) {
     }
     const resolved = counts.witness + counts.excluded;
     const n = batch.length;
-    const upper = canBound ? upper95(counts.excluded, resolved) : null;
+    const upper = upper95(counts.excluded, resolved);
     console.log(`${name}  ${counts.witness} witnesses, ${counts.excluded} excluded, ${counts.unresolved} unresolved (${percent(counts.unresolved, n)})  `
       + `joint rejection ${rejected}/${proposals} (${percent(rejected, proposals)})  `
       + `excluded among resolved ${percent(counts.excluded, resolved)}, one-sided 95% CP upper ${upper === null ? 'n/a' : percent(Math.ceil(upper * 10_000), 10_000)}  `
@@ -806,9 +812,12 @@ function reportSamples(samples) {
         + `true-dice divergence ${JSON.stringify(row.trueDiceAt)}  changes ${JSON.stringify(row.changes)}`);
     }
   }
-  print('Total', [...rows.values()]);
+  if (rows.size) print('Total', [...rows.values()]);
+  if (unknown.witness || unknown.excluded || unknown.unresolved) {
+    console.log(`Rows without a simulator fingerprint  ${unknown.witness} witnesses, ${unknown.excluded} excluded, ${unknown.unresolved} unresolved`);
+  }
   printChoiceVerification([...rows.values()].map(row => row.choiceVerification));
-  if (canBound && groups.size > 1) {
+  if (groups.size > 1) {
     // Pooled counts weight a case by how many of its samples resolved, so the
     // pooled bound above is descriptive only. The rate averaged over cases and
     // views is bounded by the average of per-case bounds that hold together

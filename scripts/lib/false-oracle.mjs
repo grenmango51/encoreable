@@ -1043,7 +1043,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     const reasons = ['node limit', 'simulator modules changed'];
     const verification = result.choiceVerification;
     return {
-      verdict: 'unresolved', previewMode: 'full', reasons, runs: result.runs,
+      verdict: 'unresolved', previewMode: 'full-after-late-load', reasons, runs: result.runs,
       ...Object.fromEntries(searchWorkFields.map(field => [field, result[field] || 0])),
       ...(verification && { choiceVerification: { ...verification, status: 'incomplete', reasons } }),
     };
@@ -1052,7 +1052,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   const work = Object.fromEntries(['runs', ...searchWorkFields].map(field => [
     field, (result[field] || 0) + (full[field] || 0),
   ]));
-  return { ...full, ...work, previewMode: 'full' };
+  return { ...full, ...work, previewMode: 'full-after-late-load' };
 }
 
 function runReplayOracle(inputLog, packedTeams, observed, channel, nodeLimit, preview) {
