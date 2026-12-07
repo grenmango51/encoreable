@@ -6,25 +6,27 @@
 import { createRequire } from 'module';
 import usage from '../../fixtures/usage-spreads.json' with { type: 'json' };
 
-const { toID } = createRequire(import.meta.url)('pokemon-showdown');
+const { TeamValidator, toID } = createRequire(import.meta.url)('pokemon-showdown');
+const validators = new Map();
 
 export const USAGE_FILE = 'scripts/fixtures/usage-spreads.json';
 export const usageSpreads = () => usage;
 export const CLOSED_USAGE_CUT = 0.01;
 
 /** Use the latest eligible month, preferring the battle's regulation when dated. */
-export function closedUsageFor(formatid, battleDate) {
+export function closedUsageFor(battleFormat, battleDate, usageFormat = battleFormat) {
   const history = usage.history || [];
   const regulation = format => format.replace(/bo3$/, '');
   const isBo3 = format => format.endsWith('bo3');
   const month = battleDate?.slice(0, 7);
   const eligible = month ? history.filter(row => row.month <= month) : history;
-  const matching = month && eligible.find(row => regulation(row.format) === regulation(formatid));
+  const matching = month && eligible.find(row => regulation(row.format) === regulation(usageFormat));
   const when = matching?.month || eligible[0]?.month;
   const rows = eligible.filter(row => row.month === when);
-  const sameReg = matching ? rows.filter(row => regulation(row.format) === regulation(formatid)) : rows;
-  return sameReg.find(row => row.format === formatid)
-    || sameReg.find(row => isBo3(row.format) === isBo3(formatid)) || sameReg[0];
+  const sameReg = matching ? rows.filter(row => regulation(row.format) === regulation(usageFormat)) : rows;
+  const snapshot = sameReg.find(row => row.format === usageFormat)
+    || sameReg.find(row => isBo3(row.format) === isBo3(usageFormat)) || sameReg[0];
+  return snapshot && { ...snapshot, battleFormat, formatFallback: snapshot.format !== usageFormat };
 }
 
 /** The species a set is counted under: a Mega forme by the species it evolves from. */
@@ -39,13 +41,32 @@ export function closedUsageShares(snapshot, dex, set, field) {
   return bySpecies?.[broughtSpecies(dex, set.species)];
 }
 
+function allowsEquipment(format, set, field, id) {
+  if (!validators.has(format)) validators.set(format, TeamValidator.get(format));
+  const validator = validators.get(format);
+  const { dex, ruleTable } = validator;
+  const species = dex.species.get(broughtSpecies(dex, set.species));
+  const candidate = { name: species.name, species: species.name, [field]: id };
+  if (field === 'item') {
+    const item = dex.items.get(id);
+    return (!id || item.exists) && !validator.checkItem(candidate, item, {});
+  }
+  const ability = dex.abilities.get(id);
+  return ability.exists && (!ruleTable.has('obtainableabilities') || Object.values(species.abilities).some(name => toID(name) === id))
+    && !validator.checkAbility(candidate, ability, {});
+}
+
 /** Whether the usage prior permits a value. The log and format decide legality. */
 export function withinUsageCut(snapshot, dex, set, field, value) {
   if (set.boxes?.[field] !== 'assumed') return true;
   const id = toID(value);
   if (field === 'item' && set.boxes.assumedItem && id === toID(set.boxes.assumedItem)) return true;
   const shares = closedUsageShares(snapshot, dex, set, field);
-  return !shares || (shares[id] ?? 0) >= CLOSED_USAGE_CUT;
+  if (!shares || (shares[id] ?? 0) >= CLOSED_USAGE_CUT) return true;
+  // A format that could not observe this item or ability supplies no usage evidence for it.
+  return Boolean(snapshot.formatFallback
+    && allowsEquipment(snapshot.battleFormat, set, field, id)
+    && !allowsEquipment(snapshot.format, set, field, id));
 }
 
 /**

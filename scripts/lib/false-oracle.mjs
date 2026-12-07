@@ -1438,6 +1438,7 @@ export async function* closedOracleCases({ only, views, audit }) {
       const result = {
         id, view, inferenceMs, complete: inf.complete, stop: inf.stop, checked: 0, runs: 0, matched: 0, rejected: 0,
         soundnessErrors: [], falsePositives: [], unresolved: [], choiceVerification,
+        usageMonth: usage?.month ?? null, usageFormat: usage?.format ?? null, usageFormatFallback: usage?.formatFallback ?? false,
         outsideUsageCut: outsideOf(teams[unknown]), outsideUsageLosses: [],
       };
       const seen = new Set();

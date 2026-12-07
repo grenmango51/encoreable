@@ -654,7 +654,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
-  const usage = channel === 1 || channel === 2 ? closedUsageFor(options.usageFormat || formatid, options.battleDate) : null;
+  const usage = channel === 1 || channel === 2 ? closedUsageFor(formatid, options.battleDate, options.usageFormat) : null;
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
   const { items: allItems, validator, itemClause } = formatItems(formatid);
@@ -739,6 +739,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const runHypothesis = async (candSets, extra = {}) => {
     const sig = `${setsSig(candSets)}${extra.noRestarts === false ? '|full' : ''}`;
     if (cache.has(sig)) return cache.get(sig);
+    options.onProgress?.(`closed equipment: ${sig}`);
     const freshSpend = { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() };
     const res = absorb(await inferSpreads({
       ...options,
@@ -755,6 +756,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       ruled.get(`${out.side}:${out.index}`)?.add(toID(out.ability));
       res.ruledOutAbility = out;
     }
+    const diff = res.built.report.diffs[0];
+    options.onProgress?.(`closed equipment result: ${res.complete ? 'rebuilt' : `turn ${diff?.turn ?? '?'} at line ${diff?.index ?? '?'} (${res.stop})`}`);
     cache.set(sig, res);
     return res;
   };

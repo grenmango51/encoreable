@@ -344,8 +344,12 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     base.battle = crypto.createHash('sha256').update(battleLines(replayed.omniscient).join('\n')).digest('hex').slice(0, 16);
     const start = inputLog.find(l => l.startsWith('>start '));
     const formatid = JSON.parse(start.slice(start.indexOf('{'))).formatid;
-    const snapshot = closed ? closedUsageFor(usageFormat || formatid, battleDate) : null;
-    if (closed) Object.assign(base, { usageMonth: snapshot?.month ?? null, usageFormat: snapshot?.format ?? null });
+    const snapshot = closed ? closedUsageFor(formatid, battleDate, usageFormat) : null;
+    if (closed) Object.assign(base, {
+      usageMonth: snapshot?.month ?? null,
+      usageFormat: snapshot?.format ?? null,
+      usageFormatFallback: snapshot?.formatFallback ?? false,
+    });
     const players = [];
     for (const line of inputLog) {
       const m = /^>player (p[12]) /.exec(line);

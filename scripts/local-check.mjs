@@ -401,7 +401,15 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   assert(!withinUsageCut(usage, dex, assumed, 'item', 'Choice Scarf'));
   assert(withinUsageCut(usage, dex, { ...assumed, boxes: { item: 'read' } }, 'item', 'Choice Scarf'));
   assert(withinUsageCut(usage, dex, { ...assumed, species: 'Regidrago' }, 'item', 'Choice Scarf'));
-  console.log('PASS: closed usage respects the battle date, inclusive cutoff, and log evidence.');
+  const fallback = closedUsageFor(format.id, '2026-11-30');
+  assert(fallback?.formatFallback);
+  assert(withinUsageCut(fallback, dex, assumed, 'item', 'Choice Specs'));
+  assert(!withinUsageCut(fallback, dex, assumed, 'item', 'Oran Berry'));
+  const beforeAbility = {
+    ...fallback, format: `${format.id}@@@-Good as Gold`, abilities: { Gholdengo: {} },
+  };
+  assert(withinUsageCut(beforeAbility, dex, { ...assumed, boxes: { ability: 'assumed' } }, 'ability', 'Good as Gold'));
+  console.log('PASS: closed usage respects the cutoff, log evidence, date, and source format legality.');
   checkStarCutoffs();
   await checkUnshownMoveCategory(dex, format.id);
   checkOracleRestore();

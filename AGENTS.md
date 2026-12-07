@@ -63,7 +63,8 @@ next ones; Gen 9 VGC is not planned).
   Every tier grades closed team sheets too (the battles `benchmark.js` marks `closed`, from each
   player's screen; the quick slice one case of them). Closed views keep every revealed item and
   ability and try unshown ones with at least 1% species usage, or all legal ones when usage is
-  unavailable. Dated battles use the latest data at or before their month, preferring their
+  unavailable. A snapshot from another format supplies no usage for equipment its validator
+  disallows. Dated battles use the latest data at or before their month, preferring their
   regulation. Undated battles use the latest month. The search runs under one set at a time.
   The final reading unions each hit's damage and each speed across the candidates and leaves
   other questions open when an alternative changes their answer. The grade counts real sets
