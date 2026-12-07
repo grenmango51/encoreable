@@ -58,7 +58,8 @@ import {
   FLAT, KEY_DEF, KEY_HP, KEY_SPD, aliveOf, cloneKnowledge, containsSpread, fullEvs, maskKeys, spreadAt, spreadsLeft,
 } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
-import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
+import { mimicRecipe, playMimic } from './lib/mimic.mjs';
+import { usageSpreads } from './lib/inference/usage.mjs';
 import { closedOracleCases, oracleCases, ordersAllow, replayOracle } from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
@@ -722,6 +723,7 @@ if (flag('sample-report')) {
     console.log(`${row.id} ${row.view}: ${checked} teams, ${runs} runs, ${matched} matches kept, ${rejected} rejected, `
       + `${soundnessErrors.length} soundness failures, ${falsePositives.length} false positives, ${unresolved.length} unresolved, `
       + `${seconds.toFixed(2)} s (inference ${(inferenceMs / 1000).toFixed(2)} s)`);
+    if (row.outsideUsageCut.length) console.log(`  outside usage cut: ${row.outsideUsageCut.join(', ')} (truth), ${row.outsideUsageLosses.length} matches dropped`);
     if (!row.complete) console.log(`  inference stopped at ${row.stop}`);
     for (const probe of soundnessErrors) console.error(`  SOUNDNESS FAILURE ${JSON.stringify(probe)}`);
     const counts = new Map();

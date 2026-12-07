@@ -38,7 +38,8 @@ import path from 'path';
 import zlib from 'zlib';
 import { createRequire } from 'module';
 
-import { MIMIC_DIR, USAGE_FILE, mimicRecipe, playMimic } from './lib/mimic.mjs';
+import { MIMIC_DIR, mimicRecipe, playMimic } from './lib/mimic.mjs';
+import { USAGE_FILE, broughtSpecies, usageSpreads } from './lib/inference/usage.mjs';
 import { loadSource } from './lib/replay-source.mjs';
 
 const require = createRequire(import.meta.url);
@@ -53,8 +54,8 @@ const FORMATS = [
   'gen9championsvgc2026regmdbo3', 'gen9championsvgc2026regmd',
   'gen9championsvgc2026regmcbo3', 'gen9championsvgc2026regmc',
 ];
-// Smogon's stats for a month come out after it ends: Reg M-D has none before January 2027.
-const USAGE_FORMAT = 'gen9championsvgc2026regmcbo3';
+const USAGE_FORMATS = [...FORMATS, 'gen9championsvgc2026regmbbo3', 'gen9championsvgc2026regmb',
+  'gen9championsvgc2026regmabo3', 'gen9championsvgc2026regma'];
 const PICK_FORMAT = 'gen9championsvgc2026regmdbo3';
 // Per species, the spreads kept: the most run first, until they cover this
 // share of the species' teams, at most `USAGE_MAX` of them.
@@ -193,17 +194,26 @@ async function crawl({ out, formats, days, delay }) {
 
 // ------------------------------------------------------------------ usage
 
-async function usage(month) {
-  const url = `${STATS}/${month}/chaos/${USAGE_FORMAT}-0.json`;
-  const data = await getJson(url);
-  if (!data) throw new Error(`${url}: not found`);
+function usageSnapshot(month, format, url, data) {
   const dex = Dex.forFormat('gen9championsvgc2026regmd');
   const merged = new Map();
+  const items = new Map();
+  const abilities = new Map();
+  const addCounts = (table, species, counts) => {
+    const into = table.get(species) || new Map();
+    for (const [id, weight] of Object.entries(counts || {})) {
+      if (weight > 0) into.set(id, (into.get(id) || 0) + weight);
+    }
+    if (into.size) table.set(species, into);
+  };
   for (const [name, entry] of Object.entries(data.data)) {
     const species = dex.species.get(name);
     if (!species.exists) continue;
     // Smogon counts a Mega by its Mega forme; a team brings the species it evolves from.
-    const brought = species.battleOnly ? (Array.isArray(species.battleOnly) ? species.battleOnly[0] : species.battleOnly) : species.name;
+    const brought = broughtSpecies(dex, species.name);
+    addCounts(items, brought, entry.Items);
+    // Smogon records the transformed ability for battle-only formes.
+    if (brought === species.name) addCounts(abilities, brought, entry.Abilities);
     const into = merged.get(brought) || new Map();
     for (const [key, weight] of Object.entries(entry.Spreads || {})) {
       const [nature, sp] = key.split(':');
@@ -229,9 +239,40 @@ async function usage(month) {
     }
     if (kept.length) spreads[species] = kept;
   }
-  const fixture = { source: url, battles: data.info['number of battles'], spreads };
-  fs.writeFileSync(path.join(ROOT, USAGE_FILE), `${JSON.stringify(fixture).replace(/\],"/g, '],\n"')}\n`);
-  console.log(`${USAGE_FILE}: ${Object.keys(spreads).length} species from ${fixture.battles} battles (${url})`);
+  const shares = (table, key = id => id) => Object.fromEntries([...table].sort(([a], [b]) => a.localeCompare(b)).map(([species, counts]) => {
+    const total = [...counts.values()].reduce((sum, weight) => sum + weight, 0);
+    return [species, Object.fromEntries([...counts].sort(([a], [b]) => a.localeCompare(b)).map(([id, weight]) => [key(id), weight / total]))];
+  }));
+  return {
+    month, format, source: url, battles: data.info['number of battles'], spreads,
+    items: shares(items, id => id === 'nothing' ? '' : id), abilities: shares(abilities),
+  };
+}
+
+async function usage(month) {
+  const snapshots = new Map((usageSpreads().history || []).map(row => [row.source, row]));
+  const spreadsBySource = new Map([[usageSpreads().source, usageSpreads().spreads]]);
+  for (const at of month.split(',')) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(at)) throw new Error(`invalid usage month: ${at}`);
+    const found = await Promise.all(USAGE_FORMATS.map(async format => {
+      const url = `${STATS}/${at}/chaos/${format}-0.json`;
+      const data = await getJson(url);
+      return data ? usageSnapshot(at, format, url, data) : null;
+    }));
+    if (!found.some(Boolean)) throw new Error(`no Champions VGC stats for ${at}`);
+    for (const row of found.filter(Boolean)) {
+      const { spreads, ...snapshot } = row;
+      snapshots.set(row.source, snapshot);
+      spreadsBySource.set(row.source, spreads);
+    }
+  }
+  const history = [...snapshots.values()].sort((a, b) => b.month.localeCompare(a.month)
+    || USAGE_FORMATS.indexOf(a.format) - USAGE_FORMATS.indexOf(b.format));
+  const { source, battles } = history[0];
+  const spreads = spreadsBySource.get(source);
+  const fixture = { source, battles, spreads, history };
+  fs.writeFileSync(path.join(ROOT, USAGE_FILE), `${JSON.stringify(fixture).replace(/(\]|}),"/g, '$1,\n"')}\n`);
+  console.log(`${USAGE_FILE}: ${history.length} month/format snapshots, latest spread data from ${battles} battles (${source})`);
 }
 
 // ------------------------------------------------------------------ pick

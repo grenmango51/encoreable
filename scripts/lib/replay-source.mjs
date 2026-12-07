@@ -927,9 +927,18 @@ export function unreplayableChoices(inputLog, dex) {
   return [...found];
 }
 
+/** Time the battle started, falling back to the date saved with the replay. */
+export function battleDateOf(log, fallback) {
+  const lines = Array.isArray(log) ? log : String(log || '').split('\n');
+  const first = lines.find(line => /^\|t:\|[1-9]\d{8,}$/.test(line));
+  const raw = first ? Number(first.slice(4)) : fallback;
+  const date = new Date(typeof raw === 'number' ? raw * 1000 : raw);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
 /**
- * Normalise any source into `{ kind, formatid, players, packedTeams, lines,
- * inputLog, seed }`.
+ * Normalise any source into `{ kind, formatid, battleDate, players,
+ * packedTeams, lines, inputLog, seed }`.
  *
  * `lines` is the observed protocol log, exactly as watched - no filtering, so
  * the caller can decide what noise means.
@@ -947,6 +956,7 @@ export function loadSource(file) {
       kind: 'recording',
       file,
       formatid: options.formatid || toID(data.format || ''),
+      battleDate: /(?:^|[\\/])scripted[\\/]/.test(file) ? null : battleDateOf(data.log, data.timestamp),
       players: players.map(p => p.name),
       packedTeams: players.map(p => p.team),
       sheets: sheetsFromLog(data.log || []),
@@ -961,10 +971,14 @@ export function loadSource(file) {
     const lines = link
       ? String(link.log || '').split('\n').map(line => line.replace(/\r$/, ''))
       : logFromReplayHtml(raw);
+    const formatid = formatFromTier(lines);
+    const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
     return {
       kind: 'replay',
       file,
-      formatid: formatFromTier(lines),
+      formatid,
+      usageFormat: link?.formatid || (bo3 ? `${formatid}bo3` : formatid),
+      battleDate: battleDateOf(lines, link?.uploadtime),
       players: playersFromLog(lines),
       packedTeams: [null, null], // a replay never carries stat points
       sheets: sheetsFromLog(lines),

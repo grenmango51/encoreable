@@ -1,15 +1,50 @@
 /**
- * What people run, as a prior: Smogon's count of every spread by species and
- * nature (`scripts/fixtures/usage-spreads.json`, passed in by the caller, so the
- * extension can do without). A prior only orders what the replay still allows
- * and picks where a search starts; it never removes a spread.
+ * Smogon's spreads order guesses and rank what survives. In closed sheets,
+ * usage also limits hidden item and ability candidates.
  */
 
+import { createRequire } from 'module';
+import usage from '../../fixtures/usage-spreads.json' with { type: 'json' };
+
+const { toID } = createRequire(import.meta.url)('pokemon-showdown');
+
+export const USAGE_FILE = 'scripts/fixtures/usage-spreads.json';
+export const usageSpreads = () => usage;
+export const CLOSED_USAGE_CUT = 0.01;
+
+/** Use the latest month at or before the battle in its regulation, or the latest available. */
+export function closedUsageFor(formatid, battleDate) {
+  const history = usage.history || [];
+  const regulation = format => format.replace(/bo3$/, '');
+  const isBo3 = format => format.endsWith('bo3');
+  const month = battleDate?.slice(0, 7);
+  const matching = month && history.find(row => row.month <= month && regulation(row.format) === regulation(formatid));
+  const when = matching?.month || history[0]?.month;
+  const rows = history.filter(row => row.month === when);
+  const sameReg = matching ? rows.filter(row => regulation(row.format) === regulation(formatid)) : rows;
+  return sameReg.find(row => row.format === formatid)
+    || sameReg.find(row => isBo3(row.format) === isBo3(formatid)) || sameReg[0];
+}
+
 /** The species a set is counted under: a Mega forme by the species it evolves from. */
-function countedAs(dex, set) {
-  const given = dex.species.get(set.species || set.name);
+export function broughtSpecies(dex, name) {
+  const given = dex.species.get(name);
   const from = Array.isArray(given.battleOnly) ? given.battleOnly[0] : given.battleOnly;
   return from ? dex.species.get(from).name : given.name;
+}
+
+export function closedUsageShares(snapshot, dex, set, field) {
+  const bySpecies = field === 'item' ? snapshot?.items : snapshot?.abilities;
+  return bySpecies?.[broughtSpecies(dex, set.species)];
+}
+
+/** Whether the usage prior permits a value. The log and format decide legality. */
+export function withinUsageCut(snapshot, dex, set, field, value) {
+  if (set.boxes?.[field] !== 'assumed') return true;
+  const id = toID(value);
+  if (field === 'item' && set.boxes.assumedItem && id === toID(set.boxes.assumedItem)) return true;
+  const shares = closedUsageShares(snapshot, dex, set, field);
+  return !shares || (shares[id] ?? 0) >= CLOSED_USAGE_CUT;
 }
 
 /**
@@ -18,7 +53,7 @@ function countedAs(dex, set) {
  */
 export function usualSpreads(usage, dex, set) {
   if (!usage) return [];
-  const rows = usage[countedAs(dex, set)] || [];
+  const rows = usage[broughtSpecies(dex, set.species || set.name)] || [];
   const matching = set.nature ? rows.filter(([n]) => n === set.nature) : rows;
   return matching.map(([n, sp, weight]) => {
     const v = sp.split('/').map(Number);
@@ -41,7 +76,7 @@ export function orderedNatures(usage, dex, set) {
   const classes = ['Serious', ...dex.natures.all().filter(n => n.exists && n.plus).map(n => n.name)];
   const weights = new Map();
   if (usage) {
-    for (const [n, , weight] of usage[countedAs(dex, set)] || []) {
+    for (const [n, , weight] of usage[broughtSpecies(dex, set.species || set.name)] || []) {
       const data = dex.natures.get(n);
       const canonical = data.exists && data.plus ? data.name : 'Serious';
       weights.set(canonical, (weights.get(canonical) || 0) + weight);

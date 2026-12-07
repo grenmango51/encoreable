@@ -427,7 +427,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
       });
       inferenceSource = {
         formatid: source.formatid, sets, known: [supplied(0), supplied(1)], playerNames: source.players,
-        observed, channel, sampleSeed,
+        observed, channel, sampleSeed, battleDate: source.battleDate, usageFormat: source.usageFormat,
       };
       inference = await inferSpreads({ ...inferenceSource, maxProbes, threads, deadline: started + INFER_MS });
       built = inference.built;

@@ -8,7 +8,8 @@ import { maskKeys, rangesOf } from './inference/knowledge.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
-import { usageSpreads } from './mimic.mjs';
+import benchmarkUsage from '../fixtures/benchmark-usage-spreads.json' with { type: 'json' };
+import { closedUsageFor, withinUsageCut } from './inference/usage.mjs';
 import { setsFromLog } from './replay-source.mjs';
 import { spreadAt } from './inference/knowledge.mjs';
 import { firstDivergence as firstFuzzDivergence } from './protocol.mjs';
@@ -628,18 +629,24 @@ function checkAuditSlice(base, axes, probe) {
 // Keep one change at a time around the planted team, except that a range
 // corner changes both the nature and the allocation. Include legal corners
 // even if the inference's ties remove them.
-function* closedCandidates(dex, team, side, observed, knowledge) {
+function* closedCandidates(dex, team, side, observed, knowledge, usage, read) {
   for (const [i, set] of team.entries()) {
     const pid = `${side}:${i}`;
     const ident = who => who?.slice(0, 2) === side && who.slice(5) === (set.name || set.species);
     if (!observed.some(line => line.startsWith('|switch|') && ident(line.split('|')[2]))) continue;
     const candidate = (field, patch) => ({ pid, field, patch });
     const species = dex.species.get(set.species);
-    for (const ability of new Set(Object.values(species.abilities))) {
-      if (toID(ability) !== toID(set.ability)) yield candidate('ability', { ability });
-    }
-    for (const item of ['', ...dex.items.all().filter(item => item.exists).map(item => item.name)]) {
-      if (toID(item) !== toID(set.item)) yield candidate('item', { item });
+    const equipment = {
+      ability: new Set(Object.values(species.abilities)),
+      item: ['', ...dex.items.all().filter(item => item.exists).map(item => item.name)],
+    };
+    for (const [field, values] of Object.entries(equipment)) {
+      if (read[i].boxes?.[field] !== 'assumed') continue;
+      for (const value of values) {
+        if (toID(value) !== toID(set[field]) && withinUsageCut(usage, dex, read[i], field, value)) {
+          yield candidate(field, { [field]: value });
+        }
+      }
     }
     for (const nature of dex.natures.all()) {
       if (nature.exists && nature.id !== toID(set.nature)) yield candidate('nature', { nature: nature.name });
@@ -713,6 +720,7 @@ export async function* closedOracleCases({ only, views, audit }) {
     const { id, formatid = defaultFormat, seed: fixtureSeed = seed, turns } = fixture;
     if (only && !only.has(id)) continue;
     const dex = Dex.forFormat(formatid);
+    const usage = closedUsageFor(formatid);
     const validator = TeamValidator.get(formatid);
     const copyTeam = team => team.map(set => ({
       ...set, evs: fullEvs(set.evs), moves: [...set.moves], ...(set.ivs ? { ivs: { ...set.ivs } } : {}),
@@ -751,16 +759,19 @@ export async function* closedOracleCases({ only, views, audit }) {
       const known = [channel === 1, channel === 2];
       const sets = teams.map((team, s) => known[s] ? team : read);
       const inf = await inferSpreads({
-        formatid, sets, known, playerNames, observed, channel, sampleSeed: 1, threads: 1, usage: usageSpreads()?.spreads || null,
+        formatid, sets, known, playerNames, observed, channel, sampleSeed: 1, threads: 1, usage: benchmarkUsage.spreads,
       });
       const inferenceMs = Date.now() - started;
       const joints = indexJoints(inf.joints);
+      const outsideOf = team => team.flatMap((set, i) => ['ability', 'item'].some(field => (
+        !withinUsageCut(usage, dex, read[i], field, set[field])
+      )) ? [`${side}:${i}`] : []);
       const result = {
         id, view, inferenceMs, complete: inf.complete, stop: inf.stop, checked: 0, runs: 0, matched: 0, rejected: 0,
-        soundnessErrors: [], falsePositives: [], unresolved: [],
+        soundnessErrors: [], falsePositives: [], unresolved: [], outsideUsageCut: outsideOf(teams[unknown]), outsideUsageLosses: [],
       };
       const seen = new Set();
-      const candidates = closedCandidates(dex, teams[unknown], side, observed, inf.knowledge);
+      const candidates = closedCandidates(dex, teams[unknown], side, observed, inf.knowledge, usage, read);
       for (const { pid, field, patch } of [{ field: 'truth' }, ...candidates]) {
         const changed = teams.slice();
         if (pid) {
@@ -775,11 +786,15 @@ export async function* closedOracleCases({ only, views, audit }) {
         const verdict = classify(battle, candidate, observed, true, choices);
         if (!pid && verdict.oracle !== 'matched') throw new Error(`${id} ${view}: planted team did not match`);
         const missing = closedMembership(changed, unknown, read, inf, observed, joints);
+        const outside = missing.length ? outsideOf(changed[unknown]) : [];
         const probe = { field, pid, patch, ...verdict, ...(missing.length ? { missing } : {}) };
         result.checked++;
         result.runs += verdict.runs;
         if (verdict.oracle === 'unresolved') result.unresolved.push(probe);
-        else if (verdict.oracle === 'matched' && missing.length) result.soundnessErrors.push(probe);
+        else if (verdict.oracle === 'matched' && missing.length) {
+          const removed = missing.some(problem => !outside.some(slot => problem.startsWith(`${slot} spread under `)));
+          (removed ? result.soundnessErrors : result.outsideUsageLosses).push(probe);
+        }
         else if (verdict.oracle === 'excluded' && !missing.length) result.falsePositives.push(probe);
         else if (verdict.oracle === 'matched') result.matched++;
         else result.rejected++;

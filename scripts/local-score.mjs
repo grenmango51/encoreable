@@ -65,7 +65,8 @@
  *             no sheet, the real set must be kept whole: the real spread
  *             under the real nature, an ability or item read off the log the
  *             real one, and every real move the log showed the Pokemon choose
- *             itself on its set (`closedMissed`)
+ *             itself on its set (`closedMissed`). A spread lost with an
+ *             unshown item or ability below the usage cut is counted separately.
  *   PASS      the rebuild reproduces the whole log
  *   GAVE UP   it does not, and a search limit left something untried
  *   NO MATCH  it does not, and no such limit was hit
@@ -105,11 +106,12 @@ import { fileURLToPath } from 'url';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines } from './lib/protocol.mjs';
-import { loadSource, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
-import { USAGE_FILE, mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
-import { likelySpreads, usualSpreads } from './lib/inference/usage.mjs';
+import { mimicRecipe, playMimic } from './lib/mimic.mjs';
+import benchmarkUsage from './fixtures/benchmark-usage-spreads.json' with { type: 'json' };
+import { closedUsageFor, closedUsageShares, likelySpreads, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
 import { candidateNatures, fullEvs } from './lib/inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
 import { spareThreads } from './lib/speculate.mjs';
@@ -176,10 +178,7 @@ function poolPrint() {
  * plants other spreads in every mimic battle.
  */
 function usagePrint() {
-  const file = path.join(ROOT, USAGE_FILE);
-  // The content, not the bytes: a Windows checkout ends its lines differently.
-  return fs.existsSync(file)
-    ? crypto.createHash('sha256').update(JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8')))).digest('hex').slice(0, 16) : null;
+  return crypto.createHash('sha256').update(JSON.stringify(benchmarkUsage)).digest('hex').slice(0, 16);
 }
 
 /**
@@ -201,12 +200,12 @@ async function battleOf(id, mimicDir = null) {
     const name = `${id.slice('mimic:'.length)}.json`;
     const dirs = mimicDir ? mimicDirsOf(mimicDir) : [];
     const file = dirs.map(d => path.join(d, name)).find(f => fs.existsSync(f)) || (dirs.length ? path.join(dirs[0], name) : null);
-    const recipe = file ? mimicRecipe(id, loadSource(file)) : mimicRecipe(id);
+    const recipe = mimicRecipe(id, file ? loadSource(file) : undefined, benchmarkUsage.spreads);
     if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
     const played = await playMimic(recipe);
     const replayed = await replayInputLog(played.inputLog);
     const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
-    return { inputLog: played.inputLog, replayed, same, asSaved: null };
+    return { inputLog: played.inputLog, replayed, same, asSaved: null, usageFormat: id.slice(6).replace(/-\d+$/, '') };
   }
   const data = JSON.parse(fs.readFileSync(path.join(ROOT, id), 'utf8'));
   const inputLog = Array.isArray(data.inputLog) ? data.inputLog : String(data.inputLog || '').split('\n');
@@ -215,7 +214,8 @@ async function battleOf(id, mimicDir = null) {
   // A branched recording's log repeats `|player|` where the branch began.
   const lines = l => battleLines(l).filter(x => !x.startsWith('|player|')).join('\n');
   const asSaved = !data.log || lines(replayed.omniscient) === lines(saved);
-  return { inputLog, replayed, same: true, asSaved };
+  const battleDate = id.includes('/scripted/') ? null : battleDateOf(saved, data.timestamp);
+  return { inputLog, replayed, same: true, asSaved, battleDate };
 }
 
 // Every spread there is: at most 32 in a stat, at most 66 in all.
@@ -322,6 +322,8 @@ function closedMissed(lines, side, team, i, read, dex, asRead = read) {
 // of their switch (`ENCOREABLE_VERIFY_<NAME>`): those read when they are asked.
 const VERIFIABLE = ['hidden'];
 
+const realRemoved = p => !!p.misread?.length || (!p.kept && !p.outsideUsageCut?.length);
+
 async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [] } = {}) {
   const started = Date.now();
   // A shortcut checked the slow way as the case runs (`--verify`): read where
@@ -333,7 +335,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
   const base = { id, view };
   try {
     const { infer, channel, closed } = VIEWS[view];
-    const { inputLog, replayed, same, asSaved } = await battleOf(id, mimicDir);
+    const { inputLog, replayed, same, asSaved, battleDate, usageFormat } = await battleOf(id, mimicDir);
     if (!same) return { ...base, result: 'CRASH', error: 'the input log does not replay the battle', seconds: 0 };
     // The battle the case plays, as a hash: a change to the fuzz generator, the
     // mimic replay, a recording or the pin can play another battle under the
@@ -341,6 +343,8 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     base.battle = crypto.createHash('sha256').update(battleLines(replayed.omniscient).join('\n')).digest('hex').slice(0, 16);
     const start = inputLog.find(l => l.startsWith('>start '));
     const formatid = JSON.parse(start.slice(start.indexOf('{'))).formatid;
+    const snapshot = closed ? closedUsageFor(usageFormat || formatid, battleDate) : null;
+    if (closed) Object.assign(base, { usageMonth: snapshot?.month ?? null, usageFormat: snapshot?.format ?? null });
     const players = [];
     for (const line of inputLog) {
       const m = /^>player (p[12]) /.exec(line);
@@ -362,12 +366,12 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
         if (team.length !== truth[s].length || off >= 0) throw new Error(`p${s + 1}'s sets read off the log are not its team in order${off >= 0 ? ` (slot ${off + 1})` : ''}`);
       }
     }
-    const usage = usageSpreads()?.spreads || null;
+    const usage = benchmarkUsage.spreads;
     const dex = Dex.forFormat(formatid);
     const natures = closed ? candidateNatures(dex) : null;
     const inf = await inferSpreads({
       formatid, sets, known, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel,
-      sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel,
+      sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel, battleDate, usageFormat,
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
       ...(trace ? { onProgress: m => process.stderr.write(`[${id} ${view}] ${m}\n`) } : {}),
     });
@@ -413,8 +417,11 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       // be real - its own read for items and abilities, either reading for
       // moves, one of which a forced disguise can rewrite.
       const misread = closed ? closedMissed(replayed.channels[channel], `p${s + 1}`, truth[s], i, (inf.sets || sets)[s][i], dex, sets[s][i]) : [];
+      const fields = ['item', 'ability'];
+      const outsideUsageCut = closed ? fields.filter(field => !withinUsageCut(snapshot, dex, sets[s][i], field, truth[s][i][field])) : [];
       pokemon.push({
         id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && !misread.length, spreads: p.spreads,
+        ...(closed ? { usageData: fields.filter(field => closedUsageShares(snapshot, dex, sets[s][i], field)), outsideUsageCut } : {}),
         ...(misread.length ? { misread } : {}),
         // The spread the rebuild used: when the rebuild reproduces the log, it is
         // a spread the log allows, so it must have survived too.
@@ -466,7 +473,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       if (!linksAllow(linked, team(set => set.evs))) rejectedTeam = 'real';
       else if (inf.complete && !linksAllow(linked, team((set, s, i) => known[s] ? set.evs : inf.picks[s][i]))) rejectedTeam = 'rebuilt';
     }
-    const sound = !rejectedTeam && pokemon.every(p => p.kept)
+    const sound = !rejectedTeam && !pokemon.some(realRemoved)
       && (!inf.complete || pokemon.every(p => p.witness)) && !certified?.outside.length;
     // The closed search's own 'searches' marks readings left untried, so it
     // tells a give-up there even though the open search's does not.
@@ -1695,7 +1702,9 @@ function grade(records) {
   const ranked = seen.filter(p => p.rank !== undefined);
   return {
     cases: records.length,
-    removed: inferred.filter(p => !p.kept).length,
+    removed: inferred.filter(realRemoved).length,
+    outsideUsageCutCases: records.filter(r => r.pokemon?.some(p => p.outsideUsageCut?.length)).length,
+    outsideUsageCutSets: inferred.filter(p => p.outsideUsageCut?.length).length,
     witnessesRemoved: records.filter(x => x.complete).flatMap(x => x.pokemon).filter(p => !p.witness).length,
     results: Object.fromEntries(['PASS', 'NO MATCH', 'GAVE UP', 'CRASH', 'REMOVED'].map(r => [r, count(r)])),
     exactShare: seen.length ? seen.reduce((t, p) => t + p.exact.length, 0) / (seen.length * STATS.length) : null,
@@ -1747,6 +1756,9 @@ function printGrade(records, tier) {
   console.log(`accurate: ${grade(records).removed} real spread(s) removed, ${grade(records).witnessesRemoved} rebuilt spread(s) removed (both must be 0)`);
   console.log(`wide: ${wide.length} of ${views.length} view(s) with nothing removed and nothing crashed`);
   const all = grade(records);
+  if (records.some(r => VIEWS[r.view]?.closed)) {
+    console.log(`outside usage cut: ${all.outsideUsageCutSets} real set(s) in ${all.outsideUsageCutCases} closed case(s)`);
+  }
   if (all.ranked) console.log(`likely: of ${all.ranked} seen Pokemon whose real spread is one people run, ${pct(all.first)} have it ranked first, ${pct(all.top3)} in the top 3`);
   console.log(`consistent: ${all.broken} broken proof(s), in ${all.brokenCases} case(s) (each one a bug in what the evidence hands on)`);
   for (const r of records.filter(x => x.broken).sort((a, b) => b.broken - a.broken).slice(0, 20)) {
@@ -1772,7 +1784,7 @@ function printGrade(records, tier) {
   tally('broken proofs - case(s) by the line the first one broke on:', records.filter(r => r.brokenKind).map(r => [r.brokenKind, r]));
   tally('not rebuilt - case(s) by the line the rebuild stopped on:', records.filter(r => r.stoppedOn).map(r => [r.stoppedOn.kind, r]));
   for (const r of records.filter(x => x.result === 'REMOVED' || x.result === 'CRASH')) {
-    const lost = (r.pokemon || []).filter(p => !p.kept).map(p => `${p.id} ${p.species}${p.misread ? ` (read wrong: ${p.misread.join(', ')})` : ''}`);
+    const lost = (r.pokemon || []).filter(realRemoved).map(p => `${p.id} ${p.species}${p.misread ? ` (read wrong: ${p.misread.join(', ')})` : ''}`);
     const witness = r.complete ? (r.pokemon || []).filter(p => !p.witness).map(p => `${p.id} ${p.species}`) : [];
     console.log(`  ${r.result} ${r.id} ${r.view}${lost.length ? `: real spread removed for ${lost.join(', ')}` : ''}` +
       `${witness.length ? `: the spread the rebuild used was removed for ${witness.join(', ')}` : ''}${r.error ? `: ${r.error}` : ''}`);

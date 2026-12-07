@@ -33,8 +33,9 @@ next ones; Gen 9 VGC is not planned).
    turn-order or status logic, and never modify the simulator. Change only its `config/`, through
    `scripts/provision-local-server.mjs`.
 2. **Never remove a possibility the replay allows.** A spread or set that could have produced the
-   log stays. A line a shortcut cannot read is set aside, never trusted, and a search that ran out
-   of budget proves nothing. Precision can be given up; soundness cannot.
+   log stays. For closed sheets, the owner's 2026-12-07 decision limits unshown items and abilities
+   to at least 1% species usage where data exists. A line a shortcut cannot read is set aside,
+   never trusted, and a search that ran out of budget proves nothing.
 3. **One hook per mechanism, never one per move.** A fix that names a move is the wrong fix.
 4. **`recordings/local/` cannot be regenerated.** Never delete or rewrite a file there, or a saved
    replay (its owner can take it down).
@@ -60,13 +61,15 @@ next ones; Gen 9 VGC is not planned).
   Before merging, the full tier passes on the Aalto workstations (`score.sh`, in the compute
   guide); `score.sh <ref> fast` is the check between, and several changes share one full run.
   Every tier grades closed team sheets too (the battles `benchmark.js` marks `closed`, from each
-  player's screen; the quick slice one case of them), and a closed case is REMOVED when the real
-  set is not kept whole: its spread under its nature, an item or ability read off the log,
-  every move the log showed it choose. With no sheet, the search runs under one set of items
-  and abilities; only the final reading narrows, under every item and ability the log never
-  ruled out: each hit's damage and each speed as the union over them, and a pass where one
-  would have answered any other question differently narrows nothing. After changing that,
-  run the closed cases with `--verify hidden`.
+  player's screen; the quick slice one case of them). Closed views keep every revealed item and
+  ability and try unshown ones with at least 1% species usage, or all legal ones when usage is
+  unavailable. Usage comes from the battle's month and regulation, falling back to an earlier
+  month in that regulation and then the latest data. The search runs under one set at a time.
+  The final reading unions each hit's damage and each speed across the candidates and leaves
+  other questions open when an alternative changes their answer. The grade counts real sets
+  outside the cut separately, including when their spreads are dropped. Losing an in-cut
+  spread under its real nature, or misreading a revealed item, ability or chosen move, is
+  REMOVED. After changing that, run the closed cases with `--verify hidden`.
   A score run fails on any removed possibility, any crash, any case whose result got worse,
   any Pokémon left with more spreads than the baseline (`scripts/fixtures/score-baseline.json`),
   any case breaking more of the proofs it was handed than the baseline (a turn the evidence

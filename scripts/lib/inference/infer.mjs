@@ -36,7 +36,7 @@ import {
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
-import { orderedNatures, usualSpreads } from './usage.mjs';
+import { closedUsageFor, closedUsageShares, orderedNatures, usualSpreads, withinUsageCut } from './usage.mjs';
 import { SURVIVAL, evidencePass } from './evidence.mjs';
 import { applyJoints, indexJoints } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
@@ -654,6 +654,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
+  const usage = closedUsageFor(options.usageFormat || formatid, options.battleDate);
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
   const { items: allItems, validator, itemClause } = formatItems(formatid);
@@ -678,24 +679,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
   }
 
-  // Every ability the species has, less those a failed rebuild announced
-  // where the replay did not (`ruled`): an order for the search to try them in,
-  // never a proof, so the final reading reads under all of them (`hiddenOf`).
-  const legalAbilities = (s, i, all = false) => {
-    const set = currentSets[s][i];
-    if (set.boxes?.ability !== 'assumed') return [set.ability];
-    const sp = dex.species.get(set.species);
-    const rSet = all ? new Set() : ruled.get(`${s}:${i}`) || new Set();
-    const list = [...new Set(Object.values(sp.abilities || {}).filter(Boolean))].filter(a => !rSet.has(toID(a)));
-    return list.length ? list : [set.ability];
-  };
-
-  // Every item the validator lets this Pokemon hold, none included: which of
-  // them could have acted unseen is for the probes to say.
   const legalItems = new Map();
-  const candidateItems = (s, i, teams = currentSets) => {
-    const set = teams[s][i];
-    if (set.boxes?.item !== 'assumed') return [set.item || ''];
+  const availableItems = (team, s, i) => {
+    const set = team[i];
     const sp = dex.species.get(set.species);
     if (!legalItems.has(sp.id)) {
       const blankMon = item => ({
@@ -703,7 +689,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       });
       legalItems.set(sp.id, allItems.filter(item => !validator.checkItem(blankMon(item.name), item, {})).map(item => item.name));
     }
-    const team = teams[s];
     const taken = new Set(itemClause
       ? team.filter((m, j) => j !== i && m.boxes?.item === 'read' && m.item).map(m => toID(m.item))
       : []);
@@ -715,18 +700,29 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     return ['', ...legalItems.get(sp.id).filter(item => !taken.has(toID(item)))];
   };
-  // What each inferred Pokemon could hold, or have, where the log never showed
-  // it: every item and ability no probe proved impossible. The evidence reads
-  // every hit and every speed under each of them, so what it keeps holds under
-  // whichever was real (`evidencePass`'s `hidden`).
+  const candidatesFor = (s, i, field, teams = currentSets) => {
+    const set = teams[s][i];
+    if (set.boxes?.[field] !== 'assumed') return [set[field] || ''];
+    const legal = field === 'item' ? availableItems(teams[s], s, i)
+      : [...new Set(Object.values(dex.species.get(set.species).abilities || {}).filter(Boolean))];
+    return legal.filter(value => withinUsageCut(usage, dex, options.sets[s][i], field, value));
+  };
+  // An ability a failed rebuild announced only affects the search order.
+  const searchAbilities = (s, i) => {
+    const allowed = candidatesFor(s, i, 'ability');
+    const untried = allowed.filter(ability => !ruled.get(`${s}:${i}`)?.has(toID(ability)));
+    return untried.length ? untried : allowed;
+  };
+  // The damage and speed unions use the same candidates as the search, with
+  // all in-cut abilities included even if a failed rebuild tried one.
   const hiddenOf = (teams) => {
     const out = {};
     for (const [s, team] of teams.entries()) {
       if (known?.[s]) continue;
       for (const [i, set] of team.entries()) {
         if (!set?.boxes) continue;
-        const items = set.boxes.item === 'assumed' ? candidateItems(s, i, teams) : null;
-        const abilities = set.boxes.ability === 'assumed' ? legalAbilities(s, i, true) : null;
+        const items = set.boxes.item === 'assumed' ? candidatesFor(s, i, 'item', teams) : null;
+        const abilities = set.boxes.ability === 'assumed' ? candidatesFor(s, i, 'ability', teams) : null;
         if ((items && items.length > 1) || (abilities && abilities.length > 1)) {
           out[`p${s + 1}:${i}`] = {
             ...(items && items.length > 1 ? { items } : {}),
@@ -777,22 +773,37 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   // choices and dice gets at least as far through the replay as that rebuild,
   // furthest first: an item or ability that prints what the replay does not
   // earlier on is not where the rebuild gets past its line.
-  let bestSets = currentSets;
+  let exhausted = false;
+  const select = (s, i, set, field, candidates) => {
+    if (candidates.some(value => toID(value) === toID(set[field]))) return {};
+    if (!candidates.length) {
+      // The replay still needs a scaffold. Without an in-cut candidate its
+      // evidence is discarded, even if a stand-in reproduces the replay.
+      exhausted = true;
+      return {};
+    }
+    const shares = closedUsageShares(usage, dex, set, field);
+    const weight = value => shares?.[toID(value)] || 0;
+    const chosen = candidates.reduce((best, value) => weight(value) > weight(best) ? value : best);
+    return { [field]: chosen };
+  };
+  let bestSets = cloneTeamsWithBoxes(currentSets, (s, i, set) => (
+    !known?.[s] && set.boxes?.item === 'assumed' ? select(s, i, set, 'item', candidatesFor(s, i, 'item')) : {}
+  ));
   let best;
   for (;;) {
     bestSets = cloneTeamsWithBoxes(bestSets, (s, i, set) => {
       if (known?.[s] || set.boxes?.ability !== 'assumed') return {};
-      const abils = legalAbilities(s, i);
-      return abils.some(a => toID(a) === toID(set.ability)) ? {} : { ability: abils[0] };
+      return select(s, i, set, 'ability', searchAbilities(s, i));
     });
     currentSets = bestSets;
     best = await runHypothesis(bestSets);
-    if (!best.ruledOutAbility || Date.now() >= deadline) break;
+    if (exhausted || !best.ruledOutAbility || Date.now() >= deadline) break;
     const { side, index } = best.ruledOutAbility;
-    if (legalAbilities(side, index).every(a => toID(a) === toID(bestSets[side][index].ability))) break;
+    if (!searchAbilities(side, index).some(a => !ruled.get(`${side}:${index}`)?.has(toID(a)))) break;
   }
 
-  for (let step = 0; !best.complete && step < 4 && Date.now() < deadline; step++) {
+  for (let step = 0; !exhausted && !best.complete && step < 4 && Date.now() < deadline; step++) {
     const baseLines = battleLines(best.built.rawLog || []);
     const baseReach = reachOf(best.built.rawLog || [], observed, channel);
     const candidates = [];
@@ -802,7 +813,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.reach);
     for (const { s, i, key } of fielded) {
       const actA = [];
-      for (const a of legalAbilities(s, i)) {
+      for (const a of searchAbilities(s, i)) {
         if (toID(a) === toID(bestSets[s][i].ability)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { ability: a });
         if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
@@ -811,7 +822,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           candidates.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         }
         for (const q of pr.allyQueries) {
-          const match = legalAbilities(s, q.allyIndex).find(x => toID(x) === q.abilityId);
+          const match = searchAbilities(s, q.allyIndex).find(x => toID(x) === q.abilityId);
           if (match && toID(match) !== toID(bestSets[s][q.allyIndex].ability)) {
             coupled.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (
               cs === s && ci === i ? { ability: a } : cs === s && ci === q.allyIndex ? { ability: match } : {}
@@ -821,7 +832,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       activeAbilsBySlot.set(key, actA);
       const actI = [];
-      for (const item of candidateItems(s, i)) {
+      for (const item of candidatesFor(s, i, 'item')) {
         if (toID(item) === toID(bestSets[s][i].item)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item });
         if (promising(pr)) {
@@ -855,20 +866,19 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     currentSets = bestSets;
   }
 
-  if (!best.complete && !wide && start === 'default' && Date.now() < deadline) {
+  if (!exhausted && !best.complete && !wide && start === 'default' && Date.now() < deadline) {
     const full = await runHypothesis(bestSets, { noRestarts: false });
     if (furtherReach(full, best)) best = full;
   }
 
-  // The rebuild's evidence was read under every item and ability each
-  // Pokemon could have had where the log showed none (`hiddenOf`), so what it
-  // left holds whichever was real. Unless a Pokemon that took the field could
+  // The rebuild's evidence was read under the in-cut items and abilities
+  // (`hiddenOf`). A Pokemon that took the field could
   // have been another in disguise: then a hit or a speed it read may have been
   // another Pokemon's, and every inferred Pokemon keeps every spread and
   // nature. A rebuild that did not reproduce the log, with readings left
   // untried, narrows nothing either. A cross-Pokemon link was read under the
   // rebuild's own sets only, and is never handed on.
-  const settled = best.complete && !fielded.some(({ s, i }) => couldDisguise(dex, bestSets[s][i]));
+  const settled = !exhausted && best.complete && !fielded.some(({ s, i }) => couldDisguise(dex, bestSets[s][i]));
   if (!best.complete) limits.add('searches');
   options.onProgress?.(`closed sheet: ${best.complete ? 'rebuilt' : 'not rebuilt'}, ${settled ? 'narrowed under every hidden item and ability' : 'every spread kept'}`);
   if (!settled) {
