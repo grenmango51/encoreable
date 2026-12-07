@@ -1019,6 +1019,11 @@ function checkSearchParity(label, result, reference, verdict) {
   verifySearch(label, result, old, verdict);
 }
 
+export function summarizeParityVerification(checks) {
+  const reasons = checks.flatMap(check => check?.status === 'incomplete' ? (check.reasons ?? [check.reason]) : []);
+  if (reasons.length) return { status: 'incomplete', reasons: [...new Set(reasons)] };
+}
+
 const searchWorkFields = ['states', 'transpositions', 'drawForks', 'choiceForks', 'restores', 'restarts', 'previewProbes', 'choiceProbes'];
 
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
@@ -1472,6 +1477,7 @@ export async function* closedOracleCases({ only, views, audit }) {
         soundnessErrors: [], falsePositives: [], unresolved: [], choiceVerification,
       };
       const seen = new Set();
+      const parityChecks = [];
       const candidates = closedCandidates(dex, teams[unknown], side, observed, inf.knowledge);
       for (const { pid, field, patch } of [{ field: 'truth' }, ...candidates]) {
         const changed = teams.slice();
@@ -1485,6 +1491,7 @@ export async function* closedOracleCases({ only, views, audit }) {
         if (seen.has(candidate[unknown])) continue;
         seen.add(candidate[unknown]);
         const verdict = classify(battle, candidate, observed, true, choices);
+        if (verdict.parityVerification) parityChecks.push(verdict.parityVerification);
         if (!pid && verdict.oracle !== 'matched') throw new Error(`${id} ${view}: planted team did not match`);
         const missing = closedMembership(changed, unknown, read, inf, observed, joints);
         const probe = { field, pid, patch, ...verdict, ...(missing.length ? { missing } : {}) };
@@ -1496,7 +1503,7 @@ export async function* closedOracleCases({ only, views, audit }) {
         else if (verdict.oracle === 'matched') result.matched++;
         else result.rejected++;
       }
-      yield { ...result, seconds: (Date.now() - started) / 1000 };
+      yield { ...result, parityVerification: summarizeParityVerification(parityChecks), seconds: (Date.now() - started) / 1000 };
     }
   }
 }
@@ -1641,6 +1648,7 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
       id, channel, known, inferenceCpuMs, complete: inf.complete, stop: inf.stop, work: inf.work, played,
       projection, exclusions, audit: sweep, ...(verifyPruning ? { parity } : {}),
       choiceVerification,
+      parityVerification: summarizeParityVerification([...cache.values()].map(result => result.parityVerification)),
       projectionRegression, jointMatchRegression, cutoffRegression, excludedPairRegression, excludedSpreadRegression,
       pokemon: inf.pokemon.filter(p => p.seen).map(({ id, species, spreads }) => ({ id, species, spreads })),
     };
@@ -1751,6 +1759,7 @@ async function probeFuzzFixture(fixture) {
   const inf = await inferSpreads({ formatid, sets, known, playerNames: names, observed, channel, threads: 1, usage });
   const joints = indexJoints(inf.joints);
   const checks = [verifyFixtureChoices(fixture, packed, observed)];
+  const parityChecks = [];
   const inputLog = fixtureInputLog(fixture, packed);
   const seen = new Set();
   const counts = { matched: 0, rejected: 0, falsePositive: 0, soundnessFailure: 0, unresolved: 0 };
@@ -1784,6 +1793,7 @@ async function probeFuzzFixture(fixture) {
     if (!diff) result = { oracle: 'matched', runs: 1 };
     else {
       const search = replayOracle(inputLog, candidateTeams, observed, channel, fixture.drawLimit ?? 512);
+      if (search.parityVerification) parityChecks.push(search.parityVerification);
       for (const field of searchWorkFields) searchWork[field] += search[field] || 0;
       if (search.choiceVerification) {
         const { version, requests, reasons } = search.choiceVerification;
@@ -1815,6 +1825,7 @@ async function probeFuzzFixture(fixture) {
   return {
     counts, runs, searchWork, findings: [...findings.values()], reasons: [...reasons],
     choiceVerification: summarizeChoiceVerification(checks),
+    parityVerification: summarizeParityVerification(parityChecks),
   };
 }
 
@@ -1849,6 +1860,7 @@ export async function fuzzOracleBattle(id, played, views) {
       const turns = prefixes.slice(0, n).flat();
       const retry = await probeFuzzFixture({ ...fixture, turns, candidates: remaining.map(f => f.changes) });
       row.choiceVerification = summarizeChoiceVerification([row.choiceVerification, retry.choiceVerification]);
+      row.parityVerification = summarizeParityVerification([row.parityVerification, retry.parityVerification]);
       for (const finding of remaining) {
         const shorter = retry.findings.find(f => f.outcome === finding.outcome && f.mechanism === finding.mechanism);
         if (shorter) Object.assign(finding, shorter, { turns });

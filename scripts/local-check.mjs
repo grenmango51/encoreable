@@ -346,6 +346,7 @@ function checkSamplePooling() {
       encoding: 'utf8',
       env: { ...process.env, ENCOREABLE_VERIFY_ORACLE: '0', ENCOREABLE_VERIFY_CHOICES: '0' },
     });
+    const resume = ['--joint-samples', '0:1', '--only', first.id, '--views', first.view, '--resume', '--out', file];
     write({});
     const pooled = run('--sample-report', file);
     assert.equal(pooled.status, 0, pooled.stderr);
@@ -358,20 +359,31 @@ function checkSamplePooling() {
     // Sample 0 can be reused without playing a battle. Sample 1 still
     // affects the case's bound even though it is outside this resume range.
     const contents = write({ nodeLimit: 256 });
-    const mismatch = run('--joint-samples', '0:1', '--only', first.id, '--views', first.view, '--resume', '--out', file);
+    const mismatch = run(...resume);
     assert.equal(mismatch.status, 1, mismatch.stderr);
     assert.match(mismatch.stderr, /fuzz:101 p2@p1: sample output requires the original --node-limit \(256\)/);
     assert.equal(fs.readFileSync(file, 'utf8'), contents);
     const lateContents = write({ nodeLimit: 256, previewMode: 'full-after-late-load' });
-    const lateMismatch = run('--joint-samples', '0:1', '--only', first.id, '--views', first.view, '--resume', '--out', file);
+    const lateMismatch = run(...resume);
     assert.equal(lateMismatch.status, 1, lateMismatch.stderr);
     assert.match(lateMismatch.stderr, /sample output requires the original --node-limit \(256\)/);
     assert.equal(fs.readFileSync(file, 'utf8'), lateContents);
     const lateSettings = write({ previewMode: 'full-after-late-load', verification: { oracle: true, choiceLimit: null } });
-    const settingsMismatch = run('--joint-samples', '0:1', '--only', first.id, '--views', first.view, '--resume', '--out', file);
+    const settingsMismatch = run(...resume);
     assert.equal(settingsMismatch.status, 1, settingsMismatch.stderr);
     assert.match(settingsMismatch.stderr, /sample output requires the original oracle parity and choice verifier trial limit/);
     assert.equal(fs.readFileSync(file, 'utf8'), lateSettings);
+    const stale = write({ sample: 0, auditRevision: SAMPLE_AUDIT_REVISION - 1 });
+    const staleResume = run(...resume);
+    assert.equal(staleResume.status, 1, staleResume.stderr);
+    assert.match(staleResume.stderr, /different audit key\. Start a new --out file/);
+    assert.equal(fs.readFileSync(file, 'utf8'), stale);
+
+    write({ parityVerification: { status: 'incomplete', reason: 'diagnostic needs an unloaded Showdown module' } });
+    const parity = run('--sample-report', file);
+    assert.equal(parity.status, 2, parity.stderr);
+    assert.match(parity.stdout, /^Total  2 witnesses/m);
+    assert.match(parity.stdout, /^Parity verification incomplete \(diagnostic needs an unloaded Showdown module\)/m);
 
     write({});
     const choiceVerification = { version: CHOICE_VERIFICATION_VERSION, requests: [], reasons: ['choice verification trial limit'] };

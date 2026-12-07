@@ -43,7 +43,7 @@
  * After that a simulator tree explores choices and dice. --sample-seed <seed>
  * defaults to 1, --node-limit <n> to 512 tree nodes per sample.
  * --out appends one JSON line per sample. --resume reuses the newest row
- * with the current revision, simulator fingerprint, preview mode, verifier settings and node limit.
+ * from a file with matching audit keys and node limits. Use a new --out when the audit key changes.
  * --sample-report pools the newest fingerprinted revision of each sample when
  * the audit identities match. Rows without a fingerprint and late-load retries
  * are counted separately.
@@ -72,7 +72,7 @@ import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
 import {
   CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow,
-  replayOracle, summarizeChoiceVerification,
+  replayOracle, summarizeChoiceVerification, summarizeParityVerification,
 } from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
@@ -591,6 +591,13 @@ function printChoiceVerification(checks, scope = '') {
   else if (status === 'incomplete' && (scope || process.env.ENCOREABLE_VERIFY_CHOICES === '1')) process.exitCode ||= 2;
 }
 
+function printParityVerification(checks, scope) {
+  const result = summarizeParityVerification(checks);
+  if (!result) return;
+  console.log(`Parity verification${scope ? ` (${scope})` : ''} incomplete (${result.reasons.join(', ')})`);
+  process.exitCode ||= 2;
+}
+
 function printChoiceRequests(label, check) {
   for (const { request, turn, kind, at, sides, changes } of check?.requests || []) {
     const source = changes ? ` candidate ${JSON.stringify(changes)}` : '';
@@ -630,10 +637,13 @@ async function runOracleFuzz(range, outPath, resume) {
   if (!Number.isSafeInteger(i) || !Number.isSafeInteger(n) || i >= n) throw new Error('--shard <i>/<n>');
   if (resume && !outPath) throw new Error('--resume requires --out');
   const verificationLimit = choiceVerificationLimit();
-  const options = { range, cap, views, shard, ...(verificationLimit === null ? {} : { verificationLimit }) };
+  const options = {
+    range, cap, views, shard, ...(verificationLimit === null ? {} : { verificationLimit }),
+    ...(process.env.ENCOREABLE_VERIFY_ORACLE === '1' ? { verifyOracle: true } : {}),
+  };
   const saved = resume && fs.existsSync(outPath) ? JSON.parse(fs.readFileSync(outPath, 'utf8')) : null;
   if (saved && JSON.stringify(saved.oracleFuzz) !== JSON.stringify(options)) {
-    throw new Error('--resume requires the original fuzz range, turns, views, shard and choice verification settings');
+    throw new Error('--resume requires the original fuzz range, turns, views, shard and verifier settings');
   }
   const done = new Map((saved?.cases || []).filter(row => !row.error && (verificationLimit === null
     || views.every(view => row.byView?.[view]?.choiceVerification?.version === CHOICE_VERIFICATION_VERSION)))
@@ -673,6 +683,7 @@ async function runOracleFuzz(range, outPath, resume) {
     for (const [view, report] of Object.entries(row.byView || {})) {
       printFuzzFindings(report);
       printChoiceRequests(`${id} ${view}`, report.choiceVerification);
+      printParityVerification([report.parityVerification], `${id} ${view}`);
     }
   }
   const count = outcome => rows.filter(row => row.outcome === outcome).length;
@@ -864,10 +875,12 @@ function reportSamples(samples) {
   }
   if (rows.size) print('Total', [...rows.values()]);
   printChoiceVerification([...rows.values()].map(row => row.choiceVerification));
+  printParityVerification([...rows.values()].map(row => row.parityVerification));
   for (const [name, batch] of [['Rows without a simulator fingerprint', unknown], ['Rows after a late module load', lateLoads]]) {
     if (!batch.length) continue;
     print(name, batch, false);
     printChoiceVerification(batch.map(row => row.choiceVerification), name.toLowerCase());
+    printParityVerification(batch.map(row => row.parityVerification), name.toLowerCase());
   }
   if (groups.size > 1) {
     // Pooled counts weight a case by how many of its samples resolved, so the
@@ -908,43 +921,20 @@ if (flag('sample-report')) {
   const settings = JSON.stringify(sampleVerifierSettings(active));
   const jobs = casesOf(true);
   if (!jobs.length) throw new Error('no matching benchmark cases');
-  const jobIndices = new Map(jobs.map((job, i) => [`${job.id} ${job.view}`, i]));
+  const selectedCases = new Set(jobs.map(job => `${job.id} ${job.view}`));
   for (const row of previous) {
-    if (jobIndices.has(`${row.id} ${row.view}`) && row.nodeLimit !== nodeLimit) {
-      throw new Error(`${row.id} ${row.view}: sample output requires the original --node-limit (${row.nodeLimit})`);
+    if (selectedCases.has(`${row.id} ${row.view}`) && row.nodeLimit !== nodeLimit) {
+      throw new Error(`${row.id} ${row.view}: sample output requires the original --node-limit (${row.nodeLimit}). Start a new --out file.`);
     }
     if (JSON.stringify(sampleVerifierSettings(row)) !== settings) {
-      throw new Error('sample output requires the original oracle parity and choice verifier trial limit');
+      throw new Error('sample output requires the original oracle parity and choice verifier trial limit. Start a new --out file.');
+    }
+    if (sampleAuditKey(row) !== auditKey) {
+      throw new Error('sample output has a different audit key. Start a new --out file.');
     }
   }
-  const seen = new Map();
   const savedPool = latestSamples(previous.filter(poolableSample));
-  const staleKeys = new Set();
-  let poolKey;
-  for (const row of savedPool.values()) {
-    if (!active.simulatorFingerprint) continue;
-    if (sampleAuditKey(row) === auditKey) {
-      poolKey = auditKey;
-      if (resume) seen.set(sampleKey(row), row);
-      continue;
-    }
-    if (row.auditRevision === active.auditRevision
-      && (row.simulatorFingerprint !== active.simulatorFingerprint || row.previewMode !== active.previewMode)) {
-      throw new Error('sample output requires the original simulator fingerprint and preview mode for this audit revision');
-    }
-    // Rerun an older revision only when this selection can replace every
-    // stale row. Otherwise the resulting file cannot share a bound.
-    const i = jobIndices.get(`${row.id} ${row.view}`);
-    if (!resume || i === undefined || row.sampleSeed !== sampleSeed || row.sample < first || row.sample >= first + count
-      || (row.sample % shards + i % shards) % shards !== shard || row.auditRevision > active.auditRevision
-      || (row.auditRevision === active.auditRevision && sampleVerifierVersion(row) > sampleVerifierVersion(active))) {
-      throw new Error('sample output contains incompatible audit or verifier rows outside this resume selection');
-    }
-    staleKeys.add(sampleKey(row));
-  }
-  const refreshing = staleKeys.size > 0;
-  const replacements = [];
-  if (refreshing) poolKey = auditKey;
+  let poolKey = savedPool.size ? auditKey : undefined;
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
   for (const [i, job] of jobs.entries()) {
@@ -953,7 +943,7 @@ if (flag('sample-report')) {
     for (let offset = 0; offset < count; offset++) {
       const sample = first + offset;
       if ((sample % shards + i % shards) % shards !== shard) continue;
-      const saved = seen.get(sampleKey({ ...job, sample, sampleSeed }));
+      const saved = resume && savedPool.get(sampleKey({ ...job, sample, sampleSeed }));
       if (saved && sampleAuditKey(saved) === currentAuditKey) rows.push(saved);
       else indices.push(sample);
     }
@@ -962,38 +952,13 @@ if (flag('sample-report')) {
       if (poolableSample(row)) {
         const key = sampleAuditKey(row);
         poolKey ??= key;
-        if (key !== poolKey || (!active.simulatorFingerprint && savedPool.size)) {
+        if (key !== poolKey) {
           reportSamples(rows);
-          throw new Error('sample audit identity changed during the run');
+          throw new Error('sample audit identity changed during the run. Start a new --out file.');
         }
       }
       rows.push(row);
-      if (refreshing && poolableSample(row)) {
-        staleKeys.delete(sampleKey(row));
-        replacements.push(row);
-      } else if (outPath) {
-        fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
-      }
-    }
-  }
-  if (refreshing && staleKeys.size) {
-    console.error(`Sample refresh incomplete. ${staleKeys.size} older samples still need eligible replacements.`);
-    process.exitCode ||= 2;
-  } else if (replacements.length && outPath) {
-    // Publish the ordinary refresh together. An interrupted or unpooled
-    // retry must leave the previous ordinary revision readable as one pool.
-    const dir = fs.mkdtempSync(path.join(path.dirname(path.resolve(outPath)), '.sample-refresh-'));
-    try {
-      const pending = path.join(dir, 'samples.jsonl');
-      fs.copyFileSync(outPath, pending);
-      fs.appendFileSync(pending, replacements.map(row => JSON.stringify(row) + '\n').join(''));
-      const refreshed = latestSamples(readSamples(pending).filter(poolableSample));
-      if ([...refreshed.values()].some(row => sampleAuditKey(row) !== auditKey)) {
-        throw new Error('sample output changed during refresh and would mix audit identities');
-      }
-      fs.renameSync(pending, outPath);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      if (outPath) fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
     }
   }
   reportSamples(rows);
@@ -1014,6 +979,7 @@ if (flag('sample-report')) {
   for await (const row of closedOracleCases({ only: selection('only'), views: selection('views'), audit })) {
     cases.push(row);
     printChoiceRequests(`${row.id} ${row.view}`, row.choiceVerification);
+    printParityVerification([row.parityVerification], `${row.id} ${row.view}`);
     const { soundnessErrors, falsePositives, unresolved, checked, runs, matched, rejected, seconds, inferenceMs } = row;
     console.log(`${row.id} ${row.view}: ${checked} teams, ${runs} runs, ${matched} matches kept, ${rejected} rejected, `
       + `${soundnessErrors.length} soundness failures, ${falsePositives.length} false positives, ${unresolved.length} unresolved, `
@@ -1047,6 +1013,7 @@ if (flag('sample-report')) {
   if (only) for await (const row of fuzzOracleFixtures(new Set(only.split(',')))) {
     cases.push(row);
     printChoiceRequests(row.id, row.choiceVerification);
+    printParityVerification([row.parityVerification], row.id);
     const outcome = fuzzOutcome([row]);
     console.log(`${row.id} ${outcome}, ${row.runs} simulator runs`);
     printFuzzFindings(row);
@@ -1056,6 +1023,7 @@ if (flag('sample-report')) {
   for await (const row of oracleFuzz ? [] : oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
     cases.push(row);
     printChoiceRequests(row.id, row.choiceVerification);
+    printParityVerification([row.parityVerification], row.id);
     const count = (oracle, kept) => row.played.filter(p => p.oracle === oracle && p.kept === kept).length;
     const unresolved = row.played.filter(p => p.oracle === 'unresolved').length;
     const missed = count('matched', false);
@@ -1070,6 +1038,7 @@ if (flag('sample-report')) {
     if (row.parity) {
       const { checked, prunedRuns, unprunedRuns } = row.parity;
       console.log(`${row.id}: ${checked} identical verdicts, ${prunedRuns} pruned runs, ${unprunedRuns} unpruned runs`);
+      printParityVerification([{ status: 'incomplete', reasons: row.parity.reasons ?? [] }], `${row.id} without draw pruning`);
     }
     if (row.audit) {
       const { checked, runs, matched, rejected, soundnessErrors, falsePositives, unresolved: pending } = row.audit;
