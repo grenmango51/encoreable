@@ -5,6 +5,7 @@ import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import { checkOracleReferenceText, checkOracleRestore } from './lib/false-oracle.mjs';
+import { execFileSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
@@ -397,6 +398,9 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
   checkOracleReferenceText();
   console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
+  if (process.platform !== 'win32') {
+    execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
+  }
   process.exit(0);
 }).catch(err => {
   console.error('Error running checks:', err);

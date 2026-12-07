@@ -11,6 +11,9 @@
  *                                           (--hosts @<file>: the list read again as the run goes, machines joining and leaving)
  *   npm run score -- --tier full --queue <dir>   the cases handed to the shared queue's dispatcher: runs of any commit wait
  *                                           in one line, each case going out as a thread frees up, and the records come back here
+ *                                           disconnecting stops the wait; create cancel in the printed run directory to cancel
+ *   node scripts/local-score.mjs --queue <dir> --reattach runs/<id>   stream an existing run's JSONL through done
+ *                                           use background/<id> for an audit
  *   npm run score -- --dispatch <dir> --hosts @<file> --remote 'ssh {host} ... {commit}' --prepare '... {commit}'
  *                                           the shared queue's dispatcher, serving score runs before background runs
  *   npm run score -- --queue <dir> --background <units-file> --commit <sha>
@@ -97,6 +100,7 @@ import path from 'path';
 import readline from 'readline';
 import { StringDecoder } from 'string_decoder';
 import { execFileSync, spawn } from 'child_process';
+import { once } from 'node:events';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
@@ -1048,6 +1052,9 @@ async function runHosts(cases, hosts, remote, job, onRecord = null, cost = () =>
 // in the order they came, whatever their commit, and touches `<dir>/alive`
 // while it runs.
 const QUEUE_POLL_MS = 2_000;
+// Reserve a case while a new worker connects and asks for its first one.
+// A worker that never asks must not prevent more machines from starting.
+const WORKER_START_MS = 15_000;
 // A severed SSH connection may not deliver EOF promptly.
 const BACKGROUND_LEASE_MS = 4 * QUEUE_POLL_MS;
 // A dispatcher with no run and no machine left this long ends.
@@ -1181,8 +1188,8 @@ function serveBackground(threads) {
  * machines it serves, in this checkout's commit: submitted as a run, then
  * read back as their records come. Results in case order; `onRecord` gets each
  * one as it comes. The machines run the commit, so a checkout with changes the
- * commit does not name is refused. Stopping this stops the run: what has not
- * begun is dropped.
+ * commit does not name is refused. The queue owns the run once spec.json
+ * is published; the caller can stop reading without cancelling it.
  */
 async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
   const me = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint() };
@@ -1202,44 +1209,41 @@ async function runQueue(cases, qdir, job, onRecord = null, cost = () => 0) {
   return Array.from(out, (r, i) => r || { ...cases[i], result: 'CRASH', error: 'the queue ended the run without it' });
 }
 
-async function submitQueue(qdir, lane, spec, onRecord, complete = () => false) {
+function submitQueue(qdir, lane, spec, onRecord, complete) {
   const id = `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}-${os.hostname()}-${process.pid}`;
   const dir = path.join(qdir, lane, id);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'spec.tmp'), JSON.stringify({ ...spec, submitted: Date.now() }));
   fs.renameSync(path.join(dir, 'spec.tmp'), path.join(dir, 'spec.json'));
   console.error(`queued as ${dir}`);
-  let finished = false;
-  const cancel = () => { if (!finished) try { fs.writeFileSync(path.join(dir, 'cancel'), `${new Date().toISOString()}\n`); } catch { /* gone */ } };
-  process.on('exit', cancel);
+  console.error(`to cancel, create ${path.join(dir, 'cancel')}`);
+  return followQueue(qdir, dir, onRecord, complete);
+}
+
+async function followQueue(qdir, dir, onRecord, complete = () => false) {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(1));
   const offsets = { 'records.jsonl': 0, 'notes.log': 0 };
-  const fresh = (name, each) => {
+  const fresh = async (name, each) => {
     const file = path.join(dir, name);
     let size;
     try { size = fs.statSync(file).size; } catch { return; }
     if (size <= offsets[name]) return;
-    const fd = fs.openSync(file, 'r');
-    const buf = Buffer.alloc(size - offsets[name]);
-    fs.readSync(fd, buf, 0, buf.length, offsets[name]);
-    fs.closeSync(fd);
-    const text = buf.toString('utf8');
-    const end = text.lastIndexOf('\n');
-    if (end < 0) return;
-    offsets[name] += Buffer.byteLength(text.slice(0, end + 1));
-    for (const line of text.slice(0, end).split('\n')) if (line) each(line);
+    for (const line of linesOf(file, { complete: true, start: offsets[name], end: size })) {
+      offsets[name] += Buffer.byteLength(line) + 1;
+      if (!line) continue;
+      const drained = each(line);
+      if (drained) await drained;
+    }
   };
   let warned = 0;
   for (;;) {
     // `done` is written after the last record: seen first, the records are read once more.
     const done = path.join(dir, 'done');
     const ended = fs.existsSync(done);
-    fresh('notes.log', line => console.error(line));
-    fresh('records.jsonl', line => onRecord?.(JSON.parse(line)));
-    if (ended || complete()) {
-      finished = true;
-      return lane === 'background' ? JSON.parse(fs.readFileSync(done, 'utf8')) : null;
-    }
+    await fresh('notes.log', line => console.error(line));
+    await fresh('records.jsonl', line => onRecord?.(JSON.parse(line)));
+    if (ended) return JSON.parse(fs.readFileSync(done, 'utf8'));
+    if (complete()) return null;
     let beat = 0;
     try { beat = fs.statSync(path.join(qdir, 'alive')).mtimeMs; } catch { /* none yet */ }
     if (Date.now() - beat > 120_000 && Date.now() - warned > 300_000) {
@@ -1312,14 +1316,14 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       const file = path.join(dir, 'records.jsonl');
       if (fs.existsSync(file)) {
         let bytes = 0;
-        for (const line of linesOf(file, background)) {
+        for (const line of linesOf(file, { complete: true })) {
           bytes += Buffer.byteLength(line) + 1;
           try {
             const record = JSON.parse(line);
-            have.set(background ? record.unit : keyOf(record), background && record.result === 'CRASH' ? record : true);
+            have.set(background ? record.unit : keyOf(record), record.result === 'CRASH' ? record : true);
           } catch { /* a line cut short */ }
         }
-        if (background && bytes < fs.statSync(file).size) fs.truncateSync(file, bytes);
+        if (bytes < fs.statSync(file).size) fs.truncateSync(file, bytes);
       }
       const R = {
         id: name, dir, background, me: background ? { commit: spec.commit, dirty: false } : { commit: spec.commit, dirty: spec.dirty, pool: spec.pool, usage: spec.usage }, commit: spec.commit,
@@ -1407,8 +1411,11 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       if (s.retired) { s.send(null); continue; }
       const F = first(s.background);
       if (F && F.commit === s.commit) {
-        const up = s.background ? live().filter(x => x.background && x.hello).length : quickest.length;
-        const fits = (at) => { const on = F.lost.get(at)?.backOn; return !on?.has(s.host) || on.size >= up; };
+        const fits = (at) => {
+          const on = F.lost.get(at)?.backOn;
+          return !on?.has(s.host) || !wants.some(other =>
+            !other.retired && other.background === s.background && other.commit === s.commit && !on.has(other.host));
+        };
         const q = s.hello.pace > 2 * fastest ? F.queue.findLastIndex(fits) : F.queue.findIndex(fits);
         if (q >= 0) { give(s, F, F.queue.splice(q, 1)[0]); continue; }
       }
@@ -1416,8 +1423,15 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       // Another commit's run is first: this machine's thread lets go, so
       // its machine can serve that commit instead.
       if (F) { s.send(null); continue; }
-      const copy = s.hello.pace > 2 * fastest ? null : straggler(s);
-      if (copy) { give(s, copy.R, copy.at); continue; }
+      const copy = straggler(s);
+      if (copy) {
+        const on = copy.R.running.get(copy.at).on;
+        const faster = wants.some(other => !other.background && !other.retired && other.commit === s.commit &&
+          other.hello.pace < s.hello.pace && ![...on].some(worker => worker.host === other.host));
+        if (faster) parked.push(s);
+        else give(s, copy.R, copy.at);
+        continue;
+      }
       // A thread waits for a copy to take only while its commit has a run going.
       if (s.held.size || ![...runs.values()].some(R => !R.background && R.commit === s.commit)) s.send(null);
       else parked.push(s);
@@ -1454,13 +1468,17 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     const cmd = `exec ${remote.replaceAll('{host}', host).replaceAll('{commit}', commit.slice(0, 12))} node ${script}`;
     const child = spawn('sh', ['-c', cmd], { stdio: ['pipe', 'pipe', 'pipe'] });
     children.add(child);
-    const s = { host, commit, background, hello: null, ended: false, retired: false, held: new Set(), send: msg => child.stdin.write(`${JSON.stringify(msg)}\n`), child };
+    const s = {
+      host, commit, background, hello: null, ended: false, retired: false, held: new Set(),
+      startingUntil: Date.now() + WORKER_START_MS,
+      send: msg => child.stdin.write(`${JSON.stringify(msg)}\n`), child,
+    };
     sessions.push(s);
     m.next = Date.now() + RETRY_MS;
     child.stdin.on('error', () => {});
     readline.createInterface({ input: child.stderr }).on('line', line => console.error(`[${host} ${commit}] ${line}`));
     readline.createInterface({ input: child.stdout }).on('line', (line) => {
-      if (!line.startsWith(TAG) || (background && s.closing)) return;
+      if (!line.startsWith(TAG) || s.child.killed || (background && s.closing)) return;
       let msg;
       try { msg = JSON.parse(line.slice(TAG.length)); } catch { return; }
       if (msg.hello) {
@@ -1472,10 +1490,11 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
           return;
         }
         s.hello = msg.hello;
-        m.delay = RETRY_MS;
         m.next = Date.now();
         console.error(background ? `[${host} ${commit}] serving background units` : `[${host} ${commit}] ${s.hello.threads} thread(s), pace ${s.hello.pace.toFixed(0)} ms`);
       } else if (msg.want) {
+        m.delay = RETRY_MS;
+        s.startingUntil = 0;
         wants.push(s);
       } else if (msg.back) {
         // A machine leaving (its user is back) is asked for nothing more.
@@ -1531,6 +1550,18 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     console.error(`[${s.host} ${s.commit}] ${why}: stopping ${s.background ? `background session with ${s.held.size} unit(s)` : 'it'}`);
     s.child.stdin.end();
   };
+  const canStart = (host, R) => {
+    const m = machine(host, R.background);
+    const onHost = live().filter(s => s.host === host);
+    const mine = onHost.filter(s => s.background === R.background);
+    return Date.now() >= m.next && (!R.background || !onHost.length) &&
+      mine.length < SESSIONS_PER_HOST && !mine.some(s => s.commit === R.commit);
+  };
+  const starting = (R) => {
+    const now = Date.now();
+    return live().filter(s => !s.closing && !s.retired && s.commit === R.commit &&
+      s.background === R.background && s.startingUntil > now).length;
+  };
   let idleSince = Date.now();
   let upAt = Date.now();
   let lastRead = 0;
@@ -1562,6 +1593,13 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     // cancelled run), and it holds one of its host's slots and keeps this
     // dispatcher from ending.
     for (const s of live()) {
+      if (s.startingUntil && s.startingUntil <= Date.now()) {
+        if (!s.child.killed) {
+          console.error(`[${s.host} ${s.commit}] worker startup timed out`);
+          s.child.kill('SIGKILL');
+        }
+        continue;
+      }
       if (s.closing) continue;
       if (s.background && score) { closeSession(s, 'foreground work arrived'); continue; }
       if (s.background && F && s.commit !== F.commit && !s.held.size) {
@@ -1585,19 +1623,31 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       s.retired = off;
       if (off && s.background && !s.closing) closeSession(s, 'taken out of the host list');
     }
-    // Machines to start, for the first run's commit. Copies of straggling
-    // cases go to machines already serving their commit.
-    if (F) {
+    // Give existing workers the available cases before opening connections.
+    // At most one new machine per still-waiting case, including starts in flight.
+    dispatch();
+    const next = first(!score);
+    if (next) {
+      let needed = next.queue.length - starting(next);
       for (const host of wanted) {
-        const m = machine(host, F.background);
-        const onHost = live().filter(s => s.host === host);
-        const mine = onHost.filter(s => s.background === F.background);
-        if (F.background && onHost.length) continue;
-        if (Date.now() < m.next || mine.some(s => s.commit === F.commit) || mine.length >= SESSIONS_PER_HOST) continue;
-        start(host, F);
+        if (needed <= 0) break;
+        if (!canStart(host, next)) continue;
+        start(host, next);
+        needed--;
+      }
+    } else if (score) {
+      // A small run may have no idle worker for a warranted straggler copy.
+      // Open one connection at a time for such copies on each commit.
+      for (const R of runs.values()) {
+        if (R.background || !R.running.size || starting(R)) continue;
+        for (const host of wanted) {
+          if (!canStart(host, R) || !straggler({ host, commit: R.commit })) continue;
+          start(host, R);
+          break;
+        }
       }
     }
-    if (live().some(s => !s.background && s.hello) || !score) upAt = Date.now();
+    if (live().some(s => !s.background && s.hello && !s.startingUntil && !s.closing) || !score) upAt = Date.now();
     else if (Date.now() - upAt > NONE_UP_MS) {
       for (const R of [...runs.values()]) {
         if (R.background) continue;
@@ -1606,7 +1656,6 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       }
       upAt = Date.now();
     }
-    dispatch();
     if (runs.size || live().length) idleSince = Date.now();
     else if (Date.now() - idleSince > QUEUE_IDLE_MS) break;
     await new Promise(r => setTimeout(r, QUEUE_POLL_MS));
@@ -1880,13 +1929,17 @@ function readLog(file, head) {
 }
 
 /** A file's lines, read a block at a time; the last is what follows the last newline. */
-function* linesOf(file, complete = false) {
+function* linesOf(file, { complete = false, start = 0, end = Infinity } = {}) {
   const fd = fs.openSync(file, 'r');
-  const buf = Buffer.alloc(1 << 24);
+  const buf = Buffer.alloc(Math.min(1 << 20, end - start));
   const decoder = new StringDecoder('utf8');
   let rest = '';
   try {
-    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) {
+    let position = start;
+    while (position < end) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, end - position), position);
+      if (!n) break;
+      position += n;
       const parts = (rest + decoder.write(buf.subarray(0, n))).split('\n');
       rest = parts.pop();
       yield* parts;
@@ -1918,6 +1971,21 @@ async function main() {
   if (opt('--dispatch')) {
     if (!opt('--hosts') || !opt('--remote') || !opt('--prepare')) throw new Error('--dispatch <dir> needs --hosts, --remote <command> ({host}, {commit}) and --prepare <command> ({commit})');
     return dispatchQueue(path.resolve(opt('--dispatch')), opt('--hosts').split(/[\s,]+/).filter(Boolean), opt('--remote'), opt('--prepare'));
+  }
+  if (flag('--reattach')) {
+    const ref = opt('--reattach') || '';
+    if (!opt('--queue') || !/^(?:runs|background)\/[a-z\d][a-z\d._-]*$/i.test(ref)) {
+      throw new Error('--reattach needs --queue <dir> and a run in runs/<id> or background/<id>');
+    }
+    const qdir = path.resolve(opt('--queue'));
+    const dir = path.join(qdir, ref);
+    if (!fs.existsSync(path.join(dir, 'spec.json'))) throw new Error(`--reattach: no queued run at ${dir}`);
+    const done = await followQueue(qdir, dir, record => {
+      if (!process.stdout.write(JSON.stringify(record) + '\n')) return once(process.stdout, 'drain');
+    });
+    if (done.why) console.error(`run ended: ${done.why}`);
+    if (done.crashed || done.why) process.exitCode = 1;
+    return;
   }
   if (flag('--background')) {
     const ref = opt('--commit') || '';
