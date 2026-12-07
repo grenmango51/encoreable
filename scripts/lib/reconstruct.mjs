@@ -2531,8 +2531,13 @@ async function playThrough(options) {
   }
 }
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity }) {
-  if (tally) tally.plays++;
+const attemptLimit = Symbol('rebuild attempt limit');
+
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
+  if (tally) {
+    if (tally.plays >= tally.limit) throw attemptLimit;
+    tally.plays++;
+  }
   // The header is written in two halves. `>start` builds the battle and nothing
   // else; `>player` builds the teams, and a set that does not state a gender
   // rolls for one right there (`sim/pokemon.ts:340`). Installing between the two
@@ -2572,10 +2577,13 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       } else if (line.startsWith('>forcelose ')) {
         const arg = line.slice(11);
         battle.lose(arg);
-        battle.inputLog.push(`>forcelose ${arg}`);
-      } else if (line === '>forcetie') {
-        battle.win(null);
-        battle.inputLog.push('>forcetie');
+        battle.inputLog.push(line);
+      } else if (line === '>forcetie' || line.startsWith('>forcewin ')) {
+        battle.win(line === '>forcetie' ? null : line.slice(10));
+        battle.inputLog.push(line);
+      } else if (line.startsWith('>player ')) {
+        const [, side, json] = /^>player (p[12]) (.*)$/.exec(line);
+        battle.setPlayer(side, JSON.parse(json));
       } else {
         const sp = line.indexOf(' ');
         battle.choose(line.slice(1, sp), line.slice(sp + 1));
@@ -2840,9 +2848,19 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // Drive this turn until the simulator moves past it. A battle that ended
     // without a Pokemon deciding it ends here once everything before its
     // `|win|` has been printed.
-    const ending = !cutEarly && k === segments.length - 1 ? forcedEnding(segments[k], battle.sides) : null;
+    // Recorded choice windows already include the preview and any mid-turn replacements.
+    for (const line of recorded?.turns[k] || []) {
+      if (battle.ended || battle.turn !== k) break;
+      const m = /^>(p[12]) (.*)$/.exec(line);
+      if (m) {
+        written[m[1]] = m[2];
+        choices.push({ turn: k, side: m[1], choice: m[2], at: battle.log.length });
+      }
+      await sendLine(line);
+    }
+    const ending = !recorded && !cutEarly && k === segments.length - 1 ? forcedEnding(segments[k], battle.sides) : null;
     let guard = 0;
-    while (!battle.ended) {
+    while (!recorded && !battle.ended) {
       if (k >= 1 && battle.turn > k) break;
       if (k === 0 && battle.turn >= 1) break;
       const waiting = battle.sides.filter(s => s.requestState);
@@ -4336,6 +4354,8 @@ async function reconstructOnce({
   lookahead = false,
   threads = os.availableParallelism(),
   deadline = Infinity,
+  recorded = null,
+  tally = { plays: 0 },
   onProgress = () => {},
 }) {
   const dex = Dex.forFormat(formatid);
@@ -4357,7 +4377,7 @@ async function reconstructOnce({
   const sample = sampler(sampleSeed);
   const avatar = avatars(lines);
   const startSeed = seed || sampler(sampleSeed ^ 0x5eed).seed();
-  const header = [
+  const header = recorded?.header ?? [
     `>start ${JSON.stringify({ formatid, seed: startSeed })}`,
     `>player p1 ${JSON.stringify({ name: playerNames[0], avatar: avatar.p1, team: packedTeams[0] })}`,
     `>player p2 ${JSON.stringify({ name: playerNames[1], avatar: avatar.p2, team: packedTeams[1] })}`,
@@ -4402,7 +4422,7 @@ async function reconstructOnce({
   const localExact = exact ? new Map(exact) : null;
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
-    id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally: { plays: 0 }, radices: {}, maxVariants,
+    id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
     // Every limit that cut a search short somewhere in this rebuild, even one
     // that later got past the turn some other way (`report.limits`).
     limits: new Set(),
@@ -5249,6 +5269,20 @@ async function reconstructOnce({
       winner: run.winner,
     },
   };
+}
+
+/** Search only dice, keeping the recorded commands by turn, with a total play limit. */
+export async function reconstructRecorded({ formatid, packedTeams, observed, channel, recorded, maxAttempts }) {
+  const tally = { plays: 0, limit: maxAttempts };
+  try {
+    const built = await reconstructOnce({ formatid, packedTeams, observed, channel, recorded, tally, threads: 1, maxBacktracks: 2 });
+    return { inputLog: built.report.complete ? built.inputLog : null, attempts: tally.plays };
+  } catch (error) {
+    return {
+      inputLog: null, attempts: tally.plays,
+      ...(error === attemptLimit ? {} : { error: error.message || String(error) }),
+    };
+  }
 }
 
 /**
