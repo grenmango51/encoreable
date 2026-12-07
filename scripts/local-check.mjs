@@ -9,7 +9,7 @@ import { evidencePass } from './lib/inference/evidence.mjs';
 import { containsSpread, freshKnowledge, intersectKnowledge } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
-import { battleLines } from './lib/protocol.mjs';
+import { battleLines, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
@@ -24,6 +24,10 @@ const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
+
+// Dice and target reads index even the raw lines that battleLines drops.
+assert.deepEqual(maskTimestamps(['|t:|1000', '|turn|1', '|', '|t:|1001', '|turn|2']),
+  ['|t:|', '|turn|1', '|', '|t:|', '|turn|2']);
 
 /**
  * The kinds of action the simulator queues, read off its own source: the keys
@@ -114,13 +118,13 @@ const oracleSources = {
   'sim/battle.ts': '216f99eed18a8110091a27eb32be82d2d303d90caa79280a3a6d4ac0fca43bd8',
   'sim/pokemon.ts': '7aae6101de77719af63aff8d1afab3a9bed91a6496190c164a992d88efb84f21',
   'sim/battle-actions.ts': 'b9ccc12accdaa1189dcfdd6807c8d4a955756d46f8299ac9b0ab08edb38f7236',
-  'sim/global-types.ts': '1621992271d807d18ac5c223a9cb5690bebce920e5a3a30a36d6f35189e2fdbd',
+  'sim/global-types.ts': 'b7a6d28af138023ed5dff3154b7e97ee8ab2645014857ebdfca859b65a4af4f5',
   'sim/dex.ts': 'e4541bdef8f8256e045549969b6b20a27083fd7078af91f59ac378335efee2b5',
   'sim/dex-data.ts': '6721e00d27766f1f981bd8c67a119cb838a5cd52de54520b807ac3e78eb80b6b',
   'sim/dex-moves.ts': '050374504829be3c0d449629de2e9e8a02330b293462b694e868ded28d18b1b8',
   'sim/dex-formats.ts': 'd2297e9e0a320ac536ed62f85008e5f093e2a5cbf89dbf9a4a5e5bc82fbcd5ad',
   'lib/utils.ts': 'b4a8ff445c043c97dfcbe85cfdf3b39c298ffb186ed3bec9bd86324d962b0978',
-  'data/mods/champions/scripts.ts': '3f93e46ded524a54c329bfab6393d86561eabda7d507466cf86fd25e3dcd6192',
+  'data/mods/champions/scripts.ts': 'c8fc286047397b87116996bf23b1ba10424de4c424834d41c675de60aca19ff1',
   'data/mods/championsregmb/scripts.ts': 'efebc59baa78aa99cf6d98d7bf572b8141abbff804d1f9f6d17b77de479b0919',
 };
 const readSource = file => fs.readFileSync(path.join(RUNTIME_DIR, file), 'utf8').replace(/\r\n/g, '\n');

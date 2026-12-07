@@ -126,6 +126,9 @@ The final closed-sheet evidence pass can read a hit across the allowed natures w
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
 prove a die roll. The score census tracks deferred and later-read hits by observed replay line.
 
+Spectator rebuilds reuse identical plays from a turn's snapshot. `npm run score -- --tier full
+--views both@spectator --verify probes` replays each reuse and compares the simulator answer.
+
 A new file goes in the row it fits. If it fits none, ask the owner first, naming the file. `.mjs`
 is a Node module. `.js` under `scripts/client/` and `extension/src/` is browser code; `.js` under
 `scripts/fixtures/` and `scripts/server/` is CommonJS. Scratch scripts live in the session
