@@ -5,13 +5,13 @@ import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import { checkOracleReferenceText, checkOracleRestore } from './lib/false-oracle.mjs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
-import { battleLines, maskTimestamps } from './lib/protocol.mjs';
+import { battleLines, inputLogChoiceShape, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
@@ -30,6 +30,20 @@ const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js'
 // Dice and target reads index even the raw lines that battleLines drops.
 assert.deepEqual(maskTimestamps(['|t:|1000', '|turn|1', '|', '|t:|1001', '|turn|2']),
   ['|t:|', '|turn|1', '|', '|t:|', '|turn|2']);
+
+const replayCheck = `import { reportCheck } from './scripts/local-replay.mjs';`;
+for (const passed of [true, false]) {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    ${replayCheck}
+    reportCheck(${passed}, 'first check');
+    reportCheck(true, 'last check');
+  `], { encoding: 'utf8' });
+  assert.equal(result.status, passed ? 0 : 1, result.stderr);
+  assert.equal(result.stdout, `  [${passed ? 'PASS' : 'FAIL'}] first check\n  [PASS] last check\n`);
+}
+
+assert.deepEqual(inputLogChoiceShape('>p1 team 1234\n>p2 move 1 2\n>rng at 2 3\n>reseed seed\n'),
+  ['>p1 ', '>p2 ', '>rng at 2 3', '>reseed seed']);
 
 /**
  * The kinds of action the simulator queues, read off its own source: the keys
