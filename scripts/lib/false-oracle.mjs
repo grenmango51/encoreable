@@ -754,6 +754,17 @@ export async function* closedOracleCases({ only, views, audit }) {
         formatid, sets, known, playerNames, observed, channel, sampleSeed: 1, threads: 1, usage: usageSpreads()?.spreads || null,
       });
       const inferenceMs = Date.now() - started;
+      // What the inference must have done on this view, as its census counts
+      // it: a proof that ran (`some`), a shortcut that must not (`none`).
+      if (fixture.census?.view === view) {
+        const counts = Object.entries(inf.census?.counts || {});
+        for (const [want, list] of [['some', fixture.census.some], ['none', fixture.census.none]]) {
+          for (const re of list || []) {
+            const n = counts.filter(([key]) => re.test(key)).reduce((sum, [, c]) => sum + c, 0);
+            if (want === 'some' ? !n : n) throw new Error(`${id} ${view}: the census counted ${n} of ${re}`);
+          }
+        }
+      }
       const joints = indexJoints(inf.joints);
       const result = {
         id, view, inferenceMs, complete: inf.complete, stop: inf.stop, checked: 0, runs: 0, matched: 0, rejected: 0,

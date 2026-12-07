@@ -279,7 +279,10 @@ module.exports.closed = [
   auditFixture('closed-round-readying',
     [[moves(teams[0][4], 'Round'), moves(teams[0][5], 'Round')], [arcanineSupport, moves(slowbro, 'Iron Defense')]],
     [turn(hit1, hit1)], null,
-    { shows: [/^\|move\|p1a: Gengar\|Round\|p2a: Arcanine$/, /^\|move\|p1b: Clefable\|Round\|p2a: Arcanine$/] }),
+    {
+      shows: [/^\|move\|p1a: Gengar\|Round\|p2a: Arcanine$/, /^\|move\|p1b: Clefable\|Round\|p2a: Arcanine$/],
+      census: { view: 'p2@p1/closed', some: [/readied alike under each$/] },
+    }),
   // A spread move that misses its first target and hits the second: the hit
   // read is the move's first damage call, on the second target, and a
   // readying run again must reach that call with the battle's own accuracy
@@ -288,7 +291,20 @@ module.exports.closed = [
   auditFixture('closed-spread-first-miss',
     [[moves(dragonite, 'Blizzard'), torkoal], [arcanineSupport, moves(slowbro, 'Iron Defense')]],
     [turn(idle)], null,
-    { shows: [/^\|-miss\|p1a: Dragonite\|p2a: Arcanine$/, /^\|-damage\|p2b: Slowbro\|/] }),
+    {
+      shows: [/^\|-miss\|p1a: Dragonite\|p2a: Arcanine$/, /^\|-damage\|p2b: Slowbro\|/],
+      census: { view: 'p2@p1/closed', some: [/readied alike under each$/] },
+    }),
+  // The negative: a Fire move on an Arcanine whose ability the log never
+  // shows. Under Flash Fire its TryHit takes the move, which readies
+  // otherwise, and the hit stays set aside.
+  auditFixture('closed-fire-readying-otherwise',
+    [[moves(torkoal, 'Flamethrower'), moves(dragonite, 'Dragon Dance')], [arcanineSupport, moves(slowbro, 'Iron Defense')]],
+    [turn(hit1)], null,
+    {
+      shows: [/^\|move\|p1a: Torkoal\|Flamethrower\|p2a: Arcanine$/, /^\|-damage\|p2a: Arcanine\|/],
+      census: { view: 'p2@p1/closed', some: [/readied otherwise$/], none: [/readied alike under each$/] },
+    }),
 ];
 
 module.exports.audit = [

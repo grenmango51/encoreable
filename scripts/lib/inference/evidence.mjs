@@ -3830,6 +3830,78 @@ function snapshotDiff(a, b) {
   return null;
 }
 
+/**
+ * The battle as the simulator serializes it (`Battle.toJSON`), as a string,
+ * the log left out unless `withLog`. The interceptor's state (`__rng`) holds
+ * the generator, which the serializer refuses: it is left out, kept on the
+ * battle but no longer enumerable. Reads of items and abilities made here
+ * are this program's. Throws where the serializer refuses the battle.
+ */
+function serialized(battle, withLog) {
+  const desc = Object.getOwnPropertyDescriptor(battle, '__rng');
+  if (desc?.enumerable) Object.defineProperty(battle, '__rng', { ...desc, enumerable: false });
+  ownReads++;
+  try {
+    const state = battle.toJSON();
+    if (!withLog) state.log = [];
+    return JSON.stringify(state);
+  } finally {
+    ownReads--;
+  }
+}
+
+// Each function a readying's move or state holds, by identity: the same
+// handler of the dex in two copies of a battle is the same one.
+const fnIds = new WeakMap();
+let fnCount = 0;
+/**
+ * `v` as plain data, for two readyings in two copies of a battle to compare
+ * alike: an object of the battle's own or of the dex (a Pokemon, a side, an
+ * effect) by its name, a function by identity, unless `functions` is false.
+ */
+function plainData(v, functions = true) {
+  const seen = new Set();
+  const plain = (x) => {
+    if (typeof x === 'function') {
+      if (!functions) return undefined;
+      let id = fnIds.get(x);
+      if (id === undefined) fnIds.set(x, id = ++fnCount);
+      return `#fn:${id}`;
+    }
+    if (x === null || typeof x !== 'object') return x;
+    const proto = Object.getPrototypeOf(x);
+    const own = Array.isArray(x) || proto === Object.prototype || proto === null || typeof x.hit === 'number';
+    if (!own) return `#${x.fullname ?? x.effectType ?? ''}:${x.id ?? x.name ?? ''}`;
+    if (seen.has(x)) return '#cycle';
+    seen.add(x);
+    try {
+      if (Array.isArray(x)) return x.map(plain);
+      const out = {};
+      for (const k of Object.keys(x)) out[k] = plain(x[k]);
+      return out;
+    } finally {
+      seen.delete(x);
+    }
+  };
+  return JSON.stringify(plain(v)) ?? 'undefined';
+}
+
+/**
+ * `v` for a copy of the battle: each object of the battle's own in `map` as
+ * its copy, a move in flight and plain data copied with theirs mapped, any
+ * other object (the dex's) as it is.
+ */
+function intoCopy(v, map) {
+  if (v === null || typeof v !== 'object') return v;
+  if (map.has(v)) return map.get(v);
+  if (Array.isArray(v)) return v.map(x => intoCopy(x, map));
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null && typeof v.hit !== 'number') return v;
+  const out = Object.create(proto);
+  for (const k of Object.keys(v)) out[k] = intoCopy(v[k], map);
+  return out;
+}
+
 function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits }) {
   const st = install(battle);
   const actions = battle.actions;
@@ -4385,19 +4457,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // calculation (`useMove`): what readied the move - its type, its flags, its
   // hits - which a hit's dry rows, starting from the readied move, never ask.
   let prepLooked = null;
-  // Where that move began: the battle as `useMove` found it, to ready the
-  // move again from (`prepAlike`), and the stop a dry readying ends at, its
-  // first damage calculation, with the move as readied there.
+  // Where that move began: the battle as `useMove` found it, serialized, to
+  // ready the move again from in a copy of its own (`prepAlike`).
   let prepStart = null;
-  let prepStop = null;
-  const keepQueued = () => battle.queue.list.flatMap(action => [
-    keep(action, 1),
-    ...(action.move && typeof action.move === 'object' && !Object.isFrozen(action.move) ? [keep(action.move, 2)] : []),
-  ]);
   // The handler a recorded name resolves to on an effect, as the simulator
   // resolves it (`onSwitchIn` is an item's or ability's `onStart`).
   let resolveCallback = (p, effect, name) => effect[name];
-  const lookupsNow = () => lookups || (prepLooked && !prepLooked.frozen && !state.dry ? prepLooked.names : null);
+  // Arms a copy of the battle with the same look-ups (`arm` below).
+  let armCopy = null;
+  let runArmed = fn => fn();
+  const lookupsNow = () => lookups || (prepLooked && !state.dry ? prepLooked.names : null);
   if (hiddenSlots.length) {
     // The simulator's own look-ups of a handler or a name, each recorded as
     // what it asked: the item or ability it read on the way is not a read of
@@ -4420,112 +4489,116 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       dispatching++;
       try { return fn.apply(this, args); } finally { dispatching--; }
     };
-    battle.findPokemonEventHandlers = dispatch(battle.findPokemonEventHandlers);
     const rawGetCallback = battle.getCallback;
     resolveCallback = (p, effect, name) => rawGetCallback.call(battle, p, effect, name);
-    const getCallback = dispatch(rawGetCallback);
-    battle.getCallback = function (target, effect, callbackName) {
-      const into = lookupsNow();
-      if (into && target && typeof target === 'object') {
-        let names = into.get(target);
-        if (!names) into.set(target, names = new Set());
-        names.add(callbackName);
-      }
-      return getCallback.call(this, target, effect, callbackName);
-    };
-    const singleEvent = battle.singleEvent;
-    battle.singleEvent = function (eventid, effect, effectState, target, ...rest) {
-      const into = lookupsNow();
-      if (into && target && typeof target === 'object' && (effect?.effectType === 'Item' || effect?.effectType === 'Ability')) {
-        let names = into.get(target);
-        if (!names) into.set(target, names = new Set());
-        names.add(`on${eventid}`);
-      }
-      return singleEvent.call(this, eventid, effect, effectState, target, ...rest);
-    };
-    // A check of an item or ability by name (`hasItem`, `hasAbility`, Klutz
-    // in `ignoringItem`) asks no handler: it is recorded as one, `#item:<id>`.
-    // `ignoringAbility` asks whether any active Pokemon holds Neutralizing
-    // Gas, and the asker's own ability only once something could suppress it.
-    const asked = (p, name) => {
-      const into = lookupsNow();
-      if (!into || !p || typeof p !== 'object') return;
-      let names = into.get(p);
-      if (!names) into.set(p, names = new Set());
-      names.add(name);
-    };
-    for (const side of battle.sides) {
-      for (const p of side.pokemon) {
-        for (const [prop, kind] of [['item', 'item'], ['ability', 'ability']]) {
-          const desc = Object.getOwnPropertyDescriptor(p, prop);
-          if (!desc || !('value' in desc)) continue;
-          let cur = desc.value;
-          Object.defineProperty(p, prop, {
-            configurable: true, enumerable: desc.enumerable,
-            get: function get() {
-              if (!dispatching && !ownReads && lookupsNow() && !readHere(get)) asked(this, `#${kind}:*`);
-              return cur;
-            },
-            set(v) { cur = v; },
-          });
-        }
-        p.ignoringItem = dispatch(p.ignoringItem);
-        for (const [method, kind] of [['hasItem', 'item'], ['hasAbility', 'ability']]) {
-          const orig = dispatch(p[method]);
-          p[method] = function (what) {
-            for (const id of Array.isArray(what) ? what : [what]) asked(this, `#${kind}:${toID(id)}`);
-            return orig.call(this, what);
+    // The look-ups of battle `b`, each recorded under the Pokemon `keyOf`
+    // names: its own, or for a copy of this battle the one it copies.
+    const arm = (b, keyOf) => {
+      const asked = (p, name) => {
+        const into = lookupsNow();
+        if (!into || !p || typeof p !== 'object') return;
+        const key = keyOf(p);
+        let names = into.get(key);
+        if (!names) into.set(key, names = new Set());
+        names.add(name);
+      };
+      b.findPokemonEventHandlers = dispatch(b.findPokemonEventHandlers);
+      const getCallback = dispatch(b.getCallback);
+      b.getCallback = function (target, effect, callbackName) {
+        asked(target, callbackName);
+        return getCallback.call(this, target, effect, callbackName);
+      };
+      const singleEvent = b.singleEvent;
+      b.singleEvent = function (eventid, effect, effectState, target, ...rest) {
+        if (effect?.effectType === 'Item' || effect?.effectType === 'Ability') asked(target, `on${eventid}`);
+        return singleEvent.call(this, eventid, effect, effectState, target, ...rest);
+      };
+      // A check of an item or ability by name (`hasItem`, `hasAbility`, Klutz
+      // in `ignoringItem`) asks no handler: it is recorded as one, `#item:<id>`.
+      // `ignoringAbility` asks whether any active Pokemon holds Neutralizing
+      // Gas, and the asker's own ability only once something could suppress it.
+      for (const side of b.sides) {
+        for (const p of side.pokemon) {
+          for (const [prop, kind] of [['item', 'item'], ['ability', 'ability']]) {
+            const desc = Object.getOwnPropertyDescriptor(p, prop);
+            if (!desc || !('value' in desc)) continue;
+            let cur = desc.value;
+            Object.defineProperty(p, prop, {
+              configurable: true, enumerable: desc.enumerable,
+              get: function get() {
+                if (!dispatching && !ownReads && lookupsNow() && !readHere(get)) asked(this, `#${kind}:*`);
+                return cur;
+              },
+              set(v) { cur = v; },
+            });
+          }
+          p.ignoringItem = dispatch(p.ignoringItem);
+          for (const [method, kind] of [['hasItem', 'item'], ['hasAbility', 'ability']]) {
+            const orig = dispatch(p[method]);
+            p[method] = function (what) {
+              for (const id of Array.isArray(what) ? what : [what]) asked(this, `#${kind}:${toID(id)}`);
+              return orig.call(this, what);
+            };
+          }
+          const ignoringAbility = p.ignoringAbility;
+          p.ignoringAbility = function (...args) {
+            const watching = lookupsNow() && this.isActive;
+            let own = false;
+            if (watching) {
+              const active = b.getAllActive();
+              for (const q of active) asked(q, '#ability:neutralizinggas');
+              own = !!(this.transformed || this.volatiles['gastroacid'] || active.some(q => q.ability === 'neutralizinggas'));
+              if (own) asked(this, '#ability:*');
+            }
+            dispatching++;
+            try {
+              const out = ignoringAbility.apply(this, args);
+              // `--verify hidden`: the reads recorded here are this program's
+              // reading of the simulator's; asked again under every ability
+              // they leave out, it must answer alike, or a pin moved them.
+              // Every active Pokemon's hidden ability is asked, also one an
+              // assignment in force already moved off its set's (`liveSlots`
+              // passes those by).
+              if (b === battle && watching && verifyHidden() && !checkingIgnore) {
+                checkingIgnore = true;
+                try {
+                  const active = hiddenSlots.filter(s => s.rec.pokemon.isActive && !s.rec.pokemon.fainted);
+                  for (const slot of [...active, ...liveSlots()]) {
+                    if (slot.kind !== 'ability') continue;
+                    for (const id of slot.ids) {
+                      if (id === 'neutralizinggas' || (own && slot.rec.pokemon === this)) continue;
+                      const again = withHidden([[slot, id]], () => ignoringAbility.apply(this, args));
+                      if (again !== out) throw new Error(`ignoringAbility: ${slot.rec.id}'s ability ${id || 'none'} answers otherwise, and no read of it was recorded`);
+                    }
+                  }
+                } finally {
+                  checkingIgnore = false;
+                }
+              }
+              return out;
+            } finally {
+              dispatching--;
+            }
+          };
+          const setAbility = p.setAbility;
+          p.setAbility = function (ability, source, sourceEffect, isFromFormeChange = false, isTransform = false) {
+            const was = this.abilityState;
+            const out = setAbility.call(this, ability, source, sourceEffect, isFromFormeChange, isTransform);
+            if (!isFromFormeChange && this.abilityState !== was) this.abilityState[MOVED] = true;
+            return out;
           };
         }
-        const ignoringAbility = p.ignoringAbility;
-        p.ignoringAbility = function (...args) {
-          const watching = lookupsNow() && this.isActive;
-          let own = false;
-          if (watching) {
-            const active = battle.getAllActive();
-            for (const q of active) asked(q, '#ability:neutralizinggas');
-            own = !!(this.transformed || this.volatiles['gastroacid'] || active.some(q => q.ability === 'neutralizinggas'));
-            if (own) asked(this, '#ability:*');
-          }
-          dispatching++;
-          try {
-            const out = ignoringAbility.apply(this, args);
-            // `--verify hidden`: the reads recorded here are this program's
-            // reading of the simulator's; asked again under every ability
-            // they leave out, it must answer alike, or a pin moved them.
-            // Every active Pokemon's hidden ability is asked, also one an
-            // assignment in force already moved off its set's (`liveSlots`
-            // passes those by).
-            if (watching && verifyHidden() && !checkingIgnore) {
-              checkingIgnore = true;
-              try {
-                const active = hiddenSlots.filter(s => s.rec.pokemon.isActive && !s.rec.pokemon.fainted);
-                for (const slot of [...active, ...liveSlots()]) {
-                  if (slot.kind !== 'ability') continue;
-                  for (const id of slot.ids) {
-                    if (id === 'neutralizinggas' || (own && slot.rec.pokemon === this)) continue;
-                    const again = withHidden([[slot, id]], () => ignoringAbility.apply(this, args));
-                    if (again !== out) throw new Error(`ignoringAbility: ${slot.rec.id}'s ability ${id || 'none'} answers otherwise, and no read of it was recorded`);
-                  }
-                }
-              } finally {
-                checkingIgnore = false;
-              }
-            }
-            return out;
-          } finally {
-            dispatching--;
-          }
-        };
-        const setAbility = p.setAbility;
-        p.setAbility = function (ability, source, sourceEffect, isFromFormeChange = false, isTransform = false) {
-          const was = this.abilityState;
-          const out = setAbility.call(this, ability, source, sourceEffect, isFromFormeChange, isTransform);
-          if (!isFromFormeChange && this.abilityState !== was) this.abilityState[MOVED] = true;
-          return out;
-        };
       }
-    }
+    };
+    arm(battle, p => p);
+    armCopy = arm;
+    // A copy's run starts outside any look-up of this battle's.
+    runArmed = (fn) => {
+      const saved = [dispatching, ownReads];
+      dispatching = 0;
+      ownReads = 0;
+      try { return fn(); } finally { [dispatching, ownReads] = saved; }
+    };
     const skillSwap = battle.skillSwap;
     battle.skillSwap = function (source, target) {
       const was = [source.abilityState, target.abilityState];
@@ -4539,34 +4612,48 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (state.dry) return useMove.apply(this, args);
       const outer = prepLooked;
       const outerStart = prepStart;
-      prepLooked = { names: new Map(), frozen: false };
+      prepLooked = { names: new Map() };
       // A move handed in already readied is readied again from a copy.
       const [move, ...rest] = args;
       const given = move && typeof move === 'object' && typeof move.hit === 'number' ? cloneMove(move) : null;
-      const everyone = battle.sides.flatMap(side => side.pokemon);
       // Every die thrown from here, so a readying again throws them alike.
       const ownTrace = !st.trace;
       if (ownTrace) st.trace = [];
       const trace = st.trace;
       const traceAt = trace.length;
+      // The slots an item or ability could bear on the readying from: those
+      // live as the move began, before it consumed or changed any. Where
+      // there are any, the battle as it began, to ready the move again from
+      // in a copy (`prepAlike`); a battle the serializer refuses has none.
+      const slots = liveSlots();
+      let json = null;
+      if (slots.length) {
+        try { json = serialized(battle, false); } catch { json = null; }
+      }
       prepStart = {
-        restore: snapshot(battle, everyone), everyone, self: this,
-        // The queued actions, which the snapshot holds by reference, and the
-        // moves they carry: a readying can write into one (Round's
-        // `prioritizeAction`), and each is handed back in place.
-        queued: keepQueued(),
-        // The slots an item or ability could bear on the readying from: those
-        // live as the move began, before it consumed or changed any.
-        slots: liveSlots(),
+        json, slots,
+        // Who each Pokemon of a copy is, in the order the serialization holds them.
+        order: battle.sides.map(side => side.pokemon.slice()),
         logAt: battle.log.length,
+        lastMoveLine: battle.lastMoveLine,
+        lastLine: battle.log[battle.lastMoveLine],
         dice: () => trace.slice(traceAt),
         calls: 0,
-        args: () => [given ? cloneMove(given) : move, ...rest.map(a => (a && typeof a === 'object' && Object.getPrototypeOf(a) === Object.prototype ? { ...a } : a))],
+        move: given || move,
+        rest: rest.map(a => (a && typeof a === 'object' && Object.getPrototypeOf(a) === Object.prototype ? { ...a } : a)),
       };
       try {
         return useMove.apply(this, args);
       } finally {
         if (ownTrace) st.trace = null;
+        // What a move used inside this one looked up readied this one too.
+        if (outer) {
+          for (const [p, names] of prepLooked.names) {
+            let s0 = outer.names.get(p);
+            if (!s0) outer.names.set(p, s0 = new Set());
+            for (const n of names) s0.add(n);
+          }
+        }
         prepLooked = outer;
         prepStart = outerStart;
       }
@@ -4851,138 +4938,163 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   /**
    * Whether every item and ability the log never showed that bore on readying
-   * this hit's move (`readied`) readies it alike. The move is readied again dry
-   * from where `useMove` began (`hitPrepStart`), throwing the dice the battle
-   * threw since then, up to the damage call the hit read was (the same count,
-   * between the same two Pokemon): under the rebuild's own items and
-   * abilities it must print what the battle printed by then, or the readying
-   * is not the hit's and proves nothing. Under each assignment of those that
-   * bear (slots as the move began), it must stop at that call with the same
-   * move, the same lines and the same state. Then the hit's rows, which start
-   * from the move as readied, hold under each; the rows themselves are read
-   * under each as any hit's are (`hiddenAlternatives`).
+   * this hit's move (`readied`) readies it alike. The move is readied again in
+   * a copy of the battle as `useMove` found it (`hitPrepStart`), so nothing it
+   * does can touch this one, throwing the battle's own dice in order - the
+   * same count, each of the same range, the damage rolls among them - up to
+   * the damage call the hit read was (the same count, between the same two
+   * Pokemon). Under the rebuild's own items and abilities it must throw every
+   * die the battle threw by then and none else, print what the battle printed
+   * and ready the move the battle readied, or the copy is not the hit's
+   * readying and proves nothing. Under each assignment of those that bear
+   * (slots as the move began), it must stop at that call alike: the same move,
+   * dice, lines and state. A slot live only at the damage call that bears on
+   * the readying cannot be asked as the move began, and the hit is set aside.
+   * Then the hit's rows, which start from the move as readied, hold under
+   * each; the rows themselves are read under each as any hit's are
+   * (`hiddenAlternatives`).
    */
   function prepAlike(readied) {
     const call = hitPrepStart;
-    if (!call || !readied.size) return false;
+    if (!call || !readied.size || !armCopy) return false;
     const { start } = call;
-    const liveLines = battle.log.slice(start.logAt, call.logTo);
+    if (!start.json) return false;
+    const debug = why => {
+      if (HIDDEN_DEBUG) process.stderr.write(`[readying] call ${call.at} ${call.source?.name}>${call.target?.name}: ${why}\n`);
+      return false;
+    };
+    const STOP = Symbol('the damage call');
+    const DECLINE = Symbol('another die');
     const ready = (assign) => {
-      hiddenSafe++;
-      try {
-        return guarded(() => {
-          const log = battle.log.slice();
-          const lastMoveLine = battle.lastMoveLine;
-          const hints = [...battle.hints];
-          const queued = keepQueued();
-          start.restore();
-          for (const part of start.queued) putBack(part);
-          st.dry = { ...st.dry, draws: call.dice.map(d => ({ ...d, used: false })) };
-          const from = battle.log.length;
-          const stop = { at: call.at, calls: 0, move: undefined, source: null, target: null };
-          prepStop = stop;
-          let looked = new Map();
-          let failed = false;
-          try {
-            ({ looked } = recording(() => withHidden(assign, () => {
-              try {
-                actions.useMove.apply(start.self, start.args());
-              } catch (error) {
-                if (error !== stop) throw error;
-              }
-            })));
-          } catch {
-            failed = true;
-          } finally {
-            prepStop = null;
-          }
-          const reached = stop.move !== undefined && stop.source === call.source && stop.target === call.target;
-          const lines = battle.log.slice(from);
-          const held = failed || !reached ? null : stateAt();
-          // The rewind cut the log and the hints, which only grow, and wrote
-          // into the queued actions: all put back for the dry run's hand-back.
-          battle.log.length = log.length;
-          for (let i = 0; i < log.length; i++) battle.log[i] = log[i];
-          battle.lastMoveLine = lastMoveLine;
-          battle.hints.clear();
-          for (const h of hints) battle.hints.add(h);
-          for (const part of queued) putBack(part);
-          return { ok: !failed && reached, move: stop.move, lines, looked, held };
-        }, start.everyone);
-      } finally {
-        hiddenSafe--;
+      count('readyings run again in a copy');
+      let b;
+      try { b = battle.constructor.fromJSON(start.json); } catch { return { ok: false, why: 'no copy', looked: new Map() }; }
+      b.log = battle.log.slice(0, start.logAt);
+      if (start.lastMoveLine >= 0 && start.lastMoveLine < b.log.length) b.log[start.lastMoveLine] = start.lastLine;
+      const toCopy = new Map([[battle, b], [battle.field, b.field]]);
+      const toLive = new Map();
+      for (let i = 0; i < start.order.length; i++) {
+        toCopy.set(battle.sides[i], b.sides[i]);
+        for (let j = 0; j < start.order[i].length; j++) {
+          const q = b.sides[i].pokemon[j];
+          if (!q || q.set.species !== start.order[i][j].set.species) return { ok: false, why: 'another order', looked: new Map() };
+          toCopy.set(start.order[i][j], q);
+          toLive.set(q, start.order[i][j]);
+        }
       }
+      armCopy(b, p => toLive.get(p) ?? p);
+      // The battle's own dice, in order, and none past them.
+      const rows = call.dice;
+      let k = 0;
+      b.prng.random = function (from, to) {
+        const row = rows[k];
+        if (!row || row.from !== (from === undefined ? -1 : from) || row.to !== (to === undefined ? -1 : to)) throw DECLINE;
+        k++;
+        return row.value;
+      };
+      // The damage calls of this move, not of one used inside it.
+      let depth = 0;
+      let calls = 0;
+      let stop = null;
+      const useMoveIn = b.actions.useMove;
+      b.actions.useMove = function (...args) {
+        depth++;
+        try { return useMoveIn.apply(this, args); } finally { depth--; }
+      };
+      const getDamageIn = b.actions.getDamage;
+      b.actions.getDamage = function (source, target, move, suppress) {
+        if (depth === 1 && calls++ === call.at) {
+          stop = {
+            source: toLive.get(source), target: toLive.get(target), move: plainData(move),
+            lines: b.log.slice(start.logAt), dice: k,
+          };
+          throw STOP;
+        }
+        return getDamageIn.call(this, source, target, move, suppress);
+      };
+      for (const [slot, id] of assign) {
+        const p = toCopy.get(slot.rec.pokemon);
+        if (!p) return { ok: false, why: 'no holder', looked: new Map() };
+        const key = slot.kind === 'item' ? 'item' : 'ability';
+        const stateKey = `${key}State`;
+        const order = p[stateKey]?.effectOrder ?? 0;
+        p[key] = id;
+        p[stateKey] = b.initEffectState({ id, target: p }, order);
+      }
+      const args = [intoCopy(start.move, toCopy), ...start.rest.map(a => intoCopy(a, toCopy))];
+      let why = null;
+      const { looked } = recording(() => runArmed(() => {
+        try {
+          b.actions.useMove(...args);
+          why = 'no damage call';
+        } catch (error) {
+          if (error === DECLINE) why = 'another die';
+          else if (error !== STOP) why = `threw: ${error?.message || error}`;
+        }
+      }));
+      if (!why && (stop.source !== call.source || stop.target !== call.target)) why = 'another pair';
+      if (!why && stop.dice !== rows.length) why = 'fewer dice';
+      if (why) return { ok: false, why, looked };
+      return { ok: true, move: stop.move, lines: stop.lines, looked, held: stateOf(b) };
     };
     // The state a readying left, every field of the field, both sides and the
-    // Pokemon on it, as plain data: any other object (a Pokemon, an entry of
-    // the dex) by its name, so two readyings that built equal objects compare
-    // alike. A volatile one alternative adds and no line shows (a Choice
-    // item's lock) is a difference, and the hit is set aside.
-    const stateAt = () => {
-      const seen = new Set();
-      const plain = (v) => {
-        if (v === null || typeof v !== 'object') return typeof v === 'function' ? undefined : v;
-        const proto = Object.getPrototypeOf(v);
-        if (!Array.isArray(v) && proto !== Object.prototype && proto !== null) {
-          return `#${v.fullname ?? v.effectType ?? ''}:${v.id ?? v.name ?? ''}`;
-        }
-        if (seen.has(v)) return '#cycle';
-        seen.add(v);
-        try {
-          if (Array.isArray(v)) return v.map(plain);
-          const out = {};
-          for (const k of Object.keys(v)) out[k] = plain(v[k]);
-          return out;
-        } finally {
-          seen.delete(v);
-        }
-      };
-      const own = (obj, skip) => {
+    // Pokemon on it, as plain data. A volatile one alternative adds and no
+    // line shows (a Choice item's lock) is a difference, and the hit is set
+    // aside.
+    const stateOf = (b) => {
+      const UP = new Set(['battle', 'side', 'foe', 'sides', 'pokemon', 'team', 'active', 'allySide']);
+      const own = (obj) => {
         const out = {};
-        for (const k of Object.keys(obj)) if (!skip.has(k)) out[k] = plain(obj[k]);
+        for (const k of Object.keys(obj)) if (!UP.has(k)) out[k] = plainData(obj[k], false);
         return out;
       };
-      const UP = new Set(['battle', 'side', 'foe', 'sides', 'pokemon', 'team', 'active', 'allySide']);
-      return JSON.stringify({
-        field: own(battle.field, UP),
-        sides: battle.sides.map(side => own(side, UP)),
-        active: battle.getAllActive().map(p => own(p, UP)),
-        queue: battle.queue.list.map(action => own(action, UP)),
-      });
-    };
-    const sameMove = (a, b) => {
-      if (a === undefined || b === undefined || a === null || b === null) return a === b;
-      if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
-      const ka = Object.keys(a);
-      const kb = new Set(Object.keys(b));
-      return ka.length === kb.size && ka.every(k => kb.has(k) && sameAnswer(a[k], b[k]));
-    };
-    // `--verify hidden`: the battle as the readyings found it, to be found so
-    // after them, so no write a hand-back missed goes unseen.
-    const whole = () => {
       ownReads++;
-      try { return JSON.stringify(battle.toJSON()); } catch { return null; } finally { ownReads--; }
+      try {
+        return JSON.stringify({
+          field: own(b.field),
+          sides: b.sides.map(own),
+          active: b.getAllActive().map(own),
+          queue: b.queue.list.map(action => plainData(action, false)),
+        });
+      } finally {
+        ownReads--;
+      }
     };
-    const before = verifyHidden() ? whole() : null;
+    const sameLines = (a, c) => a.length === c.length && a.every((l, k) => l === c[k]);
+    // `--verify hidden`: the battle as the readyings found it, to be found so
+    // after them; a battle the serializer refuses fails the check.
+    const before = verifyHidden() ? serialized(battle, true) : null;
     try {
       const own = ready([]);
-      if (!own.ok || own.lines.length !== liveLines.length || own.lines.some((l, k) => l !== liveLines[k])) return false;
+      if (!own.ok) return debug(`own: ${own.why}`);
+      if (!sameLines(own.lines, call.lines)) return debug('own: other lines');
+      if (own.move !== call.move) return debug('own: another move');
+      // Everything any readying looked up, for the slots live only at the call.
+      const all = new Map();
+      const add = (looked) => {
+        for (const [p, n] of looked) { let s0 = all.get(p); if (!s0) all.set(p, s0 = new Set()); for (const x of n) s0.add(x); }
+      };
+      add(readied);
+      add(own.looked);
       const again = (assign) => {
         const alt = ready(assign);
+        add(alt.looked);
         return {
-          same: alt.ok && sameMove(alt.move, own.move) && alt.held === own.held
-            && alt.lines.length === own.lines.length && alt.lines.every((l, k) => l === own.lines[k]),
+          same: alt.ok && alt.move === own.move && alt.held === own.held && sameLines(alt.lines, own.lines),
           looked: alt.looked,
         };
       };
-      return alikeUnder(readied, again, start.slots) !== false;
+      if (alikeUnder(new Map(all), again, start.slots) === false) return debug('readied otherwise');
+      const late = call.slots.filter(sl => !start.slots.some(t => t.rec.pokemon === sl.rec.pokemon && t.kind === sl.kind
+        && t.ids.length === sl.ids.length && t.ids.every(id => sl.ids.includes(id))));
+      if (late.some(sl => sl.ids.some(id => id && bearing(sl, id, all)))) return debug('a slot live only at the call bore on it');
+      return true;
     } finally {
-      if (before !== null && whole() !== before) {
+      if (before !== null && serialized(battle, true) !== before) {
         throw new Error(`a readying run again left the battle otherwise, at raw line ${battle.log.length}`);
       }
     }
   }
-
   /**
    * Run `fn` dry: whatever it does to the battle is handed back afterwards
    * (`snapshot`), and no die it throws touches the generator - each takes the
@@ -9408,32 +9520,30 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   const origGetDamage = actions.getDamage;
   actions.getDamage = function (source, target, move, suppress) {
-    // A readying run again stops at the damage call the hit read was the
-    // `at`-th of, with the move as readied there and who it was between.
-    if (prepStop && state.dry) {
-      if (prepStop.calls++ === prepStop.at) {
-        prepStop.move = typeof move === 'object' && move ? cloneMove(move) : move;
-        prepStop.source = source;
-        prepStop.target = target;
-        throw prepStop;
-      }
-      return origGetDamage.call(this, source, target, move, suppress);
+    // The damage calls of the move, counted as they come, and as each was
+    // called: what readied it so far, the slots live then, and, where the
+    // move can be readied again (`prepAlike`), the dice thrown, the lines
+    // printed and the move as readied.
+    let prepCall = null;
+    if (!state.dry && prepLooked && prepStart) {
+      const copy = !!prepStart.json;
+      prepCall = {
+        start: prepStart, at: prepStart.calls++, source, target,
+        names: new Map([...prepLooked.names].map(([p, n]) => [p, new Set(n)])),
+        slots: liveSlots(),
+        dice: copy ? prepStart.dice() : null,
+        lines: copy ? battle.log.slice(prepStart.logAt) : null,
+        move: copy ? plainData(move) : null,
+      };
     }
-    // The damage calls of the move, counted as they come, and what the
-    // battle had printed and thrown since it began, for this one's readying
-    // to be run again to (`prepAlike`).
-    const prepCall = !state.dry && prepLooked && prepStart
-      ? { start: prepStart, at: prepStart.calls++, source, target, logTo: battle.log.length, dice: prepStart.dice() }
-      : null;
     if (state.dry || state.ended || critAwait || typeof move !== 'object' || !move || move.category === 'Status'
       || !byPokemon.has(source) || !byPokemon.has(target)) {
       return origGetDamage.call(this, source, target, move, suppress);
     }
     sync();
     if (state.ended || critAwait) return origGetDamage.call(this, source, target, move, suppress);
-    // What readied the move, up to its first damage calculation.
-    if (prepLooked) prepLooked.frozen = true;
-    hitPrep = prepLooked ? prepLooked.names : null;
+    // What readied the move, up to this damage calculation.
+    hitPrep = prepCall ? prepCall.names : null;
     hitPrepStart = prepCall;
     const clone = cloneMove(move);
     const pre = snapItems([source, target]);
