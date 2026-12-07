@@ -1022,15 +1022,22 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
       const s = index % 2;
       const window = windows[Math.floor(index / 2)];
       const choice = window[s];
-      if (!s && choices && battle.turn) {
-        if (battle.requestState === 'switch') visibleReplacements(battle, window, id);
-        else visibleChoices(battle, window, id);
-      }
-      const request = battle.sides[s].activeRequest;
-      if (choice === null ? !request?.wait : !request || !battle.choose(`p${s + 1}`, choice)) {
+      const fail = () => {
         if (choices) throw new AmbiguousChoices(`${id}: turn ${battle.turn} cannot replay ${choice}`);
         throw diverged;
+      };
+      if (!s) {
+        if (choices && battle.turn) {
+          if (battle.requestState === 'switch') visibleReplacements(battle, window, id);
+          else visibleChoices(battle, window, id);
+        }
+        // Check both sides before either chooses: the last owed choice can
+        // advance the battle and replace the waiting side's request (as in play()).
+        for (const [t, c] of window.entries()) if (c === null && !battle.sides[t].activeRequest?.wait) fail();
       }
+      if (choice === null) return;
+      const request = battle.sides[s].activeRequest;
+      if (!request || request.wait || !battle.choose(`p${s + 1}`, choice)) fail();
     },
     finish(battle) {
       const diff = firstDivergence(observed, channelLines(battle.log, channel));
