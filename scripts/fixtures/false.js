@@ -272,6 +272,23 @@ module.exports.closed = [
         /^\|-damage\|p1a:.*\|\[from\] item: Life Orb$/,
       ],
     }),
+  // Two Round users on one side: while the first readies, before its damage,
+  // Round moves the second one's queued action up (`prioritizeAction`). A
+  // readying run again under an unshown item or ability (Flash Fire's TryHit
+  // on the Arcanine it hits) must hand that action back as it was.
+  auditFixture('closed-round-readying',
+    [[moves(teams[0][4], 'Round'), moves(teams[0][5], 'Round')], [arcanineSupport, moves(slowbro, 'Iron Defense')]],
+    [turn(hit1, hit1)], null,
+    { shows: [/^\|move\|p1a: Gengar\|Round\|p2a: Arcanine$/, /^\|move\|p1b: Clefable\|Round\|p2a: Arcanine$/] }),
+  // A spread move that misses its first target and hits the second: the hit
+  // read is the move's first damage call, on the second target, and a
+  // readying run again must reach that call with the battle's own accuracy
+  // dice, not land on the first target. The seed must give the miss and the
+  // hit (`shows`); Blizzard is 70% accurate.
+  auditFixture('closed-spread-first-miss',
+    [[moves(dragonite, 'Blizzard'), torkoal], [arcanineSupport, moves(slowbro, 'Iron Defense')]],
+    [turn(idle)], null,
+    { shows: [/^\|-miss\|p1a: Dragonite\|p2a: Arcanine$/, /^\|-damage\|p2b: Slowbro\|/] }),
 ];
 
 module.exports.audit = [

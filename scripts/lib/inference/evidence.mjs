@@ -4390,6 +4390,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // first damage calculation, with the move as readied there.
   let prepStart = null;
   let prepStop = null;
+  const keepQueued = () => battle.queue.list.flatMap(action => [
+    keep(action, 1),
+    ...(action.move && typeof action.move === 'object' && !Object.isFrozen(action.move) ? [keep(action.move, 2)] : []),
+  ]);
   // The handler a recorded name resolves to on an effect, as the simulator
   // resolves it (`onSwitchIn` is an item's or ability's `onStart`).
   let resolveCallback = (p, effect, name) => effect[name];
@@ -4540,11 +4544,32 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const [move, ...rest] = args;
       const given = move && typeof move === 'object' && typeof move.hit === 'number' ? cloneMove(move) : null;
       const everyone = battle.sides.flatMap(side => side.pokemon);
+      // Every die thrown from here, so a readying again throws them alike.
+      const ownTrace = !st.trace;
+      if (ownTrace) st.trace = [];
+      const trace = st.trace;
+      const traceAt = trace.length;
       prepStart = {
         restore: snapshot(battle, everyone), everyone, self: this,
+        // The queued actions, which the snapshot holds by reference, and the
+        // moves they carry: a readying can write into one (Round's
+        // `prioritizeAction`), and each is handed back in place.
+        queued: keepQueued(),
+        // The slots an item or ability could bear on the readying from: those
+        // live as the move began, before it consumed or changed any.
+        slots: liveSlots(),
+        logAt: battle.log.length,
+        dice: () => trace.slice(traceAt),
+        calls: 0,
         args: () => [given ? cloneMove(given) : move, ...rest.map(a => (a && typeof a === 'object' && Object.getPrototypeOf(a) === Object.prototype ? { ...a } : a))],
       };
-      try { return useMove.apply(this, args); } finally { prepLooked = outer; prepStart = outerStart; }
+      try {
+        return useMove.apply(this, args);
+      } finally {
+        if (ownTrace) st.trace = null;
+        prepLooked = outer;
+        prepStart = outerStart;
+      }
     };
   }
   const recording = (fn) => {
@@ -4826,17 +4851,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   /**
    * Whether every item and ability the log never showed that bore on readying
-   * this hit's move (`readied`) readies it alike: the move readied again dry
-   * from where `useMove` began (`hitPrepStart`), up to its first damage
-   * calculation, under each assignment of those that bear, comes out the same
-   * move with the same lines printed as under the rebuild's own. Then the
-   * hit's rows, which start from the move as readied, hold under each; the
-   * rows themselves are read under each as any hit's are (`hiddenAlternatives`).
+   * this hit's move (`readied`) readies it alike. The move is readied again dry
+   * from where `useMove` began (`hitPrepStart`), throwing the dice the battle
+   * threw since then, up to the damage call the hit read was (the same count,
+   * between the same two Pokemon): under the rebuild's own items and
+   * abilities it must print what the battle printed by then, or the readying
+   * is not the hit's and proves nothing. Under each assignment of those that
+   * bear (slots as the move began), it must stop at that call with the same
+   * move, the same lines and the same state. Then the hit's rows, which start
+   * from the move as readied, hold under each; the rows themselves are read
+   * under each as any hit's are (`hiddenAlternatives`).
    */
   function prepAlike(readied) {
-    const start = hitPrepStart;
-    if (!start || !readied.size) return false;
-    const live = liveSlots();
+    const call = hitPrepStart;
+    if (!call || !readied.size) return false;
+    const { start } = call;
+    const liveLines = battle.log.slice(start.logAt, call.logTo);
     const ready = (assign) => {
       hiddenSafe++;
       try {
@@ -4844,9 +4874,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const log = battle.log.slice();
           const lastMoveLine = battle.lastMoveLine;
           const hints = [...battle.hints];
+          const queued = keepQueued();
           start.restore();
+          for (const part of start.queued) putBack(part);
+          st.dry = { ...st.dry, draws: call.dice.map(d => ({ ...d, used: false })) };
           const from = battle.log.length;
-          const stop = { move: undefined };
+          const stop = { at: call.at, calls: 0, move: undefined, source: null, target: null };
           prepStop = stop;
           let looked = new Map();
           let failed = false;
@@ -4863,16 +4896,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           } finally {
             prepStop = null;
           }
+          const reached = stop.move !== undefined && stop.source === call.source && stop.target === call.target;
           const lines = battle.log.slice(from);
-          const held = failed ? null : stateAt();
-          // The rewind cut the log and the hints, which only grow: they are
-          // put back for the dry run's own hand-back.
+          const held = failed || !reached ? null : stateAt();
+          // The rewind cut the log and the hints, which only grow, and wrote
+          // into the queued actions: all put back for the dry run's hand-back.
           battle.log.length = log.length;
           for (let i = 0; i < log.length; i++) battle.log[i] = log[i];
           battle.lastMoveLine = lastMoveLine;
           battle.hints.clear();
           for (const h of hints) battle.hints.add(h);
-          return { move: stop.move, lines, looked, failed, held };
+          for (const part of queued) putBack(part);
+          return { ok: !failed && reached, move: stop.move, lines, looked, held };
         }, start.everyone);
       } finally {
         hiddenSafe--;
@@ -4912,6 +4947,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         field: own(battle.field, UP),
         sides: battle.sides.map(side => own(side, UP)),
         active: battle.getAllActive().map(p => own(p, UP)),
+        queue: battle.queue.list.map(action => own(action, UP)),
       });
     };
     const sameMove = (a, b) => {
@@ -4921,17 +4957,30 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const kb = new Set(Object.keys(b));
       return ka.length === kb.size && ka.every(k => kb.has(k) && sameAnswer(a[k], b[k]));
     };
-    const own = ready([]);
-    if (own.failed || own.move === undefined) return false;
-    const again = (assign) => {
-      const alt = ready(assign);
-      return {
-        same: !alt.failed && sameMove(alt.move, own.move) && alt.held === own.held
-          && alt.lines.length === own.lines.length && alt.lines.every((l, k) => l === own.lines[k]),
-        looked: alt.looked,
-      };
+    // `--verify hidden`: the battle as the readyings found it, to be found so
+    // after them, so no write a hand-back missed goes unseen.
+    const whole = () => {
+      ownReads++;
+      try { return JSON.stringify(battle.toJSON()); } catch { return null; } finally { ownReads--; }
     };
-    return alikeUnder(readied, again, live) !== false;
+    const before = verifyHidden() ? whole() : null;
+    try {
+      const own = ready([]);
+      if (!own.ok || own.lines.length !== liveLines.length || own.lines.some((l, k) => l !== liveLines[k])) return false;
+      const again = (assign) => {
+        const alt = ready(assign);
+        return {
+          same: alt.ok && sameMove(alt.move, own.move) && alt.held === own.held
+            && alt.lines.length === own.lines.length && alt.lines.every((l, k) => l === own.lines[k]),
+          looked: alt.looked,
+        };
+      };
+      return alikeUnder(readied, again, start.slots) !== false;
+    } finally {
+      if (before !== null && whole() !== before) {
+        throw new Error(`a readying run again left the battle otherwise, at raw line ${battle.log.length}`);
+      }
+    }
   }
 
   /**
@@ -5834,8 +5883,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // the same move printing the same lines and leaving the same state
       // (`prepAlike`: Flash Fire's TryHit on a move of another type, Bright
       // Powder on one that hit) leaves the rows as they start.
-      const preparedBy = liveSlots().find(slot => [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)]
-        .some(id => bearing(slot, id, readied)));
+      // The slots as the move began too: an item it consumed on the way is
+      // no longer live at its damage.
+      const preparedBy = [...(hitPrepStart?.start.slots || []), ...liveSlots()]
+        .find(slot => [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)]
+          .some(id => bearing(slot, id, readied)));
       const readiedAlike = !!preparedBy && prepAlike(readied);
       if (readiedAlike) count('hits an unshown item or ability bore on the readying of, readied alike under each');
       if (preparedBy && !readiedAlike) {
@@ -9356,10 +9408,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   const origGetDamage = actions.getDamage;
   actions.getDamage = function (source, target, move, suppress) {
+    // A readying run again stops at the damage call the hit read was the
+    // `at`-th of, with the move as readied there and who it was between.
     if (prepStop && state.dry) {
-      prepStop.move = typeof move === 'object' && move ? cloneMove(move) : move;
-      throw prepStop;
+      if (prepStop.calls++ === prepStop.at) {
+        prepStop.move = typeof move === 'object' && move ? cloneMove(move) : move;
+        prepStop.source = source;
+        prepStop.target = target;
+        throw prepStop;
+      }
+      return origGetDamage.call(this, source, target, move, suppress);
     }
+    // The damage calls of the move, counted as they come, and what the
+    // battle had printed and thrown since it began, for this one's readying
+    // to be run again to (`prepAlike`).
+    const prepCall = !state.dry && prepLooked && prepStart
+      ? { start: prepStart, at: prepStart.calls++, source, target, logTo: battle.log.length, dice: prepStart.dice() }
+      : null;
     if (state.dry || state.ended || critAwait || typeof move !== 'object' || !move || move.category === 'Status'
       || !byPokemon.has(source) || !byPokemon.has(target)) {
       return origGetDamage.call(this, source, target, move, suppress);
@@ -9369,7 +9434,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // What readied the move, up to its first damage calculation.
     if (prepLooked) prepLooked.frozen = true;
     hitPrep = prepLooked ? prepLooked.names : null;
-    hitPrepStart = prepLooked ? prepStart : null;
+    hitPrepStart = prepCall;
     const clone = cloneMove(move);
     const pre = snapItems([source, target]);
     const hpBefore = new Map([[source, source.hp], [target, target.hp]]);
