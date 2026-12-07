@@ -60,6 +60,11 @@ export const REQUEST_FIELDS = {
   MoveRequestData: ['move', 'id', 'pp', 'maxpp', 'target', 'disabled', 'disabledSource'],
   DynamaxOptions: ['maxMoves', 'gigantamax'],
 };
+export const NESTED_REQUEST_FIELDS = {
+  stats: ['atk', 'def', 'spa', 'spd', 'spe'],
+  'canZMove entry': ['move', 'target'],
+  'maxMoves entry': ['move', 'target', 'disabled'],
+};
 
 // testfight can only accept an already locked move or Struggle, also
 // reached by 'move'. auto/default, skip and move suffix aliases select the
@@ -81,7 +86,7 @@ function assertRequest(request) {
     // Display and team-sheet fields do not select actions. The slot index,
     // active/commanding status, health and revival flag are read below.
     assertFields('PokemonSwitchRequestData', pokemon);
-    assertFields('stats', pokemon.stats, ['atk', 'def', 'spa', 'spd', 'spe']);
+    assertFields('stats', pokemon.stats, NESTED_REQUEST_FIELDS.stats);
   }
   // Ally requests are for multi battles. noCancel and update describe the
   // private request exchange and do not add a choice to a fresh request.
@@ -91,11 +96,11 @@ function assertRequest(request) {
     assertFields('PokemonMoveRequestData', slot);
     for (const move of slot.moves) assertFields('MoveRequestData', move);
     for (const option of slot.canZMove || []) {
-      if (option) assertFields('canZMove entry', option, ['move', 'target']);
+      if (option) assertFields('canZMove entry', option, NESTED_REQUEST_FIELDS['canZMove entry']);
     }
     if (slot.maxMoves) {
       assertFields('DynamaxOptions', slot.maxMoves);
-      for (const option of slot.maxMoves.maxMoves) assertFields('maxMoves entry', option, ['move', 'target', 'disabled']);
+      for (const option of slot.maxMoves.maxMoves) assertFields('maxMoves entry', option, NESTED_REQUEST_FIELDS['maxMoves entry']);
     }
   }
 }
@@ -409,31 +414,28 @@ function referenceChoices(side, hint) {
       const inputs = ['pass', ...switches];
       if (request.forceSwitch || !side.active[i]) return inputs;
       inputs.push('move');
-      const add = (input, target, suffix = '') => {
-        if (!battle.actions.targetTypeChoices(target)) {
-          inputs.push(input + suffix);
-          return;
-        }
-        for (const loc of [-2, -1, 1, 2]) {
-          if (battle.validTargetLoc(loc, side.active[i], target)) inputs.push(`${input} ${loc}${suffix}`);
-        }
+      const add = (input, suffix = '') => {
+        inputs.push(input + suffix);
+        // These are the locations Side.choose can parse. Whether the move
+        // can use one, or needs a target at all, is up to Showdown.
+        for (const loc of [-3, -2, -1, 1, 2, 3]) inputs.push(`${input} ${loc}${suffix}`);
       };
       for (const [j, move] of slot.moves.entries()) {
         const base = `move ${j + 1}`;
         const max = slot.maxMoves?.maxMoves[j];
-        add(base, max && !slot.canDynamax ? max.target : move.target);
-        if (!move.target) add(`move ${move.id}`, 'normal');
+        add(base);
+        if (!move.target) add(`move ${move.id}`);
         const flags = [
           [slot.canMegaEvo, 'mega'], [slot.canMegaEvoX, 'megax'], [slot.canMegaEvoY, 'megay'],
           [slot.canUltraBurst, 'ultra'], [slot.canTerastallize, 'terastallize'],
         ];
         for (const [offered, flag] of flags) {
           if (!offered) continue;
-          add(base, move.target, ` ${flag}`);
-          if (!move.target) add(`move ${move.id}`, 'normal', ` ${flag}`);
+          add(base, ` ${flag}`);
+          if (!move.target) add(`move ${move.id}`, ` ${flag}`);
         }
-        if (slot.canDynamax && max) add(base, max.target, ' dynamax');
-        if (slot.canZMove?.[j]) add(base, slot.canZMove[j].target, ' zmove');
+        if (slot.canDynamax && max) add(base, ' dynamax');
+        if (slot.canZMove?.[j]) add(base, ' zmove');
       }
       return inputs;
     });
@@ -442,24 +444,33 @@ function referenceChoices(side, hint) {
   return [...new Set(result)];
 }
 
-function referenceStep(fresh, choices, observed, channel) {
-  const trial = fresh();
-  try {
-    for (const [i, input] of choices.entries()) {
-      if (input !== null && !trial.choose(trial.sides[i].id, input)) return null;
-    }
-    // Let the whole step run on Showdown's normal PRNG. Compare its
-    // finished display directly, without the mutable-prefix shortcut.
-    const got = battleLines(extractChannelMessages(trial.log.join('\n'), [channel])[channel]);
-    return got.every((line, i) => line === observed[i]) ? choiceStateKey(trial) : null;
-  } finally {
-    trial.destroy();
+const firstRejected = Symbol('first input rejected');
+
+function referenceStep(trial, choices, observed, channel) {
+  for (const [i, input] of choices.entries()) {
+    if (input !== null && !trial.choose(trial.sides[i].id, input)) return i === 0 ? firstRejected : null;
   }
+  // Compare only after Showdown has completed the whole step, without the
+  // generator's speculative prefix checks.
+  const got = battleLines(extractChannelMessages(trial.log.join('\n'), [channel])[channel]);
+  return got.every((line, i) => line === observed[i]) ? choiceStateKey(trial) : null;
 }
 
-export function verifyJointChoices(battle, channel, observed, preferred, fresh) {
+export function verifyJointChoices(battle, channel, observed, preferred, { fresh, searchDraws, limit }) {
+  let trials = 0;
+  const reasons = new Set();
+  const spend = () => {
+    if (trials < limit) {
+      trials++;
+      return true;
+    }
+    reasons.add('choice verification step limit');
+    return false;
+  };
+  const result = () => ({ trials, reasons: [...reasons] });
   const merged = new Map();
-  const options = [...jointChoices(battle, channel, observed, { preferred, merged })];
+  const options = [...jointChoices(battle, channel, observed, { preferred, merged, spend })];
+  if (reasons.size) return result();
   const generated = new Set(options.map(choices => JSON.stringify(choices)));
   const ref = fresh();
   let reference;
@@ -474,19 +485,37 @@ export function verifyJointChoices(battle, channel, observed, preferred, fresh) 
     ref.destroy();
   }
   const representatives = new Map();
+  const rejected = new Set();
   for (const a of reference[0]) for (const b of reference[1]) {
+    if (rejected.has(a)) continue;
     const choices = [a, b];
     const key = JSON.stringify(choices);
     if (generated.has(key)) continue;
-    const state = referenceStep(fresh, choices, observed, channel);
-    if (!state) continue;
     const kept = merged.get(key);
-    if (kept) {
-      if (!representatives.has(kept)) representatives.set(kept, referenceStep(fresh, kept, observed, channel));
-      if (representatives.get(kept) === state) continue;
+    if (kept && !representatives.has(kept)) {
+      const states = new Set();
+      const checked = searchDraws(spend, trial => {
+        const state = referenceStep(trial, kept, observed, channel);
+        if (typeof state === 'string') states.add(state);
+        return null;
+      });
+      for (const reason of checked.reasons) reasons.add(reason);
+      if (reasons.has('choice verification step limit')) return result();
+      representatives.set(kept, checked.reasons.length ? null : states);
     }
-    throw new Error(`Turn ${battle.turn} ${battle.requestState}: choice generator lost ${key}`);
+    const equivalents = representatives.get(kept);
+    if (equivalents === null) continue;
+    const checked = searchDraws(spend, (trial, drew) => {
+      const state = referenceStep(trial, choices, observed, channel);
+      if (state === firstRejected) return drew ? null : firstRejected;
+      return equivalents?.has(state) ? null : state;
+    });
+    if (checked.found === firstRejected) rejected.add(a);
+    else if (checked.found) throw new Error(`Turn ${battle.turn} ${battle.requestState}: choice generator lost ${key}`);
+    for (const reason of checked.reasons) reasons.add(reason);
+    if (reasons.has('choice verification step limit')) return result();
   }
+  return result();
 }
 
 // Recorded actions and reseeds only order the search. In particular, a

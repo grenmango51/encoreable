@@ -14,6 +14,9 @@
  *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
  *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
+ *   ENCOREABLE_VERIFY_CHOICES=1 checks omitted choices with a fresh simulator and enumerated draws.
+ *   ENCOREABLE_VERIFY_CHOICES_LIMIT caps simulator trials per request (default 200000).
+ *   Incomplete choice verification is saved separately and exits with status 2 if there was no failure.
  *   npm run false -- --oracle --fuzz 1-300 --turns 1 --shard 0/8 --out <file>
  *                                        enumerate short Reg M-D games from all three views
  *   Paste emitted entries into module.exports.fuzz in fixtures/false.js and replay with --oracle --only <id>.
@@ -59,7 +62,9 @@ import {
 } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
-import { closedOracleCases, oracleCases, ordersAllow, replayOracle } from './lib/false-oracle.mjs';
+import {
+  choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow, replayOracle, summarizeChoiceVerification,
+} from './lib/false-oracle.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams } = require('pokemon-showdown');
@@ -454,6 +459,15 @@ function fuzzOutcome(rows) {
   return 'clean';
 }
 
+function printChoiceVerification(checks) {
+  const result = summarizeChoiceVerification(checks);
+  if (!result) return;
+  const { status, passed, incomplete, windows, trials, reasons } = result;
+  const why = reasons.length ? ` (${reasons.join(', ')})` : '';
+  console.log(`Choice verification ${status}, ${passed} passed, ${incomplete} incomplete, ${windows} requests, ${trials} trials${why}`);
+  if (incomplete && process.env.ENCOREABLE_VERIFY_CHOICES === '1') process.exitCode ||= 2;
+}
+
 function printFuzzFindings(row) {
   for (const { outcome, mechanism, changes, diff, fixture } of row.findings) {
     const report = outcome === 'soundnessFailure' ? console.error : console.log;
@@ -482,9 +496,12 @@ async function runOracleFuzz(range, outPath, resume) {
   const [i, n] = shard.split('/').map(Number);
   if (!Number.isSafeInteger(i) || !Number.isSafeInteger(n) || i >= n) throw new Error('--shard <i>/<n>');
   if (resume && !outPath) throw new Error('--resume requires --out');
-  const options = { range, cap, views, shard };
+  const verificationLimit = choiceVerificationLimit();
+  const options = { range, cap, views, shard, ...(verificationLimit === null ? {} : { verificationLimit }) };
   const saved = resume && fs.existsSync(outPath) ? JSON.parse(fs.readFileSync(outPath, 'utf8')) : null;
-  if (saved && JSON.stringify(saved.oracleFuzz) !== JSON.stringify(options)) throw new Error('--resume requires the original fuzz range, turns, views and shard');
+  if (saved && JSON.stringify(saved.oracleFuzz) !== JSON.stringify(options)) {
+    throw new Error('--resume requires the original fuzz range, turns, views, shard and choice verification settings');
+  }
   const done = new Map((saved?.cases || []).filter(row => !row.error).map(row => [row.number, row]));
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
@@ -524,6 +541,7 @@ async function runOracleFuzz(range, outPath, resume) {
   const average = rows.reduce((total, row) => total + row.seconds, 0) / (rows.length || 1);
   console.log(`Oracle fuzz total: ${rows.length} battles, ${count('clean')} clean, ${count('false positive')} false positive, `
     + `${count('soundness failure')} soundness failure, ${count('unresolved')} unresolved, ${average.toFixed(2)}s/battle`);
+  printChoiceVerification(rows.flatMap(row => Object.values(row.byView || {}).map(view => view.choiceVerification)));
   if (count('soundness failure') || rows.some(row => row.error)) process.exitCode = 1;
 }
 
@@ -652,6 +670,7 @@ function reportSamples(samples) {
     }
   }
   print('Total', [...rows.values()]);
+  printChoiceVerification([...rows.values()].map(row => row.choiceVerification));
   if (groups.size > 1) {
     // Pooled counts weight a case by how many of its samples resolved, so the
     // pooled bound above is descriptive only. The rate averaged over cases and
@@ -741,6 +760,7 @@ if (flag('sample-report')) {
   const total = field => cases.reduce((sum, row) => sum + row[field].length, 0);
   console.log(`Closed oracle total: ${cases.length} fixture views, ${cases.reduce((sum, row) => sum + row.checked, 0)} teams, `
     + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved`);
+  printChoiceVerification(cases.map(row => row.choiceVerification));
 } else if (oracle) {
   const only = arg('only');
   if (oracleFuzz) {
@@ -792,6 +812,7 @@ if (flag('sample-report')) {
     save();
   }
   if (!oracleFuzz && !cases.length) throw new Error('no matching oracle fixtures');
+  printChoiceVerification(cases.map(row => row.choiceVerification));
   const sweeps = cases.map(row => row.audit).filter(Boolean);
   if (sweeps.length) {
     const total = field => sweeps.reduce((sum, sweep) => sum + sweep[field].length, 0);
