@@ -33,9 +33,9 @@ next ones; Gen 9 VGC is not planned).
    turn-order or status logic, and never modify the simulator. Change only its `config/`, through
    `scripts/provision-local-server.mjs`.
 2. **Never remove a possibility the replay allows.** A spread or set that could have produced the
-   log stays. For closed sheets, the owner's 2026-12-07 decision limits unshown items and abilities
-   to at least 1% species usage where data exists. A line a shortcut cannot read is set aside,
-   never trusted, and a search that ran out of budget proves nothing.
+   log stays. For closed sheets, unshown items and abilities must have at least 1% species usage
+   where data exists. A line a shortcut cannot read is set aside, never trusted, and a search
+   that ran out of budget proves nothing.
 3. **One hook per mechanism, never one per move.** A fix that names a move is the wrong fix.
 4. **`recordings/local/` cannot be regenerated.** Never delete or rewrite a file there, or a saved
    replay (its owner can take it down).
@@ -63,8 +63,8 @@ next ones; Gen 9 VGC is not planned).
   Every tier grades closed team sheets too (the battles `benchmark.js` marks `closed`, from each
   player's screen; the quick slice one case of them). Closed views keep every revealed item and
   ability and try unshown ones with at least 1% species usage, or all legal ones when usage is
-  unavailable. Usage comes from the battle's month and regulation, falling back to an earlier
-  month in that regulation and then the latest data. The search runs under one set at a time.
+  unavailable. Dated battles use the latest data at or before their month, preferring their
+  regulation. Undated battles use the latest month. The search runs under one set at a time.
   The final reading unions each hit's damage and each speed across the candidates and leaves
   other questions open when an alternative changes their answer. The grade counts real sets
   outside the cut separately, including when their spreads are dropped. Losing an in-cut

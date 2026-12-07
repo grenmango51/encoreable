@@ -12,15 +12,16 @@ export const USAGE_FILE = 'scripts/fixtures/usage-spreads.json';
 export const usageSpreads = () => usage;
 export const CLOSED_USAGE_CUT = 0.01;
 
-/** Use the latest month at or before the battle in its regulation, or the latest available. */
+/** Use the latest eligible month, preferring the battle's regulation when dated. */
 export function closedUsageFor(formatid, battleDate) {
   const history = usage.history || [];
   const regulation = format => format.replace(/bo3$/, '');
   const isBo3 = format => format.endsWith('bo3');
   const month = battleDate?.slice(0, 7);
-  const matching = month && history.find(row => row.month <= month && regulation(row.format) === regulation(formatid));
-  const when = matching?.month || history[0]?.month;
-  const rows = history.filter(row => row.month === when);
+  const eligible = month ? history.filter(row => row.month <= month) : history;
+  const matching = month && eligible.find(row => regulation(row.format) === regulation(formatid));
+  const when = matching?.month || eligible[0]?.month;
+  const rows = eligible.filter(row => row.month === when);
   const sameReg = matching ? rows.filter(row => regulation(row.format) === regulation(formatid)) : rows;
   return sameReg.find(row => row.format === formatid)
     || sameReg.find(row => isBo3(row.format) === isBo3(formatid)) || sameReg[0];
