@@ -7980,8 +7980,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       hit.drained = true;
       if (hurt?.exact) return amountChange(T, kind, () => [raw], ctx, what);
-      const last = T.lastDealt;
-      if (last?.byA.size && last.move === battle.activeMove && last.victim === hurt) return drainChange(T, last, what);
+      const last = hit.change.dealtEntry;
+      if (last?.byA.size) return drainChange(T, last, what);
       return band(dir, what);
     }
     // Recoil is a share of everything the move dealt, over every hit and every
@@ -8009,7 +8009,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (seeded) lendVictim(T, seeded);
       if (seeded?.exact) return amountChange(T, kind, () => [raw], ctx, what);
       const last = T.lastDealt;
-      if (last?.byA.size && last.victim === seeded && last.move === e && last.turn === battle.turn) {
+      if (last?.byA.size && last.victim === seeded && last.move === e && last.turn === battle.turn && stillSince(seeded, last.change)) {
         return dealtChange(T, last, what, 'lsd', d => battle.heal(d, T.pokemon, other, e));
       }
       return band(dir, what);
@@ -10178,8 +10178,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     if (effect.id === 'strengthsap' && T && S && !T.kn.known && !T.unpinned) {
       const ord = sapCount++;
-      sapFor.delete(source);
-      independent(() => {
+      const probed = independent(() => {
         const sapVal = atkVal => memo(`sap|${ord}|${atkVal}`, () => guarded(() => {
           const undo = patchAll([{ pokemon: target, stats: { atk: atkVal } }]);
           try { return target.getStat('atk', false, true); } finally { undo(); }
@@ -10192,7 +10191,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         } else {
           note(`Strength Sap on ${named(T)}`, 'its Attack is not the one its Stat Points give, so the heal was not used');
         }
-      }, null);
+      }, UNRESOLVED_DRY);
+      if (probed === UNRESOLVED_DRY) sapFor.delete(source);
     }
     if (effect.id === 'painsplit' && T && S && T !== S && !T.exact && !S.exact) {
       return jointPainSplit(T, S, () => origSingle.call(this, eventid, effect, effectState, target, source, ...rest),

@@ -750,6 +750,54 @@ async function checkIndependentClosedProof(dex, formatid) {
   console.log('PASS: a closed-sheet dry question leaves an independent hit proof intact.');
 }
 
+async function checkDrainAfterUnreadHit(dex, formatid) {
+  const member = (species, ability, moves, item = '', evs = {}, nature = 'Serious') =>
+    ({ species, ability, moves, item, evs, nature, level: 50 });
+  const user = member('Kangaskhan', 'Scrappy', ['Celebrate', 'Drain Punch'], 'Kangaskhanite', { atk: 32 }, 'Adamant');
+  const scout = member('Gothitelle', 'Frisk', ['Seismic Toss', 'Protect']);
+  const target = member('Audino', 'Klutz', ['Seismic Toss', 'Celebrate'], 'Focus Band');
+  const partner = member('Chansey', 'Natural Cure', ['Seismic Toss', 'Protect']);
+  const bench = [member('Raichu', 'Static', ['Protect']), member('Gengar', 'Cursed Body', ['Protect']),
+    member('Torkoal', 'Shell Armor', ['Protect']), member('Pelipper', 'Keen Eye', ['Protect'])];
+  const teams = [[user, scout, ...bench], [target, partner, ...bench]];
+  const inputLog = [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: i === 0 ? 'One' : 'Two', team: Teams.pack(team) })}`),
+    '>p1 team 1234', '>p2 team 1234',
+    '>p1 move 1, move 1 1', '>p2 move 1 1, move 1 1',
+    ...['nocrit', 'maxdmg'].map(rule => armLine(parseSpec(`${rule} p1:kangaskhan drainpunch p2:audino`))),
+    '>p1 move 2 1 mega, move 2', '>p2 move 2, move 2',
+  ];
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  let observed;
+  try {
+    await stream.write(inputLog.join('\n'));
+    observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+  } finally {
+    stream.destroy();
+    await drain;
+  }
+  assert(observed.some(line => line.includes('|Focus Band|[from] ability: Frisk')));
+  const attack = observed.slice(observed.findIndex(line => line.includes('|move|p1a: Kangaskhan|Drain Punch|')));
+  assert.equal(attack.filter(line => line.startsWith('|-heal|p1a: Kangaskhan|')).length, 2);
+  assert(attack.includes('|faint|p2a: Audino'));
+  const knowledge = new Map(teams.flatMap((team, s) => team.map((set, i) =>
+    [`p${s + 1}:${i}`, freshKnowledge(set, set !== target, false, dex)])));
+  clearCensus();
+  const pass = await evidencePass({
+    inputLog, observed, channel: 1, knowledge, cache: new Map(), record: true,
+    hidden: { 'p2:0': { abilities: ['Klutz', 'Regenerator'] } },
+  });
+  assert.equal(pass.cutoff, null);
+  assert(takeCensus().counts['proofs set aside because a dry answer depended on unshown equipment'] > 0);
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p2:0');
+  const targetKnowledge = knowledge.get('p2:0');
+  intersectKnowledge(targetKnowledge, keys, flat, ties);
+  assert(containsSpread(targetKnowledge, target.evs, target.nature), 'the second drain must not reuse damage from the first hit');
+  console.log('PASS: a widened second hit keeps the real spread through both drain heals.');
+}
+
 async function checkItemTransfers(dex, formatid) {
   const member = (species, ability, item = '', moves = ['Protect']) => ({ species, ability, item, moves, level: 50 });
   const bench = [member('Raichu', 'Static'), member('Gengar', 'Cursed Body'),
@@ -1066,6 +1114,7 @@ console.log('PASS: loopback configuration and format verification successful.');
 checkStarCutoffs();
 await checkUnshownMoveCategory(championsDex, format.id);
 await checkIndependentClosedProof(championsDex, format.id);
+await checkDrainAfterUnreadHit(championsDex, format.id);
 await checkClosedUsage(championsDex);
 checkOracleCheckpointKey();
 console.log('PASS: oracle checkpoint keys depend on snapshot values and preserve distinct states.');
