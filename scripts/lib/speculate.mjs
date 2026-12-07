@@ -11,6 +11,7 @@
  * inference finds, and the work and limits it reports, therefore never depend
  * on how many threads ran it - only how long it took. A start not begun when
  * it is asked for, or one whose thread failed, runs where it is asked for.
+ * A probe verification failure in a start that was asked for is reported.
  *
  * Threads to spare come from `spareThreads`: a count of this thread's own, and
  * a count shared with the pool the thread belongs to (`npm run score` frees one
@@ -27,6 +28,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { charge, inferSpreads } from './inference/infer.mjs';
 import { containsSpread } from './inference/knowledge.mjs';
+import { ProbeVerificationError } from './reconstruct.mjs';
 
 const ROLE = 'speculative-start';
 // How often an inference looks for threads freed since it began.
@@ -138,6 +140,10 @@ function ahead(pool, list, growing) {
         if (run.sink) run.sink(msg.progress); else run.progress.push(msg.progress);
         return;
       }
+      if (msg.probeVerificationError !== undefined) {
+        finish(run, new ProbeVerificationError(msg.probeVerificationError));
+        return;
+      }
       finish(run, msg.result ? revive(msg.result) : null);
     });
     worker.on('error', () => finish(run, null));
@@ -184,6 +190,7 @@ function ahead(pool, list, growing) {
       // A start that ran on its thread costs what it cost there; one whose
       // thread failed runs here, and costs what it costs here.
       return run.result.then((res) => {
+        if (res instanceof ProbeVerificationError) throw res;
         if (!res) return inferSpreads(run.options);
         charge(res);
         return res;
@@ -207,10 +214,18 @@ function ahead(pool, list, growing) {
 }
 
 if (!isMainThread && workerData?.role === ROLE) {
-  const res = await inferSpreads({
-    ...workerData.options,
-    onProgress: m => parentPort.postMessage({ progress: m }),
-    parallel: spareThreads({ own: workerData.own, gate: workerData.gate }),
-  });
-  parentPort.postMessage({ result: strip(res) });
+  const parallel = spareThreads({ own: workerData.own, gate: workerData.gate });
+  try {
+    const res = await inferSpreads({
+      ...workerData.options,
+      onProgress: m => parentPort.postMessage({ progress: m }),
+      parallel,
+    });
+    parentPort.postMessage({ result: strip(res) });
+  } catch (err) {
+    if (!(err instanceof ProbeVerificationError)) throw err;
+    parentPort.postMessage({ probeVerificationError: err.message });
+  } finally {
+    parallel.release();
+  }
 }

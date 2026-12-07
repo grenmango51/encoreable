@@ -33,7 +33,7 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { battleLines, firstDivergence, illusionStays, unmaskIllusion } from './protocol.mjs';
+import { battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllusion } from './protocol.mjs';
 import { install, traceOn, markDraws, atLine } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 
@@ -2531,8 +2531,13 @@ async function playThrough(options) {
   }
 }
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity }) {
-  if (tally) tally.plays++;
+const attemptLimit = Symbol('rebuild attempt limit');
+
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
+  if (tally) {
+    if (tally.plays >= tally.limit) throw attemptLimit;
+    tally.plays++;
+  }
   // The header is written in two halves. `>start` builds the battle and nothing
   // else; `>player` builds the teams, and a set that does not state a gender
   // rolls for one right there (`sim/pokemon.ts:340`). Installing between the two
@@ -2572,10 +2577,13 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       } else if (line.startsWith('>forcelose ')) {
         const arg = line.slice(11);
         battle.lose(arg);
-        battle.inputLog.push(`>forcelose ${arg}`);
-      } else if (line === '>forcetie') {
-        battle.win(null);
-        battle.inputLog.push('>forcetie');
+        battle.inputLog.push(line);
+      } else if (line === '>forcetie' || line.startsWith('>forcewin ')) {
+        battle.win(line === '>forcetie' ? null : line.slice(10));
+        battle.inputLog.push(line);
+      } else if (line.startsWith('>player ')) {
+        const [, side, json] = /^>player (p[12]) (.*)$/.exec(line);
+        battle.setPlayer(side, JSON.parse(json));
       } else {
         const sp = line.indexOf(' ');
         battle.choose(line.slice(1, sp), line.slice(sp + 1));
@@ -2611,6 +2619,16 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   let curTargetRead = null;
   let targetsWatched = false;
   const targetVariants = new Map();
+  const choiceSlots = new WeakMap();
+  const choiceSlot = action => {
+    let slotKey = choiceSlots.get(action);
+    if (slotKey === undefined) {
+      // The queue can recalculate speed after the actor has changed slots.
+      slotKey = `${action.pokemon.side.id}:${action.pokemon.position}`;
+      choiceSlots.set(action, slotKey);
+    }
+    return slotKey;
+  };
   // Ignore only the action's targetLoc read that supplies priority resolution.
   // Once the resolver is called, priority callbacks can read the queue as usual.
   let readingSpeedTarget = null;
@@ -2623,7 +2641,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (!curTargetRead || action.choice !== 'move' || !action.pokemon) {
       return origGetActionSpeed.call(this, action);
     }
-    const slotKey = `${action.pokemon.side.id}:${action.pokemon.position}`;
+    const slotKey = choiceSlot(action);
     const logBefore = battle.log.length;
     if (curTargetRead.get(slotKey) <= logBefore) return origGetActionSpeed.call(this, action);
     const variant = targetVariants.get(slotKey);
@@ -2663,7 +2681,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       const targetRead = curTargetRead;
       for (const action of this.list) {
         if ((action.choice === 'move' || action.choice === 'beforeTurnMove') && action.pokemon && action.targetLoc) {
-          const slotKey = `${action.pokemon.side.id}:${action.pokemon.position}`;
+          const slotKey = choiceSlot(action);
           let tl = action.targetLoc;
           let ot = action.originalTarget;
           Object.defineProperty(action, 'targetLoc', {
@@ -2840,9 +2858,19 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // Drive this turn until the simulator moves past it. A battle that ended
     // without a Pokemon deciding it ends here once everything before its
     // `|win|` has been printed.
-    const ending = !cutEarly && k === segments.length - 1 ? forcedEnding(segments[k], battle.sides) : null;
+    // Recorded choice windows already include the preview and any mid-turn replacements.
+    for (const line of recorded?.turns[k] || []) {
+      if (battle.ended || battle.turn !== k) break;
+      const m = /^>(p[12]) (.*)$/.exec(line);
+      if (m) {
+        written[m[1]] = m[2];
+        choices.push({ turn: k, side: m[1], choice: m[2], at: battle.log.length });
+      }
+      await sendLine(line);
+    }
+    const ending = !recorded && !cutEarly && k === segments.length - 1 ? forcedEnding(segments[k], battle.sides) : null;
     let guard = 0;
-    while (!battle.ended) {
+    while (!recorded && !battle.ended) {
       if (k >= 1 && battle.turn > k) break;
       if (k === 0 && battle.turn >= 1) break;
       const waiting = battle.sides.filter(s => s.requestState);
@@ -2954,9 +2982,55 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   return result;
 }
 
+// Keep only the most recent turn's plays: a stalled turn asks for the same
+// pins in its scans, trial rollbacks and later slices of a variant's budget.
+const TURN_PLAYS_KEPT = 128;
+
+export class ProbeVerificationError extends Error {}
+
+// Raw offsets index target reads and dice. Keep every line in its slot.
+const turnPlaySignature = run => JSON.stringify(
+  { ...run, rawLog: maskTimestamps(run.rawLog) },
+  (_, value) => (value instanceof Map ? [...value] : value),
+);
+
 /** A run up to turn `t`, from that turn's snapshot when one fits. */
 const runTo = async (common, subs, t, steer = null) => {
-  const res = await playThrough({ ...common, subs, stopAt: t, steer, from: snapshotFor(common, subs, t) });
+  const from = snapshotFor(common, subs, t);
+  const memo = common.turnPlays;
+  const radix = common.radices[t] || 0;
+  let key = null;
+  let res;
+  if (memo && from?.turn === t) {
+    if (memo.turn !== t) {
+      memo.turn = t;
+      memo.runs.clear();
+    }
+    key = `${common.id}|${from.id}|${common.variants[t] || 0}|${radix}|${steer}|${pinsBefore(subs, Infinity)}`;
+    res = memo.runs.get(key);
+  }
+  if (res && !memo.verify) {
+    // The search still spends a logical play and reads its target accesses.
+    // Only the duplicate simulator work goes away.
+    common.tally.plays++;
+    count('turn plays reused');
+  } else {
+    const fresh = await playThrough({ ...common, subs, stopAt: t, steer, from });
+    // A failed restore plays from the beginning. A play that learns a radix
+    // also changes later variant decoding. Leave both on the normal path.
+    const reusable = key !== null && fresh.inputLog === null && (common.radices[t] || 0) === radix;
+    if (res) {
+      if (!reusable || turnPlaySignature(res) !== turnPlaySignature(fresh)) {
+        throw new ProbeVerificationError(`VERIFY_PROBES mismatch on turn ${t}, variant ${common.variants[t] || 0}`);
+      }
+      count('turn plays verified');
+    } else if (reusable) {
+      if (memo.runs.size >= TURN_PLAYS_KEPT) memo.runs.delete(memo.runs.keys().next().value);
+      // The interceptor's trace.push closes over the whole battle.
+      memo.runs.set(key, { ...fresh, trace: [...fresh.trace] });
+    }
+    res = fresh;
+  }
   if (common.onRun) common.onRun(res);
   return res;
 };
@@ -4336,6 +4410,9 @@ async function reconstructOnce({
   lookahead = false,
   threads = os.availableParallelism(),
   deadline = Infinity,
+  recorded = null,
+  tally = { plays: 0 },
+  limits = new Set(),
   onProgress = () => {},
 }) {
   const dex = Dex.forFormat(formatid);
@@ -4357,7 +4434,7 @@ async function reconstructOnce({
   const sample = sampler(sampleSeed);
   const avatar = avatars(lines);
   const startSeed = seed || sampler(sampleSeed ^ 0x5eed).seed();
-  const header = [
+  const header = recorded?.header ?? [
     `>start ${JSON.stringify({ formatid, seed: startSeed })}`,
     `>player p1 ${JSON.stringify({ name: playerNames[0], avatar: avatar.p1, team: packedTeams[0] })}`,
     `>player p2 ${JSON.stringify({ name: playerNames[1], avatar: avatar.p2, team: packedTeams[1] })}`,
@@ -4402,10 +4479,13 @@ async function reconstructOnce({
   const localExact = exact ? new Map(exact) : null;
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
-    id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally: { plays: 0 }, radices: {}, maxVariants,
+    id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
+    turnPlays: channel === 0 && guessed?.length === 2
+      ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
+      : null,
     // Every limit that cut a search short somewhere in this rebuild, even one
     // that later got past the turn some other way (`report.limits`).
-    limits: new Set(),
+    limits,
   };
   let backtracks = 0;
   // A backtrack to a die proved to bring the failing turn closer costs a few
@@ -5249,6 +5329,26 @@ async function reconstructOnce({
       winner: run.winner,
     },
   };
+}
+
+/**
+ * Search only dice, keeping the recorded commands by turn, with a total play limit.
+ * Dice are free here, as in the exact oracle's tree: each forced value must be a
+ * legal outcome of its own draw, and no single seed has to produce them all.
+ * Only a complete rebuild is a witness; any other stop proves nothing.
+ */
+export async function reconstructRecorded({ formatid, packedTeams, observed, channel, recorded, maxAttempts }) {
+  const tally = { plays: 0, limit: maxAttempts };
+  const limits = new Set();
+  try {
+    const built = await reconstructOnce({ formatid, packedTeams, observed, channel, recorded, tally, limits, threads: 1, maxBacktracks: 2 });
+    const { complete, stop, limits: reportLimits } = built.report;
+    return { inputLog: complete ? built.inputLog : null, attempts: tally.plays, stop, limits: reportLimits };
+  } catch (error) {
+    return error === attemptLimit
+      ? { inputLog: null, attempts: tally.plays, stop: `rebuild attempt limit (${maxAttempts})`, limits: [...limits].sort() }
+      : { inputLog: null, attempts: tally.plays, error: error.message || String(error) };
+  }
 }
 
 /**
