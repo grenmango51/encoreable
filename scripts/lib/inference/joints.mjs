@@ -1679,7 +1679,8 @@ export function applyStar(kn, spokes, work) {
   // and enough flat work to scan the domains and initialize and fill pair ties.
   work.phase = 'focal reservation';
   const pairWork = a.pairTies.filter(Boolean).length * SPAN * (2 * SPAN + 1);
-  if (!spendStar(work, 'flat', FLAT.length * SPAN + pairWork) || !spendStar(work, 'keys', focalKeys)) return 0;
+  if (process.env.ENCOREABLE_STAR_TRACE !== 'baseline'
+    && (!spendStar(work, 'flat', FLAT.length * SPAN + pairWork) || !spendStar(work, 'keys', focalKeys))) return 0;
 
   const support = new Uint32Array(projectionSize);
   const { complete, empty } = scanStarFocal(a, spokes, arms, support, work);
@@ -1688,13 +1689,13 @@ export function applyStar(kn, spokes, work) {
     work.phase = 'focal projection';
     focal = projectionOf(a, support, work);
   }
-  if (!focal) return dropEmptyFocalKeys(kn, empty);
+  if (!focal) return process.env.ENCOREABLE_STAR_TRACE === 'baseline' ? 0 : dropEmptyFocalKeys(kn, empty);
   // The focal projection has considered every arm. Partner projections
   // additionally need a complete reverse scan before any of them can cut.
   const projections = [];
   const dropKeys = [];
   for (const arm of arms) {
-    if (!projectStarArm(arm, work)) return applyFocalAfterReverseCutoff(a, focal, empty, work);
+    if (!projectStarArm(arm, work)) return process.env.ENCOREABLE_STAR_TRACE === 'baseline' ? 0 : applyFocalAfterReverseCutoff(a, focal, empty, work);
     if (arm.keyOnly) {
       const options = arm.options.get(null);
       if (options) {
@@ -1705,7 +1706,7 @@ export function applyStar(kn, spokes, work) {
     } else {
       work.phase = 'partner projection';
       const projection = projectEndpoint(arm.b, work);
-      if (!projection) return applyFocalAfterReverseCutoff(a, focal, empty, work);
+      if (!projection) return process.env.ENCOREABLE_STAR_TRACE === 'baseline' ? 0 : applyFocalAfterReverseCutoff(a, focal, empty, work);
       projections.push([arm.b, projection]);
     }
   }
