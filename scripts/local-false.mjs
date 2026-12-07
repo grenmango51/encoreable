@@ -24,6 +24,7 @@
  *   Paste emitted entries into module.exports.fuzz in fixtures/false.js and replay with --oracle --only <id>.
  *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
  *   npm run false -- --joint-samples 0:4 --only fuzz:101 --views p2@p1 --out samples.jsonl
+ *   npm run false -- --joint-samples 0:4 --mimic-dir <dir>[,<dir>...] [--only mimic:<id>]
  *   npm run false -- --sample-report part-0.jsonl,part-1.jsonl
  *
  * A matching replay outside the returned spreads, links, or speed orders is a soundness failure.
@@ -70,7 +71,8 @@ import {
   FLAT, KEY_DEF, KEY_HP, KEY_SPD, aliveOf, cloneKnowledge, containsSpread, fullEvs, maskKeys, spreadAt, spreadsLeft,
 } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
-import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
+import { MIMIC_DIR, mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
+import { loadSource } from './lib/replay-source.mjs';
 import {
   CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow,
   replayOracle, summarizeChoiceVerification, summarizeParityVerification,
@@ -125,7 +127,7 @@ async function replayInputLog(inputLog) {
 }
 
 let fuzzPool = null;
-async function battleOf(id) {
+async function battleOf(id, source) {
   if (id.startsWith('fuzz:')) {
     fuzzPool ||= fuzzTeams().teams;
     const played = await playFuzz(fuzzRecipe(Number(id.slice(5)), fuzzPool, FUZZ_TURNS));
@@ -134,7 +136,7 @@ async function battleOf(id) {
     return { inputLog: played.inputLog, replayed, same };
   }
   if (id.startsWith('mimic:')) {
-    const recipe = mimicRecipe(id);
+    const recipe = mimicRecipe(id, source);
     if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
     const played = await playMimic(recipe);
     const replayed = await replayInputLog(played.inputLog);
@@ -183,9 +185,9 @@ function packTeams(truth, spreads) {
   })));
 }
 
-async function inferCase(id, view) {
+async function inferCase(id, view, source) {
   const { infer, channel } = VIEWS[view];
-  const { inputLog, replayed, same } = await battleOf(id);
+  const { inputLog, replayed, same } = await battleOf(id, source);
   if (!same) throw new Error('the input log does not replay the battle');
   const observed = replayed.channels[channel];
   const start = inputLog.find(l => l.startsWith('>start '));
@@ -431,12 +433,14 @@ function drawComponents(components, real, draw, pick, knowledge) {
   return { fallbackProposals, sampled: spreads };
 }
 
-async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verification }) {
+async function* sampleCase({ id, view, mimicSource }, indices, sampleSeed, { nodeLimit, verification, source }) {
   const started = performance.now();
-  const audit = { id, view, sampleSeed, auditRevision: SAMPLE_AUDIT_REVISION, nodeLimit, verification, ...auditIdentity };
+  const audit = { id, view, sampleSeed, auditRevision: SAMPLE_AUDIT_REVISION, nodeLimit, verification, ...auditIdentity,
+    ...(mimicSource ? { mimicSource } : {}),
+  };
   let setup;
   try {
-    setup = await inferCase(id, view);
+    setup = await inferCase(id, view, source);
   } catch (error) {
     if (simulatorLoadCount()) yield {
       ...audit, sample: indices[0], previewMode: 'full-after-late-load', ...simulatorLoadReport(),
@@ -575,18 +579,43 @@ function shardOf() {
   return [i, n];
 }
 
+function mimicCases(dirs, only) {
+  if (only) {
+    const ids = only.split(',');
+    if (new Set(ids).size !== ids.length) throw new Error('--only: duplicate mimic case');
+    return ids.map(id => {
+      if (!id.startsWith('mimic:') || path.basename(id) !== id) throw new Error(`--mimic-dir requires a mimic id: ${id}`);
+      const name = `${id.slice('mimic:'.length)}.json`;
+      const matches = dirs.map(dir => path.join(dir, name)).filter(file => fs.existsSync(file));
+      if (!matches.length) throw new Error(`--mimic-dir: no game for ${id}`);
+      if (matches.length > 1) throw new Error(`--mimic-dir: ${id} is in two folders`);
+      return { id, file: matches[0] };
+    });
+  }
+  const files = new Map();
+  for (const dir of dirs) {
+    for (const name of fs.readdirSync(dir).filter(name => name.endsWith('.json')).sort()) {
+      const id = `mimic:${name.slice(0, -'.json'.length)}`;
+      if (files.has(id)) throw new Error(`--mimic-dir: ${id} is in two folders`);
+      files.set(id, { id, file: path.join(dir, name) });
+    }
+  }
+  return [...files.values()];
+}
+
 function casesOf(joint = false) {
   const tier = arg('tier', 'quick');
   const only = arg('only');
   let cases = BATTLES.filter(b => tier === 'full' || (b.quick && (tier === 'quick' || !b.id.includes(':'))));
   if (!['quick', 'recordings', 'full'].includes(tier)) throw new Error('--tier quick|recordings|full');
-  if (only) {
+  if (mimicDirs) cases = mimicCases(mimicDirs, only);
+  else if (only) {
     const ids = new Set(only.split(','));
     cases = BATTLES.filter(b => ids.has(b.id));
   }
   const views = (arg('views', joint ? Object.keys(VIEWS).join(',') : 'both@spectator')).split(',');
   for (const v of views) if (!VIEWS[v]) throw new Error(`unknown view ${v}`);
-  const jobs = cases.flatMap(b => views.map(view => ({ id: b.id, view })));
+  const jobs = cases.flatMap(({ id, file }) => views.map(view => ({ id, view, file })));
   if (joint) return jobs;
   const [i, n] = shardOf();
   return jobs.filter((_, idx) => idx % n === i);
@@ -755,6 +784,11 @@ const probes = Number(arg('probes', '600'));
 if (rebuild && (!Number.isSafeInteger(probes) || probes < 1)) throw new Error('--probes needs a positive integer');
 const jointSamples = arg('joint-samples');
 const sampleReport = arg('sample-report');
+const mimicDir = arg('mimic-dir');
+if (flag('mimic-dir') && (!jointSamples || !mimicDir || mimicDir.startsWith('--') || mimicDir.split(',').includes(''))) {
+  throw new Error('--mimic-dir <dir>[,<dir>...] requires --joint-samples');
+}
+const mimicDirs = mimicDir ? mimicDir.split(',').map(dir => path.resolve(dir)) : null;
 const sampleMode = flag('joint-samples') || flag('sample-report');
 if (sampleMode && (oracle || rebuild || (flag('joint-samples') && flag('sample-report')))) {
   throw new Error('choose one of --joint-samples, --sample-report, --oracle or --rebuild');
@@ -779,11 +813,12 @@ function readSamples(file) {
   return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => {
     const row = JSON.parse(line);
     row.auditRevision ??= 0;
-    if (!row.id || !VIEWS[row.view] || !Number.isSafeInteger(row.sample) || !row.sampleSeed
+    if (typeof row.id !== 'string' || !row.id || !VIEWS[row.view] || !Number.isSafeInteger(row.sample) || !row.sampleSeed
       || !Number.isSafeInteger(row.auditRevision) || row.auditRevision < 0
       || (row.auditRevision >= 2 && ((row.simulatorFingerprint !== null
         && (typeof row.simulatorFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(row.simulatorFingerprint)))
         || !['reviewed', 'full', 'full-after-late-load'].includes(row.previewMode)))
+      || (row.auditRevision >= 18 && row.id.startsWith('mimic:') && !/^[a-f0-9]{64}$/.test(row.mimicSource))
       || !['witness', 'excluded', 'unresolved'].includes(row.verdict)) throw new Error(`${file}: expected a sample record`);
     return row;
   });
@@ -836,8 +871,15 @@ function savedLateLoadMessage(rows) {
   return `Saved audit rejected (${lateLoadReport(rows)})${modules.size ? `: ${[...modules].join(', ')}` : ' (module names unrecorded)'}`;
 }
 
+function checkMimicSource(sources, { id, mimicSource }) {
+  if (!mimicSource) return;
+  if (sources.has(id) && sources.get(id) !== mimicSource) throw new Error(`${id}: conflicting mimic replay sources`);
+  sources.set(id, mimicSource);
+}
+
 function latestSamples(samples) {
   const rows = new Map();
+  const sources = new Map();
   for (const row of samples) {
     const key = sampleKey(row);
     const previous = rows.get(key);
@@ -857,6 +899,7 @@ function latestSamples(samples) {
     if (sampleAuditKey(previous) !== sampleAuditKey(row)) throw new Error(`${key}: mixed verifier settings for the same sample`);
     if (previous.nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits for the same sample`);
     if (previous.verdict !== row.verdict) throw new Error(`${key}: conflicting results for the same sample`);
+    checkMimicSource(sources, row);
     rows.set(key, row);
   }
   return rows;
@@ -979,9 +1022,11 @@ if (flag('sample-report')) {
   const auditKey = sampleAuditKey(active);
   const settings = JSON.stringify(sampleVerifierSettings(active));
   const jobs = casesOf(true);
-  if (!jobs.length) throw new Error('no matching benchmark cases');
+  if (!jobs.length) throw new Error(mimicDirs ? 'no matching mimic cases' : 'no matching benchmark cases');
   const selectedCases = new Set(jobs.map(job => `${job.id} ${job.view}`));
+  const sources = new Map();
   for (const row of previous) {
+    checkMimicSource(sources, row);
     if (selectedCases.has(`${row.id} ${row.view}`) && row.nodeLimit !== nodeLimit) {
       throw new Error(`${row.id} ${row.view}: sample output requires the original --node-limit (${row.nodeLimit}). Start a new --out file.`);
     }
@@ -996,6 +1041,12 @@ if (flag('sample-report')) {
   const rows = [];
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
   sampling: for (const [i, job] of jobs.entries()) {
+    let source;
+    if (job.id.startsWith('mimic:')) {
+      source = loadSource(job.file || path.join(ROOT, MIMIC_DIR, `${job.id.slice('mimic:'.length)}.json`));
+      job.mimicSource = createHash('sha256').update(JSON.stringify([source.sheets, source.lines])).digest('hex');
+      checkMimicSource(sources, job);
+    }
     const indices = [];
     for (let offset = 0; offset < count; offset++) {
       const sample = first + offset;
@@ -1005,7 +1056,7 @@ if (flag('sample-report')) {
       else indices.push(sample);
     }
     if (!indices.length) continue;
-    for await (const row of sampleCase(job, indices, sampleSeed, { nodeLimit, verification })) {
+    for await (const row of sampleCase(job, indices, sampleSeed, { nodeLimit, verification, source })) {
       if (poolableSample(row) && sampleAuditKey(row) !== auditKey) {
         throw new Error('sample audit identity changed during the run. Start a new --out file.');
       }
