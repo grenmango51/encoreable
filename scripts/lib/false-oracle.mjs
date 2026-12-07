@@ -1031,13 +1031,16 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
           if (battle.requestState === 'switch') visibleReplacements(battle, window, id);
           else visibleChoices(battle, window, id);
         }
-        // Check both sides before either chooses: the last owed choice can
-        // advance the battle and replace the waiting side's request (as in play()).
-        for (const [t, c] of window.entries()) if (c === null && !battle.sides[t].activeRequest?.wait) fail();
+        // Check both sides against their starting requests before either
+        // chooses: the last owed choice can advance the battle and replace the
+        // other side's request (as in play()). A side waits exactly when its
+        // choice is null, so the second choice still meets its own request.
+        for (const [t, c] of window.entries()) {
+          const request = battle.sides[t].activeRequest;
+          if (!request || (c === null) !== !!request.wait) fail();
+        }
       }
-      if (choice === null) return;
-      const request = battle.sides[s].activeRequest;
-      if (!request || request.wait || !battle.choose(`p${s + 1}`, choice)) fail();
+      if (choice !== null && !battle.choose(`p${s + 1}`, choice)) fail();
     },
     finish(battle) {
       const diff = firstDivergence(observed, channelLines(battle.log, channel));
