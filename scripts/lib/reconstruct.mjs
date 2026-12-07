@@ -68,6 +68,10 @@ export const identName = ident => String(ident || '').split(': ').slice(1).join(
 export const identSide = ident => String(ident || '').slice(0, 2);
 const identSlot = ident => 'abc'.indexOf(String(ident || '')[2]);
 
+export const setsIllusion = (dex, ability) => /\.illusion\s*=/.test(String(dex.abilities.get(ability).onBeforeSwitchIn || ''));
+export const couldDisguise = (dex, set) => setsIllusion(dex, set.ability)
+  || (set.boxes?.ability === 'assumed' && Object.values(dex.species.get(set.species).abilities || {}).some(a => setsIllusion(dex, a)));
+
 /** Tags on a protocol line, as `{ from: 'lockedmove', spread: 'p1a,p1b', ... }`. */
 export function tagsOf(line) {
   const tags = {};

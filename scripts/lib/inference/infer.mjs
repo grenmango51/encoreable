@@ -27,8 +27,8 @@ import { createRequire } from 'module';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
-  ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, MAX_VARIANTS, SOFT_PRETURN, disguisableStays, hpRank, identName,
-  identSide, reconstruct, sampler, splitTurns, tagsOf, unsettledDisguises,
+  ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
+  identName, identSide, reconstruct, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises,
 } from '../reconstruct.mjs';
 import { sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
@@ -37,7 +37,7 @@ import {
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
 import { orderedNatures, usualSpreads } from './usage.mjs';
-import { SURVIVAL, evidencePass } from './evidence.mjs';
+import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
 import { applyJoints, indexJoints } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
@@ -253,10 +253,6 @@ const SEARCH_LIMITS = new Set([
   'probes', 'redrawProbes', 'variants', 'choiceRounds', 'backtracks', 'dieBacktracks',
   'searches', 'stalled', 'rounds', 'fallbackTotal', 'fallbackLine', 'guessTries', 'evidencePasses', 'deadline',
 ]);
-
-const setsIllusion = (dex, abil) => /\.illusion\s*=/.test(String(dex.abilities.get(abil).onBeforeSwitchIn || ''));
-const couldDisguise = (dex, set) => setsIllusion(dex, set.ability)
-  || (set.boxes?.ability === 'assumed' && Object.values(dex.species.get(set.species).abilities || {}).some(a => setsIllusion(dex, a)));
 
 function cloneSetWithBoxes(set, patch = {}) {
   const moves = set?.boxes && !set.moves?.length && set.boxes.fallbackMove ? [set.boxes.fallbackMove] : [...(set.moves || [])];
@@ -1111,9 +1107,12 @@ async function inferOnce({
 
   const blank = new Map();
   const natureOrder = new Map();
+  // Packed rebuild teams lose which abilities are assumptions.
+  const disguiseCandidates = new Set();
   for (const [s, team] of sets.entries()) {
     for (const [i, set] of team.entries()) {
       const id = `p${s + 1}:${i}`;
+      if (couldDisguise(dex, set)) disguiseCandidates.add(id);
       blank.set(id, freshKnowledge(set, known[s], allSpent && pin?.id !== id, dex));
       if (pin?.id === id) pinKnowledge(blank.get(id), pin.evs);
       if (!known[s] && !set.nature) natureOrder.set(id, orderedNatures(usage, dex, set));
@@ -1122,6 +1121,7 @@ async function inferOnce({
   if (hypotheses && sets.some((team, s) => !known?.[s] && team.some(set => set?.boxes))) {
     return inferClosed(options, { absorb, work, warnings, lost, limits, blank });
   }
+  const evidencePass = options => readEvidence({ ...options, disguiseCandidates });
   const sameGuess = (a, b) => sameSpread(a, b)
     && (a.nature ? canonicalNatureName(a.nature) : undefined) === (b.nature ? canonicalNatureName(b.nature) : undefined);
   // Each unknown set's first guess: the spread people run most with its

@@ -683,11 +683,66 @@ async function checkUnshownMoveCategory(dex, formatid) {
   console.log('PASS: an ally hit with an unshown move category keeps the real spread.');
 }
 
+// Both battles display Pelipper in the lead slot. The real switch-out races
+// with Zoroark's Speed, while the rebuild sent in Pelipper itself.
+async function checkDisguisedLeadSwitchOrder(formatid) {
+  const member = (species, ability, evs = {}) =>
+    ({ species, ability, moves: ['Protect'], nature: 'Serious', evs, gender: 'M', level: 50 });
+  const pelipper = member('Pelipper', 'Keen Eye');
+  const gyarados = member('Gyarados', 'Moxie', { spe: 5 });
+  const raichu = member('Raichu', 'Static');
+  const gengar = member('Gengar', 'Cursed Body');
+  const p1 = [pelipper, member('Zoroark-Hisui', 'Illusion'), member('Arcanine', 'Flash Fire'),
+    member('Umbreon', 'Inner Focus'), raichu, gengar];
+  const p2 = [gyarados, member('Snorlax', 'Immunity'), gengar, raichu,
+    member('Dragonite', 'Inner Focus'), member('Torkoal', 'Shell Armor')];
+  const input = choice => [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    `>player p1 ${JSON.stringify({ name: 'One', team: Teams.pack(p1) })}`,
+    `>player p2 ${JSON.stringify({ name: 'Two', team: Teams.pack(p2) })}`,
+    `>p1 team ${choice}`, '>p2 team 1234',
+    '>p1 switch 3, move 1', '>p2 switch 3, move 1',
+  ];
+  const play = async (choice, lead, disguise) => {
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+    try {
+      const inputLog = input(choice);
+      await stream.write(inputLog.slice(0, -2).join('\n'));
+      assert.equal(stream.battle.p1.active[0].species.name, lead);
+      assert.equal(stream.battle.p1.active[0].illusion?.name, disguise);
+      await stream.write(inputLog.slice(-2).join('\n'));
+      const lines = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [0])[0]);
+      return { inputLog, lines };
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+  };
+  const { lines: observed } = await play('2351', 'Zoroark-Hisui', 'Pelipper');
+  const { inputLog, lines: rebuilt } = await play('1354', 'Pelipper');
+  const switchAt = observed.findIndex(line => line.startsWith('|switch|p1a: Raichu|'));
+  assert(switchAt > 0);
+  assert.deepEqual(rebuilt.slice(0, switchAt), observed.slice(0, switchAt));
+  assert.equal(rebuilt[switchAt], observed[switchAt + 1]);
+  assert.equal(rebuilt[switchAt + 1], observed[switchAt]);
+  assert.match(rebuilt[switchAt], /^\|switch\|p2a: Gengar\|/);
+
+  const possible = freshKnowledge(pelipper, false);
+  const knowledge = new Map([['p1:0', possible], ['p2:0', freshKnowledge(gyarados, true)]]);
+  const pass = await evidencePass({ inputLog, observed, channel: 0, knowledge, cache: new Map(), record: true });
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p1:0');
+  intersectKnowledge(possible, keys, flat, ties);
+  assert(containsSpread(possible, pelipper.evs), "the disguised lead's switch removed Pelipper's real Speed");
+  console.log("PASS: an ambiguous lead's switch order keeps the real Speed.");
+}
+
 checkReseatingMoves('', runtimeDex);
 checkReseatingMoves(path.join('mods', format.mod), championsDex);
 console.log('PASS: loopback configuration and format verification successful.');
 checkStarCutoffs();
 await checkUnshownMoveCategory(championsDex, format.id);
+await checkDisguisedLeadSwitchOrder(format.id);
 checkOracleCheckpointKey();
 console.log('PASS: oracle checkpoint keys depend on snapshot values and preserve distinct states.');
 checkOracleRestore();
