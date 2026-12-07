@@ -5,7 +5,7 @@ import { battleLines } from './protocol.mjs';
 const require = createRequire(import.meta.url);
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const previewPin = require('../../package.json').dependencies['pokemon-showdown']
-  === 'github:smogon/pokemon-showdown#992df22beea6b6338e2a3f939b4e1f00c7625109';
+  === 'github:smogon/pokemon-showdown#7aa073fb2e466ad984fa24619312f87e42543a46';
 
 export const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);
 export const diverged = Symbol('immutable protocol differs');
@@ -272,7 +272,7 @@ function screenPreview(battle, fork, options, observed, channel, spend, recordMi
   for (const [side, inputs] of options.entries()) {
     const kept = [];
     for (const group of previewGroups(fork, side, inputs).values()) {
-      if (!spend()) return null;
+      if (!spend('previewProbes')) return null;
       const lines = initialSwitches(fork, side, group[0], channel);
       const mismatch = lines.length === 2 ? lines.findIndex((line, slot) => line !== expected[side][slot]) : -1;
       if (mismatch < 0) kept.push(...group);
@@ -339,7 +339,7 @@ export function jointChoices(battle, channel, observed, { preferred = [], spend 
     const successors = new Map();
     for (const choices of crossProduct(options)) {
       if (invalidFirst.has(choices[0])) continue;
-      if (!spend()) return;
+      if (!spend('choiceProbes')) return;
       const rejected = i => {
         // The simulator rejected p1 before receiving p2's input or drawing
         // any dice. Every pair with this same first input fails identically.

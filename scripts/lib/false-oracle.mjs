@@ -812,12 +812,14 @@ function snapshotSearch({
   let choiceForks = 0;
   let restores = 0;
   let restarts = 0;
+  const probes = { previewProbes: 0, choiceProbes: 0 };
   let incomplete = 0;
-  const work = () => ({ runs, states, transpositions, drawForks, choiceForks, restores, restarts });
+  const work = () => ({ runs, states, transpositions, drawForks, choiceForks, restores, restarts, ...probes });
   const check = battle => checkPrefix(battle, observed, channel, recordMismatch);
-  const spend = () => {
+  const spend = kind => {
     if (runs < limit) {
       runs++;
+      probes[kind]++;
       return true;
     }
     if (!unknown.has('node limit')) incomplete++;
@@ -1679,6 +1681,7 @@ async function probeFuzzFixture(fixture) {
   const counts = { matched: 0, rejected: 0, falsePositive: 0, soundnessFailure: 0, unresolved: 0 };
   const reasons = new Set();
   const findings = new Map();
+  const searchWork = { states: 0, transpositions: 0, drawForks: 0, choiceForks: 0, restores: 0, restarts: 0, previewProbes: 0, choiceProbes: 0 };
   let runs = 0;
   for (const candidate of fixture.candidates || fuzzCandidates(base, inf)) {
     const changes = {};
@@ -1706,6 +1709,7 @@ async function probeFuzzFixture(fixture) {
     if (!diff) result = { oracle: 'matched', runs: 1 };
     else {
       const search = replayOracle(inputLog, candidateTeams, observed, channel, fixture.drawLimit ?? 512);
+      for (const field of Object.keys(searchWork)) searchWork[field] += search[field] || 0;
       if (search.choiceVerification) checks.push(search.choiceVerification);
       result = {
         oracle: search.verdict === 'witness' ? 'matched' : search.verdict,
@@ -1731,7 +1735,7 @@ async function probeFuzzFixture(fixture) {
   }
   if (!inf.complete) reasons.add('inference incomplete');
   return {
-    counts, runs, findings: [...findings.values()], reasons: [...reasons],
+    counts, runs, searchWork, findings: [...findings.values()], reasons: [...reasons],
     choiceVerification: summarizeChoiceVerification(checks),
   };
 }
