@@ -122,14 +122,21 @@ export async function buildControlled(raw, turn, specs, { seed = null } = {}) {
 
 /**
  * Replays an input log in this process and reports what came out.
- * `rng` is null when the log arms nothing.
+ * `rng` is null when the log arms nothing. `onStart` can observe the battle
+ * before the stream writes the players and their choices.
  */
-export async function replayControlled(inputLog) {
+export async function replayControlled(inputLog, { onStart } = {}) {
   const stream = new BattleStream({ keepAlive: true });
   const chunks = [];
   const drain = (async () => { for await (const chunk of stream) chunks.push(chunk); })();
 
-  await stream.write(inputLog);
+  const start = onStart && /^>start .*/m.exec(inputLog);
+  const end = start ? start.index + start[0].length : 0;
+  if (start) {
+    await stream.write(inputLog.slice(0, end));
+    if (stream.battle) onStart(stream.battle);
+  }
+  await stream.write(inputLog.slice(end));
   const battle = stream.battle;
   if (!battle) throw new Error('no battle - the input log is malformed');
 

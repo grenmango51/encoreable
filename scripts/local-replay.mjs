@@ -203,7 +203,11 @@ function unpackFromInputLog(inputLog) {
     const m = /^>player (p\d) (.*)$/.exec(line);
     if (!m) continue;
     const options = JSON.parse(m[2]);
-    sides[m[1]] = { name: options.name, sets: Teams.unpack(options.team) };
+    const previous = sides[m[1]];
+    sides[m[1]] = {
+      name: options.name || previous?.name,
+      sets: options.team ? Teams.unpack(options.team) : previous?.sets,
+    };
   }
   return sides;
 }
@@ -241,30 +245,29 @@ function exactHpEvidence(debugLog) {
 }
 
 /**
- * The decisive check. Champions computes HP as `baseStat + StatPoints + 75` at
- * level 50 (data/mods/champions/scripts.ts, statModify). If the stat points
- * recovered from the input log reproduce every max-HP integer the log reports -
- * for both sides - then the recovered spreads are the real ones, not a guess.
+ * Showdown's exact switch lines still use the displayed identity. Read the
+ * Pokemon object that emits the line before Showdown turns it into that text.
  */
-function hpMatchesRecoveredStatPoints(debugLog, sides) {
-  const dex = Dex.mod('champions');
-  const rows = [];
-  const re = /\|(?:switch|drag|replace)\|(p[12])[a-c]: [^|]+\|([^,|]+)[^|]*\|(\d+)\/(\d+)/g;
-  let m;
-  while ((m = re.exec(debugLog))) {
-    const [, side, speciesName, , maxHp] = m;
-    const species = dex.species.get(speciesName);
-    const set = sides[side]?.sets.find(s => (
-      dex.species.get(s.species || s.name).baseSpecies === species.baseSpecies
-    ));
-    if (!set || !species.exists) continue;
-    const expected = species.baseStats.hp + (set.evs?.hp ?? 0) + 75;
-    const observed = Number(maxHp);
-    if (!rows.some(r => r.side === side && r.species === species.name)) {
-      rows.push({ side, species: species.name, expected, observed, ok: expected === observed });
+function observeSwitchHp(battle, rows) {
+  const addSplit = battle.addSplit;
+  battle.addSplit = function (side, secret, shared) {
+    const [kind, pokemon] = secret;
+    if (/^(?:switch|drag|replace)$/.test(kind) && pokemon?.set) {
+      const [, health] = secret.slice(2).join('|').split('|');
+      const maxHp = /^\d+\/(\d+)/.exec(health)?.[1];
+      if (maxHp) {
+        const { baseSpecies, set } = pokemon;
+        const expected = baseSpecies.maxHP || this.statModify(baseSpecies.baseStats, set, 'hp');
+        const observed = Number(maxHp);
+        const species = baseSpecies.name;
+        if (!rows.some(r => r.pokemon === pokemon && r.species === species &&
+            r.expected === expected && r.observed === observed)) {
+          rows.push({ pokemon, side, species, expected, observed, ok: expected === observed });
+        }
+      }
     }
-  }
-  return rows;
+    return addSplit.call(this, side, secret, shared);
+  };
 }
 
 // ----------------------------------------------------------------------- main
@@ -305,7 +308,8 @@ async function main() {
   if (!inputLog.trim()) throw new Error('battle log contains no inputLog');
 
   console.log('Re-simulating the input log in a fresh battle...');
-  const sim = await replayControlled(inputLog);
+  const hpRows = [];
+  const sim = await replayControlled(inputLog, { onStart: battle => observeSwitchHp(battle, hpRows) });
 
   const inputOk = await inputLogRoundTrips(inputLog, sim);
   const serverLines = battleLines(logData.log || []);
@@ -315,7 +319,6 @@ async function main() {
   const sides = unpackFromInputLog(inputLog);
   const seed = seedFromInputLog(inputLog);
   const hp = exactHpEvidence(sim.debugLog);
-  const hpRows = hpMatchesRecoveredStatPoints(sim.debugLog, sides);
 
   const names = Object.values(sides).map(s => s.name);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);

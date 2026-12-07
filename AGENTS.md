@@ -161,7 +161,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   it hit on the way; most finished ones hit some, because wrong guesses get small budgets first. A
   run that did not reproduce it proves nothing about what it did not reach.
 - **Recordings and the pin:** a few recordings no longer play as they were saved under the pinned
-  simulator (regmb-23, regmb-76); `npm run score` grades the battle their input log plays now.
+  simulator (regmb-23, regmb-76). `npm run replay` fails on them, and `npm run score` grades the
+  battle their input log plays now.
 - **Local server:** it rebuilds the simulator when it starts after provisioning. If
   `npm run replay` reports the servers did not come up, start `npm run serve` and wait for ports
   8000 and 8080. A server killed mid-build leaves `runtime/dist` broken, and the next start fails
