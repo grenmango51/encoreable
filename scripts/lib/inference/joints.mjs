@@ -1651,6 +1651,8 @@ function applyFocalAfterReverseCutoff(a, focal, empty, work) {
   // extra row for every possible key, including keys outside the projection.
   const newTies = FLAT.filter((stat, i) => focal.keyTies[i] && !a.kn.ties?.[stat]).length;
   const tieRows = newTies * KEYS;
+  if (process.env.ENCOREABLE_STAR_TRACE === 'main') return dropEmptyFocalKeys(a.kn, empty);
+  work.focalTieRows = tieRows;
   if (work.keys < tieRows) {
     count('joint star focal key tie allocation declined after a cap');
     return dropEmptyFocalKeys(a.kn, empty);
@@ -1728,7 +1730,9 @@ function couplesFocalFields({ outgoing, incoming, rules, through }) {
 }
 
 /** Project each star of paired damage links and speed rules onto its endpoints. */
+let starSweep = 0;
 function applyStars(neighbors, throughFor) {
+  const sweep = ++starSweep;
   const work = {
     star: true, keys: MAX_STAR_KEYS, classes: MAX_STAR_CLASSES, flat: MAX_STAR_FLAT_WORK,
     'speed tests': MAX_STAR_SPEED_TESTS, profiles: MAX_FLAT_PROFILES,
@@ -1750,7 +1754,14 @@ function applyStars(neighbors, throughFor) {
     count('joint stars tried');
     work.planes = MAX_STAR_PLANES;
     work.capped = null;
+    work.focalTieRows = null;
+    const before = [work.keys, work.flat, work.classes, work['speed tests'], work.profiles];
     const cut = applyStar(kn, coupling, work);
+    if (process.env.ENCOREABLE_STAR_TRACE) console.error('STAR', JSON.stringify({ sweep,
+      focal: coupling[0].from, partners: coupling.map(arm => arm.to), before,
+      after: [work.keys, work.flat, work.classes, work['speed tests'], work.profiles],
+      cap: work.capped, phase: work.phase, focalTieRows: work.focalTieRows, cut,
+    }));
     removed += cut;
     if (work.capped) {
       count('joint stars capped');
