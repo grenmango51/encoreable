@@ -15,7 +15,7 @@ import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/jo
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import {
-  applyJointChoice, channelLines, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, simulatorAuditIdentity,
+  applyJointChoice, channelLines, CHOICE_COMMANDS, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, simulatorAuditIdentity,
   verifyChoiceWindow, verifySideChoices,
 } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
@@ -251,6 +251,17 @@ function checkChoiceOmission() {
     assert.ok(expanded.outcome.some(line => line.startsWith('|switch|p1a: Pikachu|')));
     assert.ok(reversed.outcome.some(line => line.startsWith('|switch|p1a: Raichu|')));
     assert.ok(reversed.representative);
+    const recorded = [full[0], full[0]];
+    const spent = [];
+    const pairs = jointChoices(battle, 0, [...channelLines(battle.log, 0), ...expanded.single], {
+      preferred: recorded, fork, preview: true,
+      spend(kind) {
+        spent.push(kind);
+        return true;
+      },
+    });
+    assert.deepEqual(pairs.next(), { value: recorded, done: false });
+    assert.deepEqual(spent, ['choiceProbes'], 'recorded preview must run before screening alternate rosters');
     const [reviewed] = verifyChoiceWindow(battle, [], { fork, limit: 256, channel: 0, preview: true });
     const [fullProduct] = verifyChoiceWindow(battle, [], { fork, limit: 256, channel: 0, preview: false });
     assert.deepEqual(fullProduct.preview.newOutcomes, reviewed.preview.newOutcomes);

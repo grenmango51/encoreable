@@ -364,7 +364,7 @@ class NeedChoice {
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 5;
+export const SAMPLE_AUDIT_REVISION = 6;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;

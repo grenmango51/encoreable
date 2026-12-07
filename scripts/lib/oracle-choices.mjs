@@ -475,7 +475,26 @@ function previewOptions(battle, channel, observed, {
 }
 
 export function previewChoicePairs(battle, channel, observed, options) {
-  return crossProduct(previewOptions(battle, channel, observed, options));
+  const { preferred = [], preview, fork } = options;
+  if (!preview || preferred.length !== battle.sides.length || !preferred.every(explicitHint)) {
+    return crossProduct(previewOptions(battle, channel, observed, options));
+  }
+  const singleOrders = battle.sides.map(sideChoices);
+  return (function* () {
+    // Screening alternate rosters can spend most of the budget before
+    // search even tries the recorded preview. Screen them on demand.
+    yield preferred;
+    const trial = fork();
+    let remaining;
+    try {
+      remaining = previewOptions(trial, channel, observed, { ...options, singleOrders });
+    } finally {
+      trial.destroy();
+    }
+    for (const pair of crossProduct(remaining)) {
+      if (pair.some((input, i) => input !== preferred[i])) yield pair;
+    }
+  })();
 }
 
 export function explicitHint(hint) {
