@@ -45,7 +45,7 @@ import { attachSpeed } from './speed.mjs';
 import { bigHit, count, costing, damageReading, eventsNow } from './census.mjs';
 
 const require = createRequire(import.meta.url);
-const { BattleStream, Side, toID } = require('pokemon-showdown');
+const { BattleStream, Side, toID, Dex: SimDex, Pokemon: SimPokemon } = require('pokemon-showdown');
 
 // The simulator asks of every Pokemon on the field whether it has HP left -
 // `Side.allies` keeps those that do - at nearly every event it runs. That says
@@ -3856,10 +3856,11 @@ const fnIds = new WeakMap();
 let fnCount = 0;
 /**
  * `v` as plain data, for two readyings in two copies of a battle to compare
- * alike: an object of the battle's own or of the dex (a Pokemon, a side, an
- * effect) by its name, a function by identity, unless `functions` is false.
+ * alike: an object of the battle's own by `refOf` (a Pokemon by its place),
+ * any other of a class (an entry of the dex) by its name, a map or a set by
+ * its contents, a function by identity, unless `functions` is false.
  */
-function plainData(v, functions = true) {
+function plainData(v, functions = true, refOf = null) {
   const seen = new Set();
   const plain = (x) => {
     if (typeof x === 'function') {
@@ -3869,12 +3870,17 @@ function plainData(v, functions = true) {
       return `#fn:${id}`;
     }
     if (x === null || typeof x !== 'object') return x;
+    const ref = refOf?.(x);
+    if (ref) return ref;
     const proto = Object.getPrototypeOf(x);
-    const own = Array.isArray(x) || proto === Object.prototype || proto === null || typeof x.hit === 'number';
+    const own = Array.isArray(x) || proto === Object.prototype || proto === null || typeof x.hit === 'number'
+      || x instanceof Map || x instanceof Set;
     if (!own) return `#${x.fullname ?? x.effectType ?? ''}:${x.id ?? x.name ?? ''}`;
     if (seen.has(x)) return '#cycle';
     seen.add(x);
     try {
+      if (x instanceof Map) return ['#Map', ...[...x].map(([k, w]) => [plain(k), plain(w)])];
+      if (x instanceof Set) return ['#Set', ...[...x].map(plain)];
       if (Array.isArray(x)) return x.map(plain);
       const out = {};
       for (const k of Object.keys(x)) out[k] = plain(x[k]);
@@ -3902,30 +3908,111 @@ function intoCopy(v, map) {
   return out;
 }
 
-/**
- * Whether the simulator's serialization loses part of a move in flight
- * (`serializeActiveMove`): a field the dex's move holds as an object or a
- * function is taken back from the dex, so one the battle changed, removed or
- * added in a function is lost, and a copy made from it would ready another.
- */
-function moveLoses(battle, move) {
-  if (!move || typeof move !== 'object' || typeof move.hit !== 'number') return false;
-  const base = battle.dex.moves.get(move.id);
-  for (const key of Object.keys(base)) if (!Object.hasOwn(move, key)) return true;
-  for (const key of Object.keys(move)) {
-    const v = move[key];
-    const was = Object.hasOwn(base, key) ? base[key] : undefined;
-    if (typeof v === 'function' ? v !== was
-      : Object.hasOwn(base, key) && typeof was === 'object' && plainData(v) !== plainData(was)) return true;
-  }
-  return false;
+// What the simulator's serializer (`sim/state.ts`) leaves out of each kind
+// of object it walks: what it handles apart (`field`, `sides`, `queue`,
+// `pokemon`, `choice`) is walked apart here too.
+const SERIAL_SKIP = {
+  battle: new Set(['dex', 'gen', 'ruleTable', 'id', 'log', 'inherit', 'format', 'teamGenerator',
+    'HIT_SUBSTITUTE', 'NOT_FAIL', 'FAIL', 'SILENT_FAIL', 'field', 'sides', 'prng', 'hints',
+    'deserialized', 'queue', 'actions', '__rng']),
+  field: new Set(['id', 'battle']),
+  side: new Set(['battle', 'team', 'pokemon', 'choice', 'activeRequest']),
+  pokemon: new Set(['side', 'battle', 'set', 'name', 'fullname', 'id', 'happiness', 'level', 'pokeball']),
+};
+const isActiveMoveData = v => Object.hasOwn(v, 'hit') && (Object.hasOwn(v, 'id') || Object.hasOwn(v, 'move'));
+/** Two values alike as the dex holds them: functions and objects of a class by identity. */
+function sameDex(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b) || Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  const proto = Object.getPrototypeOf(a);
+  if (!Array.isArray(a) && proto !== Object.prototype && proto !== null) return false;
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every(k => Object.hasOwn(b, k) && sameDex(a[k], b[k]));
 }
-
-/** The moves in flight a serialization of `battle` holds that it loses part of. */
-function movesLost(battle) {
-  const moves = [battle.activeMove, battle.lastMove, ...battle.queue.list.map(action => action.move),
-    ...battle.getAllActive().map(p => p.lastMove)];
-  return moves.some(move => moveLoses(battle, move));
+/**
+ * The battle's state as the serializer walks it, for whether a copy made from
+ * its serialization is the battle (`prepAlike`): why one would not be (a
+ * function the serializer drops, which only a move's own dex handlers are
+ * not; an object of a class it does not restore; a move in flight whose
+ * field it takes back from the dex though the battle changed, removed or
+ * cleared it), and every object of the battle's own data reached by more than
+ * one path, by path. The battle, its field, sides and Pokemon are walked once
+ * each, where the serializer walks them, and referred to anywhere else.
+ */
+function stateGraph(battle) {
+  const refs = new Set([battle.constructor, battle.field.constructor, Side, SimPokemon]);
+  const dex = new Set([SimDex.Condition, SimDex.Ability, SimDex.Item, SimDex.Move, SimDex.Species]);
+  const first = new Map();
+  const shared = new Map();
+  const reasons = new Set();
+  const visit = (v, path) => {
+    if (v === null || v === undefined) return;
+    if (typeof v === 'function') { reasons.add('a function the serializer drops'); return; }
+    if (typeof v !== 'object') return;
+    if (refs.has(v.constructor)) return;
+    const active = isActiveMoveData(v);
+    if (!active && dex.has(v.constructor)) return;
+    if (first.has(v)) {
+      let paths = shared.get(v);
+      if (!paths) shared.set(v, paths = [first.get(v)]);
+      paths.push(path);
+      return;
+    }
+    first.set(v, path);
+    if (active) return move(v, path);
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) visit(v[i], [...path, i]);
+      return;
+    }
+    const proto = Object.getPrototypeOf(v);
+    if (proto !== Object.prototype && proto !== null) {
+      reasons.add(`a ${v.constructor?.name || 'class'} the serializer does not restore`);
+      return;
+    }
+    for (const k of Object.keys(v)) visit(v[k], [...path, k]);
+  };
+  // A move in flight keeps only the fields that differ from the dex's, and
+  // never one the dex holds as an object: those come back from the dex.
+  const move = (m, path) => {
+    const base = battle.dex.moves.get(m.id);
+    if (!base?.exists || Object.hasOwn(m, 'move')) { reasons.add('a move the serializer loses part of'); return; }
+    for (const [key, was] of Object.entries(base)) {
+      const fromDex = typeof was === 'object' || m[key] === was;
+      if (!Object.hasOwn(m, key) ? was !== undefined : fromDex && !sameDex(m[key], was)) {
+        reasons.add('a move the serializer loses part of');
+      }
+    }
+    for (const key of Object.keys(m)) {
+      const was = Object.hasOwn(base, key) ? base[key] : undefined;
+      if (Object.hasOwn(base, key) && (typeof was === 'object' || m[key] === was)) continue;
+      if (m[key] === undefined && was !== undefined) reasons.add('a move the serializer loses part of');
+      visit(m[key], [...path, key]);
+    }
+  };
+  // The battle, its field, sides and Pokemon: functions of their own are the
+  // simulator's and this program's methods, made again with a copy.
+  const own = (obj, skip, path) => {
+    for (const k of Object.keys(obj)) {
+      if (skip.has(k) || typeof obj[k] === 'function') continue;
+      visit(obj[k], [...path, k]);
+    }
+  };
+  own(battle, SERIAL_SKIP.battle, []);
+  own(battle.field, SERIAL_SKIP.field, ['field']);
+  visit(battle.queue.list, ['queue']);
+  battle.sides.forEach((side, i) => {
+    own(side, SERIAL_SKIP.side, ['sides', i]);
+    if (side.activeRequest !== null && side.activeRequest !== undefined) reasons.add('a request the copy makes again');
+    const { switchIns, ...choice } = side.choice;
+    own(choice, new Set(), ['sides', i, 'choice']);
+    side.pokemon.forEach((p, j) => own(p, SERIAL_SKIP.pokemon, ['sides', i, 'pokemon', j]));
+  });
+  const groups = [...shared.entries()].map(([obj, paths]) => ({
+    move: isActiveMoveData(obj), paths: paths.map(path => path.join('/')).sort(), raw: paths,
+  }));
+  return { reasons: [...reasons], groups };
 }
 
 /** Two values of plain data alike, whatever the order of their keys. */
@@ -4665,15 +4752,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (slots.length) {
         try { json = serialized(battle, false); } catch { json = null; }
       }
-      let lost = null;
+      // What the serialization would lose, and the state it holds in more
+      // than one place, as the move began (`stateGraph`).
+      let graph = null;
       if (json) {
         ownReads++;
-        try { if (movesLost(battle)) lost = 'a move the serializer loses part of'; } finally { ownReads--; }
+        try { graph = stateGraph(battle); } catch { graph = { reasons: ['a state the walk could not read'], groups: [] }; } finally { ownReads--; }
       }
+      // Who each Pokemon of a copy is, in the order the serialization holds
+      // them, and each by its place, for a move readied in two copies.
+      const order = battle.sides.map(side => side.pokemon.slice());
+      const pos = new Map([[battle, '#battle'], [battle.field, '#field']]);
+      order.forEach((list, i) => {
+        pos.set(battle.sides[i], `#side:${i}`);
+        list.forEach((p, j) => pos.set(p, `#pokemon:${i}:${j}`));
+      });
       prepStart = {
-        json, slots, lost,
-        // Who each Pokemon of a copy is, in the order the serialization holds them.
-        order: battle.sides.map(side => side.pokemon.slice()),
+        json, slots, graph, order, pos,
         logAt: battle.log.length,
         lastMoveLine: battle.lastMoveLine,
         lastLine: battle.log[battle.lastMoveLine],
@@ -5004,19 +5099,48 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return false;
     };
     // A copy made from what the serializer keeps is the battle's only where
-    // nothing it holds was lost: a format of custom rules (only its id is
-    // kept), a move in flight it loses part of (`movesLost`, as the move
-    // began), or a copy that serializes otherwise than the battle did.
+    // nothing it holds was lost: anything the walk of the battle as the move
+    // began found the serializer drops (`stateGraph`), a format of custom
+    // rules (only its id is kept), a copy that serializes otherwise than the
+    // battle did, or one whose walk finds otherwise: anything dropped, or
+    // state held in more than one place that it holds apart.
     const copyLoses = (b) => {
-      if (start.lost) return start.lost;
+      if (start.graph.reasons.length) return start.graph.reasons[0];
       const rules = x => [[...x.ruleTable], [...x.ruleTable.valueRules]];
       if (b.format !== battle.format || battle.format.customRules?.length || !sameData(rules(b), rules(battle))) return 'custom rules';
+      ownReads++;
       try {
         if (!sameData(JSON.parse(serialized(b, false)), JSON.parse(start.json))) return 'a copy that serializes otherwise';
+        const graph = stateGraph(b);
+        if (graph.reasons.length) return `a copy holding ${graph.reasons[0]}`;
+        const groups = g => g.groups.map(x => x.paths.join(' ')).sort().join('\n');
+        if (groups(graph) !== groups(start.graph)) return 'state held in more than one place that a copy holds apart';
       } catch {
         return 'a copy that serializes otherwise';
+      } finally {
+        ownReads--;
       }
       return null;
+    };
+    // A move in flight held in more than one place (the battle's last move,
+    // its user's) is serialized at each: the copy's are made one again.
+    const relink = (b) => {
+      const at = (path) => {
+        let o = path[0] === 'queue' ? b.queue.list : b;
+        for (const k of path[0] === 'queue' ? path.slice(1) : path) {
+          if (o === null || typeof o !== 'object') return undefined;
+          o = o[k];
+        }
+        return o;
+      };
+      for (const group of start.graph.groups) {
+        if (!group.move) continue;
+        const one = at(group.raw[0]);
+        for (const path of group.raw.slice(1)) {
+          const parent = at(path.slice(0, -1));
+          if (one && parent && typeof parent === 'object') parent[path[path.length - 1]] = one;
+        }
+      }
     };
     const STOP = Symbol('the damage call');
     const DECLINE = Symbol('another die');
@@ -5024,6 +5148,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       count('readyings run again in a copy');
       let b;
       try { b = battle.constructor.fromJSON(start.json); } catch { return { ok: false, why: 'no copy', looked: new Map() }; }
+      relink(b);
       if (!assign.length) {
         const lost = copyLoses(b);
         if (lost) {
@@ -5034,9 +5159,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       b.log = battle.log.slice(0, start.logAt);
       if (start.lastMoveLine >= 0 && start.lastMoveLine < b.log.length) b.log[start.lastMoveLine] = start.lastLine;
       const toCopy = new Map([[battle, b], [battle.field, b.field]]);
-      const toLive = new Map();
+      const toLive = new Map([[b, battle], [b.field, battle.field]]);
       for (let i = 0; i < start.order.length; i++) {
         toCopy.set(battle.sides[i], b.sides[i]);
+        toLive.set(b.sides[i], battle.sides[i]);
         for (let j = 0; j < start.order[i].length; j++) {
           const q = b.sides[i].pokemon[j];
           if (!q || q.set.species !== start.order[i][j].set.species) return { ok: false, why: 'another order', looked: new Map() };
@@ -5067,7 +5193,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       b.actions.getDamage = function (source, target, move, suppress) {
         if (depth === 1 && calls++ === call.at) {
           stop = {
-            source: toLive.get(source), target: toLive.get(target), move: plainData(move),
+            source: toLive.get(source), target: toLive.get(target), move: plainData(move, true, x => start.pos.get(toLive.get(x))),
             lines: b.log.slice(start.logAt), dice: k,
           };
           throw STOP;
@@ -5084,7 +5210,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         p[stateKey] = b.initEffectState({ id, target: p }, order);
       }
       const args = [intoCopy(start.move, toCopy), ...start.rest.map(a => intoCopy(a, toCopy))];
-      const from = stateOf(b);
+      let from;
+      try { from = stateOf(b); } catch { return { ok: false, why: 'no serialization', looked: new Map() }; }
       let why = null;
       const { looked } = recording(() => runArmed(() => {
         try {
@@ -5098,15 +5225,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!why && (stop.source !== call.source || stop.target !== call.target)) why = 'another pair';
       if (!why && stop.dice !== rows.length) why = 'fewer dice';
       if (why) return { ok: false, why, looked };
-      return { ok: true, move: stop.move, lines: stop.lines, looked, held: changed(from, stateOf(b)) };
+      let held;
+      try { held = changed(from, stateOf(b)); } catch { return { ok: false, why: 'no serialization', looked }; }
+      return { ok: true, move: stop.move, lines: stop.lines, looked, held };
     };
-    // The state of a copy, every field of the field, both sides and the
-    // Pokemon on it, as plain data, and what a readying changed of it from
-    // where it began, under its own assignment: an item or ability put in
-    // place of the rebuild's is no change, but anything the readying wrote
-    // is, the slot it was put in and its state too. A volatile one
-    // alternative adds and no line shows (a Choice item's lock) is a
-    // difference, and the hit is set aside.
+    // The state of a copy as the simulator serializes it, the whole battle
+    // but the log (Pokemon by place, the bench, the queue and the faint
+    // queue among it), and what a readying changed of it from where it
+    // began, under its own assignment: an item or ability put in place of
+    // the rebuild's is no change, but anything the readying wrote is, the
+    // slot it was put in and its state too. A volatile one alternative adds
+    // and no line shows (a Choice item's lock) is a difference, and the hit
+    // is set aside; so is a copy the serializer refuses.
     const changed = (a, z) => {
       const flat = (v, path, out) => {
         if (v && typeof v === 'object') {
@@ -5125,29 +5255,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const k of was.keys()) if (!now.has(k)) out.push([k, '#gone']);
       return JSON.stringify(out.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)));
     };
-    const stateOf = (b) => {
-      const UP = new Set(['battle', 'side', 'foe', 'sides', 'pokemon', 'team', 'active', 'allySide']);
-      const own = (obj) => {
-        const out = {};
-        for (const k of Object.keys(obj)) if (!UP.has(k)) out[k] = data(obj[k]);
-        return out;
-      };
-      const data = (v) => {
-        const text = plainData(v, false);
-        return text === 'undefined' ? null : JSON.parse(text);
-      };
-      ownReads++;
-      try {
-        return {
-          field: own(b.field),
-          sides: b.sides.map(own),
-          active: b.getAllActive().map(own),
-          queue: b.queue.list.map(data),
-        };
-      } finally {
-        ownReads--;
-      }
-    };
+    const stateOf = b => JSON.parse(serialized(b, false));
     const sameLines = (a, c) => a.length === c.length && a.every((l, k) => l === c[k]);
     // `--verify hidden`: the battle as the readyings found it, to be found so
     // after them; a battle the serializer refuses fails the check.
@@ -9627,7 +9735,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         slots: liveSlots(),
         dice: copy ? prepStart.dice() : null,
         lines: copy ? battle.log.slice(prepStart.logAt) : null,
-        move: copy ? plainData(move) : null,
+        move: copy ? plainData(move, true, x => prepStart.pos.get(x)) : null,
       };
     }
     if (state.dry || state.ended || critAwait || typeof move !== 'object' || !move || move.category === 'Status'
