@@ -474,24 +474,52 @@ function previewOptions(battle, channel, observed, {
   return candidates;
 }
 
+function* uniquePreviewChoices(inputs, index, fork, spend) {
+  const seen = new Set();
+  for (const input of inputs) {
+    if (!spend('previewProbes')) return;
+    const trial = fork();
+    try {
+      trial.strictChoices = false;
+      const side = trial.sides[index];
+      if (side.choose(input) && side.isChoiceDone()) {
+        const key = JSON.stringify(trial.toJSON().sides[index].choice);
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+    } finally {
+      trial.destroy();
+    }
+    yield input;
+  }
+}
+
 export function previewChoicePairs(battle, channel, observed, options) {
-  const { preferred = [], preview, fork } = options;
+  const { preferred = [], preview, fork, spend } = options;
+  const product = (request, settings) => {
+    let inputs = previewOptions(request, channel, observed, settings);
+    // On the reviewed parser, without a format's team choice callback,
+    // an accepted preview command only sets the side's pending choice.
+    if (preview && !request.ruleTable.onChooseTeam?.length && simulatorAuditIdentity().previewMode === 'reviewed') {
+      inputs = inputs.map((choices, i) => uniquePreviewChoices(choices, i, fork, spend));
+    }
+    return crossProduct(inputs);
+  };
   if (!preview || preferred.length !== battle.sides.length || !preferred.every(explicitHint)) {
-    return crossProduct(previewOptions(battle, channel, observed, options));
+    return product(battle, options);
   }
   const singleOrders = battle.sides.map(sideChoices);
   return (function* () {
-    // Screening alternate rosters can spend most of the budget before
-    // search even tries the recorded preview. Screen them on demand.
+    // Keep screening work for the alternate rosters off the recorded path.
     yield preferred;
     const trial = fork();
     let remaining;
     try {
-      remaining = previewOptions(trial, channel, observed, { ...options, singleOrders });
+      remaining = product(trial, { ...options, singleOrders });
     } finally {
       trial.destroy();
     }
-    for (const pair of crossProduct(remaining)) {
+    for (const pair of remaining) {
       if (pair.some((input, i) => input !== preferred[i])) yield pair;
     }
   })();

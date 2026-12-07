@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'url';
 import {
-  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkOracleReferenceText, checkOracleRestore,
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkOracleNodeLimit, checkOracleReferenceText, checkOracleRestore,
   replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -251,7 +251,7 @@ function checkChoiceOmission() {
     assert.ok(expanded.outcome.some(line => line.startsWith('|switch|p1a: Pikachu|')));
     assert.ok(reversed.outcome.some(line => line.startsWith('|switch|p1a: Raichu|')));
     assert.ok(reversed.representative);
-    const recorded = [full[0], full[0]];
+    const recorded = ['team 12', 'team 12'];
     const spent = [];
     const pairs = jointChoices(battle, 0, [...channelLines(battle.log, 0), ...expanded.single], {
       preferred: recorded, fork, preview: true,
@@ -262,6 +262,8 @@ function checkChoiceOmission() {
     });
     assert.deepEqual(pairs.next(), { value: recorded, done: false });
     assert.deepEqual(spent, ['choiceProbes'], 'recorded preview must run before screening alternate rosters');
+    assert.equal(pairs.next().done, true, 'the bracketed spelling must not repeat the recorded preview');
+    assert.equal(spent.filter(kind => kind === 'choiceProbes').length, 1, 'preview aliases must be skipped before joint probing');
     const [reviewed] = verifyChoiceWindow(battle, [], { fork, limit: 256, channel: 0, preview: true });
     const [fullProduct] = verifyChoiceWindow(battle, [], { fork, limit: 256, channel: 0, preview: false });
     assert.deepEqual(fullProduct.preview.newOutcomes, reviewed.preview.newOutcomes);
@@ -622,6 +624,8 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   await checkUnshownMoveCategory(Dex.forFormat(format), format.id);
   checkOracleRestore();
   console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
+  checkOracleNodeLimit();
+  console.log('PASS: the snapshot and legacy oracles reach the witness at the same node cutoff.');
   checkOracleReferenceText();
   console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
   if (process.platform !== 'win32') {

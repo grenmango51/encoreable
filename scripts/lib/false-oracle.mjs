@@ -364,7 +364,7 @@ class NeedChoice {
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 6;
+export const SAMPLE_AUDIT_REVISION = 7;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -547,6 +547,23 @@ function legacyChoicePairs(battle, preferred) {
   })();
 }
 
+function searchProbes(limit, onLimit) {
+  const probes = { previewProbes: 0, choiceProbes: 0 };
+  return {
+    probes,
+    countProbe(kind) {
+      // Bound the screening work even if none of its candidates reach a
+      // search node. The caller charges one node when it walks a branch.
+      if (probes[kind] >= limit) {
+        onLimit();
+        return false;
+      }
+      probes[kind]++;
+      return true;
+    },
+  };
+}
+
 function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify, preview } = {}) {
   const choices = [];
   const stack = [];
@@ -555,20 +572,11 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
   let runs = 0;
   let drawForks = 0;
   let choiceForks = 0;
-  const probes = { previewProbes: 0, choiceProbes: 0 };
+  const { probes, countProbe } = searchProbes(nodeLimit, () => unknown.add('probe limit'));
   const work = () => ({ runs, choiceForks, drawForks, ...probes });
   let divergence;
   const recordMismatch = (index, actual) => {
     if (!divergence || index > divergence.index) divergence = { index, expected: observed[index] ?? null, actual: actual ?? null };
-  };
-  const spend = kind => {
-    if (runs < nodeLimit) {
-      runs++;
-      probes[kind]++;
-      return true;
-    }
-    unknown.add('node limit');
-    return false;
   };
   do {
     runs++;
@@ -603,9 +611,9 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
         const seed = prefer.getSeed();
         const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed);
         if (parity) throw new NeedChoice(previewChoicePairs(battle, channel, observed, {
-          preferred, spend, fork: fresh, recordMismatch,
+          preferred, spend: countProbe, fork: fresh, recordMismatch,
         }));
-        throw new NeedChoice(requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, null, { verify, preview }));
+        throw new NeedChoice(requestChoices(battle, observed, channel, preferred, fresh, countProbe, recordMismatch, null, { verify, preview }));
       }, recordMismatch);
       return { verdict: 'witness', ...work() };
     } catch (error) {
@@ -797,20 +805,13 @@ function snapshotSearch({
   let choiceForks = 0;
   let restores = 0;
   let restarts = 0;
-  const probes = { previewProbes: 0, choiceProbes: 0 };
   let incomplete = 0;
+  const { probes, countProbe } = searchProbes(limit, () => {
+    if (!unknown.has('probe limit')) incomplete++;
+    unknown.add('probe limit');
+  });
   const work = () => ({ runs, states, transpositions, drawForks, choiceForks, restores, restarts, ...probes });
   const check = battle => checkPrefix(battle, observed, channel, recordMismatch);
-  const spend = kind => {
-    if (runs < limit) {
-      runs++;
-      probes[kind]++;
-      return true;
-    }
-    if (!unknown.has('node limit')) incomplete++;
-    unknown.add('node limit');
-    return false;
-  };
   const remember = (cache, key) => {
     if (cache.size === 256) cache.delete(cache.values().next().value);
     cache.add(key);
@@ -873,7 +874,7 @@ function snapshotSearch({
       if (!witness) installActionCheckpoints(battle);
       const choose = options => decide('choice', () => {
         if (selected !== undefined) return selected;
-        throw new NeedChoice(options(decisionPath(trace).map(entry => entry.value), spend));
+        throw new NeedChoice(options(decisionPath(trace).map(entry => entry.value), countProbe));
       });
       while (cursor.index < length) {
         if (rebuilding && cursor.steps === node.cursor.steps) {
@@ -1232,6 +1233,32 @@ export function checkOracleRestore() {
     throw new Error(`${fixture.id}: expected a guarded restore with custom rules: ${JSON.stringify(result)}`);
   }
   throws(() => verifySearch(fixture.id, { oracle: 'excluded' }, legacy, 'oracle'), /ambiguous choice \(RedirectTarget\)/);
+}
+
+export function checkOracleNodeLimit() {
+  const teams = [
+    [{ species: 'Pikachu', ability: 'Static' }, { species: 'Raichu', ability: 'Static' }],
+    [{ species: 'Magikarp', ability: 'Swift Swim' }, { species: 'Eevee', ability: 'Run Away' }],
+  ].map(team => Teams.pack(team.map(set => ({ ...set, gender: 'M', moves: ['Splash'] }))));
+  const fixture = {
+    formatid: 'gen9championsvgc2026regmd', seed, channel: 0,
+    preview: ['team 12', 'team 12'], turns: [['move 1, move 1', 'move 1, move 1']],
+  };
+  const observed = play(fixture, teams);
+  const input = fixtureInputLog(fixture, teams);
+  const { start, commands } = replayProgram(input, teams);
+  const legacy = replayLegacy({ start, plan: choicePlan(commands) }, observed, 0, 3, { parity: true });
+  if (legacy.verdict !== 'witness' || legacy.runs !== 3) {
+    throw new Error(`expected the legacy witness at the third node: ${JSON.stringify(legacy)}`);
+  }
+  const result = replayOracle(input, teams, observed, 0, legacy.runs);
+  if (result.verdict !== 'witness' || result.runs !== legacy.runs || result.choiceProbes !== 2) {
+    throw new Error(`expected the snapshot witness at the same cutoff: ${JSON.stringify(result)}`);
+  }
+  const short = replayOracle(input, teams, observed, 0, legacy.runs - 1);
+  if (short.verdict !== 'unresolved' || !short.reasons.includes('node limit')) {
+    throw new Error(`expected an unresolved verdict one node short: ${JSON.stringify(short)}`);
+  }
 }
 
 export function checkOracleReferenceText() {
