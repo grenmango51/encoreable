@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import * as oracle from './false-oracle.mjs';
 import * as fuzz from './fuzz.mjs';
 import * as inference from './inference/infer.mjs';
 import { freshKnowledge } from './inference/knowledge.mjs';
@@ -51,10 +50,18 @@ async function mockAudit() {
   } });
   mock.module(import.meta.resolve('./inference/infer.mjs'), { namedExports: {
     ...inference,
-    inferSpreads: async ({ sets }) => ({
-      knowledge: new Map(sets[1].map((set, i) => [`p2:${i}`, freshKnowledge({ ...set, evs: { hp: 32 } }, true)])),
-      complete: true, joints: [], work: { events: 0 },
-    }),
+    async inferSpreads({ sets }) {
+      if (scenario === 'sample-setup') {
+        require(helper);
+        throw new Error('injected sample inference failure');
+      }
+      return {
+        knowledge: new Map(sets.flatMap((team, side) => team.map((set, i) => [
+          `p${side + 1}:${i}`, freshKnowledge(side === 1 ? { ...set, evs: { hp: 32 } } : set, true),
+        ]))),
+        complete: true, pokemon: [], joints: [], work: { events: 0 },
+      };
+    },
   } });
   mock.module(import.meta.resolve('./reconstruct.mjs'), { namedExports: {
     ...rebuild,
@@ -74,19 +81,22 @@ async function mockAudit() {
     if (scenario === 'rebuild' && side === 'p2' && Teams.unpack(options.team)[0].evs?.hp === 32) this.add('-message', 'Changed candidate');
     return result;
   };
-  if (scenario === 'reproduction' || scenario === 'view-setup') {
+  if (['reproduction', 'view-setup', 'view-throw'].includes(scenario)) {
     const { choose } = Side.prototype;
     let previews = 0;
-    const failAt = scenario === 'reproduction' ? 1 : 2;
+    // The first view plays its observation and the planted candidate before the second view starts.
+    const failAt = { reproduction: 1, 'view-setup': 2, 'view-throw': 4 }[scenario];
     Side.prototype.choose = function (choice) {
       if (this.id === 'p1' && ++previews === failAt) {
         require(helper);
+        if (scenario === 'view-throw') throw new Error('injected view setup failure');
         return false;
       }
       return choose.call(this, choice);
     };
   }
 
+  const oracle = await import('./false-oracle.mjs');
   mock.module(import.meta.resolve('./false-oracle.mjs'), { namedExports: {
     ...oracle,
     async *oracleCases() {
@@ -151,6 +161,30 @@ function assertLate(run, helper) {
 
 // Each CLI run has its own process. Once it loads a module late it stays tainted.
 if (!scenario) {
+  test('joint audit persists a late load before propagating a setup failure', t => {
+    const { dir, helper } = scratch(t);
+    const out = join(dir, 'samples.jsonl');
+    const args = ['scripts/local-false.mjs', '--joint-samples', '0:3', '--only', 'fuzz:101', '--views', 'p2@p1', '--out', out];
+    const run = runCli(args, 'sample-setup', helper);
+    assertLate(run, helper);
+    assert.match(run.stderr, /injected sample inference failure/);
+    const saved = fs.readFileSync(out, 'utf8');
+    const rows = saved.trimEnd().split('\n').map(JSON.parse);
+    assert.equal(rows.length, 1);
+    const [row] = rows;
+    assert.equal(row.sample, 0);
+    assert.equal(row.verdict, 'unresolved');
+    assert.equal(row.lateLoads, 1);
+    assert.deepEqual(row.lateModules, [helper]);
+    assert.equal(row.error, 'injected sample inference failure');
+    for (const command of [[...args, '--resume'], ['scripts/local-false.mjs', '--sample-report', out]]) {
+      const read = runCli(command);
+      assert.equal(read.status, 1, read.stderr);
+      assert.ok(read.stderr.includes(`Saved audit rejected (1 late module load): ${helper}`), read.stderr);
+    }
+    assert.equal(fs.readFileSync(out, 'utf8'), saved);
+  });
+
   test('joint audit exits on a late rebuild and resume names and counts the saved load', t => {
     const { dir, helper } = scratch(t);
     const out = join(dir, 'samples.jsonl');
@@ -214,6 +248,20 @@ if (!scenario) {
       }
     });
   }
+
+  test('a thrown fuzz-view replay keeps earlier findings and marks the report', t => {
+    const { dir, helper } = scratch(t);
+    const out = join(dir, 'fuzz.json');
+    const run = runCli(['scripts/local-false.mjs', '--oracle', '--fuzz', '101-101', '--views', `p2@p1,${view}`, '--out', out], 'view-throw', helper);
+    assertLate(run, helper);
+    const [row] = JSON.parse(fs.readFileSync(out, 'utf8')).cases;
+    assert.deepEqual(row.lateModules, [helper]);
+    assert.equal(row.error, undefined);
+    assert.equal(row.byView['p2@p1'].findings[0].outcome, 'soundnessFailure');
+    assert.equal(row.byView['p2@p1'].lateLoads, 1);
+    assert.match(row.byView[view].error, /injected view setup failure/);
+    assert.equal(row.byView[view].lateLoads, 1);
+  });
 
   test('a late module load in the check setup replay exits 1', t => {
     const { helper } = scratch(t);

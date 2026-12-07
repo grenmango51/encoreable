@@ -2151,7 +2151,12 @@ async function probeFuzzFixture(fixture) {
     counts, runs: 0, findings: [], reasons: [],
     ...(error ? { error } : {}),
   });
-  const observed = play(fixture, packed);
+  let observed;
+  try {
+    observed = play(fixture, packed);
+  } catch (error) {
+    return setupFailure(error.stack || String(error));
+  }
   if (!observed) return setupFailure(`${fixture.id}: the recorded choices do not replay`);
   if (simulatorLoadCount()) return setupFailure();
   const base = new Map(teams.flatMap((team, s) => team.map((set, i) => [

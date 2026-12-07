@@ -433,7 +433,18 @@ function drawComponents(components, real, draw, pick, knowledge) {
 
 async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verification }) {
   const started = performance.now();
-  const { inputLog, observed, formatid, truth, known, inf, recorded } = await inferCase(id, view);
+  const audit = { id, view, sampleSeed, auditRevision: SAMPLE_AUDIT_REVISION, nodeLimit, verification, ...auditIdentity };
+  let setup;
+  try {
+    setup = await inferCase(id, view);
+  } catch (error) {
+    if (simulatorLoadCount()) yield {
+      ...audit, sample: indices[0], previewMode: 'full-after-late-load', ...simulatorLoadReport(),
+      verdict: 'unresolved', runs: 0, reasons: ['late load'], error: error instanceof Error ? error.message : String(error),
+    };
+    throw error;
+  }
+  const { inputLog, observed, formatid, truth, known, inf, recorded } = setup;
   const { channel } = VIEWS[view];
   const lines = battleLines(observed);
   const turns = Number(lines.findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0;
@@ -543,8 +554,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
       if (result.verdict === 'unresolved' && !result.reasons?.includes('late load')) result.reasons = ['late load', ...(result.reasons || [])];
     }
     yield {
-      id, view, sample, sampleSeed, auditRevision: SAMPLE_AUDIT_REVISION, nodeLimit, verification, turns, proposals, rejected,
-      ...auditIdentity,
+      ...audit, sample, turns, proposals, rejected,
       ...(fallbackProposals === undefined ? {} : { fallbackProposals }),
       ...result, ...simulatorLoadReport(),
       inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
@@ -1000,7 +1010,8 @@ if (flag('sample-report')) {
       }
       rows.push(row);
       if (outPath) fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
-      if (sampleLoadedLate(row)) break sampling;
+      // Let a setup failure propagate after its marked row has been persisted.
+      if (sampleLoadedLate(row) && row.error === undefined) break sampling;
     }
   }
   reportSamples(rows);
