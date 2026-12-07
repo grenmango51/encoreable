@@ -1,35 +1,48 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { dirname, sep } from 'node:path';
 
 import { battleLines } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
+const { Dex } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
-// The startup proof was reviewed against these loaded 7aa073f sources.
-// Check the built files so a fork or a stale build keeps the full product.
-const reviewedPreview = (() => {
-  const sources = {
-    'sim/battle.js': '6ec364bc84217bed5567ac077472cd0307a19f4c7d8fa23776f6d0cc6e32d30f',
-    'sim/battle-actions.js': '8a3943b14034bcf050d57d748c366ee2ac01ed441818fcc7cb569e9ff3bc2a6c',
-    'sim/battle-queue.js': 'c9b60a9c45bd686a544f2134b639523b9077e6d3db0b72ff72ca8228b5d69beb',
-    'sim/side.js': '712eff9f2092cc093868f123874770391715640613fad18c53ef92db7a9822a6',
-    'sim/pokemon.js': '752a7ad510dd374a6d074129c85b8f07820c7d7bdeed0b1a2fd7149067b7de82',
-    'config/formats.js': '02ab979cc2249a3af87b3080797606cb9c9547e9717963e6edebbe6b5fa5171d',
-    'data/rulesets.js': 'b0dcf9f574e72bebbd56e50724b57fae0030464d36da4ae916e282afefc1adb8',
-    'data/mods/champions/scripts.js': '0d8e50c47c033b44f14df9df2b6715a2ac28d20077625bf837459773f1af61d5',
-    'data/mods/championsregmb/scripts.js': '68bbb07ed3a4f6aab0f04d4265bc191535e448017abc6f874716d128689d6089',
-  };
+// The startup proof was reviewed on 7aa073f. Include the package entry
+// point, loaders, and every module the installed simulator actually loaded.
+const reviewedFingerprint = 'aa0d43b3ce6a0ea90db1eb73c540c2ef02d2272f1172ead9978e33ea8d04c4bc';
+const sourceHashes = new Map();
+let simulatorRoot;
+let loadedFormats = false;
+
+export function simulatorAuditIdentity() {
+  let simulatorFingerprint = null;
   try {
-    return Object.entries(sources).every(([file, reviewed]) => {
-      const source = readFileSync(require.resolve(`pokemon-showdown/dist/${file}`), 'utf8').replace(/\r\n/g, '\n');
-      return createHash('sha256').update(source).digest('hex') === reviewed;
+    simulatorRoot ??= dirname(require.resolve('pokemon-showdown/package.json')) + sep;
+    if (!loadedFormats) {
+      // Load every Champions format's mod before taking the fingerprint, so
+      // recordings in different Champions formats share a resume identity.
+      for (const format of Dex.formats.all()) {
+        if (format.mod.startsWith('champions')) Dex.forFormat(format);
+      }
+      loadedFormats = true;
+    }
+    const files = Object.keys(require.cache).filter(file => file.startsWith(simulatorRoot)).sort();
+    const sources = files.map(file => {
+      const { dev, ino, size, mtimeMs, ctimeMs } = statSync(file);
+      const stamp = `${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`;
+      let saved = sourceHashes.get(file);
+      if (saved?.stamp !== stamp) {
+        saved = { stamp, hash: createHash('sha256').update(readFileSync(file)).digest('hex') };
+        sourceHashes.set(file, saved);
+      }
+      return [file.slice(simulatorRoot.length).split(sep).join('/'), saved.hash];
     });
-  } catch {
-    return false;
-  }
-})();
+    simulatorFingerprint = createHash('sha256').update(JSON.stringify(sources)).digest('hex');
+  } catch {} // An unreadable source keeps preview screening off.
+  return { simulatorFingerprint, previewMode: simulatorFingerprint === reviewedFingerprint ? 'reviewed' : 'full' };
+}
 
 export const channelLines = (raw, channel) => battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel]);
 export const diverged = Symbol('immutable protocol differs');
@@ -230,7 +243,7 @@ const drawPending = Symbol('unsettled draw');
 // Check every roster member and every callback reachable before those lines.
 // A format or effect outside this proof keeps its whole joint request open.
 function independentPreview(battle) {
-  if (!reviewedPreview || battle.turn !== 0 || battle.requestState !== 'teampreview'
+  if (battle.turn !== 0 || battle.requestState !== 'teampreview'
     || !/^gen9championsvgc2026regm[cd](?:bo3)?$/.test(battle.format.id)
     || battle.format.customRules || battle.ruleTable.onChooseTeam?.length || battle.format.onBattleStart
     || battle.queue.list.length !== 1 || battle.queue.list[0].choice !== 'start') return false;
@@ -350,13 +363,21 @@ function simulate(fork, choices, observed, channel, recordMismatch, rejected) {
 // The fork factory owns the request state because the search may consume
 // these options after destroying the live battle. A draw stops the probe
 // and leaves the choice for the caller's draw search.
-export function jointChoices(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch, merged, fork }) {
+export function jointChoices(battle, channel, observed, { preferred = [], spend = () => true, recordMismatch, merged, fork, preview }) {
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
   let options = battle.sides.map((side, i) => {
     const choices = sideChoices(side);
     return explicitHint(preferred[i]) && choices[0] !== null ? [...new Set([preferred[i], ...choices])] : choices;
   });
-  if (independentPreview(battle)) options = screenPreview(battle, fork, options, observed, channel, spend, recordMismatch);
+  if (preview && battle.requestState === 'teampreview'
+    && simulatorAuditIdentity().previewMode === 'reviewed' && independentPreview(battle)) {
+    const mismatches = [];
+    const screened = screenPreview(battle, fork, options, observed, channel, spend, (...args) => mismatches.push(args));
+    if (simulatorAuditIdentity().previewMode === 'reviewed') {
+      options = screened;
+      for (const mismatch of mismatches) recordMismatch?.(...mismatch);
+    }
+  }
   return (function* () {
     if (!options) return;
     const invalidFirst = new Set();
@@ -457,7 +478,7 @@ function referenceStep(trial, choices, observed, channel) {
   return got.every((line, i) => line === observed[i]) ? choiceStateKey(trial) : null;
 }
 
-export function verifyJointChoices(battle, channel, observed, preferred, { fresh, fork, searchDraws, limit }) {
+export function verifyJointChoices(battle, channel, observed, preferred, { fresh, fork, searchDraws, limit, preview }) {
   let trials = 0;
   const reasons = new Set();
   const spend = () => {
@@ -470,7 +491,7 @@ export function verifyJointChoices(battle, channel, observed, preferred, { fresh
   };
   const result = () => ({ trials, reasons: [...reasons] });
   const merged = new Map();
-  const options = [...jointChoices(battle, channel, observed, { preferred, merged, spend, fork })];
+  const options = [...jointChoices(battle, channel, observed, { preferred, merged, spend, fork, preview })];
   if (reasons.size) return result();
   const generated = new Set(options.map(choices => JSON.stringify(choices)));
   const ref = fresh();

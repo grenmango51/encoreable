@@ -10,7 +10,7 @@ import { evidencePass } from './lib/inference/evidence.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
 import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
-import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
+import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS, simulatorAuditIdentity } from './lib/oracle-choices.mjs';
 import { battleLines, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
@@ -134,6 +134,9 @@ for (const [file, reviewed] of Object.entries(oracleSources)) {
   const actual = createHash('sha256').update(readSource(file)).digest('hex');
   assert.equal(actual, reviewed, `Showdown changed ${file}. Review its request shapes and choice parsing before updating the oracle guard.`);
 }
+const { simulatorFingerprint, previewMode } = simulatorAuditIdentity();
+assert.equal(previewMode, 'reviewed', `Review Showdown startup before updating the preview fingerprint (${simulatorFingerprint}).`);
+console.log('PASS: the loaded Showdown modules match the reviewed preview fingerprint.');
 
 const sideSource = readSource('sim/side.ts');
 for (const [type, classified] of Object.entries(REQUEST_FIELDS)) {

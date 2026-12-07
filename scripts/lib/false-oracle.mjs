@@ -7,7 +7,7 @@ import { deserialize, serialize } from 'node:v8';
 import { battleLines, firstDivergence } from './protocol.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, choicePlan, choiceStateKey, diverged, explicitHint, jointChoices,
-  nextChoiceWindow, playChoicePlan, unknownChoice, verifyJointChoices,
+  nextChoiceWindow, playChoicePlan, simulatorAuditIdentity, unknownChoice, verifyJointChoices,
 } from './oracle-choices.mjs';
 import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
@@ -488,7 +488,7 @@ function checkReplayFormat(battle) {
   if (battle.gameType !== 'doubles' || !battle.format.mod.startsWith('champions')) throw unknownChoice;
 }
 
-function requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, snapshot, verify) {
+function requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, snapshot, { verify, preview }) {
   let saved = snapshot;
   const seed = battle.prng.getSeed();
   const fork = () => {
@@ -503,7 +503,7 @@ function requestChoices(battle, observed, channel, preferred, fresh, spend, reco
     return fresh();
   };
   if (verify) verify(battle, preferred, fresh, fork);
-  return jointChoices(battle, channel, observed, { preferred, recordMismatch, spend, fork });
+  return jointChoices(battle, channel, observed, { preferred, recordMismatch, spend, fork, preview });
 }
 
 function* previewChoices(pool, remaining, order = []) {
@@ -570,7 +570,7 @@ function legacyChoicePairs(battle, preferred) {
   })();
 }
 
-function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify } = {}) {
+function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify, preview } = {}) {
   const choices = [];
   const stack = [];
   const unknown = new Set();
@@ -625,7 +625,7 @@ function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = 
         const decisions = choices.slice();
         const seed = prefer.getSeed();
         const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed);
-        throw new NeedChoice(requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, null, verify));
+        throw new NeedChoice(requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, null, { verify, preview }));
       }, recordMismatch);
       return { verdict: 'witness', ...work() };
     } catch (error) {
@@ -1028,8 +1028,34 @@ function verifySearch(label, result, old, verdict) {
   throw new Error(`${label}: legacy search found ${old[verdict]} (${reasons.join(', ')}), snapshot search found ${result[verdict]} (${result.reasons || result.reason || ''})`);
 }
 
+const searchWorkFields = ['states', 'transpositions', 'drawForks', 'choiceForks', 'restores', 'restarts', 'previewProbes', 'choiceProbes'];
+
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
 export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit = 512) {
+  const preview = simulatorAuditIdentity().previewMode === 'reviewed';
+  const result = runReplayOracle(inputLog, packedTeams, observed, channel, nodeLimit, preview);
+  if (!preview || simulatorAuditIdentity().previewMode === 'reviewed') return result;
+
+  // A lazy module load invalidates the reviewed preview proof. Discard its
+  // verdict and search the full product with the remaining node budget.
+  const remaining = nodeLimit - result.runs;
+  if (remaining <= 0) {
+    const reasons = ['node limit', 'simulator modules changed'];
+    const verification = result.choiceVerification;
+    return {
+      verdict: 'unresolved', previewMode: 'full', reasons, runs: result.runs,
+      ...Object.fromEntries(searchWorkFields.map(field => [field, result[field] || 0])),
+      ...(verification && { choiceVerification: { ...verification, status: 'incomplete', reasons } }),
+    };
+  }
+  const full = runReplayOracle(inputLog, packedTeams, observed, channel, remaining, false);
+  const work = Object.fromEntries(['runs', ...searchWorkFields].map(field => [
+    field, (result[field] || 0) + (full[field] || 0),
+  ]));
+  return { ...full, ...work, previewMode: 'full' };
+}
+
+function runReplayOracle(inputLog, packedTeams, observed, channel, nodeLimit, preview) {
   const limit = choiceVerificationLimit();
   const verificationReasons = new Set();
   let verificationWindows = 0;
@@ -1059,13 +1085,13 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   }
   const verify = limit === null ? null : (battle, preferred, fresh, fork) => {
     const checked = verifyJointChoices(battle, channel, observed, preferred, {
-      fresh, fork, limit, searchDraws: (spend, inspect) => referenceChoiceDraws(fresh, spend, inspect),
+      fresh, fork, limit, preview, searchDraws: (spend, inspect) => referenceChoiceDraws(fresh, spend, inspect),
     });
     verificationWindows++;
     verificationTrials += checked.trials;
     for (const reason of checked.reasons) verificationReasons.add(reason);
   };
-  const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, options);
+  const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, { preview, ...options });
   if (hasReferenceText(start) || commands.some(({ player }) =>
     player && (hasReferenceText(player) || hasReferenceText(Teams.unpack(player.team))))) return report(legacy({ verify }));
   let divergence;
@@ -1093,7 +1119,8 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
       const choices = choose((decisions, spend) => {
         const seed = prefer.getSeed();
         const fresh = () => freshChoiceStep(start, plan, decisions, observed, channel, seed, { groupedSamples: true });
-        return requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, saveSearchState(battle), verify);
+        const snapshot = saveSearchState(battle);
+        return requestChoices(battle, observed, channel, preferred, fresh, spend, recordMismatch, snapshot, { verify, preview });
       });
       if (!applyJointChoice(battle, choices)) throw diverged;
     },
@@ -1686,7 +1713,7 @@ async function probeFuzzFixture(fixture) {
   const counts = { matched: 0, rejected: 0, falsePositive: 0, soundnessFailure: 0, unresolved: 0 };
   const reasons = new Set();
   const findings = new Map();
-  const searchWork = { states: 0, transpositions: 0, drawForks: 0, choiceForks: 0, restores: 0, restarts: 0, previewProbes: 0, choiceProbes: 0 };
+  const searchWork = Object.fromEntries(searchWorkFields.map(field => [field, 0]));
   let runs = 0;
   for (const candidate of fixture.candidates || fuzzCandidates(base, inf)) {
     const changes = {};
@@ -1714,7 +1741,7 @@ async function probeFuzzFixture(fixture) {
     if (!diff) result = { oracle: 'matched', runs: 1 };
     else {
       const search = replayOracle(inputLog, candidateTeams, observed, channel, fixture.drawLimit ?? 512);
-      for (const field of Object.keys(searchWork)) searchWork[field] += search[field] || 0;
+      for (const field of searchWorkFields) searchWork[field] += search[field] || 0;
       if (search.choiceVerification) checks.push(search.choiceVerification);
       result = {
         oracle: search.verdict === 'witness' ? 'matched' : search.verdict,

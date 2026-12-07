@@ -43,8 +43,8 @@
  * After that a simulator tree explores choices and dice. --sample-seed <seed>
  * defaults to 1, --node-limit <n> to 512 tree nodes per sample.
  * --out appends one JSON line per sample. --resume reuses the newest row
- * with the current audit revision and requested verifier settings and node limit.
- * --sample-report uses the newest revision of each sample and requires one revision.
+ * with the current revision, simulator fingerprint, preview mode, verifier settings and node limit.
+ * --sample-report uses the newest revision of each sample and pools matching audit identities.
  * --shard i/n partitions sample units. --sample-report reads and pools JSONL.
  *
  * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
@@ -60,6 +60,7 @@ import { createRequire } from 'module';
 import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
+import { simulatorAuditIdentity } from './lib/oracle-choices.mjs';
 import { reconstruct, reconstructRecorded, sampler } from './lib/reconstruct.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
 import {
@@ -80,7 +81,7 @@ const ROOT = process.cwd();
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const REBUILD_ATTEMPTS = 128;
 // Bump when sampling or verdict search changes which samples can resolve.
-const AUDIT_REVISION = 1;
+const AUDIT_REVISION = 2;
 const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
   'p1@p2': { infer: ['p1'], channel: 2 },
@@ -533,6 +534,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
     }
     yield {
       id, view, sample, sampleSeed, auditRevision: AUDIT_REVISION, nodeLimit, verification, turns, proposals, rejected,
+      ...simulatorAuditIdentity(),
       ...(fallbackProposals === undefined ? {} : { fallbackProposals }),
       ...(result ?? { verdict: 'unresolved', runs: 0, reasons: ['joint proposal limit'] }),
       inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
@@ -700,6 +702,8 @@ const save = () => {
 };
 
 const sampleKey = ({ id, view, sample, sampleSeed }) => JSON.stringify([id, view, sample, sampleSeed]);
+const auditIdentityKey = ({ auditRevision, simulatorFingerprint, previewMode }) =>
+  JSON.stringify([auditRevision, simulatorFingerprint, previewMode]);
 
 function readSamples(file) {
   return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => {
@@ -707,6 +711,9 @@ function readSamples(file) {
     row.auditRevision ??= 0;
     if (!row.id || !VIEWS[row.view] || !Number.isSafeInteger(row.sample) || !row.sampleSeed
       || !Number.isSafeInteger(row.auditRevision) || row.auditRevision < 0
+      || (row.auditRevision >= 2 && ((row.simulatorFingerprint !== null
+        && (typeof row.simulatorFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(row.simulatorFingerprint)))
+        || !['reviewed', 'full'].includes(row.previewMode)))
       || !['witness', 'excluded', 'unresolved'].includes(row.verdict)) throw new Error(`${file}: expected a sample record`);
     return row;
   });
@@ -745,17 +752,19 @@ function reportSamples(samples) {
     const previous = rows.get(key);
     if (!previous || previous.auditRevision < row.auditRevision) rows.set(key, row);
   }
-  if (new Set([...rows.values()].map(row => row.auditRevision)).size > 1) {
-    throw new Error('mixed audit revisions; rerun older sample indices before computing bounds together');
-  }
   for (const row of samples) {
     const key = sampleKey(row);
     const previous = rows.get(key);
     if (previous.auditRevision !== row.auditRevision) continue;
+    if (auditIdentityKey(previous) !== auditIdentityKey(row)) throw new Error(`${key}: mixed simulator fingerprints or preview modes`);
     if (previous.nodeLimit !== row.nodeLimit) throw new Error(`${key}: mixed node limits for the same sample`);
     if (previous.verdict !== row.verdict) throw new Error(`${key}: conflicting results for the same sample`);
     rows.set(key, row);
   }
+  if (new Set([...rows.values()].map(auditIdentityKey)).size > 1) {
+    throw new Error('mixed audit revisions, simulator fingerprints or preview modes');
+  }
+  const canBound = !!rows.values().next().value?.simulatorFingerprint;
   const groups = new Map();
   for (const row of rows.values()) {
     const key = `${row.id} ${row.view}`;
@@ -783,7 +792,7 @@ function reportSamples(samples) {
     }
     const resolved = counts.witness + counts.excluded;
     const n = batch.length;
-    const upper = upper95(counts.excluded, resolved);
+    const upper = canBound ? upper95(counts.excluded, resolved) : null;
     console.log(`${name}  ${counts.witness} witnesses, ${counts.excluded} excluded, ${counts.unresolved} unresolved (${percent(counts.unresolved, n)})  `
       + `joint rejection ${rejected}/${proposals} (${percent(rejected, proposals)})  `
       + `excluded among resolved ${percent(counts.excluded, resolved)}, one-sided 95% CP upper ${upper === null ? 'n/a' : percent(Math.ceil(upper * 10_000), 10_000)}  `
@@ -799,7 +808,7 @@ function reportSamples(samples) {
   }
   print('Total', [...rows.values()]);
   printChoiceVerification([...rows.values()].map(row => row.choiceVerification));
-  if (groups.size > 1) {
+  if (canBound && groups.size > 1) {
     // Pooled counts weight a case by how many of its samples resolved, so the
     // pooled bound above is descriptive only. The rate averaged over cases and
     // views is bounded by the average of per-case bounds that hold together
@@ -833,8 +842,8 @@ if (flag('sample-report')) {
   const previous = resume && outPath && fs.existsSync(outPath) ? readSamples(outPath) : [];
   const seen = new Map();
   for (const row of previous) {
-    if (row.auditRevision !== AUDIT_REVISION) continue;
-    const key = sampleKey(row);
+    if (row.auditRevision !== AUDIT_REVISION || !row.simulatorFingerprint) continue;
+    const key = auditIdentityKey(row) + sampleKey(row);
     if (!seen.has(key)) seen.set(key, { sameLimit: false, reusable: null });
     const saved = seen.get(key);
     if (row.nodeLimit !== nodeLimit) continue;
@@ -847,11 +856,12 @@ if (flag('sample-report')) {
   if (!jobs.length) throw new Error('no matching benchmark cases');
   if (outPath) fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
   for (const [i, job] of jobs.entries()) {
+    const identity = auditIdentityKey({ auditRevision: AUDIT_REVISION, ...simulatorAuditIdentity() });
     const indices = [];
     for (let offset = 0; offset < count; offset++) {
       const sample = first + offset;
       if ((sample % shards + i % shards) % shards !== shard) continue;
-      const saved = seen.get(sampleKey({ ...job, sample, sampleSeed }));
+      const saved = seen.get(identity + sampleKey({ ...job, sample, sampleSeed }));
       if (saved && !saved.sameLimit) throw new Error('resume requires the original --node-limit');
       if (saved?.reusable) rows.push(saved.reusable);
       else indices.push(sample);
