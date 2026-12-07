@@ -122,14 +122,31 @@ export async function buildControlled(raw, turn, specs, { seed = null } = {}) {
 
 /**
  * Replays an input log in this process and reports what came out.
- * `rng` is null when the log arms nothing.
+ * `rng` is null when the log arms nothing. A continuation can stop at the
+ * first rejected input when changing the dice makes the remaining choices stale.
  */
-export async function replayControlled(inputLog) {
+export async function replayControlled(inputLog, { stopAtRejection = false } = {}) {
   const stream = new BattleStream({ keepAlive: true });
-  const chunks = [];
-  const drain = (async () => { for await (const chunk of stream) chunks.push(chunk); })();
+  const errors = [];
+  const pushMessage = stream.pushMessage;
+  stream.pushMessage = function (type, data) {
+    errors.push(...data.split('\n').filter(line => line.startsWith('|error|')));
+    return pushMessage.call(this, type, data);
+  };
+  const drain = (async () => { for await (const chunk of stream) void chunk; })();
 
-  await stream.write(inputLog);
+  let rejected = null;
+  if (stopAtRejection) {
+    for (const line of inputLog.split('\n')) {
+      await stream.write(line);
+      if (errors.length) {
+        rejected = line;
+        break;
+      }
+    }
+  } else {
+    await stream.write(inputLog);
+  }
   const battle = stream.battle;
   if (!battle) throw new Error('no battle - the input log is malformed');
 
@@ -139,15 +156,13 @@ export async function replayControlled(inputLog) {
     ended: battle.ended,
     turns: battle.turn,
     rng: battle.__rng ? snapshot(battle) : null,
-    errors: [],
+    errors,
+    rejected,
   };
 
   await stream.writeEnd();
   await drain;
 
-  // The side channel is an async iterator: nothing has arrived on it until the
-  // drain above finishes, so this has to come last.
-  result.errors = chunks.join('\n').split('\n').filter(l => l.startsWith('|error|'));
   return result;
 }
 
