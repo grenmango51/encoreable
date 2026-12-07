@@ -587,7 +587,7 @@ async function runOne({
     const others = withFiles.map(f => ({ recording: toPosix(ROOT, f), ...JSON.parse(fs.readFileSync(f, 'utf8')) }));
     const game = {
       recording: label, bestOf, complete, p1: source.players[0], p2: source.players[1], format: source.formatid,
-      inference: inferenceRecord(inference, inferred),
+      inference: inferenceRecord(inference, inferred, null, inferenceSource),
     };
     const set = combineGames(game, others);
     for (const o of others) {

@@ -36,7 +36,7 @@ import {
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
-import { closedPlayerView, closedUsageFor, closedUsageShares, orderedNatures, usualSpreads, withinUsageCut } from './usage.mjs';
+import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, orderedNatures, usualSpreads, withinUsageCut } from './usage.mjs';
 import { SURVIVAL, evidencePass } from './evidence.mjs';
 import { applyJoints, indexJoints } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
@@ -4332,12 +4332,33 @@ async function inferOnce({
   }
 }
 
+function recordingUsageCut(source) {
+  if (!source || !closedPlayerView(source.formatid, source.channel)
+    || !source.sets?.some((team, s) => !source.known?.[s] && team.some(set => set.boxes))) return;
+  return closedUsageFor(source.formatid, source.battleDate, source.usageFormat);
+}
+
 /**
  * The inference as a recording carries it: each inferred Pokemon's ranges and
  * what survives for it, every event that narrowed one and every check, so a
  * recording opened later shows what the replay showed.
  */
 export function inferenceRecord(inf, inferred, certified = null, source = null) {
+  const snapshot = recordingUsageCut(source);
+  let equipmentCut;
+  if (snapshot) {
+    const dex = Dex.forFormat(source.formatid);
+    const candidates = closedEquipmentCandidates(source.formatid, dex, snapshot, source.sets);
+    equipmentCut = {
+      month: snapshot.month,
+      format: snapshot.format,
+      teams: source.sets.map((team, s) => source.known?.[s] || !team.some(set => set.boxes) ? null : team.map((set, i) => ({
+        species: broughtSpecies(dex, set.species),
+        items: candidates(s, i, 'item', source.sets).map(toID),
+        abilities: candidates(s, i, 'ability', source.sets).map(toID),
+      }))),
+    };
+  }
   return {
     inferred,
     complete: inf.complete,
@@ -4347,6 +4368,7 @@ export function inferenceRecord(inf, inferred, certified = null, source = null) 
     events: inf.events,
     checks: inf.checks,
     ...(certified ? { certified } : {}),
+    ...(equipmentCut ? { equipmentCut } : {}),
     ...(source ? { source: {
       ...source,
       // The room log can contain chat and links to private games in the set.
@@ -4366,7 +4388,8 @@ export function inferenceRecord(inf, inferred, certified = null, source = null) 
  *
  * A game goes in only when it is certainly the same set and the same team -
  * the same set, format and player on each side, both sheets alike in every
- * field but gender - and only when it rebuilt line for line, as the game
+ * field but gender, and their equipment eligible under the game's usage cut
+ * - and only when it rebuilt line for line, as the game
  * narrowed must have too. A game that never reproduced its whole log can stand
  * on a reading the rest of the log would have overturned - an Illusion user
  * taken for what it showed - or on a mechanic the inference does not model, and
@@ -4411,6 +4434,21 @@ export function combineGames(game, others) {
     if (!o.inference) return 'it inferred no Stat Points';
     if (o.complete !== true || o.inference.complete !== true) return 'it did not rebuild line for line';
     if (assumes(o) && !assumes(game)) return 'it assumed every Stat Point spent';
+    const cut = o.inference.equipmentCut;
+    if (cut) {
+      const dex = Dex.forFormat(o.format);
+      for (const [s, team] of cut.teams.entries()) {
+        if (!team) continue;
+        const published = Teams.unpack(own.sheets[s]);
+        if (published?.length !== team.length || team.some(({ species, items, abilities }, i) => {
+          const set = published[i];
+          return broughtSpecies(dex, set.species) !== species
+            || !items.includes(toID(set.item)) || !abilities.includes(toID(set.ability));
+        })) return `its ${cut.month} ${cut.format} usage cut excludes equipment on the published sheets`;
+      }
+    } else if (recordingUsageCut(o.inference.source)) {
+      return 'it was saved with a usage cut but without its eligible equipment';
+    }
     const misplaced = inf.pokemon.some((p) => {
       const q = o.inference.pokemon.find(x => x.id === p.id);
       return q && toID(q.species) !== toID(p.species);

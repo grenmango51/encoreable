@@ -77,7 +77,8 @@ next ones; Gen 9 VGC is not planned).
   outside the cut separately, including when their spreads are dropped. Reconstruction uses the
   same classification. Losing an in-cut spread under its real nature, or misreading a revealed
   item, ability or chosen move, fails both checks. The score counts each as REMOVED. After
-  changing that, run the closed cases with `--verify hidden`.
+  changing that, run the closed cases with `--verify hidden`. Best-of-set combinations use a
+  sibling's ranges only if its saved usage candidates cover the published team's equipment.
   A score run fails on any removed possibility, any crash, any case whose result got worse,
   any Pokémon left with more spreads than the baseline (`scripts/fixtures/score-baseline.json`),
   any case breaking more of the proofs it was handed than the baseline (a turn the evidence

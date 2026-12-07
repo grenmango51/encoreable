@@ -8,8 +8,12 @@ import { fileURLToPath } from 'url';
 import { checkOracleReferenceText, checkOracleRestore } from './lib/false-oracle.mjs';
 import { execFileSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
+import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
-import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
+import {
+  FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge,
+  keyOf, newTie, pinKnowledge, tieHas, unpackKnowledge,
+} from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
@@ -540,6 +544,55 @@ function checkIllusionItems(dex, formatid) {
   assert.deepEqual(chosenMovesMissing(chosen, 'p2', real, { moves: ['Nasty Plot'] }, dex), []);
 }
 
+function checkBestOfUsageCut() {
+  const format = 'gen9championsvgc2026regmc';
+  const dex = TeamValidator.get(format).dex;
+  const gholdengo = { species: 'Gholdengo', item: 'Iron Ball', ability: 'Good as Gold', nature: 'Serious', moves: ['Nasty Plot'] };
+  const partner = { species: 'Scizor', ability: 'Technician', nature: 'Serious', moves: ['Protect'] };
+  const known = [true, false];
+  const observed = [];
+  const closed = {
+    formatid: format, channel: 1, battleDate: '2026-12-07', known, observed,
+    sets: [[partner], [{ ...gholdengo, item: '', boxes: { item: 'assumed', ability: 'read' } }]],
+  };
+  const open = { ...closed, sets: [[partner], [gholdengo]] };
+  const build = (source, speed) => {
+    const kn = freshKnowledge(gholdengo, false, false, dex);
+    if (speed !== undefined) pinKnowledge(kn, { hp: 32, atk: 2, def: 0, spa: 0, spd: 0, spe: speed });
+    const id = 'p2:0';
+    const record = inferenceRecord({
+      complete: true, rounds: 1, pokemon: [{ id, species: gholdengo.species }], knowledge: new Map([[id, kn]]),
+      events: [], checks: [],
+    }, ['p2'], null, source);
+    // Combination reads saved recordings, including the serialized boxes.
+    return JSON.parse(JSON.stringify(record));
+  };
+  const own = {
+    format, p1: 'Player 1', p2: 'Player 2', complete: true,
+    bestOf: { of: 3, game: 1, set: 'battle-bestof3-test', sheets: [Teams.pack([partner]), Teams.pack([gholdengo])] },
+    inference: build(open),
+  };
+  const cut = build(closed, 27);
+  const sibling = { ...own, bestOf: { ...own.bestOf, game: 2 }, inference: cut };
+  const real = { hp: 32, atk: 2, def: 0, spa: 0, spd: 0, spe: 32 };
+  const keepsReal = result => containsSpread(unpackKnowledge(result.inference.pokemon[0].knowledge), real, 'Serious');
+  const combined = combineGames(own, [sibling]);
+  assert.equal(combined.combined.length, 0, 'a closed sibling excluded the published Iron Ball');
+  assert(keepsReal(combined));
+  assert.match(combined.skipped[0].reason, /2026-11.*usage cut excludes equipment/);
+  assert(!cut.equipmentCut.teams[1][0].items.includes('ironball'));
+  const { equipmentCut, ...legacy } = cut;
+  assert.equal(combineGames(own, [{ ...sibling, inference: legacy }]).combined.length, 0);
+
+  const revealed = { ...closed, sets: [[partner], [{ ...gholdengo, boxes: { item: 'read', ability: 'read' } }]] };
+  for (const source of [open, revealed, { ...closed, battleDate: null }]) {
+    const allowed = combineGames(own, [{ ...sibling, inference: build(source, 32) }]);
+    assert.equal(allowed.combined.length, 1);
+    assert(keepsReal(allowed));
+  }
+  console.log('PASS: best-of-three combination preserves the published set when a closed sibling excludes its equipment.');
+}
+
 // Test format loading dynamically from the provisioned runtime
 import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (mod) => {
   const Dex = mod.default.Dex;
@@ -644,6 +697,7 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   await checkItemTransfers(dex, format.id);
   await checkItemGains(Dex);
   checkIllusionItems(dex, format.id);
+  checkBestOfUsageCut();
   checkOracleRestore();
   console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
   checkOracleReferenceText();
