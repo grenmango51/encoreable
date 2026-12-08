@@ -72,8 +72,9 @@ next ones; Gen 9 VGC is not planned).
   unresolved item change carries through switches. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
   pass Showdown's Item Clause.
-  The final reading unions each hit's damage and each speed across the candidates and leaves
-  other questions open when an alternative changes their answer. The grade counts real sets
+  The final reading unions each hit's damage and each speed across the candidates. An unresolved
+  dry answer drops its dependent proof, widening its HP change or leaving a stat write unmapped
+  as needed. The grade counts real sets
   outside the cut separately, including when their spreads are dropped. Reconstruction uses the
   same classification. Losing an in-cut spread under its real nature, or misreading a revealed
   item, ability or chosen move, fails both checks. The score counts each as REMOVED. After
