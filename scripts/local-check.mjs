@@ -1,21 +1,34 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'fs';
-import os from 'os';
+import { tmpdir } from 'node:os';
 import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
-import { checkOracleReferenceText, checkOracleRestore } from './lib/false-oracle.mjs';
-import { execFileSync } from 'node:child_process';
+import {
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkOracleCheckpointKey, checkOracleChoiceOrder, checkOracleDecisionOrder, checkOracleNodeLimit,
+  checkOracleLateLoadRejection, checkOracleReferenceText, checkOracleRestore,
+  replayOracle, summarizeChoiceVerification,
+} from './lib/false-oracle.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
-import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
-import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
+import { clearCensus, takeCensus } from './lib/inference/census.mjs';
+import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
+import { applyStar, applyStarProofs, indexJoints } from './lib/inference/joints.mjs';
+import {
+  FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge,
+  keyOf, newTie, pinKnowledge, tieHas, unpackKnowledge,
+} from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
-import { applyJointChoice, CHOICE_COMMANDS, NESTED_REQUEST_FIELDS, REQUEST_FIELDS } from './lib/oracle-choices.mjs';
-import { battleLines, maskTimestamps } from './lib/protocol.mjs';
-import { battleDateOf, loadSource, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, chosenMovesMissing, loadSource, setsFromLog } from './lib/replay-source.mjs';
+import {
+  applyJointChoice, channelLines, CHOICE_COMMANDS, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
+  replayInputChannels, replayWithLoadCheck, simulatorLoadCount, startSimulatorAudit, verifyChoiceWindow,
+  verifyRebuiltWitness, verifySideChoices, withInjectedSimulatorLoad,
+} from './lib/oracle-choices.mjs';
+import { battleLines, inputLogChoiceShape, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
@@ -28,14 +41,58 @@ const configPath = path.join(RUNTIME_DIR, 'config', 'config.js');
 const QUEUE = 'runtime/sim/battle-queue.ts';
 const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
 const require = createRequire(import.meta.url);
-const { BattleStream, Teams, TeamValidator } = require('pokemon-showdown');
+const { Battle, BattleStream, Side, Teams, TeamValidator } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
+// The server copy has its own Dex. Load it before watching the oracle's simulator.
+const { Dex: runtimeDex } = require(path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js'));
+const format = runtimeDex.formats.get('gen9championsvgc2026regmd');
+assert.ok(format.exists, 'Format gen9championsvgc2026regmd not found in the simulator.');
+const championsDex = runtimeDex.forFormat(format);
 const { BATTLES, gradeBattleDate } = require('./fixtures/benchmark.js');
 const itemGains = require('./fixtures/item-gains.js');
+const { simulatorFingerprint, previewMode } = startSimulatorAudit();
 
 // Dice and target reads index even the raw lines that battleLines drops.
 assert.deepEqual(maskTimestamps(['|t:|1000', '|turn|1', '|', '|t:|1001', '|turn|2']),
   ['|t:|', '|turn|1', '|', '|t:|', '|turn|2']);
+
+const protocolWithRejoins = [
+  '|player|p1|Alice|1|1250', '|turn|1', '|player|p1|', '|player|p1|Alice|2|', '|win|Alice', '|player|p2|',
+];
+const protocolWithPlayerMetadata = [
+  '|player|p1|Alice|1', '|turn|1', '|player|p1|', '|player|p1|Alice|2', '|win|Alice', '|player|p2|',
+];
+assert.deepEqual(battleLines(protocolWithRejoins), ['|turn|1', '|win|Alice']);
+assert.deepEqual(battleLines(protocolWithRejoins, { keepPlayerMetadata: true }), protocolWithPlayerMetadata);
+assert.deepEqual(channelLines(protocolWithRejoins, 0), protocolWithPlayerMetadata);
+
+const replayCheck = `import { reportCheck } from './scripts/local-replay.mjs';`;
+for (const passed of [true, false]) {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    ${replayCheck}
+    reportCheck(${passed}, 'first check');
+    reportCheck(true, 'last check');
+  `], { encoding: 'utf8' });
+  assert.equal(result.status, passed ? 0 : 1, result.stderr);
+  assert.equal(result.stdout, `  [${passed ? 'PASS' : 'FAIL'}] first check\n  [PASS] last check\n`);
+}
+
+assert.deepEqual(inputLogChoiceShape('>p1 team 1234\n>p2 move 1 2\n>rng at 2 3\n>reseed seed\n'),
+  ['>p1 ', '>p2 ', '>rng at 2 3', '>reseed seed']);
+
+// A fatal error must exit even if a fixture connection keeps Node alive.
+const replayCwd = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-replay-check-'));
+try {
+  fs.writeFileSync(path.join(replayCwd, 'replays'), '');
+  const preload = `data:text/javascript,${encodeURIComponent('setInterval(() => {}, 60_000);')}`;
+  const result = spawnSync(process.execPath, ['--import', preload, path.join(__dirname, 'local-replay.mjs')], {
+    cwd: replayCwd, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.status, 1, result.error?.message || result.stderr);
+  assert.match(result.stderr, /FAILED: EEXIST/);
+} finally {
+  fs.rmSync(replayCwd, { recursive: true, force: true });
+}
 
 /**
  * The kinds of action the simulator queues, read off its own source: the keys
@@ -124,6 +181,7 @@ console.log(`PASS: every action kind the simulator queues is read (${ACTION_KIND
 const oracleSources = {
   'sim/side.ts': '56c7a29703644d080e25267a71e75a926dc63259138d9484d99385e9865f3b72',
   'sim/battle.ts': '216f99eed18a8110091a27eb32be82d2d303d90caa79280a3a6d4ac0fca43bd8',
+  'sim/battle-queue.ts': '029c257b2a8ef4ada6c96d63319b4d2290ad3f6b4ee168b18c232e4d05b98b87',
   'sim/pokemon.ts': '7aae6101de77719af63aff8d1afab3a9bed91a6496190c164a992d88efb84f21',
   'sim/battle-actions.ts': 'b9ccc12accdaa1189dcfdd6807c8d4a955756d46f8299ac9b0ab08edb38f7236',
   'sim/global-types.ts': 'b7a6d28af138023ed5dff3154b7e97ee8ab2645014857ebdfca859b65a4af4f5',
@@ -140,6 +198,8 @@ for (const [file, reviewed] of Object.entries(oracleSources)) {
   const actual = createHash('sha256').update(readSource(file)).digest('hex');
   assert.equal(actual, reviewed, `Showdown changed ${file}. Review its request shapes and choice parsing before updating the oracle guard.`);
 }
+assert.equal(previewMode, 'reviewed', `Review Showdown startup before updating the preview fingerprint (${simulatorFingerprint}).`);
+console.log('PASS: the loaded Showdown modules match the reviewed preview fingerprint.');
 
 const sideSource = readSource('sim/side.ts');
 for (const [type, classified] of Object.entries(REQUEST_FIELDS)) {
@@ -199,6 +259,271 @@ assert.deepEqual(submittedRound([choosing, choosing], [replacement, null]), reje
 assert.deepEqual(submittedRound([choosing, null], [replacement, null]), rejected);
 console.log('PASS: the oracle checks both starting requests before submitting either choice.');
 
+function checkChoiceOmission() {
+  const team = Teams.pack([
+    { species: 'Pikachu', ability: 'Static', moves: ['Protect'] },
+    { species: 'Raichu', ability: 'Static', moves: ['Protect'] },
+  ]);
+  const player = { team };
+  const battle = new Battle({ formatid: 'gen9championsvgc2026regmd', p1: player, p2: player, seed: '1,2,3,4' });
+  try {
+    assert.ok(battle.p1.activeRequest?.teamPreview);
+    const fork = () => {
+      const trial = Battle.fromJSON(JSON.stringify(battle.toJSON()));
+      trial.restart(() => {});
+      return trial;
+    };
+    const options = { index: 0, fork, spend: () => true, preview: true };
+    const full = ['team [1,2]', 'team [2,1]'];
+    const omitted = verifySideChoices(battle.p1, null, full.slice(0, 1), options);
+    assert.equal(omitted.status, 'different');
+    assert.ok(omitted.missing.includes(full[1]));
+    assert.ok(omitted.unexplored.includes(full[1]));
+    const hinted = verifySideChoices(battle.p1, full[1], full.slice(0, 1), options);
+    assert.equal(hinted.status, 'different');
+    assert.ok(!hinted.unexplored.includes(full[1]));
+    const limited = verifySideChoices(battle.p1, null, full, { ...options, spend: () => false });
+    assert.equal(limited.status, 'unverified');
+    assert.equal(limited.reason, 'choice verification trial limit');
+    const failed = verifySideChoices(battle.p1, null, full, {
+      ...options,
+      fork() {
+        const trial = fork();
+        trial.choose = (_id, input) => { throw new Error(`planted autoChoose failure on ${input}`); };
+        return trial;
+      },
+    });
+    assert.equal(failed.status, 'unverified');
+    assert.equal(failed.input, 'default');
+    assert.match(failed.reason, /planted autoChoose failure/);
+    const checked = verifySideChoices(battle.p1, null, full, options);
+    assert.equal(checked.status, 'unverified');
+    assert.equal(checked.reason, 'composites sampled, new outcomes covered');
+    const [expanded, reversed] = checked.preview.newOutcomes;
+    assert.ok(expanded.representative);
+    assert.ok(expanded.outcome.includes('|teamsize|p1|3'));
+    assert.ok(reversed.outcome.includes('|teamsize|p1|3'));
+    assert.ok(expanded.outcome.some(line => line.startsWith('|switch|p1a: Pikachu|')));
+    assert.ok(reversed.outcome.some(line => line.startsWith('|switch|p1a: Raichu|')));
+    assert.ok(reversed.representative);
+    const recorded = ['team 12', 'team 12'];
+    const spent = [];
+    const pairs = jointChoices(battle, 0, [...channelLines(battle.log, 0), ...expanded.single], {
+      preferred: recorded, fork, preview: true,
+      spend(kind) {
+        spent.push(kind);
+        return true;
+      },
+    });
+    assert.deepEqual(pairs.next(), { value: recorded, done: false });
+    assert.deepEqual(spent, ['choiceProbes'], 'recorded preview must run before screening alternate rosters');
+    assert.equal(pairs.next().done, true, 'the bracketed spelling must not repeat the recorded preview');
+    assert.equal(spent.filter(kind => kind === 'choiceProbes').length, 1, 'preview aliases must be skipped before joint probing');
+    const [reviewed] = verifyChoiceWindow(battle, [], { fork, limit: 256, channel: 0, preview: true });
+    const [fullProduct] = verifyChoiceWindow(battle, [], { fork, limit: 256, channel: 0, preview: false });
+    assert.deepEqual(fullProduct.preview.newOutcomes, reviewed.preview.newOutcomes);
+    // The expanded-roster protocol rules out single orders in reviewed mode.
+    // The full selector never spends trials on the production size screen.
+    assert.ok(reviewed.trials > fullProduct.trials, 'reviewed choice verification must run the preview screen');
+    assert.ok(omitted.preview.newOutcomes.some(result => !result.representative
+      && result.outcome.some(line => line.startsWith('|switch|p1a: Raichu|'))));
+    let remaining = checked.trials - 1;
+    const previewLimited = verifySideChoices(battle.p1, null, full, { ...options, spend: () => remaining-- > 0 });
+    assert.equal(previewLimited.status, 'unverified');
+    assert.equal(previewLimited.reason, 'choice verification trial limit');
+    // The recorded hints supply only single orders. The oracle has to
+    // discover a compound that matches the simulator's expanded roster.
+    const inputLog = [...battle.inputLog, '>p1 team 12', '>p2 team 12'];
+    assert.equal(applyJointChoice(battle, ['default, team 12', 'team 12']), true);
+    const observed = channelLines(battle.log, 0);
+    assert.ok(observed.includes('|teamsize|p1|3'));
+    const replay = replayOracle(inputLog, [team, team], observed, 0, 256);
+    assert.equal(replay.verdict, 'witness', JSON.stringify(replay));
+    assert.equal(replay.previewMode, 'reviewed');
+    assert.ok(replay.previewProbes > 0);
+    checkVerifierOnlyLoad(inputLog, [team, team], [observed, channelLines(battle.log, 1)]);
+  } finally {
+    battle.destroy();
+  }
+}
+checkChoiceOmission();
+console.log('PASS: the choice verifier reports omitted orders, failed probes and limits. The oracle replays a new compound preview outcome.');
+
+function checkVerifierOnlyLoad(inputLog, packedTeams, observed) {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-choice-verifier-'));
+  const lazyFile = path.join(dir, 'helper.json');
+  fs.writeFileSync(lazyFile, '{}');
+  const choose = Side.prototype.choose;
+  const flags = ['ENCOREABLE_VERIFY_CHOICES', 'ENCOREABLE_VERIFY_ORACLE'];
+  const saved = flags.map(flag => process.env[flag]);
+  let attempts = 0;
+  let plantLoad = false;
+  Side.prototype.choose = function (input) {
+    if (plantLoad && input === 'default') {
+      attempts++;
+      require(lazyFile);
+    }
+    return choose.call(this, input);
+  };
+  const run = channel => replayOracle(inputLog, packedTeams, observed[channel], channel, 256);
+  const outcome = ({ verdict, previewMode, simulatorFingerprint }) => ({ verdict, previewMode, simulatorFingerprint });
+  try {
+    for (const flag of flags) process.env[flag] = '0';
+    const baseline = [outcome(run(0)), outcome(run(1))];
+    for (const flag of flags) process.env[flag] = '1';
+    plantLoad = true;
+    const first = run(0);
+    plantLoad = false;
+    const second = run(1);
+    assert.ok(attempts > 0);
+    assert.ok(!require.cache[lazyFile]);
+    assert.match(first.choiceVerification.reasons.join('\n'), /diagnostic needs an unloaded Showdown module/);
+    assert.deepEqual([outcome(first), outcome(second)], baseline);
+    assert.ok(baseline.every(row => row.verdict === 'witness' && row.previewMode === 'reviewed'));
+  } finally {
+    Side.prototype.choose = choose;
+    delete require.cache[lazyFile];
+    fs.rmSync(dir, { recursive: true, force: true });
+    for (const [i, flag] of flags.entries()) {
+      if (saved[i] === undefined) delete process.env[flag];
+      else process.env[flag] = saved[i];
+    }
+  }
+}
+
+async function checkDirectReplayLoad() {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-direct-replay-'));
+  const lazyFile = path.join(dir, 'helper.json');
+  try {
+    fs.writeFileSync(lazyFile, '{}');
+    for (const confirm of [true, false]) {
+      let runs = 0;
+      const replay = await withInjectedSimulatorLoad(lazyFile, () => replayWithLoadCheck(async () => {
+        await Promise.resolve();
+        require(lazyFile);
+        return ++runs === 1 || confirm;
+      }, Boolean));
+      assert.deepEqual(replay, { output: true, matched: confirm });
+      assert.equal(runs, 2);
+      delete require.cache[lazyFile];
+    }
+  } finally {
+    delete require.cache[lazyFile];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+await checkDirectReplayLoad();
+console.log('PASS: direct replays confirm witnesses in a fresh replay after a module load.');
+
+const witnessPrefix = [
+  `>start ${JSON.stringify({ formatid: format.id, seed: '1,2,3,4' })}`,
+  ...[['Pikachu', 'Raichu'], ['Magikarp', 'Eevee']].map((species, side) => {
+    const team = Teams.pack(species.map(name => ({ species: name, moves: ['Splash'] })));
+    return `>player p${side + 1} ${JSON.stringify({ name: `Player ${side + 1}`, team })}`;
+  }),
+  '>p1 team 12', '>p2 team 12',
+];
+const completeWitness = [...witnessPrefix, '>forcetie'];
+const witnessView = async log => battleLines((await replayInputChannels(log, [0]))[0], { keepPlayerMetadata: true });
+const observedWitness = await witnessView(completeWitness);
+const observedPrefix = await witnessView(witnessPrefix);
+assert.ok(observedPrefix.length > 0 && observedPrefix.length < observedWitness.length);
+assert.deepEqual(observedPrefix, observedWitness.slice(0, observedPrefix.length));
+assert.equal(await verifyRebuiltWitness(completeWitness, observedWitness, 0), true);
+assert.equal(await verifyRebuiltWitness(witnessPrefix, observedWitness, 0), false);
+console.log('PASS: the rebuilt witness must reproduce the whole observed view.');
+
+const oldChoiceReport = summarizeChoiceVerification([{ status: 'passed', windows: 3, trials: 15, reasons: [] }]);
+assert.equal(oldChoiceReport.status, 'incomplete');
+assert.equal(oldChoiceReport.verified, 0);
+assert.equal(oldChoiceReport.unverified, 3);
+assert.ok(oldChoiceReport.reasons.includes('outdated choice verification report'));
+assert.equal(summarizeChoiceVerification([oldChoiceReport]).unverified, 3);
+console.log('PASS: legacy choice verification reports stay incomplete when pooled.');
+
+function checkSamplePooling() {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-samples-'));
+  try {
+    const file = path.join(dir, 'samples.jsonl');
+    const first = {
+      id: 'fuzz:101', view: 'p2@p1', sample: 0, sampleSeed: '1', nodeLimit: 512, verdict: 'witness',
+      turns: 1, proposals: 1, rejected: 0, runs: 5, seconds: 0.1, verification: { oracle: false, choiceLimit: null },
+      auditRevision: SAMPLE_AUDIT_REVISION, simulatorFingerprint, previewMode, lateLoads: 0,
+    };
+    const write = second => {
+      const contents = [first, { ...first, sample: 1, ...second }].map(row => JSON.stringify(row)).join('\n') + '\n';
+      fs.writeFileSync(file, contents);
+      return contents;
+    };
+    const run = (...args) => spawnSync(process.execPath, [path.join(__dirname, 'local-false.mjs'), ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, ENCOREABLE_VERIFY_ORACLE: '0', ENCOREABLE_VERIFY_CHOICES: '0' },
+    });
+    const resume = ['--joint-samples', '0:1', '--only', first.id, '--views', first.view, '--resume', '--out', file];
+    write({});
+    const pooled = run('--sample-report', file);
+    assert.equal(pooled.status, 0, pooled.stderr);
+    assert.match(pooled.stdout, /^Total  2 witnesses, 0 excluded/m);
+    assert.match(pooled.stdout, /^Total .* 0 late module loads$/m);
+    write({ previewMode: 'full' });
+    const mixed = run('--sample-report', file);
+    assert.equal(mixed.status, 1, mixed.stderr);
+    assert.match(mixed.stderr, /pooled bounds require matching audit revisions, simulator fingerprints, preview modes and verifier settings/);
+
+    // Sample 0 can be reused without playing a battle. Sample 1 still
+    // affects the case's bound even though it is outside this resume range.
+    const contents = write({ nodeLimit: 256 });
+    const mismatch = run(...resume);
+    assert.equal(mismatch.status, 1, mismatch.stderr);
+    assert.match(mismatch.stderr, /fuzz:101 p2@p1: sample output requires the original --node-limit \(256\)/);
+    assert.equal(fs.readFileSync(file, 'utf8'), contents);
+    const changedSettings = write({ verification: { oracle: true, choiceLimit: null } });
+    const settingsMismatch = run(...resume);
+    assert.equal(settingsMismatch.status, 1, settingsMismatch.stderr);
+    assert.match(settingsMismatch.stderr, /sample output requires the original oracle parity and choice verifier trial limit/);
+    assert.equal(fs.readFileSync(file, 'utf8'), changedSettings);
+    const stale = write({ sample: 0, auditRevision: SAMPLE_AUDIT_REVISION - 1 });
+    const staleResume = run(...resume);
+    assert.equal(staleResume.status, 1, staleResume.stderr);
+    assert.match(staleResume.stderr, /different audit key\. Start a new --out file/);
+    assert.equal(fs.readFileSync(file, 'utf8'), stale);
+
+    const choiceVerification = { version: CHOICE_VERIFICATION_VERSION, requests: [], reasons: ['choice verification trial limit'] };
+    const parityVerification = { status: 'incomplete', reason: 'diagnostic needs an unloaded Showdown module' };
+    const audited = { ...first, verification: { oracle: true, choiceLimit: 32, choiceVersion: CHOICE_VERIFICATION_VERSION } };
+    const duplicate = path.join(dir, 'duplicate.jsonl');
+    fs.writeFileSync(file, JSON.stringify({ ...audited, choiceVerification, parityVerification }) + '\n');
+    fs.writeFileSync(duplicate, JSON.stringify(audited) + '\n');
+    const repeated = run('--sample-report', `${file},${duplicate}`);
+    assert.equal(repeated.status, 2, repeated.stderr);
+    assert.match(repeated.stdout, /^Total  1 witnesses/m);
+    assert.match(repeated.stdout, /^Parity verification incomplete \(diagnostic needs an unloaded Showdown module\)/m);
+    assert.match(repeated.stdout, /^Choice verification incomplete, .*choice verification trial limit/m);
+
+    write({});
+    fs.appendFileSync(file, [
+      { ...first, sample: 2, simulatorFingerprint: null, previewMode: 'full', choiceVerification },
+      { ...first, sample: 3, previewMode: 'full-after-late-load', choiceVerification },
+    ].map(row => JSON.stringify(row)).join('\n') + '\n');
+    const separate = run('--sample-report', file);
+    assert.equal(separate.status, 1, separate.stderr);
+    assert.match(separate.stdout, /^Total  2 witnesses/m);
+    assert.match(separate.stdout, /^Choice verification \(rows without a simulator fingerprint\) incomplete/m);
+    assert.match(separate.stdout, /^Rows after a late module load  0 late module loads$/m);
+
+    write({ previewMode: 'full-after-late-load', lateLoads: 1, lateModules: ['helper.json'], parityVerification: { status: 'incomplete', reason: 'late load' } });
+    const incomplete = run('--sample-report', file);
+    assert.equal(incomplete.status, 1, incomplete.stderr);
+    assert.match(incomplete.stderr, /Saved audit rejected \(1 late module load\): helper\.json/);
+    assert.match(incomplete.stdout, /^Rows after a late module load  1 late module load$/m);
+    assert.doesNotMatch(incomplete.stdout, /^Parity verification .* \(late load\)/m);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+checkSamplePooling();
+console.log('PASS: sample reports pool matching rows and resume checks the case node limit before writing.');
+
 // A queue rewrite outside a move would bypass the order reader's move hook.
 // Check the base data and the format's overrides independently on pin changes.
 function checkReseatingMoves(dir, dex) {
@@ -257,7 +582,7 @@ function checkStarCutoffs() {
     applyStar(focal, arms, work, proofs);
     const beforeProofs = { keys: aliveOf(focal.keys), work: work.keys };
     later(focal, work);
-    applyStarFocalProofs(proofs, work);
+    applyStarProofs(proofs, work);
     const keys = [focal, ...arms.map(arm => arm.partner)].map(kn => aliveOf(kn.keys));
     return { work, keys, beforeProofs, focalAttack: aliveOf(focal.dom.atk), attackTie: focal.ties.atk };
   };
@@ -283,7 +608,7 @@ function checkStarCutoffs() {
     const reverse = run(order, { classes: classes - full.work.classes - 1 });
     assert.equal(reverse.work.capped, 'classes');
     assert.equal(reverse.work.phase, 'partner projection');
-    assert.deepEqual(reverse.keys, [full.keys[0], partnerKeys, partnerKeys]);
+    assert.deepEqual(reverse.keys, [full.keys[0], full.keys[1], partnerKeys]);
     assert.deepEqual(reverse.focalAttack, full.focalAttack);
 
     for (const capped of [grouping, matching, reverse]) {
@@ -307,6 +632,19 @@ function checkStarCutoffs() {
 
   const reverseClasses = classes - tied.work.classes - 1;
   const publication = focalKeys.length + KEYS + FLAT.length * SPAN;
+  const partial = run(tieOrder, { planes: 3 });
+  assert.equal(partial.work.capped, 'planes');
+  assert.deepEqual(partial.keys, [focalKeys.slice(1), partnerKeys, partnerKeys]);
+  // The cheap fixture cannot allocate a full-sized tie at this cap. With
+  // enough key budget the completed middle group excludes Attack 2 there.
+  assert.equal(partial.attackTie, undefined);
+  const partialPaid = run(tieOrder, { planes: 3, keys: keyBudget + KEYS });
+  assert.deepEqual(partialPaid.focalAttack, [1, 2]);
+  assert(tieHas(partialPaid.attackTie, focalKeys[1], 1));
+  assert(!tieHas(partialPaid.attackTie, focalKeys[1], 2));
+  assert(tieHas(partialPaid.attackTie, focalKeys[2], 1));
+  assert(tieHas(partialPaid.attackTie, focalKeys[2], 2));
+
   const paid = run(tieOrder, { keys: keyVisits + publication, classes: reverseClasses }, (_, work) => {
     work.flat = 0;
   });
@@ -321,10 +659,10 @@ function checkStarCutoffs() {
   const allocation = run(tieOrder, { keys: keyVisits + publication - 1, classes: reverseClasses });
   assert.equal(allocation.work.capped, 'classes');
   assert.equal(allocation.work.phase, 'partner projection');
-  assert.equal(allocation.work.keys, publication - 2);
+  assert.equal(allocation.work.keys, publication - 2 - KEYS - 2 * (FLAT.length + 1));
   assert.deepEqual(allocation.keys, tied.keys);
   assert.deepEqual(allocation.focalAttack, [1, 2]);
-  assert.equal(allocation.attackTie, undefined);
+  assert.deepEqual(allocation.keys[0].map(k => allocation.focalAttack.filter(attack => tieHas(allocation.attackTie, k, attack))), attackByKey);
 
   const later = run(tieOrder, { classes: reverseClasses }, focal => {
     focal.keys[focalKeys[1]] = 0;
@@ -334,6 +672,46 @@ function checkStarCutoffs() {
   assert.deepEqual(later.keys[0], [focalKeys[2]]);
   assert(!tieHas(later.attackTie, focalKeys[2], 1));
   assert(!tieHas(later.attackTie, focalKeys[2], 2));
+
+  // Both key groups share the same arm masks, which allow (1, 1) and (2, 2).
+  // Only the wider group has room for (2, 2). The scan fits in the flat
+  // budget, but there is no work left for the full projection.
+  const wider = keyOf(30, 30, 2);
+  const narrower = keyOf(30, 30, 3);
+  const [partnerKey] = partnerKeys;
+  const attackRow = { attacker: 'p1:0', defender: 'p2:0', stat: 'atk' };
+  const matchedRows = partnerKeys.map((k, i) => [k, ...mask(i + 1)]);
+  const ordinaryRows = [
+    { ...attackRow, rows: matchedRows },
+    { ...attackRow, stat: 'spa', rows: matchedRows },
+  ];
+  const pairRow = { ...attackRow, rows: [[partnerKey, 6, 0]], pairRows: [['spa', [[partnerKey, [1, 2, 2, 4]]]]] };
+  for (const [keys, rows] of [[[partnerKey], [pairRow]], [partnerKeys, ordinaryRows]]) {
+    const focal = knowledge([wider, narrower]);
+    focal.dom.spa.set(focal.dom.atk);
+    const arms = [
+      { partner: knowledge(keys), outgoing: indexJoints(rows), incoming: [], rules: [] },
+      { partner: knowledge([partnerKey]), incoming: [], rules: [],
+        outgoing: indexJoints([{ ...attackRow, defender: 'p2:1', rows: [[partnerKey, 6, 0]] }]) },
+    ];
+    const work = { star: true, keys: 2 * KEYS + keyBudget, classes, flat: 2 * FLAT.length * SPAN + 17,
+      planes: 100, profiles: 100, 'speed tests': 0 };
+    const proofs = [];
+    applyStar(focal, arms, work, proofs);
+    assert.equal(work.capped, 'flat');
+    assert.equal(work.phase, 'focal projection');
+    assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
+    const keysLeft = work.keys;
+    applyStarProofs(proofs, work);
+    assert.equal(work.keys, keysLeft - 2 * FLAT.length - 2 * (KEYS + 1));
+    assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
+    for (const stat of ['atk', 'spa']) {
+      assert(tieHas(focal.ties[stat], narrower, 1));
+      assert(!tieHas(focal.ties[stat], narrower, 2));
+      assert(tieHas(focal.ties[stat], wider, 1));
+      assert(tieHas(focal.ties[stat], wider, 2));
+    }
+  }
   console.log('PASS: complete damage stars preserve their key budget and cutoff results preserve all full-scan keys.');
 }
 
@@ -385,6 +763,165 @@ async function checkUnshownMoveCategory(dex, formatid) {
   intersectKnowledge(hidden, keys, flat, ties);
   assert(containsSpread(hidden, real.evs, real.nature), 'the hit removed the real Modest Slowbro-Galar spread');
   console.log('PASS: an ally hit with an unshown move category keeps the real spread.');
+}
+
+async function checkIndependentClosedProof(dex, formatid) {
+  const member = (species, ability, moves = ['Protect'], evs = {}, item = '') =>
+    ({ species, ability, moves, evs, item, nature: 'Serious', level: 50 });
+  const attacker = member('Dragonite', 'Inner Focus', ['Dragon Claw', 'Celebrate'], { atk: 32 }, 'Sitrus Berry');
+  const defender = member('Umbreon', 'Inner Focus', ['Celebrate', 'Quick Attack']);
+  const partner = member('Snorlax', 'Immunity');
+  const bench = [member('Raichu', 'Static'), member('Gengar', 'Cursed Body'),
+    member('Torkoal', 'Shell Armor'), member('Pelipper', 'Keen Eye')];
+  const teams = [[defender, partner, ...bench], [attacker, partner, ...bench]];
+  const inputLog = [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: i === 0 ? 'One' : 'Two', team: Teams.pack(team) })}`),
+    '>p1 team 1234', '>p2 team 1234',
+    ...['nocrit', 'maxdmg'].map(rule => armLine(parseSpec(`${rule} p2:dragonite dragonclaw p1:umbreon`))),
+    '>p1 move 1, move 1', '>p2 move 1 1, move 1',
+    armLine(parseSpec('nocrit p1:umbreon quickattack p2:dragonite')),
+    '>p1 move 2 1, move 1', '>p2 move 2, move 1',
+  ];
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  let observed;
+  try {
+    await stream.write(inputLog.join('\n'));
+    observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+  } finally {
+    stream.destroy();
+    await drain;
+  }
+  assert(observed.some(line => line.startsWith('|-damage|p1a: Umbreon|')));
+  assert(observed.some(line => line.startsWith('|-damage|p2a: Dragonite|')));
+  assert(!observed.some(line => line.includes('Sitrus Berry')));
+
+  const knowledge = new Map(teams.flatMap((team, s) => team.map((set, i) =>
+    [`p${s + 1}:${i}`, freshKnowledge(set, set !== attacker, false, dex)])));
+  const hidden = { 'p2:0': { items: ['Sitrus Berry', ''] } };
+  const options = { inputLog, observed, channel: 1, knowledge };
+  const closed = async cache => {
+    clearCensus();
+    const pass = await evidencePass({ ...options, cache, hidden, record: true });
+    assert.equal(pass.cutoff, null);
+    assert(takeCensus().counts['dry questions an unshown item or ability was asked on and answered otherwise'] > 0);
+    assert(pass.events.some(event => event.turn === 1 && event.cuts.some(cut => cut.id === 'p2:0')),
+      'the independent first-hit proof should survive the unresolved item check in turn two');
+    return pass.recs.find(r => r.id === 'p2:0');
+  };
+  const cold = await closed(new Map());
+  const cache = new Map();
+  await evidencePass({ ...options, cache });
+  assert.deepEqual(await closed(cache), cold, 'an open pass must not prime a closed pass\'s dry answers');
+  const { keys, flat, ties } = cold;
+  const attackerKnowledge = knowledge.get('p2:0');
+  intersectKnowledge(attackerKnowledge, keys, flat, ties);
+  assert(containsSpread(attackerKnowledge, attacker.evs, attacker.nature));
+  assert.equal(flat.atk[0], 0, 'the independent first-hit proof should rule out zero Attack investment');
+  console.log('PASS: a closed-sheet dry question leaves an independent hit proof intact.');
+}
+
+async function checkDrainAfterUnreadHit(dex, formatid) {
+  const member = (species, ability, moves, item = '', evs = {}, nature = 'Serious') =>
+    ({ species, ability, moves, item, evs, nature, level: 50 });
+  const user = member('Kangaskhan', 'Scrappy', ['Celebrate', 'Drain Punch'], 'Kangaskhanite', { atk: 32 }, 'Adamant');
+  const scout = member('Gothitelle', 'Frisk', ['Seismic Toss', 'Protect']);
+  const target = member('Audino', 'Klutz', ['Seismic Toss', 'Celebrate'], 'Focus Band');
+  const partner = member('Chansey', 'Natural Cure', ['Seismic Toss', 'Protect']);
+  const bench = [member('Raichu', 'Static', ['Protect']), member('Gengar', 'Cursed Body', ['Protect']),
+    member('Torkoal', 'Shell Armor', ['Protect']), member('Pelipper', 'Keen Eye', ['Protect'])];
+  const teams = [[user, scout, ...bench], [target, partner, ...bench]];
+  const inputLog = [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: i === 0 ? 'One' : 'Two', team: Teams.pack(team) })}`),
+    '>p1 team 1234', '>p2 team 1234',
+    '>p1 move 1, move 1 1', '>p2 move 1 1, move 1 1',
+    ...['nocrit', 'maxdmg'].map(rule => armLine(parseSpec(`${rule} p1:kangaskhan drainpunch p2:audino`))),
+    '>p1 move 2 1 mega, move 2', '>p2 move 2, move 2',
+  ];
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  let observed;
+  try {
+    await stream.write(inputLog.join('\n'));
+    observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+  } finally {
+    stream.destroy();
+    await drain;
+  }
+  assert(observed.some(line => line.includes('|Focus Band|[from] ability: Frisk')));
+  const attack = observed.slice(observed.findIndex(line => line.includes('|move|p1a: Kangaskhan|Drain Punch|')));
+  assert.equal(attack.filter(line => line.startsWith('|-heal|p1a: Kangaskhan|')).length, 2);
+  assert(attack.includes('|faint|p2a: Audino'));
+  const knowledge = new Map(teams.flatMap((team, s) => team.map((set, i) =>
+    [`p${s + 1}:${i}`, freshKnowledge(set, set !== target, false, dex)])));
+  clearCensus();
+  const pass = await evidencePass({
+    inputLog, observed, channel: 1, knowledge, cache: new Map(), record: true,
+    hidden: { 'p2:0': { abilities: ['Klutz', 'Regenerator'] } },
+  });
+  assert.equal(pass.cutoff, null);
+  assert(takeCensus().counts['proofs set aside because a dry answer depended on unshown equipment'] > 0);
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p2:0');
+  const targetKnowledge = knowledge.get('p2:0');
+  intersectKnowledge(targetKnowledge, keys, flat, ties);
+  assert(containsSpread(targetKnowledge, target.evs, target.nature), 'the second drain must not reuse damage from the first hit');
+  console.log('PASS: a widened second hit keeps the real spread through both drain heals.');
+}
+
+// Both battles display Pelipper in the lead slot. The real switch-out races
+// with Zoroark's Speed, while the rebuild sent in Pelipper itself.
+async function checkDisguisedLeadSwitchOrder(formatid) {
+  const member = (species, ability, evs = {}) =>
+    ({ species, ability, moves: ['Protect'], nature: 'Serious', evs, gender: 'M', level: 50 });
+  const pelipper = member('Pelipper', 'Keen Eye');
+  const gyarados = member('Gyarados', 'Moxie', { spe: 5 });
+  const raichu = member('Raichu', 'Static');
+  const gengar = member('Gengar', 'Cursed Body');
+  const p1 = [pelipper, member('Zoroark-Hisui', 'Illusion'), member('Arcanine', 'Flash Fire'),
+    member('Umbreon', 'Inner Focus'), raichu, gengar];
+  const p2 = [gyarados, member('Snorlax', 'Immunity'), gengar, raichu,
+    member('Dragonite', 'Inner Focus'), member('Torkoal', 'Shell Armor')];
+  const input = choice => [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    `>player p1 ${JSON.stringify({ name: 'One', team: Teams.pack(p1) })}`,
+    `>player p2 ${JSON.stringify({ name: 'Two', team: Teams.pack(p2) })}`,
+    `>p1 team ${choice}`, '>p2 team 1234',
+    '>p1 switch 3, move 1', '>p2 switch 3, move 1',
+  ];
+  const play = async (choice, lead, disguise) => {
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+    try {
+      const inputLog = input(choice);
+      await stream.write(inputLog.slice(0, -2).join('\n'));
+      assert.equal(stream.battle.p1.active[0].species.name, lead);
+      assert.equal(stream.battle.p1.active[0].illusion?.name, disguise);
+      await stream.write(inputLog.slice(-2).join('\n'));
+      const lines = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [0])[0]);
+      return { inputLog, lines };
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+  };
+  const { lines: observed } = await play('2351', 'Zoroark-Hisui', 'Pelipper');
+  const { inputLog, lines: rebuilt } = await play('1354', 'Pelipper');
+  const switchAt = observed.findIndex(line => line.startsWith('|switch|p1a: Raichu|'));
+  assert(switchAt > 0);
+  assert.deepEqual(rebuilt.slice(0, switchAt), observed.slice(0, switchAt));
+  assert.equal(rebuilt[switchAt], observed[switchAt + 1]);
+  assert.equal(rebuilt[switchAt + 1], observed[switchAt]);
+  assert.match(rebuilt[switchAt], /^\|switch\|p2a: Gengar\|/);
+
+  const possible = freshKnowledge(pelipper, false);
+  const knowledge = new Map([['p1:0', possible], ['p2:0', freshKnowledge(gyarados, true)]]);
+  const pass = await evidencePass({ inputLog, observed, channel: 0, knowledge, cache: new Map(), record: true });
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p1:0');
+  intersectKnowledge(possible, keys, flat, ties);
+  assert(containsSpread(possible, pelipper.evs), "the disguised lead's switch removed Pelipper's real Speed");
+  console.log("PASS: an ambiguous lead's switch order keeps the real Speed.");
 }
 
 async function checkItemTransfers(dex, formatid) {
@@ -443,7 +980,7 @@ async function checkItemTransfers(dex, formatid) {
 }
 
 async function checkItemGains(Dex) {
-  const { formatid, pickup, pickpocket } = itemGains;
+  const { formatid, pickup, pickpocket, illusionReturn } = itemGains;
   const play = async ({ teams, choices }) => {
     for (const team of teams) assert.equal(TeamValidator.get(formatid).validateTeam(structuredClone(team)), null);
     const stream = new BattleStream({ keepAlive: true });
@@ -475,10 +1012,11 @@ async function checkItemGains(Dex) {
     assert.equal(set.item, '');
     assert.equal(set.boxes.item, 'read');
     assert(!outsideUsageFields(snapshot, dex, set, real).includes('item'));
+    // The equipment read on the same fixtures at 229ca81.
+    const legacyItem = log === pickupLog ? ['', 'assumed'] : ['Air Balloon', 'read'];
     for (const [viewFormat, channel] of [[formatid, 0], ['gen9vgc2025regi', 2]]) {
       const [legacy] = setsFromLog(log, 'p1', viewFormat, { channel }).sets;
-      assert.equal(legacy.boxes.item, 'assumed');
-      assert.equal(legacy.item, '');
+      assert.deepEqual([legacy.item, legacy.boxes.item], legacyItem);
     }
   }
   const [dedenneWithoutGain] = setsFromLog(pickupLog.slice(0, pickupLog.indexOf('|turn|1')), 'p1', formatid, { channel: 2 }).sets;
@@ -487,6 +1025,23 @@ async function checkItemGains(Dex) {
   assert.equal(donor.item, 'Air Balloon');
   assert.equal(donor.boxes.item, 'read');
   console.log('PASS: donorless and early-announced item gains preserve starting equipment in the closed grade through a later loss.');
+  console.log('PASS: the same transfers preserve the base spectator and non-Champions equipment reads.');
+
+  const returned = await play(illusionReturn);
+  const flung = returned.findIndex(line => line.startsWith('|-enditem|p1a: Meowscarada|Wide Lens'));
+  const sentOut = returned.findLastIndex(line => line.startsWith('|switch|p1a: Meowscarada|'));
+  const hit = returned.findLastIndex(line => line.startsWith('|-damage|p1a: Meowscarada|'));
+  const thief = returned.findIndex(line => line.startsWith('|-item|p1a: Meowscarada|Leftovers|[from] move: Thief'));
+  assert(flung > 0 && flung < sentOut && sentOut < hit && hit < thief);
+  const read = lines => setsFromLog(lines, 'p1', formatid, { channel: 2 }).sets;
+  const before = read(returned.slice(0, sentOut));
+  assert.deepEqual(before[0].boxes.assumedItems, ['Wide Lens']);
+  assert.deepEqual(before[3].boxes.assumedItems, ['Wide Lens']);
+  const [after] = read(returned);
+  assert.equal(after.boxes.item, 'assumed');
+  assert.equal(after.item, 'Wide Lens');
+  assert(after.boxes.assumedItems.includes('Wide Lens'));
+  console.log('PASS: a switch after an ambiguous item loss preserves the starting item as a candidate through a later settled gain.');
 }
 
 function checkIllusionItems(dex, formatid) {
@@ -514,20 +1069,78 @@ function checkIllusionItems(dex, formatid) {
   assert.equal(unmasked.boxes.item, 'read');
   assert.equal(unmasked.boxes.assumedItems, undefined);
   console.log('PASS: every ambiguous starting item, including an empty slot, stays eligible for each possible Illusion origin.');
+
+  const real = { species: 'Zoroark', moves: ['Protect', 'Nasty Plot'] };
+  const chosen = [...log, '|move|p2a: Incineroar|Nasty Plot|p2a: Incineroar',
+    '|replace|p2a: Zoroark|Zoroark, L50|100/100'];
+  assert.deepEqual(chosenMovesMissing(chosen, 'p2', real, { moves: [] }, dex), ['Nasty Plot']);
+  assert.deepEqual(chosenMovesMissing(chosen, 'p2', real, { moves: ['Nasty Plot'] }, dex), []);
 }
 
-// Test format loading dynamically from the provisioned runtime
-import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (mod) => {
-  const Dex = mod.default.Dex;
-  const format = Dex.formats.get('gen9championsvgc2026regmd');
-  if (!format.exists) {
-    console.error('FAIL: Format gen9championsvgc2026regmd not found in the simulator.');
-    process.exit(1);
+function checkBestOfUsageCut() {
+  const format = 'gen9championsvgc2026regmc';
+  const dex = TeamValidator.get(format).dex;
+  const gholdengo = { species: 'Gholdengo', item: 'Iron Ball', ability: 'Good as Gold', nature: 'Serious', moves: ['Nasty Plot'] };
+  const partner = { species: 'Scizor', ability: 'Technician', nature: 'Serious', moves: ['Protect'] };
+  const known = [true, false];
+  const observed = [];
+  const closed = {
+    formatid: format, channel: 1, battleDate: '2026-12-07', known, observed,
+    sets: [[partner], [{ ...gholdengo, item: '', boxes: { item: 'assumed', ability: 'read' } }]],
+  };
+  const open = { ...closed, sets: [[partner], [gholdengo]] };
+  const build = (source, speed) => {
+    const kn = freshKnowledge(gholdengo, false, false, dex);
+    if (speed !== undefined) pinKnowledge(kn, { hp: 32, atk: 2, def: 0, spa: 0, spd: 0, spe: speed });
+    const id = 'p2:0';
+    const record = inferenceRecord({
+      complete: true, rounds: 1, pokemon: [{ id, species: gholdengo.species }], knowledge: new Map([[id, kn]]),
+      events: [], checks: [],
+    }, ['p2'], null, source);
+    // Combination reads saved recordings, including the serialized boxes.
+    return JSON.parse(JSON.stringify(record));
+  };
+  const own = {
+    format, p1: 'Player 1', p2: 'Player 2', complete: true,
+    bestOf: { of: 3, game: 1, set: 'battle-bestof3-test', sheets: [Teams.pack([partner]), Teams.pack([gholdengo])] },
+    inference: build(open),
+  };
+  const cut = build(closed, 27);
+  const sibling = { ...own, bestOf: { ...own.bestOf, game: 2 }, inference: cut };
+  const real = { hp: 32, atk: 2, def: 0, spa: 0, spd: 0, spe: 32 };
+  const keepsReal = result => containsSpread(unpackKnowledge(result.inference.pokemon[0].knowledge), real, 'Serious');
+  const combined = combineGames(own, [sibling]);
+  assert.equal(combined.combined.length, 0, 'a closed sibling excluded the published Iron Ball');
+  assert(keepsReal(combined));
+  assert.match(combined.skipped[0].reason, /2026-11.*usage cut excludes equipment/);
+  assert(!cut.equipmentCut.teams[1][0].items.includes('ironball'));
+  const revealed = { ...closed, sets: [[partner], [{ ...gholdengo, boxes: { item: 'read', ability: 'read' } }]] };
+  const spectator = { ...closed, channel: 0 };
+  const undated = { ...closed, battleDate: null };
+  for (const source of [closed, spectator, undated]) {
+    const legacy = build(source, 27);
+    delete legacy.equipmentCut;
+    const result = combineGames(own, [{ ...sibling, inference: legacy }]);
+    assert.equal(result.combined.length, 0, 'a legacy closed sibling has unknown cut status');
+    assert(keepsReal(result));
   }
-  checkReseatingMoves('', Dex);
-  checkReseatingMoves(path.join('mods', format.mod), Dex.forFormat(format));
-  console.log('PASS: loopback configuration and format verification successful.');
-  const dex = Dex.forFormat(format);
+  for (const source of [open, revealed, spectator, undated]) {
+    const allowed = combineGames(own, [{ ...sibling, inference: build(source, 32) }]);
+    assert.equal(allowed.combined.length, 1);
+    assert(keepsReal(allowed));
+  }
+  for (const source of [open, spectator, undated]) assert.equal(build(source).equipmentCut, null);
+  const legacyOpen = build(open, 32);
+  delete legacyOpen.equipmentCut;
+  assert.equal(combineGames(own, [{ ...sibling, inference: legacyOpen }]).combined.length, 1);
+  delete legacyOpen.source;
+  const preCut = combineGames(own, [{ ...sibling, inference: legacyOpen }]);
+  assert.equal(preCut.combined.length, 1, 'recordings saved before source metadata predate the usage cut');
+  assert(keepsReal(preCut));
+  console.log('PASS: best-of-three combination preserves the published set when a closed sibling excludes its equipment.');
+}
+
+async function checkClosedUsage(dex) {
   const assumed = { species: 'Gholdengo', boxes: { item: 'assumed' } };
   const usage = { items: { Gholdengo: { choicespecs: 0.01, choicescarf: 0.009 } } };
   assert.equal(closedUsageFor(format.id), undefined);
@@ -558,7 +1171,7 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   assert(withinUsageCut(beforeAbility, dex, { ...assumed, boxes: { ability: 'assumed' } }, 'ability', 'Good as Gold'));
   const unknownFormat = closedUsageFor(format.id, '2026-05-01');
   assert.equal(unknownFormat?.format, 'gen9championsvgc2026regma');
-  assert.equal(Dex.formats.get(unknownFormat.format).exists, false);
+  assert.equal(runtimeDex.formats.get(unknownFormat.format).exists, false);
   const withUnknownLegality = { ...unknownFormat, items: usage.items };
   assert(withinUsageCut(withUnknownLegality, dex, assumed, 'item', 'Choice Scarf'));
   console.log('PASS: closed usage respects the cutoff, log evidence, date, and source format legality.');
@@ -592,7 +1205,7 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   assert.equal(battleDateOf(log), null);
   console.log('PASS: a late one-way item swap preserves a revealed empty starting slot through the cutoff.');
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-battle-date-'));
+  const tmp = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-battle-date-'));
   try {
     const replay = path.join(tmp, 'replay.json');
     fs.writeFileSync(replay, JSON.stringify({
@@ -615,20 +1228,37 @@ import('file://' + path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js')).then(async (
   const [rotom] = usualSpreads(spreadPrior.spreads, dex, { species: 'Rotom-Wash', nature: 'Modest' });
   assert.deepEqual(rotom.evs, { hp: 32, atk: 0, def: 0, spa: 12, spd: 22, spe: 0 });
   console.log('PASS: the production spread prior uses the original Modest Rotom-Wash start.');
-  checkStarCutoffs();
-  await checkUnshownMoveCategory(dex, format.id);
   await checkItemTransfers(dex, format.id);
-  await checkItemGains(Dex);
+  await checkItemGains(runtimeDex);
   checkIllusionItems(dex, format.id);
-  checkOracleRestore();
-  console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
-  checkOracleReferenceText();
-  console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
-  if (process.platform !== 'win32') {
-    execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
-  }
-  process.exit(0);
-}).catch(err => {
-  console.error('Error running checks:', err);
-  process.exit(1);
-});
+  checkBestOfUsageCut();
+}
+
+checkReseatingMoves('', runtimeDex);
+checkReseatingMoves(path.join('mods', format.mod), championsDex);
+console.log('PASS: loopback configuration and format verification successful.');
+checkStarCutoffs();
+await checkUnshownMoveCategory(championsDex, format.id);
+await checkIndependentClosedProof(championsDex, format.id);
+await checkDrainAfterUnreadHit(championsDex, format.id);
+await checkDisguisedLeadSwitchOrder(format.id);
+await checkClosedUsage(championsDex);
+checkOracleCheckpointKey();
+console.log('PASS: oracle checkpoint keys depend on snapshot values and preserve distinct states.');
+checkOracleRestore();
+console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
+checkOracleNodeLimit();
+console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
+checkOracleLateLoadRejection();
+console.log('PASS: late loads invalidate rejected preview pairs and unfinished exclusions.');
+checkOracleChoiceOrder();
+console.log('PASS: screening preserves replay choice order across the fixtures.');
+checkOracleDecisionOrder();
+console.log('PASS: both oracle searches keep choice alternatives ahead of sibling dice.');
+checkOracleReferenceText();
+console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
+execFileSync(process.execPath, ['--experimental-test-module-mocks', '--test', path.join(__dirname, 'lib/check-oracle-cli.mjs')], { stdio: 'inherit' });
+if (process.platform !== 'win32') {
+  execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
+}
+console.log(`Oracle checks: ${simulatorLoadCount()} unexpected late module loads.`);

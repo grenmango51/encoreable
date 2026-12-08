@@ -34,8 +34,8 @@ import { createRequire } from 'module';
 import { battleLines, firstDivergence } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
-  HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, hpRank, identName, identSide, override, restoreItems as restoreItemsAsTaken, restoreMove, sameButHp,
-  saveLog, snapItems as snapItemsAsTaken, splitTurns, withDice,
+  HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, couldDisguise, hpRank, identName, identSide, override, restoreItems as restoreItemsAsTaken,
+  restoreMove, sameButHp, saveLog, snapItems as snapItemsAsTaken, setsIllusion, splitTurns, withDice,
 } from '../reconstruct.mjs';
 import {
   FLAT, KEYS, KEY_DIM, KEY_HP, SPAN, STAT_IDS, aliveOf, fullEvs, maskKeys, newTie, orderSpeeds, packBits, pairName, rangesOfValues, spreadCount,
@@ -65,8 +65,6 @@ let livenessDepth = 0;
 const HP_BITS = 4096;
 // A check of the memoised damage rows, never a verdict (`dryRow`'s callers).
 const VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
-// Where an unshown item or ability bore on a dry question outside the reads
-// that ask under each (`hiddenTaint`), told on stderr: a diagnosis, never a verdict.
 // The hidden items and abilities a dry run is being asked under right now
 // (`withHidden`): putting a Pokemon's items back as a snapshot took them puts
 // the one asked under back, fresh, not the rebuild's.
@@ -106,6 +104,11 @@ function snapItems(list) {
 }
 
 const HIDDEN_DEBUG = !!globalThis.process?.env?.ENCOREABLE_HIDDEN_DEBUG;
+// Closed readings must establish that an answer holds across the hidden
+// candidates before sharing it with another pass. Open readings only ask
+// under the scaffold's set. Keep their answers in separate caches.
+const HIDDEN_CACHE = Symbol('hidden evidence');
+const UNRESOLVED_DRY = Symbol('dry answer depends on hidden equipment');
 // A check of the hidden alternatives' shortcut, never a verdict: every row read
 // under the alternatives that bore on it is checked to hold what each item and
 // ability that could have been there, one slot at a time, deals.
@@ -413,7 +416,7 @@ function verifiedPrefix(view, observed, beforeTurn = Infinity, lenient = false, 
     }
     const soft = (line) => {
       const kind = String(line).split('|')[1];
-      return kind === 'player' || (k === 0 && SOFT_PRETURN.has(kind));
+      return k === 0 && SOFT_PRETURN.has(kind);
     };
     const a = battleLines(want[k]).filter(l => !soft(l));
     const b = (got[k] || [])
@@ -3525,11 +3528,12 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
   };
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, joints = false, traceOnly = false, hidden = null, natureHits = false }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, disguiseCandidates = null }) {
   // The reads under every hidden item and ability have no trace: a pass with
   // any is never replayed from one, nor records one.
   const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
   if (lenient && (exact || record)) throw new Error('a lenient pass is a lookahead: it proves nothing and records nothing');
+  if (fixedParty && !lenient) throw new Error('a fixed party is only a guess for the lookahead');
   const traceKey = `trace|${channel}|${beforeTurn}`;
   if (traceOnly && (record || lenient || truth || hiddenAny || !cache.has(traceKey) || !cache.has('raw'))) return null;
   const lines = (Array.isArray(inputLog) ? inputLog : String(inputLog).split('\n'))
@@ -3552,7 +3556,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
         if (!VERIFY_TRACE || traceOnly) return replayed;
         const full = await evidencePassFull({
           lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
-          record, exact, truth, beforeTurn, lenient, recordTrace: false, joints, hitKeys,
+          record, exact, truth, beforeTurn, lenient, recordTrace: false, joints, hitKeys, disguiseCandidates,
         });
         assertSamePassResult(replayed, full);
         return replayed;
@@ -3561,10 +3565,13 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   }
   if (traceOnly) return null;
   const recordTrace = !lenient && !truth && !hiddenAny && !cache.has(traceKey);
-  return evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints, hidden, hitKeys, natureHits });
+  return evidencePassFull({
+    lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
+    record, exact, truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, disguiseCandidates,
+  });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -3587,7 +3594,16 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
       if (thrown) throw thrown;
       if (ctx && stream.battle.turn >= beforeTurn) break;
       if (!ctx && /^>p[1-4] /.test(line)) {
-        ctx = attachInference(stream.battle, { view, prefix, channel, knowledge, cache, simCache, record, exact, truth, observed, lenient, recordTrace, joints, hidden, hitKeys, natureHits });
+        const closedCache = c => {
+          if (!hidden) return c;
+          const byEquipment = (c[HIDDEN_CACHE] ||= new WeakMap());
+          if (!byEquipment.has(hidden)) byEquipment.set(hidden, new Map());
+          return byEquipment.get(hidden);
+        };
+        ctx = attachInference(stream.battle, {
+          view, prefix, channel, knowledge, cache: closedCache(cache), simCache: closedCache(simCache),
+          record, exact, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, disguiseCandidates,
+        });
       }
       await stream.write(line);
       // Draw ordinals count from installation, and `playThrough` installs right
@@ -3611,7 +3627,13 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
     stream.destroy?.();
     await Promise.race([drain, Promise.resolve()]);
   }
-  const out = { ...ctx.result(), exact: ctx.exact || null, rolls: ctx.rolls || null, coupled: ctx.coupled ?? ctx.state.coupled, reach: prefix.turn, hpOnly: prefix.hpOnly.size };
+  const result = ctx.result();
+  const out = {
+    ...result,
+    exact: result.hiddenTaint ? null : ctx.exact || null,
+    rolls: result.hiddenTaint ? null : ctx.rolls || null,
+    coupled: ctx.coupled ?? ctx.state.coupled, reach: prefix.turn, hpOnly: prefix.hpOnly.size,
+  };
   if (recordTrace && traceKey) {
     const tr = ctx.buildTrace?.(pre, prefix, out);
     if (tr) cache.set(traceKey, tr);
@@ -3830,7 +3852,7 @@ function snapshotDiff(a, b) {
   return null;
 }
 
-function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits }) {
+function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
   const st = install(battle);
   const actions = battle.actions;
   // `coupled`: the first turn with a Pain Split between two Pokemon both shown
@@ -3870,26 +3892,38 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   let changeOrdinal = 0;
   let seq = 0;
 
-  // Dry questions an item or ability the log never showed bears on, outside
-  // the reads that ask under each (`hiddenAlternatives`): their answers hold
-  // under the rebuild's own items and abilities only. Kept with the caches,
-  // since an answer cached here is handed to every later pass that shares them.
-  let hiddenTaint = 0;
+  // An unanswered dry question aborts the proof currently under construction.
+  // Evidence already applied and the real battle's state are outside that scope.
+  let hiddenTaint = false;
   // What readied the move of the hit being read (`prepLooked`), by Pokemon.
   let hitPrep = null;
   let hiddenSafe = 0;
-  // Where a caller asks only whether a question was one (`tainted`), and
-  // drops what it read instead: the pass goes on.
-  let taintSink = null;
+  let dryProof = false;
+  let checkingHidden = 0;
   const taint = () => {
-    if (taintSink) { taintSink.hit = true; return; }
-    hiddenTaint++;
-    cache.set('hidden|tainted', true);
-    simCache.set('hidden|tainted', true);
+    if (dryProof || checkingHidden) throw UNRESOLVED_DRY;
+    hiddenTaint = true;
+  };
+  const independent = (read, fallback) => {
+    if (!hiddenSlots.length || dryProof) return read();
+    dryProof = true;
+    try {
+      return read();
+    } catch (error) {
+      if (error !== UNRESOLVED_DRY) throw error;
+      count('proofs set aside because a dry answer depended on unshown equipment');
+      return fallback;
+    } finally {
+      dryProof = false;
+    }
   };
   const memo = (key, make) => {
+    if (checkingHidden) return make();
     let value = cache.get(key);
-    if (value === undefined) { value = make(); cache.set(key, value); }
+    if (value === undefined) {
+      value = make();
+      if (!hiddenTaint) cache.set(key, value);
+    }
     return value;
   };
   const MAX_SIM_SIGS = 2048;
@@ -3906,13 +3940,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return id;
   };
   const simMemo = (key, make) => {
+    if (checkingHidden) return make();
     let value = simCache.get(key);
     if (value !== undefined) return value;
     value = make();
     if (simCache !== cache && simCache.size >= MAX_SIM_CACHE) {
       simCache.delete(simCache.keys().next().value);
     }
-    simCache.set(key, value);
+    if (!hiddenTaint) simCache.set(key, value);
     return value;
   };
 
@@ -3945,12 +3980,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const recs = [];
   const byPokemon = new Map();
   const byIdent = new Map();
+  // Take this before the rebuild makes its team-preview picks. An unpicked
+  // Pokemon can still have been the replay's disguiser.
+  const disguisers = [];
+  const couldBeDisguised = pokemon => disguisers.some(other => other !== pokemon && other.side === pokemon.side);
   // The stored-stat writes of the handler running right now, when one is being
   // asked about per candidate.
   let writes = null;
   for (const side of battle.sides) {
     for (const [index, pokemon] of side.pokemon.entries()) {
       const id = `${side.id}:${index}`;
+      if (prefix.observedLine && (disguiseCandidates?.has(id) || couldDisguise(battle.dex, pokemon.set)
+        || hidden?.[id]?.abilities?.some(ability => setsIllusion(battle.dex, ability)))) disguisers.push(pokemon);
       const kn = knowledge.get(id);
       if (!kn) continue;
       const byForme = new Map();
@@ -4322,9 +4363,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // With a closed sheet (`hidden`), an inferred Pokemon could hold any item,
   // or have any ability, that no probe ruled out where the log never showed
   // one. The rebuild runs on one of them. A hit is read under every one that
-  // could have changed it, and keeps what any of them allows; any other dry
-  // question one of them could have answered otherwise proves nothing, and the
-  // pass that asked it narrows nothing (`hiddenTaint`).
+  // could have changed it, and keeps what any of them allows. A dry question
+  // that cannot account for another answer invalidates the proof that asked it.
   //
   // Which could have changed a dry run is the simulator's own answer: every
   // handler it looked up on a Pokemon during the run (`getCallback`), by name.
@@ -4349,14 +4389,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // every Pokemon whose set has that name under the rebuild, its own too.
   const MOVED = Symbol('ability moved here');
   const moved = p => p.transformed || !!p.abilityState?.[MOVED];
-  const liveSlots = () => {
+  const liveSlots = (includeInactive = false) => {
     ownReads++;
-    try { return liveSlotsNow(); } finally { ownReads--; }
+    try { return liveSlotsNow(includeInactive); } finally { ownReads--; }
   };
-  const liveSlotsNow = () => {
+  const liveSlotsNow = includeInactive => {
     const out = hiddenSlots.flatMap((slot) => {
       const p = slot.rec.pokemon;
-      if (!p.isActive || p.fainted) return [];
+      if (!includeInactive && (!p.isActive || p.fainted)) return [];
       if (slot.kind === 'item') return toID(p.item) === toID(p.set.item) ? [slot] : [];
       if (moved(p) || toID(p.ability) !== toID(p.set.ability)) return [];
       const now = new Set(Object.values(p.species.abilities || {}).map(a => toID(a)));
@@ -4734,72 +4774,50 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!combos) return false;
     return combos.map(combo => slots.map((sl, k) => [sl, combo[k]]));
   }
-  // A dry question asked outside a hit's rows: whether an item or ability the
-  // log never showed bears on it. Then its answer holds under the rebuild's
-  // own items and abilities only, and the pass proves nothing.
-  // `again`, when given, runs the question again from where it began, under
-  // an assignment: an item or ability that answers it as the rebuild's own
-  // did, printing the same lines, bears on nothing here. Any difference, or
-  // one that reads a state it builds up, and the pass proves nothing.
-  function taintCheck(looked, again = null, slotsAtStart = null) {
+  // The proof can use this dry answer if every supported assignment gives
+  // the same answer and lines. A stateful effect or an exhausted enumeration
+  // leaves the answer unresolved.
+  function taintCheck(looked, again, slotsAtStart) {
     if (hiddenSafe || !looked.size) return;
-    const live = slotsAtStart || liveSlots();
-    if (again) {
-      // Asked again under every assignment of those that bear on it, the
-      // lookups of each rerun added in: an alternative that takes another way
-      // through can bring in another that bears, until none is new.
-      const seen = new Map([...looked].map(([p, n]) => [p, new Set(n)]));
-      const tried = new Set();
-      let alike = true;
-      for (let round = 0; alike; round++) {
-        const bear = [];
-        let blocked = false;
-        for (const slot of live) {
-          const ids = [];
-          for (const id of slot.ids) {
-            const b = id ? bearing(slot, id, seen) : 0;
-            if (b === 2) blocked = true;
-            if (b) ids.push(id);
-          }
-          if (ids.length) bear.push({ slot, ids: ['', ...ids] });
+    // Asked again under every assignment of those that bear on it, the
+    // lookups of each rerun added in: an alternative that takes another way
+    // through can bring in another that bears, until none is new.
+    const seen = new Map([...looked].map(([p, n]) => [p, new Set(n)]));
+    const tried = new Set();
+    let alike = true;
+    for (let round = 0; alike; round++) {
+      const bear = [];
+      let blocked = false;
+      for (const slot of slotsAtStart) {
+        if (!seen.has(slot.rec.pokemon)) continue;
+        const ids = [];
+        for (const id of slot.ids) {
+          const b = id ? bearing(slot, id, seen) : 0;
+          if (b === 2) blocked = true;
+          if (b) ids.push(id);
         }
-        if (!bear.length) return;
-        const combos = product(bear.map(b => b.ids));
-        if (blocked || !combos || round >= 4) { alike = false; break; }
-        const fresh = combos.filter(c => !tried.has(bear.map((b, k) => `${b.slot.rec.id}|${b.slot.kind}|${c[k]}`).join('/')));
-        if (!fresh.length) {
-          count('dry questions an unshown item or ability was asked on and answered alike');
-          return;
-        }
-        for (const c of fresh) {
-          tried.add(bear.map((b, k) => `${b.slot.rec.id}|${b.slot.kind}|${c[k]}`).join('/'));
-          const res = again(bear.map((b, k) => [b.slot, c[k]]));
-          for (const [p, n] of res.looked) { let s0 = seen.get(p); if (!s0) seen.set(p, s0 = new Set()); for (const x of n) s0.add(x); }
-          if (!res.same) { alike = false; break; }
-        }
+        if (ids.length) bear.push({ slot, ids: ['', ...ids] });
       }
-      // Answered otherwise, or not every way through asked: the pass proves
-      // nothing, whatever the first run looked up.
-      if (!taintSink) count('dry questions an unshown item or ability was asked on and answered otherwise');
-      taint();
-      return;
-    }
-    for (const slot of live) {
-      const ids = [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)];
-      const by = ids.find(id => bearing(slot, id, looked));
-      if (by !== undefined) {
-        if (!taintSink) {
-          const names = [...(looked.get(slot.rec.pokemon) || [])].filter(n => infoOf(slot.kind, by).effect[n] != null);
-          count(`unshown ${slot.kind} bore on a dry question: ${names.join(',') || '(a condition it adds)'}`);
-        }
-        if (HIDDEN_DEBUG && !taintSink) {
-          const names = [...(looked.get(slot.rec.pokemon) || [])].filter(n => infoOf(slot.kind, by).effect[n] != null);
-          process.stderr.write(`[hidden] ${slot.rec.id} ${slot.kind} ${by} ${names.join(',')} at ${String(new Error().stack).split('\n').slice(3, 6).map(x => x.trim().replace(/^at /, '')).join(' < ')}\n`);
-        }
-        taint();
+      if (!bear.length) return;
+      const combos = product(bear.map(b => b.ids));
+      if (blocked || !combos || round >= 4) { alike = false; break; }
+      const fresh = combos.filter(c => !tried.has(bear.map((b, k) => `${b.slot.rec.id}|${b.slot.kind}|${c[k]}`).join('/')));
+      if (!fresh.length) {
+        count('dry questions an unshown item or ability was asked on and answered alike');
         return;
       }
+      for (const c of fresh) {
+        tried.add(bear.map((b, k) => `${b.slot.rec.id}|${b.slot.kind}|${c[k]}`).join('/'));
+        const res = again(bear.map((b, k) => [b.slot, c[k]]));
+        for (const [p, n] of res.looked) { let s0 = seen.get(p); if (!s0) seen.set(p, s0 = new Set()); for (const x of n) s0.add(x); }
+        if (!res.same) { alike = false; break; }
+      }
     }
+    count('dry questions an unshown item or ability was asked on and answered otherwise');
+    if (HIDDEN_DEBUG) {
+      process.stderr.write(`[hidden] unresolved dry answer at ${String(new Error().stack).split('\n').slice(3, 7).map(x => x.trim().replace(/^at /, '')).join(' < ')}\n`);
+    }
+    taint();
   }
 
   /**
@@ -4832,7 +4850,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!watch) return fn();
       const roll = st.dry.roll;
       const from = battle.log.length;
-      const slotsAtStart = liveSlots();
+      const slotsAtStart = liveSlots(true);
       const { out, looked } = recording(fn);
       const printed = battle.log.slice(from);
       // The same question from the same start under an assignment: the same
@@ -4841,6 +4859,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         restore();
         st.dry.roll = roll;
         hiddenSafe++;
+        checkingHidden++;
         try {
           const before = battle.log.length;
           const { out: alt, looked: more } = recording(() => withHidden(assign, fn));
@@ -4849,6 +4868,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         } catch {
           return { same: false, looked: new Map() };
         } finally {
+          checkingHidden--;
           hiddenSafe--;
           restore();
           st.dry.roll = roll;
@@ -4914,8 +4934,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     count('damage rows run');
     return costing('damage rows run', () => dryRowOnce(hit, patches, post, stageMemo));
   }
-  function dryRowOnce(hit, patches, post, stageMemo = null) {
+  function dryRowOnce(hit, patches, cachedPost, cachedStages = null) {
     return guarded(() => {
+      // An alternative must ask all stages under its own equipment. In
+      // particular, it cannot reuse a ModifyDamage answer from the first run.
+      const post = checkingHidden ? new Map() : cachedPost;
+      const stageMemo = checkingHidden ? null : cachedStages;
       const logBefore = battle.log.length;
       const undoPatch = patchAll(patches);
       let row = null;
@@ -5054,6 +5078,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hit.sStatesSig = '-';
     return hit;
   }
+
+  const readSelfHit = (pokemon, ...args) => {
+    const what = `${named(byPokemon.get(pokemon))} hurt itself in its confusion`;
+    return independent(() => selfHit(pokemon, ...args), { supported: false, what });
+  };
   const sameRow = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
   const HIT_SIG_SKIP_BATTLE = new Set([
@@ -5219,7 +5248,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     if (!candRecs.length) return null;
     const ownRec = candRecs.find(r => r.pokemon === backMember) || null;
-    const ordered = ownRec ? [ownRec, ...candRecs.filter(r => r !== ownRec)] : candRecs;
+    const ordered = ownRec ? [ownRec, ...(fixedParty ? [] : candRecs.filter(r => r !== ownRec))] : candRecs;
     const expandSets = (r) => {
       const recIdx = recs.indexOf(r);
       const known = r.kn.known;
@@ -6370,7 +6399,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               return out;
             };
             undoStageRun = override(battle, 'runEvent', function (eventid, tArg, sArg, eff, relayVar, ...rest) {
-              if (!calculating || !stageMemo.active || stageMemo.inProbe || battle.eventDepth !== baseEventDepth) {
+              if (!calculating || checkingHidden || !stageMemo.active || stageMemo.inProbe || battle.eventDepth !== baseEventDepth) {
                 return origRun.call(this, eventid, tArg, sArg, eff, relayVar, ...rest);
               }
               const m = stageMemo.curMove;
@@ -6914,7 +6943,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         const entry = { pairs: pairs.slice(0, n), rs: rs.slice(0, n), fatal: fatal.slice(0, n) };
         if (hit.natureUnion) natureHpEntries += n;
-        else cache.set(mcKey, entry);
+        else if (!hiddenTaint) cache.set(mcKey, entry);
         table.set(g, entry.pairs);
         rolls.set(g, entry.rs);
         lethal.set(g, entry.fatal);
@@ -7062,7 +7091,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * untouched - the Pokemon too when it is off the field, as one a revive
    * brings back is.
    */
-  function dryHp(T, M, h, run) {
+  function dryHp(T, M, h, run, read = (_out, hp) => hp) {
     return guarded(() => {
       const undo = patchAll([{ pokemon: T.pokemon, maxhp: M, hp: h }]);
       const queued = T.pokemon.faintQueued;
@@ -7070,8 +7099,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // already queued to faint would skip `faint()`, which is what sets HP to 0.
       T.pokemon.faintQueued = false;
       try {
-        run();
-        return T.pokemon.hp;
+        const out = run();
+        return read(out, T.pokemon.hp);
       } finally {
         T.pokemon.faintQueued = queued;
         undo();
@@ -7118,6 +7147,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * before the last of those - a stat read after it cannot have moved it.
    */
   function traced(T, M, h, run, patch = null) {
+    return dryHp(T, M, h, () => {
+      const back = patch ? patchAll([patch]) : null;
+      try { return traceHp(T, run); } finally { back?.(); }
+    }, out => out);
+  }
+
+  function traceHp(T, run) {
     const p = T.pokemon;
     const handed = [];
     const reads = [];
@@ -7138,16 +7174,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         try { return own.call(this, d, ...rest); } finally { upTo = reads.length; }
       }));
     }
-    let hp;
     try {
-      hp = dryHp(T, M, h, () => {
-        const back = patch ? patchAll([patch]) : null;
-        try { run(); } finally { back?.(); }
-      });
+      run();
+      return { hp: p.hp, handed: handed.join(' '), reads: reads.slice(0, upTo) };
     } finally {
       for (const u of undo.reverse()) u();
     }
-    return { hp, handed: handed.join(' '), reads: reads.slice(0, upTo) };
   }
 
   /**
@@ -7188,7 +7220,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const run = runOf(stack[i]);
         if (!run) continue;
         let own;
-        try { own = traced(T, M, before, run); } catch { continue; }
+        try {
+          own = traced(T, M, before, run);
+        } catch (error) {
+          if (error === UNRESOLVED_DRY) throw error;
+          continue;
+        }
         if (own.hp !== after) continue;
         for (const [q, s] of own.reads) {
           const r = byPokemon.get(q);
@@ -7907,6 +7944,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // display narrows both ways. A number with no tag is read as half the
     // maker's max HP at each of its Stat Points.
     const W = id === 'wish' && kind === 'heal' && wisher ? byPokemon.get(wisher.pokemon) : null;
+    if (W && wisher.unresolved) return band(dir, what);
     const tag = W ? wisher.stored : null;
     if (tag && (!tag.owner || tag.owner === W)
       && (tag.owner ? tag.at(fullEvs(W.pokemon.set.evs).hp) : tag.start) === raw) {
@@ -7952,8 +7990,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       hit.drained = true;
       if (hurt?.exact) return amountChange(T, kind, () => [raw], ctx, what);
-      const last = T.lastDealt;
-      if (last?.byA.size && last.move === battle.activeMove && last.victim === hurt) return drainChange(T, last, what);
+      const last = hit.change.dealtEntry;
+      if (last?.byA.size) return drainChange(T, last, what);
       return band(dir, what);
     }
     // Recoil is a share of everything the move dealt, over every hit and every
@@ -7981,7 +8019,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (seeded) lendVictim(T, seeded);
       if (seeded?.exact) return amountChange(T, kind, () => [raw], ctx, what);
       const last = T.lastDealt;
-      if (last?.byA.size && last.victim === seeded && last.move === e && last.turn === battle.turn) {
+      if (last?.byA.size && last.victim === seeded && last.move === e && last.turn === battle.turn && stillSince(seeded, last.change)) {
         return dealtChange(T, last, what, 'lsd', d => battle.heal(d, T.pokemon, other, e));
       }
       return band(dir, what);
@@ -8159,32 +8197,37 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (src && !src.kn.known) rec.damagedBy.add(src.id);
         if (src && src.moveHits?.move !== effect) src.moveHits = { move: effect, all: [] };
         const hitsOn = src ? src.moveHits.all.filter(x => x.victim === rec).length + 1 : 1;
-        if (hit?.cutoff) {
-          const dmg = cutoffDamageEvent(rec.pokemon, ctx.source, effect, Math.max(1, hit.real), ctx.items, info.before);
-          const cutCtx = { ...ctx, effect, dice: dmg.failDraws, lines: null, shown: !hit.cutoff.survived && !dmg.failDraws.length ? [] : null };
-          change = hit.supported ? moveChange(rec, hit, dmg.value, cutCtx)
-            : hit.carried ? carriedChange(rec, hit, cutCtx)
-              : band('down', `${effect.name} hit ${named(rec)}`);
-        } else {
-          change = hit?.supported ? moveChange(rec, hit, info.d, { ...ctx, effect })
-            : hit?.carried ? carriedChange(rec, hit, { ...ctx, effect })
-              : band('down', `${effect.name} hit ${named(rec)}`);
-        }
-        if (hitKeys) change.hitReading = hitReading(hit);
+        const unread = band('down', `${effect.name} hit ${named(rec)}`);
+        change = independent(() => {
+          if (!hit?.supported && !hit?.carried) return unread;
+          let hitCtx = { ...ctx, effect };
+          let damage = info.d;
+          if (hit.cutoff) {
+            const dmg = cutoffDamageEvent(rec.pokemon, ctx.source, effect, Math.max(1, hit.real), ctx.items, info.before);
+            hitCtx = { ...hitCtx, dice: dmg.failDraws, lines: null, shown: !hit.cutoff.survived && !dmg.failDraws.length ? [] : null };
+            damage = dmg.value;
+          }
+          return hit.supported ? moveChange(rec, hit, damage, hitCtx) : carriedChange(rec, hit, hitCtx);
+        }, null);
+        if (hitKeys && change) change.hitReading = hitReading(hit);
+        change ||= unread;
         change.hitsOn = hitsOn;
         if (src && !hit?.cutoff) src.moveHits.all.push({ victim: rec, dealt: info.dealt, change });
       } else {
-        change = effectChange(rec, 'damage', ctx.raw ?? info.d, effect, ctx.source, ctx.direct, ctx.oozed, ctx.dice, null, info.before);
+        change = independent(() => effectChange(rec, 'damage', ctx.raw ?? info.d, effect, ctx.source, ctx.direct, ctx.oozed, ctx.dice, null, info.before),
+          band('down', `${effect?.name || 'Damage'} on ${named(rec)}`));
       }
     } else if (kind === 'heal') {
       const ctx = healContext.get(rec.pokemon);
       healContext.delete(rec.pokemon);
-      change = effectChange(rec, 'heal', ctx?.raw ?? info.d, ctx?.effect ?? info.effect, ctx?.source ?? info.source, false, null, null, ctx?.wisher, info.before);
+      change = independent(() => effectChange(rec, 'heal', ctx?.raw ?? info.d, ctx?.effect ?? info.effect, ctx?.source ?? info.source, false, null, null, ctx?.wisher, info.before),
+        band('up', `Heal on ${named(rec)}`));
     } else if (rec.painSplit) {
       change = rec.painSplit;
       rec.painSplit = null;
     } else {
-      change = effectChange(rec, 'sethp', info.d, null, null, false, null, null, null, info.before);
+      change = independent(() => effectChange(rec, 'sethp', info.d, null, null, false, null, null, null, info.before),
+        band('any', `HP set on ${named(rec)}`));
     }
     change.turn = battle.turn;
     change.logAt = battle.log.length;
@@ -8871,6 +8914,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function observe(line, token, at, ahead = false, survived = false, hitKey = hitKeys?.get(at)) {
     const rec = recOf(line, at);
     if (!rec) return;
+    // At a divergent switch-in, either log can name the same teammate while
+    // showing a disguised Pokemon's HP.
+    if (at === prefix.cutoffAt && !line.changes) {
+      if (rec.name !== line.name || couldBeDisguised(rec.pokemon)) return;
+    }
     const first = !rec.chain;
     if (first) initChain(rec);
     const due = rec.pending.splice(0);
@@ -9116,7 +9164,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const mine = hpLine(entry.line);
       const direct = atCut ? hpLine(prefix.observedLine) : mine;
       const shown = direct || (atCut && mine ? survivedLine(mine) : null);
-      if (mine && shown && shown.side === mine.side && shown.name === mine.name && shown.kind === mine.kind) {
+      if (mine && shown && shown.side === mine.side && shown.slot === mine.slot && shown.name === mine.name && shown.kind === mine.kind
+        && (!atCut || mine.changes || sameButHp(entry.line, prefix.observedLine))) {
         const lethal = !direct || survived === `${mine.side}:${mine.name}`;
         // A survival line shifts the replay's HP line past the cutoff: key the
         // hit by the observed line, not the scaffold's.
@@ -9252,7 +9301,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const nonCrit = crit && !blockedBySub ? cutoffNonCrit(target, from, battle.log.length) : null;
       let hit;
       if (nonCrit) {
-        const probe = guarded(() => {
+        const probe = independent(() => guarded(() => {
           const undo = patchAll([...hpBefore].filter(([p, hp]) => p.hp !== hp).map(([pokemon, hp]) => ({ pokemon, hp })));
           restoreItems(pre);
           const c = cloneMove(clone);
@@ -9263,16 +9312,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           } finally {
             undo();
           }
-        });
-        if (typeof probe.value === 'number' && probe.thrown.every(d => d.from === ROLLS && d.to === -1)) {
-          hit = analyseHit(source, target, move, clone, false, probe.value, pre, origGetDamage, probe.thrown, hpBefore, blockedBySub);
+        }), null);
+        if (typeof probe?.value === 'number' && probe.thrown.every(d => d.from === ROLLS && d.to === -1)) {
+          hit = independent(() => analyseHit(source, target, move, clone, false, probe.value, pre, origGetDamage, probe.thrown, hpBefore, blockedBySub),
+            { supported: false });
           hit.rollAt = null;
           hit.cutoff = nonCrit;
           critAwait = nonCrit;
         }
       }
       if (!hit) {
-        hit = analyseHit(source, target, move, clone, crit, real, pre, origGetDamage, thrown, hpBefore, blockedBySub);
+        hit = independent(() => analyseHit(source, target, move, clone, crit, real, pre, origGetDamage, thrown, hpBefore, blockedBySub),
+          { supported: false });
         hit.rollAt = draws.length === 1 ? draws[0] : null;
         hit.realRoll = hit.rollAt !== null ? (thrown.find(d => d.i === hit.rollAt)?.value ?? null) : null;
       }
@@ -9343,7 +9394,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       rollDraws = null;
     }
     if (typeof real !== 'number' || state.ended) return real;
-    const hit = selfHit(pokemon, basePower, real, pre, origConfusion);
+    const hit = readSelfHit(pokemon, basePower, real, pre, origConfusion);
     hit.rollAt = draws.length === 1 ? draws[0] : null;
     hit.realRoll = hit.rollAt !== null ? (thrown.find(d => d.i === hit.rollAt)?.value ?? null) : null;
     pendingHits.set(pokemon, hit);
@@ -9507,10 +9558,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (entered.holder) {
       // Under an ability asked in place of the rebuild's (`withHidden`), the
       // frame runs again with it: the forme it was entered in, that ability
-      // kept. Entered with another, the answer is the rebuild's, and the pass
-      // proves nothing.
-      const asked = hiddenInForce.findLast(h => h.p === entered.holder && h.key === 'ability');
-      if (asked && toID(entered.forme.ability) !== toID(asked.was)) taint();
+      // kept. Entered with another, that assignment cannot answer the question.
+      const assigned = hiddenInForce.filter(h => h.p === entered.holder);
+      const asked = assigned.findLast(h => h.key === 'ability');
+      if ((asked && toID(entered.forme.ability) !== toID(asked.was))
+        || assigned.some(h => frame.effect?.effectType === (h.key === 'item' ? 'Item' : 'Ability') && h.id !== frame.effect.id)) taint();
       restoreForme(entered.holder, asked ? { ...entered.forme, ability: asked.id } : entered.forme);
     }
     if (entered.stateSnap) putBack(entered.stateSnap);
@@ -9561,7 +9613,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!want || `${want.side}:${want.name}` !== who) return;
     const pre = snapItems([pokemon]);
     const beforeHp = pokemon.hp;
-    const probed = guarded(() => {
+    const probed = independent(() => guarded(() => {
       let got = null;
       const offConf = override(actions, 'getConfusionDamage', function (p, bp) {
         const d = origConfusion.call(this, p, bp);
@@ -9582,16 +9634,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         offConf();
       }
       return got;
-    });
+    }), null);
     if (!probed?.effect) return;
-    const hit = selfHit(pokemon, probed.bp, probed.d, pre, origConfusion);
+    const hit = readSelfHit(pokemon, probed.bp, probed.d, pre, origConfusion);
     hit.rollAt = null;
     rec.moved = (rec.moved || 0) + 1;
     if (!rec.chain) initChain(rec);
     for (const c of rec.pending.splice(0)) apply(rec, c, null);
-    const dmg = cutoffDamageEvent(pokemon, pokemon, probed.effect, Math.max(1, probed.d), pre, beforeHp);
-    const ctx = { effect: probed.effect, source: pokemon, items: pre, dice: dmg.failDraws, lines: null, before: beforeHp, shown: !surv && !dmg.failDraws.length ? [] : null };
-    const change = hit.supported ? moveChange(rec, hit, dmg.value, ctx) : band('down', hit.what);
+    const change = (hit.supported && independent(() => {
+      const dmg = cutoffDamageEvent(pokemon, pokemon, probed.effect, Math.max(1, probed.d), pre, beforeHp);
+      const ctx = { effect: probed.effect, source: pokemon, items: pre, dice: dmg.failDraws, lines: null, before: beforeHp, shown: !surv && !dmg.failDraws.length ? [] : null };
+      return moveChange(rec, hit, dmg.value, ctx);
+    }, null)) || band('down', hit.what);
     change.turn = battle.turn;
     change.logAt = battle.log.length;
     changeOrdinal++;
@@ -9618,12 +9672,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!rec || rec.exact || !rec.moved || rec.thresholdMarks?.[tag] === rec.moved) return runReal();
     sync();
     if (state.ended || awaited || critAwait || !rec.chain) return runReal();
+    if (liveSlots().some(slot => slot.rec === rec && slot.kind === 'ability')) return runReal();
     for (const c of rec.pending.splice(0)) apply(rec, c, null);
     const steps = hasOrig ? rec.history.slice(rec.actionStep ?? 0).filter(e => !e.change.same) : null;
     if (needStep && !steps.length) return runReal();
     (rec.thresholdMarks ||= {})[tag] = rec.moved;
     const ord = thresholdChecks++;
-    const probe = (M, orig, h) => guarded(() => {
+    const probe = (M, orig, h) => independent(() => guarded(() => {
       const beforeBase = target.baseMaxhp;
       const undo = patchAll([{ pokemon: target, maxhp: M, hp: h }]);
       const from = battle.log.length;
@@ -9635,7 +9690,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         undo();
         target.baseMaxhp = beforeBase;
       }
-    });
+    }), null);
     // Whether the handler fires is asked of it, dry, at each candidate's own
     // max HP and HP, and the HP it entered the step on: these handlers are
     // thresholds today, but a search that assumed so would remove spreads the
@@ -9821,7 +9876,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // The state of the effect healing, when it has a maker: a Wish's, with
         // the number it stored.
         const made = this.effectState?.source;
-        const wisher = made ? { pokemon: made, stored: this.effectState[STORED]?.hp ?? null } : null;
+        const wisher = made ? { pokemon: made, stored: this.effectState[STORED]?.hp ?? null, unresolved: this.effectState[STORED_UNRESOLVED] } : null;
         const ctx = { raw: damage, source: s, effect: e, wisher };
         healContext.set(t, ctx);
         const healed = origHeal.call(this, damage, target, source, effect);
@@ -9950,19 +10005,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     sync();
     if (state.ended || awaited || critAwait) return origUpdate.call(this, eventid, target, ...rest);
     const ord = itemChecks++;
-    const edge = new Map();
     // The edge is found between 1 HP and the whole bar. A Pokemon knocked out
     // is on neither side of it: what its item does at no HP is asked as well.
-    const out = new Map();
-    let sampleLine = null;
-    for (const k of rec.chain ? rec.chain.keys() : rec.knKeys) {
-      const M = maxHp(rec, KEY_HP[k]);
-      if (edge.has(M)) continue;
-      const found = memo(`edge|${ord}|${rec.id}|${M}`, () => fireEdge(rec, M));
-      edge.set(M, found.edge);
-      sampleLine ||= found.line;
-      out.set(M, memo(`edge0|${ord}|${rec.id}|${M}`, () => itemProbe(rec, M, 0) !== null));
-    }
+    const probes = independent(() => {
+      const edge = new Map();
+      const out = new Map();
+      let sampleLine = null;
+      for (const k of rec.chain ? rec.chain.keys() : rec.knKeys) {
+        const M = maxHp(rec, KEY_HP[k]);
+        if (edge.has(M)) continue;
+        const found = memo(`edge|${ord}|${rec.id}|${M}`, () => fireEdge(rec, M));
+        edge.set(M, found.edge);
+        sampleLine ||= found.line;
+        out.set(M, memo(`edge0|${ord}|${rec.id}|${M}`, () => itemProbe(rec, M, 0) !== null));
+      }
+      return { edge, out, sampleLine };
+    }, null);
+    if (!probes) return origUpdate.call(this, eventid, target, ...rest);
+    const { edge, out, sampleLine } = probes;
     // An edge of 0 or of the whole bar says nothing about HP.
     if ([...edge].every(([M, t]) => t === 0 || t === M)) return origUpdate.call(this, eventid, target, ...rest);
     rec.checked = rec.moved;
@@ -10070,40 +10130,53 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const sets = new Map([[A, new Map()], [B, new Map()]]);
       // Which pair of HPs each pair leaves them on: a path through one fixes
       // the other's (`paths`).
-      const outcomes = new Map();
-      for (const [g1, [hp1, , h1]] of ga) {
-        const M1 = maxHp(A, hp1);
-        for (const [g2, [hp2, , h2]] of gb) {
-          const M2 = maxHp(B, hp2);
-          const [x, y] = memo(`pain2|${ord}|${M1}|${h1}|${M2}|${h2}`, () => guarded(() => {
-            const undo = patchAll([{ pokemon: A.pokemon, maxhp: M1, hp: h1 }, { pokemon: B.pokemon, maxhp: M2, hp: h2 }]);
-            try {
-              dry();
-              return [A.pokemon.hp, B.pokemon.hp];
-            } finally {
-              undo();
-            }
-          }));
-          if (!fits(A, M1, x) || !fits(B, M2, y)) continue;
-          if (!sets.get(A).has(g1)) sets.get(A).set(g1, new Set());
-          if (!sets.get(B).has(g2)) sets.get(B).set(g2, new Set());
-          sets.get(A).get(g1).add(x);
-          sets.get(B).get(g2).add(y);
-          if (!outcomes.has(g1)) outcomes.set(g1, new Map());
-          outcomes.get(g1).set(g2, [x, y]);
+      const outcomes = independent(() => {
+        const pairs = new Map();
+        for (const [g1, [hp1, , h1]] of ga) {
+          const M1 = maxHp(A, hp1);
+          for (const [g2, [hp2, , h2]] of gb) {
+            const M2 = maxHp(B, hp2);
+            const [x, y] = memo(`pain2|${ord}|${M1}|${h1}|${M2}|${h2}`, () => guarded(() => {
+              const undo = patchAll([{ pokemon: A.pokemon, maxhp: M1, hp: h1 }, { pokemon: B.pokemon, maxhp: M2, hp: h2 }]);
+              try {
+                dry();
+                return [A.pokemon.hp, B.pokemon.hp];
+              } finally {
+                undo();
+              }
+            }));
+            if (!fits(A, M1, x) || !fits(B, M2, y)) continue;
+            if (!sets.get(A).has(g1)) sets.get(A).set(g1, new Set());
+            if (!sets.get(B).has(g2)) sets.get(B).set(g2, new Set());
+            sets.get(A).get(g1).add(x);
+            sets.get(B).get(g2).add(y);
+            if (!pairs.has(g1)) pairs.set(g1, new Map());
+            pairs.get(g1).set(g2, [x, y]);
+          }
         }
+        return pairs;
+      }, null);
+      if (outcomes) {
+        changes.get(A).pair = { partner: B, other: changes.get(B), at: (mine, theirs) => outcomes.get(mine)?.get(theirs) || null };
+        changes.get(B).pair = {
+          partner: A, other: changes.get(A),
+          at: (mine, theirs) => { const r = outcomes.get(theirs)?.get(mine); return r ? [r[1], r[0]] : null; },
+        };
+      } else {
+        state.coupled = Math.min(state.coupled, painTurn);
       }
-      changes.get(A).pair = { partner: B, other: changes.get(B), at: (mine, theirs) => outcomes.get(mine)?.get(theirs) || null };
-      changes.get(B).pair = {
-        partner: A, other: changes.get(A),
-        at: (mine, theirs) => { const r = outcomes.get(theirs)?.get(mine); return r ? [r[1], r[0]] : null; },
-      };
       for (const [R, change] of changes) {
-        for (const [g] of (R === A ? ga : gb)) change.table.set(g, Int32Array.from(sets.get(R).get(g) || []));
+        if (outcomes) {
+          for (const [g] of (R === A ? ga : gb)) change.table.set(g, Int32Array.from(sets.get(R).get(g) || []));
+        } else {
+          Object.assign(change, band('any', what), { final: false });
+        }
         if (R.painSplit) {
           R.painSplit = null;
-          change.turn = battle.turn;
-          R.pending.push(change);
+          if (outcomes) {
+            change.turn = battle.turn;
+            R.pending.push(change);
+          }
         }
       }
     }
@@ -10121,18 +10194,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     if (effect.id === 'strengthsap' && T && S && !T.kn.known && !T.unpinned) {
       const ord = sapCount++;
-      const sapVal = atkVal => memo(`sap|${ord}|${atkVal}`, () => guarded(() => {
-        const undo = patchAll([{ pokemon: target, stats: { atk: atkVal } }]);
-        try { return target.getStat('atk', false, true); } finally { undo(); }
-      }));
-      const real = memo(`sap|${ord}|real`, () => guarded(() => target.getStat('atk', false, true)));
-      if (plain(T, 'atk') && sapVal(T.ownStat('atk')) === real) {
-        const amounts = new Map();
-        for (const a of aliveOf(T.flat.atk)) amounts.set(a, sapVal(T.stat('atk', a)));
-        sapFor.set(source, { rec: T, amounts });
-      } else {
-        note(`Strength Sap on ${named(T)}`, 'its Attack is not the one its Stat Points give, so the heal was not used');
-      }
+      const probed = independent(() => {
+        const sapVal = atkVal => memo(`sap|${ord}|${atkVal}`, () => guarded(() => {
+          const undo = patchAll([{ pokemon: target, stats: { atk: atkVal } }]);
+          try { return target.getStat('atk', false, true); } finally { undo(); }
+        }));
+        const real = memo(`sap|${ord}|real`, () => guarded(() => target.getStat('atk', false, true)));
+        if (plain(T, 'atk') && sapVal(T.ownStat('atk')) === real) {
+          const amounts = new Map();
+          for (const a of aliveOf(T.flat.atk)) amounts.set(a, sapVal(T.stat('atk', a)));
+          sapFor.set(source, { rec: T, amounts });
+        } else {
+          note(`Strength Sap on ${named(T)}`, 'its Attack is not the one its Stat Points give, so the heal was not used');
+        }
+      }, UNRESOLVED_DRY);
+      if (probed === UNRESOLVED_DRY) sapFor.delete(source);
     }
     if (effect.id === 'painsplit' && T && S && T !== S && !T.exact && !S.exact) {
       return jointPainSplit(T, S, () => origSingle.call(this, eventid, effect, effectState, target, source, ...rest),
@@ -10149,20 +10225,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!X.chain) initChain(X);
     for (const c of X.pending.splice(0)) apply(X, c, null);
     const ord = painOrdinal++;
-    const outcome = new Map();
-    for (const [g, [hp, , h]] of groupsOf(X, null)) {
-      const M = maxHp(X, hp);
-      outcome.set(g, memo(`pain|${ord}|${M}|${h}`, () => guarded(() => {
-        const undo = patchAll([{ pokemon: X.pokemon, maxhp: M, hp: h }, { pokemon: Y.pokemon }]);
-        try {
-          origSingle.call(battle, eventid, effect, effectState, target, source, ...rest);
-          return [X.pokemon.hp, Y.pokemon.hp];
-        } finally {
-          undo();
-        }
-      })));
-    }
-    const change = { dim: null, table: new Map(), via: null, final: true, what: `Pain Split between ${named(X)} and ${named(Y)}` };
+    const outcome = independent(() => {
+      const out = new Map();
+      for (const [g, [hp, , h]] of groupsOf(X, null)) {
+        const M = maxHp(X, hp);
+        out.set(g, memo(`pain|${ord}|${M}|${h}`, () => guarded(() => {
+          const undo = patchAll([{ pokemon: X.pokemon, maxhp: M, hp: h }, { pokemon: Y.pokemon }]);
+          try {
+            origSingle.call(battle, eventid, effect, effectState, target, source, ...rest);
+            return [X.pokemon.hp, Y.pokemon.hp];
+          } finally {
+            undo();
+          }
+        })));
+      }
+      return out;
+    }, null);
+    const what = `Pain Split between ${named(X)} and ${named(Y)}`;
+    const change = outcome ? { dim: null, table: new Map(), via: null, final: true, what } : band('any', what);
     X.painSplit = change;
     // The exact one's HP is its own line; what it says of the other is read
     // through the other's change below.
@@ -10187,7 +10267,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const m = /^(\d+)\//.exec(hpLine(prefix.observedLine).token);
         if (m) yHp = Number(m[1]);
       }
-      for (const [g, [hX, hY]] of outcome) {
+      for (const [g, [hX, hY]] of outcome || []) {
         change.table.set(g, yHp === null || hY === yHp ? Int32Array.of(hX) : new Int32Array(0));
       }
     }
@@ -10390,7 +10470,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (state.dry || state.ended || !writesStats(effect, eventid)) return run();
     const involved = [...new Set([target, source])].filter(p => p && typeof p === 'object' && byPokemon.has(p)).map(p => byPokemon.get(p));
     const ord = writeOrdinal++;
-    const asked = memo(`writes|${ord}${passKey}`, () => askWrites(involved, run));
+    const asked = independent(() => memo(`writes|${ord}${passKey}`, () => askWrites(involved, run)), null);
     const outer = writes;
     writes = [];
     try {
@@ -10430,6 +10510,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // is not tagged, and what reads it is set aside. Any other write of a
   // tagged number drops its tag. Tags are written only in real runs.
   const STORED = Symbol('stored numbers');
+  const STORED_UNRESOLVED = Symbol('stored number depends on hidden equipment');
   const storer = new Map();
   const STORES = /effectState\.\w+\s*=(?!=)/;
   /** 0: stores nothing; 1: stores into its effect state; 2: and reads a max HP doing so. */
@@ -10530,12 +10611,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (kind === 2) {
       const involved = [...new Set([target, source])].filter(p => p && typeof p === 'object' && byPokemon.has(p)).map(p => byPokemon.get(p));
       const ord = storeOrdinal++;
-      asked = memo(`stored|${ord}${passKey}`, () => askStored(involved, effectState, runOn));
+      asked = independent(() => memo(`stored|${ord}${passKey}`, () => askStored(involved, effectState, runOn)), UNRESOLVED_DRY);
     }
     try {
       return storedSingle.call(this, eventid, effect, effectState, target, source, ...rest);
     } finally {
-      settleStored(effectState, before, asked, effect.name);
+      if (asked === UNRESOLVED_DRY) {
+        delete effectState[STORED];
+        effectState[STORED_UNRESOLVED] = true;
+      } else {
+        settleStored(effectState, before, asked, effect.name);
+      }
     }
   };
 
@@ -10728,7 +10814,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (state.ended || !reads.length) return result;
     const want = categoryNamed(effect, target, from);
     if (want >= 0) {
-      readCategory(ord, effect, copy, target, source, reads, want);
+      independent(() => readCategory(ord, effect, copy, target, source, reads, want), null);
     } else {
       // getDamage starts after this handler. Patching the stats there cannot
       // change the choice the scaffold already put on the active move.
@@ -10802,35 +10888,40 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       return { edge: lo, line: first.weak };
     });
-    const bad = memo(`weakchk|${ord}`, () => runTry(M0, 1, true).bad);
-    const own = bad ? null : edgeOf(M0);
-    const edge = new Map();
-    let weakLine = own?.line ?? null;
-    if (!bad) {
-      for (const k of rec.chain ? rec.chain.keys() : rec.knKeys) {
-        const M = maxHp(rec, KEY_HP[k]);
-        if (edge.has(M)) continue;
-        const got = edgeOf(M);
-        edge.set(M, got.edge);
-        weakLine ||= got.line;
-      }
-    }
-    let vi = viewPos;
-    while (vi < view.length && (view[vi].at < from || battleLines([view[vi].line])[0] === undefined)) vi++;
-    const next = view[vi] || null;
-    const pass = !bad && own && hpBefore <= own.edge && next?.at === prefix.cutoffAt && prefix.observedLine
-      ? memo(`weakpass|${ord}`, () => guarded(() => {
-        const undo = patchAll([{ pokemon: target, maxhp: M0, hp: M0 }]);
-        const at = battle.log.length;
-        const c = cloneMove(effect);
-        try {
-          actions.spreadMoveHit([target], source, c, c);
-          return battleLines(shownLines(battle.log.slice(at)))[0] ?? null;
-        } finally {
-          undo();
+    const probes = independent(() => {
+      const bad = memo(`weakchk|${ord}`, () => runTry(M0, 1, true).bad);
+      const own = bad ? null : edgeOf(M0);
+      const edge = new Map();
+      let weakLine = own?.line ?? null;
+      if (!bad) {
+        for (const k of rec.chain ? rec.chain.keys() : rec.knKeys) {
+          const M = maxHp(rec, KEY_HP[k]);
+          if (edge.has(M)) continue;
+          const got = edgeOf(M);
+          edge.set(M, got.edge);
+          weakLine ||= got.line;
         }
-      })) : null;
+      }
+      let vi = viewPos;
+      while (vi < view.length && (view[vi].at < from || battleLines([view[vi].line])[0] === undefined)) vi++;
+      const next = view[vi] || null;
+      const pass = !bad && own && hpBefore <= own.edge && next?.at === prefix.cutoffAt && prefix.observedLine
+        ? memo(`weakpass|${ord}`, () => guarded(() => {
+          const undo = patchAll([{ pokemon: target, maxhp: M0, hp: M0 }]);
+          const at = battle.log.length;
+          const c = cloneMove(effect);
+          try {
+            actions.spreadMoveHit([target], source, c, c);
+            return battleLines(shownLines(battle.log.slice(at)))[0] ?? null;
+          } finally {
+            undo();
+          }
+        })) : null;
+      return { bad, own, edge, weakLine, next, pass };
+    }, null);
     const result = trySingle.call(this, eventid, effect, effectState, target, source, ...rest);
+    if (!probes) return result;
+    const { bad, own, edge, weakLine, next, pass } = probes;
     if (bad) {
       note(`${effect.name} on ${named(rec)}`, 'its HP check read a stat or threw a die, so it was not read');
       return result;
@@ -10989,24 +11080,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Which of two stats wins, for every pair of their values, asked now,
       // while the Pokemon stands as it did for the pick.
       const ord = bestCount++;
-      const pairWins = memo(`best|${ord}|${rec.id}${passKey}`, () => {
+      const pairWins = independent(() => memo(`best|${ord}|${rec.id}${passKey}`, () => guarded(() => {
         const wins = new Map();
-        guarded(() => {
-          const zero = Object.fromEntries(MOVABLE.map(s => [s, 0]));
-          for (const [x, y] of MOVABLE.flatMap((s, i) => MOVABLE.slice(i + 1).map(t => [s, t]))) {
-            const w = new Uint8Array(SPAN * SPAN);
-            for (let a = 0; a < SPAN; a++) {
-              for (let b = 0; b < SPAN; b++) {
-                const undo = patchAll([{ pokemon: rec.pokemon, stats: { ...zero, [x]: rec.stat(x, a), [y]: rec.stat(y, b) } }]);
-                try { w[a * SPAN + b] = getBestStat.call(rec.pokemon, unboosted, unmodified) === x ? 1 : 0; } finally { undo(); }
-              }
+        const zero = Object.fromEntries(MOVABLE.map(s => [s, 0]));
+        for (const [x, y] of MOVABLE.flatMap((s, i) => MOVABLE.slice(i + 1).map(t => [s, t]))) {
+          const w = new Uint8Array(SPAN * SPAN);
+          for (let a = 0; a < SPAN; a++) {
+            for (let b = 0; b < SPAN; b++) {
+              const undo = patchAll([{ pokemon: rec.pokemon, stats: { ...zero, [x]: rec.stat(x, a), [y]: rec.stat(y, b) } }]);
+              try { w[a * SPAN + b] = getBestStat.call(rec.pokemon, unboosted, unmodified) === x ? 1 : 0; } finally { undo(); }
             }
-            wins.set(`${x} ${y}`, w);
           }
-        });
+          wins.set(`${x} ${y}`, w);
+        }
         return wins;
-      });
-      bestOpen = { rec, real, event: battle.event, effect: battle.effect, narrow: best => narrowBest(rec, best, pairWins, what) };
+      })), null);
+      if (pairWins) bestOpen = { rec, real, event: battle.event, effect: battle.effect, narrow: best => narrowBest(rec, best, pairWins, what) };
       return real;
     });
   }
@@ -11109,21 +11198,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       hiddenSafe++;
       try { return fn(); } finally { hiddenSafe--; }
     },
-    // Whether `fn`, a dry question, was one an unshown item or ability bears on.
-    tainted(fn) {
-      const saved = taintSink;
-      const sink = { hit: false };
-      taintSink = sink;
-      try {
-        return { out: fn(), tainted: sink.hit };
-      } finally {
-        taintSink = saved;
-      }
-    },
+    independent,
   };
   const speed = attachSpeed(battle, {
     state, sync, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label: named, measure, cutOf, note, depOf, ownValue,
-    unmaskedAfter, frames, passKey, hidden: hiddenForSpeed,
+    unmaskedAfter, frames, passKey, hidden: hiddenForSpeed, couldBeDisguised,
   });
   // The speed orders the last `finish` read, handed on so later rounds keep
   // them between the two Pokemon and not only as bounds on each.
@@ -12953,9 +13032,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     result() {
       state.watchReal('the result');
       const packTables = by => (by ? Object.fromEntries(Object.entries(by).map(([n, t]) => [n, Array.from(t)])) : undefined);
-      // A pass that asked a question an unshown item or ability bears on, or
-      // read a cache one did, proves nothing: it hands back what it was given.
-      if (hiddenTaint || cache.get('hidden|tainted') || simCache.get('hidden|tainted')) {
+      // An unresolved question outside a registered proof leaves its
+      // dependencies unknown, so there is no evidence to return.
+      if (hiddenTaint) {
         count('passes an unshown item or ability bore on');
         return {
           recs: recs.map(rec => ({

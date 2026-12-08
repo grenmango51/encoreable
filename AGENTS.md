@@ -68,15 +68,18 @@ next ones; Gen 9 VGC is not planned).
   that ended before it started, preferring its regulation. Undated battles keep all legal
   equipment. Synthetic graded battles use fixed dates. In those player views a proved empty
   starting slot is revealed equipment. Items seen under unresolved Illusion, including an
-  empty slot, remain candidates for each possible origin until the log settles it. A complete
+  empty slot, remain candidates for each possible origin until the log settles it. An
+  unresolved item change carries through switches. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
   pass Showdown's Item Clause.
-  The final reading unions each hit's damage and each speed across the candidates and leaves
-  other questions open when an alternative changes their answer. The grade counts real sets
+  The final reading unions each hit's damage and each speed across the candidates. An unresolved
+  dry answer drops its dependent proof, widening its HP change or leaving a stat write unmapped
+  as needed. The grade counts real sets
   outside the cut separately, including when their spreads are dropped. Reconstruction uses the
   same classification. Losing an in-cut spread under its real nature, or misreading a revealed
   item, ability or chosen move, fails both checks. The score counts each as REMOVED. After
-  changing that, run the closed cases with `--verify hidden`.
+  changing that, run the closed cases with `--verify hidden`. Best-of-set combinations use a
+  sibling's ranges only if its saved usage candidates cover the published team's equipment.
   A score run fails on any removed possibility, any crash, any case whose result got worse,
   any Pokémon left with more spreads than the baseline (`scripts/fixtures/score-baseline.json`),
   any case breaking more of the proofs it was handed than the baseline (a turn the evidence
@@ -98,16 +101,16 @@ next ones; Gen 9 VGC is not planned).
 
 | Command | What it does |
 |---|---|
-| `npm run check` | Checks the loopback binding, format loading, queued action kinds, damage-star cutoffs, the oracle's reviewed Showdown request and parser sources, and the oracle's custom-rule and reference-shaped-name regressions. Checks that a hit with an unshown move category keeps the real spread. About 10 s |
-| `npm run replay` | The determinism proof: play the fixture (or `--from <log.json>`), re-simulate, diff, and render a replay page. `--force` with `--at` and `--seed` replays with named dice forced |
+| `npm run check` | Checks the loopback binding, format loading, queued action kinds, damage-star cutoffs, the oracle's reviewed Showdown request and parser sources, and the oracle's custom-rule, reference-shaped-name and node-512 preview regressions. Checks that an unshown move category and an ambiguous lead's switch order keep the real spreads. |
+| `npm run replay` | The determinism proof: play the fixture (or `--from <log.json>`), re-simulate, diff, and render a replay page. Showdown serializes choices before the round-trip comparison. Any failed check exits nonzero. `--force` with `--at` and `--seed` replays with named dice forced, checking the accepted prefix when a continuation is rejected |
 | `npm run live -- --at <turn>` | Restore a recording at a turn, playable from both sides in two windows |
 | `npm run battle` | Record a new battle in two windows |
 | `npm run reconstruct` | Rebuild an input log from a saved replay: `--from <replay> --teams <key> --infer p1\|p2\|both`, with `--sheets closed` to withhold the sheet and `--certify`/`--outside` to prove range ends. `--all --rung s1\|s2\|s3` runs over `recordings/local/`; `--saved` runs over the owner's saved games |
 | `npm run catalog` | Every effect Reg M-D allows, put through small battles: what it reveals and whether the inference uses it. The full pool takes about 14 hours on 15 threads (2026-11-24); unchanged effects reuse `.cache/catalog/`, where the reports `evidence-open-sheets.md` and `evidence-closed-sheets.md` are written. Also `--regress`, `--fuzz <n> --seed <s>`, `--dump`, `--check` |
 | `npm run score` | The grade: every battle in `scripts/fixtures/benchmark.js` (the 29 recordings, fuzz battles 101–300 and mimic battles) inferred from three views - p2 from p1's screen, p1 from p2's, both from a spectator's - and the battles marked `closed` also from each player's screen with no sheet (`p2@p1/closed`, `p1@p2/closed`: in the fast and full tiers, and one such case in the quick slice), and checked against the answers it was played with: real spreads kept (with no sheet, the whole real set: nature, ability, an item or ability read off the log, and every move the log showed it choose), the result, spreads left, where the real spread ranks by usage, work. Then compared with the baseline. `--tier quick\|fast\|full\|problem` (fast: every battle from both players' views, about 10 minutes on all workstations - run it while you work; the full tier before merging; problem: the sweep's problem games and control in `problems.js`, with `--mimic-dir` and optional `--why`), `--timings <run.json>` (longest cases first; `score.sh` passes the last full run), `--hosts` with `--remote`, the cases handed out over machines from one place, each free thread taking the longest left (a machine twice as slow as the fastest the shortest); `--hosts @<file>` reads the list again as it runs, a machine that drops is asked again later with its cases back in the queue, a hung one's cases get another copy once the queue is empty (three at most), a machine whose user takes it back takes fewer, one low on memory takes none and hands back the case it began last, and one another person is logged in to takes none and hands back all it runs; `--queue <dir>` hands the cases to the shared queue's dispatcher instead (`--dispatch <dir>`, one on kosh, which `score.sh` starts): runs share one line. The cap of one new machine per waiting case takes effect when the dispatcher restarts on updated main. Older submitters still write `cancel` on disconnect. Updated ones leave the run queued (create `cancel` in the printed run directory to stop it). `--reattach runs/<id>\|background/<id>` with `--queue` streams the stored JSONL and waits for completion; `--background <units-file> --commit <sha>` runs shell commands on idle hosts and yields to score runs, `--only`, `--views`, `--merge`, `--accept`, `--budget <n>`, every search limit n times as wide, which is never a baseline, `--certify <n>`, rebuilding one case in n one Stat Point outside every kept range, `--trace`, every step of a case's search, `--census`, a run's work counted by kind and its biggest hits (with `--merge` for a saved run: look there first for work that produced nothing or a shortcut that keeps declining), and `--mimic-dir <dir>[,<dir>...]`, every game in those folders instead of the benchmark: a sweep, compared with nothing, where `--log <file>` keeps each record as it ends and a run started again goes on from it. The full tier is about 12 minutes over the workstations (2026-11-24: its slowest case, a spectator case that gives up, took 11), half its cases done in the first minute; the rest is its slowest spectator cases, whose search, when every start gives up, runs them all again four times wider, each start begun ahead on a thread left idle |
-| `npm run false` | Audit spread links on the quick slice. `--joint-samples <first>[:<count>]` samples whole teams in open-sheet views, replays rebuilt witnesses before accepting them, proves verdicts by bounded simulator search, and appends JSONL with `--out` (shard and resume supported). `--sample-report <files>` pools verdicts and prints a bound among resolved samples. `--oracle` proves short fixtures, `--audit` widens their panels, `--sheets closed` tries legal alternatives to the hidden sets from each player's view, `--fuzz <first-last>` hunts seeded battles for new fixtures, and `--rebuild` also searches dice for the original pair probes. `ENCOREABLE_VERIFY_ORACLE=1` compares the snapshot search with replay from the start. `ENCOREABLE_VERIFY_CHOICES=1` checks the choices against the full cross product and reports incomplete checks (`ENCOREABLE_VERIFY_CHOICES_LIMIT` caps trials per request). Not part of the grade |
+| `npm run false` | Audit spread links on the quick slice. `--joint-samples <first>[:<count>]` samples whole teams in open-sheet views, with a uniform component fallback after 10,000 rejected proposals. It replays rebuilt witnesses, proves verdicts by bounded simulator search, and appends JSONL with `--out` (shard and resume supported). `--sample-report <files>` pools matching audit revisions, simulator fingerprints, preview modes and verifier settings and prints a bound among resolved samples. `--oracle` proves short fixtures, `--audit` widens their panels, `--sheets closed` tries legal alternatives to the hidden sets from each player's view, `--fuzz <first-last>` hunts seeded battles for new fixtures, and `--rebuild` also searches dice for the original pair probes. After a late module load, the oracle reports the module and count, fails the run, publishes no new exclusion, and marks every later row while leaving earlier rows unmarked and valid. Fuzz resume reruns older audit revisions. `ENCOREABLE_VERIFY_ORACLE=1` compares the snapshot search with replay from the start and exits 2 for incomplete parity when no check failed. `ENCOREABLE_VERIFY_CHOICES=1` checks each side's accepted choices before Showdown commits the turn and samples compound orders through the next request (`ENCOREABLE_VERIFY_CHOICES_LIMIT` caps trials per request). Not part of the grade |
 | `npm run crawl` | Reg M-D and Reg M-C replays from Showdown's replay server into daily gzipped bundles (`--out`, default `.cache/crawl/`), and the live server's version over time. `--usage <YYYY-MM>` rewrites `usage-spreads.json` from Smogon's stats. `--usage-equipment <YYYY-MM>[,<YYYY-MM>...]` updates `usage-equipment.json`. `--pick <n> --day <date>` copies Reg M-D Bo3 games into `recordings/showdown/others-open/` for mimic battles, or with `--to <dir>` into a sweep folder (`--all-games` keeps games 2 and 3, repeated teams and short games too, `--format` reads Bo1, `--skip <dir>` leaves out games already picked). The corpus is `~/projects/encoreable-corpus/` on the Aalto home, crawled daily from the home server (`~/projects/encoreable-auto/crawl.sh`, `encoreable-crawl.timer`) |
-| `npm run mutate` | Planted bugs: one mechanical change at a time to the elimination code (`evidence`, `knowledge`, `speed`, `infer`), screened by the quick slice, then hunted on fuzz battles beyond the benchmark (`--hunt <id> --seeds a-b`). A battle that catches one the benchmark missed joins `benchmark.js`, named with it; nothing else comes out of it. Run after a batch of engine changes, across the workstations (`mutate.sh`, `hunt.sh` in the compute guide). On 2026-11-01 the quick slice caught 31% of 270; most of the rest change nothing |
+| `npm run mutate` | Planted bugs: one mechanical change at a time to the elimination code (`evidence`, `knowledge`, `speed`, `infer`), screened by the quick slice, then hunted on fuzz battles beyond the benchmark (`--hunt <id> --seeds a-b`). A battle that catches one the benchmark missed joins `benchmark.js`, named with it; nothing else comes out of it. Run after a batch of engine changes on the workstations. Generate a screen with `node scripts/local-mutate.mjs --queue-units --sample <n> --seed <s>`, submit its lines to the shared background queue with `audit.sh` on the same commit, then report it with `--merge-queue <run-dir>`. The run includes an unmutated control. Mutants count only when that control passes and the sample manifest matches. For hunts, put `node scripts/local-mutate.mjs --queue-hunt --hunt <id> --seeds <a-b>` in an audit units file. Both use a single worker slot per unit and yield to scores. On 2026-11-01 the quick slice caught 31% of 270; most of the rest change nothing |
 | `npm run extension` | Build the Chrome extension into `extension/dist/`. `--check` proves it against the Node reference in a throwaway Chrome |
 | `npm run serve`, `npm run stop` | The static client host on its own; kill the servers |
 
@@ -132,8 +135,18 @@ saved replay is always S4.
 | `.github/workflows/check.yml` | GitHub Actions on every push: `npm run check`, one score case against the baseline, the extension check |
 | `recordings/video/`, `replays/`, `runtime/`, `vendor/`, `extension/dist/`, `.cache/<command>/` | Gitignored: generated or too big. Never hand-edited |
 
-A damage star at its work cap keeps only completed focal proofs. It applies them after the
-ordinary sweep, charging visits and table writes to the key budget the sweep left unused.
+A damage star at its work cap keeps completed focal proofs, including flat values ruled out
+for an individual key group, and completed reverse scans of individual partners. It applies
+them after the ordinary sweep, focal proofs first, charging visits and table writes to the
+key budget the sweep left unused.
+
+The fuzz audit retries unresolved kept sets with the recorded choices. The rebuilt input log
+counts as a witness only when it reproduces the observed view in a fresh simulator.
+
+At a divergent switch, the order reader requires the first switch shown for a candidate slot in
+that sequence to match. It checks the replay's prior lines for both outgoing identities and sets
+aside the pair if either could be a disguise. The HP reader sets aside a divergent switch-in if
+either log could be showing a disguise.
 
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
@@ -141,6 +154,10 @@ prove a die roll. The score census tracks deferred and later-read hits by observ
 
 Spectator rebuilds reuse identical plays from a turn's snapshot. `npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.
+
+If the default open-sheet search's final rebuild stops on a turn that read the hidden party,
+and no earlier retry reproduces the log, another retry conditions HP lookahead on the chosen
+party. It uses that reading only to pick guesses.
 
 A new file goes in the row it fits. If it fits none, ask the owner first, naming the file. `.mjs`
 is a Node module. `.js` under `scripts/client/` and `extension/src/` is browser code; `.js` under
@@ -159,8 +176,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   cannot be replayed. A hidden disable can force Struggle, recorded as `move struggle`, which no
   request offered.
 - **Comparing protocol:** go through `battleLines()` in `protocol.mjs`, which normalises room
-  noise, ratings and the newer wording of the ladder. Public replays come from upstream's latest
-  simulator, not our pin.
+  noise, including player updates, and the newer wording of the ladder. Public replays come from
+  upstream's latest simulator, not our pin.
 - **Seeds and state:** seeds are strings (`sodium,…` is SodiumRNG). Never regenerate a team from a
   seed; read the packed teams from the input log's `>player` lines. `State` is not exported, so use
   `Battle.toJSON()` and `Battle.fromJSON()`.
@@ -170,8 +187,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   `stopped:` line of `npm run reconstruct`). A run that reproduced the log is proof whatever limits
   it hit on the way; most finished ones hit some, because wrong guesses get small budgets first. A
   run that did not reproduce it proves nothing about what it did not reach.
-- **Recordings and the pin:** a few recordings no longer play as they were saved under the pinned
-  simulator (regmb-23, regmb-76); `npm run score` grades the battle their input log plays now.
+- **Recordings and the pin:** `npm run replay` fails on regmb-23 because the pinned simulator
+  rejects its recorded Memento without a target. `npm run score` grades the battle its input log
+  plays now.
 - **Local server:** it rebuilds the simulator when it starts after provisioning. If
   `npm run replay` reports the servers did not come up, start `npm run serve` and wait for ports
   8000 and 8080. A server killed mid-build leaves `runtime/dist` broken, and the next start fails

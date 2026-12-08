@@ -55,21 +55,22 @@ export const ACTION_START = new Set(['move', 'cant', 'switch', 'drag', 'replace'
  *
  * A Bo3 replay says `|tier|... (Bo3)` and publishes `|showteam|` lines that a
  * plain single game never emits; a ladder game says `|rated|`, which decides
- * nothing in the battle. `|player|` repeats: a recording produced by
- * branching re-issues `>player` to update an avatar, and the server echoes one
- * more for every browser window that joins - neither is something the simulator
- * emits from a battle. Names, avatars and teams are checked directly instead.
+ * nothing in the battle. Names, avatars and teams are read directly.
  *
  * Everything substantive is still compared: `|poke|`, `|teamsize|`, `|start`,
  * the lead `|switch|` lines and `|turn|1`.
  */
-export const SOFT_PRETURN = new Set(['tier', 'rated', 'rule', 'showteam', 'teampreview', 'player']);
+export const SOFT_PRETURN = new Set(['tier', 'rated', 'rule', 'showteam', 'teampreview']);
 
 // --------------------------------------------------------------- log utilities
 
 export const identName = ident => String(ident || '').split(': ').slice(1).join(': ');
 export const identSide = ident => String(ident || '').slice(0, 2);
 const identSlot = ident => 'abc'.indexOf(String(ident || '')[2]);
+
+export const setsIllusion = (dex, ability) => /\.illusion\s*=/.test(String(dex.abilities.get(ability).onBeforeSwitchIn || ''));
+export const couldDisguise = (dex, set) => setsIllusion(dex, set.ability)
+  || (set.boxes?.ability === 'assumed' && Object.values(dex.species.get(set.species).abilities || {}).some(a => setsIllusion(dex, a)));
 
 /** Tags on a protocol line, as `{ from: 'lockedmove', spread: 'p1a,p1b', ... }`. */
 export function tagsOf(line) {
@@ -1168,11 +1169,9 @@ function choiceFor(side, plan, state, notes) {
  * Pokemon decided it: a forfeit or the timer leaves `|win|` (or `|tie`) as the
  * last line while the simulator is still waiting for choices. The room's own
  * announcement is filtered by `battleLines`; the recipe says `>forcelose`.
- * `|player|` is room noise wherever it appears - a Bo3 room re-issues it after
- * `|win|` while it waits for the next game - so it never ends a battle.
  */
 function forcedEnding(segment, sides) {
-  const lines = battleLines(segment).filter(l => !l.startsWith('|player|'));
+  const lines = battleLines(segment);
   const last = lines[lines.length - 1] || '';
   if (last === '|tie') return '>forcetie';
   const won = /^\|win\|(.*)$/.exec(last);
@@ -1386,11 +1385,9 @@ function candidates(draw, steer = null, wide = false) {
  * One rebuilt turn against the observed one, as the lines each side of the
  * comparison sees.
  *
- * `|player|` is room noise wherever it appears: a branch recording gets one more
- * every time a browser window takes a slot, mid-battle included. The rest of
- * the allowlist only makes sense before turn 1. A turn the evidence has proved
- * is compared exact, as far as it was proved: the omniscient view line for line
- * up to there, the observed one after.
+ * The pre-turn allowlist only applies before turn 1. A turn the evidence has
+ * proved is compared exact, as far as it was proved: the omniscient view line
+ * for line up to there, the observed one after.
  */
 /** Where each kind of line that shows a Pokemon's HP shows it. */
 export const HP_FIELD = { '-damage': 3, '-heal': 3, '-sethp': 3, switch: 4, drag: 4, replace: 4 };
@@ -1419,7 +1416,7 @@ export function sameButHp(a, b) {
 function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, slice) {
   const soft = (line) => {
     const kind = String(line).split('|')[1];
-    return kind === 'player' || (k === 0 && SOFT_PRETURN.has(kind));
+    return k === 0 && SOFT_PRETURN.has(kind);
   };
   const hard = lines => battleLines(lines).filter(l => !soft(l));
   let wantHard = hard(segments[k]);
@@ -5307,6 +5304,7 @@ async function reconstructOnce({
     variantsTried: complete ? null : { turn: run.diffs[0]?.turn ?? null, variants: variantsAt.get(run.diffs[0]?.turn) || [] },
     brokenProof: broken,
     ahead: readOn,
+    partyReads: run.party,
     reseeds: reseeds.map((s, i) => (s ? { turn: i, seed: s } : null)).filter(Boolean),
     report: {
       complete,

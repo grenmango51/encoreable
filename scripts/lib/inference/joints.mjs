@@ -1539,7 +1539,7 @@ function keepArmMasks(matches, offsets, lo, hi) {
 // If the room is the only constraint that varies by key, the cheapest
 // witness for each value answers every room. The widest room suffices for
 // the global and reverse projections.
-function projectSharedStar(a, fit, arms, matches, support, empty, work) {
+function projectSharedStar(a, fit, arms, matches, support, { empty, solved }, work) {
   const costs = FLAT.map(() => new Uint8Array(SPAN).fill(BUDGET + 1));
   const speedCosts = new Map();
   if (!intersectStarFlats(a, fit, arms, matches, work, (atk, spa, lo, hi, offsets) => {
@@ -1566,16 +1566,20 @@ function projectSharedStar(a, fit, arms, matches, support, empty, work) {
         if (costs[i][v] <= room) own[2 * i + (v >>> 5)] |= 1 << (v & 31);
       }
     }
-    if (own[4] | own[5]) ca.support = own;
-    else empty.push(ca);
+    if (own[4] | own[5]) {
+      ca.support = own;
+      solved.push(ca);
+    } else {
+      empty.push(ca);
+    }
   }
   return true;
 }
 
-// Record empty groups only after checking all their support. A cutoff inside
-// a group can leave its own and the reverse masks partial.
+// Record a group only after checking all its support. A cutoff inside a
+// group can leave its own and the reverse masks partial.
 function scanStarFocal(a, spokes, arms, support, work) {
-  const result = { complete: false, empty: [] };
+  const result = { complete: false, empty: [], solved: [] };
   const localFits = new Map();
   const slicedSupport = new Map();
   const sliceMemo = new Map();
@@ -1599,7 +1603,7 @@ function scanStarFocal(a, spokes, arms, support, work) {
       matches[armIndex] = match;
     }
     if (!any) {
-      if (sharedMasks) return { complete: true, empty: a.groups };
+      if (sharedMasks) return { complete: true, empty: a.groups, solved: [] };
       result.empty.push(ca);
       continue;
     }
@@ -1612,7 +1616,7 @@ function scanStarFocal(a, spokes, arms, support, work) {
     }
     if (widest) {
       const fit = fitFor(widest.local, allowed);
-      if (!projectSharedStar(a, fit, arms, matches, support, result.empty, work)) return result;
+      if (!projectSharedStar(a, fit, arms, matches, support, result, work)) return result;
       break;
     }
     if (canSlice) {
@@ -1650,45 +1654,118 @@ function scanStarFocal(a, spokes, arms, support, work) {
         keepArmMasks(matches, offsets, lo, hi);
       })) return result;
     }
-    if (!ca.support) result.empty.push(ca);
+    if (ca.support) result.solved.push(ca);
+    else result.empty.push(ca);
   }
   result.complete = true;
   return result;
 }
 
-// Publish only after the ordinary sweep, using its unspent work. Other stars
-// may have narrowed these same endpoints since the proof was read.
-export function applyStarFocalProofs(proofs, work) {
+// Charge visits and table writes to the spare key budget, even if the
+// search used all its flat work. Intersect with any cuts made in the meantime.
+function publishStarProjection(endpoint, projection, keyVisits, work) {
+  const { kn } = endpoint;
+  const newTies = FLAT.filter((stat, i) => projection.keyTies[i] && !kn.ties?.[stat]).length;
+  const projectionRows = FLAT.length * SPAN + projection.pairTies.filter(Boolean).length * SPAN * (2 * SPAN + 1);
+  const cost = keyVisits + newTies * KEYS + projectionRows;
+  if (work.keys < cost) return null;
+  work.keys -= cost;
+  return applyProjection(endpoint, projection, true);
+}
+
+// A finished group can exclude a flat value for its own keys. Even if an
+// unfinished group could use that value, it cannot complete these keys.
+// A full projection can express the same cut with a flat-pair tie.
+function publishSolvedStarGroups(kn, solved, work) {
   let removed = 0;
-  for (const { kn, groups, focal, empty, focalKeys } of proofs) {
+  for (const { keys, local, support } of solved) {
+    if (work.keys < FLAT.length) break;
+    work.keys -= FLAT.length;
+    const { words, room } = local;
+    const minima = FLAT.map((_, i) => firstValue(words[2 * i], words[2 * i + 1]));
+    for (const [i, stat] of FLAT.entries()) {
+      const at = 2 * i;
+      const max = room - minima[(i + 1) % 3] - minima[(i + 2) % 3];
+      // Avoid creating a tie for values the point budget already rules out.
+      if (!((words[at] & lowWordThrough(max) & ~support[at])
+        | (max >= 32 ? words[at + 1] & ~support[at + 1] : 0))) continue;
+      const old = kn.ties?.[stat];
+      const cost = keys.length + (old ? 0 : KEYS);
+      if (work.keys < cost) continue;
+      work.keys -= cost;
+      const tie = old || newTie();
+      if (!old) {
+        const [lo, hi] = tieWords(aliveOf(kn.dom[stat]));
+        for (let k = 0; k < KEYS; k++) {
+          tie[2 * k] = lo;
+          tie[2 * k + 1] = hi;
+        }
+        (kn.ties ||= {})[stat] = tie;
+      }
+      for (const key of keys) {
+        if (!kn.keys[key]) continue;
+        const lo = (tie[2 * key] & support[at]) >>> 0;
+        const hi = tie[2 * key + 1] & support[at + 1];
+        if (tie[2 * key] === lo && tie[2 * key + 1] === hi) continue;
+        tie[2 * key] = lo;
+        tie[2 * key + 1] = hi;
+        removed++;
+      }
+    }
+  }
+  return removed;
+}
+
+// Publish only after the ordinary sweep, using its unspent work. Give all
+// focal proofs their usual budget before publishing completed partner proofs.
+export function applyStarProofs(proofs, work) {
+  let removed = 0;
+  const pendingGroups = [];
+  for (const { a, focal, empty, focalKeys, solved } of proofs) {
     const before = removed;
     if (focal) {
-      const newTies = FLAT.filter((stat, i) => focal.keyTies[i] && !kn.ties?.[stat]).length;
-      // The flat search is over. Charge the remaining visits and table
-      // writes to the spare key budget, even if the search used all its flats.
-      const projectionRows = FLAT.length * SPAN + focal.pairTies.filter(Boolean).length * SPAN * (2 * SPAN + 1);
-      const publicationCost = focalKeys + newTies * KEYS + projectionRows;
-      if (work.keys >= publicationCost) {
-        work.keys -= publicationCost;
-        removed += applyProjection({ kn, groups }, focal, true);
-        if (removed > before) count('joint stars capped with focal cuts');
+      const cut = publishStarProjection(a, focal, focalKeys, work);
+      if (cut !== null) {
+        removed += cut;
+        if (cut) count('joint stars capped with focal cuts');
         continue;
       }
       count('joint star focal projection declined after a cap');
     }
+    if (solved.length) pendingGroups.push([a.kn, solved]);
     // Only groups whose completed scan proved them empty can cut here.
     for (const { keys } of empty) {
       if (work.keys < keys.length) break;
       work.keys -= keys.length;
       for (const k of keys) {
-        removed += kn.keys[k];
-        kn.keys[k] = 0;
+        removed += a.kn.keys[k];
+        a.kn.keys[k] = 0;
       }
     }
     if (removed > before) count('joint stars capped with focal cuts');
   }
   count('joint star deferred focal cuts', removed);
-  return removed;
+  let groupCuts = 0;
+  for (const [kn, solved] of pendingGroups) {
+    groupCuts += publishSolvedStarGroups(kn, solved, work);
+  }
+  count('joint star deferred group cuts', groupCuts);
+  let partnerCuts = 0;
+  for (const { projections, dropKeys } of proofs) {
+    for (const [endpoint, projection, keyVisits] of projections) {
+      partnerCuts += publishStarProjection(endpoint, projection, keyVisits, work) ?? 0;
+    }
+    for (const [partner, keys] of dropKeys) {
+      if (work.keys < keys.length) continue;
+      work.keys -= keys.length;
+      for (const k of keys) {
+        partnerCuts += partner.keys[k];
+        partner.keys[k] = 0;
+      }
+    }
+  }
+  count('joint star deferred partner cuts', partnerCuts);
+  return removed + groupCuts + partnerCuts;
 }
 
 export function applyStar(kn, spokes, work, proofs) {
@@ -1700,29 +1777,31 @@ export function applyStar(kn, spokes, work, proofs) {
   const focalKeys = keysBefore - work.keys;
   const arms = [];
   for (const spoke of spokes) {
+    const partnerStart = work.keys;
     const arm = starArm(a, spoke, work);
     if (!arm) return 0;
+    arm.keyVisits = partnerStart - work.keys;
     arms.push(arm);
   }
 
   const support = new Uint32Array(projectionSize);
-  const { complete, empty } = scanStarFocal(a, spokes, arms, support, work);
+  const { complete, empty, solved } = scanStarFocal(a, spokes, arms, support, work);
+  const projections = [];
+  const dropKeys = [];
   let focal;
-  const deferFocal = () => {
-    if (focal || empty.length) proofs.push({ kn, groups: focal ? a.groups : [], focal, empty, focalKeys });
+  const deferProofs = () => {
+    if (focal || empty.length || solved.length) proofs.push({ a, focal, empty, focalKeys, solved, projections, dropKeys });
     return 0;
   };
   if (complete) {
     work.phase = 'focal projection';
     focal = projectionOf(a, support, work);
   }
-  if (!focal) return deferFocal();
+  if (!focal) return deferProofs();
   // The focal projection has considered every arm. Partner projections
-  // additionally need a complete reverse scan before any of them can cut.
-  const projections = [];
-  const dropKeys = [];
+  // additionally need a complete reverse scan of their own arm.
   for (const arm of arms) {
-    if (!projectStarArm(arm, work)) return deferFocal();
+    if (!projectStarArm(arm, work)) return deferProofs();
     if (arm.keyOnly) {
       const options = arm.options.get(null);
       if (options) {
@@ -1733,8 +1812,8 @@ export function applyStar(kn, spokes, work, proofs) {
     } else {
       work.phase = 'partner projection';
       const projection = projectEndpoint(arm.b, work);
-      if (!projection) return deferFocal();
-      projections.push([arm.b, projection]);
+      if (!projection) return deferProofs();
+      projections.push([arm.b, projection, arm.keyVisits]);
     }
   }
   let cut = applyProjection(a, focal);
@@ -1793,8 +1872,8 @@ function applyStars(neighbors, throughFor) {
   }
   count('joint star keys visited', MAX_STAR_KEYS - work.keys);
   const { keys } = work;
-  removed += applyStarFocalProofs(proofs, work);
-  count('joint star focal projection key work', keys - work.keys);
+  removed += applyStarProofs(proofs, work);
+  count('joint star deferred projection key work', keys - work.keys);
   count('joint star class work', MAX_STAR_CLASSES - work.classes);
   count('joint star flat work', MAX_STAR_FLAT_WORK - work.flat);
   count('joint star cuts', removed);
