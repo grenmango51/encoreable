@@ -12,9 +12,16 @@ import {
 } from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
+import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
 import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
-import { FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge, keyOf, newTie, tieHas } from './lib/inference/knowledge.mjs';
+import {
+  FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge,
+  keyOf, newTie, pinKnowledge, tieHas, unpackKnowledge,
+} from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
+import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
+import { usageSpreads } from './lib/mimic.mjs';
+import { battleDateOf, chosenMovesMissing, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import {
   applyJointChoice, channelLines, CHOICE_COMMANDS, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
   replayWithLoadCheck, simulatorLoadCount, startSimulatorAudit, verifyChoiceWindow, verifySideChoices, withInjectedSimulatorLoad,
@@ -32,13 +39,15 @@ const configPath = path.join(RUNTIME_DIR, 'config', 'config.js');
 const QUEUE = 'runtime/sim/battle-queue.ts';
 const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
 const require = createRequire(import.meta.url);
-const { Battle, BattleStream, Side, Teams } = require('pokemon-showdown');
+const { Battle, BattleStream, Side, Teams, TeamValidator } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 // The server copy has its own Dex. Load it before watching the oracle's simulator.
 const { Dex: runtimeDex } = require(path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js'));
 const format = runtimeDex.formats.get('gen9championsvgc2026regmd');
 assert.ok(format.exists, 'Format gen9championsvgc2026regmd not found in the simulator.');
 const championsDex = runtimeDex.forFormat(format);
+const { BATTLES, gradeBattleDate } = require('./fixtures/benchmark.js');
+const itemGains = require('./fixtures/item-gains.js');
 const { simulatorFingerprint, previewMode } = startSimulatorAudit();
 
 // Dice and target reads index even the raw lines that battleLines drops.
@@ -683,11 +692,377 @@ async function checkUnshownMoveCategory(dex, formatid) {
   console.log('PASS: an ally hit with an unshown move category keeps the real spread.');
 }
 
+// Both battles display Pelipper in the lead slot. The real switch-out races
+// with Zoroark's Speed, while the rebuild sent in Pelipper itself.
+async function checkDisguisedLeadSwitchOrder(formatid) {
+  const member = (species, ability, evs = {}) =>
+    ({ species, ability, moves: ['Protect'], nature: 'Serious', evs, gender: 'M', level: 50 });
+  const pelipper = member('Pelipper', 'Keen Eye');
+  const gyarados = member('Gyarados', 'Moxie', { spe: 5 });
+  const raichu = member('Raichu', 'Static');
+  const gengar = member('Gengar', 'Cursed Body');
+  const p1 = [pelipper, member('Zoroark-Hisui', 'Illusion'), member('Arcanine', 'Flash Fire'),
+    member('Umbreon', 'Inner Focus'), raichu, gengar];
+  const p2 = [gyarados, member('Snorlax', 'Immunity'), gengar, raichu,
+    member('Dragonite', 'Inner Focus'), member('Torkoal', 'Shell Armor')];
+  const input = choice => [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    `>player p1 ${JSON.stringify({ name: 'One', team: Teams.pack(p1) })}`,
+    `>player p2 ${JSON.stringify({ name: 'Two', team: Teams.pack(p2) })}`,
+    `>p1 team ${choice}`, '>p2 team 1234',
+    '>p1 switch 3, move 1', '>p2 switch 3, move 1',
+  ];
+  const play = async (choice, lead, disguise) => {
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+    try {
+      const inputLog = input(choice);
+      await stream.write(inputLog.slice(0, -2).join('\n'));
+      assert.equal(stream.battle.p1.active[0].species.name, lead);
+      assert.equal(stream.battle.p1.active[0].illusion?.name, disguise);
+      await stream.write(inputLog.slice(-2).join('\n'));
+      const lines = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [0])[0]);
+      return { inputLog, lines };
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+  };
+  const { lines: observed } = await play('2351', 'Zoroark-Hisui', 'Pelipper');
+  const { inputLog, lines: rebuilt } = await play('1354', 'Pelipper');
+  const switchAt = observed.findIndex(line => line.startsWith('|switch|p1a: Raichu|'));
+  assert(switchAt > 0);
+  assert.deepEqual(rebuilt.slice(0, switchAt), observed.slice(0, switchAt));
+  assert.equal(rebuilt[switchAt], observed[switchAt + 1]);
+  assert.equal(rebuilt[switchAt + 1], observed[switchAt]);
+  assert.match(rebuilt[switchAt], /^\|switch\|p2a: Gengar\|/);
+
+  const possible = freshKnowledge(pelipper, false);
+  const knowledge = new Map([['p1:0', possible], ['p2:0', freshKnowledge(gyarados, true)]]);
+  const pass = await evidencePass({ inputLog, observed, channel: 0, knowledge, cache: new Map(), record: true });
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p1:0');
+  intersectKnowledge(possible, keys, flat, ties);
+  assert(containsSpread(possible, pelipper.evs), "the disguised lead's switch removed Pelipper's real Speed");
+  console.log("PASS: an ambiguous lead's switch order keeps the real Speed.");
+}
+
+async function checkItemTransfers(dex, formatid) {
+  const member = (species, ability, item = '', moves = ['Protect']) => ({ species, ability, item, moves, level: 50 });
+  const bench = [member('Raichu', 'Static'), member('Gengar', 'Cursed Body'),
+    member('Torkoal', 'Shell Armor'), member('Pelipper', 'Keen Eye')];
+  const foes = [
+    member('Dusknoir', 'Frisk', 'Leftovers', ['Leer']),
+    member('Snorlax', 'Immunity', 'Black Glasses', ['Amnesia']),
+    ...bench,
+  ];
+  const play = async item => {
+    const teams = [
+      [member('Meowscarada', 'Overgrow', item, ['Thief', 'Protect', 'Fling']),
+        member('Delphox', 'Magician', '', ['Psychic', 'Protect']), ...bench],
+      foes,
+    ];
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+    try {
+      await stream.write([
+        `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+        ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: `Player ${i + 1}`, team: Teams.pack(team) })}`),
+        '>p1 team 1234', '>p2 team 1234',
+        item ? '>p1 move 3 1, move 2' : '>p1 move 2, move 2', '>p2 move 1, move 1',
+        '>p1 move 1 1, move 1 2', '>p2 move 1, move 1',
+      ].join('\n'));
+      return battleLines(extractChannelMessages(stream.battle.log.join('\n'), [0])[0]);
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+  };
+  const log = await play('');
+  const thief = log.findIndex(l => l.startsWith('|-item|p1a: Meowscarada|Leftovers|[from] move: Thief'));
+  assert(thief > 0 && log[thief - 1].startsWith('|-enditem|p2a: Dusknoir|Leftovers|[silent]'));
+  assert(log.some(l => l.startsWith('|-item|p1b: Delphox|Black Glasses|[from] ability: Magician')));
+  const [unrevealed] = setsFromLog(log.slice(0, log.indexOf('|turn|2')), 'p1', formatid, { channel: 2 }).sets;
+  const snapshot = closedUsageFor(formatid, '2026-12-07', `${formatid}bo3`);
+  assert.equal(unrevealed.boxes.item, 'assumed');
+  assert(!withinUsageCut(snapshot, dex, unrevealed, 'item', ''));
+  for (const recipient of setsFromLog(log, 'p1', formatid, { channel: 2 }).sets.slice(0, 2)) {
+    assert.equal(recipient.boxes.item, 'read');
+    assert.equal(recipient.item, '');
+    assert(withinUsageCut(snapshot, dex, recipient, 'item', ''));
+  }
+  const donors = setsFromLog(log, 'p2', formatid).sets;
+  assert.deepEqual(donors.slice(0, 2).map(set => [set.item, set.boxes.item]),
+    [['Leftovers', 'read'], ['Black Glasses', 'read']]);
+  const afterFling = await play('Wide Lens');
+  assert(afterFling.some(l => l.startsWith('|-item|p1a: Meowscarada|Leftovers|[from] move: Thief')));
+  const [spent] = setsFromLog(afterFling, 'p1', formatid).sets;
+  assert.equal(spent.item, 'Wide Lens');
+  assert.equal(spent.boxes.item, 'read');
+  console.log('PASS: simulator item transfers reveal empty recipients and preserve the original donor and spent items.');
+}
+
+async function checkItemGains(Dex) {
+  const { formatid, pickup, pickpocket, illusionReturn } = itemGains;
+  const play = async ({ teams, choices }) => {
+    for (const team of teams) assert.equal(TeamValidator.get(formatid).validateTeam(structuredClone(team)), null);
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+    try {
+      await stream.write([
+        `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+        ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: `Player ${i + 1}`, team: Teams.pack(team) })}`),
+        '>p1 team 1234', '>p2 team 1234', ...choices,
+      ].join('\n'));
+      return battleLines(extractChannelMessages(stream.battle.log.join('\n'), [0])[0]);
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+  };
+  const pickupLog = await play(pickup);
+  assert(pickupLog.includes('|-item|p1a: Dedenne|Wide Lens|[from] ability: Pickup'));
+  const pickpocketLog = await play(pickpocket);
+  const gain = pickpocketLog.indexOf('|-item|p1a: Grimmsnarl|Air Balloon|[from] ability: Pickpocket|[of] p2a: Incineroar');
+  assert(gain >= 2 && pickpocketLog[gain - 2] === '|-item|p1a: Grimmsnarl|Air Balloon');
+  const loss = pickpocketLog.findIndex(l => l.startsWith('|-enditem|p1a: Grimmsnarl|Air Balloon'));
+  assert(loss > gain);
+  const dex = Dex.forFormat(formatid);
+  const snapshot = closedUsageFor(formatid, '2026-12-07');
+  for (const log of [pickupLog, pickpocketLog.slice(0, gain + 1), pickpocketLog]) {
+    const [set] = setsFromLog(log, 'p1', formatid, { channel: 2 }).sets;
+    const real = log === pickupLog ? pickup.teams[0][0] : pickpocket.teams[0][0];
+    assert.equal(set.item, '');
+    assert.equal(set.boxes.item, 'read');
+    assert(!outsideUsageFields(snapshot, dex, set, real).includes('item'));
+    // The equipment read on the same fixtures at 229ca81.
+    const legacyItem = log === pickupLog ? ['', 'assumed'] : ['Air Balloon', 'read'];
+    for (const [viewFormat, channel] of [[formatid, 0], ['gen9vgc2025regi', 2]]) {
+      const [legacy] = setsFromLog(log, 'p1', viewFormat, { channel }).sets;
+      assert.deepEqual([legacy.item, legacy.boxes.item], legacyItem);
+    }
+  }
+  const [dedenneWithoutGain] = setsFromLog(pickupLog.slice(0, pickupLog.indexOf('|turn|1')), 'p1', formatid, { channel: 2 }).sets;
+  assert(outsideUsageFields(snapshot, dex, dedenneWithoutGain, pickup.teams[0][0]).includes('item'));
+  const [donor] = setsFromLog(pickpocketLog, 'p2', formatid).sets;
+  assert.equal(donor.item, 'Air Balloon');
+  assert.equal(donor.boxes.item, 'read');
+  console.log('PASS: donorless and early-announced item gains preserve starting equipment in the closed grade through a later loss.');
+  console.log('PASS: the same transfers preserve the base spectator and non-Champions equipment reads.');
+
+  const returned = await play(illusionReturn);
+  const flung = returned.findIndex(line => line.startsWith('|-enditem|p1a: Meowscarada|Wide Lens'));
+  const sentOut = returned.findLastIndex(line => line.startsWith('|switch|p1a: Meowscarada|'));
+  const hit = returned.findLastIndex(line => line.startsWith('|-damage|p1a: Meowscarada|'));
+  const thief = returned.findIndex(line => line.startsWith('|-item|p1a: Meowscarada|Leftovers|[from] move: Thief'));
+  assert(flung > 0 && flung < sentOut && sentOut < hit && hit < thief);
+  const read = lines => setsFromLog(lines, 'p1', formatid, { channel: 2 }).sets;
+  const before = read(returned.slice(0, sentOut));
+  assert.deepEqual(before[0].boxes.assumedItems, ['Wide Lens']);
+  assert.deepEqual(before[3].boxes.assumedItems, ['Wide Lens']);
+  const [after] = read(returned);
+  assert.equal(after.boxes.item, 'assumed');
+  assert.equal(after.item, 'Wide Lens');
+  assert(after.boxes.assumedItems.includes('Wide Lens'));
+  console.log('PASS: a switch after an ambiguous item loss preserves the starting item as a candidate through a later settled gain.');
+}
+
+function checkIllusionItems(dex, formatid) {
+  const log = [
+    '|poke|p2|Zoroark, L50|', '|poke|p2|Scizor, L50|', '|poke|p2|Persian-Alola, L50|', '|poke|p2|Incineroar, L50|',
+    '|switch|p1a: Dusknoir|Dusknoir, L50|100/100',
+    '|switch|p2a: Scizor|Scizor, L50|100/100',
+    '|-item|p2a: Scizor|Air Balloon',
+    '|switch|p2a: Persian|Persian-Alola, L50|100/100',
+    '|-item|p2a: Persian|Wide Lens|[from] move: Thief|[of] p1a: Dusknoir',
+    '|switch|p2a: Incineroar|Incineroar, L50|94/100',
+    '|-heal|p2a: Incineroar|100/100|[from] item: Leftovers',
+  ];
+  const { sets } = setsFromLog(log, 'p2', formatid, { channel: 1 });
+  const items = ['Air Balloon', '', 'Leftovers'];
+  assert.deepEqual(sets.map(set => set.boxes.assumedItems), [items, ...items.map(item => [item])]);
+  const snapshot = { items: Object.fromEntries(sets.map(set => [set.species, {}])) };
+  for (const set of sets) {
+    assert.equal(set.boxes.item, 'assumed');
+    for (const item of set.boxes.assumedItems) assert(withinUsageCut(snapshot, dex, set, 'item', item));
+    assert(!withinUsageCut(snapshot, dex, set, 'item', 'Wide Lens'));
+  }
+  const [unmasked] = setsFromLog([...log, '|replace|p2a: Zoroark|Zoroark, L50|100/100'], 'p2', formatid, { channel: 1 }).sets;
+  assert.equal(unmasked.item, 'Leftovers');
+  assert.equal(unmasked.boxes.item, 'read');
+  assert.equal(unmasked.boxes.assumedItems, undefined);
+  console.log('PASS: every ambiguous starting item, including an empty slot, stays eligible for each possible Illusion origin.');
+
+  const real = { species: 'Zoroark', moves: ['Protect', 'Nasty Plot'] };
+  const chosen = [...log, '|move|p2a: Incineroar|Nasty Plot|p2a: Incineroar',
+    '|replace|p2a: Zoroark|Zoroark, L50|100/100'];
+  assert.deepEqual(chosenMovesMissing(chosen, 'p2', real, { moves: [] }, dex), ['Nasty Plot']);
+  assert.deepEqual(chosenMovesMissing(chosen, 'p2', real, { moves: ['Nasty Plot'] }, dex), []);
+}
+
+function checkBestOfUsageCut() {
+  const format = 'gen9championsvgc2026regmc';
+  const dex = TeamValidator.get(format).dex;
+  const gholdengo = { species: 'Gholdengo', item: 'Iron Ball', ability: 'Good as Gold', nature: 'Serious', moves: ['Nasty Plot'] };
+  const partner = { species: 'Scizor', ability: 'Technician', nature: 'Serious', moves: ['Protect'] };
+  const known = [true, false];
+  const observed = [];
+  const closed = {
+    formatid: format, channel: 1, battleDate: '2026-12-07', known, observed,
+    sets: [[partner], [{ ...gholdengo, item: '', boxes: { item: 'assumed', ability: 'read' } }]],
+  };
+  const open = { ...closed, sets: [[partner], [gholdengo]] };
+  const build = (source, speed) => {
+    const kn = freshKnowledge(gholdengo, false, false, dex);
+    if (speed !== undefined) pinKnowledge(kn, { hp: 32, atk: 2, def: 0, spa: 0, spd: 0, spe: speed });
+    const id = 'p2:0';
+    const record = inferenceRecord({
+      complete: true, rounds: 1, pokemon: [{ id, species: gholdengo.species }], knowledge: new Map([[id, kn]]),
+      events: [], checks: [],
+    }, ['p2'], null, source);
+    // Combination reads saved recordings, including the serialized boxes.
+    return JSON.parse(JSON.stringify(record));
+  };
+  const own = {
+    format, p1: 'Player 1', p2: 'Player 2', complete: true,
+    bestOf: { of: 3, game: 1, set: 'battle-bestof3-test', sheets: [Teams.pack([partner]), Teams.pack([gholdengo])] },
+    inference: build(open),
+  };
+  const cut = build(closed, 27);
+  const sibling = { ...own, bestOf: { ...own.bestOf, game: 2 }, inference: cut };
+  const real = { hp: 32, atk: 2, def: 0, spa: 0, spd: 0, spe: 32 };
+  const keepsReal = result => containsSpread(unpackKnowledge(result.inference.pokemon[0].knowledge), real, 'Serious');
+  const combined = combineGames(own, [sibling]);
+  assert.equal(combined.combined.length, 0, 'a closed sibling excluded the published Iron Ball');
+  assert(keepsReal(combined));
+  assert.match(combined.skipped[0].reason, /2026-11.*usage cut excludes equipment/);
+  assert(!cut.equipmentCut.teams[1][0].items.includes('ironball'));
+  const revealed = { ...closed, sets: [[partner], [{ ...gholdengo, boxes: { item: 'read', ability: 'read' } }]] };
+  const spectator = { ...closed, channel: 0 };
+  const undated = { ...closed, battleDate: null };
+  for (const source of [closed, spectator, undated]) {
+    const legacy = build(source, 27);
+    delete legacy.equipmentCut;
+    const result = combineGames(own, [{ ...sibling, inference: legacy }]);
+    assert.equal(result.combined.length, 0, 'a legacy closed sibling has unknown cut status');
+    assert(keepsReal(result));
+  }
+  for (const source of [open, revealed, spectator, undated]) {
+    const allowed = combineGames(own, [{ ...sibling, inference: build(source, 32) }]);
+    assert.equal(allowed.combined.length, 1);
+    assert(keepsReal(allowed));
+  }
+  for (const source of [open, spectator, undated]) assert.equal(build(source).equipmentCut, null);
+  const legacyOpen = build(open, 32);
+  delete legacyOpen.equipmentCut;
+  assert.equal(combineGames(own, [{ ...sibling, inference: legacyOpen }]).combined.length, 1);
+  delete legacyOpen.source;
+  const preCut = combineGames(own, [{ ...sibling, inference: legacyOpen }]);
+  assert.equal(preCut.combined.length, 1, 'recordings saved before source metadata predate the usage cut');
+  assert(keepsReal(preCut));
+  console.log('PASS: best-of-three combination preserves the published set when a closed sibling excludes its equipment.');
+}
+
+async function checkClosedUsage(dex) {
+  const assumed = { species: 'Gholdengo', boxes: { item: 'assumed' } };
+  const usage = { items: { Gholdengo: { choicespecs: 0.01, choicescarf: 0.009 } } };
+  assert.equal(closedUsageFor(format.id), undefined);
+  assert.equal(closedUsageFor(format.id, '2026-02-31'), undefined);
+  assert.equal(closedUsageFor(format.id, '2026-12-01-invalid'), undefined);
+  assert.equal(closedUsageFor(format.id, '2026-03-31'), undefined);
+  assert.equal(closedUsageFor('gen9ou', '2026-12-01'), undefined);
+  assert.equal(closedUsageFor('gen9championsvgc2026regmc', '2026-10-04')?.month, '2026-09');
+  assert.equal(closedUsageFor(format.id, '2026-11-30')?.month, '2026-10');
+  for (const id of ['fuzz:9999', 'mimic:gen9championsvgc2026regmdbo3-9999999999']) {
+    assert(!BATTLES.some(battle => battle.id === id));
+    assert.equal(closedUsageFor(format.id, gradeBattleDate(id))?.month, '2026-11');
+  }
+  assert(withinUsageCut(usage, dex, assumed, 'item', 'Choice Specs'));
+  assert(!withinUsageCut(usage, dex, assumed, 'item', 'Choice Scarf'));
+  assert(withinUsageCut(usage, dex, { ...assumed, boxes: { item: 'read' } }, 'item', 'Choice Scarf'));
+  assert.deepEqual(outsideUsageFields(usage, dex, assumed, { item: 'Choice Scarf' }), ['item']);
+  assert.deepEqual(outsideUsageFields(usage, dex, { ...assumed, boxes: { item: 'read' } }, { item: 'Choice Scarf' }), []);
+  assert(withinUsageCut(usage, dex, { ...assumed, species: 'Regidrago' }, 'item', 'Choice Scarf'));
+  const fallback = closedUsageFor(format.id, '2026-12-01');
+  assert.equal(fallback?.month, '2026-11');
+  assert(fallback?.formatFallback);
+  assert(withinUsageCut(fallback, dex, assumed, 'item', 'Choice Specs'));
+  assert(!withinUsageCut(fallback, dex, assumed, 'item', 'Oran Berry'));
+  const beforeAbility = {
+    ...fallback, format: `${format.id}@@@-Good as Gold`, abilities: { Gholdengo: {} },
+  };
+  assert(withinUsageCut(beforeAbility, dex, { ...assumed, boxes: { ability: 'assumed' } }, 'ability', 'Good as Gold'));
+  const unknownFormat = closedUsageFor(format.id, '2026-05-01');
+  assert.equal(unknownFormat?.format, 'gen9championsvgc2026regma');
+  assert.equal(runtimeDex.formats.get(unknownFormat.format).exists, false);
+  const withUnknownLegality = { ...unknownFormat, items: usage.items };
+  assert(withinUsageCut(withUnknownLegality, dex, assumed, 'item', 'Choice Scarf'));
+  console.log('PASS: closed usage respects the cutoff, log evidence, date, and source format legality.');
+
+  const snapshot = closedUsageFor(format.id, '2026-12-01', 'gen9championsvgc2026regmdbo3');
+  const log = [
+    '|poke|p1|Gholdengo, L50|', '|poke|p2|Rotom-Wash, L50|',
+    '|switch|p1a: Gholdengo|Gholdengo, L50|100/100', '|switch|p2a: Rotom|Rotom-Wash, L50|100/100',
+    '|turn|1', '|move|p2a: Rotom|Protect|p2a: Rotom', '|turn|2',
+  ];
+  const transfer = [
+    '|move|p1a: Gholdengo|Trick|p2a: Rotom',
+    '|-activate|p1a: Gholdengo|move: Trick|[of] p2a: Rotom',
+    '|-item|p2a: Rotom|Sitrus Berry|[from] move: Trick',
+    '|-enditem|p1a: Gholdengo|Sitrus Berry|[silent]|[from] move: Trick',
+  ];
+  const [unrevealed] = setsFromLog(log, 'p2', format.id).sets;
+  assert.equal(unrevealed.boxes.item, 'assumed');
+  assert(!withinUsageCut(snapshot, dex, unrevealed, 'item', ''));
+  const switcheroo = transfer.map(line => line.replace('|Trick|', '|Switcheroo|').replace('[from] move: Trick', '[from] move: Switcheroo'));
+  for (const lines of [transfer, switcheroo]) {
+    const [revealed] = setsFromLog([...log, ...lines], 'p2', format.id, { channel: 1 }).sets;
+    assert.equal(revealed.boxes.item, 'read');
+    assert.equal(revealed.item, '');
+    assert(withinUsageCut(snapshot, dex, revealed, 'item', ''));
+  }
+  const spent = '|-enditem|p2a: Rotom|Lum Berry|[eat]';
+  const [consumed] = setsFromLog([...log, spent, ...transfer], 'p2', format.id).sets;
+  assert.equal(consumed.item, 'Lum Berry');
+  assert.equal(consumed.boxes.item, 'read');
+  assert.equal(battleDateOf(log), null);
+  console.log('PASS: a late one-way item swap preserves a revealed empty starting slot through the cutoff.');
+
+  const tmp = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-battle-date-'));
+  try {
+    const replay = path.join(tmp, 'replay.json');
+    fs.writeFileSync(replay, JSON.stringify({
+      log: '|tier|[Gen 9 Champions] VGC 2026 Reg M-D', uploadtime: 1796601600,
+    }));
+    assert.equal(loadSource(replay).battleDate, null);
+    const rebuilt = path.join(tmp, 'reconstructed.log.json');
+    const data = { reconstructed: true, log: ['|t:|1796601600'], timestamp: '2026-12-07T00:00:00.000Z' };
+    fs.writeFileSync(rebuilt, JSON.stringify(data));
+    assert.equal(loadSource(rebuilt).battleDate, null);
+    fs.writeFileSync(rebuilt, JSON.stringify({ ...data, battleDate: '2026-10-04' }));
+    assert.equal(loadSource(rebuilt).battleDate, '2026-10-04');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('PASS: upload and reconstruction timestamps cannot date an undated replay.');
+
+  const spreadPrior = usageSpreads();
+  assert.equal(createHash('sha256').update(JSON.stringify(spreadPrior)).digest('hex').slice(0, 16), '52468dff24156b2b');
+  const [rotom] = usualSpreads(spreadPrior.spreads, dex, { species: 'Rotom-Wash', nature: 'Modest' });
+  assert.deepEqual(rotom.evs, { hp: 32, atk: 0, def: 0, spa: 12, spd: 22, spe: 0 });
+  console.log('PASS: the production spread prior uses the original Modest Rotom-Wash start.');
+  await checkItemTransfers(dex, format.id);
+  await checkItemGains(runtimeDex);
+  checkIllusionItems(dex, format.id);
+  checkBestOfUsageCut();
+}
+
 checkReseatingMoves('', runtimeDex);
 checkReseatingMoves(path.join('mods', format.mod), championsDex);
 console.log('PASS: loopback configuration and format verification successful.');
 checkStarCutoffs();
 await checkUnshownMoveCategory(championsDex, format.id);
+await checkDisguisedLeadSwitchOrder(format.id);
+await checkClosedUsage(championsDex);
 checkOracleCheckpointKey();
 console.log('PASS: oracle checkpoint keys depend on snapshot values and preserve distinct states.');
 checkOracleRestore();
