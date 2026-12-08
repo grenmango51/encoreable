@@ -301,11 +301,12 @@ const MAX_FLAT_PROFILES = 8_192;
 const MAX_FLAT_PAIRS = 600_000;
 const MAX_CROSS_TESTS = 600_000;
 // All focal Pokémon in one sweep share this smaller work budget.
-const MAX_STAR_CLASSES = 30_000;
-const MAX_STAR_KEYS = 140_000;
-const MAX_STAR_FLAT_WORK = 240_000;
-const MAX_STAR_SPEED_TESTS = 100_000;
-const MAX_STAR_PLANES = 256; // Per star. Each memo entry holds two planes.
+const MAX_STAR_CLASSES = 1_920_000;
+const MAX_STAR_KEYS = 8_960_000;
+const MAX_STAR_FLAT_WORK = 15_360_000;
+const MAX_STAR_SPEED_TESTS = 6_400_000;
+const MAX_STAR_PROFILES = 524_288;
+const MAX_STAR_PLANES = 1_200; // Per star. Each memo entry holds two planes.
 const fields = [...FLAT, 'hp', 'def', 'spd'];
 const fieldIndex = Object.fromEntries(fields.map((s, i) => [s, i]));
 const keyFields = [KEY_HP, KEY_DEF, KEY_SPD];
@@ -1840,7 +1841,7 @@ function couplesFocalFields({ outgoing, incoming, rules, through }) {
 function applyStars(neighbors, throughFor) {
   const work = {
     star: true, keys: MAX_STAR_KEYS, classes: MAX_STAR_CLASSES, flat: MAX_STAR_FLAT_WORK,
-    'speed tests': MAX_STAR_SPEED_TESTS, profiles: MAX_FLAT_PROFILES,
+    'speed tests': MAX_STAR_SPEED_TESTS, profiles: MAX_STAR_PROFILES,
   };
   const proofs = [];
   let removed = 0;

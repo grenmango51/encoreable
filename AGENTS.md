@@ -142,6 +142,8 @@ key budget the sweep left unused.
 
 The fuzz audit retries unresolved kept sets with the recorded choices. The rebuilt input log
 counts as a witness only when it reproduces the observed view in a fresh simulator.
+The oracle checks the immutable lines after a mutable log entry under both possible offsets
+when the simulator could remove that entry.
 
 At a divergent switch, the order reader requires the first switch shown for a candidate slot in
 that sequence to match. It checks the replay's prior lines for both outgoing identities and sets
