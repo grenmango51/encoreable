@@ -140,6 +140,10 @@ for an individual key group, and completed reverse scans of individual partners.
 them after the ordinary sweep, focal proofs first, charging visits and table writes to the
 key budget the sweep left unused.
 
+After an open-sheet rebuild, a bounded projection joins damage and Speed between two Pokémon
+with damage rows that read the same stat of a third. The projection uses one shared stat value
+for both rows and intersects only completed support.
+
 The fuzz audit retries unresolved kept sets with the recorded choices. The rebuilt input log
 counts as a witness only when it reproduces the observed view in a fresh simulator.
 The oracle checks the immutable lines after a mutable log entry under both possible offsets

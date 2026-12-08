@@ -14,7 +14,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { clearCensus, takeCensus } from './lib/inference/census.mjs';
 import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
-import { applyStar, applyStarProofs, indexJoints } from './lib/inference/joints.mjs';
+import { applyStar, applyStarProofs, indexJoints, projectSharedAttacks } from './lib/inference/joints.mjs';
 import {
   FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge,
   keyOf, newTie, pinKnowledge, tieHas, unpackKnowledge,
@@ -737,6 +737,42 @@ function checkStarCutoffs() {
     }
   }
   console.log('PASS: complete damage stars preserve their key budget and cutoff results preserve all full-scan keys.');
+}
+
+{
+  const a = 'p1:0', b = 'p2:0', c = 'p2:1';
+  const zero = keyOf(0, 0, 0), one = keyOf(1, 0, 0);
+  const knowledge = () => {
+    const map = new Map([a, b, c].map(id => [id, freshKnowledge({}, false)]));
+    for (const [id, kn] of map) {
+      kn.keys.fill(0);
+      kn.keys[zero] = kn.keys[one] = 1;
+      for (const stat of FLAT) kn.dom[stat].fill(0);
+      kn.dom.atk.set([1, 1], id === c ? 31 : 0);
+      kn.dom.spa[0] = 1;
+      kn.dom.spe.set([1, 1]);
+    }
+    const partner = map.get(b);
+    partner.ties.spe = newTie();
+    partner.ties.spe[2 * zero] = 1;
+    partner.ties.spe[2 * one] = 2;
+    return map;
+  };
+  const speeds = Array.from({ length: SPAN }, (_, sp) => sp);
+  const orders = [{ fast: b, slow: a, tf: speeds, ts: speeds }];
+  const direct = { attacker: a, defender: b, stat: 'atk', rows: [[zero, 1, 0], [one, 2, 0]] };
+  const toA = { attacker: c, defender: a, stat: 'atk', rows: [[zero, 2 ** 31, 0], [one, 0, 1]] };
+  const toB = { ...toA, defender: b };
+  const linked = knowledge();
+  assert.deepEqual([...projectSharedAttacks(linked, [direct, toA, toB], orders)], [a]);
+  assert.ok(containsSpread(linked.get(a), { hp: 0, atk: 0, spe: 0 }));
+  assert.ok(containsSpread(linked.get(a), { hp: 1, atk: 1, spe: 1 }));
+  assert.ok(!containsSpread(linked.get(a), { hp: 0, atk: 1, spe: 0 }));
+  assert.ok(!containsSpread(linked.get(a), { hp: 0, atk: 0, spe: 1 }));
+  const unread = knowledge();
+  projectSharedAttacks(unread, [direct, { ...toA, rows: [toA.rows[1]] }, toB], orders);
+  assert.ok(containsSpread(unread.get(a), { hp: 0, atk: 1, spe: 1 }));
+  console.log('PASS: shared-attacker projections require one witness value and preserve missing rows.');
 }
 
 // Two spreads can deal the same damage while choosing different categories.
