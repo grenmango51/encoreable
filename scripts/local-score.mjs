@@ -275,7 +275,7 @@ const capTrialCases = JSON.parse(fs.readFileSync(capTrialFile, 'utf8'));
 
 const realRemoved = p => !!p.misread?.length || (!p.kept && !p.outsideUsageCut?.length);
 
-async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [] } = {}) {
+async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [], trialCaps = null } = {}) {
   const started = Date.now();
   // A shortcut checked the slow way as the case runs (`--verify`): read where
   // it is asked, so a worker that serves many cases takes each job's own.
@@ -332,7 +332,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
       ...(trace ? { onProgress: m => process.stderr.write(`[${id} ${view}] ${m}\n`) } : {}),
     };
-    const caps = capTrialCases[`${id} ${view}`] || [];
+    const caps = trialCaps || capTrialCases[`${id} ${view}`] || [];
     globalThis.__capturePlaneTrial = !!caps.length;
     let inf;
     try { inf = await inferSpreads(inferenceOptions); }
@@ -2203,7 +2203,9 @@ async function main() {
     const verify = opt('--verify') ? opt('--verify').split(',').filter(Boolean) : [];
     const unknown = verify.filter(v => !VERIFIABLE.includes(v));
     if (unknown.length) throw new Error(`--verify ${unknown.join(',')}: only ${VERIFIABLE.join(', ')} can be checked here`);
-    const job = { budget, trace: flag('--trace'), mimicDir, certify, verify };
+    const trialCaps = opt('--trial-caps') ? opt('--trial-caps').split(',').map(Number) : null;
+    if (trialCaps?.some(cap => !Number.isInteger(cap) || cap < 0 || cap > 16384)) throw new Error('invalid trial cap');
+    const job = { budget, trace: flag('--trace'), mimicDir, certify, verify, trialCaps };
     // What a run checked the slow way is part of what it is: a log or a share
     // that did not check it cannot stand in for one that did.
     const verified = verify.length ? [...new Set(verify)].sort() : undefined;
