@@ -789,6 +789,8 @@ async function checkJointDamageNatures(dex, formatid) {
   assert(ties['spa|spe'], 'the hit must read Speed and Special Attack together');
   intersectKnowledge(knowledge.get('p2:0'), keys, flat, ties);
   assert(containsSpread(knowledge.get('p2:0'), attacker.evs, attacker.nature), 'the real joint nature and Stat Points must survive');
+  assert(!containsSpread(knowledge.get('p2:0'), { spa: 22, spe: 20 }),
+    'one row cannot take Modest Special Attack together with Timid Speed');
   console.log('PASS: a closed-sheet hit reads two stats of one unresolved nature.');
 }
 

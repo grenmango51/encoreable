@@ -1125,6 +1125,7 @@ async function inferOnce({
 }) {
   if (pin) sets = setsWithPinnedItem(sets, formatid, pin);
   const options = { ...arguments[0], sets, spend };
+  const closedEquipment = hidden;
   const hiddenFinal = hidden && Object.keys(hidden).length ? hidden : null;
   hidden = null;
   // `budgetScale` multiplies every search limit at once - probes, backtracks,
@@ -1387,7 +1388,8 @@ async function inferOnce({
         const keepBaseLinks = wantJoints && [...knowledge.values()].filter(jointSlice).length > 1;
         const basePass = await evidencePass({
           inputLog, observed: lines, channel, knowledge, cache, simCache, record: needRecord, beforeTurn, lenient,
-          joints: keepBaseLinks ? 'deferred' : false, hidden,
+          joints: keepBaseLinks ? 'deferred' : false,
+          hidden: who === 'final' ? closedEquipment : hidden,
           // Read the union once on the final scaffold. Earlier passes keep
           // the existing per-nature search and witness selection.
           natureHits: who === 'final' && needRecord,

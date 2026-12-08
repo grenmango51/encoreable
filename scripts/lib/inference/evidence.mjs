@@ -4956,8 +4956,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!cached) {
           if (stageMemo) stageMemo.uncached++;
           cached = [];
+          // A joint row can reach a different modifier path. Each face
+          // starts with the state that this particular calculation handed it.
+          const restoreRollState = readingJointNature ? snapshot(battle, battle.getAllPokemon()) : null;
+          const beforeRoll = restoreRollState ? cloneMove(move) : null;
           for (let r = 0; r < ROLLS; r++) {
-            restoreItems(hit.items);
+            if (restoreRollState) {
+              if (r > 0) {
+                restoreRollState();
+                restoreMove(move, beforeRoll);
+              }
+            } else {
+              restoreItems(hit.items);
+            }
             if (stageMemo) stageMemo.inModify = true;
             try {
               cached.push(withRoll(r, () => origModify.call(this, base, pokemon, target, move, suppress), hit.draws));
@@ -7247,6 +7258,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     } finally {
       rowRun = null;
+    }
+    if (hit.jointNature) {
+      const owners = new Set(hit.readers.flatMap(r => {
+        const rec = r.who === 'source' ? hit.S : hit.T;
+        const dep = damageDep(rec, r.key);
+        return dep?.atNature ? [dep.owner.id] : [];
+      }));
+      for (const id of owners) count(`joint nature damage reads for ${id}`);
     }
     const via = !hit.off || hit.A.kn.known ? null
       : hit.offDim ? { rec: hit.A, dim: hit.off } : { rec: hit.A, stat: hit.off };
