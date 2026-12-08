@@ -306,7 +306,7 @@ const MAX_STAR_KEYS = 8_960_000;
 const MAX_STAR_FLAT_WORK = 15_360_000;
 const MAX_STAR_SPEED_TESTS = 6_400_000;
 const MAX_STAR_PROFILES = 524_288;
-const MAX_STAR_PLANES = 16_384; // Per star. Each memo entry holds two planes.
+const MAX_STAR_PLANES = 1_200; // Per star. Each memo entry holds two planes.
 const fields = [...FLAT, 'hp', 'def', 'spd'];
 const fieldIndex = Object.fromEntries(fields.map((s, i) => [s, i]));
 const keyFields = [KEY_HP, KEY_DEF, KEY_SPD];
