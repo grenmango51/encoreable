@@ -750,6 +750,48 @@ async function checkIndependentClosedProof(dex, formatid) {
   console.log('PASS: a closed-sheet dry question leaves an independent hit proof intact.');
 }
 
+async function checkJointDamageNatures(dex, formatid) {
+  const member = (species, ability, moves = ['Celebrate'], nature = 'Serious', evs = {}) =>
+    ({ species, ability, moves, nature, evs, level: 50 });
+  const attacker = member('Electrode', 'Soundproof', ['Electro Ball'], 'Timid', { spa: 32, spe: 32 });
+  const target = member('Snorlax', 'Immunity');
+  const partner = member('Umbreon', 'Inner Focus');
+  const bench = [member('Raichu', 'Static'), member('Gengar', 'Cursed Body'),
+    member('Torkoal', 'Shell Armor'), member('Pelipper', 'Keen Eye')];
+  const teams = [[target, partner, ...bench], [attacker, partner, ...bench]];
+  const inputLog = [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: i === 0 ? 'One' : 'Two', team: Teams.pack(team) })}`),
+    '>p1 team 1234', '>p2 team 1234',
+    ...['nocrit', 'maxdmg'].map(rule => armLine(parseSpec(`${rule} p2:electrode electroball p1:snorlax`))),
+    '>p1 move 1, move 1', '>p2 move 1 1, move 1',
+  ];
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  let observed;
+  try {
+    await stream.write(inputLog.join('\n'));
+    observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+  } finally {
+    stream.destroy();
+    await drain;
+  }
+  assert(observed.some(line => line.startsWith('|-damage|p1a: Snorlax|')));
+  const knowledge = new Map(teams.flatMap((team, s) => team.map((set, i) => [
+    `p${s + 1}:${i}`, freshKnowledge(set === attacker ? { ...set, nature: null } : set, set !== attacker, false, dex),
+  ])));
+  const pass = await evidencePass({
+    inputLog, observed, channel: 1, knowledge, cache: new Map(), record: true, natureHits: true, hidden: {},
+  });
+  assert.equal(pass.cutoff, null);
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p2:0');
+  assert.equal(flat.spa[0], 0, 'an attack that also uses Speed still excludes insufficient Special Attack');
+  assert(ties['spa|spe'], 'the hit must read Speed and Special Attack together');
+  intersectKnowledge(knowledge.get('p2:0'), keys, flat, ties);
+  assert(containsSpread(knowledge.get('p2:0'), attacker.evs, attacker.nature), 'the real joint nature and Stat Points must survive');
+  console.log('PASS: a closed-sheet hit reads two stats of one unresolved nature.');
+}
+
 async function checkDrainAfterUnreadHit(dex, formatid) {
   const member = (species, ability, moves, item = '', evs = {}, nature = 'Serious') =>
     ({ species, ability, moves, item, evs, nature, level: 50 });
@@ -1114,6 +1156,7 @@ console.log('PASS: loopback configuration and format verification successful.');
 checkStarCutoffs();
 await checkUnshownMoveCategory(championsDex, format.id);
 await checkIndependentClosedProof(championsDex, format.id);
+await checkJointDamageNatures(championsDex, format.id);
 await checkDrainAfterUnreadHit(championsDex, format.id);
 await checkClosedUsage(championsDex);
 checkOracleCheckpointKey();

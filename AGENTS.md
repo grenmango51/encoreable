@@ -138,9 +138,10 @@ saved replay is always S4.
 A damage star at its work cap keeps only completed focal proofs. It applies them after the
 ordinary sweep, charging visits and table writes to the key budget the sweep left unused.
 
-The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
-one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
-prove a die roll. The score census tracks deferred and later-read hits by observed replay line.
+The final closed-sheet evidence pass reads a hit across the allowed natures. A shared nature
+supplies every stat of one Pokémon in a row. A hit with an unrepresented dependency or an
+exhausted row budget is set aside. The union cannot prove a die roll. The score census tracks
+deferred and later-read hits by observed replay line.
 
 Spectator rebuilds reuse identical plays from a turn's snapshot. `npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.

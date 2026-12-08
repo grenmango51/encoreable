@@ -109,6 +109,7 @@ const HIDDEN_DEBUG = !!globalThis.process?.env?.ENCOREABLE_HIDDEN_DEBUG;
 // under the scaffold's set. Keep their answers in separate caches.
 const HIDDEN_CACHE = Symbol('hidden evidence');
 const UNRESOLVED_DRY = Symbol('dry answer depends on hidden equipment');
+const UNRESOLVED_NATURE_ROW = Symbol('damage row has an unrepresented dependency');
 // A check of the hidden alternatives' shortcut, never a verdict: every row read
 // under the alternatives that bore on it is checked to hold what each item and
 // ability that could have been there, one slot at a time, deals.
@@ -3858,7 +3859,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const events = [];
   const pendingHits = new Map();
   const unshownMoveChoices = new WeakMap();
-  const hitReading = hit => hit?.supported ? (hit.natureUnion ? 'union' : 'fixed') : hit?.natureDeferred ? 'deferred' : null;
+  const hitReading = hit => hit?.supported ? (hit.jointNature ? 'joint' : hit.natureUnion ? 'union' : 'fixed')
+    : hit?.natureDeferred ? 'deferred' : null;
   const cutoffHitKey = (offset = 0) => hitKeys && prefix.observedIndex !== undefined
     ? `${prefix.turn}:${prefix.observedIndex + offset}` : undefined;
   const reportHit = (key, reading) => {
@@ -3882,6 +3884,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Inside the simulator's own damage calculation of a dry row, not the
   // snapshot `guarded` takes around it, which reads every field of everyone.
   let calculating = 0;
+  let readingJointNature = false;
+  let natureRoll = false;
   // A run of class rows, while its rows are computed: the snapshot the first
   // took (`guarded`).
   let rowRun = null;
@@ -4155,33 +4159,41 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const dep = depOf(rec, stat);
     if (dep || !natureHits || rec.unmapped.has(stat) || (!FLAT.includes(stat) && !KEY_DIM[stat])) return dep;
     const forme = rec.pokemon.species;
+    const key = `${rec.id}|${forme.id}|${stat}`;
+    const valuesByNature = () => {
+      let table = damageStats.get(key);
+      if (table) return table;
+      const byNature = new Map();
+      const rows = Array.from({ length: SPAN }, () => new Set());
+      for (const [nature, sub] of rec.kn.natures) {
+        if (!sub.keys.includes(1) || FLAT.some(s => !sub.dom[s].includes(1))) continue;
+        // Project each nature onto this axis. Forgetting its other Stat
+        // Point constraints can only add possible damage.
+        let values = sub.dom[stat];
+        if (!values) {
+          values = new Uint8Array(SPAN);
+          let remaining = SPAN;
+          for (let k = 0; k < KEYS && remaining; k++) {
+            if (!sub.keys[k]) continue;
+            const sp = KEY_DIM[stat][k];
+            if (!values[sp]) { values[sp] = 1; remaining--; }
+          }
+        }
+        const n = new Array(SPAN);
+        for (const sp of aliveOf(values)) {
+          n[sp] = rec.statFor(nature, stat, sp, forme);
+          rows[sp].add(n[sp]);
+        }
+        byNature.set(nature, n);
+      }
+      table = { byNature, rows };
+      damageStats.set(key, table);
+      return table;
+    };
     return {
       owner: rec, stat,
-      variants(v) {
-        const key = `${rec.id}|${forme.id}|${stat}`;
-        let rows = damageStats.get(key);
-        if (!rows) {
-          rows = Array.from({ length: SPAN }, () => new Set());
-          for (const [nature, sub] of rec.kn.natures) {
-            if (!sub.keys.includes(1) || FLAT.some(s => !sub.dom[s].includes(1))) continue;
-            // Project the nature's own domain onto this axis. Forgetting its
-            // ties to other axes can only add possible damage.
-            let values = sub.dom[stat];
-            if (!values) {
-              values = new Uint8Array(SPAN);
-              let remaining = SPAN;
-              for (let k = 0; k < KEYS && remaining; k++) {
-                if (!sub.keys[k]) continue;
-                const sp = KEY_DIM[stat][k];
-                if (!values[sp]) { values[sp] = 1; remaining--; }
-              }
-            }
-            for (const sp of aliveOf(values)) rows[sp].add(rec.statFor(nature, stat, sp, forme));
-          }
-          damageStats.set(key, rows);
-        }
-        return rows[v];
-      },
+      variants: v => valuesByNature().rows[v],
+      atNature: (nature, v) => valuesByNature().byNature.get(nature)?.[v],
     };
   }
   /** Whether a stored stat is still the one the Pokemon's own Stat Points give. */
@@ -4314,7 +4326,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * inside the calculation - Fickle Beam doubling its power - lands as it did.
    */
   function withRoll(roll, fn, draws = null) {
-    const undo = override(battle, 'random', (m, n) => (m === 16 && n === undefined ? roll : (n === undefined ? 0 : m)));
+    const undo = override(battle, 'random', (m, n) => {
+      if (readingJointNature && calculating && !natureRoll) throw UNRESOLVED_NATURE_ROW;
+      if (m === ROLLS && n === undefined) return roll;
+      return n === undefined ? 0 : m;
+    });
     const prevDry = st.dry;
     st.dry = { roll, draws: draws ? draws.map(d => ({ ...d, used: false })) : null };
     try { return fn(); } finally { st.dry = prevDry; undo(); }
@@ -5545,13 +5561,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const isDim = x => x.stat === 'def' || x.stat === 'spd';
       const dims = [...vars.values()].filter(x => x.owner === T.id && isDim(x));
-      const others = [...vars.values()].filter(x => !dims.includes(x));
+      const jointCandidate = hidden && natureHits && unresolvedNature.size > 0;
+      const others = [...vars.values()].filter(x => jointCandidate ? x !== dims[0] : !dims.includes(x));
       const offVar = others.find(x => x.owner === S.id && (x.stat === 'atk' || x.stat === 'spa'))
         || others.find(x => x.stat === 'atk' || x.stat === 'spa')
         || others.find(x => FLAT.includes(x.stat))
-        || others[0] || null;
+        || others.find(x => !jointCandidate || x.owner !== T.id) || null;
       const extraVars = others.filter(x => x !== offVar);
-      const supportedShape = shaped && !moved.size && dims.length <= 1 && others.length <= 3
+      const supportedShape = shaped && !moved.size && (jointCandidate || dims.length <= 1) && extraVars.length <= 2
         && (!offVar || FLAT.includes(offVar.stat) || offVar.owner !== T.id);
       const def = dims[0]?.stat || roomStat(wantDef);
       const off = offVar ? offVar.stat : null;
@@ -5575,16 +5592,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const statIn = stages => stages.some(st => statStages.a.has(st) || statStages.d.has(st) || statStages.x.has(st));
       const usesModify = allEnteredMod;
-      // One stat per unresolved Pokemon. A pair of independently chosen
-      // natures with two stats from the same Pokemon would lose that link.
-      // Keep state-dependent or otherwise more complicated rows deferred.
+      // The class shortcut can vary one stat per unresolved Pokemon. A
+      // closed-sheet hit outside that shape uses reference rows, choosing
+      // one nature for all the stats each Pokemon supplies.
       let natureUnion = false;
+      const open = readList.flatMap(r => r.ds.filter(d => d.variants));
       if (natureHits && unresolvedNature.size && !missingDep && !blockedBySub && !extraVars.length && !back.size && !targetHp && !sourceHp
         && !hit.onReal && !dryExtraDraw && usesModify
         && !clone.basePowerCallback && !statIn(['pre', 'bp', 'atk', 'def', 'mod', 'other'])
         && readList.every(r => r.ds.length === 1)) {
-        const open = readList.flatMap(r => r.ds.filter(d => d.variants));
         natureUnion = open.length > 0 && new Set(open.map(d => d.owner)).size === open.length;
+      }
+      const jointNature = jointCandidate && !natureUnion && open.length > 0 && !missingDep
+        && !blockedBySub && !back.size && !hit.onReal && !dryExtraDraw && !goingIn.length;
+      natureUnion ||= jointNature;
+      if (jointNature) {
+        targetHp ||= tStages.size > 0 && !T.kn.known;
+        sourceHp ||= sStages.size > 0 && !S.kn.known;
       }
       const supported = supportedShape && (!unresolvedNature.size || natureUnion);
       const sHasAtk = sStages.has('atk');
@@ -5648,7 +5672,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
       const backBlocked = back.size > 0 && !backSets;
-      const bpOnly = supported && !carried && !back.size && extras.length === 2 && !targetHp && !sourceHp
+      const bpOnly = supported && !jointNature && !carried && !back.size && extras.length === 2 && !targetHp && !sourceHp
         && sawBp && !clone.damageCallback && !clone.ohko && !clone.damage
         && !dryExtraDraw && draws.filter(d => d.from === ROLLS).length <= 1
         && extraVars.every(x => !x.postBp)
@@ -5656,7 +5680,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         && dims.every(x => !x.preBp);
       return {
         off, offOwner: offVar?.owner ?? null, extras,
-        def, readers, supported: supported && !carried && !backBlocked, carried, natureUnion,
+        def, readers, supported: supported && !carried && !backBlocked, carried, natureUnion, jointNature,
         moved: [...moved], unresolvedNature: [...unresolvedNature], targetHp, sourceHp, back: backBlocked,
         backSlot, backSets, backKnown, backClosed, backProps, backGroupMasks, backShifted, bpOnly,
         usesModify, sHasAtk, sPurePre, modReadsSourceOrStat, tOnlyMod, tPureBp,
@@ -5814,7 +5838,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // For hits over budget, compare the actual stored values passed to dryRow. If a reader also
     // needs a row axis its value can change there, so keep its states apart.
     const extraReaders = hit.readers.filter(r => r.bys.some(by => by.startsWith('x')));
-    const groupStats = !hit.bpOnly && combinations(rawStates.length) > limit && !hit.sourceHp && hit.extras.length === 2 && extraReaders.length &&
+    const groupStats = !hit.natureUnion && !hit.bpOnly && combinations(rawStates.length) > limit && !hit.sourceHp && hit.extras.length === 2 && extraReaders.length &&
       extraReaders.every(r => r.bys.every(by => by.startsWith('x')));
     const extraStats = groupStats && extraReaders.map(r => ({
       dep: depOf(r.who === 'source' ? S : T, r.key),
@@ -5906,6 +5930,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       return verifyAlts(out, patches);
     };
+
+    if (hit.jointNature) {
+      hit.rowAt = jointNatureRows(hit, dVals, targetStates, patches => hit.alts
+        ? readAltRow(patches, hit.alts.map(() => new Map()))
+        : verifyAlts(dryRow(hit, patches, new Map()), patches));
+      if (!hit.rowAt) {
+        hit.supported = false;
+        deferNature();
+      }
+      return hit;
+    }
 
     // An open nature needs the stat axes even when each actual stat row must
     // run under hidden alternatives or be checked against them.
@@ -6667,6 +6702,148 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return hit;
   }
 
+  /**
+   * Hand Showdown each distinct vector of real stats for a row's Stat Points.
+   * Stats supplied by the same set must all come from the same nature. HP
+   * and the extra Stat Point axes retain the coordinates the HP history uses.
+   */
+  function jointNatureRows(hit, dVals, targetStates, read) {
+    const limit = 8192;
+    const equipment = hit.alts?.length || 1;
+    if (targetStates.length * hit.sStates.length * hit.aVals.length * dVals.size > 4 * limit) {
+      count('joint nature hits over the row budget');
+      return null;
+    }
+    const readers = hit.readers.map(r => {
+      const rec = r.who === 'source' ? hit.S : hit.T;
+      return { ...r, rec, dep: damageDep(rec, r.key) };
+    });
+    const open = new Map();
+    for (const [i, { dep }] of readers.entries()) {
+      if (!dep.atNature) continue;
+      if (!open.has(dep.owner)) open.set(dep.owner, []);
+      open.get(dep.owner).push(i);
+    }
+    const patchesOf = (t, s, vec) => {
+      const source = { pokemon: hit.source, stats: {} };
+      const target = { pokemon: hit.target, stats: {} };
+      if (t) { target.maxhp = maxHp(hit.T, t[0]); target.hp = t[1]; }
+      if (s?.[0] != null) { [source.maxhp, source.hp] = s; }
+      for (const [i, { who, key }] of readers.entries()) (who === 'source' ? source : target).stats[key] = vec[i];
+      return [source, target];
+    };
+    const rows = new Map();
+    const simulated = new Map();
+    const vectorsOf = (a, d, s) => {
+      const points = readers.map(({ bys }) => bys.map(by => by === 'a' ? a : by === 'd' ? d : s[2 + Number(by.slice(1))]));
+      let vectors = [readers.map(({ dep }, i) => dep.atNature ? null : dep.at(...points[i]))];
+      for (const [rec, axes] of open) {
+        const distinct = new Map();
+        for (const nature of rec.kn.natures.keys()) {
+          const stats = axes.map(i => readers[i].dep.atNature(nature, points[i][0]));
+          if (stats.every(v => v !== undefined)) distinct.set(stats.join(','), stats);
+        }
+        vectors = vectors.flatMap(vec => [...distinct.values()].map(stats => {
+          const next = vec.slice();
+          axes.forEach((axis, i) => { next[axis] = stats[i]; });
+          return next;
+        }));
+      }
+      return vectors;
+    };
+
+    // Measure the dependencies of every new simulator path, even a branch
+    // the scaffold and the shape probe did not take.
+    const undo = [];
+    const watch = (obj, prop, allowed = false) => {
+      const desc = Object.getOwnPropertyDescriptor(obj, prop);
+      if (!desc || !('value' in desc)) return;
+      let cur = desc.value;
+      Object.defineProperty(obj, prop, {
+        configurable: true, enumerable: desc.enumerable,
+        get() {
+          if (calculating && !ownReads && !(allowed && livenessDepth)) throw UNRESOLVED_NATURE_ROW;
+          return cur;
+        },
+        set(value) { cur = value; },
+      });
+      undo.push(() => Object.defineProperty(obj, prop, { ...desc, value: cur }));
+    };
+    for (const rec of recs) {
+      const p = rec.pokemon;
+      const represented = new Set(readers.filter(r => r.rec === rec).map(r => r.key));
+      for (const stat of ['atk', 'def', 'spa', 'spd', 'spe']) {
+        if (represented.has(stat)) continue;
+        if (!rec.kn.known || rec.unmapped.has(stat) || (rec.deps[stat] && depVars(rec.deps[stat]).length)) {
+          watch(p.storedStats, stat);
+        }
+      }
+      if (rec.kn.known) continue;
+      watch(p, 'set');
+      watch(p, 'baseStoredStats');
+      const hasHp = rec === hit.S ? hit.sourceHp : rec === hit.T && hit.targetHp;
+      if (!hasHp) {
+        watch(p, 'hp', true);
+        watch(p, 'maxhp');
+        watch(p, 'baseMaxhp');
+      }
+    }
+    const origDraw = battle.prng.random;
+    undo.push(override(battle.prng, 'random', function (...args) {
+      if (calculating && !natureRoll) throw UNRESOLVED_NATURE_ROW;
+      return origDraw.apply(this, args);
+    }));
+    const speedSort = battle.speedSort;
+    undo.push(override(battle, 'speedSort', function (list, compare = this.comparePriority) {
+      if (calculating) {
+        for (const [i, a] of list.entries()) {
+          for (let j = i + 1; j < list.length; j++) {
+            const b = list[j];
+            if (a.effectHolder === b.effectHolder || (a.speed === undefined && b.speed === undefined)) continue;
+            const bySpeed = (entry, speed) => ({ ...entry, speed });
+            if (Math.sign(compare(bySpeed(a, 0), bySpeed(b, 1))) !== Math.sign(compare(bySpeed(a, 1), bySpeed(b, 0)))) {
+              throw UNRESOLVED_NATURE_ROW;
+            }
+          }
+        }
+      }
+      return speedSort.call(this, list, compare);
+    }));
+
+    readingJointNature = true;
+    try {
+      for (const t of targetStates) for (const [si, s] of hit.sStates.entries()) {
+        const hp = `${t?.join(':') || '-'}|${s?.[0] == null ? '-' : s.slice(0, 2).join(':')}`;
+        for (const a of hit.aVals) for (const d of dVals) {
+          const out = new Set();
+          for (const vec of vectorsOf(a, d, s)) {
+            const key = `${hp}|${vec.join(',')}`;
+            let row = simulated.get(key);
+            if (row === undefined) {
+              if ((simulated.size + 1) * equipment > limit) {
+                count('joint nature hits over the row budget');
+                return null;
+              }
+              row = read(patchesOf(t, s, vec));
+              simulated.set(key, row);
+              count('joint nature damage rows computed');
+            }
+            for (const v of row) out.add(v);
+          }
+          rows.set(rowKey(a, d, t?.[0], t?.[1], si), [...out]);
+        }
+      }
+    } catch (error) {
+      if (error !== UNRESOLVED_NATURE_ROW) throw error;
+      count('joint nature hits with an unrepresented dependency');
+      return null;
+    } finally {
+      readingJointNature = false;
+      for (const restore of undo.reverse()) restore();
+    }
+    return (a, d, hp, h, si) => rows.get(rowKey(a, d, hp, h, si)) ?? null;
+  }
+
   // ------------------------------------------------------ HP transitions
 
   /** Group a chain by what a transition depends on: HP stat, one defence, current HP. */
@@ -6809,10 +6986,33 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function moveChange(T, hit, dealt, ctx) {
     const clamp = x => (typeof x === 'number' && x !== 0 ? Math.max(1, x) : x);
     const modified = clamp(hit.real) !== clamp(dealt);
+    if (hit.jointNature) {
+      // These rows model the damage calculation. A separate Damage handler
+      // may need the same state and stats, which the transition does not
+      // carry. Keep the ordinary HP band if any assignment has such a handler.
+      const needsEvent = () => ctx.effect?.onDamage != null
+        || battle.findEventHandlers(T.pokemon, 'Damage', ctx.source).length > 0;
+      const alternatives = hiddenAlternatives(() => guarded(needsEvent));
+      hiddenSafe++;
+      let blocked;
+      try {
+        blocked = modified || alternatives === false || (alternatives
+          ? alternatives.some(alt => withHidden(alt, () => guarded(needsEvent)))
+          : guarded(needsEvent));
+      } finally {
+        hiddenSafe--;
+      }
+      if (blocked) {
+        hit.supported = false;
+        hit.natureDeferred = true;
+        count('joint nature hits with an unresolved Damage event');
+        return band('down', `${hit.clone.name} hit ${named(T)}`);
+      }
+    }
     const table = new Map();
     const rolls = new Map();
     let shown = ctx.shown !== undefined ? ctx.shown : provenLines(ctx.lines, ctx.dice);
-    if (shown && ctx.shown === undefined && typeof ctx.before === 'number'
+    if (!hit.jointNature && shown && ctx.shown === undefined && typeof ctx.before === 'number'
       && !sameLines(damageEvent(hit, ctx, T, T.pokemon.maxhp, ctx.before, clamp(hit.real)).lines, ctx.lines.lines)) {
       note(hit.what || `${named(hit.S)}'s ${hit.clone.name} hit ${named(T)}`,
         'its Damage event run again at its own Stat Points did not print what the real one did, so what it printed was not read');
@@ -6979,10 +7179,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           let os = outcomes.get(value);
           if (os) return os;
           const raw = clamp(value);
-          const fatal = typeof raw === 'number' && raw >= h
+          const fatal = !hit.jointNature && typeof raw === 'number' && raw >= h
             && evsOf(raw, true).some(ev => h - Math.trunc(clamp(ev.value)) >= 1) ? 1 : 0;
           const lefts = new Set();
-          if (typeof raw === 'number' && raw > 0 && (modified || raw >= h)) {
+          if (!hit.jointNature && typeof raw === 'number' && raw > 0 && (modified || raw >= h)) {
             for (const ev of evsOf(raw, false)) {
               if (shown && !sameLines(ev.lines, shown)) continue;
               const x = clamp(ev.value);
@@ -9246,6 +9446,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const origRandomizer = battle.randomizer;
   battle.randomizer = function (base) {
     if (rollDraws && !st.dry) rollDraws.push(st.draws);
+    if (readingJointNature) {
+      natureRoll = true;
+      try { return origRandomizer.call(this, base); } finally { natureRoll = false; }
+    }
     return origRandomizer.call(this, base);
   };
 
