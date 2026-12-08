@@ -1847,7 +1847,7 @@ function applyStars(neighbors, throughFor) {
   const proofs = [];
   let removed = 0;
   for (const [kn, arms] of neighbors) {
-    if (arms.length < 2 || kn.known) continue;
+    if (arms.length < 2) continue;
     const coupling = arms.filter(arm => {
       // Even with a shared witness, a speed-only arm reads one focal field.
       if (!arm.outgoing.length && !arm.incoming.length) return false;

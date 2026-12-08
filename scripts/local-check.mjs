@@ -14,7 +14,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { clearCensus, takeCensus } from './lib/inference/census.mjs';
 import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
-import { applyStar, applyStarProofs, indexJoints, projectSharedAttacks } from './lib/inference/joints.mjs';
+import { applyJoints, applyStar, applyStarProofs, indexJoints, projectSharedAttacks } from './lib/inference/joints.mjs';
 import {
   FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge,
   keyOf, newTie, pinKnowledge, tieHas, unpackKnowledge,
@@ -773,6 +773,30 @@ function checkStarCutoffs() {
   projectSharedAttacks(unread, [direct, { ...toA, rows: [toA.rows[1]] }, toB], orders);
   assert.ok(containsSpread(unread.get(a), { hp: 0, atk: 1, spe: 1 }));
   console.log('PASS: shared-attacker projections require one witness value and preserve missing rows.');
+}
+
+// A hit on a known Pokemon can read two of the attacker's fields together
+// (power from its HP); the known one pins its partner without being written.
+{
+  const u = 'p1:0', k = 'p2:0';
+  const zero = keyOf(0, 0, 0), one = keyOf(1, 0, 0);
+  const unknown = freshKnowledge({}, false);
+  unknown.keys.fill(0);
+  unknown.keys[zero] = unknown.keys[one] = 1;
+  for (const stat of FLAT) unknown.dom[stat].fill(0);
+  unknown.dom.atk[0] = unknown.dom.spe[0] = 1;
+  unknown.dom.spa.set([1, 1]);
+  const known = freshKnowledge({ evs: {} }, true);
+  const state = () => JSON.stringify([[...known.keys], FLAT.map(s => [...known.dom[s]]), known.ties]);
+  const before = state();
+  applyJoints(new Map([[u, unknown], [k, known]]), indexJoints([
+    { attacker: u, defender: k, stat: 'hp', rows: [[zero, 3, 0]] },
+    { attacker: u, defender: k, stat: 'spa', rows: [[zero, 3, 0]], pairRows: [['hp', [[zero, [0, 1, 1, 2]]]]] },
+  ]));
+  assert.ok(containsSpread(unknown, { hp: 0, spa: 0 }) && containsSpread(unknown, { hp: 1, spa: 1 }));
+  assert.ok(!containsSpread(unknown, { hp: 0, spa: 1 }) && !containsSpread(unknown, { hp: 1, spa: 0 }));
+  assert.equal(state(), before);
+  console.log('PASS: links to a known Pokemon narrow its partner jointly and leave it unwritten.');
 }
 
 // Two spreads can deal the same damage while choosing different categories.
