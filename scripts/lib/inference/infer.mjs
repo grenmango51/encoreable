@@ -4062,6 +4062,43 @@ async function inferOnce({
   // partner that cut removed is gone, and a speed or budget cut that follows
   // can remove the next one, until none of the three still moves.
   let finalJoints = result.joints || [];
+  let measurePlaneCap;
+  if (globalThis.__capturePlaneTrial && built.report.complete && !hidden && !forced?.length) {
+    const initial = cloneKnowledge(final);
+    const initialOrders = new Map(finalOrderMap);
+    const initialJoints = finalJoints;
+    const initialCache = new Map(finalCache);
+    measurePlaneCap = async cap => {
+      globalThis.__trialPlaneLimit = cap;
+      try {
+        const sampled = cloneKnowledge(initial);
+        const orderMap = new Map(initialOrders);
+        const cache = new Map(initialCache);
+        let nextJoints = initialJoints;
+        const cut = wantJoints && nextJoints.length && settleJointSupport(sampled, nextJoints, [...orderMap.values()]);
+        if (cut && ![...sampled.values()].some(kn => !kn.known && kn.natures)) {
+          for (let n = 0; n < 2; n++) {
+            const pass = await evidencePass({
+              inputLog: built.inputLog, observed: lines, channel, knowledge: sampled,
+              cache, record: false, joints: 'deferred', traceOnly: true, hidden,
+            });
+            if (!pass) break;
+            let moved = false;
+            for (const r of pass.recs) moved = intersectKnowledge(sampled.get(r.id), r.keys, r.flat, r.ties) || moved;
+            for (const o of pass.orders) orderMap.set(orderKey(o), o);
+            nextJoints = pass.readJoints?.() ?? nextJoints;
+            if (!settleJointSupport(sampled, nextJoints, [...orderMap.values()]) && !moved) break;
+          }
+        }
+        return {
+          counts: [...sampled].filter(([, kn]) => !kn.known).map(([id, kn]) => [id, spreadsLeft(kn)]),
+          joints: nextJoints, knowledge: sampled,
+        };
+      } finally {
+        delete globalThis.__trialPlaneLimit;
+      }
+    };
+  }
   const jointCut = wantJoints && finalJoints.length && settleJointSupport(final, finalJoints, finalOrders);
   if (jointCut && ![...final.values()].some(kn => !kn.known && kn.natures)) {
     for (let n = 0; n < 2; n++) {
@@ -4137,6 +4174,7 @@ async function inferOnce({
     warnings,
     lost,
     stop: itemConflict ? 'item-clause' : stop,
+    ...(measurePlaneCap ? { measurePlaneCap } : {}),
   }, triedReadings);
 
   // Where the search starts decides, more than anything, whether a hard battle
@@ -4192,6 +4230,7 @@ async function inferOnce({
       Object.assign(p, summarise(kn), { contains: (evs, nature = null) => containsSpread(kn, evs, nature) });
     }
   }
+  delete kept.measurePlaneCap;
   return Object.assign(kept, { work, warnings, lost, limits: [...limits].sort() });
 
   /**

@@ -1860,11 +1860,12 @@ function applyStars(neighbors, throughFor) {
       continue;
     }
     count('joint stars tried');
-    work.planes = MAX_STAR_PLANES;
+    const planeLimit = globalThis.__trialPlaneLimit ?? MAX_STAR_PLANES;
+    work.planes = planeLimit;
     work.planeBytes = 0;
     work.capped = null;
     removed += applyStar(kn, coupling, work, proofs);
-    const planes = MAX_STAR_PLANES - work.planes;
+    const planes = planeLimit - work.planes;
     count('joint star plane allocations', planes);
     peakCount('joint star peak planes', planes);
     peakCount('joint star peak plane buffer bytes', work.planeBytes);

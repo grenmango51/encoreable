@@ -116,7 +116,7 @@ import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
 import { closedUsageFor, closedUsageShares, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
-import { candidateNatures, fullEvs } from './lib/inference/knowledge.mjs';
+import { candidateNatures, containsSpread, fullEvs } from './lib/inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
 import { spareThreads } from './lib/speculate.mjs';
 
@@ -270,6 +270,8 @@ function closedMissed(lines, side, team, i, read, dex, asRead = read) {
 // The shortcuts `--verify` can check the slow way in a fleet run, by the name
 // of their switch (`ENCOREABLE_VERIFY_<NAME>`): those read when they are asked.
 const VERIFIABLE = ['hidden', 'probes'];
+const capTrialFile = path.join(os.homedir(), 'projects', 'encoreable-runs', 'star-caps-64-memory', 'plane-trial-cases.json');
+const capTrialCases = JSON.parse(fs.readFileSync(capTrialFile, 'utf8'));
 
 const realRemoved = p => !!p.misread?.length || (!p.kept && !p.outsideUsageCut?.length);
 
@@ -324,12 +326,17 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const usage = usageSpreads()?.spreads || null;
     const dex = Dex.forFormat(formatid);
     const natures = closed ? candidateNatures(dex) : null;
-    const inf = await inferSpreads({
+    const inferenceOptions = {
       formatid, sets, known, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel,
       sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel, battleDate, usageFormat,
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
       ...(trace ? { onProgress: m => process.stderr.write(`[${id} ${view}] ${m}\n`) } : {}),
-    });
+    };
+    const caps = capTrialCases[`${id} ${view}`] || [];
+    globalThis.__capturePlaneTrial = !!caps.length;
+    let inf;
+    try { inf = await inferSpreads(inferenceOptions); }
+    finally { delete globalThis.__capturePlaneTrial; }
     // A cause with this battle's names taken out, so that cases with one cause
     // count together: every Pokemon is X, and every move, item and ability
     // either sheet has is named by its kind.
@@ -436,8 +443,38 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const limitHit = limits.some(l => SEARCH_LIMITS.has(l)) || !!(closed && limits.includes('searches'));
     const wrongCount = pokemon.find(p => p.miscounted);
     const result = !sound ? 'REMOVED' : wrongCount ? 'CRASH' : inf.complete ? 'PASS' : limitHit ? 'GAVE UP' : 'NO MATCH';
+    const planeTrials = [];
+    if (caps.length) {
+      const pack = pokemon => pokemon.filter(p => !p.known).map(p => [p.id, p.spreads]);
+      const original = pack(inf.pokemon);
+      let measure = inf.measurePlaneCap;
+      if (measure && JSON.stringify((await measure(16384)).counts) !== JSON.stringify(original)) measure = null;
+      const truthById = new Map(truth.flatMap((team, s) => team.map((set, i) => [`p${s + 1}:${i}`, fullEvs(set.evs)])));
+      const builtById = new Map(truth.flatMap((team, s) => team.map((set, i) => [`p${s + 1}:${i}`, fullEvs(known[s] ? set.evs : inf.picks[s][i])])));
+      for (const cap of caps) {
+        if (measure) {
+          const trial = await measure(cap);
+          const links = indexJoints(trial.joints);
+          const keeps = sp => [...trial.knowledge].every(([id, kn]) => kn.known || containsSpread(kn, sp.get(id)))
+            && linksAllow(links, sp);
+          planeTrials.push({ cap, counts: trial.counts, kept: keeps(truthById), witness: keeps(builtById), reused: true });
+        } else {
+          globalThis.__trialPlaneLimit = cap;
+          try {
+            const trial = await inferSpreads({ ...inferenceOptions, parallel: null, onProgress: () => {} });
+            const links = indexJoints(trial.joints || []);
+            const picked = new Map(truth.flatMap((team, s) => team.map((set, i) => [`p${s + 1}:${i}`, fullEvs(known[s] ? set.evs : trial.picks[s][i])])));
+            planeTrials.push({ cap, counts: pack(trial.pokemon), kept: trial.pokemon.every(p => p.known || p.contains(truthById.get(p.id))) && linksAllow(links, truthById),
+              witness: trial.complete && trial.pokemon.every(p => p.known || p.contains(picked.get(p.id))) && linksAllow(links, picked), reused: false });
+          } finally {
+            delete globalThis.__trialPlaneLimit;
+          }
+        }
+      }
+    }
     return {
       ...base, result, sound, complete: inf.complete, limitHit, asSaved, stop: inf.stop, limits, pokemon,
+      planeTrials,
       ...(wrongCount ? { error: `${wrongCount.id} ${wrongCount.species}: ${wrongCount.miscounted}` } : {}),
       ...(rejectedTeam ? { error: `a cross-Pokémon link ruled out the ${rejectedTeam} team` } : {}),
       ...(certified ? { certified } : {}),
