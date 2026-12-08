@@ -63,7 +63,7 @@ import { createRequire } from 'module';
 import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
-import { replayWithLoadCheck, simulatorAuditIdentity, simulatorLoadCount, simulatorLoadReport, startSimulatorAudit } from './lib/oracle-choices.mjs';
+import { replayInputChannels, replayWithLoadCheck, simulatorAuditIdentity, simulatorLoadCount, simulatorLoadReport, startSimulatorAudit } from './lib/oracle-choices.mjs';
 import { reconstruct, reconstructRecorded, sampler } from './lib/reconstruct.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
 import {
@@ -84,7 +84,7 @@ const { BATTLES } = require('./fixtures/benchmark.js');
 const ROOT = process.cwd();
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const REBUILD_ATTEMPTS = 128;
-const FUZZ_AUDIT_REVISION = 4;
+const FUZZ_AUDIT_REVISION = 6;
 const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
   'p1@p2': { infer: ['p1'], channel: 2 },
@@ -156,21 +156,11 @@ function withPackedTeam(line, packed) {
 }
 
 /** Play an input log in a fresh simulator, optionally swapping the packed teams. */
-async function replayPacked(inputLog, packed) {
+function replayPacked(inputLog, packed) {
   const lines = inputLog.map(l => String(l).trimEnd()).filter(l => l.startsWith('>'));
-  const stream = new BattleStream({ keepAlive: true, noCatch: true });
-  // An error the stream raises while draining is a replay that failed, as one thrown by a write is.
-  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })().catch(() => {});
-  try {
-    for (const line of lines) await stream.write(packed ? withPackedTeam(line, packed) : line);
-    const channels = extractChannelMessages(stream.battle.log.join('\n'), [-1, 0, 1, 2]);
-    return channels;
-  } catch {
-    return null;
-  } finally {
-    stream.destroy?.();
-    await Promise.race([drain, Promise.resolve()]);
-  }
+  return replayInputChannels((function* () {
+    for (const line of lines) yield packed ? withPackedTeam(line, packed) : line;
+  })());
 }
 
 const withNature = (evs, fallback) => ({ ...fullEvs(evs), nature: evs?.nature || fallback || 'Serious' });

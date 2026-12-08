@@ -139,6 +139,9 @@ for an individual key group, and completed reverse scans of individual partners.
 them after the ordinary sweep, focal proofs first, charging visits and table writes to the
 key budget the sweep left unused.
 
+The fuzz audit retries unresolved kept sets with the recorded choices. The rebuilt input log
+counts as a witness only when it reproduces the observed view in a fresh simulator.
+
 At a divergent switch, the order reader requires the first switch shown for a candidate slot in
 that sequence to match. It checks the replay's prior lines for both outgoing identities and sets
 aside the pair if either could be a disguise. The HP reader sets aside a divergent switch-in if
