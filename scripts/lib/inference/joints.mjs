@@ -17,7 +17,7 @@
  * attacking values that reach it through those buckets.
  */
 
-import { count } from './census.mjs';
+import { count, peakCount } from './census.mjs';
 import {
   BUDGET, FLAT, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, containsSpread, keyOf, newTie, pairName, speedOrderKey, tieWords, tighten,
 } from './knowledge.mjs';
@@ -1285,6 +1285,7 @@ function matchStarArm(a, ca, arm, rows, work) {
   const size = 2 + (SPAN - 1) * (arm.atkStride + arm.spaStride);
   const words = new Uint32Array(size);
   const live = new Uint32Array(size);
+  work.planeBytes += words.byteLength + live.byteLength;
   const local = { key, room: 3 * (SPAN - 1), words: arm.domains };
   let byRow = arm.focalFits.get(fitKey);
   if (!byRow) arm.focalFits.set(fitKey, byRow = new Map());
@@ -1860,8 +1861,13 @@ function applyStars(neighbors, throughFor) {
     }
     count('joint stars tried');
     work.planes = MAX_STAR_PLANES;
+    work.planeBytes = 0;
     work.capped = null;
     removed += applyStar(kn, coupling, work, proofs);
+    const planes = MAX_STAR_PLANES - work.planes;
+    count('joint star plane allocations', planes);
+    peakCount('joint star peak planes', planes);
+    peakCount('joint star peak plane buffer bytes', work.planeBytes);
     if (work.capped) {
       count('joint stars capped');
       count(`joint stars capped (${work.capped})`);

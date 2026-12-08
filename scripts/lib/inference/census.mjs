@@ -32,6 +32,10 @@ export function count(key, n = 1) {
   if (n) counts.set(key, (counts.get(key) || 0) + n);
 }
 
+export function peakCount(key, n) {
+  if (n > (counts.get(key) || 0)) counts.set(key, n);
+}
+
 /** `fn`, with the simulator events it cost counted under `key events`. */
 export function costing(key, fn) {
   const from = events();
