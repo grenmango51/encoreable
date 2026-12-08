@@ -24,7 +24,7 @@ import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from
 import { usageSpreads } from './lib/mimic.mjs';
 import { battleDateOf, chosenMovesMissing, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import {
-  applyJointChoice, channelLines, CHOICE_COMMANDS, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
+  applyJointChoice, channelLines, checkPrefix, CHOICE_COMMANDS, diverged, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
   replayInputChannels, replayWithLoadCheck, simulatorLoadCount, startSimulatorAudit, verifyChoiceWindow,
   verifyRebuiltWitness, verifySideChoices, withInjectedSimulatorLoad,
 } from './lib/oracle-choices.mjs';
@@ -65,6 +65,30 @@ const protocolWithPlayerMetadata = [
 assert.deepEqual(battleLines(protocolWithRejoins), ['|turn|1', '|win|Alice']);
 assert.deepEqual(battleLines(protocolWithRejoins, { keepPlayerMetadata: true }), protocolWithPlayerMetadata);
 assert.deepEqual(channelLines(protocolWithRejoins, 0), protocolWithPlayerMetadata);
+
+const prefixBattle = new Battle({ formatid: format.id, seed: '1,2,3,4' });
+try {
+  const channel = 1;
+  prefixBattle.add('turn', 2);
+  prefixBattle.addMove('-anim', 'p2a: Attacker', 'Splash', 'p1a: Defender');
+  const animationAt = prefixBattle.lastMoveLine;
+  prefixBattle.add('t:', 1000);
+  prefixBattle.add('-damage', 'p1a: Defender', () => ({ side: 'p1', secret: '37/207', shared: '17/100' }));
+  const retained = channelLines(prefixBattle.log, channel);
+  const removed = channelLines(prefixBattle.log.filter((_, i) => i !== animationAt), channel);
+  assert.doesNotThrow(() => checkPrefix(prefixBattle, retained, channel));
+  assert.doesNotThrow(() => checkPrefix(prefixBattle, removed, channel));
+  for (const lines of [retained, removed]) {
+    const wrong = [...lines.slice(0, -1), '|-damage|p1a: Defender|0 fnt'];
+    assert.throws(() => checkPrefix(prefixBattle, wrong, channel), error => error === diverged);
+  }
+  prefixBattle.attrLastMove('[still]');
+  assert.deepEqual(channelLines(prefixBattle.log, channel), removed);
+  assert.doesNotThrow(() => checkPrefix(prefixBattle, removed, channel));
+} finally {
+  prefixBattle.destroy();
+}
+console.log('PASS: the oracle compares the immutable suffix after a removable log entry.');
 
 const replayCheck = `import { reportCheck } from './scripts/local-replay.mjs';`;
 for (const passed of [true, false]) {
