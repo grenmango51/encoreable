@@ -1121,7 +1121,9 @@ async function inferOnce({
   hidden = null,
 }) {
   if (pin) sets = setsWithPinnedItem(sets, formatid, pin);
-  const options = { ...arguments[0], sets, spend };
+  // Restarts and alternate readings return their evidence to this caller.
+  // Apply the display projection once, after the readings are combined.
+  const options = { ...arguments[0], sets, spend, deferSharedAttacks: true };
   const hiddenFinal = hidden && Object.keys(hidden).length ? hidden : null;
   hidden = null;
   // `budgetScale` multiplies every search limit at once - probes, backtracks,
@@ -4547,8 +4549,7 @@ export async function inferSpreads(options) {
   let res;
   try {
     res = await inferOnce(options);
-    if (inferring === 1 && (options.start ?? 'default') === 'default' && res.complete
-      && !options.hidden && res.joints?.length) {
+    if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
       const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
       for (const p of res.pokemon) {
         if (moved.has(p.id)) Object.assign(p, summarise(res.knowledge.get(p.id)));
