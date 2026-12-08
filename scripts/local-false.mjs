@@ -1028,6 +1028,7 @@ if (flag('sample-report')) {
     console.log(`${row.id} ${row.view}: ${checked} teams, ${runs} runs, ${matched} matches kept, ${rejected} rejected, `
       + `${soundnessErrors.length} soundness failures, ${falsePositives.length} false positives, ${unresolved.length} unresolved, `
       + `${lateLoadReport([row])}, ${seconds.toFixed(2)} s (inference ${(inferenceMs / 1000).toFixed(2)} s)`);
+    if (row.outsideUsageCut.length) console.log(`  outside usage cut: ${row.outsideUsageCut.join(', ')} (truth), ${row.outsideUsageLosses.length} matches dropped`);
     if (!row.complete) console.log(`  inference stopped at ${row.stop}`);
     for (const probe of soundnessErrors) console.error(`  SOUNDNESS FAILURE ${JSON.stringify(probe)}`);
     const counts = new Map();

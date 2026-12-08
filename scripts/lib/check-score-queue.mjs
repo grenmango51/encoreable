@@ -35,6 +35,7 @@ function sandbox(t) {
   const clockScript = path.join(root, 'clock.mjs');
   const children = [];
   t.after(async () => {
+    fs.writeFileSync(path.join(root, 'release'), '');
     for (const { child } of children) child.kill();
     await Promise.all(children.map(({ result }) => result));
     fs.rmSync(root, { force: true, recursive: true });
@@ -47,8 +48,8 @@ function sandbox(t) {
     Date.now = () => now() + Number(fs.readFileSync(${JSON.stringify(clock)}, 'utf8'));
     globalThis.setTimeout = (fn, delay, ...args) => timer(fn, delay === 2000 ? 100 : delay, ...args);
   `);
-  const start = args => {
-    const child = spawn(process.execPath, ['--import', clockScript, script, ...args]);
+  const start = (args, cwd) => {
+    const child = spawn(process.execPath, ['--import', clockScript, script, ...args], { cwd });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
@@ -60,10 +61,10 @@ function sandbox(t) {
     children.push({ child, result });
     return { child, result, stdout: () => stdout, stderr: () => stderr };
   };
-  const dispatch = hosts => {
+  const dispatch = (hosts, launcher = 'worker') => {
     const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
     return start(['--dispatch', root, '--hosts', hosts.join(','), '--prepare', 'true',
-      '--remote', [process.execPath, self, 'worker', root, '{host}', '{commit}'].map(quote).join(' ')]);
+      '--remote', [process.execPath, self, launcher, root, '{host}', '{commit}'].map(quote).join(' ')]);
   };
   const submit = (name, ids, ref = commit) => {
     const dir = path.join(root, 'runs', name);
@@ -85,22 +86,27 @@ async function results(dir) {
   return jsonLines(read(path.join(dir, 'records.jsonl')));
 }
 
-function worker(root, host, ref, background) {
+async function worker(root, host, ref, background) {
   const log = path.join(root, 'workers.jsonl');
-  const report = event => fs.appendFileSync(log, JSON.stringify({ host, ref, event }) + '\n');
+  const report = event => fs.appendFileSync(log, JSON.stringify({ host, ref, event, background }) + '\n');
   const first = !jsonLines(read(log)).some(row => row.host === host);
   report('start');
   const input = readline.createInterface({ input: process.stdin });
-  if (host === 'slow-eof' && background) input.on('close', async () => {
+  if (host.endsWith('-eof') && background) input.on('close', async () => {
     report('draining');
-    await until(() => fs.existsSync(path.join(root, 'release')));
+    while (!fs.existsSync(path.join(root, 'release'))) await sleep(20);
     report('drained');
   });
   if (host === 'stuck' && first) return;
   const send = msg => console.log('@score ' + JSON.stringify(msg));
   const pace = host === 'replacement' && ref === commit ? 300 : 100;
-  send({ hello: { commit: ref, dirty: false, threads: 1, pace } });
+  const scoreMeta = JSON.parse(read(path.join(root, 'mock-score-meta.json')) || '{}');
+  send({ hello: { ...scoreMeta, commit: ref, dirty: false, threads: 1, pace } });
   if (host === 'no-room') { report('no-room'); return; }
+  if (host === 'first-copy' && !background) {
+    report('before-want');
+    await until(() => fs.existsSync(path.join(root, 'first-copy-want')));
+  }
   send({ want: true });
   let handedBack = false;
   input.on('line', async line => {
@@ -108,8 +114,8 @@ function worker(root, host, ref, background) {
     if (!job) return input.close();
     if (job.beat) return;
     report(job.id ?? job.command);
-    if (host === 'slow-eof' && background) return;
-    if ((host === 'original' && ref === commit) || ref === otherCommit) return;
+    if (host.endsWith('-eof') && background) return;
+    if ((!background && (host.startsWith('original') || host === 'first-copy') && ref === commit) || ref === otherCommit) return;
     if (host === 'memory' && !handedBack) {
       await until(() => jsonLines(read(log)).some(row => row.event === 'no-room'));
       handedBack = true;
@@ -129,8 +135,14 @@ if (process.argv[2] === 'guard-parent') {
   execFileSync('flock', ['-nx', '3'], { stdio: ['ignore', 'ignore', 'inherit', fd] });
   const command = `echo $$ > '${marker}'; exec sleep 60`;
   spawn(process.execPath, [guardian, command], { detached: true, stdio: ['pipe', 'ignore', 'inherit', fd] });
+} else if (process.argv[2] === 'worker-wrapper') {
+  // The dispatcher may kill the wrapper while its SSH descendant keeps the
+  // stdio pipes open. The next foreground host must not wait on those pipes.
+  const worker = spawn(process.execPath, [self, 'worker', ...process.argv.slice(3)], { stdio: 'inherit' });
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => worker.kill(signal));
+  worker.once('close', code => { process.exitCode = code ?? 1; });
 } else if (process.argv[2] === 'worker') {
-  worker(process.argv[3], process.argv[4], process.argv[5], process.argv.includes('--serve-background'));
+  await worker(process.argv[3], process.argv[4], process.argv[5], process.argv.includes('--serve-background'));
 } else {
   test('score restart keeps complete records and drops both kinds of unfinished tail', async t => {
     const q = sandbox(t);
@@ -170,6 +182,46 @@ if (process.argv[2] === 'guard-parent') {
     assert.equal(watched.code, 0, watched.stderr);
     assert.deepEqual(jsonLines(watched.stdout).map(row => row.unit), [1, 2]);
     assert.deepEqual(fs.readdirSync(path.dirname(dir)), [id]);
+  });
+
+  test('scores and audits can submit and collect without a waiting client', async t => {
+    const q = sandbox(t);
+    const checkout = path.join(q.root, 'checkout');
+    fs.mkdirSync(checkout);
+    execFileSync('git', ['init', '-q', '--template='], { cwd: checkout });
+    execFileSync('git', ['-c', 'user.name=Queue Test', '-c', 'user.email=queue@example.test',
+      'commit', '-qm', 'test checkout', '--allow-empty'], { cwd: checkout });
+    const cli = (...args) => q.start(['--queue', q.root, ...args], checkout).result;
+    const units = path.join(q.root, 'units');
+    fs.writeFileSync(units, 'first\nsecond\n');
+    const [score, audit] = await Promise.all([
+      cli('--submit-only', '--only', 'fuzz:101', '--views', 'p2@p1', '--budget', '2'),
+      cli('--submit-only', '--background', units, '--commit', commit),
+    ]);
+    assert.equal(score.code, 0, score.stderr);
+    assert.equal(audit.code, 0, audit.stderr);
+    const scoreRef = score.stdout.trim();
+    const auditRef = audit.stdout.trim();
+    assert.match(scoreRef, /^runs\/[\w.-]+$/);
+    assert.match(auditRef, /^background\/[\w.-]+$/);
+    const status = await cli('--queue-status', `${scoreRef},${auditRef}`);
+    assert.equal(status.code, 0, status.stderr);
+    assert.deepEqual(JSON.parse(status.stdout), [scoreRef, auditRef].map(ref => ({ ref, done: null, bytes: 0 })));
+    const pending = await cli('--collect', scoreRef);
+    assert.equal(pending.code, 75, pending.stderr);
+    const dir = path.join(q.root, scoreRef);
+    const { pool, usage } = JSON.parse(read(path.join(dir, 'spec.json')));
+    fs.writeFileSync(path.join(q.root, 'mock-score-meta.json'), JSON.stringify({ pool, usage }));
+    q.dispatch(['worker']);
+    assert.equal((await results(dir)).length, 1);
+    assert.equal((await results(path.join(q.root, auditRef))).length, 2);
+    const collected = await Promise.all([cli('--collect', scoreRef), cli('--collect', scoreRef)]);
+    for (const result of collected) assert.equal(result.code, 0, result.stderr);
+    const run = JSON.parse(read(path.join(dir, 'run.json')));
+    assert.equal(run.tier, 'quick');
+    assert.equal(run.budget, 2);
+    assert.deepEqual(run.records.map(({ id, result }) => [id, result]), [['fuzz:101', 'PASS']]);
+    assert.deepEqual(fs.readdirSync(path.join(q.root, 'runs')), [path.basename(scoreRef)]);
   });
 
   test('reattach streams complete records across chunk and poll boundaries', async t => {
@@ -240,6 +292,98 @@ if (process.argv[2] === 'guard-parent') {
     assert.equal((await results(foreground))[0].host, 'slow-eof');
     const events = q.log().map(row => row.event);
     assert(events.indexOf('drained') < events.lastIndexOf('start'));
+  });
+
+  test('an audit reuses a parked score host while a foreground tail is still running', async t => {
+    const q = sandbox(t);
+    const foreground = q.submit('tail', ['long-case']);
+    q.dispatch(['original', 'spare']);
+    await until(() => q.log().some(row => row.host === 'original' && row.event === 'long-case'));
+    const short = q.submit('short', ['short-case']);
+    assert.equal((await results(short))[0].host, 'spare');
+    const audit = path.join(q.root, 'background', 'audit');
+    fs.mkdirSync(audit, { recursive: true });
+    fs.writeFileSync(path.join(audit, 'spec.json'), JSON.stringify({ commit, cases: [{ unit: 1, command: 'audit-unit' }] }));
+    assert.equal((await results(audit))[0].host, 'spare');
+    assert.equal(fs.existsSync(path.join(foreground, 'done')), false);
+    assert.equal(q.log().filter(row => row.host === 'original' && row.event === 'start').length, 1);
+  });
+
+  test('a new score uses a free host without draining an unrelated audit', async t => {
+    const q = sandbox(t);
+    const audit = path.join(q.root, 'background', 'audit');
+    fs.mkdirSync(audit, { recursive: true });
+    fs.writeFileSync(path.join(audit, 'spec.json'), JSON.stringify({ commit, cases: [{ unit: 1, command: 'long-unit' }] }));
+    q.dispatch(['slow-eof', 'spare']);
+    await until(() => q.log().some(row => row.event === 'long-unit'));
+    const score = q.submit('score', ['case']);
+    assert.equal((await results(score))[0].host, 'spare');
+    assert.equal(q.log().some(row => row.host === 'slow-eof' && row.event === 'draining'), false);
+  });
+
+  test('an overdue foreground copy reclaims an audit host after it drains', async t => {
+    const q = sandbox(t);
+    const foreground = q.submit('tail', ['long-case']);
+    q.dispatch(['original', 'slow-eof']);
+    await until(() => q.log().some(row => row.host === 'original' && row.event === 'long-case'));
+    const audit = path.join(q.root, 'background', 'audit');
+    fs.mkdirSync(audit, { recursive: true });
+    fs.writeFileSync(path.join(audit, 'spec.json'), JSON.stringify({ commit, cases: [{ unit: 1, command: 'long-unit' }] }));
+    await until(() => q.log().some(row => row.event === 'long-unit'));
+    q.advance(65_000);
+    await until(() => q.log().some(row => row.event === 'draining'));
+    await sleep(250);
+    assert.equal(q.log().filter(row => row.host === 'slow-eof' && row.event === 'start').length, 1);
+    fs.writeFileSync(path.join(q.root, 'release'), '');
+    assert.equal((await results(foreground))[0].host, 'slow-eof');
+    const events = q.log().filter(row => row.host === 'slow-eof').map(row => row.event);
+    assert(events.indexOf('drained') < events.indexOf('long-case'));
+    assert.equal(fs.existsSync(path.join(audit, 'done')), false);
+  });
+
+  test('an overdue copy can move on from an audit worker that never drains', async t => {
+    const q = sandbox(t);
+    const score = q.submit('tail', ['long-case']);
+    const dispatcher = q.dispatch(['original', 'slow-eof', 'second-eof'], 'worker-wrapper');
+    await until(() => q.log().some(row => row.host === 'original' && row.event === 'long-case'));
+    const audit = path.join(q.root, 'background', 'audit');
+    fs.mkdirSync(audit, { recursive: true });
+    fs.writeFileSync(path.join(audit, 'spec.json'), JSON.stringify({ commit, cases: [
+      { unit: 1, command: 'first-unit' }, { unit: 2, command: 'second-unit' },
+    ] }));
+    await until(() => q.log().filter(row => row.event.endsWith('-unit')).length === 2);
+    q.advance(65_000);
+    await until(() => q.log().some(row => row.host === 'slow-eof' && row.event === 'draining'));
+    assert.equal(q.log().some(row => row.host === 'second-eof' && row.event === 'draining'), false);
+    q.advance(85_000);
+    await until(() => q.log().some(row => row.host === 'second-eof' && row.event === 'draining'));
+    assert.match(dispatcher.stderr(), /\[slow-eof .*worker drain timed out/);
+    assert.equal(q.log().some(row => row.host === 'slow-eof' && row.event === 'drained'), false);
+    fs.writeFileSync(path.join(q.root, 'release'), '');
+    assert.equal((await results(score))[0].host, 'second-eof');
+    assert.equal(q.log().filter(row => row.host === 'slow-eof' && row.event === 'start').length, 1);
+  });
+
+  test('another eligible score copy keeps the remaining idle host ahead of an audit', async t => {
+    const q = sandbox(t);
+    q.submit('tail', ['long-first', 'long-second']);
+    q.dispatch(['original', 'original-other', 'first-copy', 'second-copy']);
+    await until(() => q.log().filter(row => row.event.startsWith('long-')).length === 2);
+    const audit = path.join(q.root, 'background', 'audit');
+    fs.mkdirSync(audit, { recursive: true });
+    fs.writeFileSync(path.join(audit, 'draft.json'), JSON.stringify({ commit, cases: [{ unit: 1, command: 'audit-unit' }] }));
+    q.advance(65_000);
+    fs.renameSync(path.join(audit, 'draft.json'), path.join(audit, 'spec.json'));
+    await until(() => q.log().some(row => row.host === 'first-copy' && row.event === 'before-want'));
+    const alive = path.join(q.root, 'alive');
+    const firstTick = fs.statSync(alive).mtimeMs;
+    const nextTick = await until(() => fs.statSync(alive).mtimeMs > firstTick && fs.statSync(alive).mtimeMs);
+    await until(() => fs.statSync(alive).mtimeMs > nextTick);
+    assert.equal(q.log().some(row => row.host === 'second-copy' && row.background), false);
+    fs.writeFileSync(path.join(q.root, 'first-copy-want'), '');
+    await until(() => q.log().some(row => row.host === 'second-copy' && row.event.startsWith('long-')));
+    const events = q.log().filter(row => row.host === 'second-copy');
+    assert.equal(events[0].background, false);
   });
 
   test('a hard-killed background parent loses its unit before releasing its host lock', { skip: process.platform !== 'linux' }, async t => {

@@ -9,7 +9,7 @@
  */
 
 import { battleLines } from '../protocol.mjs';
-import { ACTION_START, SOFT_PRETURN, identName, identSide, override, tagsOf } from '../reconstruct.mjs';
+import { ACTION_START, SOFT_PRETURN, identName, identSide, override, sameButHp as sameDisplay, tagsOf } from '../reconstruct.mjs';
 import { SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
 
 const OPENS_MOVE = /^\|(move|cant)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
@@ -109,7 +109,7 @@ function sameButHp(a, b) {
 
 export function attachSpeed(battle, {
   state, sync, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label, measure, cutOf, note, depOf, ownValue,
-  unmaskedAfter, frames, passKey = '',
+  unmaskedAfter, frames, passKey = '', couldBeDisguised,
   // Items and abilities a closed sheet never showed (`evidence.mjs`): each
   // speed and priority is read under every one that bears on it.
   hidden = null,
@@ -1138,6 +1138,22 @@ export function attachSpeed(battle, {
     const cutSort = cutEx?.sort;
     const cutItem = cutSort?.list.find(item => item.action === cutEx.action) || null;
     const chosenMove = diverged && was.kind === 'move' ? chosen() : null;
+    // The lines strictly before the cutoff match the replay. Read the
+    // outgoing slot there, before its switch. Its entry can be a disguise
+    // unless the replay revealed the occupant or no teammate could copy it.
+    const switcherShown = (item, at) => {
+      const rec = byPokemon.get(item.pokemon);
+      if (!rec || item.slot < 0) return false;
+      const slot = `${item.side}${'abcd'[item.slot]}: `;
+      for (let i = firstAt(Math.min(at, prefix.cutoffAt)) - 1; i >= 0; i--) {
+        const [, kind, who] = view[i].line.split('|');
+        if (kind === 'swap' && identSide(who) === item.side) return false;
+        if (!who?.startsWith(slot)) continue;
+        if (kind === 'replace') return identName(who) === rec.name;
+        if (kind === 'switch' || kind === 'drag') return identName(who) === rec.name && !couldBeDisguised(item.pokemon);
+      }
+      return false;
+    };
     const yo = (() => {
       if (!diverged || !cutSort || tainted.has(cutSort.turn) || firstReorder.has(cutSort.turn)) return null;
       if (was.kind === 'switch') {
@@ -1205,6 +1221,11 @@ export function attachSpeed(battle, {
       return item.moves ? item.moves.filter(m => set.has(m.id)).map(m => m.priority) : [];
     };
     const pairs = [];
+    const cutoffPair = (u, v, S, firstActionAt = prefix.cutoffAt) => {
+      if (SWITCHES.has(u.action?.choice) && !switcherShown(u, firstActionAt)) return;
+      if (SWITCHES.has(v.action?.choice) && !switcherShown(v, prefix.cutoffAt)) return;
+      pairs.push({ u, v, S, atCutoff: true });
+    };
     // Each action against those its last sort had after it at the same order,
     // as that sort had them - never the order an effect wrote on the action
     // since, as Quash does - unless it was moved to the front after that sort.
@@ -1230,21 +1251,37 @@ export function attachSpeed(battle, {
         if (later === undefined ? (shownLater() || knockedOut()) : later > i && (second?.seen || knockedOut() || shownLater())) {
           pairs.push({ u: x, v: y, S, atCutoff: false });
         } else if (atCut) {
-          pairs.push({ u: x, v: y, S, atCutoff: true });
+          cutoffPair(x, y, S, ex.start);
         }
       }
     }
     if (yo && cutSort && !tainted.has(cutSort.turn) && !movedAfter(yo.action, cutSort)) {
+      // The reconstruction may have queued a switch for the other slot only
+      // as a guess. Compare its order only if the replay shows that switch
+      // in the same sequence of switches.
+      const cutSwitchSeen = () => {
+        const slot = got.ident.slice(0, 3);
+        for (const line of prefix.observedAfter) {
+          const [, kind, who] = line.split('|');
+          if (kind === 'switch' && opens(line)?.kind === 'switch') {
+            if (who?.slice(0, 3) === slot) return sameDisplay(cut.line, line);
+          } else if (ACTION_START.has(kind) || kind === 'faint' || kind === 'swap') {
+            return false;
+          }
+        }
+        return false;
+      };
       if (cutItem && cutItem !== yo && ofKind(cutItem.action, got.kind) && cutItem.pokemon && cutItem.pokemon !== yo.pokemon
-        && cutItem.order === yo.order && !movedAfter(cutItem.action, cutSort)) {
-        pairs.push({ u: yo, v: cutItem, S: cutSort, atCutoff: true });
+        && cutItem.order === yo.order && !movedAfter(cutItem.action, cutSort)
+        && (got.kind !== 'switch' || cutSwitchSeen())) {
+        cutoffPair(yo, cutItem, cutSort);
       }
       for (const z of cutSort.list) {
         if (z === yo || z === cutItem || !z.pokemon || z.pokemon === yo.pokemon || z.order !== yo.order) continue;
         if (z.action?.choice !== 'move' || movedAfter(z.action, cutSort) || shown.get(z.action)?.seen) continue;
         const Z = byPokemon.get(z.pokemon);
         if (Z && cutSort.turn === prefix.turn && realLater(Z, z.action.move?.id)) {
-          pairs.push({ u: yo, v: z, S: cutSort, atCutoff: true });
+          cutoffPair(yo, z, cutSort);
         }
       }
     }

@@ -5,13 +5,14 @@
  *   npm run crawl                                 the last 2 days of Reg M-D and M-C replays, Bo1 and Bo3, into .cache/crawl/
  *   npm run crawl -- --days 30 --out <dir>        reach back 30 days (the search keeps about a month)
  *   npm run crawl -- --usage 2026-09              rewrite scripts/fixtures/usage-spreads.json from that month's stats
+ *   npm run crawl -- --usage-equipment 2026-10,2026-11  update the closed-sheet equipment snapshots
  *   npm run crawl -- --pick 100 --day 2026-10-30  copy 100 Bo3 games of that day into recordings/showdown/others-open/
  *   npm run crawl -- --pick 500 --day 2026-10-12 --to <dir>  copy them into <dir> instead, for a sweep (npm run score -- --mimic-dir)
  *   npm run crawl -- --pick 100000 --day 2026-10-12 --to <dir> --all-games --skip <dir2>   every game of the day
  *                                                 with both open sheets, but none already in <dir2>
  *   npm run crawl -- --pick 100000 --day 2026-10-12 --to <dir> --all-games --format gen9championsvgc2026regmd   the Bo1 ones
  *
- * Flags: --out <dir> --formats <id>[,<id>...] --days <n> --delay <ms> --usage <YYYY-MM>
+ * Flags: --out <dir> --formats <id>[,<id>...] --days <n> --delay <ms> --usage <YYYY-MM> --usage-equipment <YYYY-MM>[,<YYYY-MM>...]
  *        --pick <n> --day <YYYY-MM-DD> --to <dir> --format <id> --all-games --skip <dir>[,<dir>...]
  *
  * Replays are kept as one gzipped JSON line each, in a bundle per format and
@@ -39,6 +40,7 @@ import zlib from 'zlib';
 import { createRequire } from 'module';
 
 import { MIMIC_DIR, USAGE_FILE, mimicRecipe, playMimic } from './lib/mimic.mjs';
+import { EQUIPMENT_USAGE_FILE, broughtSpecies, equipmentUsage } from './lib/inference/usage.mjs';
 import { loadSource } from './lib/replay-source.mjs';
 
 const require = createRequire(import.meta.url);
@@ -53,8 +55,9 @@ const FORMATS = [
   'gen9championsvgc2026regmdbo3', 'gen9championsvgc2026regmd',
   'gen9championsvgc2026regmcbo3', 'gen9championsvgc2026regmc',
 ];
-// Smogon's stats for a month come out after it ends: Reg M-D has none before January 2027.
 const USAGE_FORMAT = 'gen9championsvgc2026regmcbo3';
+const USAGE_FORMATS = [...FORMATS, 'gen9championsvgc2026regmbbo3', 'gen9championsvgc2026regmb',
+  'gen9championsvgc2026regmabo3', 'gen9championsvgc2026regma'];
 const PICK_FORMAT = 'gen9championsvgc2026regmdbo3';
 // Per species, the spreads kept: the most run first, until they cover this
 // share of the species' teams, at most `USAGE_MAX` of them.
@@ -234,6 +237,54 @@ async function usage(month) {
   console.log(`${USAGE_FILE}: ${Object.keys(spreads).length} species from ${fixture.battles} battles (${url})`);
 }
 
+function usageSnapshot(month, format, url, data) {
+  const dex = Dex.forFormat('gen9championsvgc2026regmd');
+  const items = new Map();
+  const abilities = new Map();
+  const addCounts = (table, species, counts) => {
+    const into = table.get(species) || new Map();
+    for (const [id, weight] of Object.entries(counts || {})) {
+      if (weight > 0) into.set(id, (into.get(id) || 0) + weight);
+    }
+    if (into.size) table.set(species, into);
+  };
+  for (const [name, entry] of Object.entries(data.data)) {
+    const species = dex.species.get(name);
+    if (!species.exists) continue;
+    // Smogon counts a Mega by its Mega forme; a team brings the species it evolves from.
+    const brought = broughtSpecies(dex, species.name);
+    addCounts(items, brought, entry.Items);
+    // Smogon records the transformed ability for battle-only formes.
+    if (brought === species.name) addCounts(abilities, brought, entry.Abilities);
+  }
+  const shares = (table, key = id => id) => Object.fromEntries([...table].sort(([a], [b]) => a.localeCompare(b)).map(([species, counts]) => {
+    const total = [...counts.values()].reduce((sum, weight) => sum + weight, 0);
+    return [species, Object.fromEntries([...counts].sort(([a], [b]) => a.localeCompare(b)).map(([id, weight]) => [key(id), weight / total]))];
+  }));
+  return {
+    month, format, source: url, battles: data.info['number of battles'],
+    items: shares(items, id => id === 'nothing' ? '' : id), abilities: shares(abilities),
+  };
+}
+
+async function refreshEquipmentUsage(month) {
+  const snapshots = new Map(equipmentUsage().map(row => [row.source, row]));
+  for (const at of month.split(',')) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(at)) throw new Error(`invalid usage month: ${at}`);
+    const found = await Promise.all(USAGE_FORMATS.map(async format => {
+      const url = `${STATS}/${at}/chaos/${format}-0.json`;
+      const data = await getJson(url);
+      return data ? usageSnapshot(at, format, url, data) : null;
+    }));
+    if (!found.some(Boolean)) throw new Error(`no Champions VGC stats for ${at}`);
+    for (const row of found.filter(Boolean)) snapshots.set(row.source, row);
+  }
+  const history = [...snapshots.values()].sort((a, b) => b.month.localeCompare(a.month)
+    || USAGE_FORMATS.indexOf(a.format) - USAGE_FORMATS.indexOf(b.format));
+  fs.writeFileSync(path.join(ROOT, EQUIPMENT_USAGE_FILE), `${JSON.stringify(history).replace(/(\]|}),"/g, '$1,\n"')}\n`);
+  console.log(`${EQUIPMENT_USAGE_FILE}: ${history.length} month/format snapshots`);
+}
+
 // ------------------------------------------------------------------ pick
 
 async function pick({ out, n, day, to = path.join(ROOT, MIMIC_DIR), format = PICK_FORMAT, allGames = false, skip = [] }) {
@@ -281,6 +332,7 @@ async function pick({ out, n, day, to = path.join(ROOT, MIMIC_DIR), format = PIC
 
 const out = path.resolve(flag('out', path.join(ROOT, '.cache/crawl')));
 if (flag('usage')) await usage(flag('usage'));
+else if (flag('usage-equipment')) await refreshEquipmentUsage(flag('usage-equipment'));
 else if (flag('pick')) {
   await pick({
     out, n: Number(flag('pick')), day: flag('day') || dayOf(Date.now() / 1000 - 86400), ...(flag('to') ? { to: path.resolve(flag('to')) } : {}),
