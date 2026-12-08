@@ -4,10 +4,10 @@ import { createRequire, registerHooks } from 'node:module';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { battleLines } from './protocol.mjs';
+import { battleLines, firstDivergence } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
-const { Dex } = require('pokemon-showdown');
+const { BattleStream, Dex } = require('pokemon-showdown');
 const { DexText } = require('pokemon-showdown/dist/sim/dex-text.js');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
@@ -155,6 +155,30 @@ export function withSimulatorDiagnostic(run) {
 // Keep player updates as landmarks for the external commands in choicePlan.
 export const channelLines = (raw, channel) =>
   battleLines(extractChannelMessages(raw.join('\n'), [channel])[channel], { keepPlayerMetadata: true });
+
+/** Replay an input log in a fresh simulator and return its views on success. */
+export async function replayInputChannels(inputLog, channels = [-1, 0, 1, 2]) {
+  const stream = new BattleStream({ keepAlive: true, noCatch: true });
+  const drain = (async () => { for await (const chunk of stream) void chunk; })().catch(() => {});
+  try {
+    for (const line of inputLog) await stream.write(line);
+    return extractChannelMessages(stream.battle.log.join('\n'), channels);
+  } catch {
+    return null;
+  } finally {
+    stream.destroy?.();
+    await Promise.race([drain, Promise.resolve()]);
+  }
+}
+
+export async function verifyRebuiltWitness(inputLog, observed, channel) {
+  const replay = await replayWithLoadCheck(
+    () => replayInputChannels(inputLog, [channel]),
+    views => !!views && !firstDivergence(observed, battleLines(views[channel], { keepPlayerMetadata: true })),
+  );
+  return replay.matched;
+}
+
 export const diverged = Symbol('immutable protocol differs');
 export const unknownChoice = 'unmodelled choice request';
 

@@ -24,7 +24,8 @@ import { usageSpreads } from './lib/mimic.mjs';
 import { battleDateOf, chosenMovesMissing, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import {
   applyJointChoice, channelLines, CHOICE_COMMANDS, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
-  replayWithLoadCheck, simulatorLoadCount, startSimulatorAudit, verifyChoiceWindow, verifySideChoices, withInjectedSimulatorLoad,
+  replayInputChannels, replayWithLoadCheck, simulatorLoadCount, startSimulatorAudit, verifyChoiceWindow,
+  verifyRebuiltWitness, verifySideChoices, withInjectedSimulatorLoad,
 } from './lib/oracle-choices.mjs';
 import { battleLines, inputLogChoiceShape, maskTimestamps } from './lib/protocol.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
@@ -412,6 +413,24 @@ async function checkDirectReplayLoad() {
 }
 await checkDirectReplayLoad();
 console.log('PASS: direct replays confirm witnesses in a fresh replay after a module load.');
+
+const witnessPrefix = [
+  `>start ${JSON.stringify({ formatid: format.id, seed: '1,2,3,4' })}`,
+  ...[['Pikachu', 'Raichu'], ['Magikarp', 'Eevee']].map((species, side) => {
+    const team = Teams.pack(species.map(name => ({ species: name, moves: ['Splash'] })));
+    return `>player p${side + 1} ${JSON.stringify({ name: `Player ${side + 1}`, team })}`;
+  }),
+  '>p1 team 12', '>p2 team 12',
+];
+const completeWitness = [...witnessPrefix, '>forcetie'];
+const witnessView = async log => battleLines((await replayInputChannels(log, [0]))[0], { keepPlayerMetadata: true });
+const observedWitness = await witnessView(completeWitness);
+const observedPrefix = await witnessView(witnessPrefix);
+assert.ok(observedPrefix.length > 0 && observedPrefix.length < observedWitness.length);
+assert.deepEqual(observedPrefix, observedWitness.slice(0, observedPrefix.length));
+assert.equal(await verifyRebuiltWitness(completeWitness, observedWitness, 0), true);
+assert.equal(await verifyRebuiltWitness(witnessPrefix, observedWitness, 0), false);
+console.log('PASS: the rebuilt witness must reproduce the whole observed view.');
 
 const oldChoiceReport = summarizeChoiceVerification([{ status: 'passed', windows: 3, trials: 15, reasons: [] }]);
 assert.equal(oldChoiceReport.status, 'incomplete');
