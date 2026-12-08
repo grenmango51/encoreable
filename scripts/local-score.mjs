@@ -2259,6 +2259,32 @@ budget x${run.budget}: every search limit ${run.budget} times as wide`);
   if (failed) process.exitCode = 1;
 }
 
+// Scratch measurement worker. Each side runs in a fresh Node process, so the
+// Linux RSS high-water mark belongs to this one case.
+function measureRssPair({ id, view, mimicDir }) {
+  const script = path.join(os.homedir(), 'projects', 'encoreable-runs', 'star-caps-64-memory', 'memory-pair.py');
+  const owner = fs.readlinkSync('/proc/thread-self');
+  const child = spawn('python3', [script, process.execPath, owner, id, view, mimicDir || ''], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  return new Promise(resolve => {
+    let output = '';
+    let error = '';
+    child.stdin.on('error', () => {});
+    child.stdout.setEncoding('utf8').on('data', data => { output += data; });
+    child.stderr.setEncoding('utf8').on('data', data => { error = (error + data).slice(-2000); });
+    child.on('error', err => { error += err.message; });
+    child.on('close', code => {
+      try {
+        if (code !== 0) throw new Error(error || `measurement exited ${code}`);
+        resolve(JSON.parse(output));
+      } catch (err) {
+        resolve({ id, view, result: 'CRASH', error: err.message, seconds: 0 });
+      }
+    });
+  });
+}
+
 if (isMainThread) {
   main().catch((err) => {
     console.error(err);
@@ -2268,7 +2294,7 @@ if (isMainThread) {
   const parallel = spareThreads({ shared: workerData.spare, gate: workerData.gate });
   parentPort.on('message', async (job) => {
     if (!job) { process.exit(0); return; }
-    const record = await runCase(job.id, job.view, { ...job, parallel });
+    const record = await measureRssPair(job);
     parallel.release();
     parentPort.postMessage({ at: job.at, record });
   });
