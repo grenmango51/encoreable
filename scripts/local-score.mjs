@@ -97,6 +97,7 @@
  * listed: time the events do not count shows there.
  */
 
+import './lib/score-verifier-env.mjs';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
