@@ -2268,7 +2268,7 @@ if (isMainThread) {
   const parallel = spareThreads({ shared: workerData.spare, gate: workerData.gate });
   parentPort.on('message', async (job) => {
     if (!job) { process.exit(0); return; }
-    const record = await runCase(job.id, job.view, { ...job, parallel });
+    const record = await runCase(job.id, job.view, job);
     parallel.release();
     parentPort.postMessage({ at: job.at, record });
   });
