@@ -893,11 +893,7 @@ export function attachSpeed(battle, {
       }
     });
     // A rerun an unshown item or ability bears on says nothing of the order.
-    const run = (order) => {
-      if (!hidden) return runDry(order);
-      const { out, tainted } = hidden.tainted(() => runDry(order));
-      return tainted ? 'hidden' : out;
-    };
+    const run = order => hidden ? hidden.independent(() => runDry(order), 'hidden') : runDry(order);
     let runs;
     try {
       runs = entries.map(({ order }) => memo(`${sortPrefix}${order.join('\n')}`, () => run(order)));

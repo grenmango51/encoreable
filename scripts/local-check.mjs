@@ -12,6 +12,7 @@ import {
 } from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
+import { clearCensus, takeCensus } from './lib/inference/census.mjs';
 import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
 import { applyStar, applyStarProofs, indexJoints } from './lib/inference/joints.mjs';
 import {
@@ -764,6 +765,111 @@ async function checkUnshownMoveCategory(dex, formatid) {
   console.log('PASS: an ally hit with an unshown move category keeps the real spread.');
 }
 
+async function checkIndependentClosedProof(dex, formatid) {
+  const member = (species, ability, moves = ['Protect'], evs = {}, item = '') =>
+    ({ species, ability, moves, evs, item, nature: 'Serious', level: 50 });
+  const attacker = member('Dragonite', 'Inner Focus', ['Dragon Claw', 'Celebrate'], { atk: 32 }, 'Sitrus Berry');
+  const defender = member('Umbreon', 'Inner Focus', ['Celebrate', 'Quick Attack']);
+  const partner = member('Snorlax', 'Immunity');
+  const bench = [member('Raichu', 'Static'), member('Gengar', 'Cursed Body'),
+    member('Torkoal', 'Shell Armor'), member('Pelipper', 'Keen Eye')];
+  const teams = [[defender, partner, ...bench], [attacker, partner, ...bench]];
+  const inputLog = [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: i === 0 ? 'One' : 'Two', team: Teams.pack(team) })}`),
+    '>p1 team 1234', '>p2 team 1234',
+    ...['nocrit', 'maxdmg'].map(rule => armLine(parseSpec(`${rule} p2:dragonite dragonclaw p1:umbreon`))),
+    '>p1 move 1, move 1', '>p2 move 1 1, move 1',
+    armLine(parseSpec('nocrit p1:umbreon quickattack p2:dragonite')),
+    '>p1 move 2 1, move 1', '>p2 move 2, move 1',
+  ];
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  let observed;
+  try {
+    await stream.write(inputLog.join('\n'));
+    observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+  } finally {
+    stream.destroy();
+    await drain;
+  }
+  assert(observed.some(line => line.startsWith('|-damage|p1a: Umbreon|')));
+  assert(observed.some(line => line.startsWith('|-damage|p2a: Dragonite|')));
+  assert(!observed.some(line => line.includes('Sitrus Berry')));
+
+  const knowledge = new Map(teams.flatMap((team, s) => team.map((set, i) =>
+    [`p${s + 1}:${i}`, freshKnowledge(set, set !== attacker, false, dex)])));
+  const hidden = { 'p2:0': { items: ['Sitrus Berry', ''] } };
+  const options = { inputLog, observed, channel: 1, knowledge };
+  const closed = async cache => {
+    clearCensus();
+    const pass = await evidencePass({ ...options, cache, hidden, record: true });
+    assert.equal(pass.cutoff, null);
+    assert(takeCensus().counts['dry questions an unshown item or ability was asked on and answered otherwise'] > 0);
+    assert(pass.events.some(event => event.turn === 1 && event.cuts.some(cut => cut.id === 'p2:0')),
+      'the independent first-hit proof should survive the unresolved item check in turn two');
+    return pass.recs.find(r => r.id === 'p2:0');
+  };
+  const cold = await closed(new Map());
+  const cache = new Map();
+  await evidencePass({ ...options, cache });
+  assert.deepEqual(await closed(cache), cold, 'an open pass must not prime a closed pass\'s dry answers');
+  const { keys, flat, ties } = cold;
+  const attackerKnowledge = knowledge.get('p2:0');
+  intersectKnowledge(attackerKnowledge, keys, flat, ties);
+  assert(containsSpread(attackerKnowledge, attacker.evs, attacker.nature));
+  assert.equal(flat.atk[0], 0, 'the independent first-hit proof should rule out zero Attack investment');
+  console.log('PASS: a closed-sheet dry question leaves an independent hit proof intact.');
+}
+
+async function checkDrainAfterUnreadHit(dex, formatid) {
+  const member = (species, ability, moves, item = '', evs = {}, nature = 'Serious') =>
+    ({ species, ability, moves, item, evs, nature, level: 50 });
+  const user = member('Kangaskhan', 'Scrappy', ['Celebrate', 'Drain Punch'], 'Kangaskhanite', { atk: 32 }, 'Adamant');
+  const scout = member('Gothitelle', 'Frisk', ['Seismic Toss', 'Protect']);
+  const target = member('Audino', 'Klutz', ['Seismic Toss', 'Celebrate'], 'Focus Band');
+  const partner = member('Chansey', 'Natural Cure', ['Seismic Toss', 'Protect']);
+  const bench = [member('Raichu', 'Static', ['Protect']), member('Gengar', 'Cursed Body', ['Protect']),
+    member('Torkoal', 'Shell Armor', ['Protect']), member('Pelipper', 'Keen Eye', ['Protect'])];
+  const teams = [[user, scout, ...bench], [target, partner, ...bench]];
+  const inputLog = [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: i === 0 ? 'One' : 'Two', team: Teams.pack(team) })}`),
+    '>p1 team 1234', '>p2 team 1234',
+    '>p1 move 1, move 1 1', '>p2 move 1 1, move 1 1',
+    ...['nocrit', 'maxdmg'].map(rule => armLine(parseSpec(`${rule} p1:kangaskhan drainpunch p2:audino`))),
+    '>p1 move 2 1 mega, move 2', '>p2 move 2, move 2',
+  ];
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  let observed;
+  try {
+    await stream.write(inputLog.join('\n'));
+    observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+  } finally {
+    stream.destroy();
+    await drain;
+  }
+  assert(observed.some(line => line.includes('|Focus Band|[from] ability: Frisk')));
+  const attack = observed.slice(observed.findIndex(line => line.includes('|move|p1a: Kangaskhan|Drain Punch|')));
+  assert.equal(attack.filter(line => line.startsWith('|-heal|p1a: Kangaskhan|')).length, 2);
+  assert(attack.includes('|faint|p2a: Audino'));
+  const knowledge = new Map(teams.flatMap((team, s) => team.map((set, i) =>
+    [`p${s + 1}:${i}`, freshKnowledge(set, set !== target, false, dex)])));
+  clearCensus();
+  const pass = await evidencePass({
+    inputLog, observed, channel: 1, knowledge, cache: new Map(), record: true,
+    hidden: { 'p2:0': { abilities: ['Klutz', 'Regenerator'] } },
+  });
+  assert.equal(pass.cutoff, null);
+  assert(takeCensus().counts['proofs set aside because a dry answer depended on unshown equipment'] > 0);
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p2:0');
+  const targetKnowledge = knowledge.get('p2:0');
+  intersectKnowledge(targetKnowledge, keys, flat, ties);
+  assert(containsSpread(targetKnowledge, target.evs, target.nature), 'the second drain must not reuse damage from the first hit');
+  console.log('PASS: a widened second hit keeps the real spread through both drain heals.');
+}
+
 // Both battles display Pelipper in the lead slot. The real switch-out races
 // with Zoroark's Speed, while the rebuild sent in Pelipper itself.
 async function checkDisguisedLeadSwitchOrder(formatid) {
@@ -1133,6 +1239,8 @@ checkReseatingMoves(path.join('mods', format.mod), championsDex);
 console.log('PASS: loopback configuration and format verification successful.');
 checkStarCutoffs();
 await checkUnshownMoveCategory(championsDex, format.id);
+await checkIndependentClosedProof(championsDex, format.id);
+await checkDrainAfterUnreadHit(championsDex, format.id);
 await checkDisguisedLeadSwitchOrder(format.id);
 await checkClosedUsage(championsDex);
 checkOracleCheckpointKey();
