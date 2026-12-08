@@ -5931,11 +5931,30 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       return out;
     };
+    const omitted = hit.jointNature && hit.alts ? hit.alts[0].map(([slot], i) => {
+      const read = new Set(hit.alts.map(alt => alt[i][1]));
+      return slot.ids.filter(id => id && !read.has(id));
+    }) : null;
     const readAltRow = (patches, posts) => {
       const out = [];
       hiddenSafe++;
       try {
-        for (const [i, alt] of hit.alts.entries()) out.push(...withHidden(alt, () => dryRow(hit, patches, posts[i])));
+        for (const [i, alt] of hit.alts.entries()) {
+          const run = () => withHidden(alt, () => dryRow(hit, patches, posts[i]));
+          if (!omitted) {
+            out.push(...run());
+            continue;
+          }
+          // A different nature can take a path whose lookups the scaffold
+          // never made. The equipment union must still cover every answer.
+          const { out: row, looked } = recording(run);
+          for (const [j, [slot, id]] of alt.entries()) {
+            if (id ? bearing(slot, id, looked) === 2 : omitted[j].some(candidate => bearing(slot, candidate, looked))) {
+              throw UNRESOLVED_NATURE_ROW;
+            }
+          }
+          out.push(...row);
+        }
       } finally {
         hiddenSafe--;
       }
@@ -7003,13 +7022,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // carry. Keep the ordinary HP band if any assignment has such a handler.
       const needsEvent = () => ctx.effect?.onDamage != null
         || battle.findEventHandlers(T.pokemon, 'Damage', ctx.source).length > 0;
-      const alternatives = hiddenAlternatives(() => guarded(needsEvent));
       hiddenSafe++;
       let blocked;
       try {
-        blocked = modified || alternatives === false || (alternatives
-          ? alternatives.some(alt => withHidden(alt, () => guarded(needsEvent)))
-          : guarded(needsEvent));
+        blocked = modified || guarded(() => {
+          restoreItems(ctx.items);
+          const alternatives = hiddenAlternatives(needsEvent);
+          if (alternatives === false) return true;
+          if (!alternatives) return needsEvent();
+          return alternatives.some(alt => withHidden(alt, needsEvent));
+        });
       } finally {
         hiddenSafe--;
       }
