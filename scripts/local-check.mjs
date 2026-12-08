@@ -822,6 +822,46 @@ async function checkIndependentClosedProof(dex, formatid) {
   console.log('PASS: a closed-sheet dry question leaves an independent hit proof intact.');
 }
 
+async function checkClosedMovePreparation(dex, formatid) {
+  const member = (species, ability, moves = ['Protect'], evs = {}) =>
+    ({ species, ability, moves, evs, nature: 'Serious', level: 50 });
+  const attacker = member('Sylveon', 'Pixilate', ['Hyper Beam'], { spa: 32 });
+  const defender = member('Snorlax', 'Immunity', ['Celebrate']);
+  const partner = member('Umbreon', 'Inner Focus');
+  const bench = [member('Raichu', 'Static'), member('Gengar', 'Cursed Body'),
+    member('Torkoal', 'Shell Armor'), member('Pelipper', 'Keen Eye')];
+  const teams = [[defender, partner, ...bench], [attacker, partner, ...bench]];
+  const inputLog = [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: i === 0 ? 'One' : 'Two', team: Teams.pack(team) })}`),
+    '>p1 team 1234', '>p2 team 1234',
+    ...['hit', 'nocrit', 'maxdmg'].map(rule => armLine(parseSpec(`${rule} p2:sylveon hyperbeam p1:snorlax`))),
+    '>p1 move 1, move 1', '>p2 move 1 1, move 1',
+  ];
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  let observed;
+  try {
+    await stream.write(inputLog.join('\n'));
+    observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+  } finally {
+    stream.destroy();
+    await drain;
+  }
+  assert(observed.some(line => line.startsWith('|-damage|p1a: Snorlax|')));
+  const knowledge = new Map(teams.flatMap((team, s) => team.map((set, i) =>
+    [`p${s + 1}:${i}`, freshKnowledge(set, set !== attacker, false, dex)])));
+  const hidden = { 'p2:0': { abilities: ['Pixilate', 'Cute Charm'] } };
+  const pass = await evidencePass({ inputLog, observed, channel: 1, knowledge, cache: new Map(), hidden, natureHits: true });
+  assert.equal(pass.cutoff, null);
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p2:0');
+  const domain = knowledge.get('p2:0');
+  intersectKnowledge(domain, keys, flat, ties);
+  assert(containsSpread(domain, attacker.evs, attacker.nature));
+  assert.equal(flat.spa[0], 0, 'both move preparations together rule out zero Special Attack');
+  console.log('PASS: closed hit rows include both hidden move preparations.');
+}
+
 async function checkDrainAfterUnreadHit(dex, formatid) {
   const member = (species, ability, moves, item = '', evs = {}, nature = 'Serious') =>
     ({ species, ability, moves, item, evs, nature, level: 50 });
@@ -1240,6 +1280,7 @@ console.log('PASS: loopback configuration and format verification successful.');
 checkStarCutoffs();
 await checkUnshownMoveCategory(championsDex, format.id);
 await checkIndependentClosedProof(championsDex, format.id);
+await checkClosedMovePreparation(championsDex, format.id);
 await checkDrainAfterUnreadHit(championsDex, format.id);
 await checkDisguisedLeadSwitchOrder(format.id);
 await checkClosedUsage(championsDex);
