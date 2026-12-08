@@ -101,7 +101,7 @@ next ones; Gen 9 VGC is not planned).
 
 | Command | What it does |
 |---|---|
-| `npm run check` | Checks the loopback binding, format loading, queued action kinds, damage-star cutoffs, the oracle's reviewed Showdown request and parser sources, and the oracle's custom-rule, reference-shaped-name and node-512 preview regressions. Checks that a hit with an unshown move category keeps the real spread. |
+| `npm run check` | Checks the loopback binding, format loading, queued action kinds, damage-star cutoffs, the oracle's reviewed Showdown request and parser sources, and the oracle's custom-rule, reference-shaped-name and node-512 preview regressions. Checks that an unshown move category and an ambiguous lead's switch order keep the real spreads. |
 | `npm run replay` | The determinism proof: play the fixture (or `--from <log.json>`), re-simulate, diff, and render a replay page. Showdown serializes choices before the round-trip comparison. Any failed check exits nonzero. `--force` with `--at` and `--seed` replays with named dice forced, checking the accepted prefix when a continuation is rejected |
 | `npm run live -- --at <turn>` | Restore a recording at a turn, playable from both sides in two windows |
 | `npm run battle` | Record a new battle in two windows |
@@ -138,12 +138,21 @@ saved replay is always S4.
 A damage star at its work cap keeps only completed focal proofs. It applies them after the
 ordinary sweep, charging visits and table writes to the key budget the sweep left unused.
 
+At a divergent switch, the order reader requires the first switch shown for a candidate slot in
+that sequence to match. It checks the replay's prior lines for both outgoing identities and sets
+aside the pair if either could be a disguise. The HP reader sets aside a divergent switch-in if
+either log could be showing a disguise.
+
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
 prove a die roll. The score census tracks deferred and later-read hits by observed replay line.
 
 Spectator rebuilds reuse identical plays from a turn's snapshot. `npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.
+
+If the default open-sheet search's final rebuild stops on a turn that read the hidden party,
+and no earlier retry reproduces the log, another retry conditions HP lookahead on the chosen
+party. It uses that reading only to pick guesses.
 
 A new file goes in the row it fits. If it fits none, ask the owner first, naming the file. `.mjs`
 is a Node module. `.js` under `scripts/client/` and `extension/src/` is browser code; `.js` under

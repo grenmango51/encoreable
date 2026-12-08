@@ -34,8 +34,8 @@ import { createRequire } from 'module';
 import { battleLines, firstDivergence } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
-  HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, hpRank, identName, identSide, override, restoreItems as restoreItemsAsTaken, restoreMove, sameButHp,
-  saveLog, snapItems as snapItemsAsTaken, splitTurns, withDice,
+  HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, couldDisguise, hpRank, identName, identSide, override, restoreItems as restoreItemsAsTaken,
+  restoreMove, sameButHp, saveLog, snapItems as snapItemsAsTaken, setsIllusion, splitTurns, withDice,
 } from '../reconstruct.mjs';
 import {
   FLAT, KEYS, KEY_DIM, KEY_HP, SPAN, STAT_IDS, aliveOf, fullEvs, maskKeys, newTie, orderSpeeds, packBits, pairName, rangesOfValues, spreadCount,
@@ -3528,11 +3528,12 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
   };
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, joints = false, traceOnly = false, hidden = null, natureHits = false }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, disguiseCandidates = null }) {
   // The reads under every hidden item and ability have no trace: a pass with
   // any is never replayed from one, nor records one.
   const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
   if (lenient && (exact || record)) throw new Error('a lenient pass is a lookahead: it proves nothing and records nothing');
+  if (fixedParty && !lenient) throw new Error('a fixed party is only a guess for the lookahead');
   const traceKey = `trace|${channel}|${beforeTurn}`;
   if (traceOnly && (record || lenient || truth || hiddenAny || !cache.has(traceKey) || !cache.has('raw'))) return null;
   const lines = (Array.isArray(inputLog) ? inputLog : String(inputLog).split('\n'))
@@ -3555,7 +3556,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
         if (!VERIFY_TRACE || traceOnly) return replayed;
         const full = await evidencePassFull({
           lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
-          record, exact, truth, beforeTurn, lenient, recordTrace: false, joints, hitKeys,
+          record, exact, truth, beforeTurn, lenient, recordTrace: false, joints, hitKeys, disguiseCandidates,
         });
         assertSamePassResult(replayed, full);
         return replayed;
@@ -3564,10 +3565,13 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   }
   if (traceOnly) return null;
   const recordTrace = !lenient && !truth && !hiddenAny && !cache.has(traceKey);
-  return evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints, hidden, hitKeys, natureHits });
+  return evidencePassFull({
+    lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
+    record, exact, truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, disguiseCandidates,
+  });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -3598,7 +3602,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
         };
         ctx = attachInference(stream.battle, {
           view, prefix, channel, knowledge, cache: closedCache(cache), simCache: closedCache(simCache),
-          record, exact, truth, observed, lenient, recordTrace, joints, hidden, hitKeys, natureHits,
+          record, exact, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, disguiseCandidates,
         });
       }
       await stream.write(line);
@@ -3848,7 +3852,7 @@ function snapshotDiff(a, b) {
   return null;
 }
 
-function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits }) {
+function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
   const st = install(battle);
   const actions = battle.actions;
   // `coupled`: the first turn with a Pain Split between two Pokemon both shown
@@ -3976,12 +3980,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const recs = [];
   const byPokemon = new Map();
   const byIdent = new Map();
+  // Take this before the rebuild makes its team-preview picks. An unpicked
+  // Pokemon can still have been the replay's disguiser.
+  const disguisers = [];
+  const couldBeDisguised = pokemon => disguisers.some(other => other !== pokemon && other.side === pokemon.side);
   // The stored-stat writes of the handler running right now, when one is being
   // asked about per candidate.
   let writes = null;
   for (const side of battle.sides) {
     for (const [index, pokemon] of side.pokemon.entries()) {
       const id = `${side.id}:${index}`;
+      if (prefix.observedLine && (disguiseCandidates?.has(id) || couldDisguise(battle.dex, pokemon.set)
+        || hidden?.[id]?.abilities?.some(ability => setsIllusion(battle.dex, ability)))) disguisers.push(pokemon);
       const kn = knowledge.get(id);
       if (!kn) continue;
       const byForme = new Map();
@@ -5238,7 +5248,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     if (!candRecs.length) return null;
     const ownRec = candRecs.find(r => r.pokemon === backMember) || null;
-    const ordered = ownRec ? [ownRec, ...candRecs.filter(r => r !== ownRec)] : candRecs;
+    const ordered = ownRec ? [ownRec, ...(fixedParty ? [] : candRecs.filter(r => r !== ownRec))] : candRecs;
     const expandSets = (r) => {
       const recIdx = recs.indexOf(r);
       const known = r.kn.known;
@@ -8904,6 +8914,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function observe(line, token, at, ahead = false, survived = false, hitKey = hitKeys?.get(at)) {
     const rec = recOf(line, at);
     if (!rec) return;
+    // At a divergent switch-in, either log can name the same teammate while
+    // showing a disguised Pokemon's HP.
+    if (at === prefix.cutoffAt && !line.changes) {
+      if (rec.name !== line.name || couldBeDisguised(rec.pokemon)) return;
+    }
     const first = !rec.chain;
     if (first) initChain(rec);
     const due = rec.pending.splice(0);
@@ -9149,7 +9164,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const mine = hpLine(entry.line);
       const direct = atCut ? hpLine(prefix.observedLine) : mine;
       const shown = direct || (atCut && mine ? survivedLine(mine) : null);
-      if (mine && shown && shown.side === mine.side && shown.name === mine.name && shown.kind === mine.kind) {
+      if (mine && shown && shown.side === mine.side && shown.slot === mine.slot && shown.name === mine.name && shown.kind === mine.kind
+        && (!atCut || mine.changes || sameButHp(entry.line, prefix.observedLine))) {
         const lethal = !direct || survived === `${mine.side}:${mine.name}`;
         // A survival line shifts the replay's HP line past the cutoff: key the
         // hit by the observed line, not the scaffold's.
@@ -11186,7 +11202,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   };
   const speed = attachSpeed(battle, {
     state, sync, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label: named, measure, cutOf, note, depOf, ownValue,
-    unmaskedAfter, frames, passKey, hidden: hiddenForSpeed,
+    unmaskedAfter, frames, passKey, hidden: hiddenForSpeed, couldBeDisguised,
   });
   // The speed orders the last `finish` read, handed on so later rounds keep
   // them between the two Pokemon and not only as bounds on each.
