@@ -306,7 +306,8 @@ const MAX_STAR_KEYS = 8_960_000;
 const MAX_STAR_FLAT_WORK = 15_360_000;
 const MAX_STAR_SPEED_TESTS = 6_400_000;
 const MAX_STAR_PROFILES = 524_288;
-const MAX_STAR_PLANES = 16_384; // Per star. Each memo entry holds two planes.
+const MAX_STAR_PLANES = 0; // Scratch measurement with no plane allocations.
+let firstPlaneRssRead = false;
 const fields = [...FLAT, 'hp', 'def', 'spd'];
 const fieldIndex = Object.fromEntries(fields.map((s, i) => [s, i]));
 const keyFields = [KEY_HP, KEY_DEF, KEY_SPD];
@@ -1281,6 +1282,10 @@ function matchStarArm(a, ca, arm, rows, work) {
   const options = starOptions(arm, rows, work);
   if (!options) return null;
   work.phase = 'arm matching';
+  if (!firstPlaneRssRead) {
+    firstPlaneRssRead = true;
+    count('RSS before first star plane KiB', process.resourceUsage().maxRSS);
+  }
   if (!spendStar(work, 'planes')) return null;
   const size = 2 + (SPAN - 1) * (arm.atkStride + arm.spaStride);
   const words = new Uint32Array(size);
