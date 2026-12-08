@@ -14,7 +14,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { clearCensus, takeCensus } from './lib/inference/census.mjs';
 import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
-import { applyStar, applyStarFocalProofs, indexJoints } from './lib/inference/joints.mjs';
+import { applyStar, applyStarProofs, indexJoints } from './lib/inference/joints.mjs';
 import {
   FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge,
   keyOf, newTie, pinKnowledge, tieHas, unpackKnowledge,
@@ -563,7 +563,7 @@ function checkStarCutoffs() {
     applyStar(focal, arms, work, proofs);
     const beforeProofs = { keys: aliveOf(focal.keys), work: work.keys };
     later(focal, work);
-    applyStarFocalProofs(proofs, work);
+    applyStarProofs(proofs, work);
     const keys = [focal, ...arms.map(arm => arm.partner)].map(kn => aliveOf(kn.keys));
     return { work, keys, beforeProofs, focalAttack: aliveOf(focal.dom.atk), attackTie: focal.ties.atk };
   };
@@ -589,7 +589,7 @@ function checkStarCutoffs() {
     const reverse = run(order, { classes: classes - full.work.classes - 1 });
     assert.equal(reverse.work.capped, 'classes');
     assert.equal(reverse.work.phase, 'partner projection');
-    assert.deepEqual(reverse.keys, [full.keys[0], partnerKeys, partnerKeys]);
+    assert.deepEqual(reverse.keys, [full.keys[0], full.keys[1], partnerKeys]);
     assert.deepEqual(reverse.focalAttack, full.focalAttack);
 
     for (const capped of [grouping, matching, reverse]) {
@@ -613,6 +613,19 @@ function checkStarCutoffs() {
 
   const reverseClasses = classes - tied.work.classes - 1;
   const publication = focalKeys.length + KEYS + FLAT.length * SPAN;
+  const partial = run(tieOrder, { planes: 3 });
+  assert.equal(partial.work.capped, 'planes');
+  assert.deepEqual(partial.keys, [focalKeys.slice(1), partnerKeys, partnerKeys]);
+  // The cheap fixture cannot allocate a full-sized tie at this cap. With
+  // enough key budget the completed middle group excludes Attack 2 there.
+  assert.equal(partial.attackTie, undefined);
+  const partialPaid = run(tieOrder, { planes: 3, keys: keyBudget + KEYS });
+  assert.deepEqual(partialPaid.focalAttack, [1, 2]);
+  assert(tieHas(partialPaid.attackTie, focalKeys[1], 1));
+  assert(!tieHas(partialPaid.attackTie, focalKeys[1], 2));
+  assert(tieHas(partialPaid.attackTie, focalKeys[2], 1));
+  assert(tieHas(partialPaid.attackTie, focalKeys[2], 2));
+
   const paid = run(tieOrder, { keys: keyVisits + publication, classes: reverseClasses }, (_, work) => {
     work.flat = 0;
   });
@@ -627,10 +640,10 @@ function checkStarCutoffs() {
   const allocation = run(tieOrder, { keys: keyVisits + publication - 1, classes: reverseClasses });
   assert.equal(allocation.work.capped, 'classes');
   assert.equal(allocation.work.phase, 'partner projection');
-  assert.equal(allocation.work.keys, publication - 2);
+  assert.equal(allocation.work.keys, publication - 2 - KEYS - 2 * (FLAT.length + 1));
   assert.deepEqual(allocation.keys, tied.keys);
   assert.deepEqual(allocation.focalAttack, [1, 2]);
-  assert.equal(allocation.attackTie, undefined);
+  assert.deepEqual(allocation.keys[0].map(k => allocation.focalAttack.filter(attack => tieHas(allocation.attackTie, k, attack))), attackByKey);
 
   const later = run(tieOrder, { classes: reverseClasses }, focal => {
     focal.keys[focalKeys[1]] = 0;
@@ -640,6 +653,46 @@ function checkStarCutoffs() {
   assert.deepEqual(later.keys[0], [focalKeys[2]]);
   assert(!tieHas(later.attackTie, focalKeys[2], 1));
   assert(!tieHas(later.attackTie, focalKeys[2], 2));
+
+  // Both key groups share the same arm masks, which allow (1, 1) and (2, 2).
+  // Only the wider group has room for (2, 2). The scan fits in the flat
+  // budget, but there is no work left for the full projection.
+  const wider = keyOf(30, 30, 2);
+  const narrower = keyOf(30, 30, 3);
+  const [partnerKey] = partnerKeys;
+  const attackRow = { attacker: 'p1:0', defender: 'p2:0', stat: 'atk' };
+  const matchedRows = partnerKeys.map((k, i) => [k, ...mask(i + 1)]);
+  const ordinaryRows = [
+    { ...attackRow, rows: matchedRows },
+    { ...attackRow, stat: 'spa', rows: matchedRows },
+  ];
+  const pairRow = { ...attackRow, rows: [[partnerKey, 6, 0]], pairRows: [['spa', [[partnerKey, [1, 2, 2, 4]]]]] };
+  for (const [keys, rows] of [[[partnerKey], [pairRow]], [partnerKeys, ordinaryRows]]) {
+    const focal = knowledge([wider, narrower]);
+    focal.dom.spa.set(focal.dom.atk);
+    const arms = [
+      { partner: knowledge(keys), outgoing: indexJoints(rows), incoming: [], rules: [] },
+      { partner: knowledge([partnerKey]), incoming: [], rules: [],
+        outgoing: indexJoints([{ ...attackRow, defender: 'p2:1', rows: [[partnerKey, 6, 0]] }]) },
+    ];
+    const work = { star: true, keys: 2 * KEYS + keyBudget, classes, flat: 2 * FLAT.length * SPAN + 17,
+      planes: 100, profiles: 100, 'speed tests': 0 };
+    const proofs = [];
+    applyStar(focal, arms, work, proofs);
+    assert.equal(work.capped, 'flat');
+    assert.equal(work.phase, 'focal projection');
+    assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
+    const keysLeft = work.keys;
+    applyStarProofs(proofs, work);
+    assert.equal(work.keys, keysLeft - 2 * FLAT.length - 2 * (KEYS + 1));
+    assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
+    for (const stat of ['atk', 'spa']) {
+      assert(tieHas(focal.ties[stat], narrower, 1));
+      assert(!tieHas(focal.ties[stat], narrower, 2));
+      assert(tieHas(focal.ties[stat], wider, 1));
+      assert(tieHas(focal.ties[stat], wider, 2));
+    }
+  }
   console.log('PASS: complete damage stars preserve their key budget and cutoff results preserve all full-scan keys.');
 }
 
