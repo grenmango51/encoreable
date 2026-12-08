@@ -921,9 +921,24 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     candidates.sort((x, y) => (reachedFurther(x.reach, y.reach) ? -1 : reachedFurther(y.reach, x.reach) ? 1 : 0));
     let nextBest = null;
     let nextSets = null;
-    for (const { cand } of candidates) {
+    // A guess holding an ability a rebuild announced and the replay did not
+    // print steps past it, as the first guess does, rather than being dropped.
+    const pastRuled = teams => cloneTeamsWithBoxes(teams, (s, i, set) => {
+      if (known?.[s] || set?.boxes?.ability !== 'assumed' || !ruled.get(`${s}:${i}`)?.has(toID(set.ability))) return {};
+      const untried = searchAbilities(s, i).filter(a => !ruled.get(`${s}:${i}`).has(toID(a)));
+      return untried.length ? { ability: usage ? rank(set, 'ability', untried)[0] : untried[0] } : {};
+    });
+    const abilitiesOf = teams => teams.map(team => team.map(set => toID(set?.ability)).join('|')).join('||');
+    for (let { cand } of candidates) {
       if (Date.now() >= deadline) break;
-      const tried = await runHypothesis(cand);
+      cand = pastRuled(cand);
+      let tried = await runHypothesis(cand);
+      while (tried.ruledOutAbility && Date.now() < deadline) {
+        const next = pastRuled(cand);
+        if (abilitiesOf(next) === abilitiesOf(cand)) break;
+        cand = next;
+        tried = await runHypothesis(cand);
+      }
       if (tried.ruledOutAbility) continue;
       if (tried.complete) { nextBest = tried; nextSets = cand; break; }
       if (furtherReach(tried, nextBest || best)) { nextBest = tried; nextSets = cand; }
