@@ -140,6 +140,10 @@ for an individual key group, and completed reverse scans of individual partners.
 them after the ordinary sweep, focal proofs first, charging visits and table writes to the
 key budget the sweep left unused.
 
+After an open-sheet rebuild, a bounded projection joins damage and Speed between two Pokémon
+with damage rows that read the same stat of a third. The projection uses one shared stat value
+for both rows and intersects only completed support.
+
 The fuzz audit retries unresolved kept sets with the recorded choices. The rebuilt input log
 counts as a witness only when it reproduces the observed view in a fresh simulator.
 The oracle checks the immutable lines after a mutable log entry under both possible offsets
@@ -153,6 +157,9 @@ either log could be showing a disguise.
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
 prove a die roll. The score census tracks deferred and later-read hits by observed replay line.
+When hidden equipment can change move preparation, this pass replays the move from its start
+under each relevant assignment and unions the damage and HP rows. It reads the first target of
+a single-target damage batch and widens the change if it cannot evaluate every assignment.
 
 Spectator rebuilds reuse identical plays from a turn's snapshot. `npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.
