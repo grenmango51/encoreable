@@ -2262,7 +2262,7 @@ budget x${run.budget}: every search limit ${run.budget} times as wide`);
 // Scratch measurement worker. Each side runs in a fresh Node process, so the
 // Linux RSS high-water mark belongs to this one case.
 function measureRssPair({ id, view, mimicDir }) {
-  const script = path.join(os.homedir(), 'projects', 'encoreable-runs', 'star-caps-64-memory', 'memory-pair.py');
+  const script = path.join(os.homedir(), 'projects', 'encoreable-runs', 'star-caps-64-memory', 'memory-1200-pair.py');
   const owner = fs.readlinkSync('/proc/thread-self');
   const child = spawn('python3', [script, process.execPath, owner, id, view, mimicDir || ''], {
     stdio: ['pipe', 'pipe', 'pipe'],
