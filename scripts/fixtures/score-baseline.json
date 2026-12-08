@@ -1,5 +1,5 @@
 {
- "commit": "672f1971d774",
+ "commit": "507cf181c8aa",
  "pool": "1e0b71cf750545f5",
  "usage": "52468dff24156b2b",
  "counts": {
@@ -25,14 +25,14 @@
   "rebuilds": 8932,
   "passes": 68853,
   "events": 1099113608,
-  "cpu": 16644.350000000006,
+  "cpu": 17692.169999999995,
   "broken": 0,
   "brokenCases": 0,
   "seconds": {
-   "median": 5.1,
-   "p95": 58.2,
-   "p99": 113.7,
-   "max": 737
+   "median": 5.3,
+   "p95": 59.2,
+   "p99": 150.1,
+   "max": 734.1
   },
   "perCase": {
    "probes": {
