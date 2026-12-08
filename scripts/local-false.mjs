@@ -25,6 +25,7 @@
  *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
  *   npm run false -- --joint-samples 0:4 --only fuzz:101 --views p2@p1 --out samples.jsonl
  *   npm run false -- --joint-samples 0:4 --mimic-dir <dir>[,<dir>...] [--only mimic:<id>]
+ *   npm run false -- --retry-samples <unresolved.jsonl> --mimic-dir <dir> --node-limit <n> --out <new.jsonl>
  *   npm run false -- --sample-report part-0.jsonl,part-1.jsonl
  *
  * A matching replay outside the returned spreads, links, or speed orders is a soundness failure.
@@ -50,6 +51,10 @@
  * the audit identities match. Rows without a fingerprint and late-load retries
  * are counted separately.
  * --shard i/n partitions sample units. --sample-report reads and pools JSONL.
+ * --retry-samples keeps saved spreads and seeds. With a larger node limit it
+ * also scales the probe or component proposal limit if the previous search
+ * stopped there. Retry rows carry their budgets and replace the old verdict
+ * for that sample in a report of the original cohort.
  *
  * Flags: --tier quick|recordings|full --only <id>[,<id>...] --views <v>[,<v>...]
  *        --shard <i>/<n> --out <file> --resume --samples <n> --oracle [--audit | --verify-pruning] [--sheets closed] --rebuild [--probes <n>]
@@ -86,6 +91,7 @@ const { BATTLES } = require('./fixtures/benchmark.js');
 const ROOT = process.cwd();
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const REBUILD_ATTEMPTS = 128;
+const COMPONENT_PROPOSALS = 100_000;
 const FUZZ_AUDIT_REVISION = 4;
 const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
@@ -185,7 +191,7 @@ function packTeams(truth, spreads) {
   })));
 }
 
-async function inferCase(id, view, source) {
+async function loadCase(id, view, source) {
   const { infer, channel } = VIEWS[view];
   const { inputLog, replayed, same } = await battleOf(id, source);
   if (!same) throw new Error('the input log does not replay the battle');
@@ -199,6 +205,13 @@ async function inferCase(id, view, source) {
   }
   const truth = players.map(p => Teams.unpack(p.team));
   const known = [0, 1].map(s => !infer.includes(`p${s + 1}`));
+  return { inputLog, observed, formatid, players, truth, known, recorded: replayed.recorded };
+}
+
+async function inferCase(id, view, source) {
+  const setup = await loadCase(id, view, source);
+  const { observed, formatid, players, truth, known } = setup;
+  const { channel } = VIEWS[view];
   const zero = Object.fromEntries(STATS.map(s => [s, 0]));
   const sets = truth.map((team, s) => (known[s] ? team : team.map(set => ({ ...set, evs: { ...zero } }))));
   const usage = usageSpreads()?.spreads || null;
@@ -207,7 +220,7 @@ async function inferCase(id, view, source) {
     sampleSeed: 1, threads: 1, usage,
     truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
   });
-  return { inputLog, observed, formatid, players, truth, known, inf, recorded: replayed.recorded };
+  return { ...setup, inf };
 }
 
 async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}) {
@@ -407,12 +420,12 @@ function proposalComponents(draw, links, orders) {
   return components;
 }
 
-function drawComponents(components, real, draw, pick, knowledge) {
+function drawComponents(components, real, draw, pick, knowledge, limit) {
   const spreads = new Map([...real].filter(([pid]) => !draw.has(pid)));
   let fallbackProposals = 0;
   for (const component of components) {
     let accepted = false;
-    for (let attempt = 0; attempt < 100_000; attempt++) {
+    for (let attempt = 0; attempt < limit; attempt++) {
       fallbackProposals++;
       accepted = true;
       for (const { pid, roll, links, orders } of component) {
@@ -433,14 +446,15 @@ function drawComponents(components, real, draw, pick, knowledge) {
   return { fallbackProposals, sampled: spreads };
 }
 
-async function* sampleCase({ id, view, mimicSource }, indices, sampleSeed, { nodeLimit, verification, source }) {
+async function* sampleCase({ id, view, mimicSource }, indices, sampleSeed, { nodeLimit, verification, source, retry }) {
   const started = performance.now();
   const audit = { id, view, sampleSeed, auditRevision: SAMPLE_AUDIT_REVISION, nodeLimit, verification, ...auditIdentity,
     ...(mimicSource ? { mimicSource } : {}),
   };
   let setup;
   try {
-    setup = await inferCase(id, view, source);
+    const needsInference = !retry || indices.some(sample => !retry.get(sample).spreads);
+    setup = await (needsInference ? inferCase : loadCase)(id, view, source);
   } catch (error) {
     if (simulatorLoadCount()) yield {
       ...audit, sample: indices[0], previewMode: 'full-after-late-load', ...simulatorLoadReport(),
@@ -453,25 +467,40 @@ async function* sampleCase({ id, view, mimicSource }, indices, sampleSeed, { nod
   const oracleLines = log => battleLines(log, { keepPlayerMetadata: true });
   const lines = oracleLines(observed);
   const turns = Number(lines.findLast(line => line.startsWith('|turn|'))?.slice(6)) || 0;
-  const index = indexJoints(inf.joints || []);
+  const index = indexJoints(inf?.joints || []);
   const real = new Map();
   const draw = new Map();
   for (const [s, team] of truth.entries()) for (const [i, set] of team.entries()) {
     const pid = `p${s + 1}:${i}`;
     const spread = withNature(set.evs, set.nature);
     real.set(pid, spread);
-    if (!known[s]) draw.set(pid, spreadSampler(inf.knowledge.get(pid), spread.nature));
+    if (!known[s]) draw.set(pid, inf ? spreadSampler(inf.knowledge.get(pid), spread.nature) : null);
   }
   const inferenceSeconds = (performance.now() - started) / 1000;
   let components;
   for (const sample of indices) {
     const start = performance.now();
+    const previous = retry?.get(sample);
+    const probeLimit = previous && !previous.reasons.includes('probe limit')
+      ? previous.retry?.probeLimit ?? previous.nodeLimit : nodeLimit;
+    const componentLimit = previous?.reasons.includes('joint proposal limit')
+      ? COMPONENT_PROPOSALS * (nodeLimit / 512) : previous?.retry?.componentLimit ?? COMPONENT_PROPOSALS;
+    const limits = previous ? { probeLimit, componentLimit, previousNodeLimit: previous.nodeLimit } : undefined;
     const pick = samplePicker([id, view, sample, sampleSeed]);
     let proposals = 0;
     let rejected = 0;
     let result;
     let sampled;
-    for (; proposals < 10_000;) {
+    let fallbackProposals;
+    if (previous?.spreads) {
+      const saved = new Map(Object.entries(previous.spreads));
+      if (saved.size !== draw.size || [...draw.keys()].some(pid => !saved.has(pid))) {
+        throw new Error(`${id} ${view} sample ${sample}: saved spreads do not cover the inferred roster`);
+      }
+      sampled = new Map([...real, ...saved]);
+      ({ proposals, rejected, fallbackProposals } = previous);
+    }
+    for (; !sampled && proposals < 10_000;) {
       const spreads = new Map(real);
       for (const [pid, roll] of draw) {
         const spread = roll(pick);
@@ -489,13 +518,12 @@ async function* sampleCase({ id, view, mimicSource }, indices, sampleSeed, { nod
       }
       rejected++;
     }
-    let fallbackProposals;
     if (!sampled && !result) {
       // Retain the original proposal stream up to its cap. Every accepted
       // component is uniform on its own support, independent of the other
       // components and of the earlier rejected whole-team proposals.
       components ??= proposalComponents(draw, index, inf.orders);
-      const fallback = drawComponents(components, real, draw, pick, inf.knowledge);
+      const fallback = drawComponents(components, real, draw, pick, inf.knowledge, componentLimit);
       fallbackProposals = fallback.fallbackProposals;
       if (fallback.reason) result = { verdict: 'unresolved', runs: 0, reasons: [fallback.reason] };
       else {
@@ -533,7 +561,7 @@ async function* sampleCase({ id, view, mimicSource }, indices, sampleSeed, { nod
         }
       }
       if (!result) {
-        result = replayOracle(inputLog, packed, lines, channel, nodeLimit);
+        result = replayOracle(inputLog, packed, lines, channel, nodeLimit, { probeLimit });
         if (result.verdict === 'witness') result.witnessSource = 'dfs';
         if (result.verdict === 'excluded') {
           const atTurn = ({ index, expected, actual }) => ({
@@ -543,6 +571,7 @@ async function* sampleCase({ id, view, mimicSource }, indices, sampleSeed, { nod
           details = {
             divergence: atTurn(result.divergence),
             trueDiceAt: diff && atTurn(diff),
+            ...(retry ? { exclusionReplay: { inputLog, packed, lines, channel } } : {}),
             changes: [...draw.keys()].flatMap(pid => {
               const from = real.get(pid);
               const to = sampled.get(pid);
@@ -562,7 +591,9 @@ async function* sampleCase({ id, view, mimicSource }, indices, sampleSeed, { nod
       ...audit, sample, turns, proposals, rejected,
       ...(fallbackProposals === undefined ? {} : { fallbackProposals }),
       ...result, ...simulatorLoadReport(),
-      inferenceComplete: inf.complete, inferenceEvents: inf.work.events, inferenceSeconds,
+      inferenceComplete: inf?.complete ?? previous.inferenceComplete,
+      inferenceEvents: inf?.work.events ?? previous.inferenceEvents, inferenceSeconds,
+      ...(limits ? { retry: limits } : {}),
       seconds: (performance.now() - start) / 1000,
       ...(sampled ? { spreads: Object.fromEntries([...draw.keys()].map(pid => [pid, sampled.get(pid)])) } : {}),
       ...rebuildWork,
@@ -784,16 +815,18 @@ const probes = Number(arg('probes', '600'));
 if (rebuild && (!Number.isSafeInteger(probes) || probes < 1)) throw new Error('--probes needs a positive integer');
 const jointSamples = arg('joint-samples');
 const sampleReport = arg('sample-report');
+const retrySamples = flag('retry-samples');
 const mimicDir = arg('mimic-dir');
-if (flag('mimic-dir') && (!jointSamples || !mimicDir || mimicDir.startsWith('--') || mimicDir.split(',').includes(''))) {
-  throw new Error('--mimic-dir <dir>[,<dir>...] requires --joint-samples');
+if (flag('mimic-dir') && ((!jointSamples && !retrySamples) || !mimicDir || mimicDir.startsWith('--') || mimicDir.split(',').includes(''))) {
+  throw new Error('--mimic-dir <dir>[,<dir>...] requires --joint-samples or --retry-samples');
 }
 const mimicDirs = mimicDir ? mimicDir.split(',').map(dir => path.resolve(dir)) : null;
-const sampleMode = flag('joint-samples') || flag('sample-report');
-if (sampleMode && (oracle || rebuild || (flag('joint-samples') && flag('sample-report')))) {
-  throw new Error('choose one of --joint-samples, --sample-report, --oracle or --rebuild');
+const sampleModes = [flag('joint-samples'), flag('sample-report'), retrySamples].filter(Boolean).length;
+const sampleMode = sampleModes > 0;
+if (sampleMode && (oracle || rebuild || sampleModes > 1)) {
+  throw new Error('choose one of --joint-samples, --retry-samples, --sample-report, --oracle or --rebuild');
 }
-const auditIdentity = oracle || flag('joint-samples') ? startSimulatorAudit() : null;
+const auditIdentity = oracle || flag('joint-samples') || retrySamples ? startSimulatorAudit() : null;
 const jobs = oracle || sampleMode ? [] : casesOf();
 let cases = [];
 if (!oracle && !sampleMode && resume && outPath && fs.existsSync(outPath)) {
@@ -997,7 +1030,55 @@ function reportSamples(samples) {
   }
 }
 
-if (flag('sample-report')) {
+function sampleMimicSource(source) {
+  return createHash('sha256').update(JSON.stringify([source.sheets, source.lines])).digest('hex');
+}
+
+if (retrySamples) {
+  const file = arg('retry-samples');
+  const nodeLimit = Number(arg('node-limit'));
+  if (!file || !outPath || !mimicDirs || resume || fs.existsSync(outPath)) {
+    throw new Error('--retry-samples requires a source JSONL, --mimic-dir and a new --out file');
+  }
+  if (!Number.isSafeInteger(nodeLimit) || nodeLimit <= 512 || nodeLimit % 512 !== 0
+    || !Number.isSafeInteger(COMPONENT_PROPOSALS * (nodeLimit / 512))) {
+    throw new Error('--retry-samples requires --node-limit to be a larger multiple of 512');
+  }
+  const choiceLimit = choiceVerificationLimit();
+  const verification = {
+    oracle: process.env.ENCOREABLE_VERIFY_ORACLE === '1', choiceLimit,
+    ...(choiceLimit === null ? {} : { choiceVersion: CHOICE_VERIFICATION_VERSION }),
+  };
+  const auditKey = sampleAuditKey({ auditRevision: SAMPLE_AUDIT_REVISION, ...auditIdentity, verification });
+  const batch = readSamples(file);
+  if (!batch.length) throw new Error(`${file}: no unresolved samples`);
+  const files = mimicCases(mimicDirs, [...new Set(batch.map(row => row.id))].join(','));
+  const byId = new Map(files.map(job => [job.id, job.file]));
+  const groups = new Map();
+  for (const row of batch) {
+    if (!poolableSample(row) || sampleAuditKey(row) !== auditKey || row.verdict !== 'unresolved'
+      || !Array.isArray(row.reasons) || !row.reasons.length || !Number.isSafeInteger(row.nodeLimit)
+      || row.nodeLimit >= nodeLimit || (!row.spreads && !row.reasons.includes('joint proposal limit'))) {
+      throw new Error(`${sampleKey(row)}: expected an unresolved sample from the same audit with a smaller node limit`);
+    }
+    const key = JSON.stringify([row.id, row.view, row.sampleSeed]);
+    if (!groups.has(key)) groups.set(key, { first: row, retry: new Map() });
+    const group = groups.get(key);
+    if (group.retry.has(row.sample)) throw new Error(`${sampleKey(row)}: duplicate sample`);
+    group.retry.set(row.sample, row);
+  }
+  fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+  for (const { first, retry } of groups.values()) {
+    const { id, view, sampleSeed } = first;
+    const source = loadSource(byId.get(id));
+    const mimicSource = sampleMimicSource(source);
+    if ([...retry.values()].some(row => row.mimicSource !== mimicSource)) throw new Error(`${id}: conflicting mimic replay sources`);
+    for await (const row of sampleCase({ id, view, mimicSource }, [...retry.keys()], sampleSeed, { nodeLimit, verification, source, retry })) {
+      if (!poolableSample(row) || sampleAuditKey(row) !== auditKey) throw new Error(savedLateLoadMessage([row]));
+      fs.appendFileSync(outPath, JSON.stringify(row) + '\n');
+    }
+  }
+} else if (flag('sample-report')) {
   if (!sampleReport) throw new Error('--sample-report needs one or more JSONL paths');
   reportSamples(sampleReport.split(',').flatMap(readSamples));
 } else if (flag('joint-samples')) {
@@ -1044,7 +1125,7 @@ if (flag('sample-report')) {
     let source;
     if (job.id.startsWith('mimic:')) {
       source = loadSource(job.file || path.join(ROOT, MIMIC_DIR, `${job.id.slice('mimic:'.length)}.json`));
-      job.mimicSource = createHash('sha256').update(JSON.stringify([source.sheets, source.lines])).digest('hex');
+      job.mimicSource = sampleMimicSource(source);
       checkMimicSource(sources, job);
     }
     const indices = [];

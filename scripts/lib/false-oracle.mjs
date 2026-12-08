@@ -601,12 +601,12 @@ function searchProbes(limit, onLimit) {
   };
 }
 
-function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify, preview, onDecision } = {}) {
+function replayLegacy({ start, plan }, observed, channel, nodeLimit, { parity = false, verify, preview, onDecision, probeLimit = nodeLimit } = {}) {
   const unknown = new Set();
   const visited = new Set();
   let drawForks = 0;
   let choiceForks = 0;
-  const { probes, countProbe } = searchProbes(nodeLimit, () => unknown.add('probe limit'));
+  const { probes, countProbe } = searchProbes(probeLimit, () => unknown.add('probe limit'));
   let divergence;
   const recordMismatch = (index, actual) => {
     if (!divergence || index > divergence.index) divergence = { index, expected: observed[index] ?? null, actual: actual ?? null };
@@ -858,7 +858,7 @@ function replayDraws(prng, battle, next, prefer) {
 // once the simulator returns to a boundary, and only with the same cursor.
 function snapshotSearch({
   initial, step, finish, length = Infinity, startCursor, seed, observed, channel, recordMismatch, limit,
-  maxDraw = 2 ** 32, preferDraws = false, onDecision,
+  maxDraw = 2 ** 32, preferDraws = false, onDecision, probeLimit = limit,
 }) {
   const dead = new Set();
   const verified = new Set();
@@ -871,7 +871,7 @@ function snapshotSearch({
   let restores = 0;
   let restarts = 0;
   let incomplete = 0;
-  const { probes, countProbe } = searchProbes(limit, () => {
+  const { probes, countProbe } = searchProbes(probeLimit, () => {
     incomplete++;
     unknown.add('probe limit');
   });
@@ -1090,13 +1090,13 @@ function currentOracleVerdict(result, field = 'oracle') {
 }
 
 /** Search a recorded game's choice windows, branching on Showdown requests and dice. */
-export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit = 512) {
+export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit = 512, { probeLimit = nodeLimit } = {}) {
   const initial = startSimulatorAudit();
   const limit = choiceVerificationLimit();
   const audits = limit === null ? null : [];
   const program = replaySearchPlan(inputLog, packedTeams);
   const preview = initial.previewMode === 'reviewed';
-  const result = currentOracleVerdict(runReplayOracle(program, observed, channel, nodeLimit, preview, audits), 'verdict');
+  const result = currentOracleVerdict(runReplayOracle(program, observed, channel, nodeLimit, preview, audits, undefined, probeLimit), 'verdict');
   const late = simulatorLoadCount();
   const identity = late ? { ...simulatorAuditIdentity(), previewMode: 'full-after-late-load' } : initial;
   if (!late && process.env.ENCOREABLE_VERIFY_ORACLE === '1') {
@@ -1104,7 +1104,7 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
     // letting modules loaded for parity change the search identity.
     const parityVerification = program.reason
       ? { status: 'incomplete', reason: program.reason }
-      : checkSearchParity('recorded replay', result, () => replayLegacy(program, observed, channel, nodeLimit, { parity: true }), 'verdict');
+      : checkSearchParity('recorded replay', result, () => replayLegacy(program, observed, channel, nodeLimit, { parity: true, probeLimit }), 'verdict');
     if (parityVerification) result.parityVerification = parityVerification;
   }
   const report = { ...result, ...identity, ...simulatorLoadReport() };
@@ -1132,12 +1132,12 @@ export function replayOracle(inputLog, packedTeams, observed, channel, nodeLimit
   };
 }
 
-function runReplayOracle({ start, commands, plan, reason }, observed, channel, nodeLimit, preview, audits, onDecision) {
+function runReplayOracle({ start, commands, plan, reason }, observed, channel, nodeLimit, preview, audits, onDecision, probeLimit = nodeLimit) {
   if (reason) return { verdict: 'unresolved', runs: 0, reasons: [reason] };
   const verify = !audits ? null : (battle, preferred, fork) => {
     audits.push({ info: choiceRequest(battle, channel), preferred, fork, sides: battle.sides.map(side => side.id) });
   };
-  const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, { preview, onDecision, ...options });
+  const legacy = options => replayLegacy({ start, plan }, observed, channel, nodeLimit, { preview, onDecision, probeLimit, ...options });
   if (hasReferenceText(start) || commands.some(({ player }) =>
     player && (hasReferenceText(player) || hasReferenceText(Teams.unpack(player.team))))) return legacy({ verify });
   let divergence;
@@ -1171,7 +1171,7 @@ function runReplayOracle({ start, commands, plan, reason }, observed, channel, n
       if (!applyJointChoice(battle, choices)) throw diverged;
     },
     finish: battle => !firstDivergence(observed, channelLines(battle.log, channel)),
-    seed: start.seed, observed, channel, recordMismatch, limit: nodeLimit, preferDraws: true, onDecision,
+    seed: start.seed, observed, channel, recordMismatch, limit: nodeLimit, preferDraws: true, onDecision, probeLimit,
   });
   if (limited && !reasons.includes('node limit')) reasons.push('node limit');
   if (matched) return { verdict: 'witness', ...work };
