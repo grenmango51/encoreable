@@ -1,0 +1,3 @@
+process.env.ENCOREABLE_VERIFY_TRACE = '1';
+process.env.ENCOREABLE_VERIFY_ROWS = '1';
+process.env.ENCOREABLE_VERIFY_TARGETS = '1';
