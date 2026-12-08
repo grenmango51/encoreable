@@ -3852,6 +3852,29 @@ function snapshotDiff(a, b) {
   return null;
 }
 
+// Calls onGet on every read of p[prop] until the returned undo. A property
+// another reader already turned into an accessor (the move-preparation
+// replay guards HP that way) is wrapped too, so its reads are not lost.
+function watchProp(p, prop, onGet) {
+  const desc = Object.getOwnPropertyDescriptor(p, prop);
+  if (!desc) return null;
+  if (!('value' in desc)) {
+    Object.defineProperty(p, prop, {
+      configurable: true, enumerable: desc.enumerable,
+      get() { onGet(); return desc.get.call(this); },
+      set(v) { desc.set.call(this, v); },
+    });
+    return () => Object.defineProperty(p, prop, desc);
+  }
+  let cur = desc.value;
+  Object.defineProperty(p, prop, {
+    configurable: true, enumerable: desc.enumerable,
+    get() { onGet(); return cur; },
+    set(v) { cur = v; },
+  });
+  return () => Object.defineProperty(p, prop, { ...desc, value: cur });
+}
+
 function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
   const st = install(battle);
   const actions = battle.actions;
@@ -4695,15 +4718,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       for (const p of held) {
         for (const prop of ['hp', 'maxhp', 'baseMaxhp']) {
-          const desc = Object.getOwnPropertyDescriptor(p, prop);
-          if (!desc || !('value' in desc)) continue;
-          let cur = desc.value;
-          Object.defineProperty(p, prop, {
-            configurable: true, enumerable: desc.enumerable,
-            get() { if (calculating && !livenessDepth) hp.add(p); return cur; },
-            set(v) { cur = v; },
-          });
-          undo.push(() => Object.defineProperty(p, prop, { ...desc, value: cur }));
+          const u = watchProp(p, prop, () => { if (calculating && !livenessDepth) hp.add(p); });
+          if (u) undo.push(u);
         }
       }
       try { dryRow(hit, goingIn, new Map()); } finally { for (const u of undo.reverse()) u(); }
@@ -5490,15 +5506,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           return get.call(this, stat, ...rest);
         }));
         for (const prop of ['hp', 'maxhp', 'baseMaxhp']) {
-          const desc = Object.getOwnPropertyDescriptor(p, prop);
-          if (!desc || !('value' in desc)) continue;
-          let cur = desc.value;
-          Object.defineProperty(p, prop, {
-            configurable: true, enumerable: desc.enumerable,
-            get() { if (calculating && !livenessDepth) (p === source ? sStages : tStages).add(stage); return cur; },
-            set(v) { cur = v; },
-          });
-          undo.push(() => Object.defineProperty(p, prop, { ...desc, value: cur }));
+          const u = watchProp(p, prop, () => { if (calculating && !livenessDepth) (p === source ? sStages : tStages).add(stage); });
+          if (u) undo.push(u);
         }
       }
       // Beat Up's power is read off the set of each Pokemon it calls on, and
@@ -5968,15 +5977,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const watchHp = (p, onRead) => {
         const undoHp = [];
         for (const prop of ['hp', 'maxhp', 'baseMaxhp']) {
-          const desc = Object.getOwnPropertyDescriptor(p, prop);
-          if (!desc || !('value' in desc)) continue;
-          let cur = desc.value;
-          Object.defineProperty(p, prop, {
-            configurable: true, enumerable: desc.enumerable,
-            get() { if (calculating && !livenessDepth) onRead(); return cur; },
-            set(v) { cur = v; },
-          });
-          undoHp.push(() => Object.defineProperty(p, prop, { ...desc, value: cur }));
+          const u = watchProp(p, prop, () => { if (calculating && !livenessDepth) onRead(); });
+          if (u) undoHp.push(u);
         }
         return () => { for (const u of undoHp.reverse()) u(); };
       };
@@ -6995,7 +6997,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const assignments = alternatives || [[]];
       const branches = assignments.map(assign => replay(assign, true, assignments.length));
       if (verifyHidden()) {
-        for (const [i, assign] of assignments.entries()) {
+        // With nothing found bearing on it, the one replay stands for no
+        // item or ability on every slot: check each alternative against it.
+        const checked = alternatives || [prep.slots.map(slot => [slot, ''])];
+        for (const [i, assign] of checked.entries()) {
           for (const [j, [slot, id]] of assign.entries()) {
             if (id !== '') continue;
             for (const alternative of slot.ids) {

@@ -852,7 +852,16 @@ async function checkClosedMovePreparation(dex, formatid) {
   const knowledge = new Map(teams.flatMap((team, s) => team.map((set, i) =>
     [`p${s + 1}:${i}`, freshKnowledge(set, set !== attacker, false, dex)])));
   const hidden = { 'p2:0': { abilities: ['Pixilate', 'Cute Charm'] } };
-  const pass = await evidencePass({ inputLog, observed, channel: 1, knowledge, cache: new Map(), hidden, natureHits: true });
+  // Check every alternative's rows against the assignment that stands for it.
+  const verify = process.env.ENCOREABLE_VERIFY_HIDDEN;
+  process.env.ENCOREABLE_VERIFY_HIDDEN = '1';
+  let pass;
+  try {
+    pass = await evidencePass({ inputLog, observed, channel: 1, knowledge, cache: new Map(), hidden, natureHits: true });
+  } finally {
+    if (verify === undefined) delete process.env.ENCOREABLE_VERIFY_HIDDEN;
+    else process.env.ENCOREABLE_VERIFY_HIDDEN = verify;
+  }
   assert.equal(pass.cutoff, null);
   const { keys, flat, ties } = pass.recs.find(r => r.id === 'p2:0');
   const domain = knowledge.get('p2:0');
@@ -860,6 +869,64 @@ async function checkClosedMovePreparation(dex, formatid) {
   assert(containsSpread(domain, attacker.evs, attacker.nature));
   assert.equal(flat.spa[0], 0, 'both move preparations together rule out zero Special Attack');
   console.log('PASS: closed hit rows include both hidden move preparations.');
+}
+
+// Torrent reads its holder's HP. At 33% shown, a spread one HP Stat Point
+// lower is at a third and boosted, and the replayed move preparation must
+// not read that hit at the rebuild's HP alone.
+async function checkClosedMovePreparationHp(dex, formatid) {
+  const member = (species, ability, moves, evs = {}, nature = 'Serious') =>
+    ({ species, ability, moves, evs, nature, level: 50 });
+  const attacker = member('Feraligatr', 'Torrent', ['Scald', 'Swords Dance'], { hp: 1, spa: 32 }, 'Modest');
+  const bench = [member('Raichu', 'Static', ['Protect']), member('Torkoal', 'Shell Armor', ['Protect']),
+    member('Pelipper', 'Keen Eye', ['Protect']), member('Arcanine', 'Intimidate', ['Protect'])];
+  const own = [member('Snorlax', 'Thick Fat', ['Body Slam', 'Protect', 'Celebrate']),
+    member('Gengar', 'Cursed Body', ['Night Shade', 'Protect']), ...bench];
+  const foe = gator => [gator, member('Umbreon', 'Inner Focus', ['Protect']), ...bench];
+  const inputLog = (gator, roll) => [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...[own, foe(gator)].map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: i === 0 ? 'One' : 'Two', team: Teams.pack(team) })}`),
+    '>p1 team 1234', '>p2 team 1234',
+    ...['hit', 'nocrit', 'roll9'].map(rule => armLine(parseSpec(`${rule} p1:snorlax bodyslam p2:feraligatr`))),
+    armLine(parseSpec('noproc p1:snorlax')),
+    armLine(parseSpec('hit p1:gengar nightshade p2:feraligatr')),
+    '>p1 move 1 1, move 1 1', '>p2 move 2, move 1',
+    ...['hit', 'nocrit', roll].map(rule => armLine(parseSpec(`${rule} p2:feraligatr scald p1:snorlax`))),
+    armLine(parseSpec('noproc p2:feraligatr scald')),
+    '>p1 move 3, move 2', '>p2 move 1 1, move 1',
+  ];
+  const play = async (lines) => {
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+    try {
+      await stream.write(lines.join('\n'));
+      return battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+  };
+  const real = inputLog(attacker, 'roll9');
+  const observed = await play(real);
+  assert(observed.includes('|-damage|p2a: Feraligatr|33/100'), 'Feraligatr is shown at 33% before its Scald');
+  // The other spread plays the same view with Torrent on.
+  const other = { ...attacker, evs: { hp: 0, spa: 11 }, nature: 'Adamant' };
+  let replays = false;
+  for (let roll = 0; roll < 16 && !replays; roll++) {
+    replays = JSON.stringify(await play(inputLog(other, `roll${roll}`))) === JSON.stringify(observed);
+  }
+  assert(replays, 'the lower-HP spread reproduces the view');
+  const knowledge = new Map([own, foe(attacker)].flatMap((team, s) => team.map((set, i) =>
+    [`p${s + 1}:${i}`, freshKnowledge(set, set !== attacker, false, dex)])));
+  const hidden = { 'p2:0': { abilities: ['Torrent', 'Sheer Force'] } };
+  const pass = await evidencePass({ inputLog: real, observed, channel: 1, knowledge, cache: new Map(), hidden, natureHits: true });
+  assert.equal(pass.cutoff, null);
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p2:0');
+  const domain = knowledge.get('p2:0');
+  intersectKnowledge(domain, keys, flat, ties);
+  assert(containsSpread(domain, attacker.evs, attacker.nature));
+  assert(containsSpread(domain, other.evs, other.nature), 'a move-preparation replay kept the spread Torrent boosts at a third');
+  console.log('PASS: closed move-preparation rows follow HP read under a hidden ability.');
 }
 
 async function checkDrainAfterUnreadHit(dex, formatid) {
@@ -1281,6 +1348,7 @@ checkStarCutoffs();
 await checkUnshownMoveCategory(championsDex, format.id);
 await checkIndependentClosedProof(championsDex, format.id);
 await checkClosedMovePreparation(championsDex, format.id);
+await checkClosedMovePreparationHp(championsDex, format.id);
 await checkDrainAfterUnreadHit(championsDex, format.id);
 await checkDisguisedLeadSwitchOrder(format.id);
 await checkClosedUsage(championsDex);
