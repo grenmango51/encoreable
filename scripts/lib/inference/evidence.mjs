@@ -1641,32 +1641,81 @@ function buildRawRow(
     let u = 0;
     let np = 0;
     if (++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
-    for (let j = 0; j < packs.length; j++) {
-      if (fatal && !fatal[j]) continue;
-      const packed = packs[j];
-      const h2 = fatal ? 1 : (packed & 4095);
-      const tag = packed >>> 12;
-      const si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
-      const v = tag - si * SPAN;
-      if (viaAllow && !viaAllow[v]) continue;
-      if (siOk && !siOk[si]) continue;
-      if (tagAllow && !tagAllow.has(tag)) continue;
-      if (dealtVictimOk && !dealtVictimOk.has(v * HP_BITS + amounts[j])) continue;
-      if (dealtOk && !dealtOk.has(v * HP_BITS + h - h2)) continue;
-      if (hasDealtByHp && !byHpSet?.has(h - h2)) continue;
-      const pair = h2 * SPAN + v;
-      if (pairStamp[pair] !== stamp) {
-        pairStamp[pair] = stamp;
-        pairSlot[pair] = np;
-        pAfter[np] = h2;
-        pAt[np] = v;
-        np++;
+    if (!fatal && !tagAllow && !dealtVictimOk && !dealtOk && !hasDealtByHp) {
+      const pLen = packs.length;
+      if (sis && !tags && !amt) {
+        for (let j = 0; j < pLen; j++) {
+          const packed = packs[j];
+          const tag = packed >>> 12;
+          const si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
+          if (siOk && !siOk[si]) continue;
+          const v = tag - si * SPAN;
+          if (viaAllow && !viaAllow[v]) continue;
+          const h2 = packed & 4095;
+          const pair = h2 * SPAN + v;
+          if (pairStamp[pair] !== stamp) {
+            pairStamp[pair] = stamp;
+            pairSlot[pair] = np;
+            pAfter[np] = h2;
+            pAt[np] = v;
+            np++;
+          }
+          pairOf[u] = pairSlot[pair];
+          sis[u] = si;
+          u++;
+        }
+      } else {
+        for (let j = 0; j < pLen; j++) {
+          const packed = packs[j];
+          const tag = packed >>> 12;
+          const si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
+          if (siOk && !siOk[si]) continue;
+          const v = tag - si * SPAN;
+          if (viaAllow && !viaAllow[v]) continue;
+          const h2 = packed & 4095;
+          const pair = h2 * SPAN + v;
+          if (pairStamp[pair] !== stamp) {
+            pairStamp[pair] = stamp;
+            pairSlot[pair] = np;
+            pAfter[np] = h2;
+            pAt[np] = v;
+            np++;
+          }
+          pairOf[u] = pairSlot[pair];
+          if (tags) tags[u] = tag;
+          if (amt) amt[u] = amounts[j];
+          if (sis) sis[u] = si;
+          u++;
+        }
       }
-      pairOf[u] = pairSlot[pair];
-      if (tags) tags[u] = tag;
-      if (amt) amt[u] = amounts[j];
-      if (sis) sis[u] = si;
-      u++;
+    } else {
+      for (let j = 0; j < packs.length; j++) {
+        if (fatal && !fatal[j]) continue;
+        const packed = packs[j];
+        const h2 = fatal ? 1 : (packed & 4095);
+        const tag = packed >>> 12;
+        const si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
+        const v = tag - si * SPAN;
+        if (viaAllow && !viaAllow[v]) continue;
+        if (siOk && !siOk[si]) continue;
+        if (tagAllow && !tagAllow.has(tag)) continue;
+        if (dealtVictimOk && !dealtVictimOk.has(v * HP_BITS + amounts[j])) continue;
+        if (dealtOk && !dealtOk.has(v * HP_BITS + h - h2)) continue;
+        if (hasDealtByHp && !byHpSet?.has(h - h2)) continue;
+        const pair = h2 * SPAN + v;
+        if (pairStamp[pair] !== stamp) {
+          pairStamp[pair] = stamp;
+          pairSlot[pair] = np;
+          pAfter[np] = h2;
+          pAt[np] = v;
+          np++;
+        }
+        pairOf[u] = pairSlot[pair];
+        if (tags) tags[u] = tag;
+        if (amt) amt[u] = amounts[j];
+        if (sis) sis[u] = si;
+        u++;
+      }
     }
     if (u === 0) {
       row = EMPTY_RAW_ROW;
@@ -2693,7 +2742,9 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           const allowedTags = () => {
             const tags = new Set();
             if (span) {
-              const liveHps = new Set([...(V.chain ? V.chain.keys() : V.knKeys)].map(k => KEY_HP[k]));
+              const liveHps = V.chain instanceof KeyChain && V.chain.groups
+          ? new Set(V.chain.groups.map(g => g.hp))
+          : new Set([...(V.chain ? V.chain.keys() : V.knKeys)].map(k => KEY_HP[k]));
               if (lasts.length === 1) {
                 const l = lasts[0];
                 const all = new Set(liveAmountsOf(l, null));
@@ -2740,17 +2791,52 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             }
             const all = new Set([...fits.values()].flatMap(set => [...set]));
             if (span && stillSince(V, lasts.at(-1).change)) {
-              const next = new Map();
-              for (const [k, hs] of V.chain) {
-                const want = fits.get(KEY_HP[k]);
-                const was = span.get(k);
-                if (!want || !was) continue;
-                const keep = hs.filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h)));
-                if (keep.length < hs.length) changed = true;
-                if (keep.length) next.set(k, keep);
+              if (V.chain instanceof KeyChain && V.chain.groups && span instanceof KeyChain && span.groups) {
+                const spanId = span.id;
+                const nextGroups = [];
+                let okSpan = true;
+                for (let gi = 0; gi < V.chain.groups.length; gi++) {
+                  const grp = V.chain.groups[gi];
+                  let cur = grp;
+                  while (cur && cur.parentChainId !== spanId) cur = cur.parent;
+                  const anc = cur ? cur.parent : null;
+                  if (!anc) { okSpan = false; break; }
+                  const want = fits.get(grp.hp);
+                  const was = anc.val;
+                  if (!want || !was) { changed = true; continue; }
+                  const hs = grp.val;
+                  const keep = hs.filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h)));
+                  if (keep.length < hs.length) changed = true;
+                  if (keep.length) nextGroups.push({ ...grp, val: keep.length === hs.length ? hs : keep });
+                }
+                if (okSpan) {
+                  V.chain = new KeyChain(nextGroups);
+                } else {
+                  const next = new Map();
+                  for (const [k, hs] of V.chain) {
+                    const want = fits.get(KEY_HP[k]);
+                    const was = span.get(k);
+                    if (!want || !was) continue;
+                    const keep = hs.filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h)));
+                    if (keep.length < hs.length) changed = true;
+                    if (keep.length) next.set(k, keep);
+                  }
+                  if (next.size < V.chain.size) changed = true;
+                  V.chain = next;
+                }
+              } else {
+                const next = new Map();
+                for (const [k, hs] of V.chain) {
+                  const want = fits.get(KEY_HP[k]);
+                  const was = span.get(k);
+                  if (!want || !was) continue;
+                  const keep = hs.filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h)));
+                  if (keep.length < hs.length) changed = true;
+                  if (keep.length) next.set(k, keep);
+                }
+                if (next.size < V.chain.size) changed = true;
+                V.chain = next;
               }
-              if (next.size < V.chain.size) changed = true;
-              V.chain = next;
             }
             if (span && lasts.length === 1) {
               const byHp = new Map([...fits].map(([hp, set]) => [hp, new Set([...set].map(t => t - rest))]));
@@ -4513,7 +4599,7 @@ function keepNow(obj, depth, shallow) {
   if (Array.isArray(obj)) {
     const vals = obj.slice();
     if (depth > 0) for (let i = 0; i < vals.length; i++) if (isPlain(vals[i])) subs.push(keepNow(vals[i], depth - 1, null));
-    return { obj, keys: null, vals, subs, inCount: 0 };
+    return { obj, keys: null, vals, subs };
   }
   const keys = Object.keys(obj);
   const vals = new Array(keys.length);
@@ -4523,9 +4609,7 @@ function keepNow(obj, depth, shallow) {
     vals[i] = v;
     if (depth > 0 && isPlain(v) && !shallow?.has(k)) subs.push(keepNow(v, depth - 1, null));
   }
-  let inCount = 0;
-  for (const _ in obj) inCount++;
-  return { obj, keys, vals, subs, inCount };
+  return { obj, keys, vals, subs };
 }
 
 function putBack(kept) {
@@ -4544,12 +4628,12 @@ function putBackNow(node) {
       const v = vals[i];
       if (obj[k] !== v || (v === undefined && !Object.hasOwn(obj, k))) obj[k] = v;
     }
-    let curCount = 0;
-    for (const _ in obj) curCount++;
-    if (curCount !== node.inCount) {
+    const curKeys = Object.keys(obj);
+    if (curKeys.length !== nKeys) {
       const had = (node.had ||= new Set(keys));
-      for (const k in obj) {
-        if (Object.hasOwn(obj, k) && !had.has(k)) delete obj[k];
+      for (let i = 0; i < curKeys.length; i++) {
+        const k = curKeys[i];
+        if (!had.has(k)) delete obj[k];
       }
     }
   }
@@ -8693,7 +8777,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const allowedTags = () => {
       const tags = new Set();
       if (span) {
-        const liveHps = new Set([...(V.chain ? V.chain.keys() : V.knKeys)].map(k => KEY_HP[k]));
+        const liveHps = V.chain instanceof KeyChain && V.chain.groups
+          ? new Set(V.chain.groups.map(g => g.hp))
+          : new Set([...(V.chain ? V.chain.keys() : V.knKeys)].map(k => KEY_HP[k]));
         if (lasts.length === 1) {
           const l = lasts[0];
           const all = new Set(liveAmountsOf(l, null));
@@ -8734,17 +8820,52 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const all = new Set([...fits.values()].flatMap(set => [...set]));
       if (span && stillSince(V, lasts.at(-1).change)) {
-        const next = new Map();
-        for (const [k, hs] of V.chain) {
-          const want = fits.get(KEY_HP[k]);
-          const was = span.get(k);
-          if (!want || !was) continue;
-          const keep = hs.filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h)));
-          if (keep.length < hs.length) changed = true;
-          if (keep.length) next.set(k, keep);
+        if (V.chain instanceof KeyChain && V.chain.groups && span instanceof KeyChain && span.groups) {
+          const spanId = span.id;
+          const nextGroups = [];
+          let okSpan = true;
+          for (let gi = 0; gi < V.chain.groups.length; gi++) {
+            const grp = V.chain.groups[gi];
+            let cur = grp;
+            while (cur && cur.parentChainId !== spanId) cur = cur.parent;
+            const anc = cur ? cur.parent : null;
+            if (!anc) { okSpan = false; break; }
+            const want = fits.get(grp.hp);
+            const was = anc.val;
+            if (!want || !was) { changed = true; continue; }
+            const hs = grp.val;
+            const keep = hs.filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h)));
+            if (keep.length < hs.length) changed = true;
+            if (keep.length) nextGroups.push({ ...grp, val: keep.length === hs.length ? hs : keep });
+          }
+          if (okSpan) {
+            V.chain = new KeyChain(nextGroups);
+          } else {
+            const next = new Map();
+            for (const [k, hs] of V.chain) {
+              const want = fits.get(KEY_HP[k]);
+              const was = span.get(k);
+              if (!want || !was) continue;
+              const keep = hs.filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h)));
+              if (keep.length < hs.length) changed = true;
+              if (keep.length) next.set(k, keep);
+            }
+            if (next.size < V.chain.size) changed = true;
+            V.chain = next;
+          }
+        } else {
+          const next = new Map();
+          for (const [k, hs] of V.chain) {
+            const want = fits.get(KEY_HP[k]);
+            const was = span.get(k);
+            if (!want || !was) continue;
+            const keep = hs.filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h)));
+            if (keep.length < hs.length) changed = true;
+            if (keep.length) next.set(k, keep);
+          }
+          if (next.size < V.chain.size) changed = true;
+          V.chain = next;
         }
-        if (next.size < V.chain.size) changed = true;
-        V.chain = next;
       }
       if (span && lasts.length === 1) {
         const byHp = new Map([...fits].map(([hp, set]) => [hp, new Set([...set].map(t => t - rest))]));
@@ -9657,7 +9778,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const byKey = tied && token !== null ? new Map() : null;
     // Keys with the same list, tie mask, max HP and dimension value share the
     // HPs and tied values they keep.
-    const shared = change.byKey || change.perKey ? null : new Map();
+    const shared = change.byKey || (change.perKey && !change.origIdx) ? null : new Map();
     let viaLo = 0xffffffff >>> 0;
     let viaHi = 1;
     if (viaLive) {
@@ -9792,15 +9913,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return res;
     };
     let byKeyGroups = null;
-    if (rec.chain instanceof KeyChain && rec.chain.groups && shared && !tExtraStat && !change.allowDims && !change.allowGrid) {
+    if (rec.chain instanceof KeyChain && rec.chain.groups && shared && !tExtraStat && !change.allowGrid) {
       if (byKey) byKeyGroups = [];
       const dim = change.dim;
       const dimArr = dim ? KEY_DIM[dim] : null;
       const preChainId = rec.chain.id;
       const groups = rec.chain.groups;
       const nextGroups = [];
-      const evalGrp = (hs, M, allow, gk, heldMask) => {
-        const gKey = heldMask >= 0 ? heldMask * (SPAN * SPAN) + gk : gk;
+      const origIdx = change.origIdx || null;
+      const evalGrp = (hs, M, allow, gk, heldMask, sampleKey) => {
+        const gKey = origIdx
+          ? origIdx[sampleKey] * (SPAN * SPAN) + gk
+          : (heldMask >= 0 ? heldMask * (SPAN * SPAN) + gk : gk);
         let group = shared.get(hs);
         if (!group) { group = new Map(); shared.set(hs, group); }
         const had = group.get(gKey);
@@ -9810,7 +9934,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const vs = byKey ? new Set() : null;
         for (let hi = 0; hi < hs.length; hi++) {
           const h = hs[hi];
-          const res = evalDone(gk * HP_BITS + h, h, M, allow, 0);
+          const res = evalDone(gk * HP_BITS + h, h, M, allow, sampleKey);
           if (tied && res.pv) {
             for (let j = 0; j < res.pv.length; j += 2) {
               const v = res.pv[j + 1];
