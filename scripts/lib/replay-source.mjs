@@ -592,6 +592,48 @@ function standInPriorities(dex, species, formatid, moves) {
 }
 
 /**
+ * A move the condition `effect` (as a `cant` line prints it) refuses, when no
+ * shown move is one. The condition is put on the Pokemon and the simulator's
+ * `BeforeMove` decides, for each move the species can learn that may fill a
+ * slot. A condition that refuses every move (a flinch) needs none. Priority 0
+ * first, then a damaging move aimed at one Pokemon, then by name.
+ */
+function refusedStandIn(dex, species, formatid, effect, shown) {
+  const condition = dex.conditions.get(effect.replace(/^move: /, ''));
+  if (!condition?.exists) return null;
+  let learnable = [];
+  for (const id of [species.id, toID(species.baseSpecies)]) {
+    learnable = [...(dex.species.getMovePool(id) || [])].sort().map(m => dex.moves.get(m))
+      .filter(m => m.exists && !m.isNonstandard && !['randomNormal', 'scripted'].includes(m.target)
+        && !m.selfSwitch && !m.flags.charge && !m.flags.recharge);
+    if (learnable.length) break;
+  }
+  const { battle, pokemon } = priorityProbe(formatid, species);
+  try {
+    const target = battle.p2.active[0];
+    const refuses = (move) => {
+      const logged = battle.log.length;
+      try {
+        pokemon.removeVolatile(condition.id);
+        if (!pokemon.addVolatile(condition.id, pokemon)) return false;
+        const went = battle.runEvent('BeforeMove', pokemon, target, battle.dex.getActiveMove(move));
+        return went === false && battle.log.slice(logged).some(line => line === `|cant|${pokemon}|${effect}`);
+      } finally {
+        pokemon.removeVolatile(condition.id);
+        battle.log.length = logged;
+      }
+    };
+    if (shown.some(refuses)) return null;
+    const refused = learnable.filter(refuses);
+    if (refused.length === learnable.length) return null;
+    return refused.sort((a, b) => Math.abs(a.priority) - Math.abs(b.priority)
+      || Number(damagingStandIn(b)) - Number(damagingStandIn(a)))[0] || null;
+  } finally {
+    battle.destroy();
+  }
+}
+
+/**
  * At most `count` stand-ins for choices that never ran. The priority-0 one
  * comes first unless a move already shown takes priority 0 in every world
  * (an ability and the facts its hooks read). Then one move
@@ -615,7 +657,7 @@ function standInPriorities(dex, species, formatid, moves) {
  * changes a move these filters reject adds nothing: the move stays out.
  * One that can disable itself may: the priority-0 one stays to choose.
  */
-function standInMoves(dex, species, count, formatid, shown = []) {
+function standInMoves(dex, species, count, formatid, shown = [], refusedBy = []) {
   if (!(count > 0)) return [];
   const shownIds = new Set(shown.map(m => toID(m)));
   const pool = standInPool(dex, species);
@@ -651,6 +693,16 @@ function standInMoves(dex, species, count, formatid, shown = []) {
     cover(move);
     return true;
   };
+  // A choice a condition refused without naming it needs a move that
+  // condition refuses. It takes a slot first and covers no bracket: on other
+  // turns the Pokemon still has the moves nothing refused.
+  for (const effect of refusedBy) {
+    if (out.length >= count) break;
+    const move = refusedStandIn(dex, species, formatid, effect, shownMoves);
+    if (!move || picked.has(move.id)) continue;
+    out.push(move.name);
+    picked.add(move.id);
+  }
   if (worlds.some(w => !covered.get(0)?.has(w))) add(standInMove(dex, species));
   while (out.length < count) {
     let best = null;
@@ -800,7 +852,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const p = line.split('|');
     if (p[1] === 'poke' && p[2] === side) {
       const d = parseDetails(p[3]);
-      mons.push({ ...d, name: null, moves: [], assumedMoves: [], item: null, assumedItems: new Set(), ability: null });
+      mons.push({ ...d, name: null, moves: [], assumedMoves: [], refusedBy: [], item: null, assumedItems: new Set(), ability: null });
     }
   }
   const baseOf = species => toID(dex.species.get(species).baseSpecies || species);
@@ -1043,6 +1095,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       if (/^ability: /.test(p[3] || '')) nameAbility(abilityOf(sKey), p[3].slice(9));
       else addMove(movesetOf(sKey), p[4]);
     }
+    // `|cant|X|move: Throat Chop` - a condition refused X's choice without
+    // naming it: the choice was one of the moves that condition refuses.
+    if (kind === 'cant' && !p[4] && /^move: /.test(p[3] || '')) {
+      const ms = movesetOf(sKey);
+      const mon = ms?.origin && !ms.ambiguous ? monOf(ms.origin) : null;
+      if (mon && !mon.refusedBy.includes(p[3])) mon.refusedBy.push(p[3]);
+    }
 
     // Items. Trick and Switcheroo swap what two Pokemon hold, then name what each
     // now holds (`-item`) or what one gave and got nothing back for (`-enditem`,
@@ -1218,7 +1277,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     // any priority, including one only a hook gives. Slots left are filled
     // from the brackets the shown moves do not already cover.
     const standIns = standIn && moves.length < 4
-      ? standInMoves(dex, species, 4 - moves.length, formatid, moves)
+      ? standInMoves(dex, species, 4 - moves.length, formatid, moves, mon.refusedBy)
       : [];
     moves = [...moves, ...standIns];
     // Keep the first nonempty observation as the search's starting guess.

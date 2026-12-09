@@ -923,6 +923,14 @@ function checkPriorityStandIns(dex, formatid) {
   assert.ok(!rilla.moves.includes('Focus Punch'));
   // Grassy Glide shown leaves priority 0 open in Grassy Terrain.
   assert.deepEqual(sheet('Rillaboom', 'Grassy Glide').boxes.standIns, ['Assurance', 'Endure', 'Fake Out']);
+  // A choice Throat Chop refused without naming it was a move Throat Chop
+  // refuses: the simulator says which, and one takes a slot unless one is shown.
+  const refused = (species, ...used) => setsFromLog([`|poke|p1|${species}, L50`, `|switch|p1a: ${species}|${species}, L50|100/100`,
+    ...used.map(move => `|move|p1a: ${species}|${move}|p1a: ${species}`), `|cant|p1a: ${species}|move: Throat Chop`], 'p1', formatid, { standIn: true }).sets[0];
+  const chopped = refused('Primarina', 'Calm Mind').boxes.standIns;
+  assert.ok(dex.moves.get(chopped[0]).flags.sound && dex.moves.get(chopped[0]).priority === 0);
+  assert.ok(!refused('Primarina', 'Calm Mind', 'Hyper Voice').boxes.standIns.some(move => dex.moves.get(move).flags.sound));
+  console.log('PASS: a choice a condition refused unnamed gets a stand-in that condition refuses.');
   const talon = sheet('Talonflame');
   assert.deepEqual(talon.moves, ['Blaze Kick', 'Endure', 'Upper Hand', 'Feint']);
   const grim = sheet('Grimmsnarl');
