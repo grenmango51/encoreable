@@ -400,11 +400,18 @@ function reachOf(rawLog, observed, channel, lenient = false) {
   return { turn: Infinity, index: Infinity };
 }
 const reachedFurther = (a, b) => (a.turn !== b.turn ? a.turn > b.turn : a.index > b.index);
-/** Two HP lines for the same Pokemon from the same source, differing only in the amount, a faint included. */
+/**
+ * Two HP lines for the same Pokemon from the same source, differing only in
+ * the amount: the status shown beside it is the same, or one of them faints.
+ */
 function amountOnly(a, b) {
   const x = String(a || '').split('|');
   const y = String(b || '').split('|');
-  return ['-damage', '-heal', '-sethp'].includes(x[1]) && x.length === y.length && x.every((part, k) => k === 3 || part === y[k]);
+  const status = hp => String(hp || '').split(' ').slice(1).join(' ');
+  const fainted = hp => status(hp) === 'fnt';
+  return ['-damage', '-heal', '-sethp'].includes(x[1]) && x.length === y.length
+    && x.every((part, k) => k === 3 || part === y[k])
+    && (status(x[3]) === status(y[3]) || fainted(x[3]) || fainted(y[3]));
 }
 
 function tagsOfLine(line) {
@@ -965,6 +972,19 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // first that does.
     if (!nextBest) {
       for (const { cand } of reshaped.sort((a, b) => b.weight - a.weight)) {
+        if (Date.now() >= deadline || await consider(cand) || nextBest) break;
+      }
+    }
+    // A probe replays the last rebuild's dice, so an ability that draws one of
+    // its own (Poison Touch on a contact move) moves every later die and its
+    // probe cannot say how far it would get. Abilities are few: when nothing
+    // else reached further, each untried one is rebuilt, most used first, up
+    // to the first that does.
+    if (!nextBest) {
+      const untried = fielded.flatMap(({ s, i }) => searchAbilities(s, i)
+        .filter(a => toID(a) !== toID(bestSets[s][i].ability))
+        .map(a => ({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) })));
+      for (const { cand } of untried.sort((a, b) => b.weight - a.weight)) {
         if (Date.now() >= deadline || await consider(cand) || nextBest) break;
       }
     }
