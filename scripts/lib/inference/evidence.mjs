@@ -63,6 +63,12 @@ let livenessDepth = 0;
 }
 
 const HP_BITS = 4096;
+const INV_SPAN = 1 / SPAN;
+let zeroBuf = new Uint8Array(65536);
+const zeroBytes = (n) => {
+  if (n > zeroBuf.length) zeroBuf = new Uint8Array(Math.max(n, zeroBuf.length * 2));
+  return zeroBuf.subarray(0, n);
+};
 // A check of the memoised damage rows, never a verdict (`dryRow`'s callers).
 const VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
 // The hidden items and abilities a dry run is being asked under right now
@@ -1506,7 +1512,7 @@ function buildRawRow(
       const packed = packs[j];
       const h2 = fatal ? 1 : (packed & 4095);
       const tag = packed >>> 12;
-      const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+      const si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
       const v = tag - si * SPAN;
       if (viaAllow && !viaAllow[v]) continue;
       if (siOk && !siOk[si]) continue;
@@ -1544,7 +1550,7 @@ function buildRawRow(
       const packed = packs[j];
       const h2 = fatal ? 1 : (packed & 4095);
       const tag = packed >>> 12;
-      const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+      const si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
       const v = tag - si * SPAN;
       if (viaAllow && !viaAllow[v]) continue;
       if (siOk && !siOk[si]) continue;
@@ -1577,11 +1583,17 @@ function buildRawRow(
       const pTags = tags ? new Int32Array(u) : null;
       const pAmt = amt ? new Int32Array(u) : null;
       const pSis = sis ? new Int32Array(u) : null;
-      for (let j = 0; j < u; j++) {
-        const pos = fill[pairOf[j]]++;
-        if (pTags) pTags[pos] = tags[j];
-        if (pAmt) pAmt[pos] = amt[j];
-        if (pSis) pSis[pos] = sis[j];
+      if (!pTags && !pAmt && pSis) {
+        for (let j = 0; j < u; j++) pSis[fill[pairOf[j]]++] = sis[j];
+      } else if (pTags && !pAmt && !pSis) {
+        for (let j = 0; j < u; j++) pTags[fill[pairOf[j]]++] = tags[j];
+      } else {
+        for (let j = 0; j < u; j++) {
+          const pos = fill[pairOf[j]]++;
+          if (pTags) pTags[pos] = tags[j];
+          if (pAmt) pAmt[pos] = amt[j];
+          if (pSis) pSis[pos] = sis[j];
+        }
       }
       row = {
         pAfter: pAfter.slice(0, np),
@@ -1607,11 +1619,167 @@ function buildRawRow(
     } else if (!kept) {
       const list = rawRowCache.get(packs) || [];
       list.unshift({ sig: rawSig, fatal, amounts, row });
-      if (list.length > 4) list.length = 4;
+      if (list.length > 8) list.length = 8;
       rawRowCache.set(packs, list);
     }
   }
   return row;
+}
+
+function applySourceTiedBits(S, stat, sourceTiedLo, sourceTiedHi, membersOf, allowSet, sDimEx, exList, bumpTieVer) {
+  const nS = sourceTiedLo.length;
+  for (const ex of exList) {
+    if (ex.rec !== S || ex.dim || ex.stat === stat) continue;
+    const name = pairName(stat, ex.stat);
+    const first = name.startsWith(`${stat}|`);
+    const m = new Uint8Array(SPAN * SPAN);
+    for (let si = 0; si < nS; si++) {
+      const lo = sourceTiedLo[si];
+      const hi = sourceTiedHi[si];
+      if (!(lo | hi)) continue;
+      const members = membersOf(si);
+      for (let mi = 0; mi < members.length; mi++) {
+        const x = members[mi][ex.col];
+        let b = lo;
+        while (b) {
+          const bit = b & -b;
+          const v = 31 - Math.clz32(bit);
+          m[first ? v * SPAN + x : x * SPAN + v] = 1;
+          b ^= bit;
+        }
+        if (hi) m[first ? 32 * SPAN + x : x * SPAN + 32] = 1;
+      }
+    }
+    const had = S.ties[name];
+    if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
+    else S.ties[name] = m;
+  }
+  if (!allowSet && !sDimEx) return;
+  const anyHp = [];
+  const byMax = new Map();
+  for (let si = 0; si < nS; si++) {
+    const lo = sourceTiedLo[si];
+    const hi = sourceTiedHi[si];
+    if (!(lo | hi)) continue;
+    const members = membersOf(si);
+    for (let mi = 0; mi < members.length; mi++) {
+      const st = members[mi];
+      if (st[0] === null) anyHp.push([st, lo, hi]);
+      else {
+        let list = byMax.get(st[0]);
+        if (!list) { list = []; byMax.set(st[0], list); }
+        list.push([st, lo, hi]);
+      }
+    }
+  }
+  const maskMemo = new Map();
+  const dimCol = sDimEx ? sDimEx.col : -1;
+  const dimArr = sDimEx ? KEY_DIM[sDimEx.stat] : null;
+  const hpTable = S.hpTable;
+  const maskFor = (hs, M, xd) => {
+    let byM = maskMemo.get(hs);
+    if (!byM) { byM = new Map(); maskMemo.set(hs, byM); }
+    const mk = xd !== null ? M * SPAN + xd : M;
+    let ans = byM.get(mk);
+    if (ans !== undefined) return ans;
+    let mLo = 0;
+    let mHi = 0;
+    for (let i = 0; i < anyHp.length; i++) {
+      const entry = anyHp[i];
+      if (xd !== null && entry[0][dimCol] !== xd) continue;
+      mLo |= entry[1];
+      mHi |= entry[2];
+    }
+    const atMax = byMax.get(M);
+    if (atMax) {
+      if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+      for (let i = 0; i < hs.length; i++) hpStamp[hs[i]] = hStamp;
+      for (let i = 0; i < atMax.length; i++) {
+        const entry = atMax[i];
+        if (hpStamp[entry[0][1]] !== hStamp) continue;
+        if (xd !== null && entry[0][dimCol] !== xd) continue;
+        mLo |= entry[1];
+        mHi |= entry[2];
+      }
+    }
+    ans = [mLo >>> 0, mHi & 1];
+    byM.set(mk, ans);
+    return ans;
+  };
+  let t = S.ties[stat];
+  const created = !t;
+  if (!t) {
+    t = newTie();
+    S.ties[stat] = t;
+  }
+  let changed = created;
+  if (S.chain instanceof KeyChain && S.chain.groups) {
+    const groups = S.chain.groups;
+    for (let gi = 0; gi < groups.length; gi++) {
+      const grp = groups[gi];
+      const M = hpTable[grp.hp];
+      const hs = grp.val;
+      const ks = grp.keys;
+      if (!sDimEx || grp[sDimEx.stat] >= 0) {
+        const xd = sDimEx ? grp[sDimEx.stat] : null;
+        const [lo, hi] = maskFor(hs, M, xd);
+        if (created) {
+          for (let j = 0; j < ks.length; j++) {
+            const k = ks[j];
+            t[2 * k] = lo;
+            t[2 * k + 1] = hi;
+          }
+        } else {
+          for (let j = 0; j < ks.length; j++) {
+            const k = ks[j];
+            const nlo = (t[2 * k] & lo) >>> 0;
+            const nhi = (t[2 * k + 1] & hi) >>> 0;
+            if (nlo !== t[2 * k] || nhi !== t[2 * k + 1]) {
+              t[2 * k] = nlo;
+              t[2 * k + 1] = nhi;
+              changed = true;
+            }
+          }
+        }
+      } else {
+        for (let j = 0; j < ks.length; j++) {
+          const k = ks[j];
+          const [lo, hi] = maskFor(hs, M, dimArr[k]);
+          if (created) {
+            t[2 * k] = lo;
+            t[2 * k + 1] = hi;
+          } else {
+            const nlo = (t[2 * k] & lo) >>> 0;
+            const nhi = (t[2 * k + 1] & hi) >>> 0;
+            if (nlo !== t[2 * k] || nhi !== t[2 * k + 1]) {
+              t[2 * k] = nlo;
+              t[2 * k + 1] = nhi;
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+  } else {
+    for (const [k, hs] of S.chain) {
+      const M = hpTable[KEY_HP[k]];
+      const xd = sDimEx ? dimArr[k] : null;
+      const [lo, hi] = maskFor(hs, M, xd);
+      if (created) {
+        t[2 * k] = lo;
+        t[2 * k + 1] = hi;
+      } else {
+        const nlo = (t[2 * k] & lo) >>> 0;
+        const nhi = (t[2 * k + 1] & hi) >>> 0;
+        if (nlo !== t[2 * k] || nhi !== t[2 * k + 1]) {
+          t[2 * k] = nlo;
+          t[2 * k + 1] = nhi;
+          changed = true;
+        }
+      }
+    }
+  }
+  if (bumpTieVer && changed) S.tieVer = (S.tieVer || 0) + 1;
 }
 
 /**
@@ -1900,8 +2068,9 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
     const dealtOk = change.dealtOf && token !== null ? new Set() : null;
     const sourceOk = change.sourceStates && token !== null ? new Uint8Array(change.sourceStates.length) : null;
     const passed = change.after && token !== null ? new Set() : null;
-    const sourceTied = sourceOk && change.via && change.via.rec === change.dealtBy && change.via.rec !== rec && !change.via.dim
-      ? new Set() : null;
+    const trackSourceTied = !!(sourceOk && change.via && change.via.rec === change.dealtBy && change.via.rec !== rec && !change.via.dim);
+    const sourceTiedLo = trackSourceTied ? new Uint32Array(change.sourceStates.length) : null;
+    const sourceTiedHi = trackSourceTied ? new Uint8Array(change.sourceStates.length) : null;
     const membersOf = change.sourceStates
       ? si => (change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]])
       : null;
@@ -1998,7 +2167,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
               const h2 = fatal ? 1 : (packed & 4095);
               if (h2 < aLo || h2 > aHi) continue;
               const tag = packed >>> 12;
-              const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+              const si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
               const v = tag - si * SPAN;
               if (viaOk && !viaOk[v]) continue;
               if (siLive && !siLive[si]) continue;
@@ -2010,7 +2179,10 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                 if (dealtOk) dealtOk.add(v * HP_BITS + d);
               }
               if (sourceOk) sourceOk[si] = 1;
-              if (sourceTied) sourceTied.add(tag);
+              if (sourceTiedLo) {
+                if (v < 32) sourceTiedLo[si] |= (1 << v);
+                else sourceTiedHi[si] = 1;
+              }
               if (passed) passed.add(tag);
               if (hpStamp[h2] !== hStamp) { hpStamp[h2] = hStamp; hs.push(h2); }
               if (v < 32) sLo |= (1 << v); else sHi = 1;
@@ -2216,63 +2388,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         const gate = narrow(S, { allowSet, allowDims: sAllowDims });
         if (allowSet) change.sourceGate = gate;
       }
-      if (sourceTied && S.chain && (allowSet || exList.some(ex => ex.rec === S))) {
-        const byState = new Map();
-        for (const tag of sourceTied) {
-          const si = Math.floor(tag / SPAN);
-          if (!byState.has(si)) byState.set(si, new Set());
-          byState.get(si).add(tag % SPAN);
-        }
-        for (const ex of exList) {
-          if (ex.rec !== S || ex.dim || ex.stat === change.via.stat) continue;
-          const name = pairName(change.via.stat, ex.stat);
-          const first = name.startsWith(`${change.via.stat}|`);
-          const m = new Uint8Array(SPAN * SPAN);
-          for (const [si, values] of byState) {
-            for (const tup of membersOf(si)) {
-              const x = tup[ex.col];
-              for (const v of values) m[first ? v * SPAN + x : x * SPAN + v] = 1;
-            }
-          }
-          const had = S.ties[name];
-          if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
-          else S.ties[name] = m;
-        }
-        if (allowSet || sDimEx) {
-          const byKeyS = new Map();
-          const anyHp = [];
-          const byMax = new Map();
-          for (const [si, values] of byState) {
-            for (const st of membersOf(si)) {
-              if (st[0] === null) anyHp.push([st, values]);
-              else {
-                if (!byMax.has(st[0])) byMax.set(st[0], []);
-                byMax.get(st[0]).push([st, values]);
-              }
-            }
-          }
-          const mark = new Uint8Array(HP_BITS);
-          for (const [k, hs] of S.chain) {
-            const M = maxHp(S, KEY_HP[k]);
-            const vs = new Set();
-            const xd = sDimEx ? KEY_DIM[sDimEx.stat][k] : null;
-            for (const [st, values] of anyHp) {
-              if (xd !== null && st[sDimEx.col] !== xd) continue;
-              for (const v of values) vs.add(v);
-            }
-            const atMax = byMax.get(M);
-            if (atMax) {
-              for (const h of hs) mark[h] = 1;
-              for (const [st, values] of atMax) {
-                if (!mark[st[1]] || (xd !== null && st[sDimEx.col] !== xd)) continue;
-                for (const v of values) vs.add(v);
-              }
-              for (const h of hs) mark[h] = 0;
-            }
-            byKeyS.set(k, vs);
-          }
-          tie(S, change.via.stat, byKeyS);
-        }
+      if (sourceTiedLo && S.chain && (allowSet || exList.some(ex => ex.rec === S))) {
+        applySourceTiedBits(S, change.via.stat, sourceTiedLo, sourceTiedHi, membersOf, allowSet, sDimEx, exList, false);
       }
       if (exList.length === 2 && exList[0].rec === exList[1].rec && !exList[0].dim && !exList[1].dim && exList[0].stat !== exList[1].stat) {
         const R = exList[0].rec;
@@ -2583,6 +2700,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         const shared = new Map();
         const done = new Map();
         const allowAt = new Map();
+        const interMemo = new Map();
         const next = new Map();
         let viaLo = 0xffffffff >>> 0;
         let viaHi = 1;
@@ -2659,7 +2777,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                       const h2 = fatal ? 1 : (packed & 4095);
                       if (h2 < aLo || h2 > aHi) continue;
                       const tag = packed >>> 12;
-                      const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+                      const si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
                       const v = tag - si * SPAN;
                       if (viaOk && !viaOk[v]) continue;
                       if (amounts && change.victim?.dealtOk && !change.victim.dealtOk.has(v * HP_BITS + amounts[j])) continue;
@@ -2694,19 +2812,26 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             group.set(gKey, list);
           }
           if (!list) continue;
-          if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
-          for (let j = 0; j < oldHs.length; j++) hpStamp[oldHs[j]] = hStamp;
-          let allIn = true;
-          for (let j = 0; j < list.length; j++) {
-            if (hpStamp[list[j]] !== hStamp) { allIn = false; break; }
+          let byOld = interMemo.get(list);
+          if (!byOld) { byOld = new Map(); interMemo.set(list, byOld); }
+          let keptHs = byOld.get(oldHs);
+          if (keptHs === undefined) {
+            if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+            for (let j = 0; j < oldHs.length; j++) hpStamp[oldHs[j]] = hStamp;
+            let allIn = true;
+            for (let j = 0; j < list.length; j++) {
+              if (hpStamp[list[j]] !== hStamp) { allIn = false; break; }
+            }
+            if (!allIn) {
+              const filtered = [];
+              for (let j = 0; j < list.length; j++) if (hpStamp[list[j]] === hStamp) filtered.push(list[j]);
+              keptHs = filtered.length ? (filtered.length === oldHs.length ? oldHs : filtered) : null;
+            } else {
+              keptHs = list.length === oldHs.length ? oldHs : list;
+            }
+            byOld.set(oldHs, keptHs);
           }
-          if (!allIn) {
-            const filtered = [];
-            for (let j = 0; j < list.length; j++) if (hpStamp[list[j]] === hStamp) filtered.push(list[j]);
-            if (filtered.length) next.set(k, filtered.length === oldHs.length ? oldHs : filtered);
-          } else {
-            next.set(k, list.length === oldHs.length ? oldHs : list);
-          }
+          if (keptHs) next.set(k, keptHs);
         }
         cur = next;
       }
@@ -3891,15 +4016,16 @@ function keepNow(obj, depth, shallow) {
   const subs = [];
   if (Array.isArray(obj)) {
     const vals = obj.slice();
-    if (depth > 0) for (let i = 0; i < vals.length; i++) if (isPlain(vals[i])) subs.push(keep(vals[i], depth - 1));
+    if (depth > 0) for (let i = 0; i < vals.length; i++) if (isPlain(vals[i])) subs.push(keepNow(vals[i], depth - 1, null));
     return { obj, keys: null, vals, subs };
   }
   const keys = Object.keys(obj);
   const vals = new Array(keys.length);
   for (let i = 0; i < keys.length; i++) {
-    const v = obj[keys[i]];
+    const k = keys[i];
+    const v = obj[k];
     vals[i] = v;
-    if (depth > 0 && isPlain(v) && !shallow?.has(keys[i])) subs.push(keep(v, depth - 1));
+    if (depth > 0 && isPlain(v) && !shallow?.has(k)) subs.push(keepNow(v, depth - 1, null));
   }
   return { obj, keys, vals, subs };
 }
@@ -3913,16 +4039,25 @@ function putBackNow({ obj, keys, vals, subs }) {
     if (obj.length !== vals.length) obj.length = vals.length;
     for (let i = 0; i < vals.length; i++) if (obj[i] !== vals[i]) obj[i] = vals[i];
   } else {
-    const now = Object.keys(obj);
-    let same = now.length === keys.length;
-    for (let i = 0; same && i < keys.length; i++) same = now[i] === keys[i];
+    let idx = 0;
+    let same = true;
+    const nKeys = keys.length;
+    for (const k in obj) {
+      if (!Object.hasOwn(obj, k)) continue;
+      if (idx >= nKeys || keys[idx] !== k) { same = false; break; }
+      idx++;
+    }
+    if (same && idx !== nKeys) same = false;
     if (!same) {
       const had = new Set(keys);
-      for (const k of now) if (!had.has(k)) delete obj[k];
+      for (const k of Object.keys(obj)) if (!had.has(k)) delete obj[k];
     }
-    for (let i = 0; i < keys.length; i++) if (obj[keys[i]] !== vals[i]) obj[keys[i]] = vals[i];
+    for (let i = 0; i < nKeys; i++) {
+      const k = keys[i];
+      if (obj[k] !== vals[i]) obj[k] = vals[i];
+    }
   }
-  for (let i = 0; i < subs.length; i++) putBack(subs[i]);
+  for (let i = 0; i < subs.length; i++) putBackNow(subs[i]);
 }
 
 // The battle's own fields an event can move: what is acting, the last damage,
@@ -7268,6 +7403,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const realRoll = hit.realRoll;
       const decStart = new Int32Array(nAC * nSC);
       const decLen = new Int32Array(nAC * nSC);
+      const decHasFatal = new Uint8Array(nAC * nSC);
       let decCap = 256;
       let decLefts = new Int32Array(decCap);
       let decFatals = new Uint8Array(decCap);
@@ -7287,6 +7423,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const tIdx = tIdxOf(hp, h);
         const dIdx = dIdxOf[d];
         let n = 0;
+        let anyFatal = false;
         if (tIdx >= 0 && dIdx >= 0) {
           let outcomes = null;
           const outcome = (value) => {
@@ -7337,6 +7474,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   decFirstRs = grow(decFirstRs, Uint8Array);
                 }
                 off = decUsed;
+                let hasF = 0;
                 if (++mStamp >= 0xffffffff) { mcStamp.fill(0); mStamp = 1; }
                 for (let r = 0; r < row.length; r++) {
                   const val = row[r];
@@ -7360,6 +7498,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   mcSlot[key] = decUsed;
                   decLefts[decUsed] = oLeft;
                   decFatals[decUsed] = oFatal;
+                  if (oFatal) hasF = 1;
                   decFirstRs[decUsed] = r + rOff;
                   decUsed++;
                 }
@@ -7370,6 +7509,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 }
                 decStart[ci] = off;
                 decLen[ci] = len;
+                decHasFatal[ci] = hasF;
               } else if (off === -2) {
                 continue;
               }
@@ -7382,16 +7522,35 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 rs = grow(rs, Uint8Array);
                 fatal = grow(fatal, Uint8Array);
               }
-              for (let u = 0; u < len; u++) {
-                pairs[n] = v + decLefts[off + u];
-                rs[n] = decFirstRs[off + u];
-                fatal[n] = decFatals[off + u];
-                n++;
+              if (decHasFatal[ci]) {
+                if (!anyFatal) {
+                  fatal.fill(0, 0, n);
+                  anyFatal = true;
+                }
+                for (let u = 0; u < len; u++) {
+                  pairs[n] = v + decLefts[off + u];
+                  rs[n] = decFirstRs[off + u];
+                  fatal[n] = decFatals[off + u];
+                  n++;
+                }
+              } else if (anyFatal) {
+                for (let u = 0; u < len; u++) {
+                  pairs[n] = v + decLefts[off + u];
+                  rs[n] = decFirstRs[off + u];
+                  fatal[n] = 0;
+                  n++;
+                }
+              } else {
+                for (let u = 0; u < len; u++) {
+                  pairs[n] = v + decLefts[off + u];
+                  rs[n] = decFirstRs[off + u];
+                  n++;
+                }
               }
             }
           }
         }
-        const entry = { pairs: pairs.slice(0, n), rs: rs.slice(0, n), fatal: fatal.slice(0, n) };
+        const entry = { pairs: pairs.slice(0, n), rs: rs.slice(0, n), fatal: anyFatal ? fatal.slice(0, n) : zeroBytes(n) };
         if (hit.natureUnion) natureHpEntries += n;
         else if (!hiddenTaint) cache.set(mcKey, entry);
         table.set(g, entry.pairs);
@@ -8852,8 +9011,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // A hit that reads its attacker's own HP - Water Spout, a pinch ability -
     // beside the attacker's own flat stat says which values of that stat go
     // with which of the attacker's keys.
-    const sourceTied = sourceOk && change.via && change.via.rec === change.dealtBy && change.via.rec !== rec && !change.via.dim
-      ? new Set() : null;
+    const trackSourceTied = !!(sourceOk && change.via && change.via.rec === change.dealtBy && change.via.rec !== rec && !change.via.dim);
+    const sourceTiedLo = trackSourceTied ? new Uint32Array(change.sourceStates.length) : null;
+    const sourceTiedHi = trackSourceTied ? new Uint8Array(change.sourceStates.length) : null;
     const membersOf = change.sourceStates
       ? si => (change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]])
       : null;
@@ -8969,13 +9129,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               const h2 = fatal ? 1 : (packed & 4095);
               if (h2 < aLo || h2 > aHi) continue;
               const tag = packed >>> 12;
-              const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+              const si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
               const v = tag - si * SPAN;
               if (viaLive && !viaLive[v]) continue;
               if (siLive && !siLive[si]) continue;
               if (amounts) dealtOk.add(v * HP_BITS + amounts[j]);
               if (sourceOk && !pvx) sourceOk[si] = 1;
-              if (sourceTied && !pvx) sourceTied.add(tag);
+              if (sourceTiedLo && !pvx) {
+                if (v < 32) sourceTiedLo[si] |= (1 << v);
+                else sourceTiedHi[si] = 1;
+              }
               if (passed) passed.add(tag);
               if (hpStamp[h2] !== hStamp) { hpStamp[h2] = hStamp; hs.push(h2); }
               if (v < 32) sLo |= (1 << v); else sHi = 1;
@@ -9140,7 +9303,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (extraVs) for (const ev of evs) if (!heldExtra || tieHas(heldExtra, k, ev)) extraVs.add(ev);
             if (supported) supported[v] = 1;
             if (sourceOk) sourceOk[si] = 1;
-            if (sourceTied) sourceTied.add(v + SPAN * si);
+            if (sourceTiedLo) {
+              if (v < 32) sourceTiedLo[si] |= (1 << v);
+              else sourceTiedHi[si] = 1;
+            }
           }
           continue;
         }
@@ -9217,65 +9383,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const gate = narrow(S, { allowSet, allowDims: sAllowDims });
         if (allowSet) change.sourceGate = gate;
       }
-      if (sourceTied && S.chain && (allowSet || exList.some(ex => ex.rec === S))) {
-        const byState = new Map();
-        for (const tag of sourceTied) {
-          const si = Math.floor(tag / SPAN);
-          if (!byState.has(si)) byState.set(si, new Set());
-          byState.get(si).add(tag % SPAN);
-        }
-        // The attacker's own second flat stat - a Gyro Ball user's Speed beside
-        // its Attack - goes with the values of the first it came with.
-        for (const ex of exList) {
-          if (ex.rec !== S || ex.dim || ex.stat === change.via.stat) continue;
-          const name = pairName(change.via.stat, ex.stat);
-          const first = name.startsWith(`${change.via.stat}|`);
-          const m = new Uint8Array(SPAN * SPAN);
-          for (const [si, values] of byState) {
-            for (const tup of membersOf(si)) {
-              const x = tup[ex.col];
-              for (const v of values) m[first ? v * SPAN + x : x * SPAN + v] = 1;
-            }
-          }
-          const had = S.ties[name];
-          if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
-          else S.ties[name] = m;
-        }
-        if (allowSet || sDimEx) {
-          const byKey = new Map();
-          const anyHp = [];
-          const byMax = new Map();
-          for (const [si, values] of byState) {
-            for (const st of membersOf(si)) {
-              if (st[0] === null) anyHp.push([st, values]);
-              else {
-                if (!byMax.has(st[0])) byMax.set(st[0], []);
-                byMax.get(st[0]).push([st, values]);
-              }
-            }
-          }
-          const mark = new Uint8Array(HP_BITS);
-          for (const [k, hs] of S.chain) {
-            const M = maxHp(S, KEY_HP[k]);
-            const vs = new Set();
-            const xd = sDimEx ? KEY_DIM[sDimEx.stat][k] : null;
-            for (const [st, values] of anyHp) {
-              if (xd !== null && st[sDimEx.col] !== xd) continue;
-              for (const v of values) vs.add(v);
-            }
-            const atMax = byMax.get(M);
-            if (atMax) {
-              for (const h of hs) mark[h] = 1;
-              for (const [st, values] of atMax) {
-                if (!mark[st[1]] || (xd !== null && st[sDimEx.col] !== xd)) continue;
-                for (const v of values) vs.add(v);
-              }
-              for (const h of hs) mark[h] = 0;
-            }
-            byKey.set(k, vs);
-          }
-          tie(S, change.via.stat, byKey);
-        }
+      if (sourceTiedLo && S.chain && (allowSet || exList.some(ex => ex.rec === S))) {
+        applySourceTiedBits(S, change.via.stat, sourceTiedLo, sourceTiedHi, membersOf, allowSet, sDimEx, exList, true);
       }
       if (exList.length === 2 && exList[0].rec === exList[1].rec && !exList[0].dim && !exList[1].dim && exList[0].stat !== exList[1].stat) {
         const R = exList[0].rec;
@@ -11857,6 +11966,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const shared = tExtraStat || change.byKey || change.perKey ? null : new Map();
         const done = new Map();
         const allowAt = new Map();
+        const interMemo = new Map();
         const next = new Map();
         let viaLo = 0xffffffff >>> 0;
         let viaHi = 1;
@@ -11939,7 +12049,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                       const h2 = fatal ? 1 : (packed & 4095);
                       if (h2 < aLo || h2 > aHi) continue;
                       const tag = packed >>> 12;
-                      const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+                      const si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
                       const v = tag - si * SPAN;
                       if (viaOk && !viaOk[v]) continue;
                       if (amounts && change.victim?.dealtOk && !change.victim.dealtOk.has(v * HP_BITS + amounts[j])) continue;
@@ -11983,19 +12093,26 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (group) group.set(gKey, list);
           }
           if (!list) continue;
-          if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
-          for (let j = 0; j < oldHs.length; j++) hpStamp[oldHs[j]] = hStamp;
-          let allIn = true;
-          for (let j = 0; j < list.length; j++) {
-            if (hpStamp[list[j]] !== hStamp) { allIn = false; break; }
+          let byOld = interMemo.get(list);
+          if (!byOld) { byOld = new Map(); interMemo.set(list, byOld); }
+          let keptHs = byOld.get(oldHs);
+          if (keptHs === undefined) {
+            if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+            for (let j = 0; j < oldHs.length; j++) hpStamp[oldHs[j]] = hStamp;
+            let allIn = true;
+            for (let j = 0; j < list.length; j++) {
+              if (hpStamp[list[j]] !== hStamp) { allIn = false; break; }
+            }
+            if (!allIn) {
+              const filtered = [];
+              for (let j = 0; j < list.length; j++) if (hpStamp[list[j]] === hStamp) filtered.push(list[j]);
+              keptHs = filtered.length ? (filtered.length === oldHs.length ? oldHs : filtered) : null;
+            } else {
+              keptHs = list.length === oldHs.length ? oldHs : list;
+            }
+            byOld.set(oldHs, keptHs);
           }
-          if (!allIn) {
-            const filtered = [];
-            for (let j = 0; j < list.length; j++) if (hpStamp[list[j]] === hStamp) filtered.push(list[j]);
-            if (filtered.length) next.set(k, filtered.length === oldHs.length ? oldHs : filtered);
-          } else {
-            next.set(k, list.length === oldHs.length ? oldHs : list);
-          }
+          if (keptHs) next.set(k, keptHs);
         }
         cur = next;
       }
@@ -12204,7 +12321,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 const packed = packs[j];
                 const h2 = fatal ? 1 : (packed & 4095);
                 const tag = packed >>> 12;
-                const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+                const si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
                 const v = tag - si * SPAN;
                 if (viaAllow && !viaAllow[v]) continue;
                 if (siOk && !siOk[si]) continue;
