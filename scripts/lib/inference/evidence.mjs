@@ -3540,7 +3540,16 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
     .map(l => String(l).trimEnd())
     .filter(l => l.startsWith('>'));
   let pre = cache.get('raw');
+  const preReused = !!pre;
   if (!pre) { pre = await replayRaw(lines); cache.set('raw', pre); }
+  if (globalThis.process?.env?.ENCOREABLE_BROKEN_DEBUG && exact && !evidencePassOnce._loggedCmds) {
+    const at = pre.findIndex(l => l === '|turn|3');
+    if (at >= 0 && String(pre[at + 3] || '').includes('Helping Hand')) {
+      evidencePassOnce._loggedCmds = true;
+      const cmds = lines.filter(l => /^>(p[12] |rng |reseed )/.test(l));
+      console.error(`INPUT_CMDS ${JSON.stringify({ preReused, cmds })}`);
+    }
+  }
   const view = channelView(pre, channel);
   const hitKeys = !lenient && !exact && [...knowledge.values()].some(kn => kn.natures || kn.nature) ? new Map() : null;
   const prefix = verifiedPrefix(view, observed, beforeTurn, lenient, hitKeys);
