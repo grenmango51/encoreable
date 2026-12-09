@@ -1184,12 +1184,38 @@ function forcedEnding(segment, sides) {
  * unfinished `|split|p[1-4]` triplet drops the incomplete split so
  * `extractChannelMessages` never emits the raw `|split|` header or secret half.
  */
-function onChannel(raw, channel) {
+function isSplitHeader(line) {
+  return typeof line === 'string' && line.length === 9 && line.startsWith('|split|p')
+    && line.charCodeAt(8) >= 49 && line.charCodeAt(8) <= 52;
+}
+
+function onChannel(raw, channel, start = 0) {
   let end = raw.length;
-  if (end >= 1 && /^\|split\|p[1-4]$/.test(raw[end - 1])) end -= 1;
-  else if (end >= 2 && /^\|split\|p[1-4]$/.test(raw[end - 2])) end -= 2;
-  const slice = end === raw.length ? raw : raw.slice(0, end);
-  return extractChannelMessages(slice.join('\n'), [channel])[channel];
+  if (end - start >= 1 && isSplitHeader(raw[end - 1])) end -= 1;
+  else if (end - start >= 2 && isSplitHeader(raw[end - 2])) end -= 2;
+  const out = [];
+  for (let i = start; i < end; i++) {
+    const line = raw[i];
+    if (!line) continue;
+    if (isSplitHeader(line) && i + 2 < end) {
+      const secret = raw[i + 1];
+      const shared = raw[i + 2];
+      if ((secret && secret.indexOf('\n') !== -1) || (shared && shared.indexOf('\n') !== -1)) {
+        const slice = start === 0 && end === raw.length ? raw : raw.slice(start, end);
+        return extractChannelMessages(slice.join('\n'), [channel])[channel];
+      }
+      const picked = (channel === -1 || (line.charCodeAt(8) - 48) === channel) ? secret : shared;
+      if (picked) out.push(picked);
+      i += 2;
+      continue;
+    }
+    if (line.indexOf('\n') !== -1) {
+      const slice = start === 0 && end === raw.length ? raw : raw.slice(start, end);
+      return extractChannelMessages(slice.join('\n'), [channel])[channel];
+    }
+    out.push(line);
+  }
+  return out;
 }
 
 // ------------------------------------------------- HP displays and dry runs
@@ -2361,10 +2387,20 @@ function hasSnapshotFor(snaps, k, subs, variants) {
 
 function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, invisiblePrios, notes, hidden, party, partySides, choices }) {
   const st = battle.__rng;
-  let json;
+  let parsed;
   delete battle.__rng;
   try {
-    json = JSON.stringify(battle.toJSON());
+    const raw = battle.toJSON();
+    // State.serializeBattle creates fresh objects for everything except
+    // `state.log` and each `p.set`, which are live references on the battle.
+    parsed = {
+      ...raw,
+      log: raw.log.slice(),
+      sides: raw.sides.map(side => ({
+        ...side,
+        pokemon: side.pokemon.map(p => ({ ...p, set: cloneSnapSet(p.set) })),
+      })),
+    };
   } catch {
     return null;
   } finally {
@@ -2373,8 +2409,9 @@ function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, invisi
   return {
     id: ++snapshotCount,
     turn: k,
-    json,
-    log: battle.log.slice(),
+    json: null,
+    _parsed: parsed,
+    log: parsed.log.slice(),
     draws: st.draws,
     reseeds: st.reseeds,
     sinceReseed: st.sinceReseed,
@@ -2450,7 +2487,7 @@ function snapshotFor(common, subs, t) {
  * kept would be replaced at every switch, and each switch would play the
  * battle again from its start.
  */
-const SNAPS_PER_TURN = 4;
+const SNAPS_PER_TURN = 12;
 function keepSnapshot(snaps, k, snap) {
   const key = s => `${s.pins}|${s.variants.join(',')}`;
   const list = (snaps.get(k) || []).filter(s => key(s) !== key(snap));
@@ -2816,11 +2853,15 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   const canEarlyAbort = !!(earlyAbort && from && stopAt !== undefined && from.turn <= stopAt && stopAt >= 1 && steer === null && !tolerant && !recorded);
   let abortTurn = -1;
   let abortWantHard = null;
+  let abortCheckedLen = -1;
   let pendingMoveAbort = false;
   let inSplit = 0;
   const checkEarlyDiverge = () => {
-    if (abortTurn < 0 || battle.__rng?.dry || inSplit > 0 || battle.log.length <= logAt) return;
-    const { gotHard } = compare(abortTurn, battle.log.slice(logAt));
+    if (abortTurn < 0 || battle.__rng?.dry || inSplit > 0 || battle.log.length <= abortCheckedLen) return;
+    abortCheckedLen = battle.log.length;
+    const gotHard = exact?.get(abortTurn)
+      ? compare(abortTurn, battle.log.slice(logAt)).gotHard
+      : battleLines(onChannel(battle.log, channel, logAt));
     const d = firstDivergence(abortWantHard, gotHard);
     if (!d || d.index >= gotHard.length) return;
     const line = gotHard[d.index] || '';
@@ -2956,6 +2997,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (canEarlyAbort && k >= 1 && !ending) {
       abortTurn = k;
       abortWantHard = compare(k, []).wantHard;
+      abortCheckedLen = logAt;
       pendingMoveAbort = false;
     } else {
       abortTurn = -1;
@@ -3307,7 +3349,8 @@ function createPool(size, formatid) {
         hold(slot.held, inUse[0], inUse);
       }
       if (!slot.held.includes(inUse[1])) {
-        msg.snap.payload = { ...job.snap, log: undefined, _parsed: undefined };
+        const json = job.snap.json || (job.snap.json = JSON.stringify(job.snap._parsed));
+        msg.snap.payload = { ...job.snap, json, log: undefined, _parsed: undefined };
         hold(slot.held, inUse[1], inUse);
       }
       job.state = 'sent';
@@ -4859,7 +4902,7 @@ async function reconstructOnce({
       variants[t] = v;
       forget(t);
       const variantFrom = eventsNow();
-      const probe = await runTo(common, subs, t);
+      const probe = await runTo(common, subs, t, null, { earlyAbort: true });
       count('turn variants played');
       count('turn variants played events', eventsNow() - variantFrom);
       const score = scoreOf(probe, t);
@@ -4983,7 +5026,7 @@ async function reconstructOnce({
         }
         variants[t] = v;
         holdFrom(base.subs, base.subTurn);
-        let probe = await runTo(common, subs, t);
+        let probe = await runTo(common, subs, t, null, { earlyAbort: true });
         let score = scoreOf(probe, t);
         let heldSubs = base.subs;
         let heldSubTurn = base.subTurn;
@@ -5015,7 +5058,7 @@ async function reconstructOnce({
               prunedSubTurn[k] = base.subTurn[k];
             }
             holdFrom(prunedSubs, prunedSubTurn);
-            const retry = await runTo(common, subs, t);
+            const retry = await runTo(common, subs, t, null, { earlyAbort: true });
             const retryScore = scoreOf(retry, t);
             if (outranks(retryScore, score)) {
               probe = retry;
@@ -5234,7 +5277,7 @@ async function reconstructOnce({
           if (carried) break;
           if (v === keep || takenCarry.has(`${t}|${k}|${v}`)) continue;
           variants[k] = v;
-          const probe = await runTo(common, subs, t);
+          const probe = await runTo(common, subs, t, null, { earlyAbort: true });
           carried = probe.badTurn === null || probe.badTurn > t || (probe.badTurn === t && outranks(scoreOf(probe, t), from));
           if (!carried) rawProbed.push({ v, sig: carrySigOf(probe, k, v) });
         }
@@ -5419,9 +5462,9 @@ async function reconstructOnce({
     Object.keys(subs).forEach(key => delete subs[key]);
     Object.assign(subs, best.subs);
     best.variants.forEach((v, i) => { variants[i] = v; });
-    run = await playThrough({ ...common, why: 'the best effort at the end', subs, tolerant: true });
+    run = await playThrough({ ...common, snaps: null, why: 'the best effort at the end', subs, tolerant: true });
   } else if (!run.inputLog) {
-    run = await playThrough({ ...common, tally: null, why: 'final log', subs });
+    run = await playThrough({ ...common, snaps: null, tally: null, why: 'final log', subs });
   }
 
   // A rebuild that stops on an HP figure can read on: from that turn, a line
@@ -5447,7 +5490,7 @@ async function reconstructOnce({
       if (!got.solved) break;
       read = await playFrom(common, subs, 'reading on past HP figures', t);
     }
-    if (!read.inputLog) read = await playThrough({ ...common, tally: null, why: 'reading on past HP figures', subs });
+    if (!read.inputLog) read = await playThrough({ ...common, snaps: null, tally: null, why: 'reading on past HP figures', subs });
     readOn = { inputLog: read.inputLog, through: read.badTurn ?? segments.length };
     count('lookahead turns rebuilt past the stop', readOn.through - common.lenientFrom);
     count('lookahead rebuild events', eventsNow() - from);

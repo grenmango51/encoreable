@@ -61,16 +61,37 @@ export function maskTimestamps(lines) {
  */
 export function battleLines(log, { keepPlayerMetadata = false } = {}) {
   const lines = Array.isArray(log) ? log : String(log).split('\n');
-  return lines.filter((line) => {
-    if (!line.startsWith('|') || RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line)) return false;
-    const kind = line.split('|')[1];
-    return kind === 'player' ? keepPlayerMetadata : !ROOM_ONLY.has(kind);
-  }).map((line) => {
-    // the server appends a rating field to |player| that the sim does not
-    if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');
-    if (RULE_ACCENT.test(line)) return line.replace(/é/g, 'e');
-    return line.replace(UNBOOST_BY_NAME, (all, head, name, tail) => `${head}${STAT_ID[name]}${tail}`);
-  });
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line || line.charCodeAt(0) !== 124) continue;
+    const second = line.indexOf('|', 1);
+    const kind = second === -1 ? line.slice(1) : line.slice(1, second);
+    if (kind === 'player') {
+      if (!keepPlayerMetadata) continue;
+      // the server appends a rating field to |player| that the sim does not
+      out.push(line.split('|').slice(0, 5).join('|'));
+      continue;
+    }
+    if (ROOM_ONLY.has(kind)) continue;
+    if (kind === '-message') {
+      if (RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line)) continue;
+      out.push(line);
+      continue;
+    }
+    if (kind === 'rule') {
+      out.push(line.indexOf('é') !== -1 ? line.replace(/é/g, 'e') : line);
+      continue;
+    }
+    if (kind === '-fail') {
+      out.push(line.indexOf('unboost|') !== -1
+        ? line.replace(UNBOOST_BY_NAME, (all, head, name, tail) => `${head}${STAT_ID[name]}${tail}`)
+        : line);
+      continue;
+    }
+    out.push(line);
+  }
+  return out;
 }
 
 /**

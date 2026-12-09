@@ -1755,7 +1755,67 @@ function matchStarArm(a, ca, arm, rows, work) {
   const support = new Uint32Array(6);
   work.phase = 'arm masks';
   for (const [fit, [lo, hi]] of fits) {
-    if (!visitFlat(freeFlats, fit, lo, hi, work, (atk, spa, sl, sh) => {
+    const simpleFit = !fit.linkedFlats && !fit.sums[0] && !fit.sums[1] && !fit.sums[2];
+    if (simpleFit && !(arm.atkStride && arm.spaStride)) {
+      const nAtks = fit.atks.length;
+      const nSpas = fit.spas.length;
+      if (!nAtks || !nSpas) continue;
+      const minSpeed = fit.minSpeed;
+      const minLoMask = minSpeed < 32 ? (lo & (-1 << minSpeed)) : 0;
+      if (!arm.atkStride && !arm.spaStride) {
+        if (!spendStar(work, 'flat')) return null;
+        const left = fit.room - fit.atks[0] - fit.spas[0];
+        if (left >= minSpeed) {
+          const sl = minSpeed >= 32 ? 0 : (minLoMask & (left >= 31 ? -1 : (1 << (left + 1)) - 1));
+          const sh = left < 32 ? 0 : hi;
+          if (sl | sh) {
+            words[0] |= sl;
+            words[1] |= sh;
+            support[4] |= sl;
+            support[5] |= sh;
+            any = true;
+          }
+        }
+      } else if (!arm.spaStride) {
+        if (!spendStar(work, 'flat', nAtks)) return null;
+        const roomMin = fit.room - fit.spas[0];
+        for (let ai = 0; ai < nAtks; ai++) {
+          const atk = fit.atks[ai];
+          const left = roomMin - atk;
+          if (left < minSpeed) continue;
+          const sl = minSpeed >= 32 ? 0 : (minLoMask & (left >= 31 ? -1 : (1 << (left + 1)) - 1));
+          const sh = left < 32 ? 0 : hi;
+          if (sl | sh) {
+            const i = atk * arm.atkStride;
+            words[i] |= sl;
+            words[i + 1] |= sh;
+            support[atk >>> 5] |= 1 << (atk & 31);
+            support[4] |= sl;
+            support[5] |= sh;
+            any = true;
+          }
+        }
+      } else {
+        if (!spendStar(work, 'flat', nSpas)) return null;
+        const roomMin = fit.room - fit.atks[0];
+        for (let bi = 0; bi < nSpas; bi++) {
+          const spa = fit.spas[bi];
+          const left = roomMin - spa;
+          if (left < minSpeed) continue;
+          const sl = minSpeed >= 32 ? 0 : (minLoMask & (left >= 31 ? -1 : (1 << (left + 1)) - 1));
+          const sh = left < 32 ? 0 : hi;
+          if (sl | sh) {
+            const i = spa * arm.spaStride;
+            words[i] |= sl;
+            words[i + 1] |= sh;
+            support[2 + (spa >>> 5)] |= 1 << (spa & 31);
+            support[4] |= sl;
+            support[5] |= sh;
+            any = true;
+          }
+        }
+      }
+    } else if (!visitFlat(freeFlats, fit, lo, hi, work, (atk, spa, sl, sh) => {
       const i = atk * arm.atkStride + spa * arm.spaStride;
       words[i] |= sl;
       words[i + 1] |= sh;
@@ -1790,7 +1850,53 @@ function projectStarArm(arm, work) {
       let focal = byFit.get(fit);
       if (!focal) {
         focal = { lo: 0, hi: 0 };
-        if (!visitFlat(freeFlats, fit, fit.speedLo, fit.speedHi, work, (atk, spa, sl, sh) => {
+        const simpleFit = !fit.linkedFlats && !fit.sums[0] && !fit.sums[1] && !fit.sums[2];
+        if (simpleFit && !(arm.atkStride && arm.spaStride)) {
+          const nAtks = fit.atks.length;
+          const nSpas = fit.spas.length;
+          if (nAtks && nSpas && (fit.speedLo | fit.speedHi)) {
+            const minSpeed = fit.minSpeed;
+            const minLoMask = minSpeed < 32 ? (fit.speedLo & (-1 << minSpeed)) : 0;
+            if (!arm.atkStride && !arm.spaStride) {
+              if (!spendStar(work, 'flat')) return false;
+              const left = fit.room - fit.atks[0] - fit.spas[0];
+              if (left >= minSpeed) {
+                const sl = minSpeed >= 32 ? 0 : (minLoMask & (left >= 31 ? -1 : (1 << (left + 1)) - 1));
+                const sh = left < 32 ? 0 : fit.speedHi;
+                focal.lo |= sl & live[0];
+                focal.hi |= sh & live[1];
+              }
+            } else if (!arm.spaStride) {
+              if (!spendStar(work, 'flat', nAtks)) return false;
+              const roomMin = fit.room - fit.spas[0];
+              for (let ai = 0; ai < nAtks; ai++) {
+                const atk = fit.atks[ai];
+                const left = roomMin - atk;
+                if (left < minSpeed) continue;
+                const sl = minSpeed >= 32 ? 0 : (minLoMask & (left >= 31 ? -1 : (1 << (left + 1)) - 1));
+                const sh = left < 32 ? 0 : fit.speedHi;
+                const i = atk * arm.atkStride;
+                focal.lo |= sl & live[i];
+                focal.hi |= sh & live[i + 1];
+                if (!arm.speeds ? (focal.lo | focal.hi) : (focal.lo === fit.speedLo && focal.hi === fit.speedHi)) break;
+              }
+            } else {
+              if (!spendStar(work, 'flat', nSpas)) return false;
+              const roomMin = fit.room - fit.atks[0];
+              for (let bi = 0; bi < nSpas; bi++) {
+                const spa = fit.spas[bi];
+                const left = roomMin - spa;
+                if (left < minSpeed) continue;
+                const sl = minSpeed >= 32 ? 0 : (minLoMask & (left >= 31 ? -1 : (1 << (left + 1)) - 1));
+                const sh = left < 32 ? 0 : fit.speedHi;
+                const i = spa * arm.spaStride;
+                focal.lo |= sl & live[i];
+                focal.hi |= sh & live[i + 1];
+                if (!arm.speeds ? (focal.lo | focal.hi) : (focal.lo === fit.speedLo && focal.hi === fit.speedHi)) break;
+              }
+            }
+          }
+        } else if (!visitFlat(freeFlats, fit, fit.speedLo, fit.speedHi, work, (atk, spa, sl, sh) => {
           const i = atk * arm.atkStride + spa * arm.spaStride;
           focal.lo |= sl & live[i];
           focal.hi |= sh & live[i + 1];
