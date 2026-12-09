@@ -974,13 +974,22 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       activeAbilsBySlot.set(key, actA);
       const actI = [];
+      // A probe replays the last rebuild's dice. Where the held item decided
+      // one (Wide Lens on a hit that would otherwise miss), the slot with no
+      // item stops short of that rebuild, and so does every item whose probe
+      // stops there the same way: the probe says nothing about it.
+      const bare = bestSets[s][i].item
+        ? (await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item: '' }, false)).reach
+        : null;
+      const unjudged = pr => bare && reachedFurther(baseReach, bare)
+        && pr.reach.turn === bare.turn && pr.reach.index === bare.index && pr.reach.actual === bare.actual;
       for (const item of candidatesFor(s, i, 'item')) {
         if (toID(item) === toID(bestSets[s][i].item)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item }, Boolean(usage));
         if (promising(pr)) {
           actI.push(item);
           candidates.push({ reach: pr.reach, cand: itemGuess(s, i, { item }) });
-        } else if (reshapes(pr)) {
+        } else if (reshapes(pr) || unjudged(pr)) {
           reshaped.push({ weight: share(bestSets[s][i], 'item', item), cand: itemGuess(s, i, { item }) });
         }
       }
