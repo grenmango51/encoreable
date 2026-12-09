@@ -2304,27 +2304,39 @@ export function projectSharedAttacks(knowledge, joints, orders) {
     if (!incoming.has(j.defender)) incoming.set(j.defender, new Map());
     incoming.get(j.defender).set(`${j.attacker}|${j.stat}`, j);
   }
+  // The two defenders of the shared attacker are joined by a hit, a Speed
+  // rule, or both. A Speed rule alone leaves every attacking value open.
+  const cycles = joints.filter(({ attacker: a, defender: b, stat }) => a !== b && (stat === 'atk' || stat === 'spa')
+    && incoming.has(a) && incoming.has(b)).map(hit => ({ a: hit.attacker, b: hit.defender, hit }));
+  const hits = new Set(cycles.map(({ a, b }) => `${a}|${b}`));
+  for (const [a, partners] of neighbors) {
+    if (!incoming.has(a)) continue;
+    for (const b of partners.keys()) {
+      if (b !== a && incoming.has(b) && !hits.has(`${a}|${b}`)) cycles.push({ a, b, hit: null });
+    }
+  }
   const work = { left: MAX_SHARED_ATTACK_WORK };
-  for (const hit of joints) {
+  for (const { a, b, hit } of cycles) {
     if (work.left < 0) break;
-    const { attacker: a, defender: b, stat } = hit;
-    if (a === b || (stat !== 'atk' && stat !== 'spa') || !incoming.has(a) || !incoming.has(b)) continue;
     const A = knowledge.get(a);
     const B = knowledge.get(b);
     const rules = speedRules(a, A, B, neighbors.get(a)?.get(b) || []);
     // Without a Speed rule, or with one every pair meets, the damage cycle
     // still binds; every Speed pair is then compatible.
-    const speeds = compatibleSpeeds(rules, A, B) || openSpeeds;
+    const table = compatibleSpeeds(rules, A, B);
+    if (!hit && !table) continue;
+    const speeds = table || openSpeeds;
+    const open = hit || { stat: A.dom.atk.reduce((n, v) => n + v, 0) <= A.dom.spa.reduce((n, v) => n + v, 0) ? 'atk' : 'spa', byKey: new Map() };
     for (const [key, left] of incoming.get(a)) {
       const right = incoming.get(b).get(key);
       if (!right || left.attacker === b) continue;
       // Unary rows suffice. Missing rows leave every value open, and richer
       // links may remove more partners than this proof uses.
-      const links = [hit, left, right];
+      const links = hit ? [hit, left, right] : [left, right];
       work.left -= links.reduce((sum, j) => sum + j.rows.length, 0);
       if (work.left < 0) break;
       const legs = indexJoints(links.map(({ attacker, defender, stat, rows }) => ({ attacker, defender, stat, rows })));
-      if (sharedAttackProjection(A, B, knowledge.get(left.attacker), ...legs, speeds, work)) {
+      if (sharedAttackProjection(A, B, knowledge.get(left.attacker), ...(hit ? legs : [open, ...legs]), speeds, work)) {
         tighten(A);
         moved.add(a);
       }
