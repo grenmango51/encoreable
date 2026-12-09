@@ -7578,13 +7578,31 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const rOff = hit.backShifted || hit.alts ? ROLLS : 0;
       const realRoll = hit.realRoll;
       const backGroupMasks = hit.backGroupMasks;
+      // Without the target's HP in the rows, a group's table reads its max HP
+      // only through a Damage event. Groups that ran none and share a defence
+      // value and current HP have the same table.
+      const byDefenceAndHp = hit.targetHp || ctx.preparedEvent ? null : new Map();
       for (const [g, [hp, d, h]] of groupsOf(T, hit.def)) {
+        const same = byDefenceAndHp?.get(d * HP_BITS + h);
+        if (same) {
+          table.set(g, same.pairs.slice());
+          rolls.set(g, same.rs.slice());
+          lethal.set(g, same.fatal.slice());
+          if (backMasks) backMasks.set(g, same.bms.slice());
+          natureOutcomesDecoded += same.decoded;
+          if (hit.natureUnion) natureHpEntries += same.pairs.length;
+          count('damage tables shared across max HP');
+          continue;
+        }
+        const decodedBefore = natureOutcomesDecoded;
+        let ranEvent = false;
         const M = maxHp(T, hp);
         const rows = rowsOf(d, hp, h);
         let outcomes = null;
         // A hit read under hidden items and abilities runs its Damage event
         // under each of them too, and keeps every outcome one of them allows.
         const evsOf = (x, granted) => {
+          ranEvent = true;
           if (ctx.preparedEvent) return ctx.preparedEvent(M, h, x, granted);
           if (!hit.alts) return [damageEvent(hit, ctx, T, M, h, x, granted)];
           hiddenSafe++;
@@ -7694,6 +7712,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         lethal.set(g, anyFatal ? fatal.slice(0, n) : zeroBytes(n));
         if (backMasks) backMasks.set(g, bms.slice(0, n));
         if (hit.natureUnion) natureHpEntries += n;
+        if (byDefenceAndHp && !ranEvent) {
+          byDefenceAndHp.set(d * HP_BITS + h, {
+            pairs: table.get(g), rs: rolls.get(g), fatal: lethal.get(g), bms: backMasks?.get(g), decoded: natureOutcomesDecoded - decodedBefore,
+          });
+        }
       }
       count('nature damage outcomes decoded', natureOutcomesDecoded);
       count('nature damage HP table entries', natureHpEntries);
