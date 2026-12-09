@@ -553,7 +553,7 @@ function snapshotJointResult(joints, recs, verifiedAll, allowed, viaAliveOf, sou
 
 const MAX_WINDOW = 4;
 const MAX_SUB_JOINT_WORK = 400_000;
-const MAX_CARRIED_WORK = 1_000_000;
+const MAX_CARRIED_WORK = 64_000_000;
 const MAX_CROSS_WORK = 400_000;
 const hpList = hs => hs instanceof Map ? [...hs.keys()] : hs || [];
 const sameHps = (a, b) => {
@@ -3852,6 +3852,29 @@ function snapshotDiff(a, b) {
   return null;
 }
 
+// Calls onGet on every read of p[prop] until the returned undo. A property
+// another reader already turned into an accessor (the move-preparation
+// replay guards HP that way) is wrapped too, so its reads are not lost.
+function watchProp(p, prop, onGet) {
+  const desc = Object.getOwnPropertyDescriptor(p, prop);
+  if (!desc) return null;
+  if (!('value' in desc)) {
+    Object.defineProperty(p, prop, {
+      configurable: true, enumerable: desc.enumerable,
+      get() { onGet(); return desc.get.call(this); },
+      set(v) { desc.set.call(this, v); },
+    });
+    return () => Object.defineProperty(p, prop, desc);
+  }
+  let cur = desc.value;
+  Object.defineProperty(p, prop, {
+    configurable: true, enumerable: desc.enumerable,
+    get() { onGet(); return cur; },
+    set(v) { cur = v; },
+  });
+  return () => Object.defineProperty(p, prop, { ...desc, value: cur });
+}
+
 function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
   const st = install(battle);
   const actions = battle.actions;
@@ -4564,11 +4587,34 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return out;
     };
     const useMove = actions.useMove;
-    actions.useMove = function (...args) {
-      if (state.dry) return useMove.apply(this, args);
+    actions.useMove = function (move, pokemon, options) {
+      if (state.dry) return useMove.call(this, move, pokemon, options);
       const outer = prepLooked;
-      prepLooked = { names: new Map(), frozen: false };
-      try { return useMove.apply(this, args); } finally { prepLooked = outer; }
+      const prep = { names: new Map(), frozen: false, hits: 0, spreads: 0 };
+      prepLooked = prep;
+      try {
+        const slots = natureHits && !outer && battle.dex.moves.get(move).category !== 'Status' ? liveSlots() : [];
+        if (!slots.length) return useMove.call(this, move, pokemon, options);
+        const pokemonInBattle = battle.sides.flatMap(side => side.pokemon);
+        const start = snapshot(battle, pokemonInBattle);
+        const arg = typeof move === 'object' && !Object.isFrozen(move) ? cloneMove(move) : move;
+        const run = () => useMove.call(this, typeof arg === 'object' && !Object.isFrozen(arg) ? cloneMove(arg) : arg, pokemon, options);
+        const live = () => useMove.call(this, move, pokemon, options);
+        withDice(st, () => {
+          prep.start = start;
+          prep.pokemon = pokemonInBattle;
+          prep.run = run;
+          prep.slots = slots;
+          prep.logAt = battle.log.length;
+          const trace = st.trace;
+          const at = trace.length;
+          prep.dice = () => trace.slice(at);
+          prep.result = live();
+        });
+        return prep.result;
+      } finally {
+        prepLooked = outer;
+      }
     };
   }
   const recording = (fn) => {
@@ -4621,11 +4667,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (b && info.unknownCond) return 2;
     return b;
   };
-  function swapHidden(slot, id) {
+  function swapHidden(slot, id, dryRows = true) {
     ownReads++;
-    try { return swapHiddenNow(slot, id); } finally { ownReads--; }
+    try { return swapHiddenNow(slot, id, dryRows); } finally { ownReads--; }
   }
-  function swapHiddenNow(slot, id) {
+  function swapHiddenNow(slot, id, dryRows) {
     const p = slot.rec.pokemon;
     const key = slot.kind === 'item' ? 'item' : 'ability';
     const stateKey = slot.kind === 'item' ? 'itemState' : 'abilityState';
@@ -4633,10 +4679,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     p[key] = id;
     p[stateKey] = battle.initEffectState({ id, target: p }, was[1]?.effectOrder ?? 0);
     if (was[1]?.[MOVED]) p[stateKey][MOVED] = true;
-    const entry = { p, key, stateKey, id, was: was[0], fresh: { ...p[stateKey] }, proto: Object.getPrototypeOf(p[stateKey]) };
-    hiddenInForce.push(entry);
+    const entry = dryRows && { p, key, stateKey, id, was: was[0], fresh: { ...p[stateKey] }, proto: Object.getPrototypeOf(p[stateKey]) };
+    if (entry) hiddenInForce.push(entry);
     return () => {
-      hiddenInForce.splice(hiddenInForce.lastIndexOf(entry), 1);
+      if (entry) hiddenInForce.splice(hiddenInForce.lastIndexOf(entry), 1);
       p[key] = was[0];
       p[stateKey] = was[1];
     };
@@ -4672,15 +4718,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       for (const p of held) {
         for (const prop of ['hp', 'maxhp', 'baseMaxhp']) {
-          const desc = Object.getOwnPropertyDescriptor(p, prop);
-          if (!desc || !('value' in desc)) continue;
-          let cur = desc.value;
-          Object.defineProperty(p, prop, {
-            configurable: true, enumerable: desc.enumerable,
-            get() { if (calculating && !livenessDepth) hp.add(p); return cur; },
-            set(v) { cur = v; },
-          });
-          undo.push(() => Object.defineProperty(p, prop, { ...desc, value: cur }));
+          const u = watchProp(p, prop, () => { if (calculating && !livenessDepth) hp.add(p); });
+          if (u) undo.push(u);
         }
       }
       try { dryRow(hit, goingIn, new Map()); } finally { for (const u of undo.reverse()) u(); }
@@ -4737,8 +4776,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // An id of '' stands for every item or ability the run never asked: no item,
   // or no ability. Each assignment is run once and what it looked up read off:
   // an item or ability that one asked bears on that assignment's way through.
-  function hiddenAlternatives(run) {
-    const slots = liveSlots();
+  function hiddenAlternatives(run, slots = liveSlots(), ask = (assign, run) => withHidden(assign, run)) {
     if (!slots.length) return null;
     const rel = slots.map(() => new Set());
     const seen = new Set();
@@ -4752,7 +4790,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const sig = combo.join('|');
           if (seen.has(sig)) continue;
           seen.add(sig);
-          const { looked } = recording(() => withHidden(slots.map((sl, k) => [sl, combo[k]]), run));
+          const { looked } = recording(() => ask(slots.map((sl, k) => [sl, combo[k]]), run));
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
@@ -5335,10 +5373,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * What one real damage calculation depends on, and its value for every
    * surviving stat. Computed before the real result lands, in the real position.
    */
-  function analyseHit(source, target, move, clone, crit, real, items, getDamage, draws, hpBefore, blockedBySub) {
+  function analyseHit(source, target, move, clone, crit, real, items, getDamage, draws, hpBefore, blockedBySub, prepared = null) {
     const S = byPokemon.get(source);
     const T = byPokemon.get(target);
-    const ord = hitOrdinal++;
+    const ord = prepared?.ord ?? hitOrdinal++;
     const hit = { S, T, source, target, move, clone, crit, real, items, getDamage, draws, ord, supported: false, hitData: carriedHitData(move, target) };
     clone.willCrit = crit;
     if (!T.chain) initChain(T);
@@ -5468,15 +5506,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           return get.call(this, stat, ...rest);
         }));
         for (const prop of ['hp', 'maxhp', 'baseMaxhp']) {
-          const desc = Object.getOwnPropertyDescriptor(p, prop);
-          if (!desc || !('value' in desc)) continue;
-          let cur = desc.value;
-          Object.defineProperty(p, prop, {
-            configurable: true, enumerable: desc.enumerable,
-            get() { if (calculating && !livenessDepth) (p === source ? sStages : tStages).add(stage); return cur; },
-            set(v) { cur = v; },
-          });
-          undo.push(() => Object.defineProperty(p, prop, { ...desc, value: cur }));
+          const u = watchProp(p, prop, () => { if (calculating && !livenessDepth) (p === source ? sStages : tStages).add(stage); });
+          if (u) undo.push(u);
         }
       }
       // Beat Up's power is read off the set of each Pokemon it calls on, and
@@ -5710,7 +5741,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // An item or ability the log never showed, on a Pokemon on the field: the
     // hit is read under each that could have changed it (`hiddenAlternatives`),
     // every row the union of theirs.
-    if (hiddenSlots.length) {
+    if (hiddenSlots.length && !prepared) {
       // One that readied the move (Sheer Force, Pixilate, a Choice item) may
       // have readied it otherwise, and the rows start from the move as the
       // rebuild readied it.
@@ -5731,6 +5762,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         .some(id => bearing(slot, id, readied)));
       if (preparedBy) {
         hit.supported = false;
+        if (natureHits && !blockedBySub && prepLooked?.start && prepLooked.hits === 1) {
+          hit.preparation = prepLooked;
+          return hit;
+        }
         count(`hits an unshown ${preparedBy.kind} could have readied otherwise`);
         if (HIDDEN_DEBUG) {
           const names = [...(readied.get(preparedBy.rec.pokemon) || [])];
@@ -5820,6 +5855,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hit.sKeys = null;
     const combinations = n => n * Math.max(1, hit.aVals.length) * Math.max(1, dVals.size)
       * targetStates.length * Math.max(1, hit.backSets?.length || 1);
+    if (prepared && combinations(Math.max(1, rawStates.length)) * prepared.assignments > 8192) {
+      hit.supported = false;
+      return hit;
+    }
     const limit = 131072;
     // For hits over budget, compare the actual stored values passed to dryRow. If a reader also
     // needs a row axis its value can change there, so keep its states apart.
@@ -5920,8 +5959,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // An open nature needs the stat axes even when each actual stat row must
     // run under hidden alternatives or be checked against them.
     if (!hit.backSets && hit.readers.every(r => r.bys.length === 1) && (hit.natureUnion || !referenceRows)) {
-      const hitSig = !referenceRows && !hit.onReal ? memo(`hsig|${ord}`, () => internHitSig(buildHitSig(source, target, hit))) : null;
-      const refCache = referenceRows ? new Map() : null;
+      const hitSig = !referenceRows && !prepared && !hit.onReal ? memo(`hsig|${ord}`, () => internHitSig(buildHitSig(source, target, hit))) : null;
+      const refCache = referenceRows || prepared ? new Map() : null;
       const cacheSim = (key, make) => {
         if (refCache) {
           if (!refCache.has(key)) refCache.set(key, make());
@@ -5938,15 +5977,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const watchHp = (p, onRead) => {
         const undoHp = [];
         for (const prop of ['hp', 'maxhp', 'baseMaxhp']) {
-          const desc = Object.getOwnPropertyDescriptor(p, prop);
-          if (!desc || !('value' in desc)) continue;
-          let cur = desc.value;
-          Object.defineProperty(p, prop, {
-            configurable: true, enumerable: desc.enumerable,
-            get() { if (calculating && !livenessDepth) onRead(); return cur; },
-            set(v) { cur = v; },
-          });
-          undoHp.push(() => Object.defineProperty(p, prop, { ...desc, value: cur }));
+          const u = watchProp(p, prop, () => { if (calculating && !livenessDepth) onRead(); });
+          if (u) undoHp.push(u);
         }
         return () => { for (const u of undoHp.reverse()) u(); };
       };
@@ -6182,7 +6214,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const { groups: uAs, idxOf: aIdxOf, variants: aVariants } = axisClasses(hit.aVals, aReaders);
       const { groups: uDs, idxOf: dIdxOf, variants: dVariants } = axisClasses(dVals, dReaders);
-      if (hit.natureUnion && aVariants * dVariants * (hit.alts?.length || 1) > 8192) {
+      if (hit.natureUnion && aVariants * dVariants * (hit.alts?.length || prepared?.assignments || 1) > 8192) {
         hit.supported = false;
         deferNature();
         count('damage readings over the nature row budget');
@@ -6766,7 +6798,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const from = battle.log.length;
       try {
         restoreItems(ctx.items);
-        const value = withRoll(0, () => battle.runEvent('Damage', T.pokemon, ctx.source, ctx.effect, x, true), granted ? null : ctx.dice);
+        const run = () => battle.runEvent('Damage', T.pokemon, ctx.source, ctx.effect, x, true);
+        const value = withRoll(0, () => ctx.watchEvent ? ctx.watchEvent(run) : run(), granted ? null : ctx.dice);
         return { value, lines: shownLines(battle.log.slice(from)) };
       } finally {
         undo();
@@ -6806,6 +6839,234 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return seen.lines;
   }
 
+  // Replay the move up to spreadDamage. A previous HP change in this move
+  // would need its own candidate state, so this path reads the first target
+  // of the first batch. In particular it cannot borrow a previous hit's
+  // damage, or the absence of a secondary effect, from the scaffold.
+  function preparedMoveChange(T, original, ctx) {
+    const prep = original.preparation;
+    if (!prep?.start || prep.hits !== 1 || prep.spreads !== 1 || ctx.startAt > prefix.cutoffAt) return null;
+    const source = original.source;
+    const target = original.target;
+    const end = {};
+    const realLines = shownLines(battle.log.slice(prep.logAt, ctx.startAt));
+    const expectedDice = prep.dice().filter(d => d.i < ctx.drawAt);
+    const shown = provenLines(ctx.lines, ctx.dice);
+    const replay = (assign, read, assignments) => guarded(() => {
+      // The rewind cuts the log and hint set. Give it its own copies so the
+      // suspended real move still has the lines and hints it already wrote.
+      const log = battle.log;
+      const hints = battle.hints;
+      const active = battle.activeMove;
+      const activeCopy = active && cloneMove(active);
+      battle.log = log.slice(0, prep.logAt);
+      battle.hints = new Set(hints);
+      prep.start();
+      const undo = assign.map(([slot, id]) => slot.rec.pokemon[slot.kind] === id ? () => {} : swapHidden(slot, id, false));
+      let draw = 0;
+      let rolling = true;
+      let branch;
+      let result;
+      const random = battle.prng.random;
+      undo.push(override(battle.prng, 'random', function (from, to) {
+        if (!rolling) return random.call(this, from, to);
+        const die = expectedDice[draw++];
+        if (!die || die.from !== (from ?? -1) || die.to !== (to ?? -1)) throw UNRESOLVED_DRY;
+        return die.value;
+      }));
+      // A prefix that reads a stat may have been prepared differently for
+      // another spread even with the same equipment. Its snapshot is usable
+      // only where preparation did not read an unmodelled candidate value.
+      let reading = 'preparation';
+      for (const p of prep.pokemon) {
+        const rec = byPokemon.get(p);
+        for (const method of rec?.kn.known ? [] : ['calculateStat', 'getStat']) {
+          const fn = p[method];
+          undo.push(override(p, method, function (...args) {
+            if (reading === 'preparation' || reading === 'Damage' || (calculating && p !== source && p !== target)) throw UNRESOLVED_DRY;
+            return fn.apply(this, args);
+          }));
+        }
+        if (rec?.kn.known && rec.exact) continue;
+        for (const key of ['hp', 'maxhp', 'baseMaxhp']) {
+          const desc = Object.getOwnPropertyDescriptor(p, key);
+          if (!desc || !('value' in desc)) continue;
+          let value = desc.value;
+          Object.defineProperty(p, key, {
+            configurable: true, enumerable: desc.enumerable,
+            get() {
+              if (!ownReads && !livenessDepth && (reading || (calculating && p !== source && p !== target))
+                && !(reading === 'Damage' && p === target)) {
+                // This read is the core hit loop's test for a living target.
+                const frames = new Error().stack?.split('\n');
+                if (reading !== 'preparation' || key !== 'hp'
+                  || !frames?.[3]?.includes('Array.every') || !frames[4]?.includes('hitStepMoveHitLoop')) throw UNRESOLVED_DRY;
+              }
+              return value;
+            },
+            set(v) {
+              if (reading === 'preparation' && !ownReads && v !== value) throw UNRESOLVED_DRY;
+              value = v;
+            },
+          });
+          undo.push(() => Object.defineProperty(p, key, { ...desc, value }));
+        }
+      }
+      const getDamage = actions.getDamage;
+      undo.push(override(actions, 'getDamage', function (s, t, move, suppress) {
+        if (!rolling) return getDamage.call(this, s, t, move, suppress);
+        if (branch || s !== source || t !== target || move.id !== original.clone.id) throw UNRESOLVED_DRY;
+        reading = null;
+        const clone = cloneMove(move);
+        const items = snapItems([s, t]);
+        const hpBefore = new Map([[s, s.hp], [t, t.hp]]);
+        const from = draw;
+        const raw = original.getDamage.call(this, s, t, move, suppress);
+        const crit = !!t.getMoveHitData(move).crit;
+        const draws = expectedDice.slice(from, draw);
+        if (typeof raw !== 'number' || crit !== original.crit
+          || draws.filter(d => d.chance).length > 1
+          || draws.some(d => d.chance ? d.chanceNum !== 1 : d.from !== ROLLS || d.to !== -1)) throw UNRESOLVED_DRY;
+        branch = { clone, items, hpBefore, raw, crit, draws, move };
+        return raw;
+      }));
+      const spreadDamage = battle.spreadDamage;
+      undo.push(override(battle, 'spreadDamage', function (amounts, targets, s, effect, ...rest) {
+        if (!rolling) return spreadDamage.call(this, amounts, targets, s, effect, ...rest);
+        if (!branch || s !== source || targets?.filter(Boolean).length !== 1 || !targets.includes(target)
+          || amounts[targets.indexOf(target)] !== branch.raw || draw !== expectedDice.length
+          || (!assign.length && !sameLines(shownLines(battle.log.slice(prep.logAt)), realLines))) throw UNRESOLVED_DRY;
+        rolling = false;
+        const handlers = battle.findEventHandlers(target, 'Damage', source);
+        const hasEvent = !!handlers.length || effect.onDamage !== undefined;
+        const items = snapItems([target]);
+        const altCtx = { ...ctx, effect, items, shown };
+        const prepared = { ord: `${original.ord}:prep:${assign.map(([, id]) => id).join('|')}`, assignments };
+        if (hasEvent) {
+          const events = new Map();
+          altCtx.watchEvent = run => {
+            reading = 'Damage';
+            try { return run(); } finally { reading = null; }
+          };
+          altCtx.preparedEvent = (M, h, x) => {
+            const key = `${M}|${h}|${x}`;
+            if (!events.has(key)) {
+              if (events.size >= 8192) throw UNRESOLVED_DRY;
+              const noDice = override(battle.prng, 'random', () => { throw UNRESOLVED_DRY; });
+              try {
+                events.set(key, [damageEventShared(prepared, altCtx, T, M, h, x, false)]);
+              } finally {
+                noDice();
+              }
+            }
+            return events.get(key);
+          };
+        }
+        if (!read) {
+          // Handler discovery includes the post-calculation state, even for
+          // an assignment the scaffold did not hold on the field.
+          result = true;
+          throw end;
+        }
+        if (!hasEvent && shown?.length) throw UNRESOLVED_DRY;
+        const hit = analyseHit(source, target, branch.move, branch.clone, branch.crit, branch.raw,
+          branch.items, original.getDamage, branch.draws, branch.hpBefore, false, prepared);
+        if (!hit.supported || hit.backSets) throw UNRESOLVED_DRY;
+        result = { hit, change: moveChange(T, hit, branch.raw, altCtx) };
+        throw end;
+      }));
+      try {
+        count('hidden move preparation replays');
+        prep.run();
+        throw UNRESOLVED_DRY;
+      } catch (error) {
+        if (error !== end) throw error;
+        return result;
+      } finally {
+        for (const u of undo.reverse()) u();
+        battle.log = log;
+        battle.hints = hints;
+        if (active && activeCopy) restoreMove(active, activeCopy);
+      }
+    }, prep.pokemon);
+
+    hiddenSafe++;
+    try {
+      const alternatives = hiddenAlternatives(null, prep.slots, assign => replay(assign, false, 1));
+      if (alternatives === false || alternatives?.length > 8) return null;
+      const assignments = alternatives || [[]];
+      const branches = assignments.map(assign => replay(assign, true, assignments.length));
+      if (verifyHidden()) {
+        // With nothing found bearing on it, the one replay stands for no
+        // item or ability on every slot: check each alternative against it.
+        const checked = alternatives || [prep.slots.map(slot => [slot, ''])];
+        for (const [i, assign] of checked.entries()) {
+          for (const [j, [slot, id]] of assign.entries()) {
+            if (id !== '') continue;
+            for (const alternative of slot.ids) {
+              if (!alternative || assignments.some(a => a.some(([s, value]) => s === slot && value === alternative))) continue;
+              const reference = assign.slice();
+              reference[j] = [slot, alternative];
+              let change;
+              try {
+                change = replay(reference, true, assignments.length).change;
+              } catch (error) {
+                if (error !== UNRESOLVED_DRY) throw error;
+              }
+              const expected = branches[i].change;
+              if (!change || change.dim !== expected.dim || !sameAnswer(change.via, expected.via)
+                || !sameAnswer(change.sourceStates, expected.sourceStates) || !sameAnswer(change.sourceMembers, expected.sourceMembers)
+                || !sameAnswer(change.table, expected.table) || !sameAnswer(change.lethal, expected.lethal)) {
+                throw new Error(`${original.clone.name}: ${slot.rec.id}'s hidden ${slot.kind} ${alternative} changes the rows of its move preparation`);
+              }
+            }
+          }
+        }
+      }
+      const changes = branches.map(b => b.change);
+      const first = changes[0];
+      const sameAxes = changes.every(c => c.dim === first.dim && sameAnswer(c.via, first.via)
+        && sameAnswer(c.sourceStates, first.sourceStates) && sameAnswer(c.sourceMembers, first.sourceMembers)
+        && sameAnswer(c.extras, first.extras));
+      const unionRow = groups => {
+        const pairs = new Map();
+        for (const [c, g] of groups) {
+          const row = c.table.get(g);
+          const lethal = c.lethal.get(g);
+          for (let i = 0; i < (row?.length || 0); i++) {
+            const p = sameAxes ? row[i] : row[i] % HP_BITS;
+            pairs.set(p, (pairs.get(p) || 0) | lethal[i]);
+          }
+        }
+        return pairs;
+      };
+      const table = new Map();
+      const lethal = new Map();
+      const addRow = (g, pairs) => {
+        table.set(g, Int32Array.from(pairs.keys()));
+        lethal.set(g, Uint8Array.from(pairs.values()));
+      };
+      if (sameAxes) {
+        for (const g of first.table.keys()) addRow(g, unionRow(changes.map(c => [c, g])));
+      } else {
+        if (T.chain.size > 4096) return null;
+        for (const [k, hs] of T.chain) for (const h of hs) {
+          addRow(k * HP_BITS + h, unionRow(changes.map(c => [c, keyGroup(c, k) * HP_BITS + h])));
+        }
+      }
+      count('hits read under alternate move preparations');
+      original.supported = true;
+      original.natureUnion = branches.some(b => b.hit.natureUnion);
+      return {
+        ...first, table, lethal, rolls: null, rollAt: null, realRoll: null, unpinned: true, uncertain: true, backUncertain: true,
+        ...(sameAxes ? {} : { byKey: true, dim: null, via: null, sourceStates: null, sourceMembers: null, extras: [], off: null }),
+        move: ctx.effect,
+      };
+    } finally {
+      hiddenSafe--;
+    }
+  }
+
   /**
    * A hit on `T`, as every (attacking stat, attacker HP state) it could have
    * come through. The two are packed into one `via`: `a + SPAN * state`.
@@ -6839,7 +7100,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const backMasks = hasBackMasks ? new Map() : null;
     rowRun = { restore: null };
     try {
-    if (hit.classInfo && !hasBackMasks && !hit.alts) {
+    if (hit.classInfo && !hasBackMasks && !hit.alts && !ctx.preparedEvent) {
       const { nSC, nAC, nDC, tIdxOf, sIdxOf, aIdxOf, dIdxOf, classRows } = hit.classInfo;
       const mcPrefix = `mc|${channel}|${hit.ord}${passKey}|${dealt}|${shown ? shown.join('\u0000') : '-'}|${hit.aVals.join(',')}|${hit.sStatesSig}`;
       let cap = 64;
@@ -6977,6 +7238,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // A hit read under hidden items and abilities runs its Damage event
         // under each of them too, and keeps every outcome one of them allows.
         const evsOf = (x, granted) => {
+          if (ctx.preparedEvent) return ctx.preparedEvent(M, h, x, granted);
           if (!hit.alts) return [damageEvent(hit, ctx, T, M, h, x, granted)];
           hiddenSafe++;
           try {
@@ -6992,7 +7254,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const fatal = typeof raw === 'number' && raw >= h
             && evsOf(raw, true).some(ev => h - Math.trunc(clamp(ev.value)) >= 1) ? 1 : 0;
           const lefts = new Set();
-          if (typeof raw === 'number' && raw > 0 && (modified || raw >= h)) {
+          if (typeof raw === 'number' && raw > 0 && (ctx.preparedEvent || modified || raw >= h)) {
             for (const ev of evsOf(raw, false)) {
               if (shown && !sameLines(ev.lines, shown)) continue;
               const x = clamp(ev.value);
@@ -8199,6 +8461,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const hitsOn = src ? src.moveHits.all.filter(x => x.victim === rec).length + 1 : 1;
         const unread = band('down', `${effect.name} hit ${named(rec)}`);
         change = independent(() => {
+          if (hit?.preparation && !hit.cutoff) {
+            const prepared = preparedMoveChange(rec, hit, { ...ctx, effect });
+            if (prepared) return prepared;
+            count('hits with unresolved alternate move preparation');
+          }
           if (!hit?.supported && !hit?.carried) return unread;
           let hitCtx = { ...ctx, effect };
           let damage = info.d;
@@ -8207,7 +8474,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             hitCtx = { ...hitCtx, dice: dmg.failDraws, lines: null, shown: !hit.cutoff.survived && !dmg.failDraws.length ? [] : null };
             damage = dmg.value;
           }
-          return hit.supported ? moveChange(rec, hit, damage, hitCtx) : carriedChange(rec, hit, hitCtx);
+          if (!hit.supported) return carriedChange(rec, hit, hitCtx);
+          try {
+            return moveChange(rec, hit, damage, hitCtx);
+          } catch (error) {
+            if (error !== UNRESOLVED_DRY || !hit.prepAt?.start || hit.cutoff) throw error;
+            return preparedMoveChange(rec, { ...hit, preparation: hit.prepAt }, hitCtx);
+          }
         }, null);
         if (hitKeys && change) change.hitReading = hitReading(hit);
         change ||= unread;
@@ -9274,7 +9547,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     sync();
     if (state.ended || critAwait) return origGetDamage.call(this, source, target, move, suppress);
     // What readied the move, up to its first damage calculation.
-    if (prepLooked) prepLooked.frozen = true;
+    if (prepLooked) {
+      prepLooked.frozen = true;
+      prepLooked.hits++;
+    }
     hitPrep = prepLooked ? prepLooked.names : null;
     const clone = cloneMove(move);
     const pre = snapItems([source, target]);
@@ -9327,6 +9603,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hit.rollAt = draws.length === 1 ? draws[0] : null;
         hit.realRoll = hit.rollAt !== null ? (thrown.find(d => d.i === hit.rollAt)?.value ?? null) : null;
       }
+      if (prepLooked?.start && !blockedBySub) hit.prepAt = prepLooked;
       // A hit a Substitute takes moves no HP; the line after it says whether it
       // broke. Each supported hit on the same Substitute updates the remainders
       // it could still hold while nothing unhooked changed its HP.
@@ -9404,11 +9681,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const origSpread = battle.spreadDamage;
   battle.spreadDamage = function (damage, targetArray, source, effect, instafaint) {
     if (!state.dry && !state.ended && targetArray) {
+      if (prepLooked) prepLooked.spreads++;
       for (const [i, t] of targetArray.entries()) {
         if (!t || !byPokemon.has(t)) continue;
         // Liquid Ooze deals what the heal it replaced would have given.
         const oozed = effect?.id === 'liquidooze' ? healContext.get(t)?.effect : null;
-        damageContext.set(t, { effect, source, raw: damage[i], oozed, items: snapItems([t]) });
+        damageContext.set(t, { effect, source, raw: damage[i], oozed, items: snapItems([t]), startAt: battle.log.length, drawAt: st.draws });
       }
     }
     return origSpread.call(this, damage, targetArray, source, effect, instafaint);
