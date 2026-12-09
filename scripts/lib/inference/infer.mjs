@@ -1255,7 +1255,6 @@ async function inferOnce({
     work.dieBacktracks += b.cost.dieBacktracks;
     for (const l of b.cost.limits) limits.add(l);
     const at = b.brokenProof;
-    if (globalThis.process?.env?.ENCOREABLE_CLIP_DEBUG && at) console.error(`STILL_BROKEN ${at.turn} ${at.expected}`);
     if (at && proved && !broken.has(proved)) {
       broken.add(proved);
       warnings.push({ round: rounds, turn: at.turn, expected: at.expected, actual: at.actual, pokemon: namedBy([at.expected, at.actual]) });
