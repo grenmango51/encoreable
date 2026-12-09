@@ -157,6 +157,9 @@ either log could be showing a disguise.
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
 prove a die roll. The score census tracks deferred and later-read hits by observed replay line.
+When hidden equipment can change move preparation, this pass replays the move from its start
+under each relevant assignment and unions the damage and HP rows. It reads the first target of
+a single-target damage batch and widens the change if it cannot evaluate every assignment.
 
 Spectator rebuilds reuse identical plays from a turn's snapshot. `npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.
