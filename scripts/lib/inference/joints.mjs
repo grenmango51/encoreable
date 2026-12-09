@@ -297,11 +297,15 @@ function applyLinkedBudget(A, B, links) {
 
 // Bound both the class product and the work and storage inside its memo.
 const MAX_CLASS_PAIRS = 800_000;
-const MAX_FLAT_PROFILES = 524_288;
-const MAX_FLAT_PAIRS = 38_400_000;
+const MAX_FLAT_PROFILES = 32_768;
+const MAX_FLAT_PAIRS = 2_400_000;
 const MAX_CROSS_TESTS = 2_400_000;
 // Class and partner-profile steps of one pair's profile search.
 const MAX_PROFILE_STEPS = 16_000_000;
+// The profile search spends its flat work once per class and profile, not per
+// class pair, so it can afford sixteen times the class-pair search's.
+const MAX_PROFILE_FLAT_PROFILES = 16 * MAX_FLAT_PROFILES;
+const MAX_PROFILE_FLAT_PAIRS = 16 * MAX_FLAT_PAIRS;
 const MAX_SHARED_ATTACK_WORK = 2_000_000;
 // All focal Pokémon in one sweep share this smaller work budget.
 const MAX_STAR_CLASSES = 1_920_000;
@@ -600,7 +604,7 @@ function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
     const atkLo = speedLo & (atkSpe ? atkSpe[atk][0] : -1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk] : -1);
     const atkHi = speedHi & (atkSpe ? atkSpe[atk][1] : 1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk + 1] : 1);
     if (!(atkLo | atkHi)) continue;
-    if (work.star ? !spendStar(work, 'flat', fit.spas.length) : (work.flatPairs += fit.spas.length) > MAX_FLAT_PAIRS) return false;
+    if (work.star ? !spendStar(work, 'flat', fit.spas.length) : (work.flatPairs += fit.spas.length) > (work.maxFlatPairs ?? MAX_FLAT_PAIRS)) return false;
     for (const spa of fit.spas) {
       if (atk + spa < minAtkSpa || (atkSpa && !bit(atkSpa[atk], spa))
         || (linkedAtkSpa && !bit(linkedAtkSpa, spa, 2 * atk))) continue;
@@ -618,7 +622,7 @@ function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
 
 function feasibleFlat(endpoint, local, flat, work) {
   if (local.fits.has(flat)) return local.fits.get(flat);
-  if (work.star ? !spendStar(work, 'profiles') : ++work.profiles > MAX_FLAT_PROFILES) return undefined;
+  if (work.star ? !spendStar(work, 'profiles') : ++work.profiles > (work.maxProfiles ?? MAX_FLAT_PROFILES)) return undefined;
   let fit = flatChoices(local, flat, endpoint.domains);
   if (fit) {
     let supportedLo = 0;
@@ -1034,7 +1038,10 @@ function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
   const a = groupKeys(A, ba, ab, usesSpeed, Infinity);
   const b = groupKeys(B, ab, ba, usesSpeed, Infinity);
   const speeds = compatibleSpeeds(rules, A, B, through);
-  const work = { profiles: 0, flatPairs: 0, steps: MAX_PROFILE_STEPS };
+  const work = {
+    profiles: 0, flatPairs: 0, steps: MAX_PROFILE_STEPS,
+    maxProfiles: MAX_PROFILE_FLAT_PROFILES, maxFlatPairs: MAX_PROFILE_FLAT_PAIRS,
+  };
   const sideOf = endpoint => {
     const profiles = new Set();
     const types = new Map();
