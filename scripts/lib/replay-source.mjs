@@ -342,7 +342,8 @@ function standInMove(dex, species) {
  * first and then the lowest, so a Pokemon shown unable to move before or after
  * a move of another priority can still be rebuilt. Each is aimed at one
  * Pokemon or itself and bound to nothing the priority-0 one avoids, a damaging
- * one where its priority has one.
+ * one where its priority has one. One that can disable itself may: the
+ * priority-0 one stays to choose.
  */
 function standInMoves(dex, species, count) {
   const first = standInMove(dex, species);
@@ -351,7 +352,7 @@ function standInMoves(dex, species, count) {
     if (out.length >= count) break;
     const pool = [...(dex.species.getMovePool(id) || [])].sort();
     const valid = pool.map(m => dex.moves.get(m)).filter(m => m.exists && !m.isNonstandard && m.priority !== 0
-      && ['normal', 'self'].includes(m.target) && !m.selfSwitch && !m.onDisableMove
+      && ['normal', 'self'].includes(m.target) && !m.selfSwitch
       && !['sound', 'heal', 'charge', 'recharge', 'gravity'].some(f => m.flags[f]));
     if (!valid.length) continue;
     const damaging = m => m.category !== 'Status' && m.target === 'normal';
