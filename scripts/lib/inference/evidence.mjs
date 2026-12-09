@@ -3541,13 +3541,22 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
     .filter(l => l.startsWith('>'));
   let pre = cache.get('raw');
   const preReused = !!pre;
-  if (!pre) { pre = await replayRaw(lines); cache.set('raw', pre); }
+  if (!pre) {
+    pre = await replayRaw(lines);
+    cache.set('raw', pre);
+    cache.set('rawCmds', lines.join('\n'));
+  }
   if (globalThis.process?.env?.ENCOREABLE_BROKEN_DEBUG && exact && !evidencePassOnce._loggedCmds) {
     const at = pre.findIndex(l => l === '|turn|3');
     if (at >= 0 && String(pre[at + 3] || '').includes('Helping Hand')) {
       evidencePassOnce._loggedCmds = true;
-      const cmds = lines.filter(l => /^>(p[12] |rng |reseed )/.test(l));
-      console.error(`INPUT_CMDS ${JSON.stringify({ preReused, cmds })}`);
+      const cmds = lines.filter(l => /^>(p[12] |rng |reseed |start |player )/.test(l));
+      console.error(`INPUT_CMDS ${JSON.stringify({
+        preReused,
+        cmdsMatch: cache.get('rawCmds') === lines.join('\n'),
+        cachedHead: String(cache.get('rawCmds') || '').split('\n').slice(0, 8),
+        cmds: cmds.slice(0, 12),
+      })}`);
     }
   }
   const view = channelView(pre, channel);
