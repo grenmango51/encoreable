@@ -296,10 +296,10 @@ function applyLinkedBudget(A, B, links) {
 }
 
 // Bound both the class product and the work and storage inside its memo.
-const MAX_CLASS_PAIRS = 200_000;
-const MAX_FLAT_PROFILES = 8_192;
-const MAX_FLAT_PAIRS = 600_000;
-const MAX_CROSS_TESTS = 600_000;
+const MAX_CLASS_PAIRS = 800_000;
+const MAX_FLAT_PROFILES = 32_768;
+const MAX_FLAT_PAIRS = 2_400_000;
+const MAX_CROSS_TESTS = 2_400_000;
 const MAX_SHARED_ATTACK_WORK = 2_000_000;
 // All focal Pokémon in one sweep share this smaller work budget.
 const MAX_STAR_CLASSES = 1_920_000;
