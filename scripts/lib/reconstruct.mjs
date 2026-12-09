@@ -1413,26 +1413,33 @@ export function sameButHp(a, b) {
  * one counts as the observed line: a rebuild that reads past HP figures to a
  * lookahead (`reconstruct`'s `lookahead`), which proves nothing.
  */
+const hardLineCache = new WeakMap();
+function hardLinesCached(lines, k) {
+  if (k === 0) return battleLines(lines).filter(l => !SOFT_PRETURN.has(String(l).split('|')[1]));
+  let cached = hardLineCache.get(lines);
+  if (!cached) {
+    cached = battleLines(lines);
+    hardLineCache.set(lines, cached);
+  }
+  return cached;
+}
+
 function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, slice) {
-  const soft = (line) => {
-    const kind = String(line).split('|')[1];
-    return k === 0 && SOFT_PRETURN.has(kind);
-  };
-  const hard = lines => battleLines(lines).filter(l => !soft(l));
-  let wantHard = hard(segments[k]);
-  let gotHard = hard(onChannel(slice, channel));
+  const hard = lines => (k === 0 ? battleLines(lines).filter(l => !SOFT_PRETURN.has(String(l).split('|')[1])) : battleLines(lines));
+  let wantHard = hardLinesCached(segments[k], k);
+  let gotHard = slice.length ? hard(onChannel(slice, channel)) : [];
   let exactUpTo = 0;
   let provedUpTo = 0;
   const known = exact?.get(k);
   if (known) {
-    const proved = hard(known.lines);
-    const gotExact = hard(onChannel(slice, -1));
+    const proved = hardLinesCached(known.lines, k);
+    const gotExact = slice.length ? hard(onChannel(slice, -1)) : [];
     wantHard = known.partial ? [...proved, ...wantHard.slice(proved.length)] : proved;
     gotHard = known.partial ? [...gotExact.slice(0, proved.length), ...gotHard.slice(proved.length)] : gotExact;
     exactUpTo = known.partial ? proved.length : Infinity;
     provedUpTo = known.proved === undefined ? exactUpTo : hard(known.lines.slice(0, known.proved)).length;
   }
-  if (k >= lenientFrom) gotHard = gotHard.map((line, i) => (line !== wantHard[i] && i < wantHard.length && sameButHp(wantHard[i], line) ? wantHard[i] : line));
+  if (k >= lenientFrom && gotHard.length) gotHard = gotHard.map((line, i) => (line !== wantHard[i] && i < wantHard.length && sameButHp(wantHard[i], line) ? wantHard[i] : line));
   return { wantHard, gotHard, exactUpTo, provedUpTo };
 }
 
@@ -2338,7 +2345,21 @@ const pinsBefore = (subs, draws) => Object.keys(subs || {})
  * refuses, and it is installed again on restore. A battle the serializer cannot
  * take gets no snapshot, and its probes replay from the start as before.
  */
-function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides }) {
+function hasSnapshotFor(snaps, k, subs, variants) {
+  const list = snaps?.get(k);
+  if (!list?.length) return false;
+  for (let i = 0; i < list.length; i++) {
+    const snap = list[i];
+    let ok = true;
+    for (let j = 0; j < k; j++) {
+      if ((variants?.[j] || 0) !== snap.variants[j]) { ok = false; break; }
+    }
+    if (ok && sameDice(snap, subs)) return true;
+  }
+  return false;
+}
+
+function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, invisiblePrios, notes, hidden, party, partySides, choices }) {
   const st = battle.__rng;
   let json;
   delete battle.__rng;
@@ -2363,10 +2384,12 @@ function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes,
     logAt,
     starts: starts.slice(0, k),
     widths: widths.slice(0, k),
+    invisiblePrios: invisiblePrios ? invisiblePrios.slice(0, k) : [],
     notes: notes.slice(),
     hidden: hidden.slice(),
     party: party.slice(),
     partySides: partySides ? partySides.slice() : [],
+    choices: choices ? choices.slice() : [],
   };
 }
 
@@ -2530,7 +2553,10 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
+const EARLY_ABORT = Symbol('earlyAbort');
+const VERIFY_EARLY_ABORT = !!globalThis.process?.env?.ENCOREABLE_VERIFY_EARLY_ABORT;
+
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, earlyAbort = false }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -2772,7 +2798,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   watchParty(battle, at, party, partySides);
   // Each choice written, with how long the log was when it was: like a die, a
   // choice cannot change a line written before it.
-  const choices = [];
+  const choices = from?.choices ? from.choices.slice() : [];
   const diffs = [];
   const widths = from ? from.widths.slice() : [];
   const starts = from ? from.starts.slice() : [];
@@ -2781,10 +2807,71 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   let targetRead = null;
   let badTurn = null;
   let logAt = from ? from.logAt : 0;
+  let abortedEarly = false;
+
+  // Mid-turn early abort for single-turn probes: once a completed action has
+  // printed a disagreeing hard line (and any open move/anim mismatch has seen
+  // the next ACTION_START line), nothing later on the turn can change diffs[0],
+  // failLogAt, targetRead <= failLogAt, or trace draws < failLogAt.
+  const canEarlyAbort = !!(earlyAbort && from && stopAt !== undefined && from.turn === stopAt && stopAt >= 1 && steer === null && !tolerant && !recorded);
+  let abortTurn = -1;
+  let abortWantHard = null;
+  let pendingMoveAbort = false;
+  let inSplit = 0;
+  const checkEarlyDiverge = () => {
+    if (abortTurn < 0 || battle.__rng?.dry || inSplit > 0 || battle.log.length <= logAt) return;
+    const { gotHard } = compare(abortTurn, battle.log.slice(logAt));
+    const d = firstDivergence(abortWantHard, gotHard);
+    if (!d || d.index >= gotHard.length) return;
+    const line = gotHard[d.index] || '';
+    const needNextAction = line.startsWith('|-anim|')
+      || (line.startsWith('|move|') && sameMoveHead(line, abortWantHard[d.index]));
+    if (!needNextAction) throw EARLY_ABORT;
+    for (let j = d.index + 1; j < gotHard.length; j++) {
+      if (ACTION_START.has(gotHard[j].split('|')[1])) throw EARLY_ABORT;
+    }
+    pendingMoveAbort = true;
+  };
+  if (canEarlyAbort) {
+    const origRunAction = battle.runAction;
+    battle.runAction = function (action) {
+      if (abortTurn >= 0 && battle.turn === abortTurn) checkEarlyDiverge();
+      return origRunAction.call(this, action);
+    };
+    const origMakeRequest = battle.makeRequest;
+    battle.makeRequest = function (type) {
+      if (abortTurn >= 0 && battle.turn === abortTurn) checkEarlyDiverge();
+      return origMakeRequest.call(this, type);
+    };
+    const origAddSplit = battle.addSplit;
+    battle.addSplit = function (side, secret, shared) {
+      inSplit++;
+      try { return origAddSplit.call(this, side, secret, shared); }
+      finally {
+        inSplit--;
+        if (pendingMoveAbort && inSplit === 0) checkEarlyDiverge();
+      }
+    };
+    const origAdd = battle.add;
+    battle.add = function (...parts) {
+      const res = origAdd.apply(this, parts);
+      if (pendingMoveAbort && inSplit === 0) {
+        const kind = parts[0];
+        if (typeof kind === 'string' && ACTION_START.has(kind)) checkEarlyDiverge();
+      }
+      return res;
+    };
+    const origAddMove = battle.addMove;
+    battle.addMove = function (...args) {
+      const res = origAddMove.apply(this, args);
+      if (pendingMoveAbort && inSplit === 0) checkEarlyDiverge();
+      return res;
+    };
+  }
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
-    if (snaps && (!from || k > from.turn) && k === stopAt && k >= 1) {
-      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides });
+    if (snaps && (!from || k > from.turn) && k >= 1 && (k === stopAt || stopAt === undefined) && !hasSnapshotFor(snaps, k, subs, variants)) {
+      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, invisiblePrios, notes, hidden, party, partySides, choices });
       if (snap) keepSnapshot(snaps, k, snap);
     }
     markDraws(battle, k);
@@ -2823,8 +2910,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       variantWidth: 1,
       unseenWidth: 1,
       guard: 0,
-      recordDigits: k >= 1 && !from,
-      slotDigits: k >= 1 && !from ? [] : null,
+      recordDigits: k >= 1 && stopAt === undefined,
+      slotDigits: k >= 1 && stopAt === undefined ? [] : null,
       nextVariantDigit(radix, hidden = false, slotKey = null, specOpts = null) {
         if (radix <= 1) return 0;
         if (this.recordDigits) {
@@ -2866,43 +2953,61 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       await sendLine(line);
     }
     const ending = !recorded && !cutEarly && k === segments.length - 1 ? forcedEnding(segments[k], battle.sides) : null;
+    if (canEarlyAbort && !ending) {
+      abortTurn = k;
+      abortWantHard = compare(k, []).wantHard;
+      pendingMoveAbort = false;
+    } else {
+      abortTurn = -1;
+    }
     let guard = 0;
-    while (!recorded && !battle.ended) {
-      if (k >= 1 && battle.turn > k) break;
-      if (k === 0 && battle.turn >= 1) break;
-      const waiting = battle.sides.filter(s => s.requestState);
-      if (!waiting.length) break;
-      if (ending) {
-        const { wantHard, gotHard } = compare(k, battle.log.slice(logAt));
-        if (gotHard.length === wantHard.length - 1 && gotHard.every((line, i) => line === wantHard[i])) {
-          await sendLine(ending);
+    try {
+      while (!recorded && !battle.ended) {
+        if (k >= 1 && battle.turn > k) break;
+        if (k === 0 && battle.turn >= 1) break;
+        const waiting = battle.sides.filter(s => s.requestState);
+        if (!waiting.length) break;
+        if (ending) {
+          const { wantHard, gotHard } = compare(k, battle.log.slice(logAt));
+          if (gotHard.length === wantHard.length - 1 && gotHard.every((line, i) => line === wantHard[i])) {
+            await sendLine(ending);
+            break;
+          }
+        }
+        if (++guard > 24) {
+          state.unsatisfied = `turn ${k} never resolved after ${guard} choice rounds`;
+          state.cap = 'choiceRounds';
           break;
         }
+        state.guard = guard;
+        const before = `${battle.turn}:${battle.log.length}:${battle.sides.map(s => s.requestState).join('')}`;
+        for (const side of waiting) {
+          // A side whose choice an earlier round already made is left waiting
+          // once the other side's choice resolves the turn: nothing to write.
+          if (!side.requestState) continue;
+          written[side.id] = choiceFor(side, plans[k], state, notes);
+          choices.push({ turn: k, side: side.id, choice: written[side.id], at: battle.log.length });
+          await sendLine(`>${side.id} ${written[side.id]}`);
+        }
+        const after = `${battle.turn}:${battle.log.length}:${battle.sides.map(s => s.requestState).join('')}`;
+        if (before === after) {
+          // A rejected choice is a silent no-op: the error goes to the side
+          // channel, never to the battle log, and the turn simply does not
+          // advance. Assert progress or it hangs unnoticed.
+          state.unsatisfied = `turn ${k}: a choice was rejected - nothing advanced`;
+          break;
+        }
+        if (state.unsatisfied) break;
       }
-      if (++guard > 24) {
-        state.unsatisfied = `turn ${k} never resolved after ${guard} choice rounds`;
-        state.cap = 'choiceRounds';
-        break;
+    } catch (err) {
+      if (err === EARLY_ABORT) {
+        abortedEarly = true;
+        count('probes aborted early mid-turn');
+      } else {
+        throw err;
       }
-      state.guard = guard;
-      const before = `${battle.turn}:${battle.log.length}:${battle.sides.map(s => s.requestState).join('')}`;
-      for (const side of waiting) {
-        // A side whose choice an earlier round already made is left waiting
-        // once the other side's choice resolves the turn: nothing to write.
-        if (!side.requestState) continue;
-        written[side.id] = choiceFor(side, plans[k], state, notes);
-        choices.push({ turn: k, side: side.id, choice: written[side.id], at: battle.log.length });
-        await sendLine(`>${side.id} ${written[side.id]}`);
-      }
-      const after = `${battle.turn}:${battle.log.length}:${battle.sides.map(s => s.requestState).join('')}`;
-      if (before === after) {
-        // A rejected choice is a silent no-op: the error goes to the side
-        // channel, never to the battle log, and the turn simply does not
-        // advance. Assert progress or it hangs unnoticed.
-        state.unsatisfied = `turn ${k}: a choice was rejected - nothing advanced`;
-        break;
-      }
-      if (state.unsatisfied) break;
+    } finally {
+      abortTurn = -1;
     }
 
     widths[k] = state.variantWidth;
@@ -2970,6 +3075,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     turn: battle.turn,
     ended: battle.ended,
     winner: battle.winner || null,
+    _aborted: abortedEarly,
   };
 
   if (stream) {
@@ -2981,7 +3087,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
 
 // Keep only the most recent turn's plays: a stalled turn asks for the same
 // pins in its scans, trial rollbacks and later slices of a variant's budget.
-const TURN_PLAYS_KEPT = 128;
+const TURN_PLAYS_KEPT = 512;
 
 export class ProbeVerificationError extends Error {}
 
@@ -2991,20 +3097,48 @@ const turnPlaySignature = run => JSON.stringify(
   (_, value) => (value instanceof Map ? [...value] : value),
 );
 
+const turnPlayBaseKey = (common, from, t, radix, steer, subs) =>
+  `${common.id}|${from.id}|${common.variants[t] || 0}|${radix}|${steer}|${pinsBefore(subs, Infinity)}`;
+
+const getTurnPlay = (memo, t, baseKey, earlyAbort) => {
+  if (!memo || memo.turn !== t) return undefined;
+  const full = memo.runs.get(baseKey);
+  if (full) return full;
+  if (earlyAbort) return memo.runs.get(`${baseKey}|a`);
+  return undefined;
+};
+
+const putTurnPlay = (memo, t, baseKey, run) => {
+  if (!memo) return;
+  if (memo.turn !== t) {
+    memo.turn = t;
+    memo.runs.clear();
+  }
+  const storeKey = run._aborted ? `${baseKey}|a` : baseKey;
+  if (memo.runs.size >= TURN_PLAYS_KEPT) memo.runs.delete(memo.runs.keys().next().value);
+  memo.runs.set(storeKey, { ...run, trace: [...run.trace] });
+};
+
+/** A forward play from the snapshot at `fromTurn` (or turn 0 when none fits). */
+const playFrom = (common, subs, why, fromTurn) => {
+  const from = fromTurn >= 1 ? snapshotFor(common, subs, fromTurn) : null;
+  return playThrough({ ...common, why, subs, from });
+};
+
 /** A run up to turn `t`, from that turn's snapshot when one fits. */
-const runTo = async (common, subs, t, steer = null) => {
+const runTo = async (common, subs, t, steer = null, { earlyAbort = false } = {}) => {
   const from = snapshotFor(common, subs, t);
   const memo = common.turnPlays;
   const radix = common.radices[t] || 0;
-  let key = null;
+  let baseKey = null;
   let res;
   if (memo && from?.turn === t) {
     if (memo.turn !== t) {
       memo.turn = t;
       memo.runs.clear();
     }
-    key = `${common.id}|${from.id}|${common.variants[t] || 0}|${radix}|${steer}|${pinsBefore(subs, Infinity)}`;
-    res = memo.runs.get(key);
+    baseKey = turnPlayBaseKey(common, from, t, radix, steer, subs);
+    res = getTurnPlay(memo, t, baseKey, earlyAbort);
   }
   if (res && !memo.verify) {
     // The search still spends a logical play and reads its target accesses.
@@ -3012,19 +3146,39 @@ const runTo = async (common, subs, t, steer = null) => {
     common.tally.plays++;
     count('turn plays reused');
   } else {
-    const fresh = await playThrough({ ...common, subs, stopAt: t, steer, from });
+    const fresh = await playThrough({ ...common, subs, stopAt: t, steer, from, earlyAbort });
+    if (VERIFY_EARLY_ABORT && earlyAbort && fresh._aborted && from?.turn === t) {
+      const full = await playThrough({ ...common, tally: null, subs, stopAt: t, steer, from, earlyAbort: false });
+      const sFast = scoreOf(fresh, t);
+      const sFull = scoreOf(full, t);
+      if (fresh.badTurn !== full.badTurn || sFast[0] !== sFull[0] || sFast[1] !== sFull[1] || sFast[2] !== sFull[2]
+        || (fresh.diffs[0]?.expected ?? null) !== (full.diffs[0]?.expected ?? null)
+        || (fresh.diffs[0]?.actual ?? null) !== (full.diffs[0]?.actual ?? null)) {
+        throw new ProbeVerificationError(`VERIFY_EARLY_ABORT score mismatch on turn ${t}: ${sFast} vs ${sFull}`);
+      }
+      if (fresh.badTurn === t && fresh.diffs[0]?.index >= 0) {
+        const start = full.starts[t];
+        const flFast = turnFailLogAt(common, t, start, fresh.rawLog.slice(start), fresh.diffs[0].index, true, false);
+        const flFull = turnFailLogAt(common, t, start, full.rawLog.slice(start), full.diffs[0].index, true, false);
+        if (flFast !== flFull) throw new ProbeVerificationError(`VERIFY_EARLY_ABORT failLogAt mismatch on turn ${t}: ${flFast} vs ${flFull}`);
+        const dFast = drawsOf(fresh.trace, t).filter(d => d.at < flFast);
+        const dFull = drawsOf(full.trace, t).filter(d => d.at < flFull);
+        if (dFast.length !== dFull.length) throw new ProbeVerificationError(`VERIFY_EARLY_ABORT trace length mismatch on turn ${t}`);
+      }
+    }
     // A failed restore plays from the beginning. A play that learns a radix
     // also changes later variant decoding. Leave both on the normal path.
-    const reusable = key !== null && fresh.inputLog === null && (common.radices[t] || 0) === radix;
+    const reusable = baseKey !== null && fresh.inputLog === null && (common.radices[t] || 0) === radix;
     if (res) {
-      if (!reusable || turnPlaySignature(res) !== turnPlaySignature(fresh)) {
+      const same = res._aborted === fresh._aborted
+        ? turnPlaySignature(res) === turnPlaySignature(fresh)
+        : (res.badTurn === fresh.badTurn && scoreOf(res, t).every((v, i) => v === scoreOf(fresh, t)[i]));
+      if (!reusable || !same) {
         throw new ProbeVerificationError(`VERIFY_PROBES mismatch on turn ${t}, variant ${common.variants[t] || 0}`);
       }
       count('turn plays verified');
     } else if (reusable) {
-      if (memo.runs.size >= TURN_PLAYS_KEPT) memo.runs.delete(memo.runs.keys().next().value);
-      // The interceptor's trace.push closes over the whole battle.
-      memo.runs.set(key, { ...fresh, trace: [...fresh.trace] });
+      putTurnPlay(memo, t, baseKey, fresh);
     }
     res = fresh;
   }
@@ -3146,7 +3300,7 @@ function createPool(size, formatid) {
     for (const slot of slots) {
       if (!slot.ready || slot.busy || slot.dead || !waiting.length) continue;
       const job = waiting.shift();
-      const msg = { job: ++jobs, ctx: { id: job.common.id }, snap: { id: job.snap.id }, subs: job.subs, variants: job.variants, radices: job.radices, t: job.t };
+      const msg = { job: ++jobs, ctx: { id: job.common.id }, snap: { id: job.snap.id }, subs: job.subs, variants: job.variants, radices: job.radices, t: job.t, earlyAbort: !!job.earlyAbort };
       const inUse = [`c${job.common.id}`, `s${job.snap.id}`];
       if (!slot.held.includes(inUse[0])) {
         msg.ctx.payload = contextPayload(job.common);
@@ -3190,8 +3344,8 @@ function createPool(size, formatid) {
 
   return {
     size,
-    submit(common, snap, subs, t) {
-      const job = { common, snap, subs, variants: common.variants.slice(), radices: { ...common.radices }, t, state: 'queued' };
+    submit(common, snap, subs, t, earlyAbort = false) {
+      const job = { common, snap, subs, variants: common.variants.slice(), radices: { ...common.radices }, t, earlyAbort, state: 'queued' };
       job.promise = new Promise((resolve, reject) => { job.resolve = resolve; job.reject = reject; });
       job.promise.catch(() => {});
       waiting.push(job);
@@ -3221,7 +3375,7 @@ function serveProbes() {
   const order = [];
   const dexes = new Map();
   new Battle({ formatid: workerData.formatid });
-  parentPort.on('message', async ({ job, ctx, snap, subs, variants, radices, t }) => {
+  parentPort.on('message', async ({ job, ctx, snap, subs, variants, radices, t, earlyAbort }) => {
     try {
       const inUse = [`c${ctx.id}`, `s${snap.id}`];
       for (const [key, payload] of [[inUse[0], ctx.payload], [inUse[1], snap.payload]]) {
@@ -3232,13 +3386,14 @@ function serveProbes() {
       const common = held.get(`c${ctx.id}`);
       const from = held.get(`s${snap.id}`);
       if (!dexes.has(common.formatid)) dexes.set(common.formatid, Dex.forFormat(common.formatid));
-      const run = await playThrough({ ...common, dex: dexes.get(common.formatid), variants, radices, subs, stopAt: t, from });
+      const run = await playThrough({ ...common, dex: dexes.get(common.formatid), variants, radices, subs, stopAt: t, from, earlyAbort });
       parentPort.postMessage({
         job,
         run: {
           badTurn: run.badTurn, diffs: run.diffs, starts: run.starts, widths: run.widths,
           targetRead: run.targetRead,
           trace: [...run.trace], tail: run.rawLog.slice(from.logAt), subHps: run.subHps,
+          _aborted: run._aborted,
         },
       });
     } catch (err) {
@@ -3258,17 +3413,24 @@ function serveProbes() {
  * ahead that was never asked for does not, so the count is the same for any
  * number of threads.
  */
-function prober(common, t) {
+function prober(common, t, { earlyAbort = false } = {}) {
   const jobs = new Map();
   const keyOf = subs => Object.keys(subs).map(Number).sort((a, b) => a - b).map(i => `${i}=${subs[i]}`).join(' ');
   return {
     ahead(list) {
       if (!common.pool) return;
+      const memo = common.turnPlays;
+      const radix = common.radices[t] || 0;
       for (const subs of list) {
         const key = keyOf(subs);
         if (jobs.has(key)) continue;
         const snap = snapshotFor(common, subs, t);
-        if (snap) jobs.set(key, common.pool.submit(common, snap, subs, t));
+        if (!snap) continue;
+        if (memo && !memo.verify && snap.turn === t) {
+          const bk = turnPlayBaseKey(common, snap, t, radix, null, subs);
+          if (getTurnPlay(memo, t, bk, earlyAbort)) continue;
+        }
+        jobs.set(key, common.pool.submit(common, snap, subs, t, earlyAbort));
       }
     },
     async get(subs) {
@@ -3281,11 +3443,16 @@ function prober(common, t) {
           const run = await job.promise;
           if (common.tally) common.tally.plays++;
           const out = { ...run, rawLog: job.snap.log.slice(0, job.snap.logAt).concat(run.tail), steer: null, inputLog: null, notes: [], hidden: [] };
+          if (common.turnPlays && !common.turnPlays.verify && job.snap.turn === t) {
+            const radix = common.radices[t] || 0;
+            const bk = turnPlayBaseKey(common, job.snap, t, radix, null, subs);
+            putTurnPlay(common.turnPlays, t, bk, out);
+          }
           if (common.onRun) common.onRun(out);
           return out;
         } catch { /* run it here */ }
       }
-      return runTo(common, subs, t);
+      return runTo(common, subs, t, null, { earlyAbort });
     },
     cancel() {
       for (const job of jobs.values()) if (job.state === 'queued') common.pool.withdraw(job);
@@ -3522,7 +3689,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   const ownShape = new Map();
   let minCommitted = null;
   const shapeOf = d => (d ? `${d.lo}|${d.hi}|${d.chance}` : null);
-  const ask = prober(common, t);
+  const ask = prober(common, t, { earlyAbort: true });
   const remember = (probe) => {
     const start = probe.starts?.[t] ?? 0;
     return {
@@ -3678,7 +3845,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     // The probes this scan will ask for, in order, are known before it asks:
     // the workers start on them now.
     let order = [...all.filter(wrong), ...all.filter(d => !wrong(d))];
-    const planned = trial ? [trial] : [];
+    const planned = [];
     for (const draw of order) {
       if (subs[draw.i] !== undefined || !reach(draw)) continue;
       for (const v of candidates(draw, run.steer, wide)) {
@@ -3686,10 +3853,10 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
         if (!rec || !holds(rec)) planned.push({ ...subs, [draw.i]: v });
       }
     }
-    ask.ahead(planned.slice(0, budget - probes));
+    ask.ahead(planned.slice(0, Math.max(0, budget - probes - (trial ? 1 : 0))));
 
     if (trial) {
-      const probe = await ask.get(trial);
+      const probe = await runTo(common, trial, t, null, { earlyAbort: false });
       probes++;
       const after = drawsOf(probe.trace, t);
       let shiftAt = Infinity;
@@ -4477,9 +4644,7 @@ async function reconstructOnce({
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
     id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
-    turnPlays: channel === 0 && guessed?.length === 2
-      ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
-      : null,
+    turnPlays: { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES },
     // Every limit that cut a search short somewhere in this rebuild, even one
     // that later got past the turn some other way (`report.limits`).
     limits,
@@ -4546,7 +4711,7 @@ async function reconstructOnce({
     const clearFrom = held ? t + 1 : t;
     forget(clearFrom);
     for (let k = clearFrom; k < variants.length; k++) variants[k] = 0;
-    run = await playThrough({ ...common, why: 'after clearing a turn', subs });
+    run = await playFrom(common, subs, 'after clearing a turn', clearFrom);
   }
 
   // Backtracking throws away turns that were already right, on the chance that a
@@ -5026,7 +5191,7 @@ async function reconstructOnce({
         Object.assign(subs, partial.subs);
         Object.assign(subTurn, partial.subTurn);
       }
-      run = await playThrough({ ...common, why: 'after a carried choice partial', subs });
+      run = await playFrom(common, subs, 'after a carried choice partial', t);
       remember();
     }
 
@@ -5039,6 +5204,7 @@ async function reconstructOnce({
     if (!quick && !solved && run.diffs[0]?.index !== -1) {
       const from = scoreOf(run, t);
       let carried = false;
+      let carriedFrom = t;
       let carryHitProbes = false;
       // The team preview chose who stands in the back of the party, and
       // where; a move that reads them there carries that choice out.
@@ -5070,7 +5236,7 @@ async function reconstructOnce({
           carried = probe.badTurn === null || probe.badTurn > t || (probe.badTurn === t && outranks(scoreOf(probe, t), from));
           if (!carried) rawProbed.push({ v, sig: carrySigOf(probe, k, v) });
         }
-        if (carried) { takenCarry.add(`${t}|${k}|${variants[k]}`); spent[t] = 0; break; }
+        if (carried) { carriedFrom = Math.min(carriedFrom, k); takenCarry.add(`${t}|${k}|${variants[k]}`); spent[t] = 0; break; }
         // `from` was reached after `resolveTurn` settled turn `t`'s dice for
         // `keep`, leaving `subs` tailored to `keep` (Beat Up's per-slot base
         // powers, a crit on a later strike) while another carried choice needs
@@ -5144,7 +5310,7 @@ async function reconstructOnce({
             }
           }
         }
-        if (carried) { spent[t] = 0; break; }
+        if (carried) { carriedFrom = Math.min(carriedFrom, k); spent[t] = 0; break; }
         variants[k] = keep;
         if ((run.widths?.[k] || 1) > maxVariants) common.limits.add('variants');
       }
@@ -5155,14 +5321,14 @@ async function reconstructOnce({
       }
       if (carried) {
         onProgress(`turn ${t}: a choice made on an earlier turn and carried out here gets it further`);
-        run = await playThrough({ ...common, why: 'after a carried choice', subs });
+        run = await playFrom(common, subs, 'after a carried choice', carriedFrom);
         remember();
         continue;
       }
     }
 
     if (solved) {
-      run = await playThrough({ ...common, why: 'after a turn was solved', subs });
+      run = await playFrom(common, subs, 'after a turn was solved', t);
       remember();
       continue;
     }
@@ -5239,7 +5405,7 @@ async function reconstructOnce({
     count(hpFigure ? 'rebuild backtracks over an HP figure' : 'rebuild backtracks over a die');
     for (let i = back + 1; i < variants.length; i++) { variants[i] = 0; spent[i] = 0; }
     const backFrom = eventsNow();
-    run = await playThrough({ ...common, why: 'after a backtrack', subs });
+    run = await playFrom(common, subs, 'after a backtrack', back);
     count('rebuild backtracks events', eventsNow() - backFrom);
     remember();
   }
@@ -5252,6 +5418,8 @@ async function reconstructOnce({
     Object.assign(subs, best.subs);
     best.variants.forEach((v, i) => { variants[i] = v; });
     run = await playThrough({ ...common, why: 'the best effort at the end', subs, tolerant: true });
+  } else if (!run.inputLog) {
+    run = await playThrough({ ...common, tally: null, why: 'final log', subs });
   }
 
   // A rebuild that stops on an HP figure can read on: from that turn, a line
@@ -5268,15 +5436,16 @@ async function reconstructOnce({
     const from = eventsNow();
     common.lenientFrom = run.diffs[0].turn;
     common.id = ++contextCount;
-    let read = await playThrough({ ...common, why: 'reading on past HP figures', subs });
+    let read = await playFrom(common, subs, 'reading on past HP figures', common.lenientFrom);
     const searched = new Set();
     while (read.badTurn !== null && !searched.has(read.badTurn) && read.diffs[0]?.index !== -1 && Date.now() < deadline) {
       const t = read.badTurn;
       searched.add(t);
       const got = await resolveTurn(t, common, subs, subTurn, sample, LOOKAHEAD_PROBES, { why: 'a turn read past HP figures' });
       if (!got.solved) break;
-      read = await playThrough({ ...common, why: 'reading on past HP figures', subs });
+      read = await playFrom(common, subs, 'reading on past HP figures', t);
     }
+    if (!read.inputLog) read = await playThrough({ ...common, tally: null, why: 'reading on past HP figures', subs });
     readOn = { inputLog: read.inputLog, through: read.badTurn ?? segments.length };
     count('lookahead turns rebuilt past the stop', readOn.through - common.lenientFrom);
     count('lookahead rebuild events', eventsNow() - from);
