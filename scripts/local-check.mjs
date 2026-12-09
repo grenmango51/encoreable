@@ -799,6 +799,34 @@ function checkStarCutoffs() {
   console.log('PASS: links to a known Pokemon narrow its partner jointly and leave it unwritten.');
 }
 
+// A pair search joins a class to the partner's row profile and each profile's
+// Speeds. B's tighter key reads A's higher Attack, which leaves A no room to
+// be slower than it; only the looser key survives, with the Speeds it allows.
+{
+  const a = 'p1:0', b = 'p2:0';
+  const loose = keyOf(32, 32, 0), tight = keyOf(32, 32, 2);
+  const make = keys => {
+    const kn = freshKnowledge({}, false);
+    kn.keys.fill(0);
+    for (const k of keys) kn.keys[k] = 1;
+    for (const stat of FLAT) kn.dom[stat].fill(0);
+    kn.dom.atk.set([1, 1]);
+    kn.dom.spa[0] = 1;
+    kn.dom.spe.set([1, 1, 1]);
+    return kn;
+  };
+  const A = make([loose]);
+  const B = make([loose, tight]);
+  B.dom.atk[1] = 0;
+  const speeds = Array.from({ length: SPAN }, (_, sp) => sp);
+  applyJoints(new Map([[a, A], [b, B]]), indexJoints([
+    { attacker: a, defender: b, stat: 'atk', rows: [[loose, 1, 0], [tight, 2, 0]] },
+  ]), [{ fast: b, slow: a, tf: speeds, ts: speeds, strict: true }]);
+  assert.deepEqual(aliveOf(B.keys), [loose]);
+  assert.deepEqual([aliveOf(A.dom.atk), aliveOf(A.dom.spe), aliveOf(B.dom.spe)], [[0], [0, 1], [1, 2]]);
+  console.log('PASS: a pair search keeps exactly the classes and Speeds some partner profile allows.');
+}
+
 // Two spreads can deal the same damage while choosing different categories.
 // The ally-targeted replay leaves that choice hidden.
 async function checkUnshownMoveCategory(dex, formatid) {
