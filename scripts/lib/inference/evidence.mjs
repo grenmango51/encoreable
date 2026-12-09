@@ -38,14 +38,14 @@ import {
   restoreMove, sameButHp, saveLog, snapItems as snapItemsAsTaken, setsIllusion, splitTurns, withDice,
 } from '../reconstruct.mjs';
 import {
-  FLAT, KEYS, KEY_DIM, KEY_HP, SPAN, STAT_IDS, aliveOf, fullEvs, maskKeys, newTie, orderSpeeds, packBits, pairName, rangesOfValues, spreadCount,
+  FLAT, KEYS, KEY_DIM, KEY_HP, NAT_BIT, SPAN, STAT_IDS, aliveOf, cloneKnowledge, fullEvs, intersectKnowledge, maskKeys, natureMaskSig, newTie, orderSpeeds, packBits, pairName, rangesOfValues, spreadCount,
   supported, tieHas, tieWords, valuesOf,
 } from './knowledge.mjs';
 import { attachSpeed } from './speed.mjs';
 import { bigHit, count, costing, damageReading, eventsNow } from './census.mjs';
 
 const require = createRequire(import.meta.url);
-const { BattleStream, Side, toID } = require('pokemon-showdown');
+const { BattleStream, Dex, Side, toID } = require('pokemon-showdown');
 
 // The simulator asks of every Pokemon on the field whether it has HP left -
 // `Side.allies` keeps those that do - at nearly every event it runs. That says
@@ -556,25 +556,38 @@ export async function evidencePass(options) {
   }
 }
 
-function isSubsetKnowledge(sub, base) {
+function isSubsetSingle(kn, b) {
+  const sk = kn.keys;
+  const bk = b.keys;
+  for (let k = 0; k < KEYS; k++) if (sk[k] && !bk[k]) return false;
+  for (let xi = 0; xi < FLAT.length; xi++) {
+    const sd = kn.dom[FLAT[xi]];
+    const bd = b.dom[FLAT[xi]];
+    for (let v = 0; v < SPAN; v++) if (sd[v] && !bd[v]) return false;
+  }
+  for (const [tk, bTie] of Object.entries(b.ties)) {
+    const sTie = kn.ties?.[tk];
+    if (!sTie) return false;
+    for (let i = 0; i < bTie.length; i++) if ((sTie[i] & ~bTie[i]) !== 0) return false;
+  }
+  return true;
+}
+
+function isSubsetKnowledge(sub, base, ignoreNature = false) {
   if (!base || sub.size !== base.size) return false;
   for (const [id, kn] of sub) {
-    if (kn.natures || kn.nature) return false;
     const b = base.get(id);
-    if (!b || b.known !== kn.known) return false;
+    if (!b || b.known !== !!kn.known) return false;
+    if (!!kn.natures !== !!b.hasNatures) return false;
+    if (!ignoreNature && (kn.nature || '') !== (b.nature || '')) return false;
     if (kn.known) continue;
-    const sk = kn.keys;
-    const bk = b.keys;
-    for (let k = 0; k < KEYS; k++) if (sk[k] && !bk[k]) return false;
-    for (let xi = 0; xi < FLAT.length; xi++) {
-      const sd = kn.dom[FLAT[xi]];
-      const bd = b.dom[FLAT[xi]];
-      for (let v = 0; v < SPAN; v++) if (sd[v] && !bd[v]) return false;
-    }
-    for (const [tk, bTie] of Object.entries(b.ties)) {
-      const sTie = kn.ties?.[tk];
-      if (!sTie) return false;
-      for (let i = 0; i < bTie.length; i++) if ((sTie[i] & ~bTie[i]) !== 0) return false;
+    if (!isSubsetSingle(kn, b)) return false;
+    if (kn.natures) {
+      if (!b.natures || kn.natures.size !== b.natures.size) return false;
+      for (const [n, s] of kn.natures) {
+        const bs = b.natures.get(n);
+        if (!bs || !isSubsetSingle(s, bs)) return false;
+      }
     }
   }
   return true;
@@ -1816,6 +1829,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       id: m.id,
       _idx: idx,
       kn,
+      unpinned: !!kn.natures && !kn.nature,
       _knKeys: null,
       get knKeys() { return this._knKeys || (this._knKeys = maskKeys(this.kn.keys)); },
       exact: m.exact,
@@ -3843,8 +3857,21 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
 
   if (orders.length) {
     const speedMap = new Map();
-    for (const rec of recs) speedMap.set(rec.id, { dom: rec.flat });
+    for (const rec of recs) {
+      if (rec.kn.natures && !rec.kn.nature) {
+        const cloned = cloneKnowledge(new Map([[rec.id, rec.kn]])).get(rec.id);
+        intersectKnowledge(cloned, rec.chain ? (rec.chain instanceof KeyChain ? rec.chain.toKeys() : [...rec.chain.keys()]) : rec.knKeys, rec.flat, rec.ties);
+        speedMap.set(rec.id, cloned);
+      } else {
+        speedMap.set(rec.id, { ...(rec.kn.nature ? { nature: rec.kn.nature } : {}), dom: rec.flat });
+      }
+    }
     orderSpeeds(speedMap, orders);
+    for (const rec of recs) {
+      if (rec.kn.natures && !rec.kn.nature) {
+        rec.flat.spe.set(speedMap.get(rec.id).dom.spe);
+      }
+    }
   }
   for (const rec of recs) {
     if (!rec.chain || !Object.keys(rec.ties).length) continue;
@@ -4147,6 +4174,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       ties: rec.ties,
       seen: !!rec.chain,
       needsNaturePass: recMeta[i].needsNaturePass,
+      natStats: recMeta[i].natStats ?? 31,
       lent: recMeta[i].lent,
       partners: recMeta[i].partners,
     })),
@@ -4171,20 +4199,49 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
   if (lenient && (exact || record)) throw new Error('a lenient pass is a lookahead: it proves nothing and records nothing');
   if (fixedParty && !lenient) throw new Error('a fixed party is only a guess for the lookahead');
-  const traceKey = `trace|${channel}|${beforeTurn}`;
-  if (traceOnly && (record || lenient || truth || hiddenAny || !cache.has(traceKey) || !cache.has('raw'))) return null;
+  const natureTagged = [];
+  for (const [id, kn] of knowledge) {
+    if (!kn.known && (kn.nature || kn.natures)) natureTagged.push([id, kn.nature || '*']);
+  }
+  const passKey = natureTagged.length ? `|${natureTagged.map(([id, n]) => `${id}:${n}`).join(',')}` : '';
+  const traceKey = `trace|${channel}|${beforeTurn}${passKey}`;
+  const shapeKey = natureTagged.length
+    ? `traceShape|${channel}|${beforeTurn}|${natureTagged.map(([id, n]) => `${id}:${n === '*' ? '*' : 'P'}`).join(',')}`
+    : null;
+  if (traceOnly && (record || lenient || truth || hiddenAny || natureHits || !cache.has('raw') || (!cache.has(traceKey) && !(shapeKey && cache.has(shapeKey))))) return null;
   const lines = (Array.isArray(inputLog) ? inputLog : String(inputLog).split('\n'))
     .map(l => String(l).trimEnd())
     .filter(l => l.startsWith('>'));
   let pre = cache.get('raw');
   if (!pre) { pre = await replayRaw(lines); cache.set('raw', pre); }
   const view = channelView(pre, channel);
-  const hitKeys = !lenient && !exact && [...knowledge.values()].some(kn => kn.natures || kn.nature) ? new Map() : null;
+  const hitKeys = !lenient && !exact && natureTagged.length ? new Map() : null;
   const prefix = verifiedPrefix(view, observed, beforeTurn, lenient, hitKeys);
-  if (!record && !lenient && !truth && !hiddenAny) {
-    const trace = cache.get(traceKey);
-    if (trace && trace.pre === pre && trace.prefixCutoff === prefix.cutoffAt && trace.prefixObserved === prefix.observedLine
-      && trace.prefixVerifiedAll === !!prefix.verifiedAll && isSubsetKnowledge(knowledge, trace.baseKnowledge)) {
+  if (!record && !lenient && !truth && !hiddenAny && !natureHits) {
+    let trace = cache.get(traceKey);
+    if (!(trace && trace.pre === pre && trace.prefixCutoff === prefix.cutoffAt && trace.prefixObserved === prefix.observedLine
+      && trace.prefixVerifiedAll === !!prefix.verifiedAll && isSubsetKnowledge(knowledge, trace.baseKnowledge))) {
+      trace = null;
+      if (shapeKey) {
+        const list = cache.get(shapeKey);
+        if (list) {
+          for (let i = 0; i < list.length; i++) {
+            const cand = list[i];
+            if (cand.pre !== pre || cand.prefixCutoff !== prefix.cutoffAt || cand.prefixObserved !== prefix.observedLine
+              || cand.prefixVerifiedAll !== !!prefix.verifiedAll) continue;
+            let natOk = true;
+            for (let j = 0; j < natureTagged.length; j++) {
+              const [id, nat] = natureTagged[j];
+              if (nat === '*') continue;
+              const mask = cand.natStats?.get(id) ?? 31;
+              if (natureMaskSig(Dex, nat, mask) !== natureMaskSig(Dex, cand.natOf?.get(id), mask)) { natOk = false; break; }
+            }
+            if (natOk && isSubsetKnowledge(knowledge, cand.baseKnowledge, true)) { trace = cand; break; }
+          }
+        }
+      }
+    }
+    if (trace) {
       const replayed = replayEvidenceTrace(trace, { knowledge, cache, exact, beforeTurn, joints });
       if (replayed) {
         count('evidence passes replayed from trace');
@@ -4201,14 +4258,14 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
     }
   }
   if (traceOnly) return null;
-  const recordTrace = !lenient && !truth && !hiddenAny && !cache.has(traceKey);
+  const recordTrace = !lenient && !truth && !hiddenAny && !natureHits && !cache.has(traceKey);
   return evidencePassFull({
     lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
-    record, exact, truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, disguiseCandidates,
+    record, exact, truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, shapeKey, natureTagged, joints, hidden, hitKeys, natureHits, disguiseCandidates,
   });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, shapeKey = null, natureTagged = null, joints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -4273,7 +4330,16 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
   };
   if (recordTrace && traceKey) {
     const tr = ctx.buildTrace?.(pre, prefix, out);
-    if (tr) cache.set(traceKey, tr);
+    if (tr) {
+      cache.set(traceKey, tr);
+      if (shapeKey && natureTagged?.length) {
+        tr.natOf = new Map(natureTagged);
+        tr.natStats = new Map(tr.recMeta.map(m => [m.id, m.natStats ?? 31]));
+        let list = cache.get(shapeKey);
+        if (!list) { list = []; cache.set(shapeKey, list); }
+        list.push(tr);
+      }
+    }
   }
   return out;
 }
@@ -4582,12 +4648,29 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       dryProof = false;
     }
   };
+  const recs = [];
+  const byId = new Map();
+  const natStatsCache = (cache.__natStats ||= new Map());
   const memo = (key, make) => {
     if (checkingHidden) return make();
     let value = cache.get(key);
-    if (value === undefined) {
-      value = make();
-      if (!hiddenTaint) cache.set(key, value);
+    if (value !== undefined) {
+      const ns = natStatsCache.get(key);
+      if (ns) for (let i = 0; i < ns.length; i += 2) { const r = byId.get(ns[i]); if (r) r.natStats |= ns[i + 1]; }
+      return value;
+    }
+    const before = recs.length ? recs.map(r => r.natStats) : null;
+    value = make();
+    if (!hiddenTaint) {
+      cache.set(key, value);
+      if (before) {
+        let ns = null;
+        for (let i = 0; i < before.length; i++) {
+          const d = recs[i].natStats & ~before[i];
+          if (d) (ns ||= []).push(recs[i].id, d);
+        }
+        if (ns) natStatsCache.set(key, ns);
+      }
     }
     return value;
   };
@@ -4632,17 +4715,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   const natureTagged = [...knowledge].filter(([, kn]) => !kn.known && (kn.nature || kn.natures));
   const passKey = natureTagged.length ? `|${natureTagged.map(([id, kn]) => `${id}:${kn.nature || '*'}`).join(',')}` : '';
-  let traceable = recordTrace && !natureTagged.length;
+  let traceable = recordTrace;
   const noTrace = () => { traceable = false; };
   const traceSteps = [];
   const baseKnowledge = traceable ? new Map([...knowledge].map(([id, kn]) => [id, {
     known: !!kn.known,
+    nature: kn.nature || '',
+    hasNatures: !!kn.natures,
     keys: kn.known ? null : kn.keys.slice(),
     dom: kn.known ? null : { atk: kn.dom.atk.slice(), spa: kn.dom.spa.slice(), spe: kn.dom.spe.slice() },
     ties: kn.known ? {} : Object.fromEntries(Object.entries(kn.ties || {}).map(([x, t]) => [x, t.slice()])),
+    natures: (!kn.known && kn.natures) ? new Map([...kn.natures].map(([n, s]) => [n, {
+      keys: s.keys.slice(),
+      dom: { atk: s.dom.atk.slice(), spa: s.dom.spa.slice(), spe: s.dom.spe.slice() },
+      ties: Object.fromEntries(Object.entries(s.ties || {}).map(([x, t]) => [x, t.slice()])),
+    }])) : null,
   }])) : null;
-
-  const recs = [];
   const byPokemon = new Map();
   const byIdent = new Map();
   // Take this before the rebuild makes its team-preview picks. An unpicked
@@ -4674,6 +4762,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         kn,
         unpinned: !!kn.natures && !kn.nature,
         needsNaturePass: false,
+        natStats: 0,
         knKeys: maskKeys(kn.keys),
         exact: channel === -1 || side.id === `p${channel}`,
         chain: null,
@@ -4717,10 +4806,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // A stat as the simulator computes it for this Pokemon's current forme,
         // or for the forme it had when another Pokemon copied the stat.
         stat(stat, sp, forme = pokemon.species) {
+          const bit = NAT_BIT[stat];
+          if (bit) this.natStats |= bit;
           return this.statFor(candidateNature, stat, sp, forme);
         },
       };
       recs.push(rec);
+      byId.set(id, rec);
       byPokemon.set(pokemon, rec);
       byIdent.set(`${side.id}:${pokemon.name}`, rec);
 
@@ -4797,7 +4889,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
   }
   const maxHp = (rec, hp) => rec.hpTable[hp];
-  const byId = new Map(recs.map(rec => [rec.id, rec]));
   const lendHp = (a, b) => {
     if (!a || !b || a === b) return;
     if (!b.kn.known) a.hpLent.add(b.id);
@@ -4817,6 +4908,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (rec.deps[stat]) return rec.deps[stat];
     if (rec.kn.known) return CONSTANT;
     if (stat !== 'hp' && rec.unpinned) { rec.needsNaturePass = true; return null; }
+    const bit = NAT_BIT[stat];
+    if (bit) rec.natStats |= bit;
     // The forme it is now: a copy Transform kept stays what it was when
     // copied after the original Mega Evolves or changes forme.
     const forme = rec.pokemon.species;
@@ -14521,6 +14614,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hpTable: rec.hpTable,
         shown: rec.shown.slice(),
         needsNaturePass: out.recs[i].needsNaturePass,
+        natStats: out.recs[i].natStats,
         lent: out.recs[i].lent,
         partners: out.recs[i].partners,
       }));
@@ -14582,6 +14676,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             ties: Object.fromEntries(Object.entries(rec.kn.ties || {}).map(([x, t]) => [x, t.slice()])),
             seen: !!rec.chain,
             needsNaturePass: false,
+            natStats: 31,
             lent: [],
             partners: [],
           })),
@@ -14603,6 +14698,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           ties: rec.ties,
           seen: !!rec.chain,
           needsNaturePass: !!rec.needsNaturePass,
+          natStats: rec.natStats,
           lent: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled])],
           partners: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled, ...rec.partners])],
         })),

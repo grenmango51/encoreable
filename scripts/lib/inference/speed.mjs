@@ -10,7 +10,7 @@
 
 import { battleLines } from '../protocol.mjs';
 import { ACTION_START, SOFT_PRETURN, identName, identSide, override, sameButHp as sameDisplay, tagsOf } from '../reconstruct.mjs';
-import { SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
+import { NAT_BIT, SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
 
 const OPENS_MOVE = /^\|(move|cant)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
 const MEGA = new Set(['megaEvo', 'megaEvoX', 'megaEvoY']);
@@ -136,6 +136,7 @@ export function attachSpeed(battle, {
    * the pass that made it.
    */
   const speedsOf = (rec, read) => guarded(() => {
+    rec.natStats = (rec.natStats || 0) | NAT_BIT.spe;
     const p = rec.pokemon;
     const real = read();
     if (rec.kn.natures && !rec.kn.nature && !rec.unmapped.has('spe') && !rec.deps.spe) {
@@ -197,6 +198,7 @@ export function attachSpeed(battle, {
   // lowest (`hi`, `lo`), so it holds whichever was real.
   const speedsUnder = (rec, read) => (hidden ? hidden.speeds(read, r => speedsOf(rec, r)) : speedsOf(rec, read));
   const speedMemo = (prefixKey, rec, read) => {
+    rec.natStats = (rec.natStats || 0) | NAT_BIT.spe;
     if (!rec.deps.spe && !rec.unmapped.has('spe') && !rec.kn.known) {
       if (rec.kn.nature) {
         const multi = memo(`${prefixKey}|${rec.id}|*`, () => undefined);
@@ -1596,6 +1598,8 @@ export function attachSpeed(battle, {
    * paralysis and boosts are already in them. Returns whether anything went.
    */
   function bound({ fast, slow, tf, ts, tfByNature, tsByNature, strict }) {
+    fast.natStats = (fast.natStats || 0) | NAT_BIT.spe;
+    slow.natStats = (slow.natStats || 0) | NAT_BIT.spe;
     if (fast === slow) {
       if (fast.kn.natures && !fast.kn.nature && (tfByNature || tsByNature)) return false;
       const fastNat = fast.kn.nature && canonicalNatureName(fast.kn.nature);

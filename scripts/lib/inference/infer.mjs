@@ -33,7 +33,7 @@ import {
 import { sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
   BUDGET, FLAT, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
-  intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
+  intersectKnowledge, keyOf, maskKeys, natureMaskSig, packKnowledge, pinKnowledge, restrictKnowledge, sameSingleKnowledge, sameSpread, snapshotSingleKnowledge, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, orderedNatures, usualSpreads, withinUsageCut } from './usage.mjs';
@@ -1541,30 +1541,51 @@ async function inferOnce({
           const kn = knowledge.get(id);
           let subMoved = false;
           const byNat = new Map();
+          const natReps = [];
           for (const [n, sub] of kn.natures) {
             const seedSub = needRecord ? preBase.get(id).natures.get(n) : sub;
             if (!aliveSub(seedSub)) continue;
             if (Date.now() >= deadline) { limits.add('deadline'); break; }
-            const passKn = new Map(knowledge);
-            for (const otherId of activeMulti) {
-              if (otherId === id) continue;
-              const only = onlyLiveNature(knowledge.get(otherId));
-              if (only) passKn.set(otherId, only);
-            }
-            passKn.set(id, seedSub);
             // A joint from a conditional reading stands only if the nature it
             // assumed is forced. Other pinned natures already meet that test.
             const keepLinks = wantJoints && onlyLiveNature(kn) === sub;
-            const subPass = await evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false, hidden });
-            work.passes++;
-            const r = subPass.recs.find(x => x.id === id);
+            let subPass = null;
+            let r = null;
+            if (!keepLinks) {
+              for (let ri = 0; ri < natReps.length; ri++) {
+                const rep = natReps[ri];
+                if (natureMaskSig(dex, n, rep.mask) === natureMaskSig(dex, rep.nat, rep.mask)
+                  && sameSingleKnowledge(seedSub, rep.seed)) {
+                  subPass = rep.subPass;
+                  r = rep.rec;
+                  count('nature subpasses reused by equivalence');
+                  break;
+                }
+              }
+            }
+            if (!subPass) {
+              const seedSnap = !keepLinks ? snapshotSingleKnowledge(seedSub) : null;
+              const passKn = new Map(knowledge);
+              for (const otherId of activeMulti) {
+                if (otherId === id) continue;
+                const only = onlyLiveNature(knowledge.get(otherId));
+                if (only) passKn.set(otherId, only);
+              }
+              passKn.set(id, seedSub);
+              subPass = await evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false, hidden });
+              work.passes++;
+              r = subPass.recs.find(x => x.id === id);
+              if (!keepLinks && r && !subPass.hiddenTaint) {
+                natReps.push({ nat: n, mask: r.natStats ?? 31, seed: seedSnap, subPass, rec: r });
+              }
+            }
             if (r) {
               for (const l of r.lent || []) extraLent.get(id)?.add(l);
               if (aliveSub(sub) && intersectKnowledge(sub, r.keys, r.flat, r.ties)) { tighten(sub); subMoved = true; }
             }
             for (const j of subPass.readJoints?.() || []) {
               if (j.attacker !== id && j.defender !== id) continue;
-              if (jointSlice(passKn.get(j.attacker)) && jointSlice(passKn.get(j.defender))) natureJoints.set(jointKey(j), j);
+              if (jointSlice(knowledge.get(j.attacker)) && jointSlice(knowledge.get(j.defender))) natureJoints.set(jointKey(j), j);
             }
             if (needRecord) byNat.set(n, subPass.events || []);
             for (const c of subPass.checks || []) {
