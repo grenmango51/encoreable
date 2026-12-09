@@ -245,6 +245,54 @@ function handOn(built, rolls, coupled = Infinity) {
   return out;
 }
 
+/**
+ * Drop exact lines the scaffold's own log does not contain.
+ *
+ * The lines are read by replaying the scaffold's input log. That replay can
+ * play a turn the scaffold refused: a Choice lock, or any other state the
+ * replay does not share, makes the choice that produced the line illegal
+ * there. A line absent from the battle the dice and choices were read off is
+ * not a proof of them.
+ */
+function clipExactToScaffold(exact, rawLog) {
+  if (!exact?.size) return exact || null;
+  const segments = splitTurns(rawLog || []);
+  const notable = (lines) => (lines || []).filter(l => {
+    const kind = String(l).split('|')[1];
+    return kind && kind !== 't:' && kind !== 'split';
+  });
+  const take = (lines, n) => {
+    const out = [];
+    let seen = 0;
+    for (const line of lines) {
+      out.push(line);
+      const kind = String(line).split('|')[1];
+      if (kind && kind !== 't:' && kind !== 'split' && ++seen >= n) break;
+    }
+    return out;
+  };
+  const out = new Map();
+  for (const [k, v] of [...exact.entries()].sort((a, b) => Number(a[0]) - Number(b[0]))) {
+    const want = notable(v.lines);
+    const got = notable(segments[k]);
+    let j = 0;
+    let matched = 0;
+    for (const line of want) {
+      while (j < got.length && line !== got[j] && !sameButHp(line, got[j])) j++;
+      if (j >= got.length) break;
+      j++;
+      matched++;
+    }
+    if (matched < want.length) {
+      if (!matched) break;
+      out.set(Number(k), { lines: take(v.lines, matched), partial: true });
+      break;
+    }
+    out.set(Number(k), v);
+  }
+  return out.size ? out : null;
+}
+
 // ------------------------------------------------------ closed-sheet hypotheses
 
 const FORMAT_ITEMS = new Map();
@@ -1915,8 +1963,8 @@ async function inferOnce({
     if ([...pinned.values()].some(kn => !kn.known && emptied(kn))) return null;
     const firstUnproved = [...p.exact.entries()].find(([, v]) => v.partial || v.proved !== undefined)?.[0] ?? Infinity;
     const coupledAt = scaffoldLimit(chosen, p.scaffoldOrders || [], Math.min(beforeTurn, p.coupled ?? Infinity, firstUnproved));
-    const ex = new Map([...p.exact].filter(([k]) => k < coupledAt));
-    if (!ex.size) return null;
+    const ex = clipExactToScaffold(new Map([...p.exact].filter(([k]) => k < coupledAt)), fromBuilt.rawLog);
+    if (!ex?.size) return null;
     return { exact: ex, pins: handOn(fromBuilt, p.rolls, coupledAt), coupledAt };
   };
   // What to guess next, read past the lines where the round's rebuild shows
@@ -3911,7 +3959,7 @@ async function inferOnce({
         }
       }
       const coupledAt = scaffoldLimit(next, scaffoldOrders, maxTurn);
-      exact = proof.exact;
+      exact = clipExactToScaffold(proof.exact, built.rawLog);
       if (exact && coupledAt < Infinity) {
         for (const k of [...exact.keys()]) if (k >= coupledAt) exact.delete(k);
         if (!exact.size) exact = null;
