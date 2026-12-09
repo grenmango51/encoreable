@@ -246,17 +246,21 @@ function handOn(built, rolls, coupled = Infinity) {
 }
 
 /**
- * Drop exact lines the scaffold's own log does not contain.
+ * Drop exact lines that are not a proof of the scaffold's choices.
  *
- * The lines are read by replaying the scaffold's input log. That replay can
- * play a turn the scaffold refused: a Choice lock, or any other state the
- * replay does not share, makes the choice that produced the line illegal
- * there. A line absent from the battle the dice and choices were read off is
- * not a proof of them.
+ * Replaying the input log can play a turn the scaffold refused. A Choice lock
+ * is the case here: the move is disabled, the choice is rejected, and a later
+ * tolerant pass commits a different move. Those lines sit in the log after the
+ * refusal, but the choices handed on are the ones that were rejected. A turn
+ * at or after that refusal is not a proof of them. Lines the scaffold's own
+ * log does not contain are dropped the same way.
  */
-function clipExactToScaffold(exact, rawLog) {
+function clipExactToScaffold(exact, built) {
   if (!exact?.size) return exact || null;
-  const segments = splitTurns(rawLog || []);
+  const rawLog = built?.rawLog || [];
+  const fail = built?.report?.diffs?.[0];
+  const refusedAt = fail && Number(fail.index) < 0 && Number.isFinite(Number(fail.turn)) ? Number(fail.turn) : Infinity;
+  const segments = splitTurns(rawLog);
   const notable = (lines) => (lines || []).filter(l => {
     const kind = String(l).split('|')[1];
     return kind && kind !== 't:' && kind !== 'split';
@@ -273,8 +277,10 @@ function clipExactToScaffold(exact, rawLog) {
   };
   const out = new Map();
   for (const [k, v] of [...exact.entries()].sort((a, b) => Number(a[0]) - Number(b[0]))) {
+    const turn = Number(k);
+    if (turn >= refusedAt) break;
     const want = notable(v.lines);
-    const got = notable(segments[k]);
+    const got = notable(segments[turn]);
     let j = 0;
     let matched = 0;
     for (const line of want) {
@@ -285,10 +291,10 @@ function clipExactToScaffold(exact, rawLog) {
     }
     if (matched < want.length) {
       if (!matched) break;
-      out.set(Number(k), { lines: take(v.lines, matched), partial: true });
+      out.set(turn, { lines: take(v.lines, matched), partial: true });
       break;
     }
-    out.set(Number(k), v);
+    out.set(turn, v);
   }
   return out.size ? out : null;
 }
@@ -1249,6 +1255,7 @@ async function inferOnce({
     work.dieBacktracks += b.cost.dieBacktracks;
     for (const l of b.cost.limits) limits.add(l);
     const at = b.brokenProof;
+    if (globalThis.process?.env?.ENCOREABLE_CLIP_DEBUG && at) console.error(`STILL_BROKEN ${at.turn} ${at.expected}`);
     if (at && proved && !broken.has(proved)) {
       broken.add(proved);
       warnings.push({ round: rounds, turn: at.turn, expected: at.expected, actual: at.actual, pokemon: namedBy([at.expected, at.actual]) });
@@ -1963,7 +1970,7 @@ async function inferOnce({
     if ([...pinned.values()].some(kn => !kn.known && emptied(kn))) return null;
     const firstUnproved = [...p.exact.entries()].find(([, v]) => v.partial || v.proved !== undefined)?.[0] ?? Infinity;
     const coupledAt = scaffoldLimit(chosen, p.scaffoldOrders || [], Math.min(beforeTurn, p.coupled ?? Infinity, firstUnproved));
-    const ex = clipExactToScaffold(new Map([...p.exact].filter(([k]) => k < coupledAt)), fromBuilt.rawLog);
+    const ex = clipExactToScaffold(new Map([...p.exact].filter(([k]) => k < coupledAt)), fromBuilt);
     if (!ex?.size) return null;
     return { exact: ex, pins: handOn(fromBuilt, p.rolls, coupledAt), coupledAt };
   };
@@ -3959,7 +3966,7 @@ async function inferOnce({
         }
       }
       const coupledAt = scaffoldLimit(next, scaffoldOrders, maxTurn);
-      exact = clipExactToScaffold(proof.exact, built.rawLog);
+      exact = clipExactToScaffold(proof.exact, built);
       if (exact && coupledAt < Infinity) {
         for (const k of [...exact.keys()]) if (k >= coupledAt) exact.delete(k);
         if (!exact.size) exact = null;
