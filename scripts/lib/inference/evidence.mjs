@@ -7582,6 +7582,46 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // only through a Damage event. Groups that ran none and share a defence
       // value and current HP have the same table.
       const byDefenceAndHp = hit.targetHp || ctx.preparedEvent ? null : new Map();
+      // A row whose every roll is a whole, non-negative damage leaves the same
+      // distinct amounts at any HP above its largest: each amount's first roll
+      // and its Back masks, read once per row rather than once per group.
+      const plainRows = simpleDamage ? new Map() : null;
+      const plainOf = (row) => {
+        let plain = plainRows.get(row);
+        if (plain !== undefined) return plain;
+        plain = null;
+        let max = -1;
+        let ok = true;
+        for (let r = 0; r < row.length; r++) {
+          const val = row[r];
+          if (typeof val !== 'number' || val < 0 || (val | 0) !== val) { ok = false; break; }
+          if (val > max) max = val;
+        }
+        if (ok) {
+          const slotOf = new Map();
+          const vals = [];
+          const firsts = [];
+          const masks = [];
+          for (let r = 0; r < row.length; r++) {
+            const val = row[r];
+            const rr = r + rOff;
+            const bMask = backGroupMasks ? backGroupMasks[r >>> 4] : 0;
+            const slot = slotOf.get(val);
+            if (slot !== undefined) {
+              masks[slot] |= bMask;
+              if (rr === realRoll) firsts[slot] = rr;
+              continue;
+            }
+            slotOf.set(val, vals.length);
+            vals.push(val);
+            firsts.push(rr < 255 ? rr : 255);
+            masks.push(bMask);
+          }
+          plain = { max, vals: Int32Array.from(vals), firsts: Uint8Array.from(firsts), masks: Int32Array.from(masks) };
+        }
+        plainRows.set(row, plain);
+        return plain;
+      };
       for (const [g, [hp, d, h]] of groupsOf(T, hit.def)) {
         const same = byDefenceAndHp?.get(d * HP_BITS + h);
         if (same) {
@@ -7642,6 +7682,27 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (!row) continue;
             if (hit.natureUnion) natureOutcomesDecoded += row.length;
             const v = (a + SPAN * si) * HP_BITS;
+            const plain = simpleDamage ? plainOf(row) : null;
+            if (plain && plain.max < h) {
+              const { vals, firsts, masks } = plain;
+              const len = vals.length;
+              while (n + len > cap) {
+                cap *= 2;
+                const grow = (arr, Type) => { const out = new Type(cap); out.set(arr); return out; };
+                pairs = grow(pairs, Int32Array);
+                rs = grow(rs, Uint8Array);
+                fatal = grow(fatal, Uint8Array);
+                if (bms) bms = grow(bms, Int32Array);
+              }
+              for (let u = 0; u < len; u++) {
+                pairs[n] = v + h - vals[u];
+                rs[n] = firsts[u];
+                if (anyFatal) fatal[n] = 0;
+                if (bms) bms[n] = masks[u];
+                n++;
+              }
+              continue;
+            }
             if (++mStamp >= 0xffffffff) { mcStamp.fill(0); mStamp = 1; }
             for (let r = 0; r < row.length; r++) {
               const val = row[r];
