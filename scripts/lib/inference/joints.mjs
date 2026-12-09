@@ -308,9 +308,9 @@ const MAX_PROFILE_FLAT_PROFILES = 16 * MAX_FLAT_PROFILES;
 const MAX_PROFILE_FLAT_PAIRS = 16 * MAX_FLAT_PAIRS;
 const MAX_SHARED_ATTACK_WORK = 2_000_000;
 // All focal Pokémon in one sweep share this smaller work budget.
-const MAX_STAR_CLASSES = 1_920_000;
-const MAX_STAR_KEYS = 8_960_000;
-const MAX_STAR_FLAT_WORK = 30_720_000;
+const MAX_STAR_CLASSES = 7_680_000;
+const MAX_STAR_KEYS = 35_840_000;
+const MAX_STAR_FLAT_WORK = 122_880_000;
 const MAX_STAR_SPEED_TESTS = 6_400_000;
 const MAX_STAR_PROFILES = 524_288;
 const MAX_STAR_PLANES = 1_200; // Per star. Each memo entry holds two planes.
