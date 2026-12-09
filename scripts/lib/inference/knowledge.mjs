@@ -167,6 +167,7 @@ export function supported(keys, dom, ties = {}) {
       const hi0 = wHi[0];
       let keepAll = true;
       let next = null;
+      let nextLen = 0;
       let loAcc = 0, hiAcc = 0;
       for (let idx = 0; idx < list.length; idx++) {
         const k = list[idx];
@@ -175,13 +176,18 @@ export function supported(keys, dom, ties = {}) {
         if ((aLo & lo0) | (aHi & hi0)) {
           loAcc |= aLo;
           hiAcc |= aHi;
-          if (!keepAll) next.push(k);
+          if (!keepAll) next[nextLen++] = k;
         } else if (keepAll) {
           keepAll = false;
-          next = list.slice(0, idx);
+          next = new Uint16Array(list.length);
+          if (idx > 0) {
+            if (list.subarray) next.set(list.subarray(0, idx));
+            else for (let j = 0; j < idx; j++) next[j] = list[j];
+          }
+          nextLen = idx;
         }
       }
-      if (!keepAll) { list = next; changed = true; }
+      if (!keepAll) { list = next.subarray(0, nextLen); changed = true; }
       const s = tied[0];
       const prev = out[s];
       let cut = false;
@@ -197,6 +203,7 @@ export function supported(keys, dom, ties = {}) {
     } else if (nTied > 1) {
       let keepAll = true;
       let next = null;
+      let nextLen = 0;
       for (let idx = 0; idx < list.length; idx++) {
         const k = list[idx];
         let ok = true;
@@ -205,13 +212,18 @@ export function supported(keys, dom, ties = {}) {
           if (((tj[2 * k] & wLo[j]) | (tj[2 * k + 1] & wHi[j])) === 0) { ok = false; break; }
         }
         if (ok) {
-          if (!keepAll) next.push(k);
+          if (!keepAll) next[nextLen++] = k;
         } else if (keepAll) {
           keepAll = false;
-          next = list.slice(0, idx);
+          next = new Uint16Array(list.length);
+          if (idx > 0) {
+            if (list.subarray) next.set(list.subarray(0, idx));
+            else for (let j = 0; j < idx; j++) next[j] = list[j];
+          }
+          nextLen = idx;
         }
       }
-      if (!keepAll) { list = next; changed = true; }
+      if (!keepAll) { list = next.subarray(0, nextLen); changed = true; }
       for (let j = 0; j < nTied; j++) {
         const s = tied[j];
         const tj = tiedArrs[j];
