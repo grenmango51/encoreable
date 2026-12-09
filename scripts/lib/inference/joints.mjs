@@ -783,14 +783,19 @@ function addFlatSupport(support, pairTies, atk, spa, speedLo, speedHi) {
   }
 }
 
+const spendFlat = (work, n) => work.star ? spendStar(work, 'flat', n)
+  : (work.flatPairs += n) <= (work.maxFlatPairs ?? MAX_FLAT_PAIRS);
+
 function flatSupport(endpoint, fit, lo, hi, work, pairTies = endpoint.pairTies) {
   const support = new Uint32Array(pairTies.some(Boolean) ? projectionSize : 6);
-  if (work.star && fit && simpleFlats(endpoint, fit)) {
+  // With only masks and a budget, a flat's support comes from the minima of
+  // the other two, as in simpleSpeed.
+  if (fit && simpleFlats(endpoint, fit)) {
     const [sl, sh] = simpleSpeed(fit, lo, hi);
     if (!(sl | sh)) return support;
     const mins = [fit.atks[0], fit.spas[0], firstValue(sl, sh)];
     const costs = [fit.room - mins[1] - mins[2], fit.room - mins[0] - mins[2]];
-    if (!spendStar(work, 'flat', fit.atks.length + fit.spas.length)) return null;
+    if (!spendFlat(work, fit.atks.length + fit.spas.length)) return null;
     support.set(tieWords(fit.atks.filter(atk => atk <= costs[0])), 0);
     support.set(tieWords(fit.spas.filter(spa => spa <= costs[1])), 2);
     support[4] = sl;
@@ -799,7 +804,7 @@ function flatSupport(endpoint, fit, lo, hi, work, pairTies = endpoint.pairTies) 
       if (!pairTies[i]) continue;
       const [a, b] = flatPairs[i];
       const values = wordValues(support[2 * a], support[2 * a + 1]);
-      if (!spendStar(work, 'flat', values.length)) return null;
+      if (!spendFlat(work, values.length)) return null;
       for (const v of values) {
         const left = fit.room - mins[3 - a - b] - v;
         const at = pairOffset(i, v);
@@ -2022,6 +2027,16 @@ function applyStars(neighbors, throughFor) {
  * every remaining defender key has a row and none of them allow it: a key
  * the pass did not record stays a partner, so the value stays too.
  */
+// Within one call knowledge only loses values and gains ties, so these
+// counts change whenever it does.
+function stateOf(kn) {
+  let keys = 0;
+  for (let k = 0; k < kn.keys.length; k++) keys += kn.keys[k];
+  const doms = FLAT.map(s => kn.dom[s].reduce((n, v) => n + v, 0));
+  const ties = Object.entries(kn.ties || {}).map(([name, tie]) => `${name}:${tie.reduce((n, w) => n + (w >>> 0), 0)}`);
+  return `${keys}|${doms}|${ties.sort()}`;
+}
+
 export function applyJoints(knowledge, index, orders = []) {
   if (!index.length) return 0;
   // A known Pokemon is one spread, but a link to it can read two fields of
@@ -2117,7 +2132,13 @@ export function applyJoints(knowledge, index, orders = []) {
     }
     let exact = false;
     const throughFor = sharedSpeedNeighbors(knowledge, orderNeighbors);
-    for (const { A, B, a, b, ab, ba, rules, withRelations, withCross } of pairs) {
+    for (const pair of pairs) {
+      const { A, B, a, b, ab, ba, rules, withRelations, withCross } = pair;
+      // A pair reads only its two endpoints: its Speed paths are fixed for
+      // this call. One that removed nothing waits until either one changes.
+      const state = `${stateOf(A)}/${stateOf(B)}`;
+      if (pair.idle === state) continue;
+      const removedBefore = removed;
       const through = throughFor(a, b);
       if (ab.length + ba.length === 1 && !rules.length && !through && !withRelations
         && !Object.keys(A.ties || {}).length && !Object.keys(B.ties || {}).length) continue;
@@ -2133,6 +2154,7 @@ export function applyJoints(knowledge, index, orders = []) {
         if (canUseBudget(ab)) removed += applyLinkedBudget(A, B, ab);
         if (canUseBudget(ba)) removed += applyLinkedBudget(B, A, ba);
       }
+      pair.idle = removed === removedBefore ? state : null;
     }
     if (removed === before) break;
     for (const kn of knowledge.values()) tighten(kn);
