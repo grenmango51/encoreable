@@ -627,7 +627,7 @@ function feasibleFlat(endpoint, local, flat, work) {
   if (fit) {
     let supportedLo = 0;
     let supportedHi = 0;
-    if (work.star && simpleFlats(endpoint, fit)) {
+    if (simpleFlats(endpoint, fit)) {
       [supportedLo, supportedHi] = simpleSpeed(fit, fit.speedLo, fit.speedHi);
     } else {
       const scanned = visitFlat(endpoint, fit, fit.speedLo, fit.speedHi, work, (_, __, lo, hi) => {
@@ -915,9 +915,33 @@ function missingPair(before, after, i) {
   return false;
 }
 
+// A fit adds only the Attacks, Special Attacks and Speeds it allows. When the
+// support it joins already holds all of them, scanning it adds nothing.
+const hasValue = (words, at, v) => words[at + (v >>> 5)] & (1 << (v & 31));
+
+function ownCovers(fit, own) {
+  return !(fit.lo & ~own[4]) && !(fit.hi & ~own[5])
+    && fit.atks.every(atk => hasValue(own, 0, atk)) && fit.spas.every(spa => hasValue(own, 2, spa));
+}
+
+function supportCovers(endpoint, fit, support) {
+  const [atkSpa, atkSpe, spaSpe] = endpoint.pairTies;
+  if (!ownCovers(fit, support)) return false;
+  for (const atk of fit.atks) {
+    if (atkSpe && ((fit.lo & ~support[pairOffset(1, atk)]) | (fit.hi & ~support[pairOffset(1, atk) + 1]))) return false;
+    if (atkSpa && fit.spas.some(spa => !hasValue(support, pairOffset(0, atk), spa))) return false;
+  }
+  for (const spa of fit.spas) {
+    if (spaSpe && ((fit.lo & ~support[pairOffset(2, spa)]) | (fit.hi & ~support[pairOffset(2, spa) + 1]))) return false;
+  }
+  return true;
+}
+
 function projectEndpoint(endpoint, work) {
   const support = new Uint32Array(projectionSize);
   const allSpeeds = new Map();
+  // Support only grows, so a fit it once covered stays covered.
+  const covered = new Set();
   for (const group of endpoint.groups) {
     if (!group.matches.size && !group.flatSupport) continue;
     const own = group.flatSupport?.slice(0, 6) ?? new Uint32Array(6);
@@ -928,6 +952,7 @@ function projectEndpoint(endpoint, work) {
       const speedKey = `${lo},${hi}`;
       let flat = bySpeeds.get(speedKey);
       if (!flat) {
+        if (ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)))) continue;
         flat = flatSupport(endpoint, fit, lo, hi, work);
         if (!flat) return null;
         bySpeeds.set(speedKey, flat);
