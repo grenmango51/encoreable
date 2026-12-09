@@ -468,11 +468,16 @@ function amountOnly(a, b) {
     && (status(x[3]) === status(y[3]) || fainted(x[3]) || fainted(y[3]));
 }
 
-/** Two move lines by different Pokemon: the order they acted in differs. */
+/**
+ * Two move lines by different Pokemon, or two lines of one kind from the
+ * same effect for different Pokemon (Grassy Terrain's heals): the order
+ * they came in differs.
+ */
 function orderOnly(a, b) {
   const x = String(a || '').split('|');
   const y = String(b || '').split('|');
-  return x[1] === 'move' && y[1] === 'move' && x[2] !== y[2];
+  if (x[1] !== y[1] || x[2] === y[2]) return false;
+  return x[1] === 'move' || (!!tagsOfLine(a).from && tagsOfLine(a).from === tagsOfLine(b).from);
 }
 
 function tagsOfLine(line) {
