@@ -3711,6 +3711,16 @@ function exactTurns(raw, tokens, prefix, coupled = Infinity, cutAt = Infinity, s
   if (prefix.turn !== null && prefix.turn < coupled && lines.length) {
     turns.set(prefix.turn, { lines, partial: true, ...proved(prefix.turn) });
   }
+  if (globalThis.process?.env?.ENCOREABLE_BROKEN_DEBUG && turns.has(3) && !exactTurns._logged) {
+    exactTurns._logged = true;
+    const at = raw.findIndex(l => l === '|turn|3');
+    console.error(`EXACT_TURNS ${JSON.stringify({
+      prefixTurn: prefix.turn, cutAt, stopAt, coupled,
+      observedLine: prefix.observedLine || null,
+      t3: turns.get(3),
+      afterTurn3: at < 0 ? null : raw.slice(at, at + 18),
+    })}`);
+  }
   return turns;
 }
 
