@@ -24,6 +24,8 @@ import {
 
 const bit = (row, v, at = 0) => ((row[at + (v >>> 5)] >>> (v & 31)) & 1) === 1;
 const openWords = [0xFFFFFFFF, 1];
+// Every Speed of one Pokemon compatible with every Speed of another.
+const openSpeeds = Uint32Array.from({ length: 2 * SPAN }, (_, i) => (i & 1 ? 1 : 0xFFFFFFFF));
 
 /** `joints` from an evidence pass, indexed so a team can be checked quickly. */
 export function indexJoints(joints) {
@@ -559,29 +561,57 @@ function flatChoices(local, flat, domains) {
       sums[a + b - 1] = Math.max(sums[a + b - 1], min);
     }
   }
-  if (floor.some(v => v >= SPAN)) return null;
-  const words = local.words.map((word, i) => word & flat.words[i] & domains[i]);
-  for (const [keyed, flatStat, table] of flat.mixedPairs || []) {
-    const at = 2 * keyFields[keyed][local.key];
-    words[2 * flatStat] &= table[at];
-    words[2 * flatStat + 1] &= table[at + 1];
+  if (floor[0] >= SPAN || floor[1] >= SPAN || floor[2] >= SPAN) return null;
+  const lw = local.words;
+  const fw = flat.words;
+  let w0 = lw[0] & fw[0] & domains[0];
+  let w1 = lw[1] & fw[1] & domains[1];
+  let w2 = lw[2] & fw[2] & domains[2];
+  let w3 = lw[3] & fw[3] & domains[3];
+  let w4 = lw[4] & fw[4] & domains[4];
+  let w5 = lw[5] & fw[5] & domains[5];
+  if (flat.mixedPairs) {
+    const mp = flat.mixedPairs;
+    for (let i = 0; i < mp.length; i++) {
+      const [keyed, flatStat, table] = mp[i];
+      const at = 2 * keyFields[keyed][local.key];
+      if (flatStat === 0) { w0 &= table[at]; w1 &= table[at + 1]; }
+      else if (flatStat === 1) { w2 &= table[at]; w3 &= table[at + 1]; }
+      else { w4 &= table[at]; w5 &= table[at + 1]; }
+    }
   }
+  const atkLo = (w0 & (floor[0] < 32 ? -1 << floor[0] : 0)) >>> 0;
+  const atkHi = w1 & 1;
+  const spaLo = (w2 & (floor[1] < 32 ? -1 << floor[1] : 0)) >>> 0;
+  const spaHi = w3 & 1;
   return {
     linkedFlats: flat.linkedFlats,
-    atks: wordValues(words[0] & (floor[0] < 32 ? -1 << floor[0] : 0), words[1]),
-    spas: wordValues(words[2] & (floor[1] < 32 ? -1 << floor[1] : 0), words[3]),
-    speedLo: words[4], speedHi: words[5], minSpeed: floor[2], room: local.room, sums,
+    atks: wordValues(atkLo, atkHi),
+    spas: wordValues(spaLo, spaHi),
+    atkLo, atkHi, spaLo, spaHi,
+    speedLo: w4, speedHi: w5, minSpeed: floor[2], room: local.room, sums,
   };
 }
 
 // With only masks and an upper budget, each flat can use the minima of the
 // other two. Nontrivial pair constraints and exact spending need the full scan.
 function simpleFlats(endpoint, fit) {
-  return !endpoint.kn.spent && !endpoint.pairWords.some(Boolean)
-    && !fit.linkedFlats?.some(Boolean) && !fit.sums.some(Boolean);
+  if (endpoint.kn.spent) return false;
+  const pw = endpoint.pairWords;
+  if (pw[0] || pw[1] || pw[2]) return false;
+  const lf = fit.linkedFlats;
+  if (lf && (lf[0] || lf[1] || lf[2])) return false;
+  const s = fit.sums;
+  return !(s[0] || s[1] || s[2]);
 }
 
 const lowWordThrough = max => max < 0 ? 0 : max >= 31 ? -1 : (1 << (max + 1)) - 1;
+
+function popcount32(x) {
+  x -= (x >>> 1) & 0x55555555;
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
 
 function simpleSpeed(fit, lo, hi) {
   const max = fit.room - (fit.atks[0] ?? Infinity) - (fit.spas[0] ?? Infinity);
@@ -596,20 +626,42 @@ function simpleSpeed(fit, lo, hi) {
 // touching Speed and the budget give inclusive bounds on that same mask.
 function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
   if (!fit || !(speedLo | speedHi)) return true;
-  if (work.star && !spendStar(work, 'flat', fit.atks.length)) return false;
+  const atks = fit.atks;
+  const spas = fit.spas;
+  const nAtks = atks.length;
+  const nSpas = spas.length;
+  const isStar = !!work.star;
+  if (isStar && !spendStar(work, 'flat', nAtks)) return false;
+  const maxFP = work.maxFlatPairs ?? MAX_FLAT_PAIRS;
   const [atkSpa, atkSpe, spaSpe] = endpoint.pairWords;
   const [minAtkSpa, minAtkSpe, minSpaSpe] = fit.sums;
-  const [linkedAtkSpa, linkedAtkSpe, linkedSpaSpe] = fit.linkedFlats || [];
-  for (const atk of fit.atks) {
+  const lf = fit.linkedFlats;
+  const linkedAtkSpa = lf ? lf[0] : null;
+  const linkedAtkSpe = lf ? lf[1] : null;
+  const linkedSpaSpe = lf ? lf[2] : null;
+  const room = fit.room;
+  const minSpeed = fit.minSpeed;
+  const spent = !!endpoint.kn.spent;
+  for (let ai = 0; ai < nAtks; ai++) {
+    const atk = atks[ai];
     const atkLo = speedLo & (atkSpe ? atkSpe[atk][0] : -1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk] : -1);
     const atkHi = speedHi & (atkSpe ? atkSpe[atk][1] : 1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk + 1] : 1);
     if (!(atkLo | atkHi)) continue;
-    if (work.star ? !spendStar(work, 'flat', fit.spas.length) : (work.flatPairs += fit.spas.length) > (work.maxFlatPairs ?? MAX_FLAT_PAIRS)) return false;
-    for (const spa of fit.spas) {
-      if (atk + spa < minAtkSpa || (atkSpa && !bit(atkSpa[atk], spa))
-        || (linkedAtkSpa && !bit(linkedAtkSpa, spa, 2 * atk))) continue;
-      const left = fit.room - atk - spa;
-      const min = Math.max(fit.minSpeed, minAtkSpe - atk, minSpaSpe - spa, endpoint.kn.spent ? left : 0);
+    if (isStar ? !spendStar(work, 'flat', nSpas) : (work.flatPairs += nSpas) > maxFP) return false;
+    const atkSpaRow = atkSpa ? atkSpa[atk] : null;
+    const linkedAtkOff = linkedAtkSpa ? 2 * atk : 0;
+    const minFromAtk = minAtkSpe - atk;
+    const baseMin = minSpeed > minFromAtk ? minSpeed : minFromAtk;
+    const roomAtk = room - atk;
+    for (let si = 0; si < nSpas; si++) {
+      const spa = spas[si];
+      if (atk + spa < minAtkSpa || (atkSpaRow && !bit(atkSpaRow, spa))
+        || (linkedAtkSpa && !bit(linkedAtkSpa, spa, linkedAtkOff))) continue;
+      const left = roomAtk - spa;
+      let min = baseMin;
+      const mSpa = minSpaSpe - spa;
+      if (mSpa > min) min = mSpa;
+      if (spent && left > min) min = left;
       if (left < min || min >= SPAN) continue;
       const lo = min >= 32 ? 0 : atkLo & (spaSpe ? spaSpe[spa][0] : -1)
         & (linkedSpaSpe ? linkedSpaSpe[2 * spa] : -1) & (-1 << min) & (left >= 31 ? -1 : (1 << (left + 1)) - 1);
@@ -783,28 +835,58 @@ function addFlatSupport(support, pairTies, atk, spa, speedLo, speedHi) {
   }
 }
 
+const spendFlat = (work, n) => work.star ? spendStar(work, 'flat', n)
+  : (work.flatPairs += n) <= (work.maxFlatPairs ?? MAX_FLAT_PAIRS);
+
 function flatSupport(endpoint, fit, lo, hi, work, pairTies = endpoint.pairTies) {
-  const support = new Uint32Array(pairTies.some(Boolean) ? projectionSize : 6);
-  if (work.star && fit && simpleFlats(endpoint, fit)) {
+  const hasPairTies = !!(pairTies[0] || pairTies[1] || pairTies[2]);
+  const support = new Uint32Array(hasPairTies ? projectionSize : 6);
+  // With only masks and a budget, a flat's support comes from the minima of
+  // the other two, as in simpleSpeed.
+  if (fit && simpleFlats(endpoint, fit)) {
     const [sl, sh] = simpleSpeed(fit, lo, hi);
     if (!(sl | sh)) return support;
-    const mins = [fit.atks[0], fit.spas[0], firstValue(sl, sh)];
-    const costs = [fit.room - mins[1] - mins[2], fit.room - mins[0] - mins[2]];
-    if (!spendStar(work, 'flat', fit.atks.length + fit.spas.length)) return null;
-    support.set(tieWords(fit.atks.filter(atk => atk <= costs[0])), 0);
-    support.set(tieWords(fit.spas.filter(spa => spa <= costs[1])), 2);
+    const m0 = fit.atks[0];
+    const m1 = fit.spas[0];
+    const m2 = firstValue(sl, sh);
+    const c0 = fit.room - m1 - m2;
+    const c1 = fit.room - m0 - m2;
+    if (!spendFlat(work, fit.atks.length + fit.spas.length)) return null;
+    support[0] = (fit.atkLo & lowWordThrough(c0)) >>> 0;
+    support[1] = c0 >= 32 ? fit.atkHi : 0;
+    support[2] = (fit.spaLo & lowWordThrough(c1)) >>> 0;
+    support[3] = c1 >= 32 ? fit.spaHi : 0;
     support[4] = sl;
     support[5] = sh;
-    for (let i = 0; i < flatPairs.length; i++) {
-      if (!pairTies[i]) continue;
-      const [a, b] = flatPairs[i];
-      const values = wordValues(support[2 * a], support[2 * a + 1]);
-      if (!spendStar(work, 'flat', values.length)) return null;
-      for (const v of values) {
-        const left = fit.room - mins[3 - a - b] - v;
-        const at = pairOffset(i, v);
-        support[at] = support[2 * b] & lowWordThrough(left);
-        support[at + 1] = left >= 32 ? support[2 * b + 1] : 0;
+    if (hasPairTies) {
+      for (let i = 0; i < flatPairs.length; i++) {
+        if (!pairTies[i]) continue;
+        const [a, b] = flatPairs[i];
+        const vLo = support[2 * a];
+        const vHi = support[2 * a + 1];
+        const count = popcount32(vLo) + (vHi & 1);
+        if (!spendFlat(work, count)) return null;
+        const otherMin = 3 - a - b === 0 ? m0 : 3 - a - b === 1 ? m1 : m2;
+        const base = fit.room - otherMin;
+        const bLo = support[2 * b];
+        const bHi = support[2 * b + 1];
+        const pBase = 6 + i * SPAN * 2;
+        let bits = vLo;
+        while (bits) {
+          const bit = bits & -bits;
+          const v = 31 - Math.clz32(bit);
+          const left = base - v;
+          const at = pBase + 2 * v;
+          support[at] = bLo & lowWordThrough(left);
+          support[at + 1] = left >= 32 ? bHi : 0;
+          bits ^= bit;
+        }
+        if (vHi & 1) {
+          const left = base - 32;
+          const at = pBase + 64;
+          support[at] = bLo & lowWordThrough(left);
+          support[at + 1] = left >= 32 ? bHi : 0;
+        }
       }
     }
     return support;
@@ -921,18 +1003,33 @@ const hasValue = (words, at, v) => words[at + (v >>> 5)] & (1 << (v & 31));
 
 function ownCovers(fit, own) {
   return !(fit.lo & ~own[4]) && !(fit.hi & ~own[5])
-    && fit.atks.every(atk => hasValue(own, 0, atk)) && fit.spas.every(spa => hasValue(own, 2, spa));
+    && !(fit.atkLo & ~own[0]) && !(fit.atkHi & ~own[1])
+    && !(fit.spaLo & ~own[2]) && !(fit.spaHi & ~own[3]);
 }
 
 function supportCovers(endpoint, fit, support) {
   const [atkSpa, atkSpe, spaSpe] = endpoint.pairTies;
   if (!ownCovers(fit, support)) return false;
-  for (const atk of fit.atks) {
-    if (atkSpe && ((fit.lo & ~support[pairOffset(1, atk)]) | (fit.hi & ~support[pairOffset(1, atk) + 1]))) return false;
-    if (atkSpa && fit.spas.some(spa => !hasValue(support, pairOffset(0, atk), spa))) return false;
+  if (atkSpe || atkSpa) {
+    const atks = fit.atks;
+    for (let i = 0; i < atks.length; i++) {
+      const atk = atks[i];
+      if (atkSpe) {
+        const off = pairOffset(1, atk);
+        if ((fit.lo & ~support[off]) | (fit.hi & ~support[off + 1])) return false;
+      }
+      if (atkSpa) {
+        const off = pairOffset(0, atk);
+        if ((fit.spaLo & ~support[off]) | (fit.spaHi & ~support[off + 1])) return false;
+      }
+    }
   }
-  for (const spa of fit.spas) {
-    if (spaSpe && ((fit.lo & ~support[pairOffset(2, spa)]) | (fit.hi & ~support[pairOffset(2, spa) + 1]))) return false;
+  if (spaSpe) {
+    const spas = fit.spas;
+    for (let i = 0; i < spas.length; i++) {
+      const off = pairOffset(2, spas[i]);
+      if ((fit.lo & ~support[off]) | (fit.hi & ~support[off + 1])) return false;
+    }
   }
   return true;
 }
@@ -949,16 +1046,21 @@ function projectEndpoint(endpoint, work) {
     for (const [fit, [lo, hi]] of group.matches) {
       let bySpeeds = allSpeeds.get(fit);
       if (!bySpeeds) allSpeeds.set(fit, bySpeeds = new Map());
-      const speedKey = `${lo},${hi}`;
+      const speedKey = (lo >>> 0) * 2 + (hi & 1);
       let flat = bySpeeds.get(speedKey);
       if (!flat) {
         if (ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)))) continue;
         flat = flatSupport(endpoint, fit, lo, hi, work);
         if (!flat) return null;
         bySpeeds.set(speedKey, flat);
+        for (let i = 0; i < flat.length; i++) support[i] |= flat[i];
       }
-      for (let i = 0; i < flat.length; i++) support[i] |= flat[i];
-      for (let i = 0; i < own.length; i++) own[i] |= flat[i];
+      own[0] |= flat[0];
+      own[1] |= flat[1];
+      own[2] |= flat[2];
+      own[3] |= flat[3];
+      own[4] |= flat[4];
+      own[5] |= flat[5];
     }
     group.support = own;
   }
@@ -2022,7 +2124,21 @@ function applyStars(neighbors, throughFor) {
  * every remaining defender key has a row and none of them allow it: a key
  * the pass did not record stays a partner, so the value stays too.
  */
-export function applyJoints(knowledge, index, orders = []) {
+// Within one call knowledge only loses values and gains ties, so these
+// counts change whenever it does.
+function stateOf(kn) {
+  let keys = 0;
+  for (let k = 0; k < kn.keys.length; k++) keys += kn.keys[k];
+  const doms = FLAT.map(s => kn.dom[s].reduce((n, v) => n + v, 0));
+  const ties = Object.entries(kn.ties || {}).map(([name, tie]) => `${name}:${tie.reduce((n, w) => n + (w >>> 0), 0)}`);
+  return `${keys}|${doms}|${ties.sort()}`;
+}
+
+/**
+ * `idle` carries, between calls over the same links and orders, the state in
+ * which each pair last removed nothing.
+ */
+export function applyJoints(knowledge, index, orders = [], idle = new Map()) {
   if (!index.length) return 0;
   // A known Pokemon is one spread, but a link to it can read two fields of
   // its partner together (a hit whose power reads the attacker's HP). It
@@ -2117,8 +2233,14 @@ export function applyJoints(knowledge, index, orders = []) {
     }
     let exact = false;
     const throughFor = sharedSpeedNeighbors(knowledge, orderNeighbors);
-    for (const { A, B, a, b, ab, ba, rules, withRelations, withCross } of pairs) {
+    for (const pair of pairs) {
+      const { A, B, a, b, ab, ba, rules, withRelations, withCross } = pair;
+      // A pair reads only its endpoints and the Speeds its shared neighbors
+      // allow. One that removed nothing waits until one of those changes.
       const through = throughFor(a, b);
+      const state = `${stateOf(A)}/${stateOf(B)}/${through ?? ''}`;
+      if (idle.get(`${a}|${b}`) === state) continue;
+      const removedBefore = removed;
       if (ab.length + ba.length === 1 && !rules.length && !through && !withRelations
         && !Object.keys(A.ties || {}).length && !Object.keys(B.ties || {}).length) continue;
       // On a cross-row cutoff, retain the previous pair propagation.
@@ -2133,6 +2255,8 @@ export function applyJoints(knowledge, index, orders = []) {
         if (canUseBudget(ab)) removed += applyLinkedBudget(A, B, ab);
         if (canUseBudget(ba)) removed += applyLinkedBudget(B, A, ba);
       }
+      if (removed === removedBefore) idle.set(`${a}|${b}`, state);
+      else idle.delete(`${a}|${b}`);
     }
     if (removed === before) break;
     for (const kn of knowledge.values()) tighten(kn);
@@ -2275,26 +2399,39 @@ export function projectSharedAttacks(knowledge, joints, orders) {
     if (!incoming.has(j.defender)) incoming.set(j.defender, new Map());
     incoming.get(j.defender).set(`${j.attacker}|${j.stat}`, j);
   }
+  // The two defenders of the shared attacker are joined by a hit, a Speed
+  // rule, or both. A Speed rule alone leaves every attacking value open.
+  const cycles = joints.filter(({ attacker: a, defender: b, stat }) => a !== b && (stat === 'atk' || stat === 'spa')
+    && incoming.has(a) && incoming.has(b)).map(hit => ({ a: hit.attacker, b: hit.defender, hit }));
+  const hits = new Set(cycles.map(({ a, b }) => `${a}|${b}`));
+  for (const [a, partners] of neighbors) {
+    if (!incoming.has(a)) continue;
+    for (const b of partners.keys()) {
+      if (b !== a && incoming.has(b) && !hits.has(`${a}|${b}`)) cycles.push({ a, b, hit: null });
+    }
+  }
   const work = { left: MAX_SHARED_ATTACK_WORK };
-  for (const hit of joints) {
+  for (const { a, b, hit } of cycles) {
     if (work.left < 0) break;
-    const { attacker: a, defender: b, stat } = hit;
-    if (a === b || (stat !== 'atk' && stat !== 'spa') || !incoming.has(a) || !incoming.has(b)) continue;
     const A = knowledge.get(a);
     const B = knowledge.get(b);
     const rules = speedRules(a, A, B, neighbors.get(a)?.get(b) || []);
-    const speeds = rules.length && compatibleSpeeds(rules, A, B);
-    if (!speeds) continue;
+    // Without a Speed rule, or with one every pair meets, the damage cycle
+    // still binds; every Speed pair is then compatible.
+    const table = compatibleSpeeds(rules, A, B);
+    if (!hit && !table) continue;
+    const speeds = table || openSpeeds;
+    const open = hit || { stat: A.dom.atk.reduce((n, v) => n + v, 0) <= A.dom.spa.reduce((n, v) => n + v, 0) ? 'atk' : 'spa', byKey: new Map() };
     for (const [key, left] of incoming.get(a)) {
       const right = incoming.get(b).get(key);
       if (!right || left.attacker === b) continue;
       // Unary rows suffice. Missing rows leave every value open, and richer
       // links may remove more partners than this proof uses.
-      const links = [hit, left, right];
+      const links = hit ? [hit, left, right] : [left, right];
       work.left -= links.reduce((sum, j) => sum + j.rows.length, 0);
       if (work.left < 0) break;
       const legs = indexJoints(links.map(({ attacker, defender, stat, rows }) => ({ attacker, defender, stat, rows })));
-      if (sharedAttackProjection(A, B, knowledge.get(left.attacker), ...legs, speeds, work)) {
+      if (sharedAttackProjection(A, B, knowledge.get(left.attacker), ...(hit ? legs : [open, ...legs]), speeds, work)) {
         tighten(A);
         moved.add(a);
       }
