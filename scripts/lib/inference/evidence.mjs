@@ -4039,18 +4039,13 @@ function putBackNow({ obj, keys, vals, subs }) {
     if (obj.length !== vals.length) obj.length = vals.length;
     for (let i = 0; i < vals.length; i++) if (obj[i] !== vals[i]) obj[i] = vals[i];
   } else {
-    let idx = 0;
-    let same = true;
+    const now = Object.keys(obj);
     const nKeys = keys.length;
-    for (const k in obj) {
-      if (!Object.hasOwn(obj, k)) continue;
-      if (idx >= nKeys || keys[idx] !== k) { same = false; break; }
-      idx++;
-    }
-    if (same && idx !== nKeys) same = false;
+    let same = now.length === nKeys;
+    for (let i = 0; same && i < nKeys; i++) same = now[i] === keys[i];
     if (!same) {
       const had = new Set(keys);
-      for (const k of Object.keys(obj)) if (!had.has(k)) delete obj[k];
+      for (let i = 0; i < now.length; i++) if (!had.has(now[i])) delete obj[now[i]];
     }
     for (let i = 0; i < nKeys; i++) {
       const k = keys[i];
@@ -7579,10 +7574,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let bms = hasBackMasks ? new Int32Array(cap) : null;
       let natureOutcomesDecoded = 0;
       let natureHpEntries = 0;
+      const simpleDamage = !ctx.preparedEvent && !modified;
+      const rOff = hit.backShifted || hit.alts ? ROLLS : 0;
+      const realRoll = hit.realRoll;
+      const backGroupMasks = hit.backGroupMasks;
       for (const [g, [hp, d, h]] of groupsOf(T, hit.def)) {
         const M = maxHp(T, hp);
         const rows = rowsOf(d, hp, h);
-        const outcomes = new Map();
+        let outcomes = null;
         // A hit read under hidden items and abilities runs its Damage event
         // under each of them too, and keeps every outcome one of them allows.
         const evsOf = (x, granted) => {
@@ -7596,10 +7595,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         };
         const outcome = (value) => {
+          if (!outcomes) outcomes = new Map();
           let os = outcomes.get(value);
           if (os) return os;
           const raw = clamp(value);
-          const fatal = typeof raw === 'number' && raw >= h
+          const isFatal = typeof raw === 'number' && raw >= h
             && evsOf(raw, true).some(ev => h - Math.trunc(clamp(ev.value)) >= 1) ? 1 : 0;
           const lefts = new Set();
           if (typeof raw === 'number' && raw > 0 && (ctx.preparedEvent || modified || raw >= h)) {
@@ -7611,12 +7611,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           } else {
             lefts.add(typeof raw === 'number' && raw > 0 ? Math.max(0, h - Math.trunc(raw)) : h);
           }
-          os = [...lefts].map(left => ({ left, fatal }));
+          os = [...lefts].map(left => ({ left, fatal: isFatal }));
           outcomes.set(value, os);
           return os;
         };
-        const rOff = hit.backShifted || hit.alts ? ROLLS : 0;
         let n = 0;
+        let anyFatal = false;
         for (let ai = 0; ai < hit.aVals.length; ai++) {
           const a = hit.aVals[ai];
           for (let si = 0; si < nS; si++) {
@@ -7624,21 +7624,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (!row) continue;
             if (hit.natureUnion) natureOutcomesDecoded += row.length;
             const v = (a + SPAN * si) * HP_BITS;
-            const start = n;
+            if (++mStamp >= 0xffffffff) { mcStamp.fill(0); mStamp = 1; }
             for (let r = 0; r < row.length; r++) {
-              for (const o of outcome(row[r])) {
-                const bMask = bms ? hit.backGroupMasks[Math.floor(r / ROLLS)] : 0;
-                const packed = v + o.left;
-                let repeat = false;
-                for (let j = start; j < n; j++) {
-                  if (pairs[j] === packed && fatal[j] === o.fatal) {
-                    if (bms) bms[j] |= bMask;
-                    if (r + rOff === hit.realRoll) rs[j] = r + rOff;
-                    repeat = true;
-                    break;
-                  }
+              const val = row[r];
+              const rr = r + rOff;
+              if (simpleDamage && typeof val === 'number' && val >= 0 && val < h && (val | 0) === val) {
+                const oLeft = h - val;
+                const key = oLeft << 1;
+                const bMask = bms ? backGroupMasks[r >>> 4] : 0;
+                if (mcStamp[key] === mStamp) {
+                  const slot = mcSlot[key];
+                  if (bms) bms[slot] |= bMask;
+                  if (rr === realRoll) rs[slot] = rr;
+                  continue;
                 }
-                if (repeat) continue;
                 if (n === cap) {
                   cap *= 2;
                   const grow = (arr, Type) => { const out = new Type(cap); out.set(arr); return out; };
@@ -7647,18 +7646,52 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   fatal = grow(fatal, Uint8Array);
                   if (bms) bms = grow(bms, Int32Array);
                 }
-                pairs[n] = packed;
-                rs[n] = Math.min(255, r + rOff);
-                fatal[n] = o.fatal;
+                mcStamp[key] = mStamp;
+                mcSlot[key] = n;
+                pairs[n] = v + oLeft;
+                rs[n] = rr < 255 ? rr : 255;
+                if (anyFatal) fatal[n] = 0;
                 if (bms) bms[n] = bMask;
                 n++;
+              } else {
+                const os = outcome(val);
+                const bMask = bms ? backGroupMasks[r >>> 4] : 0;
+                for (let oi = 0; oi < os.length; oi++) {
+                  const o = os[oi];
+                  const key = (o.left << 1) | o.fatal;
+                  if (mcStamp[key] === mStamp) {
+                    const slot = mcSlot[key];
+                    if (bms) bms[slot] |= bMask;
+                    if (rr === realRoll) rs[slot] = rr;
+                    continue;
+                  }
+                  if (n === cap) {
+                    cap *= 2;
+                    const grow = (arr, Type) => { const out = new Type(cap); out.set(arr); return out; };
+                    pairs = grow(pairs, Int32Array);
+                    rs = grow(rs, Uint8Array);
+                    fatal = grow(fatal, Uint8Array);
+                    if (bms) bms = grow(bms, Int32Array);
+                  }
+                  if (o.fatal && !anyFatal) {
+                    fatal.fill(0, 0, n);
+                    anyFatal = true;
+                  }
+                  mcStamp[key] = mStamp;
+                  mcSlot[key] = n;
+                  pairs[n] = v + o.left;
+                  rs[n] = rr < 255 ? rr : 255;
+                  if (anyFatal) fatal[n] = o.fatal;
+                  if (bms) bms[n] = bMask;
+                  n++;
+                }
               }
             }
           }
         }
         table.set(g, pairs.slice(0, n));
         rolls.set(g, rs.slice(0, n));
-        lethal.set(g, fatal.slice(0, n));
+        lethal.set(g, anyFatal ? fatal.slice(0, n) : zeroBytes(n));
         if (backMasks) backMasks.set(g, bms.slice(0, n));
         if (hit.natureUnion) natureHpEntries += n;
       }
@@ -9024,6 +9057,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const siExtraVals = tExtraStat
       ? change.sourceStates.map((_, si) => [...new Set(membersOf(si).map(tup => tup[2 + tExtraIdx]))])
       : null;
+    const siExtraMask = siExtraVals
+      ? siExtraVals.map(evs => { let m = 0; for (let i = 0; i < evs.length; i++) m = maskOr(m, maskBit(evs[i])); return m; })
+      : null;
     const heldExtra = tExtraStat ? rec.ties[tExtraStat] : null;
     const extraByKey = tExtraStat && token !== null ? new Map() : null;
     // The table was read when the hit was, with the values and HPs its
@@ -9039,7 +9075,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const byKey = tied && token !== null ? new Map() : null;
     // Keys with the same list, tie mask, max HP and dimension value share the
     // HPs and tied values they keep.
-    const shared = tExtraStat || change.byKey || change.perKey ? null : new Map();
+    const shared = change.byKey || change.perKey ? null : new Map();
     let viaLo = 0xffffffff >>> 0;
     let viaHi = 1;
     if (viaLive) {
@@ -9165,7 +9201,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       return res;
     };
-    if (rec.chain instanceof KeyChain && rec.chain.groups && shared && !held && !change.allowDims && !change.allowGrid) {
+    if (rec.chain instanceof KeyChain && rec.chain.groups && shared && !held && !tExtraStat && !change.allowDims && !change.allowGrid) {
       const dim = change.dim;
       const dimArr = dim ? KEY_DIM[dim] : null;
       const preChainId = rec.chain.id;
@@ -9270,7 +9306,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       if (!dimAllowed(change, k)) continue;
       const gk = keyGroup(change, k);
-      const gKey = held ? tieMask(held, k) * (SPAN * SPAN) + gk : gk;
+      const heldExtraMask = heldExtra ? tieMask(heldExtra, k) : 0;
+      const gKey = heldExtra
+        ? (held ? `${tieMask(held, k)}|${heldExtraMask}|${gk}` : heldExtraMask * (SPAN * SPAN) + gk)
+        : (held ? tieMask(held, k) * (SPAN * SPAN) + gk : gk);
       let group = null;
       if (shared) {
         group = shared.get(hs);
@@ -9280,6 +9319,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (had) {
             next.set(k, had.list);
             if (byKey) byKey.set(k, had.vs);
+            if (extraByKey) extraByKey.set(k, had.extraVs);
           }
           continue;
         }
@@ -9296,11 +9336,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const v = res.pvx[j + 1];
             const si = res.pvx[j + 2];
             if (held && !tieHas(held, k, v)) continue;
-            const evs = siExtraVals[si];
-            if (heldExtra && !evs.some(ev => tieHas(heldExtra, k, ev))) continue;
+            if (heldExtra && !maskAnd(heldExtraMask, siExtraMask[si])) continue;
             if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
             if (vs) vs.add(v);
-            if (extraVs) for (const ev of evs) if (!heldExtra || tieHas(heldExtra, k, ev)) extraVs.add(ev);
+            if (extraVs) {
+              const evs = siExtraVals[si];
+              for (let ei = 0; ei < evs.length; ei++) {
+                const ev = evs[ei];
+                if (!heldExtra || maskHas(heldExtraMask, ev)) extraVs.add(ev);
+              }
+            }
             if (supported) supported[v] = 1;
             if (sourceOk) sourceOk[si] = 1;
             if (sourceTiedLo) {
@@ -9329,7 +9374,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (supported) for (let j = 0; j < res.via.length; j++) supported[res.via[j]] = 1;
       }
       const list = out.length ? out : null;
-      if (group) group.set(gKey, list ? { list, vs } : null);
+      if (group) group.set(gKey, list ? { list, vs, extraVs } : null);
       if (list) {
         next.set(k, list);
         if (byKey) byKey.set(k, vs);
@@ -11960,10 +12005,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const siExtraVals = tExtraStat
           ? change.sourceStates.map((_, si) => [...new Set(membersOf(si).map(tup => tup[2 + tExtraIdx]))])
           : null;
+        const siExtraMask = siExtraVals
+          ? siExtraVals.map(evs => { let m = 0; for (let i = 0; i < evs.length; i++) m = maskOr(m, maskBit(evs[i])); return m; })
+          : null;
         const heldExtra = tExtraStat ? rec.ties[tExtraStat] : null;
         const tied = tiedStat(rec, change);
         const held = tied ? rec.ties[tied] : null;
-        const shared = tExtraStat || change.byKey || change.perKey ? null : new Map();
+        const shared = change.byKey || change.perKey ? null : new Map();
         const done = new Map();
         const allowAt = new Map();
         const interMemo = new Map();
@@ -11990,7 +12038,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
           if (!dimAllowed(change, k)) continue;
           const gk = keyGroup(change, k);
-          const gKey = held ? tieMask(held, k) * (SPAN * SPAN) + gk : gk;
+          const heldExtraMask = heldExtra ? tieMask(heldExtra, k) : 0;
+          const gKey = heldExtra
+            ? (held ? `${tieMask(held, k)}|${heldExtraMask}|${gk}` : heldExtraMask * (SPAN * SPAN) + gk)
+            : (held ? tieMask(held, k) * (SPAN * SPAN) + gk : gk);
           let list = null;
           let group = null;
           if (shared) {
@@ -12071,7 +12122,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (tExtraStat && res.pvx) {
                 for (let j = 0; j < res.pvx.length; j += 3) {
                   if (held && !tieHas(held, k, res.pvx[j + 1])) continue;
-                  if (heldExtra && !siExtraVals[res.pvx[j + 2]].some(ev => tieHas(heldExtra, k, ev))) continue;
+                  if (heldExtra && !maskAnd(heldExtraMask, siExtraMask[res.pvx[j + 2]])) continue;
                   const h2 = res.pvx[j];
                   if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
                 }
@@ -12259,6 +12310,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const siExtraVals = tExtraStat
           ? change.sourceStates.map((_, si) => [...new Set(membersOf(si).map(tup => tup[2 + tExtraIdx]))])
           : null;
+        const siExtraMask = siExtraVals
+          ? siExtraVals.map(evs => { let m = 0; for (let i = 0; i < evs.length; i++) m = maskOr(m, maskBit(evs[i])); return m; })
+          : null;
         const extraFollows = tExtraStat !== null && tExtraStat === track;
         const heldExtra = tExtraStat && !extraFollows ? rec.ties[tExtraStat] : null;
         const extraByKey = tExtraStat && !extraFollows && token !== null ? new Map() : null;
@@ -12355,7 +12409,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // marks seen - an entry, a value, a source state - it marks on an
         // entry's first hit, so a key that shares another's answer would have
         // marked nothing more.
-        const shareable = !change.byKey && !(change.same && change.perKey) && !heldExtra && !extraByKey && !sameSeen && !enterOk;
+        const shareable = !change.byKey && !(change.same && change.perKey) && !sameSeen && !enterOk;
         const shared = shareable ? new Map() : null;
         const canGroupStep = aliveGroups !== null && pre instanceof KeyChain && pre.groups
           && shareable && !held && !tExtraStat && !change.allowDims && !change.allowGrid
@@ -12617,7 +12671,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (!allow) continue;
           }
           const gk = keyGroup(change, k);
-          const gKey = held ? tieMask(held, k) * (SPAN * SPAN) + gk : gk;
+          const heldExtraMask = heldExtra ? tieMask(heldExtra, k) : 0;
+          const gKey = heldExtra
+            ? (held ? `${tieMask(held, k)}|${heldExtraMask}|${gk}` : heldExtraMask * (SPAN * SPAN) + gk)
+            : (held ? tieMask(held, k) * (SPAN * SPAN) + gk : gk);
           let group = null;
           if (shared) {
             let byLater = shared.get(hs);
@@ -12629,6 +12686,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (had) {
                 prev.set(k, had.keep);
                 if (byKey) byKey.set(k, had.vs);
+                if (extraByKey) extraByKey.set(k, had.extraVs);
               }
               continue;
             }
@@ -12700,13 +12758,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 if (follows && !maskHas(mx, v)) continue;
                 let extraMask = 0;
                 if (tExtraStat) {
-                  const evs = siExtraVals[sis[j]];
+                  const sMask = siExtraMask[sis[j]];
                   if (extraFollows) {
-                    for (const ev of evs) if (maskHas(mx, ev)) extraMask = maskOr(extraMask, maskBit(ev));
+                    extraMask = maskAnd(mx, sMask);
                     if (!extraMask) continue;
                   } else {
-                    if (heldExtra && !evs.some(ev => tieHas(heldExtra, k, ev))) continue;
-                    if (extraVs) for (const ev of evs) if (!heldExtra || tieHas(heldExtra, k, ev)) extraVs.add(ev);
+                    if (heldExtra && !maskAnd(heldExtraMask, sMask)) continue;
+                    if (extraVs) {
+                      const evs = siExtraVals[sis[j]];
+                      for (let ei = 0; ei < evs.length; ei++) {
+                        const ev = evs[ei];
+                        if (!heldExtra || maskHas(heldExtraMask, ev)) extraVs.add(ev);
+                      }
+                    }
                   }
                 }
                 m = maskOr(m, follows ? maskBit(v) : extraFollows ? extraMask : mx);
@@ -12749,7 +12813,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (m) keep.set(h, m);
           }
           if (byHp) for (const x of later.keys()) if (x <= M + 1) byHp[x] = 0;
-          if (group) group.set(gKey, keep.size ? { keep, vs } : null);
+          if (group) group.set(gKey, keep.size ? { keep, vs, extraVs } : null);
           if (keep.size) {
             prev.set(k, keep);
             if (byKey) byKey.set(k, vs);
