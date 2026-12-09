@@ -282,6 +282,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     else delete process.env[`ENCOREABLE_VERIFY_${name.toUpperCase()}`];
   }
   const base = { id, view };
+  globalThis.__encoreableMeasure = { id, view };
   try {
     const { infer, channel, closed } = VIEWS[view];
     const { inputLog, replayed, same, asSaved, battleDate, usageFormat } = await battleOf(id, mimicDir);

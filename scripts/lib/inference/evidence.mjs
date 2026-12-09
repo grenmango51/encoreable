@@ -3923,21 +3923,55 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   let hiddenSafe = 0;
   let dryProof = false;
   let checkingHidden = 0;
+  // Scratch measurement (ENCOREABLE_HIDDEN_DEBUG): why a dry proof was dropped.
+  let dryDetail = null;
+  let measuringHit = null;
+  const failDry = (why) => {
+    if (HIDDEN_DEBUG) {
+      dryDetail = { why, at: new Error().stack?.split('\n').slice(2, 4).map(s => s.trim().replace(/^at /, '')).join(' < ') };
+    }
+    throw UNRESOLVED_DRY;
+  };
+  const moveprepLog = (obj) => {
+    if (!HIDDEN_DEBUG) return;
+    const ctx = globalThis.__encoreableMeasure;
+    const payload = { ...obj, case: ctx?.id ?? null, view: ctx?.view ?? null, turn: battle.turn };
+    let line = JSON.stringify(payload);
+    if (line.length > 5000 && payload.bearers) {
+      payload.bearers = payload.bearers.map(b => ({
+        pokemon: b.pokemon, species: b.species, kind: b.kind, held: b.held,
+        ids: (b.ids || []).slice(0, 8).map(i => ({ id: i.id, b: i.b, held: i.held, events: (i.events || []).slice(0, 4) })),
+      }));
+      line = JSON.stringify(payload);
+    }
+    process.stderr.write(`[moveprep] ${line}\n`);
+  };
   const taint = () => {
-    if (dryProof || checkingHidden) throw UNRESOLVED_DRY;
+    if (dryProof || checkingHidden) {
+      if (HIDDEN_DEBUG) {
+        const at = new Error().stack?.split('\n').slice(2, 4).map(s => s.trim().replace(/^at /, '')).join(' < ');
+        if (!dryDetail) dryDetail = { why: 'taint', at };
+        else if (!dryDetail.at) dryDetail.at = at;
+      }
+      throw UNRESOLVED_DRY;
+    }
     hiddenTaint = true;
   };
   const independent = (read, fallback) => {
     if (!hiddenSlots.length || dryProof) return read();
     dryProof = true;
+    const priorDetail = dryDetail;
+    dryDetail = null;
     try {
       return read();
     } catch (error) {
       if (error !== UNRESOLVED_DRY) throw error;
       count('proofs set aside because a dry answer depended on unshown equipment');
+      if (HIDDEN_DEBUG) moveprepLog({ kind: 'dry', hit: measuringHit, ...(dryDetail || { why: 'unmarked' }) });
       return fallback;
     } finally {
       dryProof = false;
+      dryDetail = priorDetail;
     }
   };
   const memo = (key, make) => {
@@ -4823,6 +4857,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const seen = new Map([...looked].map(([p, n]) => [p, new Set(n)]));
     const tried = new Set();
     let alike = true;
+    let dryWhy = 'unshown equipment';
+    let dryBear = null;
+    let dryChose = null;
     for (let round = 0; alike; round++) {
       const bear = [];
       let blocked = false;
@@ -4838,7 +4875,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       if (!bear.length) return;
       const combos = product(bear.map(b => b.ids));
-      if (blocked || !combos || round >= 4) { alike = false; break; }
+      if (blocked || !combos || round >= 4) {
+        dryWhy = blocked ? 'stateful handler' : !combos ? 'too many assignments' : 'round cap';
+        dryBear = bear;
+        alike = false;
+        break;
+      }
       const fresh = combos.filter(c => !tried.has(bear.map((b, k) => `${b.slot.rec.id}|${b.slot.kind}|${c[k]}`).join('/')));
       if (!fresh.length) {
         count('dry questions an unshown item or ability was asked on and answered alike');
@@ -4848,12 +4890,29 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         tried.add(bear.map((b, k) => `${b.slot.rec.id}|${b.slot.kind}|${c[k]}`).join('/'));
         const res = again(bear.map((b, k) => [b.slot, c[k]]));
         for (const [p, n] of res.looked) { let s0 = seen.get(p); if (!s0) seen.set(p, s0 = new Set()); for (const x of n) s0.add(x); }
-        if (!res.same) { alike = false; break; }
+        if (!res.same) {
+          dryWhy = 'answered otherwise';
+          dryBear = bear;
+          dryChose = c;
+          alike = false;
+          break;
+        }
       }
     }
     count('dry questions an unshown item or ability was asked on and answered otherwise');
     if (HIDDEN_DEBUG) {
       process.stderr.write(`[hidden] unresolved dry answer at ${String(new Error().stack).split('\n').slice(3, 7).map(x => x.trim().replace(/^at /, '')).join(' < ')}\n`);
+      dryDetail = {
+        why: dryWhy,
+        bearers: (dryBear || []).map((b, i) => ({
+          pokemon: b.slot.rec.id,
+          species: b.slot.rec.pokemon?.species?.name || b.slot.rec.name,
+          kind: b.slot.kind,
+          ids: b.ids.filter(Boolean).slice(0, 16),
+          chose: dryChose ? (dryChose[i] || '') : null,
+          events: [...(seen.get(b.slot.rec.pokemon) || [])].slice(0, 8),
+        })),
+      };
     }
     taint();
   }
@@ -5378,6 +5437,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const T = byPokemon.get(target);
     const ord = prepared?.ord ?? hitOrdinal++;
     const hit = { S, T, source, target, move, clone, crit, real, items, getDamage, draws, ord, supported: false, hitData: carriedHitData(move, target) };
+    const _measPrev = measuringHit;
+    if (HIDDEN_DEBUG) measuringHit = {
+      move: clone?.name || null, moveId: clone?.id || null,
+      source: S?.id || null, target: T?.id || null,
+      sourceSpecies: S?.pokemon?.species?.name || null, targetSpecies: T?.pokemon?.species?.name || null,
+    };
+    try {
     clone.willCrit = crit;
     if (!T.chain) initChain(T);
     const what = `${named(S)}'s ${clone.name} hit ${named(T)}`;
@@ -5738,6 +5804,63 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (hit.back) note(what, 'its power was read off a Pokemon in the back of the party, whose place there the replay does not show, so it was not used');
     if (!hit.supported) return hit;
 
+    const readiedReport = (kind, looked) => {
+      const spread = clone.target === 'allAdjacentFoes' || clone.target === 'allAdjacent' || clone.target === 'all';
+      let hitsWhy = 'one';
+      if (!prepLooked) hitsWhy = 'no-prep';
+      else if (prepLooked.hits !== 1) {
+        const why = [];
+        if (clone.multihit) why.push('multihit');
+        if (spread) why.push('spread');
+        if ((clone.hit || 1) > 1 && !clone.multihit) why.push('extra-strike');
+        if (!why.length) why.push('repeated-damage');
+        hitsWhy = why.join('+');
+      }
+      const fails = [];
+      if (!natureHits) fails.push('natureHits');
+      if (blockedBySub) fails.push('sub');
+      if (!prepLooked?.start) fails.push(prepLooked ? 'no-start' : 'no-prep');
+      if (!prepLooked || prepLooked.hits !== 1) fails.push('hits');
+      const bearers = [];
+      for (const slot of liveSlots()) {
+        const names = [...(looked.get(slot.rec.pokemon) || [])];
+        const held = toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability);
+        const seenId = new Set();
+        const ids = [];
+        for (const id of [...slot.ids, held]) {
+          if (!id || seenId.has(id)) continue;
+          seenId.add(id);
+          const b = bearing(slot, id, looked);
+          if (!b) continue;
+          const info = infoOf(slot.kind, id);
+          const events = [];
+          for (const n of names) {
+            if (events.length >= 8) break;
+            if (n === `#${slot.kind}:${id}` || n === `#${slot.kind}:*`) { events.push(n); continue; }
+            const fn = resolveCallback(slot.rec.pokemon, info.effect, n);
+            if (fn != null || info.conds.some(c => c?.[n] != null)) events.push(n);
+          }
+          ids.push({ id, b, held: id === held, events });
+        }
+        if (!ids.length) continue;
+        bearers.push({
+          pokemon: slot.rec.id, species: slot.rec.pokemon?.species?.name || slot.rec.name,
+          kind: slot.kind, held, nIds: slot.ids.length, ids: ids.slice(0, 16),
+        });
+      }
+      return {
+        kind, natureHits: !!natureHits, blockedBySub: !!blockedBySub,
+        unresolvedNature: hit.unresolvedNature || [],
+        move: clone.name, moveId: clone.id, targetType: clone.target || null,
+        multihit: clone.multihit || null, hitNum: clone.hit || null, smartTarget: !!clone.smartTarget,
+        source: S.id, target: T.id,
+        sourceSpecies: S.pokemon?.species?.name || S.name, targetSpecies: T.pokemon?.species?.name || T.name,
+        prep: prepLooked ? { start: !!prepLooked.start, hits: prepLooked.hits, spreads: prepLooked.spreads } : null,
+        hitsWhy, fails, bearers,
+        altBears: bearers.some(b => b.ids.some(i => !i.held)),
+      };
+    };
+
     // An item or ability the log never showed, on a Pokemon on the field: the
     // hit is read under each that could have changed it (`hiddenAlternatives`),
     // every row the union of theirs.
@@ -5751,6 +5874,31 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!hitPrep && [...hiddenSlots, ...liveSlots()].some(slot => slot.rec.pokemon === source || slot.rec.pokemon === target)) {
         hit.supported = false;
         count('hits readied outside a move used, with an unshown item or ability in them');
+        if (HIDDEN_DEBUG) {
+          const seen = new Set();
+          const slots = [];
+          for (const slot of [...hiddenSlots, ...liveSlots()]) {
+            if (slot.rec.pokemon !== source && slot.rec.pokemon !== target) continue;
+            const key = `${slot.rec.id}|${slot.kind}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            slots.push({
+              pokemon: slot.rec.id,
+              species: slot.rec.pokemon?.species?.name || slot.rec.name,
+              kind: slot.kind,
+              active: !!(slot.rec.pokemon.isActive && !slot.rec.pokemon.fainted),
+              ids: slot.ids.slice(0, 16),
+            });
+          }
+          moveprepLog({
+            kind: 'outside', natureHits: !!natureHits, blockedBySub: !!blockedBySub,
+            move: clone.name, moveId: clone.id, targetType: clone.target || null,
+            multihit: clone.multihit || null, hitNum: clone.hit || null,
+            source: S.id, target: T.id,
+            sourceSpecies: S.pokemon?.species?.name || S.name, targetSpecies: T.pokemon?.species?.name || T.name,
+            slots,
+          });
+        }
         note(what, 'its move was readied where no item or ability it could have bore on was recorded, so it was not used');
         return hit;
       }
@@ -5764,6 +5912,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hit.supported = false;
         if (natureHits && !blockedBySub && prepLooked?.start && prepLooked.hits === 1) {
           hit.preparation = prepLooked;
+          if (HIDDEN_DEBUG) moveprepLog(readiedReport('exact', readied));
           return hit;
         }
         count(`hits an unshown ${preparedBy.kind} could have readied otherwise`);
@@ -5773,6 +5922,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             .filter(id => id && bearing(preparedBy, id, readied))
             .map(id => `${id}(${names.filter(n => infoOf(preparedBy.kind, id).effect[n] != null).join(',')})`);
           process.stderr.write(`[readied] ${hit.clone?.name} ${preparedBy.rec.id} ${preparedBy.kind}: ${by.join(' ')}\n`);
+          moveprepLog(readiedReport('setaside', readied));
         }
         note(what, 'an item or ability the log never showed could have readied the move otherwise, so it was not used');
         return hit;
@@ -6707,6 +6857,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hit.classInfo = null;
     hit.rowAt = (a, d, hp, h, si) => rows.get(rowKey(a, d, hp, h, si)) || null;
     return hit;
+    } finally {
+      measuringHit = _measPrev;
+    }
   }
 
   // ------------------------------------------------------ HP transitions
@@ -6871,7 +7024,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       undo.push(override(battle.prng, 'random', function (from, to) {
         if (!rolling) return random.call(this, from, to);
         const die = expectedDice[draw++];
-        if (!die || die.from !== (from ?? -1) || die.to !== (to ?? -1)) throw UNRESOLVED_DRY;
+        if (!die || die.from !== (from ?? -1) || die.to !== (to ?? -1)) failDry('prep dice mismatch');
         return die.value;
       }));
       // A prefix that reads a stat may have been prepared differently for
@@ -6883,7 +7036,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         for (const method of rec?.kn.known ? [] : ['calculateStat', 'getStat']) {
           const fn = p[method];
           undo.push(override(p, method, function (...args) {
-            if (reading === 'preparation' || reading === 'Damage' || (calculating && p !== source && p !== target)) throw UNRESOLVED_DRY;
+            if (reading === 'preparation' || reading === 'Damage' || (calculating && p !== source && p !== target)) failDry('prep stat read');
             return fn.apply(this, args);
           }));
         }
@@ -6900,12 +7053,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 // This read is the core hit loop's test for a living target.
                 const frames = new Error().stack?.split('\n');
                 if (reading !== 'preparation' || key !== 'hp'
-                  || !frames?.[3]?.includes('Array.every') || !frames[4]?.includes('hitStepMoveHitLoop')) throw UNRESOLVED_DRY;
+                  || !frames?.[3]?.includes('Array.every') || !frames[4]?.includes('hitStepMoveHitLoop')) failDry('prep hp read');
               }
               return value;
             },
             set(v) {
-              if (reading === 'preparation' && !ownReads && v !== value) throw UNRESOLVED_DRY;
+              if (reading === 'preparation' && !ownReads && v !== value) failDry('prep hp write');
               value = v;
             },
           });
@@ -6915,7 +7068,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const getDamage = actions.getDamage;
       undo.push(override(actions, 'getDamage', function (s, t, move, suppress) {
         if (!rolling) return getDamage.call(this, s, t, move, suppress);
-        if (branch || s !== source || t !== target || move.id !== original.clone.id) throw UNRESOLVED_DRY;
+        if (branch || s !== source || t !== target || move.id !== original.clone.id) failDry('prep damage target');
         reading = null;
         const clone = cloneMove(move);
         const items = snapItems([s, t]);
@@ -6926,7 +7079,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const draws = expectedDice.slice(from, draw);
         if (typeof raw !== 'number' || crit !== original.crit
           || draws.filter(d => d.chance).length > 1
-          || draws.some(d => d.chance ? d.chanceNum !== 1 : d.from !== ROLLS || d.to !== -1)) throw UNRESOLVED_DRY;
+          || draws.some(d => d.chance ? d.chanceNum !== 1 : d.from !== ROLLS || d.to !== -1)) failDry('prep roll shape');
         branch = { clone, items, hpBefore, raw, crit, draws, move };
         return raw;
       }));
@@ -6935,7 +7088,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!rolling) return spreadDamage.call(this, amounts, targets, s, effect, ...rest);
         if (!branch || s !== source || targets?.filter(Boolean).length !== 1 || !targets.includes(target)
           || amounts[targets.indexOf(target)] !== branch.raw || draw !== expectedDice.length
-          || (!assign.length && !sameLines(shownLines(battle.log.slice(prep.logAt)), realLines))) throw UNRESOLVED_DRY;
+          || (!assign.length && !sameLines(shownLines(battle.log.slice(prep.logAt)), realLines))) failDry('prep spread shape');
         rolling = false;
         const handlers = battle.findEventHandlers(target, 'Damage', source);
         const hasEvent = !!handlers.length || effect.onDamage !== undefined;
@@ -6951,8 +7104,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           altCtx.preparedEvent = (M, h, x) => {
             const key = `${M}|${h}|${x}`;
             if (!events.has(key)) {
-              if (events.size >= 8192) throw UNRESOLVED_DRY;
-              const noDice = override(battle.prng, 'random', () => { throw UNRESOLVED_DRY; });
+              if (events.size >= 8192) failDry('prep event cap');
+              const noDice = override(battle.prng, 'random', () => { failDry('prep event dice'); });
               try {
                 events.set(key, [damageEventShared(prepared, altCtx, T, M, h, x, false)]);
               } finally {
@@ -6968,17 +7121,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           result = true;
           throw end;
         }
-        if (!hasEvent && shown?.length) throw UNRESOLVED_DRY;
+        if (!hasEvent && shown?.length) failDry('prep lines without handler');
         const hit = analyseHit(source, target, branch.move, branch.clone, branch.crit, branch.raw,
           branch.items, original.getDamage, branch.draws, branch.hpBefore, false, prepared);
-        if (!hit.supported || hit.backSets) throw UNRESOLVED_DRY;
+        if (!hit.supported || hit.backSets) failDry('prep hit unsupported');
         result = { hit, change: moveChange(T, hit, branch.raw, altCtx) };
         throw end;
       }));
       try {
         count('hidden move preparation replays');
         prep.run();
-        throw UNRESOLVED_DRY;
+        failDry('prep did not reach spread');
       } catch (error) {
         if (error !== end) throw error;
         return result;
@@ -8460,6 +8613,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (src && src.moveHits?.move !== effect) src.moveHits = { move: effect, all: [] };
         const hitsOn = src ? src.moveHits.all.filter(x => x.victim === rec).length + 1 : 1;
         const unread = band('down', `${effect.name} hit ${named(rec)}`);
+        const _measPrev = measuringHit;
+        if (HIDDEN_DEBUG && hit) measuringHit = {
+          move: hit.clone?.name || effect?.name || null, moveId: hit.clone?.id || effect?.id || null,
+          source: hit.S?.id || null, target: hit.T?.id || rec.id,
+          sourceSpecies: hit.S?.pokemon?.species?.name || null, targetSpecies: hit.T?.pokemon?.species?.name || rec.pokemon?.species?.name || null,
+        };
+        try {
         change = independent(() => {
           if (hit?.preparation && !hit.cutoff) {
             const prepared = preparedMoveChange(rec, hit, { ...ctx, effect });
@@ -8482,6 +8642,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             return preparedMoveChange(rec, { ...hit, preparation: hit.prepAt }, hitCtx);
           }
         }, null);
+        } finally {
+          measuringHit = _measPrev;
+        }
         if (hitKeys && change) change.hitReading = hitReading(hit);
         change ||= unread;
         change.hitsOn = hitsOn;
@@ -9840,7 +10003,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const assigned = hiddenInForce.filter(h => h.p === entered.holder);
       const asked = assigned.findLast(h => h.key === 'ability');
       if ((asked && toID(entered.forme.ability) !== toID(asked.was))
-        || assigned.some(h => frame.effect?.effectType === (h.key === 'item' ? 'Item' : 'Ability') && h.id !== frame.effect.id)) taint();
+        || assigned.some(h => frame.effect?.effectType === (h.key === 'item' ? 'Item' : 'Ability') && h.id !== frame.effect.id)) {
+        if (HIDDEN_DEBUG) dryDetail = { why: 'rerun entered under another ability', ability: asked?.id || null, effect: frame.effect?.id || null };
+        taint();
+      }
       restoreForme(entered.holder, asked ? { ...entered.forme, ability: asked.id } : entered.forme);
     }
     if (entered.stateSnap) putBack(entered.stateSnap);
