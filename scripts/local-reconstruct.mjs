@@ -512,14 +512,25 @@ async function runOne({
   const dex = Dex.forFormat(source.formatid);
   const snapshot = readOffLog.some(Boolean) && gradeRevealed
     && closedUsageFor(source.formatid, source.battleDate, source.usageFormat);
+  const realOf = (side, index, species) => {
+    const read = inferenceSource.sets[side][index];
+    const recorded = truthSets[side]?.[index];
+    return snapshot && recorded && sameSpecies(recorded.species, read.species) ? recorded
+      : truthSets[side]?.find(s => toID(s.species || s.name).startsWith(toID(species))
+        || toID(species).startsWith(toID(s.species || s.name)));
+  };
+  // A side with any real set outside the usage cut has its real team outside
+  // the world the cut searches: a teammate's spread lost through a link to it
+  // is outside the cut as well (as `npm run score` grades it).
+  const sideOutsideCut = side => !!snapshot && (inferenceSource.sets[side] || []).some((read, index) => {
+    const real = realOf(side, index, read.species);
+    return real && outsideUsageFields(snapshot, dex, read, real).length;
+  });
   const gradeSpread = (p, contains) => {
     const side = Number(p.side[1]) - 1;
     const index = Number(p.id.split(':')[1]);
     const read = inferenceSource.sets[side][index];
-    const recorded = truthSets[side]?.[index];
-    const real = snapshot && recorded && sameSpecies(recorded.species, read.species) ? recorded
-      : truthSets[side]?.find(s => toID(s.species || s.name).startsWith(toID(p.species))
-        || toID(p.species).startsWith(toID(s.species || s.name)));
+    const real = realOf(side, index, p.species);
     if (!real) return '';
     spreadTruth = true;
     const kept = contains(real.evs, real.nature);
@@ -529,6 +540,10 @@ async function runOne({
       return `  (real set outside usage cut on ${excluded.join(' and ')}${kept ? '' : ', spread excluded'})`;
     }
     if (kept) return '  (real spread survives)';
+    if (sideOutsideCut(side)) {
+      outsideCut.add(p.id);
+      return '  (spread excluded with a teammate\'s real set outside the usage cut)';
+    }
     truthKept = false;
     removed.push(`${p.side} ${p.species}`);
     return '  REAL SPREAD ELIMINATED';
