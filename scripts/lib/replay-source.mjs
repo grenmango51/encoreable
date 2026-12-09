@@ -546,7 +546,7 @@ const priorityTables = new WeakMap();
 
 /**
  * For each move, the priorities the simulator returns under every ability the
- * species can have and every world its hooks read. No battle is built when
+ * species can have and every world its hooks read, and which one in each (`at`). No battle is built when
  * nothing in that set has `onModifyPriority`: the printed priority is the answer.
  * The table is kept per dex and species; a later call measures only moves it lacks.
  */
@@ -572,6 +572,7 @@ function standInPriorities(dex, species, formatid, moves) {
   try {
     for (const move of pending) {
       const hits = new Map();
+      const at = new Map();
       for (const ability of abilities) {
         pokemon.ability = ability.id;
         pokemon.abilityState = battle.initEffectState({ id: ability.id, target: pokemon });
@@ -579,9 +580,10 @@ function standInPriorities(dex, species, formatid, moves) {
           applyHookWorld(battle, pokemon, world);
           const priority = readHookPriority(battle, pokemon, move);
           hits.set(priority, (hits.get(priority) || 0) + 1);
+          at.set([ability.id, world.terrain, world.ground, world.hp, world.weather].join('|'), priority);
         }
       }
-      table.set(move.id, { prios: [...hits.keys()], hits });
+      table.set(move.id, { prios: [...hits.keys()], hits, at });
     }
   } finally {
     battle.destroy();
@@ -591,21 +593,24 @@ function standInPriorities(dex, species, formatid, moves) {
 
 /**
  * At most `count` stand-ins for choices that never ran. The priority-0 one
- * comes first when no move already shown reaches priority 0. Then one move
+ * comes first unless a move already shown takes priority 0 in every world
+ * (an ability and the facts its hooks read). Then one move
  * per other priority the species can choose at, highest first and then the
  * lowest, so a Pokemon shown unable to move before or after a move of another
  * priority can still be rebuilt.
  *
  * `shown` moves are skipped, and every priority the simulator gives them is
- * already covered, so a bracket the log already played does not take a slot
- * and the next bracket fills it. The walk continues until `count` slots are
- * filled or no uncovered bracket remains.
+ * already covered in the worlds where they take it, so a bracket the log
+ * already played does not take a slot and the next bracket fills it. A
+ * bracket a shown move takes only in some worlds is still open in the rest:
+ * Grassy Glide shown leaves priority 0 open in Grassy Terrain. The walk
+ * continues until `count` slots are filled or no uncovered bracket remains.
  *
  * A priority an `onModifyPriority` hook adds (the ability's, or the move's)
  * is asked of a real battle, under the HP, terrain, weather and grounding
  * that hook reads, for each ability the species or a forme of it can have.
  * It takes a slot when it outranks the lowest bracket still uncovered. The
- * move that reaches it in the most of those worlds is kept, a damaging one
+ * move that reaches it in the most worlds still open is kept, a damaging one
  * aimed at one Pokemon ahead of a status move when they tie. A hook that only
  * changes a move these filters reject adds nothing: the move stays out.
  * One that can disable itself may: the priority-0 one stays to choose.
@@ -616,10 +621,24 @@ function standInMoves(dex, species, count, formatid, shown = []) {
   const pool = standInPool(dex, species);
   const shownMoves = shown.map(name => dex.moves.get(name)).filter(move => move.exists);
   const table = standInPriorities(dex, species, formatid, [...pool, ...shownMoves]);
-  const covered = new Set();
-  for (const move of shownMoves) {
-    for (const priority of table.get(move.id)?.prios || [move.priority]) covered.add(priority);
-  }
+  // A bracket is covered in a world when a held move takes that priority there.
+  const worlds = [...new Set([...table.values()].flatMap(info => (info.at ? [...info.at.keys()] : [])))];
+  if (!worlds.length) worlds.push('');
+  const reach = (move, priority) => {
+    const info = table.get(move.id);
+    const prios = info?.prios || [move.priority];
+    if (!info?.at) return prios.includes(priority) ? worlds : [];
+    return worlds.filter(w => (info.at.has(w) ? info.at.get(w) === priority : prios.includes(priority)));
+  };
+  const covered = new Map();
+  const cover = (move) => {
+    for (const priority of table.get(move.id)?.prios || [move.priority]) {
+      if (!covered.has(priority)) covered.set(priority, new Set());
+      for (const w of reach(move, priority)) covered.get(priority).add(w);
+    }
+  };
+  const opens = (move, priority) => reach(move, priority).filter(w => !covered.get(priority)?.has(w)).length;
+  for (const move of shownMoves) cover(move);
   const out = [];
   const picked = new Set();
   const add = (name) => {
@@ -629,16 +648,16 @@ function standInMoves(dex, species, count, formatid, shown = []) {
     if (!move.exists) return false;
     out.push(move.name);
     picked.add(id);
-    for (const priority of table.get(id)?.prios || [move.priority]) covered.add(priority);
+    cover(move);
     return true;
   };
-  if (!covered.has(0)) add(standInMove(dex, species));
+  if (worlds.some(w => !covered.get(0)?.has(w))) add(standInMove(dex, species));
   while (out.length < count) {
     let best = null;
     for (const move of pool) {
       if (shownIds.has(move.id) || picked.has(move.id)) continue;
       for (const priority of table.get(move.id)?.prios || [move.priority]) {
-        if (priority === 0 || covered.has(priority)) continue;
+        if (priority === 0 || !opens(move, priority)) continue;
         if (best === null || priorityRank(priority) > priorityRank(best)) best = priority;
       }
     }
@@ -647,12 +666,11 @@ function standInMoves(dex, species, count, formatid, shown = []) {
     let score = null;
     for (const move of pool) {
       if (shownIds.has(move.id) || picked.has(move.id)) continue;
-      const info = table.get(move.id);
-      const prios = info?.prios || [move.priority];
-      if (!prios.includes(best)) continue;
-      const hits = info?.hits.get(best) || 0;
-      const next = [hits, damagingStandIn(move) ? 1 : 0];
-      if (!pick || next[0] > score[0] || (next[0] === score[0] && next[1] > score[1])) {
+      const open = opens(move, best);
+      if (!open) continue;
+      const next = [open, table.get(move.id)?.hits.get(best) || 0, damagingStandIn(move) ? 1 : 0];
+      const k = pick ? next.findIndex((v, j) => v !== score[j]) : -1;
+      if (!pick || (k >= 0 && next[k] > score[k])) {
         pick = move;
         score = next;
       }

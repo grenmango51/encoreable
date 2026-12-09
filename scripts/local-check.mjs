@@ -898,9 +898,11 @@ function checkPriorityStandIns(dex, formatid) {
   assert.equal(withBeatUp.moves.length, 4);
   assert.ok(!withBeatUp.boxes.standIns.includes('Beat Up'));
   assert.ok(withBeatUp.boxes.standIns.some(move => readPriority('Whimsicott', 'Prankster', move) === 1));
+  // Charm is priority 0 only without Prankster: a Prankster Whimsicott that
+  // showed it still needs a priority-0 choice.
   const withCharm = sheet('Whimsicott', 'Charm');
-  assert.ok(!withCharm.boxes.standIns.some(move => dex.moves.get(move).priority === 0));
-  console.log('PASS: a Prankster status move fills a closed slot between priority 0 and Fake Out.');
+  assert.equal(withCharm.boxes.standIns[0], 'Beat Up');
+  console.log('PASS: a Prankster status move fills a closed slot between priority 0 and Fake Out, and covers priority 0 only where it has it.');
 
   const rilla = sheet('Rillaboom');
   assert.ok(rilla.moves.includes('Fake Out') && rilla.moves.includes('Endure'));
@@ -908,6 +910,8 @@ function checkPriorityStandIns(dex, formatid) {
     && readPriority('Rillaboom', 'Overgrow', move, (battle, pokemon) => { battle.field.terrain = 'grassyterrain'; }) === 1);
   assert.equal(shifting.length, 1);
   assert.ok(!rilla.moves.includes('Focus Punch'));
+  // Grassy Glide shown leaves priority 0 open in Grassy Terrain.
+  assert.deepEqual(sheet('Rillaboom', 'Grassy Glide').boxes.standIns, ['Assurance', 'Endure', 'Fake Out']);
   const talon = sheet('Talonflame');
   assert.deepEqual(talon.moves, ['Blaze Kick', 'Endure', 'Upper Hand', 'Feint']);
   const grim = sheet('Grimmsnarl');
