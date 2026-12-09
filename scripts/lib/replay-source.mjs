@@ -340,9 +340,9 @@ function standInMove(dex, species) {
  * At most `count` stand-ins for choices that never ran: the priority-0 one
  * first, then one for each other priority the species can choose at, highest
  * first and then the lowest, so a Pokemon shown unable to move before or after
- * a move of another priority can still be rebuilt. Each is aimed at one
- * Pokemon or itself and bound to nothing the priority-0 one avoids, a damaging
- * one where its priority has one. One that can disable itself may: the
+ * a move of another priority can still be rebuilt. Each draws no target and
+ * is bound to nothing the priority-0 one avoids, a damaging one aimed at one
+ * Pokemon where its priority has one. One that can disable itself may: the
  * priority-0 one stays to choose.
  */
 function standInMoves(dex, species, count) {
@@ -352,7 +352,7 @@ function standInMoves(dex, species, count) {
     if (out.length >= count) break;
     const pool = [...(dex.species.getMovePool(id) || [])].sort();
     const valid = pool.map(m => dex.moves.get(m)).filter(m => m.exists && !m.isNonstandard && m.priority !== 0
-      && ['normal', 'self'].includes(m.target) && !m.selfSwitch
+      && !['randomNormal', 'scripted'].includes(m.target) && !m.selfSwitch
       && !['sound', 'heal', 'charge', 'recharge', 'gravity'].some(f => m.flags[f]));
     if (!valid.length) continue;
     const damaging = m => m.category !== 'Status' && m.target === 'normal';
