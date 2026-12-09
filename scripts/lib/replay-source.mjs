@@ -514,16 +514,16 @@ function applyHookWorld(battle, pokemon, world) {
  * format asks for it; otherwise the Pokemon is placed active, which is the
  * gate the simulator uses. Fillers have no priority hook and no entry effect.
  */
-function priorityProbe(formatid, species) {
+function priorityProbe(formatid, species, foeMoves = ['Splash']) {
   const fillers = ['Snorlax', 'Magikarp', 'Caterpie', 'Wobbuffet']
     .filter(name => toID(name) !== species.id).slice(0, 3);
-  const member = (name, ability) => ({ name, species: name, ability, moves: ['Splash'], level: 50 });
+  const member = (name, ability, moves = ['Splash']) => ({ name, species: name, ability, moves, level: 50 });
   const own = Object.values(species.abilities || {})[0] || 'Illuminate';
-  const pack = (name, ability) => Teams.pack([member(name, ability), ...fillers.map(name => member(name, 'Illuminate'))]);
+  const pack = (lead) => Teams.pack([lead, ...fillers.map(name => member(name, 'Illuminate'))]);
   const battle = new Battle({
     formatid,
-    p1: { name: 'P1', team: pack(species.name, own) },
-    p2: { name: 'P2', team: pack('Snorlax', 'Immunity') },
+    p1: { name: 'P1', team: pack(member(species.name, own)) },
+    p2: { name: 'P2', team: pack(member('Snorlax', 'Immunity', foeMoves)) },
   });
   try {
     if (battle.requestState === 'teampreview') {
@@ -631,6 +631,37 @@ function refusedStandIn(dex, species, formatid, effect, shown) {
   } finally {
     battle.destroy();
   }
+}
+
+const holderMoveTests = new Map();
+
+/**
+ * Whether the condition `effect` (as a `cant` line prints it), started on a
+ * foe, refused `move` only because that foe knows the move too. The simulator
+ * decides: the foe takes the condition once with the move and once without,
+ * and `BeforeMove` is run for the move against it.
+ */
+function refusalNeedsHolderMove(dex, formatid, effect, moveName) {
+  const condition = dex.conditions.get(effect.replace(/^move: /, ''));
+  const move = dex.moves.get(moveName);
+  if (!condition?.exists || !move.exists) return false;
+  const key = `${formatid}|${effect}|${move.id}`;
+  if (holderMoveTests.has(key)) return holderMoveTests.get(key);
+  const refused = (foeMoves) => {
+    const { battle, pokemon } = priorityProbe(formatid, dex.species.get('Wobbuffet'), foeMoves);
+    try {
+      const holder = battle.p2.active[0];
+      if (!holder || !holder.addVolatile(condition.id, holder)) return false;
+      const logged = battle.log.length;
+      const went = battle.runEvent('BeforeMove', pokemon, holder, battle.dex.getActiveMove(move));
+      return went === false && battle.log.slice(logged).includes(`|cant|${pokemon}|${effect}|${move.name}`);
+    } finally {
+      battle.destroy();
+    }
+  };
+  const needs = refused(['Splash', move.name]) && !refused(['Splash']);
+  holderMoveTests.set(key, needs);
+  return needs;
 }
 
 /**
@@ -1042,6 +1073,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       .some(sp => Object.values(sp.abilities || {}).some(a => toID(a) === toID(ability)));
   };
 
+  // The `move:` conditions each field slot's Pokemon started, and on whom.
+  const startedAt = new Map();
+  const slotOf = ident => /^(p\d[a-d]?):/.exec(String(ident || ''))?.[1] || null;
+
   let lastMover = null;
   let trick = null;
   let transit = null;
@@ -1094,7 +1129,21 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (kind === 'cant' && p[4]) {
       if (/^ability: /.test(p[3] || '')) nameAbility(abilityOf(sKey), p[3].slice(9));
       else addMove(movesetOf(sKey), p[4]);
+      // `|cant|X|move: Imprison|Move`: a condition one foe started refused X's
+      // move, and the simulator says it does so only when that foe knows it.
+      const side = slotOf(p[2])?.slice(0, 2);
+      const holders = [...startedAt].filter(([slot, started]) => slot.slice(0, 2) !== side && started.has(p[3]));
+      if (/^move: /.test(p[3] || '') && holders.length === 1
+        && refusalNeedsHolderMove(dex, formatid, p[3], p[4])) {
+        addMove(movesetOf(holders[0][1].get(p[3])), p[4]);
+      }
     }
+    if (['switch', 'drag', 'replace', 'faint'].includes(kind)) startedAt.delete(slotOf(p[2]));
+    if (kind === '-start' && /^move: /.test(p[3] || '') && sKey && slotOf(p[2])) {
+      if (!startedAt.has(slotOf(p[2]))) startedAt.set(slotOf(p[2]), new Map());
+      startedAt.get(slotOf(p[2])).set(p[3], sKey);
+    }
+    if (kind === '-end' && /^move: /.test(p[3] || '')) startedAt.get(slotOf(p[2]))?.delete(p[3]);
     // `|cant|X|move: Throat Chop` - a condition refused X's choice without
     // naming it: the choice was one of the moves that condition refuses.
     if (kind === 'cant' && !p[4] && /^move: /.test(p[3] || '')) {
