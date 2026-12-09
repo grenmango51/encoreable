@@ -271,7 +271,11 @@ function closedMissed(lines, side, team, i, read, dex, asRead = read) {
 // of their switch (`ENCOREABLE_VERIFY_<NAME>`): those read when they are asked.
 const VERIFIABLE = ['hidden', 'probes'];
 
-const realRemoved = p => !!p.misread?.length || (!p.kept && !p.outsideUsageCut?.length);
+// A closed view infers one side. When any of its real sets is outside the
+// usage cut, its real team is outside the world the cut searches, so a spread
+// lost through a link to that set (a Speed order against an Iron Ball) is
+// outside the cut as well; it is counted apart (`teammateOutsideCut`).
+const realRemoved = p => !!p.misread?.length || (!p.kept && !p.outsideUsageCut?.length && !p.teammateOutsideCut);
 
 async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [] } = {}) {
   const started = Date.now();
@@ -386,6 +390,8 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
         miscounted: miscount(p, `${id} ${view} ${p.id}`, natures),
       });
     }
+    const teamOutsideCut = pokemon.some(p => p.outsideUsageCut?.length);
+    if (teamOutsideCut) for (const p of pokemon) if (!p.outsideUsageCut?.length) p.teammateOutsideCut = true;
     // Every Pokemon of an inferred side is graded, once: one the inference left
     // out, or called known, would hide what it removed.
     const expected = truth.flatMap((team, s) => (known[s] ? [] : team.map((_, i) => `p${s + 1}:${i}`)));
@@ -426,7 +432,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       const team = (spreadOf) => new Map(truth.flatMap((sets, s) => sets.map((set, i) => [
         `p${s + 1}:${i}`, fullEvs(spreadOf(set, s, i)),
       ])));
-      if (!linksAllow(linked, team(set => set.evs))) rejectedTeam = 'real';
+      if (!linksAllow(linked, team(set => set.evs)) && !teamOutsideCut) rejectedTeam = 'real';
       else if (inf.complete && !linksAllow(linked, team((set, s, i) => known[s] ? set.evs : inf.picks[s][i]))) rejectedTeam = 'rebuilt';
     }
     const sound = !rejectedTeam && !pokemon.some(realRemoved)
@@ -1781,6 +1787,7 @@ function grade(records) {
     removed: inferred.filter(realRemoved).length,
     outsideUsageCutCases: records.filter(r => r.pokemon?.some(p => p.outsideUsageCut?.length)).length,
     outsideUsageCutSets: inferred.filter(p => p.outsideUsageCut?.length).length,
+    teammateOutsideCutLosses: inferred.filter(p => p.teammateOutsideCut && !p.kept).length,
     witnessesRemoved: records.filter(x => x.complete).flatMap(x => x.pokemon).filter(p => !p.witness).length,
     results: Object.fromEntries(['PASS', 'NO MATCH', 'GAVE UP', 'CRASH', 'REMOVED'].map(r => [r, count(r)])),
     exactShare: seen.length ? seen.reduce((t, p) => t + p.exact.length, 0) / (seen.length * STATS.length) : null,
@@ -1833,7 +1840,7 @@ function printGrade(records, tier) {
   console.log(`wide: ${wide.length} of ${views.length} view(s) with nothing removed and nothing crashed`);
   const all = grade(records);
   if (records.some(r => VIEWS[r.view]?.closed)) {
-    console.log(`outside usage cut: ${all.outsideUsageCutSets} real set(s) in ${all.outsideUsageCutCases} closed case(s)`);
+    console.log(`outside usage cut: ${all.outsideUsageCutSets} real set(s) in ${all.outsideUsageCutCases} closed case(s), ${all.teammateOutsideCutLosses} teammate spread(s) lost with them`);
   }
   if (all.ranked) console.log(`likely: of ${all.ranked} seen Pokemon whose real spread is one people run, ${pct(all.first)} have it ranked first, ${pct(all.top3)} in the top 3`);
   console.log(`consistent: ${all.broken} broken proof(s), in ${all.brokenCases} case(s) (each one a bug in what the evidence hands on)`);
