@@ -145,7 +145,7 @@ export function supported(keys, dom, ties = {}) {
       }
     }
   }
-  let list = Array.isArray(keys) ? keys : [...keys];
+  let list = (Array.isArray(keys) || ArrayBuffer.isView(keys)) ? keys : [...keys];
   if (!tied.length && !pairs.length) return { keys: list === keys ? list.slice() : list, dom };
   const out = { atk: dom.atk, spa: dom.spa, spe: dom.spe };
   const nTied = tied.length;
@@ -1017,7 +1017,7 @@ export function spreadCount(keys, dom, ties = {}) {
   let total = 0;
   let spent = 0;
   if (!tied.length) {
-    if (Array.isArray(keys)) {
+    if (Array.isArray(keys) || ArrayBuffer.isView(keys)) {
       for (let i = 0; i < keys.length; i++) {
         const room = BUDGET - KEY_SUM[keys[i]];
         if (room < 0) continue;

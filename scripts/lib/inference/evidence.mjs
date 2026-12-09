@@ -598,6 +598,26 @@ function isSubsetKnowledge(sub, base, ignoreNature = false) {
 const leavesNothing = res => res.recs.some(r => (r.keys && r.keys.length === 0) || FLAT.some(x => !r.flat[x].some(Boolean)));
 
 const gridAt = (grid, k) => grid.dims.reduce((x, s) => x * SPAN + KEY_DIM[s][k], 0);
+function filterKeysByDim(grp, allowDims) {
+  if (!allowDims) return grp.keys;
+  const { dim, values } = allowDims;
+  if (dim === 'hp') return values.has(grp.hp) ? grp.keys : null;
+  if (grp[dim] >= 0) return values.has(grp[dim]) ? grp.keys : null;
+  const ks = grp.keys;
+  const dimArr = KEY_DIM[dim];
+  let out = null;
+  for (let i = 0; i < ks.length; i++) {
+    const k = ks[i];
+    if (values.has(dimArr[k])) {
+      if (out) out.push(k);
+    } else if (!out) {
+      out = [];
+      for (let j = 0; j < i; j++) out.push(ks[j]);
+    }
+  }
+  if (!out) return ks;
+  return out.length ? Int32Array.from(out) : null;
+}
 const dimAllowed = (change, k) => (!change.allowDims || change.allowDims.values.has(KEY_DIM[change.allowDims.dim][k]))
   && (!change.allowGrid || change.allowGrid.ok[gridAt(change.allowGrid, k)] === 1);
 const keyGroup = (change, k) => (change.byKey ? k : KEY_HP[k] * SPAN + (change.dim ? KEY_DIM[change.dim][k] : 0));
@@ -1489,7 +1509,7 @@ function assertSamePassResult(got, want) {
 // the pass that recorded it (via cache or trace), and later iterations and
 // passes read it again.
 const rawRowCache = new WeakMap();
-const RAW_ROW_REUSE = 32;
+const RAW_ROW_REUSE = 8;
 const EMPTY_RAW_ROW = Object.freeze({
   pAfter: new Int32Array(0),
   pAt: new Int32Array(0),
@@ -1538,7 +1558,49 @@ function buildRawRow(
   const pAfter = rawScratch(6, packs.length);
   const pAt = rawScratch(7, packs.length);
   let row;
-  if (!needPayload) {
+  if (!needPayload && !fatal && !siOk && !tagAllow && !dealtVictimOk) {
+    const decoded = decodeRowCached(packs);
+    const { h2s, vLo, vHi } = decoded;
+    let viaLo = 0xffffffff >>> 0;
+    let viaHi = 1;
+    if (viaAllow) {
+      viaLo = 0;
+      viaHi = 0;
+      for (let v = 0; v < 32; v++) if (viaAllow[v]) viaLo |= (1 << v);
+      if (viaAllow[32]) viaHi = 1;
+    }
+    let np = 0;
+    for (let j = 0; j < h2s.length; j++) {
+      const h2 = h2s[j];
+      const diff = h - h2;
+      if (hasDealtByHp && !byHpSet?.has(diff)) continue;
+      let b = (vLo[j] & viaLo) >>> 0;
+      while (b) {
+        const bit = b & -b;
+        const v = 31 - Math.clz32(bit);
+        if (!dealtOk || dealtOk.has(v * HP_BITS + diff)) {
+          pAfter[np] = h2;
+          pAt[np] = v;
+          np++;
+        }
+        b ^= bit;
+      }
+      if ((vHi[j] & viaHi) && (!dealtOk || dealtOk.has(32 * HP_BITS + diff))) {
+        pAfter[np] = h2;
+        pAt[np] = 32;
+        np++;
+      }
+    }
+    row = np === 0 ? EMPTY_RAW_ROW : {
+      pAfter: pAfter.slice(0, np),
+      pAt: pAt.slice(0, np),
+      pStart: null,
+      pTags: null,
+      pAmt: null,
+      pSis: null,
+      pDone: new Uint8Array(np),
+    };
+  } else if (!needPayload) {
     let np = 0;
     if (++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
     for (let j = 0; j < packs.length; j++) {
@@ -2190,7 +2252,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       for (let v = 0; v < 32; v++) if (viaOk[v]) viaLo |= (1 << v);
       if (viaOk[32]) viaHi = 1;
     }
-    const fastDecode = !!(change.table && !change.dealtOf && !survived && !tied
+    const fastDecode = !!(change.table && !change.dealtOf && !survived
       && !sourceOk && !passed && !filterTags && !siLive);
     const evalDone = (g, h, M, allow) => {
       let res = done.get(g);
@@ -2216,35 +2278,43 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           let sLo = 0;
           let sHi = 0;
           const hs = [];
+          const pv = tied ? [] : null;
           for (let j = 0; j < h2s.length; j++) {
             const h2 = h2s[j];
             if (h2 < aLo || h2 > aHi) continue;
-            const lo = vLo[j] & viaLo;
+            const lo = (vLo[j] & viaLo) >>> 0;
             const hi = vHi[j] & viaHi;
             if (lo | hi) {
               hs.push(h2);
               sLo |= lo;
               sHi |= hi;
-              if (dealtByV) {
-                const d = h - h2;
+              if (pv || dealtByV) {
+                const d = dealtByV ? h - h2 : 0;
                 let b = lo;
                 while (b) {
                   const bit = b & -b;
                   const v = 31 - Math.clz32(bit);
-                  let s = dealtByV[v];
-                  if (!s) s = dealtByV[v] = new Set();
-                  s.add(d);
+                  if (pv) pv.push(h2, v);
+                  if (dealtByV) {
+                    let s = dealtByV[v];
+                    if (!s) s = dealtByV[v] = new Set();
+                    s.add(d);
+                  }
                   b ^= bit;
                 }
                 if (hi) {
-                  let s = dealtByV[32];
-                  if (!s) s = dealtByV[32] = new Set();
-                  s.add(d);
+                  if (pv) pv.push(h2, 32);
+                  if (dealtByV) {
+                    let s = dealtByV[32];
+                    if (!s) s = dealtByV[32] = new Set();
+                    s.add(d);
+                  }
                 }
               }
             }
           }
           res.hs = hs;
+          res.pv = pv;
           if (supportedArr) {
             const via = [];
             if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) via.push(v);
@@ -2313,7 +2383,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
     // an extra candidate's values were at the hit) goes key by key, as in the
     // full pass (`dimAllowed`).
     let byKeyGroups = null;
-    if (rec.chain instanceof KeyChain && rec.chain.groups && !change.allowDims) {
+    if (rec.chain instanceof KeyChain && rec.chain.groups) {
       if (byKey) byKeyGroups = [];
       const dim = change.dim;
       const dimArr = dim ? KEY_DIM[dim] : null;
@@ -2356,7 +2426,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       };
       const emitSub = (grp, hp, def, spd, M, allow, gk, ks) => {
         if (!held) {
-          const ans = evalGrp(grp.val, M, allow, gk, -1);
+          const ans = evalGrp(grp.val, M, allow, gk, -1, ks[0]);
           if (ans) {
             nextGroups.push({ hp, def, spd, val: ans.list, keys: ks, parent: grp, parentChainId: preChainId });
             if (byKeyGroups) byKeyGroups.push([ks, ans.vs]);
@@ -2366,7 +2436,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           for (let pi = 0; pi < parts.length; pi++) {
             const [tm, pks] = parts[pi];
             if (!tm) continue;
-            const ans = evalGrp(grp.val, M, allow, gk, tm);
+            const ans = evalGrp(grp.val, M, allow, gk, tm, pks[0]);
             if (ans) {
               nextGroups.push({ hp, def, spd, val: ans.list, keys: pks, parent: grp, parentChainId: preChainId });
               if (byKeyGroups) byKeyGroups.push([pks, ans.vs]);
@@ -2376,6 +2446,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       };
       for (let gi = 0; gi < groups.length; gi++) {
         const grp = groups[gi];
+        const gKeys = change.allowDims ? filterKeysByDim(grp, change.allowDims) : grp.keys;
+        if (!gKeys) continue;
         const hp = grp.hp;
         const M = maxHp(rec, hp);
         let allow = null;
@@ -2386,9 +2458,9 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         }
         if (!dim || grp[dim] >= 0) {
           const gk = hp * SPAN + (dim ? grp[dim] : 0);
-          emitSub(grp, hp, grp.def, grp.spd, M, allow, gk, grp.keys);
+          emitSub(grp, hp, grp.def, grp.spd, M, allow, gk, gKeys);
         } else {
-          const ks = grp.keys;
+          const ks = gKeys;
           splitCounts.fill(0);
           for (let j = 0; j < ks.length; j++) splitCounts[dimArr[ks[j]]]++;
           let off = 0;
@@ -2791,7 +2863,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       for (let i = 0; canKC && i < nHist; i++) {
         const e = rec.history[i];
         if (!(e.pre instanceof KeyChain) || !e.pre.groups) { canKC = false; break; }
-        if (i <= lastProven && e.change.allowDims) { canKC = false; break; }
+
       }
       let leafAnc = null;
       if (canKC) {
@@ -2858,6 +2930,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           }
           const fastPrune = !!(change.table && !change.dealtOf && !survived && !tied
             && !change.dealtOk && !change.dealtByHp && !validTags && !siOk);
+          const origIdx = null;
           const evalList = (hs, hp, M, allow, gk, heldMask) => {
             const gKey = heldMask >= 0 ? heldMask * (SPAN * SPAN) + gk : gk;
             let group = shared.get(hs);
@@ -2928,7 +3001,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                     res.pv = pv;
                   }
                 }
-                done.set(g, res);
+                if (!origIdx) done.set(g, res);
               }
               if (tied && res.pv) {
                 for (let j = 0; j < res.pv.length; j += 2) {
@@ -3317,10 +3390,11 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           }
           return row;
         };
+        const origIdx = null;
         const shareable = !sameSeen;
         const shared = shareable ? new Map() : null;
         const canGroupStep = aliveGroups !== null && pre instanceof KeyChain && pre.groups
-          && shareable && (!held || !aliveIsArr) && !change.allowDims
+          && shareable && (!held || !aliveIsArr)
           && aliveGroups.every(a => a.src && a.src.parentChainId === pre.id && (!change.dim || a[change.dim] >= 0));
         let prevKeyCount = 0;
         let prevGroups = null;
@@ -3351,11 +3425,12 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
               if (!allow) continue;
             }
             const gk = hp * SPAN + (change.dim ? a[change.dim] : 0);
+            const gKey = origIdx ? origIdx[a.keys[0]] * (SPAN * SPAN) + gk : gk;
             let byLater = shared.get(hs);
             if (!byLater) { byLater = new Map(); shared.set(hs, byLater); }
             let group = byLater.get(later);
             if (!group) { group = new Map(); byLater.set(later, group); }
-            let had = group.get(gk);
+            let had = group.get(gKey);
             if (had === undefined) {
               let minL = Infinity;
               let maxL = -1;
@@ -3452,7 +3527,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
               }
               if (!change.band) for (let x = 0; x < later.length; x++) byHpBool[later[x]] = 0;
               had = keptCount ? (keep || hs) : null;
-              group.set(gk, had);
+              group.set(gKey, had);
             }
             if (had) {
               prevGroups.push({ hp, def: a.def, spd: a.spd, val: had, keys: a.keys, src: p, root: a.root });
@@ -4438,7 +4513,7 @@ function keepNow(obj, depth, shallow) {
   if (Array.isArray(obj)) {
     const vals = obj.slice();
     if (depth > 0) for (let i = 0; i < vals.length; i++) if (isPlain(vals[i])) subs.push(keepNow(vals[i], depth - 1, null));
-    return { obj, keys: null, vals, subs };
+    return { obj, keys: null, vals, subs, inCount: 0 };
   }
   const keys = Object.keys(obj);
   const vals = new Array(keys.length);
@@ -4448,7 +4523,9 @@ function keepNow(obj, depth, shallow) {
     vals[i] = v;
     if (depth > 0 && isPlain(v) && !shallow?.has(k)) subs.push(keepNow(v, depth - 1, null));
   }
-  return { obj, keys, vals, subs };
+  let inCount = 0;
+  for (const _ in obj) inCount++;
+  return { obj, keys, vals, subs, inCount };
 }
 
 function putBack(kept) {
@@ -4467,12 +4544,12 @@ function putBackNow(node) {
       const v = vals[i];
       if (obj[k] !== v || (v === undefined && !Object.hasOwn(obj, k))) obj[k] = v;
     }
-    const curKeys = Object.keys(obj);
-    if (curKeys.length !== nKeys) {
+    let curCount = 0;
+    for (const _ in obj) curCount++;
+    if (curCount !== node.inCount) {
       const had = (node.had ||= new Set(keys));
-      for (let i = 0; i < curKeys.length; i++) {
-        const k = curKeys[i];
-        if (!had.has(k)) delete obj[k];
+      for (const k in obj) {
+        if (Object.hasOwn(obj, k) && !had.has(k)) delete obj[k];
       }
     }
   }
@@ -9589,7 +9666,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (let v = 0; v < 32; v++) if (viaLive[v]) viaLo |= (1 << v);
       if (viaLive[32]) viaHi = 1;
     }
-    const fastDecode = !!(change.table && !dealtOk && !survived && !tied && !tExtraStat
+    const fastDecode = !!(change.table && !dealtOk && !survived && !tExtraStat
       && !sourceOk && !passed && !siLive && !change.perKey);
     const evalDone = (g, h, M, allow, k) => {
       let res = change.perKey ? null : done.get(g);
@@ -9616,35 +9693,43 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           let sLo = 0;
           let sHi = 0;
           const hs = [];
+          const pv = tied ? [] : null;
           for (let j = 0; j < h2s.length; j++) {
             const h2 = h2s[j];
             if (h2 < aLo || h2 > aHi) continue;
-            const lo = vLo[j] & viaLo;
+            const lo = (vLo[j] & viaLo) >>> 0;
             const hi = vHi[j] & viaHi;
             if (lo | hi) {
               hs.push(h2);
               sLo |= lo;
               sHi |= hi;
-              if (dealtByV) {
-                const d = h - h2;
+              if (pv || dealtByV) {
+                const d = dealtByV ? h - h2 : 0;
                 let b = lo;
                 while (b) {
                   const bit = b & -b;
                   const v = 31 - Math.clz32(bit);
-                  let s = dealtByV[v];
-                  if (!s) s = dealtByV[v] = new Set();
-                  s.add(d);
+                  if (pv) pv.push(h2, v);
+                  if (dealtByV) {
+                    let s = dealtByV[v];
+                    if (!s) s = dealtByV[v] = new Set();
+                    s.add(d);
+                  }
                   b ^= bit;
                 }
                 if (hi) {
-                  let s = dealtByV[32];
-                  if (!s) s = dealtByV[32] = new Set();
-                  s.add(d);
+                  if (pv) pv.push(h2, 32);
+                  if (dealtByV) {
+                    let s = dealtByV[32];
+                    if (!s) s = dealtByV[32] = new Set();
+                    s.add(d);
+                  }
                 }
               }
             }
           }
           res.hs = hs;
+          res.pv = pv;
           if (supported) {
             const via = [];
             if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) via.push(v);
@@ -9750,7 +9835,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       };
       const emitSub = (grp, hp, def, spd, M, allow, gk, ks) => {
         if (!held) {
-          const ans = evalGrp(grp.val, M, allow, gk, -1);
+          const ans = evalGrp(grp.val, M, allow, gk, -1, ks[0]);
           if (ans) {
             nextGroups.push({ hp, def, spd, val: ans.list, keys: ks, parent: grp, parentChainId: preChainId });
             if (byKeyGroups) byKeyGroups.push([ks, ans.vs]);
@@ -9760,7 +9845,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           for (let pi = 0; pi < parts.length; pi++) {
             const [tm, pks] = parts[pi];
             if (!tm) continue;
-            const ans = evalGrp(grp.val, M, allow, gk, tm);
+            const ans = evalGrp(grp.val, M, allow, gk, tm, pks[0]);
             if (ans) {
               nextGroups.push({ hp, def, spd, val: ans.list, keys: pks, parent: grp, parentChainId: preChainId });
               if (byKeyGroups) byKeyGroups.push([pks, ans.vs]);
@@ -9770,6 +9855,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       };
       for (let gi = 0; gi < groups.length; gi++) {
         const grp = groups[gi];
+        const gKeys = change.allowDims ? filterKeysByDim(grp, change.allowDims) : grp.keys;
+        if (!gKeys) continue;
         const hp = grp.hp;
         const M = maxHp(rec, hp);
         let allow = null;
@@ -9780,9 +9867,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         if (!dim || grp[dim] >= 0) {
           const gk = hp * SPAN + (dim ? grp[dim] : 0);
-          emitSub(grp, hp, grp.def, grp.spd, M, allow, gk, grp.keys);
+          emitSub(grp, hp, grp.def, grp.spd, M, allow, gk, gKeys);
         } else {
-          const ks = grp.keys;
+          const ks = gKeys;
           splitCounts.fill(0);
           for (let j = 0; j < ks.length; j++) splitCounts[dimArr[ks[j]]]++;
           let off = 0;
@@ -10946,39 +11033,127 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // same at no HP and at full HP, says nothing.
     const asked = new Map();
     const fires = (M, orig, h) => {
-      const key = `${M}|${orig}|${h}`;
-      if (!asked.has(key)) {
+      const key = (M * HP_BITS + orig) * HP_BITS + h;
+      let ans = asked.get(key);
+      if (ans === undefined) {
         const lines = probe(M, orig, h);
-        asked.set(key, lines ? lines.length > 0 : null);
+        ans = lines ? lines.length > 0 : null;
+        asked.set(key, ans);
       }
-      return asked.get(key);
+      return ans;
     };
     const modelled = new Map();
     let sampleLine = null;
-    for (const k of rec.chain.keys()) {
-      const M = maxHp(rec, KEY_HP[k]);
-      if (modelled.has(M)) continue;
+    const isKC = rec.chain instanceof KeyChain && !!rec.chain.groups;
+    const checkModel = (M) => {
+      if (modelled.has(M)) return;
       const p1 = probe(M, M, 1);
       const pM = probe(M, M, M);
       const p0 = probe(M, M, 0);
       modelled.set(M, !!p1 && !!pM && !!p0 && (hasOrig ? p1.length > 0 : (p1.length > 0) !== (pM.length > 0)));
       sampleLine ||= p1?.[0] || pM?.[0] || null;
+    };
+    if (isKC) {
+      const groups = rec.chain.groups;
+      for (let gi = 0; gi < groups.length; gi++) checkModel(maxHp(rec, groups[gi].hp));
+    } else {
+      for (const k of rec.chain.keys()) checkModel(maxHp(rec, KEY_HP[k]));
     }
     // The HP each candidate entered the step on, where one step's values say
     // it; over several steps it is not known, and the gate keeps every value.
-    const origsOf = new Map();
-    if (hasOrig) {
-      for (const k of rec.chain.keys()) {
-        const values = steps.length === 1 ? [...new Set(steps[0].pre.get(k) || [])] : [];
-        origsOf.set(k, values.length ? values : null);
+    let origsOf = null;
+    let origIdx = null;
+    let uniqueOrigs = null;
+    let anyOrigs = false;
+    const preStep = hasOrig && steps.length === 1 ? steps[0].pre : null;
+    if (hasOrig && isKC && preStep instanceof KeyChain && preStep.groups) {
+      const groups = rec.chain.groups;
+      const preId = preStep.id;
+      const origArrId = new Map();
+      uniqueOrigs = [null];
+      const grpOid = new Int32Array(groups.length);
+      let okAll = true;
+      for (let gi = 0; gi < groups.length; gi++) {
+        let cur = groups[gi];
+        while (cur && cur.parentChainId !== preId) cur = cur.parent;
+        const anc = cur ? cur.parent : null;
+        if (!anc) { okAll = false; break; }
+        const vals = anc.val;
+        if (!vals || !vals.length) { grpOid[gi] = 0; continue; }
+        let id = origArrId.get(vals);
+        if (id === undefined) {
+          const uniq = [...new Set(vals)];
+          id = uniqueOrigs.length;
+          uniqueOrigs.push(uniq);
+          origArrId.set(vals, id);
+        }
+        grpOid[gi] = id;
+        anyOrigs = true;
+      }
+      if (okAll) {
+        if (anyOrigs) {
+          origIdx = new Uint16Array(KEYS);
+          for (let gi = 0; gi < groups.length; gi++) {
+            const oid = grpOid[gi];
+            if (!oid) continue;
+            const ks = groups[gi].keys;
+            for (let j = 0; j < ks.length; j++) origIdx[ks[j]] = oid;
+          }
+        }
+        const seenAsk = new Map();
+        for (let gi = 0; gi < groups.length; gi++) {
+          const grp = groups[gi];
+          const M = maxHp(rec, grp.hp);
+          if (!modelled.get(M)) continue;
+          const oid = grpOid[gi];
+          if (!oid) continue;
+          const hs = grp.val;
+          const sKey = `${M}|${oid}`;
+          let seenHs = seenAsk.get(sKey);
+          if (!seenHs) { seenHs = new Set(); seenAsk.set(sKey, seenHs); }
+          if (seenHs.has(hs)) continue;
+          seenHs.add(hs);
+          const origs = uniqueOrigs[oid];
+          for (let hi = 0; hi < hs.length; hi++) {
+            const h = hs[hi];
+            for (let oi = 0; oi < origs.length; oi++) fires(M, origs[oi], h);
+          }
+        }
+      } else {
+        origIdx = null;
+        uniqueOrigs = null;
+        anyOrigs = false;
       }
     }
-    // Every candidate is asked before the handler runs for real.
-    for (const [k, hs] of rec.chain) {
-      const M = maxHp(rec, KEY_HP[k]);
-      if (!modelled.get(M)) continue;
-      const origs = hasOrig ? origsOf.get(k) : [M];
-      for (const h of origs ? hs : []) for (const orig of origs) fires(M, orig, h);
+    if (hasOrig && !uniqueOrigs) {
+      origsOf = new Map();
+      for (const k of rec.chain.keys()) {
+        const values = steps.length === 1 ? [...new Set(steps[0].pre.get(k) || [])] : [];
+        if (values.length) { origsOf.set(k, values); anyOrigs = true; }
+        else origsOf.set(k, null);
+      }
+    }
+    if (!uniqueOrigs) {
+      // Every candidate is asked before the handler runs for real.
+      if (isKC && !hasOrig) {
+        const seenAsk = new Map();
+        for (const grp of rec.chain.groups) {
+          const M = maxHp(rec, grp.hp);
+          if (!modelled.get(M)) continue;
+          let seenHs = seenAsk.get(M);
+          if (!seenHs) { seenHs = new Set(); seenAsk.set(M, seenHs); }
+          if (seenHs.has(grp.val)) continue;
+          seenHs.add(grp.val);
+          for (const h of grp.val) fires(M, M, h);
+        }
+      } else {
+        for (const [k, hs] of rec.chain) {
+          const M = maxHp(rec, KEY_HP[k]);
+          if (!modelled.get(M)) continue;
+          const origs = hasOrig ? origsOf.get(k) : [M];
+          for (const h of origs ? hs : []) for (const orig of origs) fires(M, orig, h);
+        }
+      }
     }
     const from = battle.log.length;
     const out = runReal();
@@ -11009,22 +11184,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (replayFired === null || (!replayFired && !sampleLine)) return out;
-    const perKey = hasOrig && [...origsOf.values()].some(Boolean);
+    const perKey = hasOrig && anyOrigs;
     const gate = {
       same: true,
       gate: true,
       final: true,
       perKey,
+      origIdx: perKey ? origIdx : null,
       turn: battle.turn,
       what: `${name} ${replayFired ? 'fired' : 'did not fire'} on ${named(rec)}`,
       allow(M, h, k) {
         if (!modelled.get(M)) return true;
-        const origs = hasOrig ? origsOf.get(k) : [M];
+        const origs = hasOrig ? (origIdx ? uniqueOrigs[origIdx[k]] : origsOf.get(k)) : [M];
         if (!origs) return true;
-        return origs.some((orig) => {
-          const f = asked.get(`${M}|${orig}|${h}`);
-          return f === undefined || f === null || f === replayFired;
-        });
+        for (let i = 0; i < origs.length; i++) {
+          const f = asked.get((M * HP_BITS + origs[i]) * HP_BITS + h);
+          if (f === undefined || f === null || f === replayFired) return true;
+        }
+        return false;
       },
     };
     apply(rec, gate, null);
@@ -12524,7 +12701,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (let i = 0; canKC && i < nHist; i++) {
         const e = rec.history[i];
         if (!(e.pre instanceof KeyChain) || !e.pre.groups) { canKC = false; break; }
-        if (i <= lastProven && (e.change.allowDims || e.change.allowGrid || e.change.byKey || e.change.perKey
+        if (i <= lastProven && (e.change.allowGrid || e.change.byKey || (e.change.perKey && !e.change.origIdx)
           || (e.change.sourceStates && (e.change.extras || []).some(ex => ex.owner === rec.id && FLAT.includes(ex.stat))))) {
           canKC = false;
           break;
@@ -12595,8 +12772,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
           const fastPrune = !!(change.table && !change.dealtOf && !survived && !tied
             && !change.dealtOk && !change.dealtByHp && !validTags && !siOk);
+          const origIdx = change.origIdx || null;
           const evalList = (hs, hp, M, allow, gk, heldMask, sampleKey) => {
-            const gKey = heldMask >= 0 ? heldMask * (SPAN * SPAN) + gk : gk;
+            const gKey = origIdx
+              ? origIdx[sampleKey] * (SPAN * SPAN) + gk
+              : (heldMask >= 0 ? heldMask * (SPAN * SPAN) + gk : gk);
             let group = shared.get(hs);
             if (!group) { group = new Map(); shared.set(hs, group); }
             let list = group.get(gKey);
@@ -12606,7 +12786,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             for (let hi = 0; hi < hs.length; hi++) {
               const h = hs[hi];
               const g = gk * HP_BITS + h;
-              let res = done.get(g);
+              let res = origIdx ? null : done.get(g);
               if (!res) {
                 res = { hs: [], pv: null };
                 if (change.same) {
@@ -12666,7 +12846,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                     res.pv = pv;
                   }
                 }
-                done.set(g, res);
+                if (!origIdx) done.set(g, res);
               }
               if (tied && res.pv) {
                 for (let j = 0; j < res.pv.length; j += 2) {
@@ -13201,10 +13381,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // marks seen - an entry, a value, a source state - it marks on an
         // entry's first hit, so a key that shares another's answer would have
         // marked nothing more.
-        const shareable = !change.byKey && !(change.same && change.perKey) && !sameSeen && !enterOk;
+        const origIdx = change.same && change.perKey ? (change.origIdx || null) : null;
+        const shareable = !change.byKey && !(change.same && change.perKey && !origIdx) && !sameSeen && !enterOk;
         const shared = shareable ? new Map() : null;
         const canGroupStep = aliveGroups !== null && pre instanceof KeyChain && pre.groups
-          && shareable && (!held || !aliveIsArr) && !tExtraStat && !change.allowDims && !change.allowGrid
+          && shareable && (!held || !aliveIsArr) && !tExtraStat && !change.allowGrid
           && aliveGroups.every(a => a.src && a.src.parentChainId === pre.id && (!change.dim || a[change.dim] >= 0));
         let prevKeyCount = 0;
         let prevGroups = null;
@@ -13235,11 +13416,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (!allow) continue;
             }
             const gk = hp * SPAN + (change.dim ? a[change.dim] : 0);
+            const gKey = origIdx ? origIdx[a.keys[0]] * (SPAN * SPAN) + gk : gk;
             let byLater = shared.get(hs);
             if (!byLater) { byLater = new Map(); shared.set(hs, byLater); }
             let group = byLater.get(later);
             if (!group) { group = new Map(); byLater.set(later, group); }
-            let had = group.get(gk);
+            let had = group.get(gKey);
             if (had === undefined) {
               let minL = Infinity;
               let maxL = -1;
@@ -13336,7 +13518,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               }
               if (!change.band) for (let x = 0; x < later.length; x++) byHpBool[later[x]] = 0;
               had = keptCount ? (keep || hs) : null;
-              group.set(gk, had);
+              group.set(gKey, had);
             }
             if (had) {
               prevGroups.push({ hp, def: a.def, spd: a.spd, val: had, keys: a.keys, src: p, root: a.root });
@@ -13351,7 +13533,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           prevGroups = [];
           if (byKey) byKeyGroups = [];
           const evalBGrp = (hs, later, hp, M, allow, gk, heldMask, sampleKey) => {
-            const gKey = heldMask >= 0 ? heldMask * (SPAN * SPAN) + gk : gk;
+            const gKey = origIdx
+              ? origIdx[sampleKey] * (SPAN * SPAN) + gk
+              : (heldMask >= 0 ? heldMask * (SPAN * SPAN) + gk : gk);
             let byLater = shared.get(hs);
             if (!byLater) { byLater = new Map(); shared.set(hs, byLater); }
             let group = byLater.get(later);
@@ -14671,9 +14855,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       speed.apply(speedOrders);
       for (const rec of recs) {
         if (!rec.chain || !Object.keys(rec.ties).length) continue;
-        const sup = supported(rec.chain.keys(), rec.flat, rec.ties);
-        const keep = new Set(sup.keys);
-        for (const k of [...rec.chain.keys()]) if (!keep.has(k)) rec.chain.delete(k);
+        const curKeys = rec.chain instanceof KeyChain ? rec.chain.toKeys() : [...rec.chain.keys()];
+        const sup = supported(curKeys, rec.flat, rec.ties);
+        if (sup.keys.length < curKeys.length) {
+          const keep = new Set(sup.keys);
+          for (let i = 0; i < curKeys.length; i++) if (!keep.has(curKeys[i])) rec.chain.delete(curKeys[i]);
+        }
         for (const x of FLAT) rec.flat[x] = sup.dom[x];
       }
     },

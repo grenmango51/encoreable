@@ -2859,7 +2859,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   const checkEarlyDiverge = () => {
     if (abortTurn < 0 || battle.__rng?.dry || inSplit > 0 || battle.log.length <= abortCheckedLen) return;
     abortCheckedLen = battle.log.length;
-    const gotHard = exact?.get(abortTurn)
+    const gotHard = (exact?.get(abortTurn) || abortTurn >= lenientFrom)
       ? compare(abortTurn, battle.log.slice(logAt)).gotHard
       : battleLines(onChannel(battle.log, channel, logAt));
     const d = firstDivergence(abortWantHard, gotHard);
