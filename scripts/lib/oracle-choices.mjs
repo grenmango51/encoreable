@@ -199,14 +199,21 @@ export function checkPrefix(battle, observed, channel, recordMismatch) {
   }
   const prefix = channelLines(log.slice(0, lastMoveLine), channel);
   check(prefix);
-  const move = log[lastMoveLine];
-  if (!move.startsWith('|move|')) return;
-  const identity = move.split('|', 4).join('|') + '|';
-  if (!observed[prefix.length]?.startsWith(identity)) {
-    recordMismatch?.(prefix.length, move);
-    throw diverged;
+  const mutable = channelLines([log[lastMoveLine]], channel);
+  const [line] = mutable;
+  const isMove = line?.startsWith('|move|');
+  if (isMove) {
+    const identity = line.split('|', 4).join('|') + '|';
+    if (!observed[prefix.length]?.startsWith(identity)) {
+      recordMismatch?.(prefix.length, line);
+      throw diverged;
+    }
   }
-  check(channelLines(log.slice(lastMoveLine + 1), channel), prefix.length + 1);
+  const suffix = channelLines(log.slice(lastMoveLine + 1), channel);
+  // A mutable entry other than a move can disappear. Its removal shifts the
+  // suffix, but the lines in that suffix still have to match.
+  if (!isMove && mutable.length && suffix.every((line, at) => line === observed[prefix.length + at])) return;
+  check(suffix, prefix.length + mutable.length);
 }
 
 const modes = {

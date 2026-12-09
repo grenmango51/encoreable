@@ -425,7 +425,7 @@ function depthFirst(root, limit, visit, onDecision, loadCount = simulatorLoadCou
 const unknownInput = 'unsupported input log command';
 export const CHOICE_VERIFICATION_VERSION = 4;
 // Bump when sampling or verdict search changes which samples can resolve.
-export const SAMPLE_AUDIT_REVISION = 17;
+export const SAMPLE_AUDIT_REVISION = 20;
 
 export function choiceVerificationLimit() {
   if (process.env.ENCOREABLE_VERIFY_CHOICES !== '1') return null;
@@ -1844,7 +1844,7 @@ function closedMembership(teams, unknown, read, inf, observed, joints) {
       }
       const moves = new Set(set.moves.map(move => toID(move)));
       const have = new Set([...(inf.sets?.[s][i].moves || []), ...asRead.moves].map(move => toID(move)));
-      const guesses = new Set([asRead.boxes.standIn, ...(asRead.boxes.assumedMoves || [])].map(move => toID(move)));
+      const guesses = new Set([...(asRead.boxes.standIns || []), ...(asRead.boxes.assumedMoves || [])].map(move => toID(move)));
       for (const move of asRead.moves) {
         if (!guesses.has(toID(move)) && !moves.has(toID(move))) missing.push(`${pid} shown move ${move} absent from candidate`);
       }

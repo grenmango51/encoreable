@@ -19,7 +19,7 @@
 
 import { count } from './census.mjs';
 import {
-  BUDGET, FLAT, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, containsSpread, keyOf, newTie, pairName, speedOrderKey, tieWords, tighten,
+  BUDGET, FLAT, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, cloneKnowledge, containsSpread, intersectKnowledge, keyOf, newTie, pairName, speedOrderKey, tieWords, tighten,
 } from './knowledge.mjs';
 
 const bit = (row, v, at = 0) => ((row[at + (v >>> 5)] >>> (v & 31)) & 1) === 1;
@@ -296,16 +296,18 @@ function applyLinkedBudget(A, B, links) {
 }
 
 // Bound both the class product and the work and storage inside its memo.
-const MAX_CLASS_PAIRS = 200_000;
-const MAX_FLAT_PROFILES = 8_192;
-const MAX_FLAT_PAIRS = 600_000;
-const MAX_CROSS_TESTS = 600_000;
+const MAX_CLASS_PAIRS = 800_000;
+const MAX_FLAT_PROFILES = 32_768;
+const MAX_FLAT_PAIRS = 2_400_000;
+const MAX_CROSS_TESTS = 2_400_000;
+const MAX_SHARED_ATTACK_WORK = 2_000_000;
 // All focal Pokémon in one sweep share this smaller work budget.
-const MAX_STAR_CLASSES = 30_000;
-const MAX_STAR_KEYS = 140_000;
-const MAX_STAR_FLAT_WORK = 240_000;
-const MAX_STAR_SPEED_TESTS = 100_000;
-const MAX_STAR_PLANES = 256; // Per star. Each memo entry holds two planes.
+const MAX_STAR_CLASSES = 1_920_000;
+const MAX_STAR_KEYS = 8_960_000;
+const MAX_STAR_FLAT_WORK = 30_720_000;
+const MAX_STAR_SPEED_TESTS = 6_400_000;
+const MAX_STAR_PROFILES = 524_288;
+const MAX_STAR_PLANES = 1_200; // Per star. Each memo entry holds two planes.
 const fields = [...FLAT, 'hp', 'def', 'spd'];
 const fieldIndex = Object.fromEntries(fields.map((s, i) => [s, i]));
 const keyFields = [KEY_HP, KEY_DEF, KEY_SPD];
@@ -1840,7 +1842,7 @@ function couplesFocalFields({ outgoing, incoming, rules, through }) {
 function applyStars(neighbors, throughFor) {
   const work = {
     star: true, keys: MAX_STAR_KEYS, classes: MAX_STAR_CLASSES, flat: MAX_STAR_FLAT_WORK,
-    'speed tests': MAX_STAR_SPEED_TESTS, profiles: MAX_FLAT_PROFILES,
+    'speed tests': MAX_STAR_SPEED_TESTS, profiles: MAX_STAR_PROFILES,
   };
   const proofs = [];
   let removed = 0;
@@ -1889,8 +1891,14 @@ function applyStars(neighbors, throughFor) {
  */
 export function applyJoints(knowledge, index, orders = []) {
   if (!index.length) return 0;
+  // A known Pokemon is one spread, but a link to it can read two fields of
+  // its partner together (a hit whose power reads the attacker's HP). It
+  // takes part through a copy, so nothing here writes to it.
+  if ([...knowledge.values()].some(kn => kn?.known)) {
+    knowledge = new Map([...knowledge].map(([id, kn]) => [id, kn?.known ? cloneKnowledge(new Map([[id, kn]])).get(id) : kn]));
+  }
   const byPair = new Map();
-  const usable = (A, B) => A?.keys && B?.keys && !A.known && !B.known && !A.natures && !B.natures;
+  const usable = (A, B) => A?.keys && B?.keys && !(A.known && B.known) && !A.natures && !B.natures;
   const pairFor = (a, b) => {
     const id = `${a}|${b}`;
     let entry = byPair.get(id);
@@ -2001,6 +2009,168 @@ export function applyJoints(knowledge, index, orders = []) {
   }
   // Pair propagation may have narrowed the Speed domains of the witnesses.
   return removed + applyStars(neighbors, sharedSpeedNeighbors(knowledge, orderNeighbors));
+}
+
+// Two defenders of the same attacker must admit the same value of its stat.
+// If the defenders also face each other, their damage and Speed can depend
+// on which of those shared values is possible. Hold the shared value while
+// taking the union over the partner's keys and Speeds.
+function sharedAttackProjection(A, B, C, hit, left, right, speeds, work) {
+  const attack = aliveOf(A.dom[hit.stat]);
+  const speed = aliveOf(A.dom.spe);
+  const via = keyDimensions[left.stat];
+  const witness = via ? new Uint8Array(SPAN) : C.dom[left.stat];
+  if (via) for (let k = C.keys.indexOf(1); k >= 0; k = C.keys.indexOf(1, k + 1)) witness[via[k]] = 1;
+  const common = aliveOf(witness);
+  const [partnerLo, partnerHi] = tieWords(aliveOf(B.dom.spe));
+  // Other local ties can only raise this floor. Using the domain minima
+  // keeps extra candidate partners when those ties are present.
+  const partnerFloor = B.dom.atk.indexOf(1) + B.dom.spa.indexOf(1);
+  const partnerSpeed = B.ties?.spe;
+  const profiles = new Map();
+  for (let k = B.keys.indexOf(1); k >= 0; k = B.keys.indexOf(1, k + 1)) {
+    if (--work.left < 0) return false;
+    const room = BUDGET - KEY_SUM[k] - partnerFloor;
+    const lo = partnerLo & (partnerSpeed ? partnerSpeed[2 * k] : -1) & lowWordThrough(room);
+    const hi = room >= 32 ? partnerHi & (partnerSpeed ? partnerSpeed[2 * k + 1] : 1) : 0;
+    if (!(lo | hi)) continue;
+    const row = hit.byKey.get(k) || openWords;
+    const sharedRow = right.byKey.get(k) || openWords;
+    let rows = profiles.get(row);
+    if (!rows) profiles.set(row, rows = new Map());
+    const words = rows.get(sharedRow);
+    if (words) { words[0] |= lo; words[1] |= hi; }
+    else rows.set(sharedRow, [lo, hi]);
+  }
+  const stride = 2 * SPAN;
+  const support = new Uint32Array(SPAN * stride);
+  for (const [row, profilesByWitness] of profiles) {
+    const attacks = attack.filter(v => bit(row, v));
+    for (const [sharedRow, [bLo, bHi]] of profilesByWitness) {
+      if ((work.left -= SPAN + common.length * attacks.length) < 0) return false;
+      const [lo, hi] = tieWords(speed.filter(s => (speeds[2 * s] & bLo) || (speeds[2 * s + 1] & bHi)));
+      for (const c of common) {
+        if (!bit(sharedRow, c)) continue;
+        for (const a of attacks) {
+          const at = c * stride + 2 * a;
+          support[at] |= lo;
+          support[at + 1] |= hi;
+        }
+      }
+    }
+  }
+  const byWitness = new Map();
+  const attackTie = newTie();
+  const speedTie = newTie();
+  const pairs = new Uint32Array(stride);
+  const priorPairs = new Uint32Array(stride);
+  const [speedLo, speedHi] = tieWords(speed);
+  const otherFloor = A.dom[hit.stat === 'atk' ? 'spa' : 'atk'].indexOf(1);
+  const oldAttack = A.ties?.[hit.stat];
+  const oldSpeed = A.ties?.spe;
+  const keys = [];
+  let restrictAttack = false;
+  let restrictSpeed = false;
+  for (let k = A.keys.indexOf(1); k >= 0; k = A.keys.indexOf(1, k + 1)) {
+    if ((work.left -= attack.length + 1) < 0) return false;
+    const witnessRow = left.byKey.get(k) || openWords;
+    let profile = byWitness.get(witnessRow);
+    if (!profile) {
+      if ((work.left -= common.length * stride) < 0) return false;
+      profile = new Uint32Array(stride);
+      for (const c of common) {
+        if (!bit(witnessRow, c)) continue;
+        for (let i = 0; i < stride; i++) profile[i] |= support[c * stride + i];
+      }
+      byWitness.set(witnessRow, profile);
+    }
+    const room = BUDGET - KEY_SUM[k] - otherFloor;
+    const sLo = speedLo & (oldSpeed ? oldSpeed[2 * k] : -1);
+    const sHi = speedHi & (oldSpeed ? oldSpeed[2 * k + 1] : 1);
+    let priorLo = 0;
+    let priorHi = 0;
+    for (const a of attack) {
+      if (oldAttack && !bit(oldAttack, a, 2 * k)) continue;
+      const limit = room - a;
+      const openLo = sLo & lowWordThrough(limit);
+      const openHi = limit >= 32 ? sHi : 0;
+      if (!(openLo | openHi)) continue;
+      priorLo |= openLo;
+      priorHi |= openHi;
+      const lo = openLo & profile[2 * a];
+      const hi = openHi & profile[2 * a + 1];
+      if (lo | hi) attackTie[2 * k + (a >>> 5)] |= 1 << (a & 31);
+      else restrictAttack = true;
+      speedTie[2 * k] |= lo;
+      speedTie[2 * k + 1] |= hi;
+      priorPairs[2 * a] |= openLo;
+      priorPairs[2 * a + 1] |= openHi;
+      pairs[2 * a] |= lo;
+      pairs[2 * a + 1] |= hi;
+    }
+    if ((priorLo & ~speedTie[2 * k]) || (priorHi & ~speedTie[2 * k + 1])) restrictSpeed = true;
+    if (speedTie[2 * k] || speedTie[2 * k + 1]) keys.push(k);
+  }
+  const ties = {};
+  if (restrictAttack) ties[hit.stat] = attackTie;
+  if (restrictSpeed) ties.spe = speedTie;
+  const pair = pairName(hit.stat, 'spe');
+  const oldPairs = A.ties?.[pair];
+  if (priorPairs.some((word, i) => word & ~pairs[i])) {
+    const tie = new Uint8Array(SPAN * SPAN);
+    let restricted = false;
+    for (const a of attack) {
+      for (const s of wordValues(pairs[2 * a], pairs[2 * a + 1])) tie[a * SPAN + s] = 1;
+      for (const s of wordValues(priorPairs[2 * a] & ~pairs[2 * a], priorPairs[2 * a + 1] & ~pairs[2 * a + 1])) {
+        restricted ||= !oldPairs || !!oldPairs[a * SPAN + s];
+      }
+    }
+    if (restricted) ties[pair] = tie;
+  }
+  return intersectKnowledge(A, keys, A.dom, ties);
+}
+
+/** Project completed shared-attacker triangles after the ordinary inference. */
+export function projectSharedAttacks(knowledge, joints, orders) {
+  const moved = new Set();
+  const usable = new Set([...knowledge].filter(([, kn]) => !kn.known && !kn.natures
+    && kn.keys.includes(1) && FLAT.every(stat => kn.dom[stat].includes(1))).map(([id]) => id));
+  const neighbors = speedNeighbors(orders);
+  const incoming = new Map();
+  for (const j of joints) {
+    if (j.attacker === j.defender || !usable.has(j.attacker) || !usable.has(j.defender)) continue;
+    if (!incoming.has(j.defender)) incoming.set(j.defender, new Map());
+    incoming.get(j.defender).set(`${j.attacker}|${j.stat}`, j);
+  }
+  const work = { left: MAX_SHARED_ATTACK_WORK };
+  for (const hit of joints) {
+    if (work.left < 0) break;
+    const { attacker: a, defender: b, stat } = hit;
+    if (a === b || (stat !== 'atk' && stat !== 'spa') || !incoming.has(a) || !incoming.has(b)) continue;
+    const A = knowledge.get(a);
+    const B = knowledge.get(b);
+    const rules = speedRules(a, A, B, neighbors.get(a)?.get(b) || []);
+    const speeds = rules.length && compatibleSpeeds(rules, A, B);
+    if (!speeds) continue;
+    for (const [key, left] of incoming.get(a)) {
+      const right = incoming.get(b).get(key);
+      if (!right || left.attacker === b) continue;
+      // Unary rows suffice. Missing rows leave every value open, and richer
+      // links may remove more partners than this proof uses.
+      const links = [hit, left, right];
+      work.left -= links.reduce((sum, j) => sum + j.rows.length, 0);
+      if (work.left < 0) break;
+      const legs = indexJoints(links.map(({ attacker, defender, stat, rows }) => ({ attacker, defender, stat, rows })));
+      if (sharedAttackProjection(A, B, knowledge.get(left.attacker), ...legs, speeds, work)) {
+        tighten(A);
+        moved.add(a);
+      }
+      if (work.left < 0) break;
+    }
+  }
+  count('shared attack projection work', MAX_SHARED_ATTACK_WORK - Math.max(0, work.left));
+  if (work.left < 0) count('shared attack projection capped');
+  return moved;
 }
 
 /** Up to `n` spreads `kn` still contains, drawn from `seed`. Fewer when the draw keeps missing. */

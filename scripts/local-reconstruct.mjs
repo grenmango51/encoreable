@@ -242,9 +242,9 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
         verdict('nature', natureOf(set.nature), real ? natureOf(real.nature) : null, !real || natureOf(set.nature) === natureOf(real.nature)));
     }
     const realMoves = (real?.moves || []).map(m => dex.moves.get(m).name);
-    const assumedMoves = new Set([boxes.standIn, ...(boxes.assumedMoves || [])].filter(Boolean));
+    const assumedMoves = new Set([...(boxes.standIns || []), ...(boxes.assumedMoves || [])].filter(Boolean));
     for (const move of set.moves) {
-      if (move === boxes.standIn) {
+      if (boxes.standIns?.includes(move)) {
         row(name(), 'move', 'assumed', move, 'it never used a move; this one stands in for the choices it made');
         continue;
       }

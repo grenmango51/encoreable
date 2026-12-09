@@ -14,7 +14,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { clearCensus, takeCensus } from './lib/inference/census.mjs';
 import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
-import { applyStar, applyStarProofs, indexJoints } from './lib/inference/joints.mjs';
+import { applyJoints, applyStar, applyStarProofs, indexJoints, projectSharedAttacks } from './lib/inference/joints.mjs';
 import {
   FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge,
   keyOf, newTie, pinKnowledge, tieHas, unpackKnowledge,
@@ -24,7 +24,7 @@ import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from
 import { usageSpreads } from './lib/mimic.mjs';
 import { battleDateOf, chosenMovesMissing, loadSource, setsFromLog } from './lib/replay-source.mjs';
 import {
-  applyJointChoice, channelLines, CHOICE_COMMANDS, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
+  applyJointChoice, channelLines, checkPrefix, CHOICE_COMMANDS, diverged, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
   replayInputChannels, replayWithLoadCheck, simulatorLoadCount, startSimulatorAudit, verifyChoiceWindow,
   verifyRebuiltWitness, verifySideChoices, withInjectedSimulatorLoad,
 } from './lib/oracle-choices.mjs';
@@ -65,6 +65,30 @@ const protocolWithPlayerMetadata = [
 assert.deepEqual(battleLines(protocolWithRejoins), ['|turn|1', '|win|Alice']);
 assert.deepEqual(battleLines(protocolWithRejoins, { keepPlayerMetadata: true }), protocolWithPlayerMetadata);
 assert.deepEqual(channelLines(protocolWithRejoins, 0), protocolWithPlayerMetadata);
+
+const prefixBattle = new Battle({ formatid: format.id, seed: '1,2,3,4' });
+try {
+  const channel = 1;
+  prefixBattle.add('turn', 2);
+  prefixBattle.addMove('-anim', 'p2a: Attacker', 'Splash', 'p1a: Defender');
+  const animationAt = prefixBattle.lastMoveLine;
+  prefixBattle.add('t:', 1000);
+  prefixBattle.add('-damage', 'p1a: Defender', () => ({ side: 'p1', secret: '37/207', shared: '17/100' }));
+  const retained = channelLines(prefixBattle.log, channel);
+  const removed = channelLines(prefixBattle.log.filter((_, i) => i !== animationAt), channel);
+  assert.doesNotThrow(() => checkPrefix(prefixBattle, retained, channel));
+  assert.doesNotThrow(() => checkPrefix(prefixBattle, removed, channel));
+  for (const lines of [retained, removed]) {
+    const wrong = [...lines.slice(0, -1), '|-damage|p1a: Defender|0 fnt'];
+    assert.throws(() => checkPrefix(prefixBattle, wrong, channel), error => error === diverged);
+  }
+  prefixBattle.attrLastMove('[still]');
+  assert.deepEqual(channelLines(prefixBattle.log, channel), removed);
+  assert.doesNotThrow(() => checkPrefix(prefixBattle, removed, channel));
+} finally {
+  prefixBattle.destroy();
+}
+console.log('PASS: the oracle compares the immutable suffix after a removable log entry.');
 
 const replayCheck = `import { reportCheck } from './scripts/local-replay.mjs';`;
 for (const passed of [true, false]) {
@@ -715,6 +739,66 @@ function checkStarCutoffs() {
   console.log('PASS: complete damage stars preserve their key budget and cutoff results preserve all full-scan keys.');
 }
 
+{
+  const a = 'p1:0', b = 'p2:0', c = 'p2:1';
+  const zero = keyOf(0, 0, 0), one = keyOf(1, 0, 0);
+  const knowledge = () => {
+    const map = new Map([a, b, c].map(id => [id, freshKnowledge({}, false)]));
+    for (const [id, kn] of map) {
+      kn.keys.fill(0);
+      kn.keys[zero] = kn.keys[one] = 1;
+      for (const stat of FLAT) kn.dom[stat].fill(0);
+      kn.dom.atk.set([1, 1], id === c ? 31 : 0);
+      kn.dom.spa[0] = 1;
+      kn.dom.spe.set([1, 1]);
+    }
+    const partner = map.get(b);
+    partner.ties.spe = newTie();
+    partner.ties.spe[2 * zero] = 1;
+    partner.ties.spe[2 * one] = 2;
+    return map;
+  };
+  const speeds = Array.from({ length: SPAN }, (_, sp) => sp);
+  const orders = [{ fast: b, slow: a, tf: speeds, ts: speeds }];
+  const direct = { attacker: a, defender: b, stat: 'atk', rows: [[zero, 1, 0], [one, 2, 0]] };
+  const toA = { attacker: c, defender: a, stat: 'atk', rows: [[zero, 2 ** 31, 0], [one, 0, 1]] };
+  const toB = { ...toA, defender: b };
+  const linked = knowledge();
+  assert.deepEqual([...projectSharedAttacks(linked, [direct, toA, toB], orders)], [a]);
+  assert.ok(containsSpread(linked.get(a), { hp: 0, atk: 0, spe: 0 }));
+  assert.ok(containsSpread(linked.get(a), { hp: 1, atk: 1, spe: 1 }));
+  assert.ok(!containsSpread(linked.get(a), { hp: 0, atk: 1, spe: 0 }));
+  assert.ok(!containsSpread(linked.get(a), { hp: 0, atk: 0, spe: 1 }));
+  const unread = knowledge();
+  projectSharedAttacks(unread, [direct, { ...toA, rows: [toA.rows[1]] }, toB], orders);
+  assert.ok(containsSpread(unread.get(a), { hp: 0, atk: 1, spe: 1 }));
+  console.log('PASS: shared-attacker projections require one witness value and preserve missing rows.');
+}
+
+// A hit on a known Pokemon can read two of the attacker's fields together
+// (power from its HP); the known one pins its partner without being written.
+{
+  const u = 'p1:0', k = 'p2:0';
+  const zero = keyOf(0, 0, 0), one = keyOf(1, 0, 0);
+  const unknown = freshKnowledge({}, false);
+  unknown.keys.fill(0);
+  unknown.keys[zero] = unknown.keys[one] = 1;
+  for (const stat of FLAT) unknown.dom[stat].fill(0);
+  unknown.dom.atk[0] = unknown.dom.spe[0] = 1;
+  unknown.dom.spa.set([1, 1]);
+  const known = freshKnowledge({ evs: {} }, true);
+  const state = () => JSON.stringify([[...known.keys], FLAT.map(s => [...known.dom[s]]), known.ties]);
+  const before = state();
+  applyJoints(new Map([[u, unknown], [k, known]]), indexJoints([
+    { attacker: u, defender: k, stat: 'hp', rows: [[zero, 3, 0]] },
+    { attacker: u, defender: k, stat: 'spa', rows: [[zero, 3, 0]], pairRows: [['hp', [[zero, [0, 1, 1, 2]]]]] },
+  ]));
+  assert.ok(containsSpread(unknown, { hp: 0, spa: 0 }) && containsSpread(unknown, { hp: 1, spa: 1 }));
+  assert.ok(!containsSpread(unknown, { hp: 0, spa: 1 }) && !containsSpread(unknown, { hp: 1, spa: 0 }));
+  assert.equal(state(), before);
+  console.log('PASS: links to a known Pokemon narrow its partner jointly and leave it unwritten.');
+}
+
 // Two spreads can deal the same damage while choosing different categories.
 // The ally-targeted replay leaves that choice hidden.
 async function checkUnshownMoveCategory(dex, formatid) {
@@ -820,6 +904,113 @@ async function checkIndependentClosedProof(dex, formatid) {
   assert(containsSpread(attackerKnowledge, attacker.evs, attacker.nature));
   assert.equal(flat.atk[0], 0, 'the independent first-hit proof should rule out zero Attack investment');
   console.log('PASS: a closed-sheet dry question leaves an independent hit proof intact.');
+}
+
+async function checkClosedMovePreparation(dex, formatid) {
+  const member = (species, ability, moves = ['Protect'], evs = {}) =>
+    ({ species, ability, moves, evs, nature: 'Serious', level: 50 });
+  const attacker = member('Sylveon', 'Pixilate', ['Hyper Beam'], { spa: 32 });
+  const defender = member('Snorlax', 'Immunity', ['Celebrate']);
+  const partner = member('Umbreon', 'Inner Focus');
+  const bench = [member('Raichu', 'Static'), member('Gengar', 'Cursed Body'),
+    member('Torkoal', 'Shell Armor'), member('Pelipper', 'Keen Eye')];
+  const teams = [[defender, partner, ...bench], [attacker, partner, ...bench]];
+  const inputLog = [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: i === 0 ? 'One' : 'Two', team: Teams.pack(team) })}`),
+    '>p1 team 1234', '>p2 team 1234',
+    ...['hit', 'nocrit', 'maxdmg'].map(rule => armLine(parseSpec(`${rule} p2:sylveon hyperbeam p1:snorlax`))),
+    '>p1 move 1, move 1', '>p2 move 1 1, move 1',
+  ];
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+  let observed;
+  try {
+    await stream.write(inputLog.join('\n'));
+    observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+  } finally {
+    stream.destroy();
+    await drain;
+  }
+  assert(observed.some(line => line.startsWith('|-damage|p1a: Snorlax|')));
+  const knowledge = new Map(teams.flatMap((team, s) => team.map((set, i) =>
+    [`p${s + 1}:${i}`, freshKnowledge(set, set !== attacker, false, dex)])));
+  const hidden = { 'p2:0': { abilities: ['Pixilate', 'Cute Charm'] } };
+  // Check every alternative's rows against the assignment that stands for it.
+  const verify = process.env.ENCOREABLE_VERIFY_HIDDEN;
+  process.env.ENCOREABLE_VERIFY_HIDDEN = '1';
+  let pass;
+  try {
+    pass = await evidencePass({ inputLog, observed, channel: 1, knowledge, cache: new Map(), hidden, natureHits: true });
+  } finally {
+    if (verify === undefined) delete process.env.ENCOREABLE_VERIFY_HIDDEN;
+    else process.env.ENCOREABLE_VERIFY_HIDDEN = verify;
+  }
+  assert.equal(pass.cutoff, null);
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p2:0');
+  const domain = knowledge.get('p2:0');
+  intersectKnowledge(domain, keys, flat, ties);
+  assert(containsSpread(domain, attacker.evs, attacker.nature));
+  assert.equal(flat.spa[0], 0, 'both move preparations together rule out zero Special Attack');
+  console.log('PASS: closed hit rows include both hidden move preparations.');
+}
+
+// Torrent reads its holder's HP. At 33% shown, a spread one HP Stat Point
+// lower is at a third and boosted, and the replayed move preparation must
+// not read that hit at the rebuild's HP alone.
+async function checkClosedMovePreparationHp(dex, formatid) {
+  const member = (species, ability, moves, evs = {}, nature = 'Serious') =>
+    ({ species, ability, moves, evs, nature, level: 50 });
+  const attacker = member('Feraligatr', 'Torrent', ['Scald', 'Swords Dance'], { hp: 1, spa: 32 }, 'Modest');
+  const bench = [member('Raichu', 'Static', ['Protect']), member('Torkoal', 'Shell Armor', ['Protect']),
+    member('Pelipper', 'Keen Eye', ['Protect']), member('Arcanine', 'Intimidate', ['Protect'])];
+  const own = [member('Snorlax', 'Thick Fat', ['Body Slam', 'Protect', 'Celebrate']),
+    member('Gengar', 'Cursed Body', ['Night Shade', 'Protect']), ...bench];
+  const foe = gator => [gator, member('Umbreon', 'Inner Focus', ['Protect']), ...bench];
+  const inputLog = (gator, roll) => [
+    `>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...[own, foe(gator)].map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: i === 0 ? 'One' : 'Two', team: Teams.pack(team) })}`),
+    '>p1 team 1234', '>p2 team 1234',
+    ...['hit', 'nocrit', 'roll9'].map(rule => armLine(parseSpec(`${rule} p1:snorlax bodyslam p2:feraligatr`))),
+    armLine(parseSpec('noproc p1:snorlax')),
+    armLine(parseSpec('hit p1:gengar nightshade p2:feraligatr')),
+    '>p1 move 1 1, move 1 1', '>p2 move 2, move 1',
+    ...['hit', 'nocrit', roll].map(rule => armLine(parseSpec(`${rule} p2:feraligatr scald p1:snorlax`))),
+    armLine(parseSpec('noproc p2:feraligatr scald')),
+    '>p1 move 3, move 2', '>p2 move 1 1, move 1',
+  ];
+  const play = async (lines) => {
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
+    try {
+      await stream.write(lines.join('\n'));
+      return battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+  };
+  const real = inputLog(attacker, 'roll9');
+  const observed = await play(real);
+  assert(observed.includes('|-damage|p2a: Feraligatr|33/100'), 'Feraligatr is shown at 33% before its Scald');
+  // The other spread plays the same view with Torrent on.
+  const other = { ...attacker, evs: { hp: 0, spa: 11 }, nature: 'Adamant' };
+  let replays = false;
+  for (let roll = 0; roll < 16 && !replays; roll++) {
+    replays = JSON.stringify(await play(inputLog(other, `roll${roll}`))) === JSON.stringify(observed);
+  }
+  assert(replays, 'the lower-HP spread reproduces the view');
+  const knowledge = new Map([own, foe(attacker)].flatMap((team, s) => team.map((set, i) =>
+    [`p${s + 1}:${i}`, freshKnowledge(set, set !== attacker, false, dex)])));
+  const hidden = { 'p2:0': { abilities: ['Torrent', 'Sheer Force'] } };
+  const pass = await evidencePass({ inputLog: real, observed, channel: 1, knowledge, cache: new Map(), hidden, natureHits: true });
+  assert.equal(pass.cutoff, null);
+  const { keys, flat, ties } = pass.recs.find(r => r.id === 'p2:0');
+  const domain = knowledge.get('p2:0');
+  intersectKnowledge(domain, keys, flat, ties);
+  assert(containsSpread(domain, attacker.evs, attacker.nature));
+  assert(containsSpread(domain, other.evs, other.nature), 'a move-preparation replay kept the spread Torrent boosts at a third');
+  console.log('PASS: closed move-preparation rows follow HP read under a hidden ability.');
 }
 
 async function checkDrainAfterUnreadHit(dex, formatid) {
@@ -1240,6 +1431,8 @@ console.log('PASS: loopback configuration and format verification successful.');
 checkStarCutoffs();
 await checkUnshownMoveCategory(championsDex, format.id);
 await checkIndependentClosedProof(championsDex, format.id);
+await checkClosedMovePreparation(championsDex, format.id);
+await checkClosedMovePreparationHp(championsDex, format.id);
 await checkDrainAfterUnreadHit(championsDex, format.id);
 await checkDisguisedLeadSwitchOrder(format.id);
 await checkClosedUsage(championsDex);
