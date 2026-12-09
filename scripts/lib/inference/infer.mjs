@@ -1038,10 +1038,11 @@ function settleJointSupport(knowledge, joints, orders) {
   const index = indexJoints(joints);
   const hasNatures = index.length > 0 && [...knowledge.values()].some(kn => kn.natures);
   let moved = false;
+  const idle = new Map();
   for (let n = 0; n < 8; n++) {
     const slices = hasNatures ? new Map([...knowledge].map(([id, kn]) => [id, kn.natures ? onlyLiveNature(kn) : kn])
       .filter(([, slice]) => slice)) : knowledge;
-    const cut = index.length && applyJoints(slices, index, orders);
+    const cut = index.length && applyJoints(slices, index, orders, idle);
     if (cut && hasNatures) {
       for (const id of slices.keys()) syncKnowledge(knowledge.get(id));
     }

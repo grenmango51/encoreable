@@ -2037,7 +2037,11 @@ function stateOf(kn) {
   return `${keys}|${doms}|${ties.sort()}`;
 }
 
-export function applyJoints(knowledge, index, orders = []) {
+/**
+ * `idle` carries, between calls over the same links and orders, the state in
+ * which each pair last removed nothing.
+ */
+export function applyJoints(knowledge, index, orders = [], idle = new Map()) {
   if (!index.length) return 0;
   // A known Pokemon is one spread, but a link to it can read two fields of
   // its partner together (a hit whose power reads the attacker's HP). It
@@ -2134,12 +2138,12 @@ export function applyJoints(knowledge, index, orders = []) {
     const throughFor = sharedSpeedNeighbors(knowledge, orderNeighbors);
     for (const pair of pairs) {
       const { A, B, a, b, ab, ba, rules, withRelations, withCross } = pair;
-      // A pair reads only its two endpoints: its Speed paths are fixed for
-      // this call. One that removed nothing waits until either one changes.
-      const state = `${stateOf(A)}/${stateOf(B)}`;
-      if (pair.idle === state) continue;
-      const removedBefore = removed;
+      // A pair reads only its endpoints and the Speeds its shared neighbors
+      // allow. One that removed nothing waits until one of those changes.
       const through = throughFor(a, b);
+      const state = `${stateOf(A)}/${stateOf(B)}/${through ?? ''}`;
+      if (idle.get(`${a}|${b}`) === state) continue;
+      const removedBefore = removed;
       if (ab.length + ba.length === 1 && !rules.length && !through && !withRelations
         && !Object.keys(A.ties || {}).length && !Object.keys(B.ties || {}).length) continue;
       // On a cross-row cutoff, retain the previous pair propagation.
@@ -2154,7 +2158,8 @@ export function applyJoints(knowledge, index, orders = []) {
         if (canUseBudget(ab)) removed += applyLinkedBudget(A, B, ab);
         if (canUseBudget(ba)) removed += applyLinkedBudget(B, A, ba);
       }
-      pair.idle = removed === removedBefore ? state : null;
+      if (removed === removedBefore) idle.set(`${a}|${b}`, state);
+      else idle.delete(`${a}|${b}`);
     }
     if (removed === before) break;
     for (const kn of knowledge.values()) tighten(kn);
