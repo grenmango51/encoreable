@@ -297,8 +297,8 @@ function applyLinkedBudget(A, B, links) {
 
 // Bound both the class product and the work and storage inside its memo.
 const MAX_CLASS_PAIRS = 800_000;
-const MAX_FLAT_PROFILES = 32_768;
-const MAX_FLAT_PAIRS = 2_400_000;
+const MAX_FLAT_PROFILES = 524_288;
+const MAX_FLAT_PAIRS = 38_400_000;
 const MAX_CROSS_TESTS = 2_400_000;
 // Class and partner-profile steps of one pair's profile search.
 const MAX_PROFILE_STEPS = 16_000_000;
@@ -919,12 +919,14 @@ function projectEndpoint(endpoint, work) {
     const own = group.flatSupport?.slice(0, 6) ?? new Uint32Array(6);
     if (group.flatSupport) for (let i = 0; i < group.flatSupport.length; i++) support[i] |= group.flatSupport[i];
     for (const [fit, [lo, hi]] of group.matches) {
-      const full = lo === fit.lo && hi === fit.hi;
-      let flat = full && allSpeeds.get(fit);
+      let bySpeeds = allSpeeds.get(fit);
+      if (!bySpeeds) allSpeeds.set(fit, bySpeeds = new Map());
+      const speedKey = `${lo},${hi}`;
+      let flat = bySpeeds.get(speedKey);
       if (!flat) {
         flat = flatSupport(endpoint, fit, lo, hi, work);
         if (!flat) return null;
-        if (full) allSpeeds.set(fit, flat);
+        bySpeeds.set(speedKey, flat);
       }
       for (let i = 0; i < flat.length; i++) support[i] |= flat[i];
       for (let i = 0; i < own.length; i++) own[i] |= flat[i];
