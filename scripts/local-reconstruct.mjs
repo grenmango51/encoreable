@@ -245,7 +245,7 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
     const assumedMoves = new Set([...(boxes.standIns || []), ...(boxes.assumedMoves || [])].filter(Boolean));
     for (const move of set.moves) {
       if (boxes.standIns?.includes(move)) {
-        row(name(), 'move', 'assumed', move, 'it never used a move; this one stands in for the choices it made');
+        row(name(), 'move', 'assumed', move, 'fills a slot the log left empty');
         continue;
       }
       if (boxes.assumedMoves?.includes(move)) {

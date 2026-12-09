@@ -22,7 +22,7 @@ import {
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
-import { battleDateOf, chosenMovesMissing, loadSource, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, chosenMovesMissing, classifyPriorityHook, loadSource, priorityHookFailures, setsFromLog } from './lib/replay-source.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, CHOICE_COMMANDS, diverged, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
   replayInputChannels, replayWithLoadCheck, simulatorLoadCount, startSimulatorAudit, verifyChoiceWindow,
@@ -828,6 +828,96 @@ function checkStarCutoffs() {
   console.log('PASS: a pair search keeps exactly the classes and Speeds some partner profile allows.');
 }
 
+// Stand-ins fill empty slots from the simulator's priority, including a hook,
+// and a move the log already showed neither repeats nor spends that bracket.
+function checkPriorityStandIns(dex, formatid) {
+  assert.deepEqual(priorityHookFailures(dex), []);
+  const bad = classifyPriorityHook(function onModifyPriority(priority, pokemon) {
+    if (pokemon.volatiles.quirk) return priority + 1;
+  });
+  assert.deepEqual(bad.unclassified, ['volatiles', 'quirk']);
+  const gale = classifyPriorityHook(dex.abilities.get('galewings').onModifyPriority);
+  const glide = classifyPriorityHook(dex.moves.get('grassyglide').onModifyPriority);
+  assert.equal(gale.hp, true);
+  assert.equal(gale.unclassified.length, 0);
+  assert.deepEqual(glide.terrains, ['grassyterrain']);
+  assert.equal(glide.grounded, true);
+
+  const readPriority = (species, ability, move, alter) => {
+    const member = (name, abilityName) => ({ name, species: name, ability: abilityName, moves: ['Splash'], level: 50 });
+    const battle = new Battle({
+      formatid,
+      p1: { name: 'P1', team: Teams.pack([member(species, ability), member('Snorlax', 'Immunity'), member('Magikarp', 'Swift Swim'), member('Caterpie', 'Shield Dust')]) },
+      p2: { name: 'P2', team: Teams.pack([member('Snorlax', 'Immunity'), member('Magikarp', 'Swift Swim'), member('Caterpie', 'Shield Dust'), member('Wobbuffet', 'Shadow Tag')]) },
+    });
+    try {
+      battle.choose('p1', 'team 1234');
+      battle.choose('p2', 'team 1234');
+      const pokemon = battle.p1.active[0];
+      pokemon.ability = ability.toLowerCase().replace(/[^a-z0-9]+/g, '');
+      if (alter) alter(battle, pokemon);
+      const active = battle.dex.getActiveMove(move);
+      let priority = battle.dex.moves.get(move).priority;
+      priority = battle.singleEvent('ModifyPriority', active, null, pokemon, null, null, priority);
+      priority = battle.runEvent('ModifyPriority', pokemon, null, active, priority);
+      return priority;
+    } finally {
+      battle.destroy();
+    }
+  };
+  assert.equal(readPriority('Whimsicott', 'Prankster', 'Charm'), 1);
+  assert.equal(readPriority('Whimsicott', 'Infiltrator', 'Charm'), 0);
+  assert.equal(readPriority('Talonflame', 'Gale Wings', 'Acrobatics'), 1);
+  assert.equal(readPriority('Talonflame', 'Gale Wings', 'Acrobatics', (battle, pokemon) => { pokemon.hp = pokemon.maxhp - 1; }), 0);
+  assert.equal(readPriority('Comfey', 'Triage', 'Draining Kiss'), 3);
+  assert.equal(readPriority('Rillaboom', 'Overgrow', 'Grassy Glide'), 0);
+  assert.equal(readPriority('Rillaboom', 'Overgrow', 'Grassy Glide', (battle, pokemon) => { battle.field.terrain = 'grassyterrain'; }), 1);
+  console.log('PASS: every onModifyPriority hook is classified, and a battle is what gives its priority.');
+
+  const sheet = (species, ...used) => {
+    const lines = [`|poke|p1|${species}, L50`, `|switch|p1a: ${species}|${species}, L50|100/100`];
+    for (const move of used) lines.push(`|move|p1a: ${species}|${move}|p1a: ${species}`);
+    return setsFromLog(lines, 'p1', formatid, { standIn: true }).sets[0];
+  };
+  const snorlax = sheet('Snorlax');
+  assert.deepEqual(snorlax.moves, ['Belch', 'Helping Hand', 'Endure', 'Focus Punch']);
+  assert.equal(Object.hasOwn(snorlax.boxes, 'standIn'), false);
+  const shown = sheet('Snorlax', 'Belch');
+  assert.deepEqual(shown.boxes.standIns, ['Helping Hand', 'Endure', 'Focus Punch']);
+  assert.equal(shown.moves.length, 4);
+  console.log('PASS: a shown stand-in leaves its bracket covered and the next one fills the slot.');
+
+  const whim = sheet('Whimsicott');
+  assert.equal(whim.moves[0], 'Beat Up');
+  assert.equal(whim.moves.length, 4);
+  assert.equal(whim.boxes.standIns.length, 4);
+  const boosted = whim.boxes.standIns.filter(move => readPriority('Whimsicott', 'Prankster', move) === 1
+    && readPriority('Whimsicott', 'Infiltrator', move) === 0);
+  assert.equal(boosted.length, 1);
+  const withBeatUp = sheet('Whimsicott', 'Beat Up');
+  assert.equal(withBeatUp.moves.length, 4);
+  assert.ok(!withBeatUp.boxes.standIns.includes('Beat Up'));
+  assert.ok(withBeatUp.boxes.standIns.some(move => readPriority('Whimsicott', 'Prankster', move) === 1));
+  const withCharm = sheet('Whimsicott', 'Charm');
+  assert.ok(!withCharm.boxes.standIns.some(move => dex.moves.get(move).priority === 0));
+  console.log('PASS: a Prankster status move fills a closed slot between priority 0 and Fake Out.');
+
+  const rilla = sheet('Rillaboom');
+  assert.ok(rilla.moves.includes('Fake Out') && rilla.moves.includes('Endure'));
+  const shifting = rilla.boxes.standIns.filter(move => readPriority('Rillaboom', 'Overgrow', move) === 0
+    && readPriority('Rillaboom', 'Overgrow', move, (battle, pokemon) => { battle.field.terrain = 'grassyterrain'; }) === 1);
+  assert.equal(shifting.length, 1);
+  assert.ok(!rilla.moves.includes('Focus Punch'));
+  const talon = sheet('Talonflame');
+  assert.deepEqual(talon.moves, ['Blaze Kick', 'Endure', 'Upper Hand', 'Feint']);
+  const grim = sheet('Grimmsnarl');
+  assert.deepEqual(grim.moves, ['Assurance', 'Endure', 'Fake Out', 'Sucker Punch']);
+  for (const move of sheet('Comfey').boxes.standIns) {
+    assert.ok(!['sound', 'heal', 'charge', 'recharge', 'gravity'].some(flag => dex.moves.get(move).flags[flag]));
+  }
+  console.log('PASS: a move hook takes a lower bracket\'s slot, and a filtered move stays out.');
+}
+
 // Two spreads can deal the same damage while choosing different categories.
 // The ally-targeted replay leaves that choice hidden.
 async function checkUnshownMoveCategory(dex, formatid) {
@@ -1458,6 +1548,7 @@ checkReseatingMoves('', runtimeDex);
 checkReseatingMoves(path.join('mods', format.mod), championsDex);
 console.log('PASS: loopback configuration and format verification successful.');
 checkStarCutoffs();
+checkPriorityStandIns(championsDex, format.id);
 await checkUnshownMoveCategory(championsDex, format.id);
 await checkIndependentClosedProof(championsDex, format.id);
 await checkClosedMovePreparation(championsDex, format.id);

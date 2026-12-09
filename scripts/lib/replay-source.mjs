@@ -336,36 +336,330 @@ function standInMove(dex, species) {
   return null;
 }
 
+/** A move that may fill a slot the log left empty: no drawn target, no self-switch, and not bound the way the priority-0 stand-in refuses. */
+function standInCandidate(move) {
+  return move.exists && !move.isNonstandard
+    && !['randomNormal', 'scripted'].includes(move.target) && !move.selfSwitch
+    && !['sound', 'heal', 'charge', 'recharge', 'gravity'].some(f => move.flags[f]);
+}
+
 /**
- * At most `count` stand-ins for choices that never ran: the priority-0 one
- * first, then one for each other priority the species can choose at, highest
- * first and then the lowest, so a Pokemon shown unable to move before or after
- * a move of another priority can still be rebuilt. Each draws no target and
- * is bound to nothing the priority-0 one avoids, a damaging one aimed at one
- * Pokemon where its priority has one. One that can disable itself may: the
- * priority-0 one stays to choose.
+ * What an `onModifyPriority` hook reads, taken from its source. A token that is
+ * not a parameter, a move field, or one of the battle facts below is returned
+ * in `unclassified`: the stand-in does not guess a priority it could not vary.
+ * `hp` is full versus not, `grounded` is Iron Ball versus Air Balloon,
+ * `terrains` and `weather` are the string literals the hook passes to
+ * `isTerrain` / `isWeather`.
  */
-function standInMoves(dex, species, count) {
-  const first = standInMove(dex, species);
-  const out = first ? [first] : [];
-  for (const id of [species.id, toID(species.baseSpecies)]) {
-    if (out.length >= count) break;
-    const pool = [...(dex.species.getMovePool(id) || [])].sort();
-    const valid = pool.map(m => dex.moves.get(m)).filter(m => m.exists && !m.isNonstandard && m.priority !== 0
-      && !['randomNormal', 'scripted'].includes(m.target) && !m.selfSwitch
-      && !['sound', 'heal', 'charge', 'recharge', 'gravity'].some(f => m.flags[f]));
-    if (!valid.length) continue;
-    const damaging = m => m.category !== 'Status' && m.target === 'normal';
-    const byPriority = new Map();
-    for (const m of valid) {
-      const held = byPriority.get(m.priority);
-      if (!held || (damaging(m) && !damaging(held))) byPriority.set(m.priority, m);
-    }
-    const priorities = [...byPriority.keys()].sort((a, b) => (b > 0) - (a > 0) || Math.abs(b) - Math.abs(a));
-    for (const p of priorities.slice(0, count - out.length)) out.push(byPriority.get(p).name);
-    break;
+export function classifyPriorityHook(fn) {
+  const src = Function.prototype.toString.call(fn);
+  const facts = { hp: false, grounded: false, terrains: [], weather: [], unclassified: [] };
+  for (const match of src.matchAll(/isTerrain\(\s*(['"])([^'"]+)\1/g)) facts.terrains.push(toID(match[2]));
+  for (const match of src.matchAll(/isWeather\(\s*(['"])([^'"]+)\1/g)) facts.weather.push(toID(match[2]));
+  const stripped = src
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1 ')
+    .replace(/'(?:\\.|[^'])*'|"(?:\\.|[^"])*"|`(?:\\.|[^`])*`/g, ' ');
+  if (/isTerrain\s*\(/.test(stripped) && !facts.terrains.length) facts.unclassified.push('isTerrain');
+  if (/isWeather\s*\(/.test(stripped) && !facts.weather.length) facts.unclassified.push('isWeather');
+  if (/\.hp\b/.test(stripped) || /\.maxhp\b/.test(stripped)) facts.hp = true;
+  if (/isGrounded\s*\(/.test(stripped)) facts.grounded = true;
+  const allowed = new Set([
+    'onModifyPriority', 'priority', 'pokemon', 'source', 'target', 'move', 'if', 'else', 'return',
+    'true', 'false', 'null', 'undefined', 'this', 'let', 'const', 'var', 'function', 'of', 'in',
+    'new', 'typeof', 'instanceof', 'type', 'category', 'flags', 'hp', 'maxhp', 'field', 'isTerrain',
+    'isGrounded', 'isWeather', 'effectiveWeather', 'pranksterBoosted',
+  ]);
+  for (const id of stripped.match(/[A-Za-z_$][\w$]*/g) || []) {
+    if (!allowed.has(id) && !facts.unclassified.includes(id)) facts.unclassified.push(id);
   }
-  return out.slice(0, count);
+  return facts;
+}
+
+const PRIORITY_TABLES = [
+  ['Ability', 'Abilities'],
+  ['Move', 'Moves'],
+  ['Item', 'Items'],
+  ['Condition', 'Conditions'],
+];
+
+/** Every `onModifyPriority` in the dex, and why one cannot be evaluated. Empty when each ability and move hook is classified and nothing else carries one. */
+export function priorityHookFailures(dex) {
+  const failures = [];
+  for (const [kind, table] of PRIORITY_TABLES) {
+    for (const effect of Object.values(dex.data[table] || {})) {
+      if (!effect || typeof effect.onModifyPriority !== 'function') continue;
+      const name = effect.name || effect.id;
+      if (kind !== 'Ability' && kind !== 'Move') {
+        failures.push(`${kind} ${name} has onModifyPriority, which stand-ins do not apply`);
+      }
+      const facts = classifyPriorityHook(effect.onModifyPriority);
+      if (facts.unclassified.length) {
+        failures.push(`${kind} ${name} onModifyPriority reads ${facts.unclassified.join(', ')}`);
+      }
+    }
+  }
+  return failures;
+}
+
+const priorityHookOk = new WeakSet();
+
+function assertPriorityHooksClassified(dex) {
+  if (priorityHookOk.has(dex)) return;
+  const failures = priorityHookFailures(dex);
+  if (failures.length) throw new Error(`stand-in priority cannot evaluate ${failures.join('; ')}`);
+  priorityHookOk.add(dex);
+}
+
+/** Highest positive priority first, then the most negative. The priority-0 stand-in is placed on its own, ahead of this order. */
+function priorityRank(priority) {
+  return (priority > 0 ? 1e6 : 0) + Math.abs(priority);
+}
+
+function damagingStandIn(move) {
+  return move.category !== 'Status' && move.target === 'normal';
+}
+
+/** The movepool the extra stand-ins are drawn from: the species' own when it has a non-zero priority, otherwise its base forme, priority 0 included so a hook can lift one. */
+function standInPool(dex, species) {
+  const load = (id) => [...(dex.species.getMovePool(id) || [])].sort()
+    .map(m => dex.moves.get(m)).filter(standInCandidate);
+  for (const id of [species.id, toID(species.baseSpecies)]) {
+    const pool = load(id);
+    if (pool.some(m => m.priority !== 0)) return pool;
+  }
+  for (const id of [species.id, toID(species.baseSpecies)]) {
+    const pool = load(id);
+    if (pool.length) return pool;
+  }
+  return [];
+}
+
+/** Abilities whose `onModifyPriority` can apply: the species' own, and a forme's when the base lacks it (Mega Banette's Prankster). */
+function priorityAbilities(dex, species) {
+  const out = [];
+  const seen = new Set();
+  const add = (name, hookedOnly) => {
+    const ability = dex.abilities.get(name);
+    if (!ability?.exists || seen.has(ability.id)) return;
+    if (hookedOnly && typeof ability.onModifyPriority !== 'function') return;
+    seen.add(ability.id);
+    out.push(ability);
+  };
+  for (const name of Object.values(species.abilities || {})) add(name, false);
+  for (const forme of species.otherFormes || []) {
+    const formeSpecies = dex.species.get(forme);
+    if (!formeSpecies?.exists || formeSpecies.isNonstandard) continue;
+    for (const name of Object.values(formeSpecies.abilities || {})) add(name, true);
+  }
+  return out;
+}
+
+function hookFactsFor(abilities, moves) {
+  const facts = { hp: false, grounded: false, terrains: [], weather: [] };
+  const hooks = [
+    ...abilities.filter(a => typeof a.onModifyPriority === 'function'),
+    ...moves.filter(m => typeof m.onModifyPriority === 'function'),
+  ];
+  for (const effect of hooks) {
+    const read = classifyPriorityHook(effect.onModifyPriority);
+    facts.hp = facts.hp || read.hp;
+    facts.grounded = facts.grounded || read.grounded;
+    for (const terrain of read.terrains) if (!facts.terrains.includes(terrain)) facts.terrains.push(terrain);
+    for (const weather of read.weather) if (!facts.weather.includes(weather)) facts.weather.push(weather);
+  }
+  return { facts, hooked: hooks.length > 0 };
+}
+
+function hookWorlds(facts) {
+  const terrains = facts.terrains.length ? ['', ...facts.terrains] : [''];
+  const grounds = facts.grounded ? ['grounded', 'ungrounded'] : [''];
+  const hps = facts.hp ? ['full', 'hurt'] : ['full'];
+  const weathers = facts.weather.length ? ['', ...facts.weather] : [''];
+  const worlds = [];
+  for (const terrain of terrains) {
+    for (const ground of grounds) {
+      for (const hp of hps) {
+        for (const weather of weathers) worlds.push({ terrain, ground, hp, weather });
+      }
+    }
+  }
+  return worlds;
+}
+
+/** The priority `runEvent('ModifyPriority')` gives this active Pokemon. The same call the queue makes, with no choice played. */
+function readHookPriority(battle, pokemon, move) {
+  const active = battle.dex.getActiveMove(move);
+  let priority = move.priority;
+  const logged = battle.log.length;
+  try {
+    priority = battle.singleEvent('ModifyPriority', active, null, pokemon, null, null, priority);
+    priority = battle.runEvent('ModifyPriority', pokemon, null, active, priority);
+    return priority;
+  } finally {
+    battle.log.length = logged;
+  }
+}
+
+function applyHookWorld(battle, pokemon, world) {
+  battle.field.terrain = world.terrain || '';
+  battle.field.weather = world.weather || '';
+  pokemon.item = world.ground === 'grounded' ? 'ironball' : world.ground === 'ungrounded' ? 'airballoon' : '';
+  pokemon.hp = world.hp === 'hurt' ? Math.max(1, pokemon.maxhp - 1) : pokemon.maxhp;
+}
+
+/**
+ * A started battle with `species` active, so an ability hook is visible to
+ * `runEvent` (it ignores a benched Pokemon). Team preview is played when the
+ * format asks for it; otherwise the Pokemon is placed active, which is the
+ * gate the simulator uses. Fillers have no priority hook and no entry effect.
+ */
+function priorityProbe(formatid, species) {
+  const fillers = ['Snorlax', 'Magikarp', 'Caterpie', 'Wobbuffet']
+    .filter(name => toID(name) !== species.id).slice(0, 3);
+  const member = (name, ability) => ({ name, species: name, ability, moves: ['Splash'], level: 50 });
+  const own = Object.values(species.abilities || {})[0] || 'Illuminate';
+  const pack = (name, ability) => Teams.pack([member(name, ability), ...fillers.map(name => member(name, 'Illuminate'))]);
+  const battle = new Battle({
+    formatid,
+    p1: { name: 'P1', team: pack(species.name, own) },
+    p2: { name: 'P2', team: pack('Snorlax', 'Immunity') },
+  });
+  try {
+    if (battle.requestState === 'teampreview') {
+      battle.choose('p1', 'team 1234');
+      battle.choose('p2', 'team 1234');
+    }
+  } catch {
+    // A forme the preview rejects is still asked below.
+  }
+  const pokemon = battle.p1.pokemon[0];
+  if (!pokemon.isActive) {
+    battle.p1.active[0] = pokemon;
+    pokemon.isActive = true;
+    pokemon.position = 0;
+  }
+  return { battle, pokemon };
+}
+
+const priorityTables = new WeakMap();
+
+/**
+ * For each move, the priorities the simulator returns under every ability the
+ * species can have and every world its hooks read. No battle is built when
+ * nothing in that set has `onModifyPriority`: the printed priority is the answer.
+ * The table is kept per dex and species; a later call measures only moves it lacks.
+ */
+function standInPriorities(dex, species, formatid, moves) {
+  assertPriorityHooksClassified(dex);
+  let bySpecies = priorityTables.get(dex);
+  if (!bySpecies) priorityTables.set(dex, bySpecies = new Map());
+  let table = bySpecies.get(species.id);
+  if (!table) bySpecies.set(species.id, table = new Map());
+  const pending = [];
+  for (const move of moves) {
+    if (move?.exists && !table.has(move.id)) pending.push(move);
+  }
+  if (!pending.length) return table;
+  const abilities = priorityAbilities(dex, species);
+  const { facts, hooked } = hookFactsFor(abilities, [...standInPool(dex, species), ...pending]);
+  if (!hooked) {
+    for (const move of pending) table.set(move.id, { prios: [move.priority], hits: new Map([[move.priority, 1]]) });
+    return table;
+  }
+  const worlds = hookWorlds(facts);
+  const { battle, pokemon } = priorityProbe(formatid, species);
+  try {
+    for (const move of pending) {
+      const hits = new Map();
+      for (const ability of abilities) {
+        pokemon.ability = ability.id;
+        pokemon.abilityState = battle.initEffectState({ id: ability.id, target: pokemon });
+        for (const world of worlds) {
+          applyHookWorld(battle, pokemon, world);
+          const priority = readHookPriority(battle, pokemon, move);
+          hits.set(priority, (hits.get(priority) || 0) + 1);
+        }
+      }
+      table.set(move.id, { prios: [...hits.keys()], hits });
+    }
+  } finally {
+    battle.destroy();
+  }
+  return table;
+}
+
+/**
+ * At most `count` stand-ins for choices that never ran. The priority-0 one
+ * comes first when no move already shown reaches priority 0. Then one move
+ * per other priority the species can choose at, highest first and then the
+ * lowest, so a Pokemon shown unable to move before or after a move of another
+ * priority can still be rebuilt.
+ *
+ * `shown` moves are skipped, and every priority the simulator gives them is
+ * already covered, so a bracket the log already played does not take a slot
+ * and the next bracket fills it. The walk continues until `count` slots are
+ * filled or no uncovered bracket remains.
+ *
+ * A priority an `onModifyPriority` hook adds (the ability's, or the move's)
+ * is asked of a real battle, under the HP, terrain, weather and grounding
+ * that hook reads, for each ability the species or a forme of it can have.
+ * It takes a slot when it outranks the lowest bracket still uncovered. The
+ * move that reaches it in the most of those worlds is kept, a damaging one
+ * aimed at one Pokemon ahead of a status move when they tie. A hook that only
+ * changes a move these filters reject adds nothing: the move stays out.
+ * One that can disable itself may: the priority-0 one stays to choose.
+ */
+function standInMoves(dex, species, count, formatid, shown = []) {
+  if (!(count > 0)) return [];
+  const shownIds = new Set(shown.map(m => toID(m)));
+  const pool = standInPool(dex, species);
+  const shownMoves = shown.map(name => dex.moves.get(name)).filter(move => move.exists);
+  const table = standInPriorities(dex, species, formatid, [...pool, ...shownMoves]);
+  const covered = new Set();
+  for (const move of shownMoves) {
+    for (const priority of table.get(move.id)?.prios || [move.priority]) covered.add(priority);
+  }
+  const out = [];
+  const picked = new Set();
+  const add = (name) => {
+    const id = toID(name);
+    if (!name || shownIds.has(id) || picked.has(id) || out.length >= count) return false;
+    const move = dex.moves.get(name);
+    if (!move.exists) return false;
+    out.push(move.name);
+    picked.add(id);
+    for (const priority of table.get(id)?.prios || [move.priority]) covered.add(priority);
+    return true;
+  };
+  if (!covered.has(0)) add(standInMove(dex, species));
+  while (out.length < count) {
+    let best = null;
+    for (const move of pool) {
+      if (shownIds.has(move.id) || picked.has(move.id)) continue;
+      for (const priority of table.get(move.id)?.prios || [move.priority]) {
+        if (priority === 0 || covered.has(priority)) continue;
+        if (best === null || priorityRank(priority) > priorityRank(best)) best = priority;
+      }
+    }
+    if (best === null) break;
+    let pick = null;
+    let score = null;
+    for (const move of pool) {
+      if (shownIds.has(move.id) || picked.has(move.id)) continue;
+      const info = table.get(move.id);
+      const prios = info?.prios || [move.priority];
+      if (!prios.includes(best)) continue;
+      const hits = info?.hits.get(best) || 0;
+      const next = [hits, damagingStandIn(move) ? 1 : 0];
+      if (!pick || next[0] > score[0] || (next[0] === score[0] && next[1] > score[1])) {
+        pick = move;
+        score = next;
+      }
+    }
+    if (!pick || !add(pick.name)) break;
+  }
+  return out;
 }
 
 /**
@@ -474,9 +768,10 @@ export function illusionSheetsFromLog(lines, formatid) {
  * and its nature `unknown`.
  *
  * `standIn` gives a Pokemon with move slots the log left empty more moves to
- * choose (`standInMoves`), named in `boxes` as `standIns` (`standIn` the
- * priority-0 one), so a rebuild can
+ * choose (`standInMoves`), named in `boxes` as `standIns`, so a rebuild can
  * play a choice that never ran, or a Pokemon that never used a move any.
+ * A move the log already showed is not repeated, and its priority does not
+ * take another slot.
  * The closed player view also follows item gains to their starting slots.
  */
 export function setsFromLog(lines, side, formatid, { standIn = false, channel = 0 } = {}) {
@@ -902,12 +1197,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     let moves = [...mon.moves, ...extraMoves];
     const fallbackMove = !moves.length ? standInMove(dex, species) : null;
     // A choice that never ran may have been a move the log never showed, of
-    // any priority: a Pokemon with slots left gets stand-ins beside what it
-    // showed, so an unseen choice of each priority it has can play.
+    // any priority, including one only a hook gives. Slots left are filled
+    // from the brackets the shown moves do not already cover.
     const standIns = standIn && moves.length < 4
-      ? standInMoves(dex, species, 4 - moves.length).filter(spare => !moves.some(m => toID(m) === toID(spare)))
+      ? standInMoves(dex, species, 4 - moves.length, formatid, moves)
       : [];
-    const standInName = standIns[0] || null;
     moves = [...moves, ...standIns];
     // Keep the first nonempty observation as the search's starting guess.
     // The full set of possible observations is used for eligibility.
@@ -919,7 +1213,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
-      ...(standInName ? { standIn: standInName, standIns } : {}),
+      ...(standIns.length ? { standIns } : {}),
     });
     if (!ability && abilities.length === 1) ability = abilities[0];
     if (!ability) {
@@ -930,7 +1224,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     notes.push('any nature');
     if (mon.moves.length < 4) notes.push(`${mon.moves.length} move${mon.moves.length === 1 ? '' : 's'} seen`);
     if (extraMoves.length) notes.push(`${extraMoves.join(', ')} seen under a possible Illusion`);
-    if (standInName) notes.push(`${standIns.join(', ')}, which it never used, for moves it never showed`);
+    if (standIns.length) notes.push(`${standIns.join(', ')}, which it never used, for moves it never showed`);
     const set = {
       name,
       species: species.name,
