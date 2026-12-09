@@ -975,6 +975,19 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (Date.now() >= deadline || await consider(cand) || nextBest) break;
       }
     }
+    // A probe replays the last rebuild's dice, so an ability that draws one of
+    // its own (Poison Touch on a contact move) moves every later die and its
+    // probe cannot say how far it would get. Abilities are few: when nothing
+    // else reached further, each untried one is rebuilt, most used first, up
+    // to the first that does.
+    if (!nextBest) {
+      const untried = fielded.flatMap(({ s, i }) => searchAbilities(s, i)
+        .filter(a => toID(a) !== toID(bestSets[s][i].ability))
+        .map(a => ({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) })));
+      for (const { cand } of untried.sort((a, b) => b.weight - a.weight)) {
+        if (Date.now() >= deadline || await consider(cand) || nextBest) break;
+      }
+    }
     if (!nextBest) break;
     best = nextBest;
     bestSets = nextSets;
