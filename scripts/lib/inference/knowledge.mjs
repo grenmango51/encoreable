@@ -348,11 +348,17 @@ function budgetTest(keys, dom, spent) {
  * the untied stats; with more, or a pair tie, each distinct set of choices
  * the keys allow is enumerated once, for the totals each value reaches.
  */
+// Which keys a `tiedBudget` call kept, marked with the call's own stamp: its
+// answer holds until the next call, and every caller reads it before then.
+const keyOkStamps = new Uint32Array(KEYS);
+let keyOkStamp = 0;
+
 function tiedBudget(keys, dom, ties, spent) {
   const tied = FLAT.filter(s => ties[s]);
   const pairs = pairsOf(ties);
   const words = FLAT.map(s => maskWords(dom[s]));
-  const keyOk = new Uint8Array(KEYS);
+  if (++keyOkStamp >= 0xffffffff) { keyOkStamps.fill(0); keyOkStamp = 1; }
+  const stampOf = keyOkStamp;
   const flatOk = Object.fromEntries(FLAT.map(s => [s, new Uint8Array(SPAN)]));
   const fit = (total, room) => (spent ? total === room : total <= room);
   if (tied.length === 1 && !pairs.length) {
@@ -397,7 +403,7 @@ function tiedBudget(keys, dom, ties, spent) {
       const lo = (tie[2 * k] & w0 & fitLo[room]) >>> 0;
       const hi = tie[2 * k + 1] & w1 & fitHi[room];
       if (lo === 0 && hi === 0) continue;
-      keyOk[k] = 1;
+      keyOkStamps[k] = stampOf;
       roomLo[room] = (roomLo[room] | lo) >>> 0;
       roomHi[room] |= hi;
     }
@@ -456,10 +462,10 @@ function tiedBudget(keys, dom, ties, spent) {
         by.rooms.set(room, ok);
         if (ok) for (const [j, x] of FLAT.entries()) for (let w = 0; w < SPAN; w++) if (by.at[j][w] && fits(by.at[j][w])) flatOk[x][w] = 1;
       }
-      if (ok) keyOk[k] = 1;
+      if (ok) keyOkStamps[k] = stampOf;
     }
   }
-  return { key: k => keyOk[k] === 1, flat: FLAT.map(x => v => flatOk[x][v] === 1) };
+  return { key: k => keyOkStamps[k] === stampOf, flat: FLAT.map(x => v => flatOk[x][v] === 1) };
 }
 
 function uniteSingleKnowledge(kn, other) {
@@ -545,16 +551,18 @@ function tightenSingle(kn) {
     const keys = maskKeys(kn.keys);
     if (hasTies) {
       const sup = supported(keys, kn.dom, kn.ties);
-      const keep = new Uint8Array(KEYS);
-      for (const k of sup.keys) keep[k] = 1;
-      for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !keep[k]) { kn.keys[k] = 0; changed = true; }
+      if (sup.keys.length < keys.length) {
+        const keep = new Uint8Array(KEYS);
+        for (const k of sup.keys) keep[k] = 1;
+        for (const k of keys) if (!keep[k]) { kn.keys[k] = 0; changed = true; }
+      }
       for (const s of FLAT) {
         for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !sup.dom[s][v]) { kn.dom[s][v] = 0; changed = true; }
       }
       if (changed) { moved = true; continue; }
     }
     const fits = hasTies ? tiedBudget(keys, kn.dom, kn.ties, kn.spent) : budgetTest(keys, kn.dom, kn.spent);
-    for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !fits.key(k)) { kn.keys[k] = 0; changed = true; }
+    for (const k of keys) if (!fits.key(k)) { kn.keys[k] = 0; changed = true; }
     for (const [j, s] of FLAT.entries()) {
       for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !fits.flat[j](v)) { kn.dom[s][v] = 0; changed = true; }
     }
