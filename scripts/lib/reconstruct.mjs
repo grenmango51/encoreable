@@ -2900,6 +2900,25 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
         // channel, never to the battle log, and the turn simply does not
         // advance. Assert progress or it hangs unnoticed.
         state.unsatisfied = `turn ${k}: a choice was rejected - nothing advanced`;
+        if (globalThis.process?.env?.ENCOREABLE_BROKEN_DEBUG) {
+          const mon = p => p && ({
+            name: p.name, hp: p.hp, maxhp: p.maxhp, item: p.item, ability: p.ability,
+            spe: p.storedStats?.spe, boost: p.boosts?.spe, lastMove: p.lastMove?.id,
+            lock: p.volatiles?.choicelock?.move || null, fainted: p.fainted,
+            moves: p.moveSlots?.map(m => m.id),
+          });
+          lastChoiceRefusal = {
+            turn: k,
+            trickRoom: !!battle.field.pseudoWeather?.trickroom,
+            sides: waiting.map(side => ({
+              side: side.id,
+              written: written[side.id],
+              error: side.choice?.error || '',
+              active: side.active.map(mon),
+            })),
+            recent: battle.log.slice(-25).filter(l => l && l !== '|' && !l.startsWith('|t:|') && !l.startsWith('|split|')),
+          };
+        }
         break;
       }
       if (state.unsatisfied) break;
@@ -2966,6 +2985,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     steer: steered,
     subHps,
     inputLog: from ? null : [...battle.inputLog],
+    ...(globalThis.process?.env?.ENCOREABLE_BROKEN_DEBUG ? { choiceRefusal: lastChoiceRefusal } : {}),
     rawLog: [...battle.log],
     turn: battle.turn,
     ended: battle.ended,
@@ -3402,6 +3422,8 @@ function canReach(common, run, t, { strictMove = false } = {}) {
  * another choice, played another battle - a spread that moves the dice, a
  * hidden choice the search had not settled - and is not one.
  */
+let lastChoiceRefusal = null;
+
 function brokenProof(common, run, proof) {
   const t = run.badTurn;
   const diff = run.diffs[0];
@@ -3432,6 +3454,23 @@ function brokenProof(common, run, proof) {
   for (const [n, c] of choices.entries()) {
     const p = provedChoices[n];
     if (p.turn !== c.turn || p.side !== c.side || p.choice !== c.choice) return null;
+  }
+  if (globalThis.process?.env?.ENCOREABLE_BROKEN_DEBUG) {
+    const slice = (log, starts, k) => {
+      if (!log || starts?.[k] === undefined) return null;
+      const end = starts[k + 1] ?? log.length;
+      return log.slice(starts[k], Math.min(end, starts[k] + 40)).filter(l => l && l !== '|' && !l.startsWith('|t:|') && !l.startsWith('|split|'));
+    };
+    console.error(`BROKEN_DEBUG ${JSON.stringify({
+      turn: t,
+      refusal: run.choiceRefusal || lastChoiceRefusal,
+      exact: common.exact?.get(t) || null,
+      runChoices: run.choices.filter(c => c.turn <= t).map(c => ({ turn: c.turn, side: c.side, choice: c.choice })),
+      proofChoices: proof.choices.filter(c => c.turn <= t).map(c => ({ turn: c.turn, side: c.side, choice: c.choice })),
+      runTurns: [1, 2, 3, 4].map(k => slice(run.rawLog, run.starts, k)),
+      proofTurns: [1, 2, 3, 4].map(k => slice(proof.rawLog, proof.starts, k)),
+    })}`);
+    process.exit(0);
   }
   return { turn: t, index: diff.index, expected: diff.expected ?? null, actual: diff.actual ?? null };
 }
