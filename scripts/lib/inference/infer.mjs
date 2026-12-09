@@ -468,6 +468,13 @@ function amountOnly(a, b) {
     && (status(x[3]) === status(y[3]) || fainted(x[3]) || fainted(y[3]));
 }
 
+/** Two move lines by different Pokemon: the order they acted in differs. */
+function orderOnly(a, b) {
+  const x = String(a || '').split('|');
+  const y = String(b || '').split('|');
+  return x[1] === 'move' && y[1] === 'move' && x[2] !== y[2];
+}
+
 function tagsOfLine(line) {
   return Object.fromEntries(String(line || '').split('|').slice(2)
     .map(f => /^\[([a-z]+)\]\s*(.*)$/.exec(f.trim())).filter(Boolean).map(m => [m[1], m[2]]));
@@ -947,10 +954,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const activeItemsBySlot = new Map();
     const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.hpReach);
     // A change that acted and first missed only the amount a line shows (a
-    // faint included) may need another spread, which the probe holds fixed.
+    // faint included), or the order two Pokemon moved in, may need another
+    // spread, which the probe holds fixed.
     const reshaped = [];
     const share = (set, field, value) => closedUsageShares(usage, dex, set, field)?.[toID(value)] || 0;
-    const reshapes = pr => pr.acted && !pr.impossible && amountOnly(pr.hpReach.expected, pr.hpReach.actual);
+    const reshapes = pr => pr.acted && !pr.impossible && (amountOnly(pr.hpReach.expected, pr.hpReach.actual) || orderOnly(pr.hpReach.expected, pr.hpReach.actual));
     for (const { s, i, key } of fielded) {
       const actA = [];
       for (const a of searchAbilities(s, i)) {
