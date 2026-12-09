@@ -124,7 +124,7 @@ saved replay is always S4.
 |---|---|
 | `scripts/local-<name>.mjs` | One per command, with a `package.json` script and a root `<name>.bat` |
 | `scripts/lib/` | Shared Node machinery. `reconstruct.mjs` rebuilds a battle. `replay-source.mjs` reads any source, and its `setsFromLog` reads a replay with no sheet. `protocol.mjs` is the one log filter and diff. `rng-control.mjs` and `truncate.mjs` are the dice and the cut. `fuzz.mjs` plays a fuzz battle from its number; `mimic.mjs` plays a real game again with planted Stat Points, making each real choice while it is legal. `speculate.mjs` runs the starts a search that gives up runs next on threads to spare, taken in order only if needed |
-| `scripts/lib/inference/` | `infer.mjs`: rounds of guess, rebuild, evidence; with one side guessed (with both, in a start of its own once the others give up), a round that stops on an HP figure reads on past lines that differ only in HP, which steers the next guess and never narrows anything. `knowledge.mjs`: what is still possible. `evidence.mjs`: the simulator hooked at every hit, HP change and item check; a later pass of the same input on narrower knowledge replays the first pass's recorded trace instead of simulating again. Dry probes of stored-stat writes restore off-field recipients too. The census distinguishes unresolved natures from unmapped writes. Each shortcut (`ENCOREABLE_VERIFY_TRACE`, `_ROWS`, and `_TARGETS` in `reconstruct.mjs`) also runs the slow way under its switch and throws on any difference: run the fast tier with all three after changing one. `ENCOREABLE_VERIFY_HIDDEN` (`npm run score -- --verify hidden`) checks each hit's rows under every single hidden item and ability lie within the union, and `ENCOREABLE_HIDDEN_DEBUG` tells on stderr which questions an unshown one bore on and, with a grader's truth, where a pass first lost a real spread. `speed.mjs`: order, read from every speed sort. `usage.mjs`: what people run, which orders what survives and is where a search starts. `census.mjs`: the work an inference did, counted by kind, kept in every score record. `joints.mjs`: damage stars share a partner's attack and Speed support across equivalent keys, then check every key when projecting it back |
+| `scripts/lib/inference/` | `infer.mjs`: rounds of guess, rebuild, evidence; with one side guessed (with both, in a start of its own once the others give up), a round that stops on an HP figure reads on past lines that differ only in HP, which steers the next guess and never narrows anything. `knowledge.mjs`: what is still possible. `evidence.mjs`: the simulator hooked at every hit, HP change and item check; a later pass of the same input on narrower knowledge replays the first pass's recorded trace instead of simulating again. Dry probes of stored-stat writes restore off-field recipients too. The census distinguishes unresolved natures from unmapped writes. Each shortcut (`ENCOREABLE_VERIFY_TRACE`, `_ROWS`, and `_TARGETS` in `reconstruct.mjs`) also runs the slow way under its switch and throws on any difference: run the fast tier with all three after changing one. `ENCOREABLE_VERIFY_HIDDEN` (`npm run score -- --verify hidden`) checks each hit's rows under every single hidden item and ability lie within the union, and `ENCOREABLE_HIDDEN_DEBUG` tells on stderr which questions an unshown one bore on and, with a grader's truth, where a pass first lost a real spread. `speed.mjs`: order, read from every speed sort. `usage.mjs`: what people run, which orders what survives and is where a search starts. `census.mjs`: the work an inference did, counted by kind, kept in every score record. `joints.mjs`: damage stars share a partner's attack and Speed support across equivalent keys, then check every key when projecting it back. A Pokémon whose spread is known joins pairs and stars as that one spread, through a copy nothing writes to |
 | `scripts/server/` | Runs inside the Showdown server: CommonJS, copied into `runtime/config/`. `rng-command.js` is the one RNG interceptor |
 | `scripts/client/` | Browser scripts served over HTTP |
 | `scripts/fixtures/` | CommonJS. `teams.js` holds the owner's teams as export text; `catalog.js` holds the catalog's cast and hand-set battles; `benchmark.js` the battles `npm run score` grades; `problems.js` the sweep's problem games and control. `score-baseline.json` is written by `npm run score -- --accept`, and `usage-spreads.json` by `npm run crawl -- --usage`, never by hand |
@@ -140,8 +140,14 @@ for an individual key group, and completed reverse scans of individual partners.
 them after the ordinary sweep, focal proofs first, charging visits and table writes to the
 key budget the sweep left unused.
 
+After an open-sheet rebuild, a bounded projection joins damage and Speed between two Pokémon
+with damage rows that read the same stat of a third. The projection uses one shared stat value
+for both rows and intersects only completed support.
+
 The fuzz audit retries unresolved kept sets with the recorded choices. The rebuilt input log
 counts as a witness only when it reproduces the observed view in a fresh simulator.
+The oracle checks the immutable lines after a mutable log entry under both possible offsets
+when the simulator could remove that entry.
 
 At a divergent switch, the order reader requires the first switch shown for a candidate slot in
 that sequence to match. It checks the replay's prior lines for both outgoing identities and sets
@@ -151,6 +157,9 @@ either log could be showing a disguise.
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
 prove a die roll. The score census tracks deferred and later-read hits by observed replay line.
+When hidden equipment can change move preparation, this pass replays the move from its start
+under each relevant assignment and unions the damage and HP rows. It reads the first target of
+a single-target damage batch and widens the change if it cannot evaluate every assignment.
 
 Spectator rebuilds reuse identical plays from a turn's snapshot. `npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.

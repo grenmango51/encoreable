@@ -719,7 +719,7 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
     evs = fullEvs(set.evs);
     nature = canonicalNatureName(set.nature);
     const boxes = original.boxes;
-    const certainMoves = original.moves.filter(m => ![boxes?.standIn, ...(boxes?.assumedMoves || [])].some(x => Dex.toID(x) === Dex.toID(m)));
+    const certainMoves = original.moves.filter(m => ![...(boxes?.standIns || []), ...(boxes?.assumedMoves || [])].some(x => Dex.toID(x) === Dex.toID(m)));
     const moves = new Set(set.moves.map(Dex.toID));
     const differs = stat => Dex.toID(set[stat]) !== Dex.toID(original[stat]);
     if (((!boxes || boxes.item === 'read') && differs('item')) ||

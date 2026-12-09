@@ -38,7 +38,7 @@ import {
 } from './knowledge.mjs';
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, orderedNatures, usualSpreads, withinUsageCut } from './usage.mjs';
 import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
-import { applyJoints, indexJoints } from './joints.mjs';
+import { applyJoints, indexJoints, projectSharedAttacks } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
 const require = createRequire(import.meta.url);
@@ -400,6 +400,19 @@ function reachOf(rawLog, observed, channel, lenient = false) {
   return { turn: Infinity, index: Infinity };
 }
 const reachedFurther = (a, b) => (a.turn !== b.turn ? a.turn > b.turn : a.index > b.index);
+/**
+ * Two HP lines for the same Pokemon from the same source, differing only in
+ * the amount: the status shown beside it is the same, or one of them faints.
+ */
+function amountOnly(a, b) {
+  const x = String(a || '').split('|');
+  const y = String(b || '').split('|');
+  const status = hp => String(hp || '').split(' ').slice(1).join(' ');
+  const fainted = hp => status(hp) === 'fnt';
+  return ['-damage', '-heal', '-sethp'].includes(x[1]) && x.length === y.length
+    && x.every((part, k) => k === 3 || part === y[k])
+    && (status(x[3]) === status(y[3]) || fainted(x[3]) || fainted(y[3]));
+}
 
 function tagsOfLine(line) {
   return Object.fromEntries(String(line || '').split('|').slice(2)
@@ -879,6 +892,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const activeAbilsBySlot = new Map();
     const activeItemsBySlot = new Map();
     const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.hpReach);
+    // A change that acted and first missed only the amount a line shows (a
+    // faint included) may need another spread, which the probe holds fixed.
+    const reshaped = [];
+    const share = (set, field, value) => closedUsageShares(usage, dex, set, field)?.[toID(value)] || 0;
+    const reshapes = pr => pr.acted && !pr.impossible && amountOnly(pr.hpReach.expected, pr.hpReach.actual);
     for (const { s, i, key } of fielded) {
       const actA = [];
       for (const a of searchAbilities(s, i)) {
@@ -888,6 +906,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (promising(pr)) {
           actA.push(a);
           candidates.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
+        } else if (reshapes(pr)) {
+          reshaped.push({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         }
         for (const q of pr.allyQueries) {
           const match = searchAbilities(s, q.allyIndex).find(x => toID(x) === q.abilityId);
@@ -906,6 +926,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (promising(pr)) {
           actI.push(item);
           candidates.push({ reach: pr.reach, cand: itemGuess(s, i, { item }) });
+        } else if (reshapes(pr)) {
+          reshaped.push({ weight: share(bestSets[s][i], 'item', item), cand: itemGuess(s, i, { item }) });
         }
       }
       activeItemsBySlot.set(key, actI);
@@ -921,12 +943,50 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     candidates.sort((x, y) => (reachedFurther(x.reach, y.reach) ? -1 : reachedFurther(y.reach, x.reach) ? 1 : 0));
     let nextBest = null;
     let nextSets = null;
-    for (const { cand } of candidates) {
-      if (Date.now() >= deadline) break;
-      const tried = await runHypothesis(cand);
-      if (tried.ruledOutAbility) continue;
-      if (tried.complete) { nextBest = tried; nextSets = cand; break; }
+    // A guess holding an ability a rebuild announced and the replay did not
+    // print steps past it, as the first guess does, rather than being dropped.
+    const pastRuled = teams => cloneTeamsWithBoxes(teams, (s, i, set) => {
+      if (known?.[s] || set?.boxes?.ability !== 'assumed' || !ruled.get(`${s}:${i}`)?.has(toID(set.ability))) return {};
+      const untried = searchAbilities(s, i).filter(a => !ruled.get(`${s}:${i}`).has(toID(a)));
+      return untried.length ? { ability: usage ? rank(set, 'ability', untried)[0] : untried[0] } : {};
+    });
+    const abilitiesOf = teams => teams.map(team => team.map(set => toID(set?.ability)).join('|')).join('||');
+    const consider = async (cand) => {
+      cand = pastRuled(cand);
+      let tried = await runHypothesis(cand);
+      while (tried.ruledOutAbility && Date.now() < deadline) {
+        const next = pastRuled(cand);
+        if (abilitiesOf(next) === abilitiesOf(cand)) break;
+        cand = next;
+        tried = await runHypothesis(cand);
+      }
+      if (tried.ruledOutAbility) return false;
+      if (tried.complete) { nextBest = tried; nextSets = cand; return true; }
       if (furtherReach(tried, nextBest || best)) { nextBest = tried; nextSets = cand; }
+      return false;
+    };
+    for (const { cand } of candidates) {
+      if (Date.now() >= deadline || await consider(cand)) break;
+    }
+    // Only when nothing probed reached further, most used first, up to the
+    // first that does.
+    if (!nextBest) {
+      for (const { cand } of reshaped.sort((a, b) => b.weight - a.weight)) {
+        if (Date.now() >= deadline || await consider(cand) || nextBest) break;
+      }
+    }
+    // A probe replays the last rebuild's dice, so an ability that draws one of
+    // its own (Poison Touch on a contact move) moves every later die and its
+    // probe cannot say how far it would get. Abilities are few: when nothing
+    // else reached further, each untried one is rebuilt, most used first, up
+    // to the first that does.
+    if (!nextBest) {
+      const untried = fielded.flatMap(({ s, i }) => searchAbilities(s, i)
+        .filter(a => toID(a) !== toID(bestSets[s][i].ability))
+        .map(a => ({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) })));
+      for (const { cand } of untried.sort((a, b) => b.weight - a.weight)) {
+        if (Date.now() >= deadline || await consider(cand) || nextBest) break;
+      }
     }
     if (!nextBest) break;
     best = nextBest;
@@ -1121,7 +1181,9 @@ async function inferOnce({
   hidden = null,
 }) {
   if (pin) sets = setsWithPinnedItem(sets, formatid, pin);
-  const options = { ...arguments[0], sets, spend };
+  // Restarts and alternate readings return their evidence to this caller.
+  // Apply the display projection once, after the readings are combined.
+  const options = { ...arguments[0], sets, spend, deferSharedAttacks: true };
   const hiddenFinal = hidden && Object.keys(hidden).length ? hidden : null;
   hidden = null;
   // `budgetScale` multiplies every search limit at once - probes, backtracks,
@@ -4545,7 +4607,15 @@ export async function inferSpreads(options) {
   // runs inside included.
   if (!inferring++) clearCensus();
   let res;
-  try { res = await inferOnce(options); } finally { inferring--; }
+  try {
+    res = await inferOnce(options);
+    if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
+      const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
+      for (const p of res.pokemon) {
+        if (moved.has(p.id)) Object.assign(p, summarise(res.knowledge.get(p.id)));
+      }
+    }
+  } finally { inferring--; }
   const used = since(from);
   if (res?.work) res.work.events = used.events;
   if (res) res.cpu = used.cpu === null ? null : Number(used.cpu.toFixed(2));
