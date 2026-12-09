@@ -19,7 +19,7 @@
 
 import { count } from './census.mjs';
 import {
-  BUDGET, FLAT, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, containsSpread, intersectKnowledge, keyOf, newTie, pairName, speedOrderKey, tieWords, tighten,
+  BUDGET, FLAT, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, cloneKnowledge, containsSpread, intersectKnowledge, keyOf, newTie, pairName, speedOrderKey, tieWords, tighten,
 } from './knowledge.mjs';
 
 const bit = (row, v, at = 0) => ((row[at + (v >>> 5)] >>> (v & 31)) & 1) === 1;
@@ -1891,8 +1891,14 @@ function applyStars(neighbors, throughFor) {
  */
 export function applyJoints(knowledge, index, orders = []) {
   if (!index.length) return 0;
+  // A known Pokemon is one spread, but a link to it can read two fields of
+  // its partner together (a hit whose power reads the attacker's HP). It
+  // takes part through a copy, so nothing here writes to it.
+  if ([...knowledge.values()].some(kn => kn?.known)) {
+    knowledge = new Map([...knowledge].map(([id, kn]) => [id, kn?.known ? cloneKnowledge(new Map([[id, kn]])).get(id) : kn]));
+  }
   const byPair = new Map();
-  const usable = (A, B) => A?.keys && B?.keys && !A.known && !B.known && !A.natures && !B.natures;
+  const usable = (A, B) => A?.keys && B?.keys && !(A.known && B.known) && !A.natures && !B.natures;
   const pairFor = (a, b) => {
     const id = `${a}|${b}`;
     let entry = byPair.get(id);
