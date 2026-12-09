@@ -400,6 +400,12 @@ function reachOf(rawLog, observed, channel, lenient = false) {
   return { turn: Infinity, index: Infinity };
 }
 const reachedFurther = (a, b) => (a.turn !== b.turn ? a.turn > b.turn : a.index > b.index);
+/** Two HP lines for the same Pokemon from the same source, differing only in the amount, a faint included. */
+function amountOnly(a, b) {
+  const x = String(a || '').split('|');
+  const y = String(b || '').split('|');
+  return ['-damage', '-heal', '-sethp'].includes(x[1]) && x.length === y.length && x.every((part, k) => k === 3 || part === y[k]);
+}
 
 function tagsOfLine(line) {
   return Object.fromEntries(String(line || '').split('|').slice(2)
@@ -879,6 +885,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const activeAbilsBySlot = new Map();
     const activeItemsBySlot = new Map();
     const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.hpReach);
+    // A change that acted and first missed only the amount a line shows (a
+    // faint included) may need another spread, which the probe holds fixed.
+    const reshaped = [];
+    const share = (set, field, value) => closedUsageShares(usage, dex, set, field)?.[toID(value)] || 0;
+    const reshapes = pr => pr.acted && !pr.impossible && amountOnly(pr.hpReach.expected, pr.hpReach.actual);
     for (const { s, i, key } of fielded) {
       const actA = [];
       for (const a of searchAbilities(s, i)) {
@@ -888,6 +899,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (promising(pr)) {
           actA.push(a);
           candidates.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
+        } else if (reshapes(pr)) {
+          reshaped.push({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         }
         for (const q of pr.allyQueries) {
           const match = searchAbilities(s, q.allyIndex).find(x => toID(x) === q.abilityId);
@@ -906,6 +919,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (promising(pr)) {
           actI.push(item);
           candidates.push({ reach: pr.reach, cand: itemGuess(s, i, { item }) });
+        } else if (reshapes(pr)) {
+          reshaped.push({ weight: share(bestSets[s][i], 'item', item), cand: itemGuess(s, i, { item }) });
         }
       }
       activeItemsBySlot.set(key, actI);
@@ -929,8 +944,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       return untried.length ? { ability: usage ? rank(set, 'ability', untried)[0] : untried[0] } : {};
     });
     const abilitiesOf = teams => teams.map(team => team.map(set => toID(set?.ability)).join('|')).join('||');
-    for (let { cand } of candidates) {
-      if (Date.now() >= deadline) break;
+    const consider = async (cand) => {
       cand = pastRuled(cand);
       let tried = await runHypothesis(cand);
       while (tried.ruledOutAbility && Date.now() < deadline) {
@@ -939,9 +953,20 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         cand = next;
         tried = await runHypothesis(cand);
       }
-      if (tried.ruledOutAbility) continue;
-      if (tried.complete) { nextBest = tried; nextSets = cand; break; }
+      if (tried.ruledOutAbility) return false;
+      if (tried.complete) { nextBest = tried; nextSets = cand; return true; }
       if (furtherReach(tried, nextBest || best)) { nextBest = tried; nextSets = cand; }
+      return false;
+    };
+    for (const { cand } of candidates) {
+      if (Date.now() >= deadline || await consider(cand)) break;
+    }
+    // Only when nothing probed reached further, most used first, up to the
+    // first that does.
+    if (!nextBest) {
+      for (const { cand } of reshaped.sort((a, b) => b.weight - a.weight)) {
+        if (Date.now() >= deadline || await consider(cand) || nextBest) break;
+      }
     }
     if (!nextBest) break;
     best = nextBest;

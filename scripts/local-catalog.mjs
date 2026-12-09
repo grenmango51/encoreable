@@ -1403,7 +1403,7 @@ function readBoxes(template, raw) {
       if (!assumed && !single) box('ability', set.ability, real.ability, same(set.ability, real.ability, dex.abilities) ? 'READ' : 'MISREAD', namedBy(set.ability) || anyNamedBy(set.ability));
       else if (assumed && namedBy(real.ability)) box('ability', null, real.ability, 'MISSED', namedBy(real.ability));
 
-      const assumedMoves = new Set([boxes.standIn, ...(boxes.assumedMoves || [])].filter(Boolean));
+      const assumedMoves = new Set([...(boxes.standIns || []), ...(boxes.assumedMoves || [])].filter(Boolean));
       const readMoves = set.moves.filter(m => !assumedMoves.has(m));
       const realMoves = new Set(real.moves.map(toID));
       for (const m of readMoves) if (!realMoves.has(toID(m))) box('move', m, null, 'MISREAD', namedBy(m) || anyNamedBy(m));
