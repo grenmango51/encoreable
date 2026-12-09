@@ -337,6 +337,37 @@ function standInMove(dex, species) {
 }
 
 /**
+ * At most `count` stand-ins for choices that never ran: the priority-0 one
+ * first, then one for each other priority the species can choose at, highest
+ * first and then the lowest, so a Pokemon shown unable to move before or after
+ * a move of another priority can still be rebuilt. Each is aimed at one
+ * Pokemon or itself and bound to nothing the priority-0 one avoids, a damaging
+ * one where its priority has one.
+ */
+function standInMoves(dex, species, count) {
+  const first = standInMove(dex, species);
+  const out = first ? [first] : [];
+  for (const id of [species.id, toID(species.baseSpecies)]) {
+    if (out.length >= count) break;
+    const pool = [...(dex.species.getMovePool(id) || [])].sort();
+    const valid = pool.map(m => dex.moves.get(m)).filter(m => m.exists && !m.isNonstandard && m.priority !== 0
+      && ['normal', 'self'].includes(m.target) && !m.selfSwitch && !m.onDisableMove
+      && !['sound', 'heal', 'charge', 'recharge', 'gravity'].some(f => m.flags[f]));
+    if (!valid.length) continue;
+    const damaging = m => m.category !== 'Status' && m.target === 'normal';
+    const byPriority = new Map();
+    for (const m of valid) {
+      const held = byPriority.get(m.priority);
+      if (!held || (damaging(m) && !damaging(held))) byPriority.set(m.priority, m);
+    }
+    const priorities = [...byPriority.keys()].sort((a, b) => (b > 0) - (a > 0) || Math.abs(b) - Math.abs(a));
+    for (const p of priorities.slice(0, count - out.length)) out.push(byPriority.get(p).name);
+    break;
+  }
+  return out.slice(0, count);
+}
+
+/**
  * Per-side Illusion sheets built from team preview and switch-in lines alone,
  * for replays with no published team sheet: populated on a side whose preview
  * has a single Pokemon capable of `Illusion`, with the
@@ -441,8 +472,9 @@ export function illusionSheetsFromLog(lines, formatid) {
  * and ability were `read` or `assumed` (`only` for a species with one ability),
  * and its nature `unknown`.
  *
- * `standIn` gives a Pokemon with a move slot the log left empty one more move
- * to choose (`standInMove`), named in `boxes` as `standIn`, so a rebuild can
+ * `standIn` gives a Pokemon with move slots the log left empty more moves to
+ * choose (`standInMoves`), named in `boxes` as `standIns` (`standIn` the
+ * priority-0 one), so a rebuild can
  * play a choice that never ran, or a Pokemon that never used a move any.
  * The closed player view also follows item gains to their starting slots.
  */
@@ -868,15 +900,14 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const extraMoves = mon.assumedMoves.filter(m => !mon.moves.includes(m)).slice(0, Math.max(0, 4 - mon.moves.length));
     let moves = [...mon.moves, ...extraMoves];
     const fallbackMove = !moves.length ? standInMove(dex, species) : null;
-    let standInName = null;
     // A choice that never ran may have been a move the log never showed, of
-    // any priority: a Pokemon with a slot left gets the stand-in beside what
-    // it showed, so an unseen priority-0 choice can play.
-    const spare = standIn && moves.length < 4 ? standInMove(dex, species) : null;
-    if (spare && !moves.some(m => toID(m) === toID(spare))) {
-      standInName = spare;
-      moves = [...moves, standInName];
-    }
+    // any priority: a Pokemon with slots left gets stand-ins beside what it
+    // showed, so an unseen choice of each priority it has can play.
+    const standIns = standIn && moves.length < 4
+      ? standInMoves(dex, species, 4 - moves.length).filter(spare => !moves.some(m => toID(m) === toID(spare)))
+      : [];
+    const standInName = standIns[0] || null;
+    moves = [...moves, ...standIns];
     // Keep the first nonempty observation as the search's starting guess.
     // The full set of possible observations is used for eligibility.
     const assumedItem = [...mon.assumedItems].find(Boolean);
@@ -887,7 +918,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
-      ...(standInName ? { standIn: standInName } : {}),
+      ...(standInName ? { standIn: standInName, standIns } : {}),
     });
     if (!ability && abilities.length === 1) ability = abilities[0];
     if (!ability) {
@@ -898,7 +929,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     notes.push('any nature');
     if (mon.moves.length < 4) notes.push(`${mon.moves.length} move${mon.moves.length === 1 ? '' : 's'} seen`);
     if (extraMoves.length) notes.push(`${extraMoves.join(', ')} seen under a possible Illusion`);
-    if (standInName) notes.push(`${standInName}, which it never used, for a move it never showed`);
+    if (standInName) notes.push(`${standIns.join(', ')}, which it never used, for moves it never showed`);
     const set = {
       name,
       species: species.name,
@@ -1004,7 +1035,7 @@ export function crossCheckLog(lines, side, formatid, packedTeam) {
   for (const [j, seen] of sets.entries()) {
     const got = mine.find(s => sameSpecies(s.species || s.name, seen.species));
     if (!got) { problems.push(`${seen.species} appears in the log but not in the supplied team`); continue; }
-    const assumed = new Set([boxes[j]?.standIn, ...(boxes[j]?.assumedMoves || [])].filter(Boolean).map(toID));
+    const assumed = new Set([...(boxes[j]?.standIns || []), ...(boxes[j]?.assumedMoves || [])].filter(Boolean).map(toID));
     const moves = (got.moves || []).map(toID);
     for (const move of seen.moves) {
       if (!assumed.has(toID(move)) && !moves.includes(toID(move))) {

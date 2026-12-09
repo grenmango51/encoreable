@@ -1844,7 +1844,7 @@ function closedMembership(teams, unknown, read, inf, observed, joints) {
       }
       const moves = new Set(set.moves.map(move => toID(move)));
       const have = new Set([...(inf.sets?.[s][i].moves || []), ...asRead.moves].map(move => toID(move)));
-      const guesses = new Set([asRead.boxes.standIn, ...(asRead.boxes.assumedMoves || [])].map(move => toID(move)));
+      const guesses = new Set([...(asRead.boxes.standIns || []), ...(asRead.boxes.assumedMoves || [])].map(move => toID(move)));
       for (const move of asRead.moves) {
         if (!guesses.has(toID(move)) && !moves.has(toID(move))) missing.push(`${pid} shown move ${move} absent from candidate`);
       }
