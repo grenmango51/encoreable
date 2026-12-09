@@ -400,11 +400,18 @@ function reachOf(rawLog, observed, channel, lenient = false) {
   return { turn: Infinity, index: Infinity };
 }
 const reachedFurther = (a, b) => (a.turn !== b.turn ? a.turn > b.turn : a.index > b.index);
-/** Two HP lines for the same Pokemon from the same source, differing only in the amount, a faint included. */
+/**
+ * Two HP lines for the same Pokemon from the same source, differing only in
+ * the amount: the status shown beside it is the same, or one of them faints.
+ */
 function amountOnly(a, b) {
   const x = String(a || '').split('|');
   const y = String(b || '').split('|');
-  return ['-damage', '-heal', '-sethp'].includes(x[1]) && x.length === y.length && x.every((part, k) => k === 3 || part === y[k]);
+  const status = hp => String(hp || '').split(' ').slice(1).join(' ');
+  const fainted = hp => status(hp) === 'fnt';
+  return ['-damage', '-heal', '-sethp'].includes(x[1]) && x.length === y.length
+    && x.every((part, k) => k === 3 || part === y[k])
+    && (status(x[3]) === status(y[3]) || fainted(x[3]) || fainted(y[3]));
 }
 
 function tagsOfLine(line) {
