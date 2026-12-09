@@ -245,6 +245,60 @@ function handOn(built, rolls, coupled = Infinity) {
   return out;
 }
 
+/**
+ * Drop exact lines that are not a proof of the scaffold's choices.
+ *
+ * Replaying the input log can play a turn the scaffold refused. A Choice lock
+ * is the case here: the move is disabled, the choice is rejected, and a later
+ * tolerant pass commits a different move. Those lines sit in the log after the
+ * refusal, but the choices handed on are the ones that were rejected. A turn
+ * at or after that refusal is not a proof of them. Lines the scaffold's own
+ * log does not contain are dropped the same way.
+ */
+function clipExactToScaffold(exact, built) {
+  if (!exact?.size) return exact || null;
+  const rawLog = built?.rawLog || [];
+  const fail = built?.report?.diffs?.[0];
+  const refusedAt = fail && Number(fail.index) < 0 && Number.isFinite(Number(fail.turn)) ? Number(fail.turn) : Infinity;
+  const segments = splitTurns(rawLog);
+  const notable = (lines) => (lines || []).filter(l => {
+    const kind = String(l).split('|')[1];
+    return kind && kind !== 't:' && kind !== 'split';
+  });
+  const take = (lines, n) => {
+    const out = [];
+    let seen = 0;
+    for (const line of lines) {
+      out.push(line);
+      const kind = String(line).split('|')[1];
+      if (kind && kind !== 't:' && kind !== 'split' && ++seen >= n) break;
+    }
+    return out;
+  };
+  const out = new Map();
+  for (const [k, v] of [...exact.entries()].sort((a, b) => Number(a[0]) - Number(b[0]))) {
+    const turn = Number(k);
+    if (turn >= refusedAt) break;
+    const want = notable(v.lines);
+    const got = notable(segments[turn]);
+    let j = 0;
+    let matched = 0;
+    for (const line of want) {
+      while (j < got.length && line !== got[j] && !sameButHp(line, got[j])) j++;
+      if (j >= got.length) break;
+      j++;
+      matched++;
+    }
+    if (matched < want.length) {
+      if (!matched) break;
+      out.set(turn, { lines: take(v.lines, matched), partial: true });
+      break;
+    }
+    out.set(turn, v);
+  }
+  return out.size ? out : null;
+}
+
 // ------------------------------------------------------ closed-sheet hypotheses
 
 const FORMAT_ITEMS = new Map();
@@ -400,11 +454,18 @@ function reachOf(rawLog, observed, channel, lenient = false) {
   return { turn: Infinity, index: Infinity };
 }
 const reachedFurther = (a, b) => (a.turn !== b.turn ? a.turn > b.turn : a.index > b.index);
-/** Two HP lines for the same Pokemon from the same source, differing only in the amount, a faint included. */
+/**
+ * Two HP lines for the same Pokemon from the same source, differing only in
+ * the amount: the status shown beside it is the same, or one of them faints.
+ */
 function amountOnly(a, b) {
   const x = String(a || '').split('|');
   const y = String(b || '').split('|');
-  return ['-damage', '-heal', '-sethp'].includes(x[1]) && x.length === y.length && x.every((part, k) => k === 3 || part === y[k]);
+  const status = hp => String(hp || '').split(' ').slice(1).join(' ');
+  const fainted = hp => status(hp) === 'fnt';
+  return ['-damage', '-heal', '-sethp'].includes(x[1]) && x.length === y.length
+    && x.every((part, k) => k === 3 || part === y[k])
+    && (status(x[3]) === status(y[3]) || fainted(x[3]) || fainted(y[3]));
 }
 
 function tagsOfLine(line) {
@@ -965,6 +1026,19 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // first that does.
     if (!nextBest) {
       for (const { cand } of reshaped.sort((a, b) => b.weight - a.weight)) {
+        if (Date.now() >= deadline || await consider(cand) || nextBest) break;
+      }
+    }
+    // A probe replays the last rebuild's dice, so an ability that draws one of
+    // its own (Poison Touch on a contact move) moves every later die and its
+    // probe cannot say how far it would get. Abilities are few: when nothing
+    // else reached further, each untried one is rebuilt, most used first, up
+    // to the first that does.
+    if (!nextBest) {
+      const untried = fielded.flatMap(({ s, i }) => searchAbilities(s, i)
+        .filter(a => toID(a) !== toID(bestSets[s][i].ability))
+        .map(a => ({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) })));
+      for (const { cand } of untried.sort((a, b) => b.weight - a.weight)) {
         if (Date.now() >= deadline || await consider(cand) || nextBest) break;
       }
     }
@@ -1916,8 +1990,8 @@ async function inferOnce({
     if ([...pinned.values()].some(kn => !kn.known && emptied(kn))) return null;
     const firstUnproved = [...p.exact.entries()].find(([, v]) => v.partial || v.proved !== undefined)?.[0] ?? Infinity;
     const coupledAt = scaffoldLimit(chosen, p.scaffoldOrders || [], Math.min(beforeTurn, p.coupled ?? Infinity, firstUnproved));
-    const ex = new Map([...p.exact].filter(([k]) => k < coupledAt));
-    if (!ex.size) return null;
+    const ex = clipExactToScaffold(new Map([...p.exact].filter(([k]) => k < coupledAt)), fromBuilt);
+    if (!ex?.size) return null;
     return { exact: ex, pins: handOn(fromBuilt, p.rolls, coupledAt), coupledAt };
   };
   // What to guess next, read past the lines where the round's rebuild shows
@@ -3912,7 +3986,7 @@ async function inferOnce({
         }
       }
       const coupledAt = scaffoldLimit(next, scaffoldOrders, maxTurn);
-      exact = proof.exact;
+      exact = clipExactToScaffold(proof.exact, built);
       if (exact && coupledAt < Infinity) {
         for (const k of [...exact.keys()]) if (k >= coupledAt) exact.delete(k);
         if (!exact.size) exact = null;
