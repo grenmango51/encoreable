@@ -1174,7 +1174,8 @@ function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
     const types = new Map();
     for (const group of endpoint.groups) {
       profiles.add(group.rows);
-      const key = `${group.local.id}|${endpoint.keyed.map(i => keyFields[i][group.keys[0]])}`;
+      let key = group.local.id;
+      for (const i of endpoint.keyed) key = key * SPAN + keyFields[i][group.keys[0]];
       let type = types.get(key);
       if (!type) types.set(key, type = { first: group, fits: new Map(), groups: [] });
       type.groups.push(group);
@@ -1229,17 +1230,20 @@ function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
         if (speeds && s === 0) {
           lo = 0;
           hi = 0;
-          for (const v of wordValues(fit.lo, fit.hi)) {
-            if (!((speeds[2 * v] & theirs[0]) | (speeds[2 * v + 1] & theirs[1]))) continue;
-            if (v < 32) lo |= 1 << v;
-            else hi = 1;
+          const t0 = theirs[0], t1 = theirs[1];
+          for (let w = fit.lo; w; w &= w - 1) {
+            const v = 31 - Math.clz32(w & -w);
+            if ((speeds[2 * v] & t0) | (speeds[2 * v + 1] & t1)) lo |= 1 << v;
           }
+          if (fit.hi && ((speeds[64] & t0) | (speeds[65] & t1))) hi = 1;
         } else if (speeds) {
           let reachLo = 0, reachHi = 0;
-          for (const v of wordValues(theirs[0], theirs[1])) {
+          for (let w = theirs[0]; w; w &= w - 1) {
+            const v = 31 - Math.clz32(w & -w);
             reachLo |= speeds[2 * v];
             reachHi |= speeds[2 * v + 1];
           }
+          if (theirs[1]) { reachLo |= speeds[64]; reachHi |= speeds[65]; }
           lo &= reachLo;
           hi &= reachHi;
         }
