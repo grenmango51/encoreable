@@ -300,11 +300,17 @@ const MAX_CLASS_PAIRS = 800_000;
 const MAX_FLAT_PROFILES = 32_768;
 const MAX_FLAT_PAIRS = 2_400_000;
 const MAX_CROSS_TESTS = 2_400_000;
+// Class and partner-profile steps of one pair's profile search.
+const MAX_PROFILE_STEPS = 16_000_000;
+// The profile search spends its flat work once per class and profile, not per
+// class pair, so it can afford sixteen times the class-pair search's.
+const MAX_PROFILE_FLAT_PROFILES = 16 * MAX_FLAT_PROFILES;
+const MAX_PROFILE_FLAT_PAIRS = 16 * MAX_FLAT_PAIRS;
 const MAX_SHARED_ATTACK_WORK = 2_000_000;
 // All focal Pokémon in one sweep share this smaller work budget.
-const MAX_STAR_CLASSES = 1_920_000;
-const MAX_STAR_KEYS = 8_960_000;
-const MAX_STAR_FLAT_WORK = 30_720_000;
+const MAX_STAR_CLASSES = 7_680_000;
+const MAX_STAR_KEYS = 35_840_000;
+const MAX_STAR_FLAT_WORK = 122_880_000;
 const MAX_STAR_SPEED_TESTS = 6_400_000;
 const MAX_STAR_PROFILES = 524_288;
 const MAX_STAR_PLANES = 1_200; // Per star. Each memo entry holds two planes.
@@ -598,7 +604,7 @@ function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
     const atkLo = speedLo & (atkSpe ? atkSpe[atk][0] : -1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk] : -1);
     const atkHi = speedHi & (atkSpe ? atkSpe[atk][1] : 1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk + 1] : 1);
     if (!(atkLo | atkHi)) continue;
-    if (work.star ? !spendStar(work, 'flat', fit.spas.length) : (work.flatPairs += fit.spas.length) > MAX_FLAT_PAIRS) return false;
+    if (work.star ? !spendStar(work, 'flat', fit.spas.length) : (work.flatPairs += fit.spas.length) > (work.maxFlatPairs ?? MAX_FLAT_PAIRS)) return false;
     for (const spa of fit.spas) {
       if (atk + spa < minAtkSpa || (atkSpa && !bit(atkSpa[atk], spa))
         || (linkedAtkSpa && !bit(linkedAtkSpa, spa, 2 * atk))) continue;
@@ -616,12 +622,12 @@ function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
 
 function feasibleFlat(endpoint, local, flat, work) {
   if (local.fits.has(flat)) return local.fits.get(flat);
-  if (work.star ? !spendStar(work, 'profiles') : ++work.profiles > MAX_FLAT_PROFILES) return undefined;
+  if (work.star ? !spendStar(work, 'profiles') : ++work.profiles > (work.maxProfiles ?? MAX_FLAT_PROFILES)) return undefined;
   let fit = flatChoices(local, flat, endpoint.domains);
   if (fit) {
     let supportedLo = 0;
     let supportedHi = 0;
-    if (work.star && simpleFlats(endpoint, fit)) {
+    if (simpleFlats(endpoint, fit)) {
       [supportedLo, supportedHi] = simpleSpeed(fit, fit.speedLo, fit.speedHi);
     } else {
       const scanned = visitFlat(endpoint, fit, fit.speedLo, fit.speedHi, work, (_, __, lo, hi) => {
@@ -909,20 +915,47 @@ function missingPair(before, after, i) {
   return false;
 }
 
+// A fit adds only the Attacks, Special Attacks and Speeds it allows. When the
+// support it joins already holds all of them, scanning it adds nothing.
+const hasValue = (words, at, v) => words[at + (v >>> 5)] & (1 << (v & 31));
+
+function ownCovers(fit, own) {
+  return !(fit.lo & ~own[4]) && !(fit.hi & ~own[5])
+    && fit.atks.every(atk => hasValue(own, 0, atk)) && fit.spas.every(spa => hasValue(own, 2, spa));
+}
+
+function supportCovers(endpoint, fit, support) {
+  const [atkSpa, atkSpe, spaSpe] = endpoint.pairTies;
+  if (!ownCovers(fit, support)) return false;
+  for (const atk of fit.atks) {
+    if (atkSpe && ((fit.lo & ~support[pairOffset(1, atk)]) | (fit.hi & ~support[pairOffset(1, atk) + 1]))) return false;
+    if (atkSpa && fit.spas.some(spa => !hasValue(support, pairOffset(0, atk), spa))) return false;
+  }
+  for (const spa of fit.spas) {
+    if (spaSpe && ((fit.lo & ~support[pairOffset(2, spa)]) | (fit.hi & ~support[pairOffset(2, spa) + 1]))) return false;
+  }
+  return true;
+}
+
 function projectEndpoint(endpoint, work) {
   const support = new Uint32Array(projectionSize);
   const allSpeeds = new Map();
+  // Support only grows, so a fit it once covered stays covered.
+  const covered = new Set();
   for (const group of endpoint.groups) {
     if (!group.matches.size && !group.flatSupport) continue;
     const own = group.flatSupport?.slice(0, 6) ?? new Uint32Array(6);
     if (group.flatSupport) for (let i = 0; i < group.flatSupport.length; i++) support[i] |= group.flatSupport[i];
     for (const [fit, [lo, hi]] of group.matches) {
-      const full = lo === fit.lo && hi === fit.hi;
-      let flat = full && allSpeeds.get(fit);
+      let bySpeeds = allSpeeds.get(fit);
+      if (!bySpeeds) allSpeeds.set(fit, bySpeeds = new Map());
+      const speedKey = `${lo},${hi}`;
+      let flat = bySpeeds.get(speedKey);
       if (!flat) {
+        if (ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)))) continue;
         flat = flatSupport(endpoint, fit, lo, hi, work);
         if (!flat) return null;
-        if (full) allSpeeds.set(fit, flat);
+        bySpeeds.set(speedKey, flat);
       }
       for (let i = 0; i < flat.length; i++) support[i] |= flat[i];
       for (let i = 0; i < own.length; i++) own[i] |= flat[i];
@@ -1020,8 +1053,108 @@ function applyProjection({ kn, groups }, { support, keyTies, pairTies }, interse
   return removed;
 }
 
+// A class reads its partner only through the partner's row profile: whether
+// two classes meet depends on one class and the other's profile. So the
+// search runs over each side's classes against the other side's profiles,
+// with each profile's partners joined into one Speed mask. It keeps the
+// matches the class-pair search would keep. Cross rows read both classes'
+// keys and stay with that search.
+function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
+  const a = groupKeys(A, ba, ab, usesSpeed, Infinity);
+  const b = groupKeys(B, ab, ba, usesSpeed, Infinity);
+  const speeds = compatibleSpeeds(rules, A, B, through);
+  const work = {
+    profiles: 0, flatPairs: 0, steps: MAX_PROFILE_STEPS,
+    maxProfiles: MAX_PROFILE_FLAT_PROFILES, maxFlatPairs: MAX_PROFILE_FLAT_PAIRS,
+  };
+  const sideOf = endpoint => {
+    const profiles = new Set();
+    const types = new Map();
+    for (const group of endpoint.groups) {
+      profiles.add(group.rows);
+      const key = `${group.local.id}|${endpoint.keyed.map(i => keyFields[i][group.keys[0]])}`;
+      let type = types.get(key);
+      if (!type) types.set(key, type = { first: group, fits: new Map(), groups: [] });
+      type.groups.push(group);
+      group.type = type;
+    }
+    return { endpoint, profiles: [...profiles], types: [...types.values()] };
+  };
+  const sides = [sideOf(a), sideOf(b)];
+  // A class type's fit under one of the partner's profiles: null when that
+  // profile leaves it nothing, undefined when the work ran out.
+  const fitOf = (side, type, rows) => {
+    let fit = type.fits.get(rows);
+    if (fit !== undefined) return fit;
+    fit = keyedAllow(side.endpoint, type.first, rows) ? feasibleFlat(side.endpoint, type.first.local, rows.flat, work) : null;
+    if (fit !== undefined) type.fits.set(rows, fit);
+    return fit;
+  };
+  // offers[s]: partner profile -> own profile -> the Speeds side s's classes
+  // with that profile can take against that partner profile.
+  const offers = sides.map((side, s) => {
+    const partner = sides[1 - s];
+    const byPartner = new Map();
+    for (const rows of partner.profiles) {
+      const mine = new Map();
+      for (const type of side.types) {
+        if ((work.steps -= 1 + type.groups.length) < 0) return null;
+        const fit = fitOf(side, type, rows);
+        if (fit === undefined) return null;
+        if (!fit) continue;
+        for (const group of type.groups) {
+          const words = mine.get(group.rows);
+          if (words) { words[0] |= fit.lo; words[1] |= fit.hi; } else mine.set(group.rows, [fit.lo, fit.hi]);
+        }
+      }
+      byPartner.set(rows, mine);
+    }
+    return byPartner;
+  });
+  if (!offers[0] || !offers[1]) return null;
+  for (const [s, side] of sides.entries()) {
+    const partner = sides[1 - s];
+    const offered = offers[1 - s];
+    for (const group of side.endpoint.groups) {
+      if ((work.steps -= partner.profiles.length) < 0) return null;
+      for (const rows of partner.profiles) {
+        const theirs = offered.get(group.rows).get(rows);
+        if (!theirs) continue;
+        const fit = fitOf(side, group.type, rows);
+        if (fit === undefined) return null;
+        if (!fit) continue;
+        let lo = fit.lo, hi = fit.hi;
+        if (speeds && s === 0) {
+          lo = 0;
+          hi = 0;
+          for (const v of wordValues(fit.lo, fit.hi)) {
+            if (!((speeds[2 * v] & theirs[0]) | (speeds[2 * v + 1] & theirs[1]))) continue;
+            if (v < 32) lo |= 1 << v;
+            else hi = 1;
+          }
+        } else if (speeds) {
+          let reachLo = 0, reachHi = 0;
+          for (const v of wordValues(theirs[0], theirs[1])) {
+            reachLo |= speeds[2 * v];
+            reachHi |= speeds[2 * v + 1];
+          }
+          lo &= reachLo;
+          hi &= reachHi;
+        }
+        if (lo | hi) addMatch(group.matches, fit, lo, hi);
+      }
+    }
+  }
+  const pa = projectEndpoint(a, work);
+  if (!pa) return null;
+  const pb = projectEndpoint(b, work);
+  if (!pb) return null;
+  return applyProjection(a, pa) + applyProjection(b, pb);
+}
+
 function applyCommonSupport(A, B, ab, ba, rules, through, withCross = false) {
   const usesSpeed = rules.length > 0 || !!through;
+  if (!withCross) return applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed);
   const a = groupKeys(A, ba, ab, usesSpeed, MAX_CLASS_PAIRS, null, null, withCross);
   if (!a) return null;
   const b = groupKeys(B, ab, ba, usesSpeed, Math.floor(MAX_CLASS_PAIRS / Math.max(1, a.groups.length)), null, null, withCross);
