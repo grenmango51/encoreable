@@ -128,6 +128,11 @@ const byHpBool = new Uint8Array(HP_BITS + 2);
 const hpStamp = new Uint32Array(HP_BITS);
 const hpSlot = new Int32Array(HP_BITS);
 let hStamp = 0;
+const grpHpStamp = new Uint32Array(HP_BITS);
+let gStamp = 0;
+const mcStamp = new Uint32Array(HP_BITS * 2);
+const mcSlot = new Int32Array(HP_BITS * 2);
+let mStamp = 0;
 
 /**
  * Decode a packed `(v * HP_BITS + h2)` transition table row once: raw arrays
@@ -146,12 +151,13 @@ function decodeRow(packs) {
   const vHi = new Uint8Array(n);
   let u = 0;
   let nh = 0;
-  stamp++;
-  hStamp++;
+  if (++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
+  if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
   for (let j = 0; j < n; j++) {
     const p = packs[j];
-    const h2 = p % HP_BITS;
-    const v = Math.floor(p / HP_BITS) % SPAN;
+    const h2 = p & 4095;
+    const tag = p >>> 12;
+    const v = tag < SPAN ? tag : tag % SPAN;
     after[j] = h2;
     at[j] = v;
     let slot;
@@ -180,6 +186,17 @@ function decodeRow(packs) {
     vLo: vLo.subarray(0, nh),
     vHi: vHi.subarray(0, nh),
   };
+}
+const EMPTY_DECODED_ROW = decodeRow(new Int32Array(0));
+const decodedRowCache = new WeakMap();
+function decodeRowCached(packs) {
+  if (!packs || !packs.length) return EMPTY_DECODED_ROW;
+  let row = decodedRowCache.get(packs);
+  if (!row) {
+    row = decodeRow(packs);
+    decodedRowCache.set(packs, row);
+  }
+  return row;
 }
 // Scratch buffers for partitioning a KeyChain group by one stat dimension (0..32).
 const splitCounts = new Int32Array(SPAN);
@@ -1428,10 +1445,20 @@ function assertSamePassResult(got, want) {
   }
 }
 
-// Rows a trace replay's backward step built from a table, by the table: a
-// table outlives the pass that recorded it, and the next pass reads it again.
+// Rows a backward step built from a table, by the table: a table outlives
+// the pass that recorded it (via cache or trace), and later iterations and
+// passes read it again.
 const rawRowCache = new WeakMap();
-const RAW_ROW_REUSE = 256;
+const RAW_ROW_REUSE = 32;
+const EMPTY_RAW_ROW = Object.freeze({
+  pAfter: new Int32Array(0),
+  pAt: new Int32Array(0),
+  pStart: null,
+  pTags: null,
+  pAmt: null,
+  pSis: null,
+  pDone: new Uint8Array(0),
+});
 // Scratch a row is built in before it is copied out at its own length:
 // rows can run to tens of thousands of entries, most filtered out.
 const rawScratchBufs = [];
@@ -1449,6 +1476,143 @@ const maskSig = (m) => {
   for (let i = 0; i < m.length; i++) out += m[i] ? '1' : '0';
   return out;
 };
+function buildRawRow(
+  packs, fatal, amounts, byHpSet, h, viaAllow, siOk, tagAllow, dealtVictimOk, dealtOk, hasDealtByHp,
+  needTags, needAmt, needSis, rawSig, checkVerify,
+) {
+  if (!packs || !packs.length) return EMPTY_RAW_ROW;
+  const useCache = rawSig !== null && packs.length >= RAW_ROW_REUSE;
+  let kept = null;
+  if (useCache) {
+    kept = rawRowCache.get(packs)?.find(e => e.sig === rawSig && e.fatal === fatal && e.amounts === amounts) || null;
+    if (kept) {
+      count('backward rows reused from a pass before');
+      const reused = kept.row === EMPTY_RAW_ROW
+        ? EMPTY_RAW_ROW
+        : { ...kept.row, pDone: new Uint8Array(kept.row.pAfter.length) };
+      if (checkVerify) kept.verify = reused;
+      else return reused;
+    }
+  }
+  const needPayload = needTags || needAmt || needSis;
+  const pAfter = rawScratch(6, packs.length);
+  const pAt = rawScratch(7, packs.length);
+  let row;
+  if (!needPayload) {
+    let np = 0;
+    if (++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
+    for (let j = 0; j < packs.length; j++) {
+      if (fatal && !fatal[j]) continue;
+      const packed = packs[j];
+      const h2 = fatal ? 1 : (packed & 4095);
+      const tag = packed >>> 12;
+      const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+      const v = tag - si * SPAN;
+      if (viaAllow && !viaAllow[v]) continue;
+      if (siOk && !siOk[si]) continue;
+      if (tagAllow && !tagAllow.has(tag)) continue;
+      if (dealtVictimOk && !dealtVictimOk.has(v * HP_BITS + amounts[j])) continue;
+      if (dealtOk && !dealtOk.has(v * HP_BITS + h - h2)) continue;
+      if (hasDealtByHp && !byHpSet?.has(h - h2)) continue;
+      const pair = h2 * SPAN + v;
+      if (pairStamp[pair] !== stamp) {
+        pairStamp[pair] = stamp;
+        pAfter[np] = h2;
+        pAt[np] = v;
+        np++;
+      }
+    }
+    row = np === 0 ? EMPTY_RAW_ROW : {
+      pAfter: pAfter.slice(0, np),
+      pAt: pAt.slice(0, np),
+      pStart: null,
+      pTags: null,
+      pAmt: null,
+      pSis: null,
+      pDone: new Uint8Array(np),
+    };
+  } else {
+    const tags = needTags ? rawScratch(2, packs.length) : null;
+    const amt = needAmt ? rawScratch(3, packs.length) : null;
+    const sis = needSis ? rawScratch(4, packs.length) : null;
+    const pairOf = rawScratch(5, packs.length);
+    let u = 0;
+    let np = 0;
+    if (++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
+    for (let j = 0; j < packs.length; j++) {
+      if (fatal && !fatal[j]) continue;
+      const packed = packs[j];
+      const h2 = fatal ? 1 : (packed & 4095);
+      const tag = packed >>> 12;
+      const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+      const v = tag - si * SPAN;
+      if (viaAllow && !viaAllow[v]) continue;
+      if (siOk && !siOk[si]) continue;
+      if (tagAllow && !tagAllow.has(tag)) continue;
+      if (dealtVictimOk && !dealtVictimOk.has(v * HP_BITS + amounts[j])) continue;
+      if (dealtOk && !dealtOk.has(v * HP_BITS + h - h2)) continue;
+      if (hasDealtByHp && !byHpSet?.has(h - h2)) continue;
+      const pair = h2 * SPAN + v;
+      if (pairStamp[pair] !== stamp) {
+        pairStamp[pair] = stamp;
+        pairSlot[pair] = np;
+        pAfter[np] = h2;
+        pAt[np] = v;
+        np++;
+      }
+      pairOf[u] = pairSlot[pair];
+      if (tags) tags[u] = tag;
+      if (amt) amt[u] = amounts[j];
+      if (sis) sis[u] = si;
+      u++;
+    }
+    if (u === 0) {
+      row = EMPTY_RAW_ROW;
+    } else {
+      const pStart = new Int32Array(np + 1);
+      for (let j = 0; j < u; j++) pStart[pairOf[j] + 1]++;
+      for (let q = 0; q < np; q++) pStart[q + 1] += pStart[q];
+      const fill = rawScratch(8, np);
+      for (let q = 0; q < np; q++) fill[q] = pStart[q];
+      const pTags = tags ? new Int32Array(u) : null;
+      const pAmt = amt ? new Int32Array(u) : null;
+      const pSis = sis ? new Int32Array(u) : null;
+      for (let j = 0; j < u; j++) {
+        const pos = fill[pairOf[j]]++;
+        if (pTags) pTags[pos] = tags[j];
+        if (pAmt) pAmt[pos] = amt[j];
+        if (pSis) pSis[pos] = sis[j];
+      }
+      row = {
+        pAfter: pAfter.slice(0, np),
+        pAt: pAt.slice(0, np),
+        pStart,
+        pTags,
+        pAmt,
+        pSis,
+        pDone: new Uint8Array(np),
+      };
+    }
+  }
+  if (useCache) {
+    if (kept?.verify) {
+      for (const k of ['pAfter', 'pAt', 'pStart', 'pTags', 'pAmt', 'pSis']) {
+        const a = kept.verify[k];
+        const b = row[k];
+        if (!a !== !b || (a && (a.length !== b.length || a.some((x, i) => x !== b[i])))) {
+          throw new Error(`reused backward row differs in ${k}`);
+        }
+      }
+      kept.verify = null;
+    } else if (!kept) {
+      const list = rawRowCache.get(packs) || [];
+      list.unshift({ sig: rawSig, fatal, amounts, row });
+      if (list.length > 4) list.length = 4;
+      rawRowCache.set(packs, list);
+    }
+  }
+  return row;
+}
 
 /**
  * Replay a recorded evidence trace against a strictly narrower `knowledge`
@@ -1732,8 +1896,9 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
     const vDealt = change.dealtOf && change.victim ? change.victim._replayedDealt : null;
     const vOk = change.dealtOf && change.victim ? change.victim.dealtOk : null;
     const dealt = change.feedsDealt && change.dealtBy && token !== null && !change.noDealt ? new Map() : null;
+    const dealtByV = dealt ? new Array(SPAN) : null;
     const dealtOk = change.dealtOf && token !== null ? new Set() : null;
-    const sourceOk = change.sourceStates && token !== null ? new Set() : null;
+    const sourceOk = change.sourceStates && token !== null ? new Uint8Array(change.sourceStates.length) : null;
     const passed = change.after && token !== null ? new Set() : null;
     const sourceTied = sourceOk && change.via && change.via.rec === change.dealtBy && change.via.rec !== rec && !change.via.dim
       ? new Set() : null;
@@ -1754,8 +1919,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       for (let v = 0; v < 32; v++) if (viaOk[v]) viaLo |= (1 << v);
       if (viaOk[32]) viaHi = 1;
     }
-    const fastDecode = !!(change.table && change._sharedRows && !change.dealtOf && !survived && !tied
-      && !dealt && !sourceOk && !passed && !filterTags && !siLive);
+    const fastDecode = !!(change.table && !change.dealtOf && !survived && !tied
+      && !sourceOk && !passed && !filterTags && !siLive);
     const evalDone = (g, h, M, allow) => {
       let res = done.get(g);
       if (!res) {
@@ -1769,10 +1934,10 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           if (allow) { lo = Math.max(lo, allow[0]); hi = Math.min(hi, allow[1]); }
           for (let x = lo; x <= hi; x++) res.hs.push(x);
         } else if (fastDecode) {
-          let row = change._sharedRows.get(g);
+          let row = change._sharedRows?.get(g);
           if (!row) {
-            row = decodeRow(change.table.get(g) || []);
-            change._sharedRows.set(g, row);
+            row = decodeRowCached(change.table.get(g));
+            change._sharedRows?.set(g, row);
           }
           const { h2s, vLo, vHi } = row;
           const aLo = allow ? allow[0] : 0;
@@ -1789,6 +1954,23 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
               hs.push(h2);
               sLo |= lo;
               sHi |= hi;
+              if (dealtByV) {
+                const d = h - h2;
+                let b = lo;
+                while (b) {
+                  const bit = b & -b;
+                  const v = 31 - Math.clz32(bit);
+                  let s = dealtByV[v];
+                  if (!s) s = dealtByV[v] = new Set();
+                  s.add(d);
+                  b ^= bit;
+                }
+                if (hi) {
+                  let s = dealtByV[32];
+                  if (!s) s = dealtByV[32] = new Set();
+                  s.add(d);
+                }
+              }
             }
           }
           res.hs = hs;
@@ -1799,42 +1981,55 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             res.via = via;
           }
         } else {
-          const pairs = change.table.get(g) || [];
-          const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
-          const fatal = survived ? change.lethal?.get(g) : null;
-          const hsSeen = new Set();
-          const viaSeen = new Set();
-          const pv = tied ? [] : null;
-          for (let j = 0; j < pairs.length; j++) {
-            if (fatal && !fatal[j]) continue;
-            const packed = pairs[j];
-            const h2 = fatal ? 1 : packed % HP_BITS;
-            if (allow && (h2 < allow[0] || h2 > allow[1])) continue;
-            const tag = Math.floor(packed / HP_BITS);
-            const v = tag % SPAN;
-            if (viaOk && !viaOk[v]) continue;
-            if (siLive && !siLive[Math.floor(tag / SPAN)]) continue;
-            if (filterTags && !filterTags.has(tag)) continue;
-            if (amounts) {
-              const d = amounts[j];
-              if (vDealt && !vDealt.get(v)?.has(d)) continue;
-              if (vOk && !vOk.has(v * HP_BITS + d)) continue;
-              if (dealtOk) dealtOk.add(v * HP_BITS + d);
+          const pairs = change.table.get(g);
+          if (pairs && pairs.length) {
+            const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
+            const fatal = survived ? change.lethal?.get(g) : null;
+            const aLo = allow ? allow[0] : 0;
+            const aHi = allow ? allow[1] : HP_BITS;
+            const hs = [];
+            let sLo = 0;
+            let sHi = 0;
+            const pv = tied ? [] : null;
+            if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+            for (let j = 0; j < pairs.length; j++) {
+              if (fatal && !fatal[j]) continue;
+              const packed = pairs[j];
+              const h2 = fatal ? 1 : (packed & 4095);
+              if (h2 < aLo || h2 > aHi) continue;
+              const tag = packed >>> 12;
+              const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+              const v = tag - si * SPAN;
+              if (viaOk && !viaOk[v]) continue;
+              if (siLive && !siLive[si]) continue;
+              if (filterTags && !filterTags.has(tag)) continue;
+              if (amounts) {
+                const d = amounts[j];
+                if (vDealt && !vDealt.get(v)?.has(d)) continue;
+                if (vOk && !vOk.has(v * HP_BITS + d)) continue;
+                if (dealtOk) dealtOk.add(v * HP_BITS + d);
+              }
+              if (sourceOk) sourceOk[si] = 1;
+              if (sourceTied) sourceTied.add(tag);
+              if (passed) passed.add(tag);
+              if (hpStamp[h2] !== hStamp) { hpStamp[h2] = hStamp; hs.push(h2); }
+              if (v < 32) sLo |= (1 << v); else sHi = 1;
+              if (pv) pv.push(h2, v);
+              if (dealtByV) {
+                let s = dealtByV[v];
+                if (!s) s = dealtByV[v] = new Set();
+                s.add(h - h2);
+              }
             }
-            if (sourceOk) sourceOk.add(Math.floor(tag / SPAN));
-            if (sourceTied) sourceTied.add(tag);
-            if (passed) passed.add(tag);
-            hsSeen.add(h2);
-            viaSeen.add(v);
-            if (pv) pv.push(h2, v);
-            if (dealt) {
-              if (!dealt.has(v)) dealt.set(v, new Set());
-              dealt.get(v).add(h - h2);
+            res.hs = hs;
+            if (supportedArr) {
+              const via = [];
+              if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) via.push(v);
+              if (sHi) via.push(32);
+              res.via = via;
             }
+            res.pv = pv;
           }
-          res.hs = [...hsSeen];
-          res.via = [...viaSeen];
-          res.pv = pv;
         }
         done.set(g, res);
       }
@@ -1854,24 +2049,30 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         if (!group) { group = new Map(); shared.set(hs, group); }
         const had = group.get(gk);
         if (had !== undefined) return had;
-        const out = new Set();
+        const out = [];
+        if (++gStamp >= 0xffffffff) { grpHpStamp.fill(0); gStamp = 1; }
         const vs = byKey ? new Set() : null;
         for (let hi = 0; hi < hs.length; hi++) {
           const h = hs[hi];
           const res = evalDone(gk * HP_BITS + h, h, M, allow);
           if (tied && res.pv) {
             for (let j = 0; j < res.pv.length; j += 2) {
+              const h2 = res.pv[j];
               const v = res.pv[j + 1];
-              out.add(res.pv[j]);
+              if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
               if (vs) vs.add(v);
               if (supportedArr) supportedArr[v] = 1;
             }
           } else {
-            for (let j = 0; j < res.hs.length; j++) out.add(res.hs[j]);
+            const rhs = res.hs;
+            for (let j = 0; j < rhs.length; j++) {
+              const h2 = rhs[j];
+              if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
+            }
             if (supportedArr) for (let j = 0; j < res.via.length; j++) supportedArr[res.via[j]] = 1;
           }
         }
-        const ans = out.size ? { list: [...out], vs } : null;
+        const ans = out.length ? { list: out, vs } : null;
         group.set(gk, ans);
         return ans;
       };
@@ -1951,7 +2152,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           }
           continue;
         }
-        const out = new Set();
+        const out = [];
+        if (++gStamp >= 0xffffffff) { grpHpStamp.fill(0); gStamp = 1; }
         const vs = byKey ? new Set() : null;
         for (const h of hs) {
           const res = evalDone(gk * HP_BITS + h, h, M, allow);
@@ -1959,16 +2161,21 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             for (let j = 0; j < res.pv.length; j += 2) {
               const v = res.pv[j + 1];
               if (held && !tieHas(held, k, v)) continue;
-              out.add(res.pv[j]);
+              const h2 = res.pv[j];
+              if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
               if (vs) vs.add(v);
               if (supportedArr) supportedArr[v] = 1;
             }
           } else {
-            for (let j = 0; j < res.hs.length; j++) out.add(res.hs[j]);
+            const rhs = res.hs;
+            for (let j = 0; j < rhs.length; j++) {
+              const h2 = rhs[j];
+              if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
+            }
             if (supportedArr) for (let j = 0; j < res.via.length; j++) supportedArr[res.via[j]] = 1;
           }
         }
-        const list = out.size ? [...out] : null;
+        const list = out.length ? out : null;
         group.set(gKey, list ? { list, vs } : null);
         if (list) {
           next.set(k, list);
@@ -1984,11 +2191,15 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
     }
     rec.history.push({ change, token, survived, pre: rec.chain, seq: seq++ });
     rec.chain = next;
-    if (dealt) change._replayedDealt = dealt;
+    if (dealtByV) {
+      for (let v = 0; v < SPAN; v++) if (dealtByV[v]) dealt.set(v, dealtByV[v]);
+      change._replayedDealt = dealt;
+    }
     if (supportedArr && token !== null) narrowVia(change.via, supportedArr);
     if (sourceOk) {
       const S = change.dealtBy;
-      const states = [...sourceOk].flatMap(membersOf);
+      const states = [];
+      for (let si = 0; si < sourceOk.length; si++) if (sourceOk[si]) states.push(...membersOf(si));
       const allowSet = change.sourceStates[0][0] === null ? null : new Set(states.map(([M, h]) => M * HP_BITS + h));
       const exList = (change.extras || []).map((ex, m) => ({
         rec: byId.get(ex.owner), stat: ex.stat, dim: !FLAT.includes(ex.stat), col: 2 + m,
@@ -2373,6 +2584,15 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         const done = new Map();
         const allowAt = new Map();
         const next = new Map();
+        let viaLo = 0xffffffff >>> 0;
+        let viaHi = 1;
+        if (viaOk) {
+          viaLo = 0; viaHi = 0;
+          for (let v = 0; v < 32; v++) if (viaOk[v]) viaLo |= (1 << v);
+          if (viaOk[32]) viaHi = 1;
+        }
+        const fastPrune = !!(change.table && !change.dealtOf && !survived && !tied
+          && !change.dealtOk && !change.dealtByHp && !validTags && !siOk);
         for (const [k, hs] of cur) {
           const oldHs = afterMap.get(k);
           if (!oldHs) continue;
@@ -2391,7 +2611,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           if (!group) { group = new Map(); shared.set(hs, group); }
           let list = group.get(gKey);
           if (list === undefined) {
-            const out = new Set();
+            const out = [];
+            if (++gStamp >= 0xffffffff) { grpHpStamp.fill(0); gStamp = 1; }
             for (const h of hs) {
               const g = gk * HP_BITS + h;
               let res = done.get(g);
@@ -2405,51 +2626,83 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                   let hi = change.band === 'down' ? h : M;
                   if (allow) { lo = Math.max(lo, allow[0]); hi = Math.min(hi, allow[1]); }
                   for (let x = lo; x <= hi; x++) res.hs.push(x);
-                } else {
-                  const pairs = change.table.get(g) || [];
-                  const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
-                  const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
-                  const fatal = survived ? change.lethal?.get(g) : null;
-                  const hsSeen = new Set();
-                  const pv = tied ? [] : null;
-                  for (let j = 0; j < pairs.length; j++) {
-                    if (fatal && !fatal[j]) continue;
-                    const packed = pairs[j];
-                    const h2 = fatal ? 1 : packed % HP_BITS;
-                    if (allow && (h2 < allow[0] || h2 > allow[1])) continue;
-                    const tag = Math.floor(packed / HP_BITS);
-                    const v = tag % SPAN;
-                    const si = Math.floor(tag / SPAN);
-                    if (viaOk && !viaOk[v]) continue;
-                    if (amounts && change.victim?.dealtOk && !change.victim.dealtOk.has(v * HP_BITS + amounts[j])) continue;
-                    if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + (h - h2))) continue;
-                    if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
-                    if (validTags && !validTags.has(tag)) continue;
-                    if (siOk && !siOk[si]) continue;
-                    hsSeen.add(h2);
-                    if (pv) pv.push(h2, v);
+                } else if (fastPrune) {
+                  let row = change._sharedRows?.get(g);
+                  if (!row) {
+                    row = decodeRowCached(change.table.get(g));
+                    change._sharedRows?.set(g, row);
                   }
-                  res.hs = [...hsSeen];
-                  res.pv = pv;
+                  const { h2s, vLo, vHi } = row;
+                  const aLo = allow ? allow[0] : 0;
+                  const aHi = allow ? allow[1] : HP_BITS;
+                  const rhs = [];
+                  for (let j = 0; j < h2s.length; j++) {
+                    const h2 = h2s[j];
+                    if (h2 < aLo || h2 > aHi) continue;
+                    if ((vLo[j] & viaLo) | (vHi[j] & viaHi)) rhs.push(h2);
+                  }
+                  res.hs = rhs;
+                } else {
+                  const pairs = change.table.get(g);
+                  if (pairs && pairs.length) {
+                    const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
+                    const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
+                    const fatal = survived ? change.lethal?.get(g) : null;
+                    const aLo = allow ? allow[0] : 0;
+                    const aHi = allow ? allow[1] : HP_BITS;
+                    const rhs = [];
+                    const pv = tied ? [] : null;
+                    if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+                    for (let j = 0; j < pairs.length; j++) {
+                      if (fatal && !fatal[j]) continue;
+                      const packed = pairs[j];
+                      const h2 = fatal ? 1 : (packed & 4095);
+                      if (h2 < aLo || h2 > aHi) continue;
+                      const tag = packed >>> 12;
+                      const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+                      const v = tag - si * SPAN;
+                      if (viaOk && !viaOk[v]) continue;
+                      if (amounts && change.victim?.dealtOk && !change.victim.dealtOk.has(v * HP_BITS + amounts[j])) continue;
+                      if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + (h - h2))) continue;
+                      if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
+                      if (validTags && !validTags.has(tag)) continue;
+                      if (siOk && !siOk[si]) continue;
+                      if (hpStamp[h2] !== hStamp) { hpStamp[h2] = hStamp; rhs.push(h2); }
+                      if (pv) pv.push(h2, v);
+                    }
+                    res.hs = rhs;
+                    res.pv = pv;
+                  }
                 }
                 done.set(g, res);
               }
               if (tied && res.pv) {
                 for (let j = 0; j < res.pv.length; j += 2) {
                   if (held && !tieHas(held, k, res.pv[j + 1])) continue;
-                  out.add(res.pv[j]);
+                  const h2 = res.pv[j];
+                  if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
                 }
               } else {
-                for (let j = 0; j < res.hs.length; j++) out.add(res.hs[j]);
+                const rhs = res.hs;
+                for (let j = 0; j < rhs.length; j++) {
+                  const h2 = rhs[j];
+                  if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
+                }
               }
             }
-            list = out.size ? [...out] : null;
+            list = out.length ? out : null;
             group.set(gKey, list);
           }
           if (!list) continue;
-          if (list.length > oldHs.length || list.some(x => !oldHs.includes(x))) {
-            const oldSet = new Set(oldHs);
-            const filtered = list.filter(x => oldSet.has(x));
+          if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+          for (let j = 0; j < oldHs.length; j++) hpStamp[oldHs[j]] = hStamp;
+          let allIn = true;
+          for (let j = 0; j < list.length; j++) {
+            if (hpStamp[list[j]] !== hStamp) { allIn = false; break; }
+          }
+          if (!allIn) {
+            const filtered = [];
+            for (let j = 0; j < list.length; j++) if (hpStamp[list[j]] === hStamp) filtered.push(list[j]);
             if (filtered.length) next.set(k, filtered.length === oldHs.length ? oldHs : filtered);
           } else {
             next.set(k, list.length === oldHs.length ? oldHs : list);
@@ -2549,14 +2802,17 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         const membersOf = change.sourceStates
           ? si => (change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]])
           : null;
-        const seenSi = proven && token !== null && change.sourceStates ? new Set() : null;
+        const hasFlatExtra = !!(change.sourceStates && (change.extras || []).some(ex => FLAT.includes(ex.stat)));
+        const seenSi = proven && token !== null && hasFlatExtra
+          ? (siSeen || new Uint8Array(change.sourceStates.length)) : null;
+        const siOut = siSeen || seenSi;
         const tagAllow = proven && change.allowedTags ? change.allowedTags() : null;
         const passed = token !== null && change.narrowFromPassed ? new Set() : null;
         const dealtVictimOk = proven && change.dealtOf ? change.victim?.dealtOk : null;
         const dealtPassed = token !== null && change.dealtOf ? new Set() : null;
         const dealtSeen = proven && token !== null && change.feedsDealt ? new Set() : null;
         const byHpSeen = dealtSeen && change.dealtByHp ? new Map() : null;
-        const rawLoop = !!(passed || dealtPassed || tagAllow || dealtVictimOk || dealtSeen || change.dealtByHp || siOk || siSeen || seenSi);
+        const rawLoop = !!(passed || dealtPassed || tagAllow || dealtVictimOk || dealtSeen || change.dealtByHp || siOk || siOut);
         const tied = tiedStat(rec, change);
         const follows = tied !== null && tied === track;
         const held = tied && !follows ? rec.ties[tied] : null;
@@ -2567,113 +2823,26 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         const rowOf = (g) => {
           let row = rows.get(g);
           if (!row) {
-            row = decodeRow(change.table.get(g) || []);
+            row = decodeRowCached(change.table.get(g));
             rows.set(g, row);
           }
           return row;
         };
         const fatalOf = survived ? change.lethal : null;
         const rawRows = rawLoop ? new Map() : null;
+        const rawSig = rawLoop && !tagAllow && !dealtVictimOk && !change.dealtOk && !change.dealtByHp
+          ? `${passed ? 1 : 0}${dealtPassed ? 1 : 0}${siOut ? 1 : 0}|${maskSig(viaAllow)}|${maskSig(siOk)}` : null;
         const rawRowOf = (g, hp, h) => {
           let row = rawRows.get(g);
           if (!row) {
-            const fatal = fatalOf?.get(g);
-            const packs = change.table.get(g) || [];
-            const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
-            const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
-            // A big row read through the same masks as a pass before read it
-            // is the same row: the trace's tables outlive the pass.
-            const sig = packs.length >= RAW_ROW_REUSE && !tagAllow && !dealtVictimOk && !change.dealtOk && !change.dealtByHp
-              ? `${passed ? 1 : 0}${dealtPassed ? 1 : 0}${siSeen || seenSi ? 1 : 0}|${maskSig(viaAllow)}|${maskSig(siOk)}` : null;
-            if (sig !== null) {
-              const kept = rawRowCache.get(packs)?.find(e => e.sig === sig && e.fatal === fatal && e.amounts === amounts);
-              if (kept) {
-                count('backward rows reused from a pass before');
-                row = { ...kept.row, hit: new Uint8Array(kept.row.after.length), pDone: new Uint8Array(kept.row.pAfter.length) };
-                if (VERIFY_TRACE) kept.verify = row;
-                else {
-                  rawRows.set(g, row);
-                  return row;
-                }
-              }
-            }
-            const after = rawScratch(0, packs.length);
-            const at = rawScratch(1, packs.length);
-            const tags = passed ? rawScratch(2, packs.length) : null;
-            const amt = dealtPassed ? rawScratch(3, packs.length) : null;
-            const sis = (siSeen || seenSi) ? rawScratch(4, packs.length) : null;
-            let u = 0;
-            for (let j = 0; j < packs.length; j++) {
-              if (fatal && !fatal[j]) continue;
-              const packed = packs[j];
-              const h2 = fatal ? 1 : packed % HP_BITS;
-              const tag = Math.floor(packed / HP_BITS);
-              const v = tag % SPAN;
-              const si = Math.floor(tag / SPAN);
-              if (viaAllow && !viaAllow[v]) continue;
-              if (siOk && !siOk[si]) continue;
-              if (tagAllow && !tagAllow.has(tag)) continue;
-              if (dealtVictimOk && !dealtVictimOk.has(v * HP_BITS + amounts[j])) continue;
-              if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + h - h2)) continue;
-              if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
-              after[u] = h2;
-              at[u] = v;
-              if (tags) tags[u] = tag;
-              if (amt) amt[u] = amounts[j];
-              if (sis) sis[u] = si;
-              u++;
-            }
-            const pairOf = rawScratch(5, u);
-            const pAfter = rawScratch(6, u);
-            const pAt = rawScratch(7, u);
-            let np = 0;
-            stamp++;
-            for (let j = 0; j < u; j++) {
-              const pair = after[j] * SPAN + at[j];
-              if (pairStamp[pair] !== stamp) {
-                pairStamp[pair] = stamp;
-                pairSlot[pair] = np;
-                pAfter[np] = after[j];
-                pAt[np] = at[j];
-                np++;
-              }
-              pairOf[j] = pairSlot[pair];
-            }
-            const pStart = new Int32Array(np + 1);
-            for (let j = 0; j < u; j++) pStart[pairOf[j] + 1]++;
-            for (let q = 0; q < np; q++) pStart[q + 1] += pStart[q];
-            const fill = pStart.slice(0, np);
-            const pMembers = new Int32Array(u);
-            for (let j = 0; j < u; j++) pMembers[fill[pairOf[j]]++] = j;
-            row = {
-              after: after.slice(0, u),
-              at: at.slice(0, u),
-              tags: tags ? tags.slice(0, u) : null,
-              amt: amt ? amt.slice(0, u) : null,
-              sis: sis ? sis.slice(0, u) : null,
-              hit: new Uint8Array(u),
-              pAfter: pAfter.slice(0, np),
-              pAt: pAt.slice(0, np),
-              pStart,
-              pMembers,
-              pDone: new Uint8Array(np),
-            };
-            if (sig !== null) {
-              const list = rawRowCache.get(packs) || [];
-              const kept = list.find(e => e.sig === sig && e.fatal === fatal && e.amounts === amounts);
-              if (kept?.verify) {
-                for (const k of ['after', 'at', 'tags', 'amt', 'sis', 'pAfter', 'pAt', 'pStart', 'pMembers']) {
-                  const a = kept.verify[k];
-                  const b = row[k];
-                  if (!a !== !b || (a && (a.length !== b.length || a.some((x, i) => x !== b[i])))) throw new Error(`reused backward row differs in ${k}`);
-                }
-                kept.verify = null;
-              } else if (!kept) {
-                list.unshift({ sig, fatal, amounts, row });
-                if (list.length > 4) list.length = 4;
-                rawRowCache.set(packs, list);
-              }
-            }
+            row = buildRawRow(
+              change.table.get(g),
+              fatalOf?.get(g),
+              change.dealtOf ? change.dealtOf.get(g) : null,
+              change.dealtByHp ? change.dealtByHp.get(hp) : undefined,
+              h, viaAllow, siOk, tagAllow, dealtVictimOk, change.dealtOk, !!change.dealtByHp,
+              !!passed, !!dealtPassed, !!siOut, rawSig, VERIFY_TRACE,
+            );
             rawRows.set(g, row);
           }
           return row;
@@ -2745,21 +2914,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                       : (minL <= maxL);
                 } else if (rawLoop) {
                   const row = rawRowOf(gk * HP_BITS + h, hp, h);
-                  const { tags, amt, sis, hit, pAfter, pAt, pStart, pMembers, pDone } = row;
-                  const mark = (j, v, h2) => {
-                    hit[j] = 1;
-                    if (seen) { if (v < 32) seenLo |= (1 << v); else seenHi = 1; }
-                    if (tags) passed.add(tags[j]);
-                    if (amt) dealtPassed.add(v * HP_BITS + amt[j]);
-                    if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
-                    if (siSeen) siSeen[sis[j]] = 1;
-                    if (seenSi) seenSi.add(sis[j]);
-                    if (byHpSeen) {
-                      let s = byHpSeen.get(hp);
-                      if (!s) { s = new Set(); byHpSeen.set(hp, s); }
-                      s.add(h - h2);
-                    }
-                  };
+                  const { pAfter, pAt, pStart, pTags, pAmt, pSis, pDone } = row;
+                  let byHpSet = byHpSeen ? byHpSeen.get(hp) : null;
                   for (let pi = 0; pi < pAfter.length; pi++) {
                     const h2 = pAfter[pi];
                     if (!byHpBool[h2]) continue;
@@ -2767,9 +2923,18 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                     if (pDone[pi]) continue;
                     pDone[pi] = 1;
                     const v = pAt[pi];
-                    for (let q = pStart[pi]; q < pStart[pi + 1]; q++) {
-                      const j = pMembers[q];
-                      if (!hit[j]) mark(j, v, h2);
+                    if (seen) { if (v < 32) seenLo |= (1 << v); else seenHi = 1; }
+                    if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
+                    if (byHpSeen) {
+                      if (!byHpSet) { byHpSet = new Set(); byHpSeen.set(hp, byHpSet); }
+                      byHpSet.add(h - h2);
+                    }
+                    if (pStart) {
+                      const q0 = pStart[pi];
+                      const q1 = pStart[pi + 1];
+                      if (pTags) for (let q = q0; q < q1; q++) passed.add(pTags[q]);
+                      if (pAmt) for (let q = q0; q < q1; q++) dealtPassed.add(v * HP_BITS + pAmt[q]);
+                      if (siOut) for (let q = q0; q < q1; q++) siOut[pSis[q]] = 1;
                     }
                   }
                 } else {
@@ -2869,21 +3034,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                   m = span(h);
                 } else if (rawLoop) {
                   const row = rawRowOf(gk * HP_BITS + h, hp, h);
-                  const { tags, amt, sis, hit, pAfter, pAt, pStart, pMembers, pDone } = row;
-                  const mark = (j, v, h2) => {
-                    hit[j] = 1;
-                    if (seen) seen[v] = 1;
-                    if (tags) passed.add(tags[j]);
-                    if (amt) dealtPassed.add(v * HP_BITS + amt[j]);
-                    if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
-                    if (siSeen) siSeen[sis[j]] = 1;
-                    if (seenSi) seenSi.add(sis[j]);
-                    if (byHpSeen) {
-                      let s = byHpSeen.get(hp);
-                      if (!s) { s = new Set(); byHpSeen.set(hp, s); }
-                      s.add(h - h2);
-                    }
-                  };
+                  const { pAfter, pAt, pStart, pTags, pAmt, pSis, pDone } = row;
+                  let byHpSet = byHpSeen ? byHpSeen.get(hp) : null;
                   for (let pi = 0; pi < pAfter.length; pi++) {
                     const h2 = pAfter[pi];
                     const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
@@ -2894,9 +3046,18 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                     if (vs) vs.add(v);
                     if (pDone[pi]) continue;
                     pDone[pi] = 1;
-                    for (let q = pStart[pi]; q < pStart[pi + 1]; q++) {
-                      const j = pMembers[q];
-                      if (!hit[j]) mark(j, v, h2);
+                    if (seen) seen[v] = 1;
+                    if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
+                    if (byHpSeen) {
+                      if (!byHpSet) { byHpSet = new Set(); byHpSeen.set(hp, byHpSet); }
+                      byHpSet.add(h - h2);
+                    }
+                    if (pStart) {
+                      const q0 = pStart[pi];
+                      const q1 = pStart[pi + 1];
+                      if (pTags) for (let q = q0; q < q1; q++) passed.add(pTags[q]);
+                      if (pAmt) for (let q = q0; q < q1; q++) dealtPassed.add(v * HP_BITS + pAmt[q]);
+                      if (siOut) for (let q = q0; q < q1; q++) siOut[pSis[q]] = 1;
                     }
                   }
                 } else {
@@ -3003,21 +3164,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                 m = span(h);
               } else if (rawLoop) {
                 const row = rawRowOf(gk * HP_BITS + h, hp, h);
-                const { tags, amt, sis, hit, pAfter, pAt, pStart, pMembers, pDone } = row;
-                const mark = (j, v, h2) => {
-                  hit[j] = 1;
-                  if (seen) seen[v] = 1;
-                  if (tags) passed.add(tags[j]);
-                  if (amt) dealtPassed.add(v * HP_BITS + amt[j]);
-                  if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
-                  if (siSeen) siSeen[sis[j]] = 1;
-                  if (seenSi) seenSi.add(sis[j]);
-                  if (byHpSeen) {
-                    let s = byHpSeen.get(hp);
-                    if (!s) { s = new Set(); byHpSeen.set(hp, s); }
-                    s.add(h - h2);
-                  }
-                };
+                const { pAfter, pAt, pStart, pTags, pAmt, pSis, pDone } = row;
+                let byHpSet = byHpSeen ? byHpSeen.get(hp) : null;
                 for (let pi = 0; pi < pAfter.length; pi++) {
                   const h2 = pAfter[pi];
                   const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
@@ -3029,9 +3177,18 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                   if (vs) vs.add(v);
                   if (pDone[pi]) continue;
                   pDone[pi] = 1;
-                  for (let q = pStart[pi]; q < pStart[pi + 1]; q++) {
-                    const j = pMembers[q];
-                    if (!hit[j]) mark(j, v, h2);
+                  if (seen) seen[v] = 1;
+                  if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
+                  if (byHpSeen) {
+                    if (!byHpSet) { byHpSet = new Set(); byHpSeen.set(hp, byHpSet); }
+                    byHpSet.add(h - h2);
+                  }
+                  if (pStart) {
+                    const q0 = pStart[pi];
+                    const q1 = pStart[pi + 1];
+                    if (pTags) for (let q = q0; q < q1; q++) passed.add(pTags[q]);
+                    if (pAmt) for (let q = q0; q < q1; q++) dealtPassed.add(v * HP_BITS + pAmt[q]);
+                    if (siOut) for (let q = q0; q < q1; q++) siOut[pSis[q]] = 1;
                   }
                 }
               } else {
@@ -3111,7 +3268,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             if (!FLAT.includes(ex.stat)) continue;
             const X = byId.get(ex.owner);
             const ok = new Uint8Array(SPAN);
-            for (const si of seenSi) for (const tup of membersOf(si)) ok[tup[2 + mIdx]] = 1;
+            for (let si = 0; si < seenSi.length; si++) if (seenSi[si]) for (const tup of membersOf(si)) ok[tup[2 + mIdx]] = 1;
             const dom = X.flat[ex.stat];
             for (let v = 0; v < SPAN; v++) if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; }
           }
@@ -7108,6 +7265,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let rs = new Uint8Array(cap);
       let fatal = new Uint8Array(cap);
       const rOff = hit.backShifted ? ROLLS : 0;
+      const realRoll = hit.realRoll;
+      const decStart = new Int32Array(nAC * nSC);
+      const decLen = new Int32Array(nAC * nSC);
+      let decCap = 256;
+      let decLefts = new Int32Array(decCap);
+      let decFatals = new Uint8Array(decCap);
+      let decFirstRs = new Uint8Array(decCap);
       let natureOutcomesDecoded = 0;
       let natureHpEntries = 0;
       for (const [g, [hp, d, h]] of groupsOf(T, hit.def)) {
@@ -7122,83 +7286,108 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const M = maxHp(T, hp);
         const tIdx = tIdxOf(hp, h);
         const dIdx = dIdxOf[d];
-        const outcomes = new Map();
-        const outcome = (value) => {
-          let o = outcomes.get(value);
-          if (o) return o;
-          let x = clamp(value);
-          let left = h;
-          o = null;
-          if (typeof x === 'number' && x > 0) {
-            if (modified || x >= h) {
-              const ev = damageEvent(hit, ctx, T, M, h, x);
-              if (shown && !sameLines(ev.lines, shown)) o = { left: null, fatal: 0 };
-              x = clamp(ev.value);
-            }
-            if (!o && typeof x === 'number' && x > 0) left = Math.max(0, h - Math.trunc(x));
-          }
-          if (!o) {
-            const raw = clamp(value);
-            o = { left, fatal: typeof raw === 'number' && raw >= h && h - Math.trunc(clamp(damageEvent(hit, ctx, T, M, h, raw, true).value)) >= 1 ? 1 : 0 };
-          }
-          outcomes.set(value, o);
-          return o;
-        };
-        const decoded = new Array(nAC * nSC);
         let n = 0;
-        for (let ai = 0; ai < hit.aVals.length; ai++) {
-          const a = hit.aVals[ai];
-          const aIdx = aIdxOf[a];
-          if (aIdx < 0 || tIdx < 0 || dIdx < 0) continue;
-          for (let si = 0; si < nS; si++) {
-            const sIdx = sIdxOf[si];
-            const ci = aIdx * nSC + sIdx;
-            let dec = decoded[ci];
-            if (dec === undefined) {
-              const row = classRows[((tIdx * nSC + sIdx) * nAC + aIdx) * nDC + dIdx];
-              if (!row) {
-                dec = null;
-              } else {
-                if (hit.natureUnion) natureOutcomesDecoded += row.length;
-                const lefts = new Int32Array(row.length);
-                const fatals = new Uint8Array(row.length);
-                const firstRs = new Uint8Array(row.length);
-                let len = 0;
-                for (let r = 0; r < row.length; r++) {
-                  const o = outcome(row[r]);
-                  if (o.left === null) continue;
-                  let repeat = false;
-                  for (let j = 0; j < len; j++) {
-                    if (lefts[j] === o.left && fatals[j] === o.fatal) {
-                      if (r + rOff === hit.realRoll) firstRs[j] = r + rOff;
-                      repeat = true;
-                      break;
-                    }
-                  }
-                  if (repeat) continue;
-                  lefts[len] = o.left;
-                  fatals[len] = o.fatal;
-                  firstRs[len] = r + rOff;
-                  len++;
-                }
-                dec = { lefts, fatals, firstRs, len };
+        if (tIdx >= 0 && dIdx >= 0) {
+          let outcomes = null;
+          const outcome = (value) => {
+            if (!outcomes) outcomes = new Map();
+            let o = outcomes.get(value);
+            if (o) return o;
+            let x = clamp(value);
+            let left = h;
+            o = null;
+            if (typeof x === 'number' && x > 0) {
+              if (modified || x >= h) {
+                const ev = damageEvent(hit, ctx, T, M, h, x);
+                if (shown && !sameLines(ev.lines, shown)) o = { left: null, fatal: 0 };
+                x = clamp(ev.value);
               }
-              decoded[ci] = dec;
+              if (!o && typeof x === 'number' && x > 0) left = Math.max(0, h - Math.trunc(x));
             }
-            if (!dec || !dec.len) continue;
-            const v = (a + SPAN * si) * HP_BITS;
-            while (n + dec.len > cap) {
-              cap *= 2;
-              const grow = (arr, Type) => { const out = new Type(cap); out.set(arr); return out; };
-              pairs = grow(pairs, Int32Array);
-              rs = grow(rs, Uint8Array);
-              fatal = grow(fatal, Uint8Array);
+            if (!o) {
+              const raw = clamp(value);
+              o = { left, fatal: typeof raw === 'number' && raw >= h && h - Math.trunc(clamp(damageEvent(hit, ctx, T, M, h, raw, true).value)) >= 1 ? 1 : 0 };
             }
-            for (let u = 0; u < dec.len; u++) {
-              pairs[n] = v + dec.lefts[u];
-              rs[n] = dec.firstRs[u];
-              fatal[n] = dec.fatals[u];
-              n++;
+            outcomes.set(value, o);
+            return o;
+          };
+          decStart.fill(-1);
+          let decUsed = 0;
+          const tBase = tIdx * nSC;
+          for (let ai = 0; ai < hit.aVals.length; ai++) {
+            const a = hit.aVals[ai];
+            const aIdx = aIdxOf[a];
+            if (aIdx < 0) continue;
+            for (let si = 0; si < nS; si++) {
+              const sIdx = sIdxOf[si];
+              const ci = aIdx * nSC + sIdx;
+              let off = decStart[ci];
+              if (off === -1) {
+                const row = classRows[((tBase + sIdx) * nAC + aIdx) * nDC + dIdx];
+                if (!row || !row.length) {
+                  decStart[ci] = -2;
+                  continue;
+                }
+                if (hit.natureUnion) natureOutcomesDecoded += row.length;
+                if (decUsed + row.length > decCap) {
+                  while (decUsed + row.length > decCap) decCap *= 2;
+                  const grow = (arr, Type) => { const out = new Type(decCap); out.set(arr); return out; };
+                  decLefts = grow(decLefts, Int32Array);
+                  decFatals = grow(decFatals, Uint8Array);
+                  decFirstRs = grow(decFirstRs, Uint8Array);
+                }
+                off = decUsed;
+                if (++mStamp >= 0xffffffff) { mcStamp.fill(0); mStamp = 1; }
+                for (let r = 0; r < row.length; r++) {
+                  const val = row[r];
+                  let oLeft;
+                  let oFatal;
+                  if (!modified && typeof val === 'number' && val >= 0 && val < h && (val | 0) === val) {
+                    oLeft = h - val;
+                    oFatal = 0;
+                  } else {
+                    const o = outcome(val);
+                    if (o.left === null) continue;
+                    oLeft = o.left;
+                    oFatal = o.fatal;
+                  }
+                  const key = (oLeft << 1) | oFatal;
+                  if (mcStamp[key] === mStamp) {
+                    if (r + rOff === realRoll) decFirstRs[mcSlot[key]] = realRoll;
+                    continue;
+                  }
+                  mcStamp[key] = mStamp;
+                  mcSlot[key] = decUsed;
+                  decLefts[decUsed] = oLeft;
+                  decFatals[decUsed] = oFatal;
+                  decFirstRs[decUsed] = r + rOff;
+                  decUsed++;
+                }
+                const len = decUsed - off;
+                if (len === 0) {
+                  decStart[ci] = -2;
+                  continue;
+                }
+                decStart[ci] = off;
+                decLen[ci] = len;
+              } else if (off === -2) {
+                continue;
+              }
+              const len = decLen[ci];
+              const v = (a + SPAN * si) * HP_BITS;
+              if (n + len > cap) {
+                while (n + len > cap) cap *= 2;
+                const grow = (arr, Type) => { const out = new Type(cap); out.set(arr); return out; };
+                pairs = grow(pairs, Int32Array);
+                rs = grow(rs, Uint8Array);
+                fatal = grow(fatal, Uint8Array);
+              }
+              for (let u = 0; u < len; u++) {
+                pairs[n] = v + decLefts[off + u];
+                rs[n] = decFirstRs[off + u];
+                fatal[n] = decFatals[off + u];
+                n++;
+              }
             }
           }
         }
@@ -8656,8 +8845,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     let next = new Map();
     const supported = change.via ? new Uint8Array(SPAN) : null;
     const dealt = change.dealtBy && token !== null && !change.noDealt ? new Map() : null;
+    const dealtByV = dealt ? new Array(SPAN) : null;
     const dealtOk = change.dealtOf && token !== null ? new Set() : null;
-    const sourceOk = change.sourceStates && token !== null ? new Set() : null;
+    const sourceOk = change.sourceStates && token !== null ? new Uint8Array(change.sourceStates.length) : null;
     const passed = change.after && token !== null ? new Set() : null;
     // A hit that reads its attacker's own HP - Water Spout, a pinch ability -
     // beside the attacker's own flat stat says which values of that stat go
@@ -8690,10 +8880,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Keys with the same list, tie mask, max HP and dimension value share the
     // HPs and tied values they keep.
     const shared = tExtraStat || change.byKey || change.perKey ? null : new Map();
+    let viaLo = 0xffffffff >>> 0;
+    let viaHi = 1;
+    if (viaLive) {
+      viaLo = 0;
+      viaHi = 0;
+      for (let v = 0; v < 32; v++) if (viaLive[v]) viaLo |= (1 << v);
+      if (viaLive[32]) viaHi = 1;
+    }
+    const fastDecode = !!(change.table && !dealtOk && !survived && !tied && !tExtraStat
+      && !sourceOk && !passed && !siLive && !change.perKey);
     const evalDone = (g, h, M, allow, k) => {
       let res = change.perKey ? null : done.get(g);
       if (!res) {
-        res = { hs: [], via: [] };
+        res = { hs: [], via: [], pv: null, pvx: null };
         if (change.same) {
           const fits = (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h, k));
           if (fits && (!allow || (h >= allow[0] && h <= allow[1]))) res.hs.push(h);
@@ -8702,40 +8902,101 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           let hi = change.band === 'down' ? h : M;
           if (allow) { lo = Math.max(lo, allow[0]); hi = Math.min(hi, allow[1]); }
           for (let x = lo; x <= hi; x++) res.hs.push(x);
-        } else {
-          const pairs = change.table.get(g) || [];
-          const amounts = dealtOk ? change.dealtOf.get(g) : null;
-          const fatal = survived ? change.lethal?.get(g) : null;
-          const hsSeen = new Set();
-          const viaSeen = new Set();
-          const pv = [];
-          const pvx = tExtraStat ? [] : null;
-          for (let j = 0; j < pairs.length; j++) {
-            if (fatal && !fatal[j]) continue;
-            const packed = pairs[j];
-            const h2 = fatal ? 1 : packed % HP_BITS;
-            if (allow && (h2 < allow[0] || h2 > allow[1])) continue;
-            const tag = Math.floor(packed / HP_BITS);
-            const v = tag % SPAN;
-            if (viaLive && !viaLive[v]) continue;
-            if (siLive && !siLive[Math.floor(tag / SPAN)]) continue;
-            if (amounts) dealtOk.add(v * HP_BITS + amounts[j]);
-            if (sourceOk && !pvx) sourceOk.add(Math.floor(tag / SPAN));
-            if (sourceTied && !pvx) sourceTied.add(tag);
-            if (passed) passed.add(tag);
-            hsSeen.add(h2);
-            viaSeen.add(v);
-            if (pvx) pvx.push(h2, v, Math.floor(tag / SPAN));
-            else if (tied) pv.push(h2, v);
-            if (dealt) {
-              if (!dealt.has(v)) dealt.set(v, new Set());
-              dealt.get(v).add(h - h2);
+        } else if (fastDecode) {
+          if (!change._sharedRows) change._sharedRows = new Map();
+          let row = change._sharedRows.get(g);
+          if (!row) {
+            row = decodeRowCached(change.table.get(g));
+            change._sharedRows.set(g, row);
+          }
+          const { h2s, vLo, vHi } = row;
+          const aLo = allow ? allow[0] : 0;
+          const aHi = allow ? allow[1] : HP_BITS;
+          let sLo = 0;
+          let sHi = 0;
+          const hs = [];
+          for (let j = 0; j < h2s.length; j++) {
+            const h2 = h2s[j];
+            if (h2 < aLo || h2 > aHi) continue;
+            const lo = vLo[j] & viaLo;
+            const hi = vHi[j] & viaHi;
+            if (lo | hi) {
+              hs.push(h2);
+              sLo |= lo;
+              sHi |= hi;
+              if (dealtByV) {
+                const d = h - h2;
+                let b = lo;
+                while (b) {
+                  const bit = b & -b;
+                  const v = 31 - Math.clz32(bit);
+                  let s = dealtByV[v];
+                  if (!s) s = dealtByV[v] = new Set();
+                  s.add(d);
+                  b ^= bit;
+                }
+                if (hi) {
+                  let s = dealtByV[32];
+                  if (!s) s = dealtByV[32] = new Set();
+                  s.add(d);
+                }
+              }
             }
           }
-          res.hs = [...hsSeen];
-          res.via = [...viaSeen];
-          res.pv = pv;
-          res.pvx = pvx;
+          res.hs = hs;
+          if (supported) {
+            const via = [];
+            if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) via.push(v);
+            if (sHi) via.push(32);
+            res.via = via;
+          }
+        } else {
+          const pairs = change.table.get(g);
+          if (pairs && pairs.length) {
+            const amounts = dealtOk ? change.dealtOf.get(g) : null;
+            const fatal = survived ? change.lethal?.get(g) : null;
+            const aLo = allow ? allow[0] : 0;
+            const aHi = allow ? allow[1] : HP_BITS;
+            const hs = [];
+            let sLo = 0;
+            let sHi = 0;
+            const pv = tied && !tExtraStat ? [] : null;
+            const pvx = tExtraStat ? [] : null;
+            if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+            for (let j = 0; j < pairs.length; j++) {
+              if (fatal && !fatal[j]) continue;
+              const packed = pairs[j];
+              const h2 = fatal ? 1 : (packed & 4095);
+              if (h2 < aLo || h2 > aHi) continue;
+              const tag = packed >>> 12;
+              const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+              const v = tag - si * SPAN;
+              if (viaLive && !viaLive[v]) continue;
+              if (siLive && !siLive[si]) continue;
+              if (amounts) dealtOk.add(v * HP_BITS + amounts[j]);
+              if (sourceOk && !pvx) sourceOk[si] = 1;
+              if (sourceTied && !pvx) sourceTied.add(tag);
+              if (passed) passed.add(tag);
+              if (hpStamp[h2] !== hStamp) { hpStamp[h2] = hStamp; hs.push(h2); }
+              if (v < 32) sLo |= (1 << v); else sHi = 1;
+              if (pvx) pvx.push(h2, v, si);
+              else if (pv) pv.push(h2, v);
+              if (dealtByV) {
+                let s = dealtByV[v];
+                if (!s) s = dealtByV[v] = new Set();
+                s.add(h - h2);
+              }
+            }
+            res.hs = hs;
+            if (supported) {
+              const via = [];
+              if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) via.push(v);
+              if (sHi) via.push(32);
+              res.via = via;
+            }
+            res.pv = pv;
+            res.pvx = pvx;
+          }
         }
         if (!change.perKey) done.set(g, res);
       }
@@ -8752,24 +9013,30 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!group) { group = new Map(); shared.set(hs, group); }
         const had = group.get(gk);
         if (had !== undefined) return had;
-        const out = new Set();
+        const out = [];
+        if (++gStamp >= 0xffffffff) { grpHpStamp.fill(0); gStamp = 1; }
         const vs = byKey ? new Set() : null;
         for (let hi = 0; hi < hs.length; hi++) {
           const h = hs[hi];
           const res = evalDone(gk * HP_BITS + h, h, M, allow, 0);
           if (tied && res.pv) {
             for (let j = 0; j < res.pv.length; j += 2) {
+              const h2 = res.pv[j];
               const v = res.pv[j + 1];
-              out.add(res.pv[j]);
+              if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
               if (vs) vs.add(v);
               if (supported) supported[v] = 1;
             }
           } else {
-            for (let j = 0; j < res.hs.length; j++) out.add(res.hs[j]);
+            const rhs = res.hs;
+            for (let j = 0; j < rhs.length; j++) {
+              const h2 = rhs[j];
+              if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
+            }
             if (supported) for (let j = 0; j < res.via.length; j++) supported[res.via[j]] = 1;
           }
         }
-        const ans = out.size ? { list: [...out], vs } : null;
+        const ans = out.length ? { list: out, vs } : null;
         group.set(gk, ans);
         return ans;
       };
@@ -8854,7 +9121,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           continue;
         }
       }
-      const out = new Set();
+      const out = [];
+      if (++gStamp >= 0xffffffff) { grpHpStamp.fill(0); gStamp = 1; }
       const vs = byKey ? new Set() : null;
       const extraVs = extraByKey ? new Set() : null;
       for (const h of hs) {
@@ -8867,11 +9135,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (held && !tieHas(held, k, v)) continue;
             const evs = siExtraVals[si];
             if (heldExtra && !evs.some(ev => tieHas(heldExtra, k, ev))) continue;
-            out.add(h2);
+            if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
             if (vs) vs.add(v);
             if (extraVs) for (const ev of evs) if (!heldExtra || tieHas(heldExtra, k, ev)) extraVs.add(ev);
             if (supported) supported[v] = 1;
-            if (sourceOk) sourceOk.add(si);
+            if (sourceOk) sourceOk[si] = 1;
             if (sourceTied) sourceTied.add(v + SPAN * si);
           }
           continue;
@@ -8880,16 +9148,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           for (let j = 0; j < res.pv.length; j += 2) {
             const v = res.pv[j + 1];
             if (held && !tieHas(held, k, v)) continue;
-            out.add(res.pv[j]);
+            const h2 = res.pv[j];
+            if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
             if (vs) vs.add(v);
             if (supported) supported[v] = 1;
           }
           continue;
         }
-        for (const h2 of res.hs) out.add(h2);
-        if (supported) for (const v of res.via) supported[v] = 1;
+        const rhs = res.hs;
+        for (let j = 0; j < rhs.length; j++) {
+          const h2 = rhs[j];
+          if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
+        }
+        if (supported) for (let j = 0; j < res.via.length; j++) supported[res.via[j]] = 1;
       }
-      const list = out.size ? [...out] : null;
+      const list = out.length ? out : null;
       if (group) group.set(gKey, list ? { list, vs } : null);
       if (list) {
         next.set(k, list);
@@ -8909,7 +9182,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     rec.chain = next;
     if (change.dealtBy && change.dealtBy !== rec && !change.dealtBy.kn.known) rec.damagedBy.add(change.dealtBy.id);
     if (change.via?.rec && change.via.rec !== rec && !change.via.rec.kn.known) rec.damagedBy.add(change.via.rec.id);
-    if (dealt) {
+    if (dealtByV) {
+      for (let v = 0; v < SPAN; v++) if (dealtByV[v]) dealt.set(v, dealtByV[v]);
       const S = change.dealtBy;
       S.lastDealt = { move: change.move, off: change.off, hitsOn: change.hitsOn, byA: dealt, change, victim: rec, turn: change.turn };
       change.dealtEntry = S.lastDealt;
@@ -8922,7 +9196,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // on them.
     if (sourceOk) {
       const S = change.dealtBy;
-      const states = [...sourceOk].flatMap(membersOf);
+      const states = [];
+      for (let si = 0; si < sourceOk.length; si++) if (sourceOk[si]) states.push(...membersOf(si));
       const allowSet = change.sourceStates[0][0] === null ? null : new Set(states.map(([M, h]) => M * HP_BITS + h));
       const exList = (change.extras || []).map((ex, m) => ({
         rec: byId.get(ex.owner), stat: ex.stat, dim: !FLAT.includes(ex.stat), col: 2 + m,
@@ -11583,6 +11858,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const done = new Map();
         const allowAt = new Map();
         const next = new Map();
+        let viaLo = 0xffffffff >>> 0;
+        let viaHi = 1;
+        if (viaOk) {
+          viaLo = 0; viaHi = 0;
+          for (let v = 0; v < 32; v++) if (viaOk[v]) viaLo |= (1 << v);
+          if (viaOk[32]) viaHi = 1;
+        }
+        const fastPrune = !!(change.table && !change.dealtOf && !survived && !tied && !tExtraStat
+          && !change.dealtOk && !change.dealtByHp && !validTags && !siOk && !change.perKey);
         for (const [k, hs] of cur) {
           const oldHs = afterMap.get(k);
           if (!oldHs) continue;
@@ -11605,7 +11889,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             list = group.get(gKey);
           }
           if (list === undefined || (list === null && !shared)) {
-            const out = new Set();
+            const out = [];
+            if (++gStamp >= 0xffffffff) { grpHpStamp.fill(0); gStamp = 1; }
             for (const h of hs) {
               const g = gk * HP_BITS + h;
               let res = change.perKey ? null : done.get(g);
@@ -11619,35 +11904,57 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   let hi = change.band === 'down' ? h : M;
                   if (allow) { lo = Math.max(lo, allow[0]); hi = Math.min(hi, allow[1]); }
                   for (let x = lo; x <= hi; x++) res.hs.push(x);
-                } else {
-                  const pairs = change.table.get(g) || [];
-                  const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
-                  const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
-                  const fatal = survived ? change.lethal?.get(g) : null;
-                  const hsSeen = new Set();
-                  const pv = tied && !tExtraStat ? [] : null;
-                  const pvx = tExtraStat ? [] : null;
-                  for (let j = 0; j < pairs.length; j++) {
-                    if (fatal && !fatal[j]) continue;
-                    const packed = pairs[j];
-                    const h2 = fatal ? 1 : packed % HP_BITS;
-                    if (allow && (h2 < allow[0] || h2 > allow[1])) continue;
-                    const tag = Math.floor(packed / HP_BITS);
-                    const v = tag % SPAN;
-                    const si = Math.floor(tag / SPAN);
-                    if (viaOk && !viaOk[v]) continue;
-                    if (amounts && change.victim?.dealtOk && !change.victim.dealtOk.has(v * HP_BITS + amounts[j])) continue;
-                    if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + (h - h2))) continue;
-                    if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
-                    if (validTags && !validTags.has(tag)) continue;
-                    if (siOk && !siOk[si]) continue;
-                    hsSeen.add(h2);
-                    if (pvx) pvx.push(h2, v, si);
-                    else if (pv) pv.push(h2, v);
+                } else if (fastPrune) {
+                  if (!change._sharedRows) change._sharedRows = new Map();
+                  let row = change._sharedRows.get(g);
+                  if (!row) {
+                    row = decodeRowCached(change.table.get(g));
+                    change._sharedRows.set(g, row);
                   }
-                  res.hs = [...hsSeen];
-                  res.pv = pv;
-                  res.pvx = pvx;
+                  const { h2s, vLo, vHi } = row;
+                  const aLo = allow ? allow[0] : 0;
+                  const aHi = allow ? allow[1] : HP_BITS;
+                  const rhs = [];
+                  for (let j = 0; j < h2s.length; j++) {
+                    const h2 = h2s[j];
+                    if (h2 < aLo || h2 > aHi) continue;
+                    if ((vLo[j] & viaLo) | (vHi[j] & viaHi)) rhs.push(h2);
+                  }
+                  res.hs = rhs;
+                } else {
+                  const pairs = change.table.get(g);
+                  if (pairs && pairs.length) {
+                    const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
+                    const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
+                    const fatal = survived ? change.lethal?.get(g) : null;
+                    const aLo = allow ? allow[0] : 0;
+                    const aHi = allow ? allow[1] : HP_BITS;
+                    const rhs = [];
+                    const pv = tied && !tExtraStat ? [] : null;
+                    const pvx = tExtraStat ? [] : null;
+                    if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+                    for (let j = 0; j < pairs.length; j++) {
+                      if (fatal && !fatal[j]) continue;
+                      const packed = pairs[j];
+                      const h2 = fatal ? 1 : (packed & 4095);
+                      if (h2 < aLo || h2 > aHi) continue;
+                      const tag = packed >>> 12;
+                      const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+                      const v = tag - si * SPAN;
+                      if (viaOk && !viaOk[v]) continue;
+                      if (amounts && change.victim?.dealtOk && !change.victim.dealtOk.has(v * HP_BITS + amounts[j])) continue;
+                      if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + (h - h2))) continue;
+                      if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
+                      if (validTags && !validTags.has(tag)) continue;
+                      if (siOk && !siOk[si]) continue;
+                      if (hpStamp[h2] !== hStamp) { hpStamp[h2] = hStamp; rhs.push(h2); }
+                      if (pvx) pvx.push(h2, v, si);
+                      else if (pv) pv.push(h2, v);
+                    }
+                    res.hs = rhs;
+                    res.pv = pv;
+                    res.pvx = pvx;
+                  }
                 }
                 if (!change.perKey) done.set(g, res);
               }
@@ -11655,24 +11962,36 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 for (let j = 0; j < res.pvx.length; j += 3) {
                   if (held && !tieHas(held, k, res.pvx[j + 1])) continue;
                   if (heldExtra && !siExtraVals[res.pvx[j + 2]].some(ev => tieHas(heldExtra, k, ev))) continue;
-                  out.add(res.pvx[j]);
+                  const h2 = res.pvx[j];
+                  if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
                 }
               } else if (tied && res.pv) {
                 for (let j = 0; j < res.pv.length; j += 2) {
                   if (held && !tieHas(held, k, res.pv[j + 1])) continue;
-                  out.add(res.pv[j]);
+                  const h2 = res.pv[j];
+                  if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
                 }
               } else {
-                for (const h2 of res.hs) out.add(h2);
+                const rhs = res.hs;
+                for (let j = 0; j < rhs.length; j++) {
+                  const h2 = rhs[j];
+                  if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
+                }
               }
             }
-            list = out.size ? [...out] : null;
+            list = out.length ? out : null;
             if (group) group.set(gKey, list);
           }
           if (!list) continue;
-          if (list.length > oldHs.length || list.some(x => !oldHs.includes(x))) {
-            const oldSet = new Set(oldHs);
-            const filtered = list.filter(x => oldSet.has(x));
+          if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+          for (let j = 0; j < oldHs.length; j++) hpStamp[oldHs[j]] = hStamp;
+          let allIn = true;
+          for (let j = 0; j < list.length; j++) {
+            if (hpStamp[list[j]] !== hStamp) { allIn = false; break; }
+          }
+          if (!allIn) {
+            const filtered = [];
+            for (let j = 0; j < list.length; j++) if (hpStamp[list[j]] === hStamp) filtered.push(list[j]);
             if (filtered.length) next.set(k, filtered.length === oldHs.length ? oldHs : filtered);
           } else {
             next.set(k, list.length === oldHs.length ? oldHs : list);
@@ -11826,14 +12145,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const extraFollows = tExtraStat !== null && tExtraStat === track;
         const heldExtra = tExtraStat && !extraFollows ? rec.ties[tExtraStat] : null;
         const extraByKey = tExtraStat && !extraFollows && token !== null ? new Map() : null;
-        const seenSi = proven && token !== null && change.sourceStates ? new Set() : null;
+        const hasFlatExtra = !!(change.sourceStates && (change.extras || []).some(ex => FLAT.includes(ex.stat)));
+        const seenSi = proven && token !== null && hasFlatExtra
+          ? (siSeen || new Uint8Array(change.sourceStates.length)) : null;
+        const siOut = siSeen || seenSi;
         const tagAllow = proven && change.allowedTags ? change.allowedTags() : null;
         const passed = token !== null && change.narrowFromPassed ? new Set() : null;
         const dealtVictimOk = proven && change.dealtOf ? change.victim.dealtOk : null;
         const dealtPassed = token !== null && change.dealtOf ? new Set() : null;
         const dealtSeen = proven && token !== null && change.feedsDealt ? new Set() : null;
         const byHpSeen = dealtSeen && change.dealtByHp ? new Map() : null;
-        const rawLoop = !!(passed || dealtPassed || tagAllow || dealtVictimOk || dealtSeen || change.dealtByHp || siOk || siSeen || seenSi || tExtraStat);
+        const rawLoop = !!(passed || dealtPassed || tagAllow || dealtVictimOk || dealtSeen || change.dealtByHp || siOk || siOut || tExtraStat);
         const tied = tiedStat(rec, change);
         const follows = tied !== null && tied === track;
         const held = tied && !follows ? rec.ties[tied] : null;
@@ -11843,90 +12165,68 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // Every key on one max HP and one value of the dimension the change
         // reads looks up one row of its table: each row decoded once - the HP
         // after, and the value it was read at.
-        const rows = new Map();
+        if (change.table && !change._sharedRows) change._sharedRows = new Map();
+        const rows = change._sharedRows || new Map();
         const rowOf = (g) => {
           let row = rows.get(g);
           if (!row) {
-            row = decodeRow(change.table.get(g) || []);
+            row = decodeRowCached(change.table.get(g));
             rows.set(g, row);
           }
           return row;
         };
         const fatalOf = survived ? change.lethal : null;
         const rawRows = rawLoop ? new Map() : null;
+        const rawSig = rawLoop && !tExtraStat && !tagAllow && !dealtVictimOk && !change.dealtOk && !change.dealtByHp
+          ? `${passed ? 1 : 0}${dealtPassed ? 1 : 0}${siOut ? 1 : 0}|${maskSig(viaAllow)}|${maskSig(siOk)}` : null;
         const rawRowOf = (g, hp, h) => {
           let row = rawRows.get(g);
           if (!row) {
             const fatal = fatalOf?.get(g);
-            const packs = change.table.get(g) || [];
+            const packs = change.table.get(g);
             const amounts = change.dealtOf ? change.dealtOf.get(g) : null;
             const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
-            const after = rawScratch(0, packs.length);
-            const at = rawScratch(1, packs.length);
-            const tags = passed ? rawScratch(2, packs.length) : null;
-            const amt = dealtPassed ? rawScratch(3, packs.length) : null;
-            const sis = (siSeen || seenSi || tExtraStat) ? rawScratch(4, packs.length) : null;
-            let u = 0;
-            for (let j = 0; j < packs.length; j++) {
-              if (fatal && !fatal[j]) continue;
-              const packed = packs[j];
-              const h2 = fatal ? 1 : packed % HP_BITS;
-              const tag = Math.floor(packed / HP_BITS);
-              const v = tag % SPAN;
-              const si = Math.floor(tag / SPAN);
-              if (viaAllow && !viaAllow[v]) continue;
-              if (siOk && !siOk[si]) continue;
-              if (tagAllow && !tagAllow.has(tag)) continue;
-              if (dealtVictimOk && !dealtVictimOk.has(v * HP_BITS + amounts[j])) continue;
-              if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + h - h2)) continue;
-              if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
-              after[u] = h2;
-              at[u] = v;
-              if (tags) tags[u] = tag;
-              if (amt) amt[u] = amounts[j];
-              if (sis) sis[u] = si;
-              u++;
-            }
-            row = {
-              after: after.slice(0, u),
-              at: at.slice(0, u),
-              tags: tags ? tags.slice(0, u) : null,
-              amt: amt ? amt.slice(0, u) : null,
-              sis: sis ? sis.slice(0, u) : null,
-              hit: new Uint8Array(u),
-            };
             if (!tExtraStat) {
-              // The entries by their pair of HP after and value, which is all
-              // that decides whether one is reached: a row is read once per
-              // key on its HP, and each pair is then read once, its entries
-              // marked the first time it is reached.
-              const pairOf = rawScratch(5, u);
-              const pAfter = rawScratch(6, u);
-              const pAt = rawScratch(7, u);
-              let np = 0;
-              stamp++;
-              for (let j = 0; j < u; j++) {
-                const pair = after[j] * SPAN + at[j];
-                if (pairStamp[pair] !== stamp) {
-                  pairStamp[pair] = stamp;
-                  pairSlot[pair] = np;
-                  pAfter[np] = after[j];
-                  pAt[np] = at[j];
-                  np++;
-                }
-                pairOf[j] = pairSlot[pair];
+              row = buildRawRow(
+                packs, fatal, amounts, byHpSet, h, viaAllow, siOk, tagAllow, dealtVictimOk,
+                change.dealtOk, !!change.dealtByHp, !!passed, !!dealtPassed, !!siOut, rawSig, VERIFY_TRACE,
+              );
+            } else {
+              const pLen = packs ? packs.length : 0;
+              const after = rawScratch(0, pLen);
+              const at = rawScratch(1, pLen);
+              const tags = passed ? rawScratch(2, pLen) : null;
+              const amt = dealtPassed ? rawScratch(3, pLen) : null;
+              const sis = rawScratch(4, pLen);
+              let u = 0;
+              for (let j = 0; j < pLen; j++) {
+                if (fatal && !fatal[j]) continue;
+                const packed = packs[j];
+                const h2 = fatal ? 1 : (packed & 4095);
+                const tag = packed >>> 12;
+                const si = tag < SPAN ? 0 : (tag / SPAN) | 0;
+                const v = tag - si * SPAN;
+                if (viaAllow && !viaAllow[v]) continue;
+                if (siOk && !siOk[si]) continue;
+                if (tagAllow && !tagAllow.has(tag)) continue;
+                if (dealtVictimOk && !dealtVictimOk.has(v * HP_BITS + amounts[j])) continue;
+                if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + h - h2)) continue;
+                if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
+                after[u] = h2;
+                at[u] = v;
+                if (tags) tags[u] = tag;
+                if (amt) amt[u] = amounts[j];
+                sis[u] = si;
+                u++;
               }
-              const pStart = new Int32Array(np + 1);
-              for (let j = 0; j < u; j++) pStart[pairOf[j] + 1]++;
-              for (let q = 0; q < np; q++) pStart[q + 1] += pStart[q];
-              const fill = pStart.slice(0, np);
-              const pMembers = new Int32Array(u);
-              for (let j = 0; j < u; j++) pMembers[fill[pairOf[j]]++] = j;
-              row.pAfter = pAfter.slice(0, np);
-              row.pAt = pAt.slice(0, np);
-              row.pStart = pStart;
-              row.pMembers = pMembers;
-              row.pDone = new Uint8Array(np);
+              row = {
+                after: after.slice(0, u),
+                at: at.slice(0, u),
+                tags: tags ? tags.slice(0, u) : null,
+                amt: amt ? amt.slice(0, u) : null,
+                sis: sis.slice(0, u),
+                hit: new Uint8Array(u),
+              };
             }
             rawRows.set(g, row);
           }
@@ -12005,21 +12305,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                       : (minL <= maxL);
                 } else if (rawLoop) {
                   const row = rawRowOf(gk * HP_BITS + h, hp, h);
-                  const { tags, amt, sis, hit, pAfter, pAt, pStart, pMembers, pDone } = row;
-                  const mark = (j, v, h2) => {
-                    hit[j] = 1;
-                    if (seen) { if (v < 32) seenLo |= (1 << v); else seenHi = 1; }
-                    if (tags) passed.add(tags[j]);
-                    if (amt) dealtPassed.add(v * HP_BITS + amt[j]);
-                    if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
-                    if (siSeen) siSeen[sis[j]] = 1;
-                    if (seenSi) seenSi.add(sis[j]);
-                    if (byHpSeen) {
-                      let s = byHpSeen.get(hp);
-                      if (!s) { s = new Set(); byHpSeen.set(hp, s); }
-                      s.add(h - h2);
-                    }
-                  };
+                  const { pAfter, pAt, pStart, pTags, pAmt, pSis, pDone } = row;
+                  let byHpSet = byHpSeen ? byHpSeen.get(hp) : null;
                   for (let pi = 0; pi < pAfter.length; pi++) {
                     const h2 = pAfter[pi];
                     if (!byHpBool[h2]) continue;
@@ -12027,9 +12314,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                     if (pDone[pi]) continue;
                     pDone[pi] = 1;
                     const v = pAt[pi];
-                    for (let q = pStart[pi]; q < pStart[pi + 1]; q++) {
-                      const j = pMembers[q];
-                      if (!hit[j]) mark(j, v, h2);
+                    if (seen) { if (v < 32) seenLo |= (1 << v); else seenHi = 1; }
+                    if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
+                    if (byHpSeen) {
+                      if (!byHpSet) { byHpSet = new Set(); byHpSeen.set(hp, byHpSet); }
+                      byHpSet.add(h - h2);
+                    }
+                    if (pStart) {
+                      const q0 = pStart[pi];
+                      const q1 = pStart[pi + 1];
+                      if (pTags) for (let q = q0; q < q1; q++) passed.add(pTags[q]);
+                      if (pAmt) for (let q = q0; q < q1; q++) dealtPassed.add(v * HP_BITS + pAmt[q]);
+                      if (siOut) for (let q = q0; q < q1; q++) siOut[pSis[q]] = 1;
                     }
                   }
                 } else {
@@ -12128,21 +12424,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   m = span(h);
                 } else if (rawLoop) {
                   const row = rawRowOf(gk * HP_BITS + h, hp, h);
-                  const { tags, amt, sis, hit, pAfter, pAt, pStart, pMembers, pDone } = row;
-                  const mark = (j, v, h2) => {
-                    hit[j] = 1;
-                    if (seen) seen[v] = 1;
-                    if (tags) passed.add(tags[j]);
-                    if (amt) dealtPassed.add(v * HP_BITS + amt[j]);
-                    if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
-                    if (siSeen) siSeen[sis[j]] = 1;
-                    if (seenSi) seenSi.add(sis[j]);
-                    if (byHpSeen) {
-                      let s = byHpSeen.get(hp);
-                      if (!s) { s = new Set(); byHpSeen.set(hp, s); }
-                      s.add(h - h2);
-                    }
-                  };
+                  const { pAfter, pAt, pStart, pTags, pAmt, pSis, pDone } = row;
+                  let byHpSet = byHpSeen ? byHpSeen.get(hp) : null;
                   for (let pi = 0; pi < pAfter.length; pi++) {
                     const h2 = pAfter[pi];
                     const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
@@ -12153,9 +12436,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                     if (vs) vs.add(v);
                     if (pDone[pi]) continue;
                     pDone[pi] = 1;
-                    for (let q = pStart[pi]; q < pStart[pi + 1]; q++) {
-                      const j = pMembers[q];
-                      if (!hit[j]) mark(j, v, h2);
+                    if (seen) seen[v] = 1;
+                    if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
+                    if (byHpSeen) {
+                      if (!byHpSet) { byHpSet = new Set(); byHpSeen.set(hp, byHpSet); }
+                      byHpSet.add(h - h2);
+                    }
+                    if (pStart) {
+                      const q0 = pStart[pi];
+                      const q1 = pStart[pi + 1];
+                      if (pTags) for (let q = q0; q < q1; q++) passed.add(pTags[q]);
+                      if (pAmt) for (let q = q0; q < q1; q++) dealtPassed.add(v * HP_BITS + pAmt[q]);
+                      if (siOut) for (let q = q0; q < q1; q++) siOut[pSis[q]] = 1;
                     }
                   }
                 } else {
@@ -12250,23 +12542,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               m = span(h);
             } else if (rawLoop) {
               const row = rawRowOf(gk * HP_BITS + h, hp, h);
-              const { after, at, tags, amt, sis, hit } = row;
-              const mark = (j, v, h2) => {
-                hit[j] = 1;
-                if (seen) seen[v] = 1;
-                if (tags) passed.add(tags[j]);
-                if (amt) dealtPassed.add(v * HP_BITS + amt[j]);
-                if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
-                if (siSeen) siSeen[sis[j]] = 1;
-                if (seenSi) seenSi.add(sis[j]);
-                if (byHpSeen) {
-                  let s = byHpSeen.get(hp);
-                  if (!s) { s = new Set(); byHpSeen.set(hp, s); }
-                  s.add(h - h2);
-                }
-              };
+              let byHpSet = byHpSeen ? byHpSeen.get(hp) : null;
               if (row.pAfter) {
-                const { pAfter, pAt, pStart, pMembers, pDone } = row;
+                const { pAfter, pAt, pStart, pTags, pAmt, pSis, pDone } = row;
                 for (let p = 0; p < pAfter.length; p++) {
                   const h2 = pAfter[p];
                   const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
@@ -12278,14 +12556,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   if (vs) vs.add(v);
                   if (pDone[p]) continue;
                   pDone[p] = 1;
-                  for (let q = pStart[p]; q < pStart[p + 1]; q++) {
-                    const j = pMembers[q];
-                    if (!hit[j]) mark(j, v, h2);
+                  if (seen) seen[v] = 1;
+                  if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
+                  if (byHpSeen) {
+                    if (!byHpSet) { byHpSet = new Set(); byHpSeen.set(hp, byHpSet); }
+                    byHpSet.add(h - h2);
+                  }
+                  if (pStart) {
+                    const q0 = pStart[p];
+                    const q1 = pStart[p + 1];
+                    if (pTags) for (let q = q0; q < q1; q++) passed.add(pTags[q]);
+                    if (pAmt) for (let q = q0; q < q1; q++) dealtPassed.add(v * HP_BITS + pAmt[q]);
+                    if (siOut) for (let q = q0; q < q1; q++) siOut[pSis[q]] = 1;
                   }
                 }
                 if (m) keep.set(h, m);
                 continue;
               }
+              const { after, at, tags, amt, sis, hit } = row;
               for (let j = 0; j < after.length; j++) {
                 const h2 = after[j];
                 const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
@@ -12306,7 +12594,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 }
                 m = maskOr(m, follows ? maskBit(v) : extraFollows ? extraMask : mx);
                 if (vs) vs.add(v);
-                if (!hit[j]) mark(j, v, h2);
+                if (!hit[j]) {
+                  hit[j] = 1;
+                  if (seen) seen[v] = 1;
+                  if (tags) passed.add(tags[j]);
+                  if (amt) dealtPassed.add(v * HP_BITS + amt[j]);
+                  if (dealtSeen) dealtSeen.add(v * HP_BITS + h - h2);
+                  if (siOut) siOut[sis[j]] = 1;
+                  if (byHpSeen) {
+                    if (!byHpSet) { byHpSet = new Set(); byHpSeen.set(hp, byHpSet); }
+                    byHpSet.add(h - h2);
+                  }
+                }
               }
             } else {
               const g = gk * HP_BITS + h;
@@ -12359,7 +12658,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (!FLAT.includes(ex.stat)) continue;
             const X = byId.get(ex.owner);
             const ok = new Uint8Array(SPAN);
-            for (const si of seenSi) for (const tup of membersOf(si)) ok[tup[2 + mIdx]] = 1;
+            for (let si = 0; si < seenSi.length; si++) if (seenSi[si]) for (const tup of membersOf(si)) ok[tup[2 + mIdx]] = 1;
             const dom = X.flat[ex.stat];
             for (let v = 0; v < SPAN; v++) if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; }
           }
