@@ -27,7 +27,7 @@ const engine = require('../server/rng-command.js');
 
 engine.teachStream(BattleStream);
 
-export const { OUTCOME_WORDS, snapshot, install, traceOn, markDraws, atLine } = engine;
+export const { OUTCOME_WORDS, snapshot, install, traceOn, markDraws, atLine, keepTargets } = engine;
 
 export { freshSeed };
 

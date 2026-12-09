@@ -34,7 +34,7 @@ import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllusion } from './protocol.mjs';
-import { install, traceOn, markDraws, atLine } from './rng-control.mjs';
+import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 
 const require = createRequire(import.meta.url);
@@ -2385,7 +2385,23 @@ function hasSnapshotFor(snaps, k, subs, variants) {
   return false;
 }
 
-function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, invisiblePrios, notes, hidden, party, partySides, choices }) {
+function withRngPins(inputLog, subs) {
+  const out = [];
+  const rngLine = subs && Object.keys(subs).length ? atLine(subs) : null;
+  let inserted = false;
+  for (let i = 0; i < inputLog.length; i++) {
+    const line = inputLog[i];
+    if (line.startsWith('>rng at ')) continue;
+    out.push(line);
+    if (!inserted && line.startsWith('>start ')) {
+      if (rngLine) out.push(rngLine);
+      inserted = true;
+    }
+  }
+  return out;
+}
+
+function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, invisiblePrios, notes, hidden, party, partySides, choices, trace }) {
   const st = battle.__rng;
   let parsed;
   delete battle.__rng;
@@ -2427,6 +2443,7 @@ function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, invisi
     party: party.slice(),
     partySides: partySides ? partySides.slice() : [],
     choices: choices ? choices.slice() : [],
+    trace: trace ? trace.slice() : null,
   };
 }
 
@@ -2654,7 +2671,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // so that line would be refused on replay. The
   // choice that was written is recorded in its place.
   const written = {};
-  if (!from) {
+  if (!from || snaps || stopAt === undefined) {
+    if (from) keepTargets(battle);
     const recordInput = battle.inputLog.push;
     battle.inputLog.push = function (line, ...rest) {
       const m = /^>(p[1-4]) (.*)$/.exec(String(line));
@@ -2912,7 +2930,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
     if (snaps && (!from || k > from.turn) && k >= 1 && (k === stopAt || stopAt === undefined) && !hasSnapshotFor(snaps, k, subs, variants)) {
-      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, invisiblePrios, notes, hidden, party, partySides, choices });
+      const snapTrace = from ? (from.trace ? from.trace.concat(trace) : null) : trace;
+      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, invisiblePrios, notes, hidden, party, partySides, choices, trace: snapTrace });
       if (snap) keepSnapshot(snaps, k, snap);
     }
     markDraws(battle, k);
@@ -3108,11 +3127,11 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     hidden,
     party,
     partySides,
-    trace,
+    trace: stopAt === undefined && from?.trace ? from.trace.concat(trace) : trace,
     choices,
     steer: steered,
     subHps,
-    inputLog: from ? null : [...battle.inputLog],
+    inputLog: stopAt === undefined ? (from ? withRngPins(battle.inputLog, subs) : [...battle.inputLog]) : null,
     rawLog: [...battle.log],
     turn: battle.turn,
     ended: battle.ended,
@@ -3350,7 +3369,7 @@ function createPool(size, formatid) {
       }
       if (!slot.held.includes(inUse[1])) {
         const json = job.snap.json || (job.snap.json = JSON.stringify(job.snap._parsed));
-        msg.snap.payload = { ...job.snap, json, log: undefined, _parsed: undefined };
+        msg.snap.payload = { ...job.snap, json, log: undefined, _parsed: undefined, trace: undefined };
         hold(slot.held, inUse[1], inUse);
       }
       job.state = 'sent';
@@ -5462,7 +5481,8 @@ async function reconstructOnce({
     Object.keys(subs).forEach(key => delete subs[key]);
     Object.assign(subs, best.subs);
     best.variants.forEach((v, i) => { variants[i] = v; });
-    run = await playThrough({ ...common, snaps: null, why: 'the best effort at the end', subs, tolerant: true });
+    const bestFrom = best.at[0] >= 1 && best.at[0] < segments.length ? snapshotFor(common, subs, best.at[0]) : null;
+    run = await playThrough({ ...common, snaps: null, why: 'the best effort at the end', subs, tolerant: true, from: bestFrom });
   } else if (!run.inputLog) {
     run = await playThrough({ ...common, snaps: null, tally: null, why: 'final log', subs });
   }
@@ -5491,7 +5511,7 @@ async function reconstructOnce({
       read = await playFrom(common, subs, 'reading on past HP figures', t);
     }
     if (!read.inputLog) read = await playThrough({ ...common, snaps: null, tally: null, why: 'reading on past HP figures', subs });
-    readOn = { inputLog: read.inputLog, through: read.badTurn ?? segments.length };
+    readOn = { inputLog: read.inputLog, rawLog: read.rawLog, through: read.badTurn ?? segments.length };
     count('lookahead turns rebuilt past the stop', readOn.through - common.lenientFrom);
     count('lookahead rebuild events', eventsNow() - from);
     common.lenientFrom = Infinity;

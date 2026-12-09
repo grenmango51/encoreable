@@ -2026,12 +2026,17 @@ async function inferOnce({
   // but it rebuilds some that give up from every other start.
   const oneSide = sets.filter((_, s) => !known[s]).length === 1;
   const readsAhead = oneSide || readAhead || partyLookahead;
-  const lookahead = async (diff) => {
-    const log = built?.ahead?.inputLog || built?.inputLog;
+  const rawCache = (raw) => (raw ? new Map([['raw', raw]]) : new Map());
+  const lookahead = async (diff, outCache = null) => {
+    const useAhead = !!built?.ahead?.inputLog;
+    const log = useAhead ? built.ahead.inputLog : built?.inputLog;
+    const raw = useAhead ? built.ahead.rawLog : built?.rawLog;
     if (!readsAhead || !/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
     const ahead = cloneKnowledge(knowledge);
+    const lCache = outCache || rawCache(raw);
+    if (raw && !lCache.has('raw')) lCache.set('raw', raw);
     // One pass: the guess it steers is proved on the verified turns anyway.
-    const read = await settle(log, ahead, new Map(), false, false, [], Infinity, 'lookahead', true, true);
+    const read = await settle(log, ahead, lCache, false, false, [], Infinity, 'lookahead', true, true);
     const unknown = [...ahead].filter(([, kn]) => !kn.known);
     if (!read.hpOnly) { count('lookaheads that read no further'); return null; }
     count('lookahead turns read past the stop', (read.reach ?? splitTurns(lines).length) - (diff.turn ?? 0));
@@ -2050,6 +2055,7 @@ async function inferOnce({
   };
   const certifyPrefix = async (fromBuilt, chosen, scaffoldList, maxBeforeTurn, sharedCache = new Map(), witness = null) => {
     if (Date.now() >= deadline) { limits.add('deadline'); return { exact: null, pins: null, coupledAt: 0 }; }
+    if (!sharedCache.has('raw') && fromBuilt?.rawLog) sharedCache.set('raw', fromBuilt.rawLog);
     const cap = scaffoldLimit(chosen, scaffoldList, maxBeforeTurn);
     if (!(cap >= 1)) return { exact: null, pins: null, coupledAt: 0 };
     const full = await certifyAt(fromBuilt, chosen, cap, sharedCache, witness);
@@ -3573,7 +3579,7 @@ async function inferOnce({
     if (built.report.complete) break;
     if (Date.now() >= deadline) { stop = 'deadline'; break; }
 
-    const cache = new Map();
+    const cache = rawCache(built.rawLog);
     const evidenceStart = Date.now();
     const passesBefore = work.passes;
     evidenceTurn = Math.max(evidenceTurn, diff?.turn ?? 0);
@@ -3619,7 +3625,8 @@ async function inferOnce({
     // stands on HP the real battle did not, so it only steers the guess: what
     // is still possible is never narrowed by it, and the guess is still proved
     // on the verified turns alone.
-    const hint = await lookahead(diff);
+    const lookCache = partyLookahead ? rawCache(built?.ahead?.inputLog ? built.ahead.rawLog : built?.rawLog) : null;
+    const hint = await lookahead(diff, lookCache);
     for (const [id, coords] of [...held]) {
       const kn = knowledge.get(id);
       if (!kn) continue;
@@ -3670,7 +3677,7 @@ async function inferOnce({
     // The projected ranges of a lookahead lose how the candidates depend on
     // one another. Read the same scaffold after pinning a guess, with its own
     // cache: neither these cuts nor its party choice are evidence.
-    const aheadCache = partyLookahead && hint ? new Map() : null;
+    const aheadCache = partyLookahead && hint ? (lookCache || rawCache(built?.ahead?.inputLog ? built.ahead.rawLog : built?.rawLog)) : null;
     const settlePicker = (cond, beforeTurn, who, onePass = false) => (
       aheadCache && steered && beforeTurn === Infinity
         ? settle(built.ahead?.inputLog || built.inputLog, cond, aheadCache, false, false, keep, Infinity, who, true, true)
@@ -4190,7 +4197,7 @@ async function inferOnce({
   const final = cloneKnowledge(hidden ? blank : knowledge);
   watched = final;
   wantJoints = joints === true || joints === 'final';
-  const finalCache = new Map();
+  const finalCache = rawCache(built.rawLog);
   const result = await settle(built.inputLog, final, finalCache, true, false, [], Infinity, 'final');
   const finalOrderMap = new Map([...(hidden ? [] : orders.values()), ...(result.orders || [])].map(o => [orderKey(o), o]));
   let finalOrders = [...finalOrderMap.values()];
