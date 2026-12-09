@@ -966,6 +966,91 @@ function flatSupport(endpoint, fit, lo, hi, work, pairTies = endpoint.pairTies) 
   return support;
 }
 
+// Accumulates a single key's flat support directly into `support` (avoiding a
+// per-key Uint32Array(204) allocation and copy) and returns the key's own 6-word
+// [atkLo, atkHi, spaLo, spaHi, speLo, speHi] summary, or null on budget cap.
+function flatSupportInto(endpoint, fit, lo, hi, work, support) {
+  const pairTies = endpoint.pairTies;
+  const pt0 = pairTies[0], pt1 = pairTies[1], pt2 = pairTies[2];
+  const hasPairTies = !!(pt0 || pt1 || pt2);
+  let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0;
+  if (fit && simpleFlats(endpoint, fit)) {
+    const [sl, sh] = simpleSpeed(fit, lo, hi);
+    if (!(sl | sh)) return [0, 0, 0, 0, 0, 0];
+    const m0 = fit.atks[0];
+    const m1 = fit.spas[0];
+    const m2 = firstValue(sl, sh);
+    const c0 = fit.room - m1 - m2;
+    const c1 = fit.room - m0 - m2;
+    if (!spendFlat(work, fit.atks.length + fit.spas.length)) return null;
+    s0 = (fit.atkLo & lowWordThrough(c0)) >>> 0;
+    s1 = c0 >= 32 ? fit.atkHi : 0;
+    s2 = (fit.spaLo & lowWordThrough(c1)) >>> 0;
+    s3 = c1 >= 32 ? fit.spaHi : 0;
+    s4 = sl;
+    s5 = sh;
+    support[0] |= s0; support[1] |= s1;
+    support[2] |= s2; support[3] |= s3;
+    support[4] |= s4; support[5] |= s5;
+    if (hasPairTies) {
+      for (let i = 0; i < flatPairs.length; i++) {
+        if (!pairTies[i]) continue;
+        const [a, b] = flatPairs[i];
+        const vLo = a === 0 ? s0 : a === 1 ? s2 : s4;
+        const vHi = a === 0 ? s1 : a === 1 ? s3 : s5;
+        const count = popcount32(vLo) + (vHi & 1);
+        if (!spendFlat(work, count)) return null;
+        const otherMin = 3 - a - b === 0 ? m0 : 3 - a - b === 1 ? m1 : m2;
+        const base = fit.room - otherMin;
+        const bLo = b === 0 ? s0 : b === 1 ? s2 : s4;
+        const bHi = b === 0 ? s1 : b === 1 ? s3 : s5;
+        const pBase = 6 + i * SPAN * 2;
+        let bits = vLo;
+        while (bits) {
+          const bit = bits & -bits;
+          const v = 31 - Math.clz32(bit);
+          const left = base - v;
+          const at = pBase + 2 * v;
+          support[at] |= bLo & lowWordThrough(left);
+          if (left >= 32) support[at + 1] |= bHi;
+          bits ^= bit;
+        }
+        if (vHi & 1) {
+          const left = base - 32;
+          const at = pBase + 64;
+          support[at] |= bLo & lowWordThrough(left);
+          if (left >= 32) support[at + 1] |= bHi;
+        }
+      }
+    }
+    return [s0, s1, s2, s3, s4, s5];
+  }
+  if (!visitFlat(endpoint, fit, lo, hi, work, (atk, spa, speedLo, speedHi) => {
+    if (atk < 32) s0 = (s0 | (1 << atk)) >>> 0; else s1 |= 1;
+    if (spa < 32) s2 = (s2 | (1 << spa)) >>> 0; else s3 |= 1;
+    s4 = (s4 | speedLo) >>> 0;
+    s5 = (s5 | speedHi) >>> 0;
+    if (pt0) {
+      const at = 6 + 2 * atk;
+      if (spa < 32) support[at] |= 1 << spa; else support[at + 1] |= 1;
+    }
+    if (pt1) {
+      const at = 6 + SPAN * 2 + 2 * atk;
+      support[at] |= speedLo;
+      support[at + 1] |= speedHi;
+    }
+    if (pt2) {
+      const at = 6 + SPAN * 4 + 2 * spa;
+      support[at] |= speedLo;
+      support[at + 1] |= speedHi;
+    }
+  })) return null;
+  support[0] |= s0; support[1] |= s1;
+  support[2] |= s2; support[3] |= s3;
+  support[4] |= s4; support[5] |= s5;
+  return [s0, s1, s2, s3, s4, s5];
+}
+
 // Pack the flat fields a cross row can distinguish. The other fields are
 // existentially quantified by visitFlat, with all local ties and budgets.
 const flatFieldMask = i => i >= 0 && i < FLAT.length ? 63 << (6 * i) : 0;
@@ -1108,8 +1193,6 @@ function projectEndpoint(endpoint, work) {
   const allSpeeds = new Map();
   // Support only grows, so a fit it once covered stays covered.
   const covered = new Set();
-  const pt0 = endpoint.pairTies[0], pt1 = endpoint.pairTies[1], pt2 = endpoint.pairTies[2];
-  const hasPairs = !!(pt0 || pt1 || pt2);
   for (let gi = 0; gi < endpoint.groups.length; gi++) {
     const group = endpoint.groups[gi];
     if (!group.matches.size && !group.flatSupport) continue;
@@ -1126,20 +1209,8 @@ function projectEndpoint(endpoint, work) {
       let flatOwn = bySpeeds.get(speedKey);
       if (!flatOwn) {
         if (ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)))) continue;
-        const flat = flatSupport(endpoint, fit, lo, hi, work);
-        if (!flat) return null;
-        support[0] |= flat[0];
-        support[1] |= flat[1];
-        support[2] |= flat[2];
-        support[3] |= flat[3];
-        support[4] |= flat[4];
-        support[5] |= flat[5];
-        if (hasPairs) {
-          if (pt0) for (let i = 6; i < 6 + SPAN * 2; i++) support[i] |= flat[i];
-          if (pt1) for (let i = 6 + SPAN * 2; i < 6 + SPAN * 4; i++) support[i] |= flat[i];
-          if (pt2) for (let i = 6 + SPAN * 4; i < 6 + SPAN * 6; i++) support[i] |= flat[i];
-        }
-        flatOwn = [flat[0], flat[1], flat[2], flat[3], flat[4], flat[5]];
+        flatOwn = flatSupportInto(endpoint, fit, lo, hi, work, support);
+        if (!flatOwn) return null;
         bySpeeds.set(speedKey, flatOwn);
       }
       own[0] |= flatOwn[0];

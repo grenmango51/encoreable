@@ -4455,7 +4455,8 @@ function putBack(kept) {
   ownReads++;
   try { putBackNow(kept); } finally { ownReads--; }
 }
-function putBackNow({ obj, keys, vals, subs }) {
+function putBackNow(node) {
+  const { obj, keys, vals, subs } = node;
   if (!keys) {
     if (obj.length !== vals.length) obj.length = vals.length;
     for (let i = 0; i < vals.length; i++) if (obj[i] !== vals[i]) obj[i] = vals[i];
@@ -4466,11 +4467,13 @@ function putBackNow({ obj, keys, vals, subs }) {
       const v = vals[i];
       if (obj[k] !== v || (v === undefined && !Object.hasOwn(obj, k))) obj[k] = v;
     }
-    let count = 0;
-    for (const _ in obj) count++;
-    if (count !== nKeys) {
-      const had = new Set(keys);
-      for (const k in obj) if (Object.hasOwn(obj, k) && !had.has(k)) delete obj[k];
+    const curKeys = Object.keys(obj);
+    if (curKeys.length !== nKeys) {
+      const had = (node.had ||= new Set(keys));
+      for (let i = 0; i < curKeys.length; i++) {
+        const k = curKeys[i];
+        if (!had.has(k)) delete obj[k];
+      }
     }
   }
   for (let i = 0; i < subs.length; i++) putBackNow(subs[i]);
@@ -4514,7 +4517,12 @@ function snapshot(battle, extra = []) {
       battle.hints.clear();
       for (const h of all.slice(0, hints)) battle.hints.add(h);
     }
-    for (const part of parts) putBack(part);
+    ownReads++;
+    try {
+      for (let i = 0; i < parts.length; i++) putBackNow(parts[i]);
+    } finally {
+      ownReads--;
+    }
   };
   restore.taken = { length: battle.log.length, fields, hints, parts };
   return restore;

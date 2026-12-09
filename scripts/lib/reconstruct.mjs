@@ -2813,7 +2813,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // printed a disagreeing hard line (and any open move/anim mismatch has seen
   // the next ACTION_START line), nothing later on the turn can change diffs[0],
   // failLogAt, targetRead <= failLogAt, or trace draws < failLogAt.
-  const canEarlyAbort = !!(earlyAbort && from && stopAt !== undefined && from.turn === stopAt && stopAt >= 1 && steer === null && !tolerant && !recorded);
+  const canEarlyAbort = !!(earlyAbort && from && stopAt !== undefined && from.turn <= stopAt && stopAt >= 1 && steer === null && !tolerant && !recorded);
   let abortTurn = -1;
   let abortWantHard = null;
   let pendingMoveAbort = false;
@@ -2953,7 +2953,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       await sendLine(line);
     }
     const ending = !recorded && !cutEarly && k === segments.length - 1 ? forcedEnding(segments[k], battle.sides) : null;
-    if (canEarlyAbort && !ending) {
+    if (canEarlyAbort && k >= 1 && !ending) {
       abortTurn = k;
       abortWantHard = compare(k, []).wantHard;
       pendingMoveAbort = false;
@@ -3147,7 +3147,7 @@ const runTo = async (common, subs, t, steer = null, { earlyAbort = false } = {})
     count('turn plays reused');
   } else {
     const fresh = await playThrough({ ...common, subs, stopAt: t, steer, from, earlyAbort });
-    if (VERIFY_EARLY_ABORT && earlyAbort && fresh._aborted && from?.turn === t) {
+    if (VERIFY_EARLY_ABORT && earlyAbort && fresh._aborted && from && from.turn <= t) {
       const full = await playThrough({ ...common, tally: null, subs, stopAt: t, steer, from, earlyAbort: false });
       const sFast = scoreOf(fresh, t);
       const sFull = scoreOf(full, t);
@@ -4407,10 +4407,11 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
   const was = who ? exactHp(run.rawLog, who) : null;
 
   const options = [];
+  const repOptions = [];
   const moving = [];
   let probes = 0;
   const draws = drawsOf(run.trace, t);
-  const ask = prober(common, t);
+  const ask = prober(common, t, { earlyAbort: true });
   ask.ahead(draws.flatMap(draw => candidates(draw, run.steer).map(v => ({ ...subs, [draw.i]: v }))).slice(0, budget));
   for (const draw of draws) {
     for (const v of candidates(draw, run.steer)) {
@@ -4420,6 +4421,7 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       if (scoreOf(probe, t)[0] !== Infinity) continue;
       const found = (run.steer?.get(draw.i)?.groups.get(v) || [v]).map(value => ({ i: draw.i, value, subHps: probe.subHps }));
       options.push(...found);
+      repOptions.push({ i: draw.i, value: v, subHps: probe.subHps, items: found });
       // Most of a turn's dice have nothing to do with the Pokemon that is stuck.
       // Only the ones that actually move its HP are worth spending a backtrack
       // on; the rest would redraw the turn and change nothing that matters.
@@ -4433,8 +4435,8 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
   // ones that bring the failing turn closer to the observation - or leave a
   // Substitute that fails on a later hit closer to holding or breaking there -
   // are the ones worth a backtrack.
-  if (!moving.length && failing !== null && failing > t && options.length) {
-    const beforeRun = await runTo(common, { ...subs, ...tried }, failing);
+  if (!moving.length && failing !== null && failing > t && repOptions.length) {
+    const beforeRun = await runTo(common, { ...subs, ...tried }, failing, null, { earlyAbort: true });
     const before = scoreOf(beforeRun, failing);
     const subLine = l => /^\|(-end|-activate)\|(p[1-4])[a-d]?: ([^|]+)\|(?:move: )?Substitute(\||$)/.exec(String(l || ''));
     const expSub = subLine(beforeRun.diffs[0]?.expected);
@@ -4447,14 +4449,14 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
     const subKey = sameSub ? `${expSub[2]}:${expSub[3]}` : null;
     const wasSub = subKey ? run.subHps?.[subKey] : undefined;
     const subBetter = [];
-    for (const option of options) {
-      const afterRun = await runTo(common, { ...subs, ...tried, [option.i]: option.value }, failing);
+    for (const rep of repOptions) {
+      const afterRun = await runTo(common, { ...subs, ...tried, [rep.i]: rep.value }, failing, null, { earlyAbort: true });
       const after = scoreOf(afterRun, failing);
       if (after[0] > before[0] || (after[0] === before[0] && after[1] > before[1])) {
-        moving.push(option);
-      } else if (wasSub !== undefined && option.subHps?.[subKey] !== undefined && after[0] === before[0] && after[1] === before[1]) {
-        const delta = expSub[1] === '-activate' ? option.subHps[subKey] - wasSub : wasSub - option.subHps[subKey];
-        if (delta > 0) subBetter.push({ option, delta });
+        moving.push(...rep.items);
+      } else if (wasSub !== undefined && rep.subHps?.[subKey] !== undefined && after[0] === before[0] && after[1] === before[1]) {
+        const delta = expSub[1] === '-activate' ? rep.subHps[subKey] - wasSub : wasSub - rep.subHps[subKey];
+        if (delta > 0) for (const option of rep.items) subBetter.push({ option, delta });
       }
     }
     if (!moving.length && subBetter.length) {
@@ -4471,12 +4473,12 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       if (moving.length || probes >= budget) break;
       if (alt === keep) continue;
       common.variants[failing] = alt;
-      const was = scoreOf(await runTo(common, subs, failing), failing);
-      for (const option of options) {
+      const was = scoreOf(await runTo(common, subs, failing, null, { earlyAbort: true }), failing);
+      for (const rep of repOptions) {
         if (probes >= budget) { common.limits.add('redrawProbes'); break; }
         probes++;
-        const after = scoreOf(await runTo(common, { ...subs, [option.i]: option.value }, failing), failing);
-        if (after[0] > was[0] || (after[0] === was[0] && after[1] > was[1])) moving.push(option);
+        const after = scoreOf(await runTo(common, { ...subs, [rep.i]: rep.value }, failing, null, { earlyAbort: true }), failing);
+        if (after[0] > was[0] || (after[0] === was[0] && after[1] > was[1])) moving.push(...rep.items);
       }
     }
     common.variants[failing] = keep;
