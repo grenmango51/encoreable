@@ -373,22 +373,32 @@ function readRows(links, withCross, flatDomains) {
   const unaryProfiles = unary && flatDomains ? new Map() : null;
   const reads = flatDomains && outgoingFields(links);
   const readFlats = reads ? FLAT.map(stat => reads.has(stat)) : null;
+  const readOneUnary = incoming.length === 1 && unary && !crossLinks ? incoming[0].byKey : null;
   const read = k => {
-    let node = rows;
-    if (unary) {
-      for (const { byKey } of incoming) node = descend(node, byKey.get(k) || openWords);
+    let node;
+    if (readOneUnary) {
+      const part = readOneUnary.get(k) || openWords;
+      node = rows.get(part);
+      if (node) return node.profile;
+      node = {};
+      rows.set(part, node);
     } else {
-      for (const { byKey, totals, pairs } of incoming) {
-        const row = byKey.get(k);
-        node = descend(node, row || openWords);
-        for (const [, minimums] of totals) node = descend(node, (row && minimums.get(k)) || 0);
-        for (const [, , byKey] of pairs) node = descend(node, (row && byKey.get(k)) || null);
+      node = rows;
+      if (unary) {
+        for (let ii = 0; ii < incoming.length; ii++) node = descend(node, incoming[ii].byKey.get(k) || openWords);
+      } else {
+        for (const { byKey, totals, pairs } of incoming) {
+          const row = byKey.get(k);
+          node = descend(node, row || openWords);
+          for (const [, minimums] of totals) node = descend(node, (row && minimums.get(k)) || 0);
+          for (const [, , byKey] of pairs) node = descend(node, (row && byKey.get(k)) || null);
+        }
       }
+      if (crossLinks) {
+        for (const [unary, byKey] of crossLinks) node = descend(node, (unary.has(k) && byKey.get(k)) || null);
+      }
+      if (node.profile) return node.profile;
     }
-    if (crossLinks) {
-      for (const [unary, byKey] of crossLinks) node = descend(node, (unary.has(k) && byKey.get(k)) || null);
-    }
-    if (node.profile) return node.profile;
     const words = allWords.slice();
     const minimums = [];
     let keyedPairs;
@@ -494,42 +504,82 @@ function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = nul
   const flatTies = FLAT.map(s => kn.ties?.[s]);
   const hasKeyTies = flatTies.some(Boolean);
   const locals = new Map();
-  const groups = new Map();
-  for (let k = kn.keys.indexOf(1); k >= 0; k = kn.keys.indexOf(1, k + 1)) {
+  const groups = [];
+  const keysArr = kn.keys;
+  const nKeyed = keyed.length;
+  const nTotal = totalDims.length;
+  const ft0 = flatTies[0], ft1 = flatTies[1], ft2 = flatTies[2];
+  const d0 = domains[0], d1 = domains[1], d2 = domains[2], d3 = domains[3], d4 = domains[4], d5 = domains[5];
+  const groupsByLocal = !hasArmRows ? [] : null;
+  const groupsStr = hasArmRows ? new Map() : null;
+  for (let k = 0; k < KEYS; k++) {
+    if (!keysArr[k]) continue;
     if (starWork && !spendStar(starWork, 'keys')) return null;
     const room = BUDGET - KEY_SUM[k];
-    let localKey = room;
-    const words = hasKeyTies ? domains.map((word, i) => {
-      const tie = flatTies[i >> 1];
-      return tie ? (word & tie[2 * k + (i & 1)]) >>> 0 : word;
-    }) : domains;
-    if (hasKeyTies) localKey += `|${words}`;
-    for (const i of totalDims) localKey += `|${keyFields[i][k]}`;
-    let local = locals.get(localKey);
-    if (!local) {
-      local = { id: locals.size, room, words, key: k, fits: new Map() };
-      locals.set(localKey, local);
+    let local;
+    if (!hasKeyTies) {
+      let lk = room;
+      for (let ti = 0; ti < nTotal; ti++) lk = lk * SPAN + keyFields[totalDims[ti]][k];
+      local = locals.get(lk);
+      if (!local) {
+        local = { id: locals.size, room, words: domains, key: k, fits: new Map() };
+        locals.set(lk, local);
+        if (groupsByLocal) groupsByLocal.push(new Map());
+      }
+    } else {
+      const k2 = 2 * k;
+      const w0 = ft0 ? (d0 & ft0[k2]) >>> 0 : d0;
+      const w1 = ft0 ? (d1 & ft0[k2 + 1]) >>> 0 : d1;
+      const w2 = ft1 ? (d2 & ft1[k2]) >>> 0 : d2;
+      const w3 = ft1 ? (d3 & ft1[k2 + 1]) >>> 0 : d3;
+      const w4 = ft2 ? (d4 & ft2[k2]) >>> 0 : d4;
+      const w5 = ft2 ? (d5 & ft2[k2 + 1]) >>> 0 : d5;
+      let lk = `${room}|${w0},${w1},${w2},${w3},${w4},${w5}`;
+      for (let ti = 0; ti < nTotal; ti++) lk += `|${keyFields[totalDims[ti]][k]}`;
+      local = locals.get(lk);
+      if (!local) {
+        local = { id: locals.size, room, words: [w0, w1, w2, w3, w4, w5], key: k, fits: new Map() };
+        locals.set(lk, local);
+        if (groupsByLocal) groupsByLocal.push(new Map());
+      }
     }
     const rows = armRowsAt ? (hasArmRows ? armRowsAt.map(read => read && read(k)) : armRowsAt) : rowsAt(k);
-    let signature = local.id;
-    if (hasArmRows) {
-      for (const row of rows) if (row) signature += `|${row.id}`;
-    } else if (!armRowsAt) {
-      signature += `|${rows.id}`;
-    }
-    for (const i of keyed) signature += `|${keyFields[i][k]}`;
-    let group = groups.get(signature);
-    if (!group) {
-      if (groups.size === maxClasses) {
-        if (starWork) starWork.capped = 'classes';
-        return null;
+    let group;
+    if (groupsByLocal) {
+      let sig = armRowsAt ? 0 : rows.id;
+      for (let ki = 0; ki < nKeyed; ki++) sig = sig * SPAN + keyFields[keyed[ki]][k];
+      const byRow = groupsByLocal[local.id];
+      group = byRow.get(sig);
+      if (!group) {
+        if (groups.length === maxClasses) {
+          if (starWork) starWork.capped = 'classes';
+          return null;
+        }
+        group = { keys: [], rows, local, matches: new Map() };
+        byRow.set(sig, group);
+        groups.push(group);
       }
-      group = { keys: [], rows, local, matches: new Map() };
-      groups.set(signature, group);
+    } else {
+      let signature = `${local.id}`;
+      for (let ri = 0; ri < rows.length; ri++) {
+        const row = rows[ri];
+        if (row) signature += `|${row.id}`;
+      }
+      for (let ki = 0; ki < nKeyed; ki++) signature += `|${keyFields[keyed[ki]][k]}`;
+      group = groupsStr.get(signature);
+      if (!group) {
+        if (groups.length === maxClasses) {
+          if (starWork) starWork.capped = 'classes';
+          return null;
+        }
+        group = { keys: [], rows, local, matches: new Map() };
+        groupsStr.set(signature, group);
+        groups.push(group);
+      }
     }
     group.keys.push(k);
   }
-  return { kn, groups: [...groups.values()], domains, keyed, keyTies, pairTies, pairWords };
+  return { kn, groups, domains, keyed, keyTies, pairTies, pairWords };
 }
 
 function keyedAllow(endpoint, group, { words, keyedPairs }) {
@@ -633,8 +683,10 @@ function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
   const isStar = !!work.star;
   if (isStar && !spendStar(work, 'flat', nAtks)) return false;
   const maxFP = work.maxFlatPairs ?? MAX_FLAT_PAIRS;
-  const [atkSpa, atkSpe, spaSpe] = endpoint.pairWords;
-  const [minAtkSpa, minAtkSpe, minSpaSpe] = fit.sums;
+  const pw = endpoint.pairWords;
+  const atkSpa = pw[0], atkSpe = pw[1], spaSpe = pw[2];
+  const sums = fit.sums;
+  const minAtkSpa = sums[0], minAtkSpe = sums[1], minSpaSpe = sums[2];
   const lf = fit.linkedFlats;
   const linkedAtkSpa = lf ? lf[0] : null;
   const linkedAtkSpe = lf ? lf[1] : null;
@@ -642,6 +694,23 @@ function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
   const room = fit.room;
   const minSpeed = fit.minSpeed;
   const spent = !!endpoint.kn.spent;
+  if (!atkSpa && !atkSpe && !spaSpe && !linkedAtkSpa && !linkedAtkSpe && !linkedSpaSpe && !spent && !minAtkSpa && !minAtkSpe && !minSpaSpe) {
+    const minLoMask = minSpeed < 32 ? (speedLo & (-1 << minSpeed)) : 0;
+    for (let ai = 0; ai < nAtks; ai++) {
+      const atk = atks[ai];
+      if (isStar ? !spendStar(work, 'flat', nSpas) : (work.flatPairs += nSpas) > maxFP) return false;
+      const roomAtk = room - atk;
+      for (let si = 0; si < nSpas; si++) {
+        const spa = spas[si];
+        const left = roomAtk - spa;
+        if (left < minSpeed) continue;
+        const lo = minSpeed >= 32 ? 0 : (minLoMask & (left >= 31 ? -1 : (1 << (left + 1)) - 1));
+        const hi = left < 32 ? 0 : speedHi;
+        if ((lo | hi) && visit(atk, spa, lo, hi)) return true;
+      }
+    }
+    return true;
+  }
   for (let ai = 0; ai < nAtks; ai++) {
     const atk = atks[ai];
     const atkLo = speedLo & (atkSpe ? atkSpe[atk][0] : -1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk] : -1);
@@ -1039,28 +1108,46 @@ function projectEndpoint(endpoint, work) {
   const allSpeeds = new Map();
   // Support only grows, so a fit it once covered stays covered.
   const covered = new Set();
-  for (const group of endpoint.groups) {
+  const pt0 = endpoint.pairTies[0], pt1 = endpoint.pairTies[1], pt2 = endpoint.pairTies[2];
+  const hasPairs = !!(pt0 || pt1 || pt2);
+  for (let gi = 0; gi < endpoint.groups.length; gi++) {
+    const group = endpoint.groups[gi];
     if (!group.matches.size && !group.flatSupport) continue;
-    const own = group.flatSupport?.slice(0, 6) ?? new Uint32Array(6);
-    if (group.flatSupport) for (let i = 0; i < group.flatSupport.length; i++) support[i] |= group.flatSupport[i];
-    for (const [fit, [lo, hi]] of group.matches) {
+    const own = group.flatSupport ? group.flatSupport.slice(0, 6) : new Uint32Array(6);
+    if (group.flatSupport) {
+      const gfs = group.flatSupport;
+      for (let i = 0; i < gfs.length; i++) support[i] |= gfs[i];
+    }
+    for (const [fit, words] of group.matches) {
+      const lo = words[0], hi = words[1];
       let bySpeeds = allSpeeds.get(fit);
       if (!bySpeeds) allSpeeds.set(fit, bySpeeds = new Map());
       const speedKey = (lo >>> 0) * 2 + (hi & 1);
-      let flat = bySpeeds.get(speedKey);
-      if (!flat) {
+      let flatOwn = bySpeeds.get(speedKey);
+      if (!flatOwn) {
         if (ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)))) continue;
-        flat = flatSupport(endpoint, fit, lo, hi, work);
+        const flat = flatSupport(endpoint, fit, lo, hi, work);
         if (!flat) return null;
-        bySpeeds.set(speedKey, flat);
-        for (let i = 0; i < flat.length; i++) support[i] |= flat[i];
+        support[0] |= flat[0];
+        support[1] |= flat[1];
+        support[2] |= flat[2];
+        support[3] |= flat[3];
+        support[4] |= flat[4];
+        support[5] |= flat[5];
+        if (hasPairs) {
+          if (pt0) for (let i = 6; i < 6 + SPAN * 2; i++) support[i] |= flat[i];
+          if (pt1) for (let i = 6 + SPAN * 2; i < 6 + SPAN * 4; i++) support[i] |= flat[i];
+          if (pt2) for (let i = 6 + SPAN * 4; i < 6 + SPAN * 6; i++) support[i] |= flat[i];
+        }
+        flatOwn = [flat[0], flat[1], flat[2], flat[3], flat[4], flat[5]];
+        bySpeeds.set(speedKey, flatOwn);
       }
-      own[0] |= flat[0];
-      own[1] |= flat[1];
-      own[2] |= flat[2];
-      own[3] |= flat[3];
-      own[4] |= flat[4];
-      own[5] |= flat[5];
+      own[0] |= flatOwn[0];
+      own[1] |= flatOwn[1];
+      own[2] |= flatOwn[2];
+      own[3] |= flatOwn[3];
+      own[4] |= flatOwn[4];
+      own[5] |= flatOwn[5];
     }
     group.support = own;
   }
@@ -1214,36 +1301,80 @@ function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
     return byPartner;
   });
   if (!offers[0] || !offers[1]) return null;
-  for (const [s, side] of sides.entries()) {
+  let speedsRev = null;
+  if (speeds) {
+    speedsRev = new Uint32Array(SPAN * 2);
+    for (let va = 0; va < SPAN; va++) {
+      let lo = speeds[2 * va];
+      const hi = speeds[2 * va + 1];
+      const aWord = va >>> 5;
+      const aBit = 1 << (va & 31);
+      while (lo) {
+        const lsb = lo & -lo;
+        const vb = 31 - Math.clz32(lsb);
+        speedsRev[2 * vb + aWord] |= aBit;
+        lo ^= lsb;
+      }
+      if (hi & 1) speedsRev[64 + aWord] |= aBit;
+    }
+  }
+  for (let s = 0; s < 2; s++) {
+    const side = sides[s];
     const partner = sides[1 - s];
     const offered = offers[1 - s];
-    for (const group of side.endpoint.groups) {
-      if ((work.steps -= partner.profiles.length) < 0) return null;
-      for (const rows of partner.profiles) {
-        const theirs = offered.get(group.rows).get(rows);
-        if (!theirs) continue;
-        const fit = fitOf(side, group.type, rows);
+    const spdTbl = speeds ? (s === 0 ? speedsRev : speeds) : null;
+    const reachCache = spdTbl ? new Map() : null;
+    const precomputed = new Map();
+    const nPartnerProfiles = partner.profiles.length;
+    for (let gi = 0; gi < side.endpoint.groups.length; gi++) {
+      const group = side.endpoint.groups[gi];
+      if ((work.steps -= nPartnerProfiles) < 0) return null;
+      let entries = precomputed.get(group.rows);
+      if (entries === undefined) {
+        entries = [];
+        const byOwn = offered.get(group.rows);
+        if (byOwn) {
+          for (const [rows, theirs] of byOwn) {
+            if (!spdTbl) {
+              entries.push([rows, -1, 1]);
+            } else {
+              const tLo = theirs[0] >>> 0;
+              const tHi = theirs[1] & 1;
+              const rk = tLo + tHi * 4294967296;
+              let reach = reachCache.get(rk);
+              if (!reach) {
+                let rLo = 0, rHi = 0;
+                let m = tLo;
+                while (m) {
+                  const lsb = m & -m;
+                  const v = 31 - Math.clz32(lsb);
+                  rLo |= spdTbl[2 * v];
+                  rHi |= spdTbl[2 * v + 1];
+                  m ^= lsb;
+                }
+                if (tHi) {
+                  rLo |= spdTbl[64];
+                  rHi |= spdTbl[65];
+                }
+                reach = [rLo, rHi];
+                reachCache.set(rk, reach);
+              }
+              if (reach[0] | reach[1]) entries.push([rows, reach[0], reach[1]]);
+            }
+          }
+        }
+        precomputed.set(group.rows, entries);
+      }
+      const gType = group.type;
+      const gMatches = group.matches;
+      for (let ei = 0; ei < entries.length; ei++) {
+        const entry = entries[ei];
+        const fit = fitOf(side, gType, entry[0]);
         if (fit === undefined) return null;
         if (!fit) continue;
-        let lo = fit.lo, hi = fit.hi;
-        if (speeds && s === 0) {
-          lo = 0;
-          hi = 0;
-          for (const v of wordValues(fit.lo, fit.hi)) {
-            if (!((speeds[2 * v] & theirs[0]) | (speeds[2 * v + 1] & theirs[1]))) continue;
-            if (v < 32) lo |= 1 << v;
-            else hi = 1;
-          }
-        } else if (speeds) {
-          let reachLo = 0, reachHi = 0;
-          for (const v of wordValues(theirs[0], theirs[1])) {
-            reachLo |= speeds[2 * v];
-            reachHi |= speeds[2 * v + 1];
-          }
-          lo &= reachLo;
-          hi &= reachHi;
-        }
-        if (lo | hi) addMatch(group.matches, fit, lo, hi);
+        const lo = fit.lo & entry[1];
+        const hi = fit.hi & entry[2];
+        if (lo | hi) addMatch(gMatches, fit, lo, hi);
       }
     }
   }
@@ -2301,15 +2432,34 @@ function sharedAttackProjection(A, B, C, hit, left, right, speeds, work) {
   }
   const stride = 2 * SPAN;
   const support = new Uint32Array(SPAN * stride);
+  const spdReachCache = new Map();
   for (const [row, profilesByWitness] of profiles) {
-    const attacks = attack.filter(v => bit(row, v));
+    const attacks = [];
+    for (let ai = 0; ai < attack.length; ai++) if (bit(row, attack[ai])) attacks.push(attack[ai]);
     for (const [sharedRow, [bLo, bHi]] of profilesByWitness) {
       if ((work.left -= SPAN + common.length * attacks.length) < 0) return false;
-      const [lo, hi] = tieWords(speed.filter(s => (speeds[2 * s] & bLo) || (speeds[2 * s + 1] & bHi)));
-      for (const c of common) {
+      const bk = (bLo >>> 0) + (bHi & 1) * 4294967296;
+      let spd = spdReachCache.get(bk);
+      if (!spd) {
+        let sLo = 0, sHi = 0;
+        for (let si = 0; si < speed.length; si++) {
+          const sv = speed[si];
+          if ((speeds[2 * sv] & bLo) || (speeds[2 * sv + 1] & bHi)) {
+            if (sv < 32) sLo |= 1 << sv;
+            else sHi = 1;
+          }
+        }
+        spd = [sLo >>> 0, sHi];
+        spdReachCache.set(bk, spd);
+      }
+      const lo = spd[0], hi = spd[1];
+      if (!(lo | hi) || !attacks.length) continue;
+      for (let ci = 0; ci < common.length; ci++) {
+        const c = common[ci];
         if (!bit(sharedRow, c)) continue;
-        for (const a of attacks) {
-          const at = c * stride + 2 * a;
+        const cOff = c * stride;
+        for (let ai = 0; ai < attacks.length; ai++) {
+          const at = cOff + 2 * attacks[ai];
           support[at] |= lo;
           support[at + 1] |= hi;
         }
@@ -2328,26 +2478,79 @@ function sharedAttackProjection(A, B, C, hit, left, right, speeds, work) {
   const keys = [];
   let restrictAttack = false;
   let restrictSpeed = false;
-  for (let k = A.keys.indexOf(1); k >= 0; k = A.keys.indexOf(1, k + 1)) {
-    if ((work.left -= attack.length + 1) < 0) return false;
+  const aKeys = A.keys;
+  const nAttack = attack.length;
+  const noOldTies = !oldAttack && !oldSpeed;
+  const keyMemo = noOldTies ? new Map() : null;
+  for (let k = 0; k < KEYS; k++) {
+    if (!aKeys[k]) continue;
+    if ((work.left -= nAttack + 1) < 0) return false;
     const witnessRow = left.byKey.get(k) || openWords;
     let profile = byWitness.get(witnessRow);
     if (!profile) {
       if ((work.left -= common.length * stride) < 0) return false;
       profile = new Uint32Array(stride);
-      for (const c of common) {
+      for (let ci = 0; ci < common.length; ci++) {
+        const c = common[ci];
         if (!bit(witnessRow, c)) continue;
-        for (let i = 0; i < stride; i++) profile[i] |= support[c * stride + i];
+        const off = c * stride;
+        for (let i = 0; i < stride; i++) profile[i] |= support[off + i];
       }
       byWitness.set(witnessRow, profile);
     }
     const room = BUDGET - KEY_SUM[k] - otherFloor;
-    const sLo = speedLo & (oldSpeed ? oldSpeed[2 * k] : -1);
-    const sHi = speedHi & (oldSpeed ? oldSpeed[2 * k + 1] : 1);
+    if (keyMemo) {
+      let byRoom = keyMemo.get(profile);
+      if (!byRoom) keyMemo.set(profile, byRoom = new Map());
+      let res = byRoom.get(room);
+      if (!res) {
+        let atkLo = 0, atkHi = 0, spLo = 0, spHi = 0, priorLo = 0, priorHi = 0;
+        let rAtk = false;
+        for (let ai = 0; ai < nAttack; ai++) {
+          const a = attack[ai];
+          const limit = room - a;
+          const openLo = speedLo & lowWordThrough(limit);
+          const openHi = limit >= 32 ? speedHi : 0;
+          if (!(openLo | openHi)) continue;
+          priorLo |= openLo;
+          priorHi |= openHi;
+          const lo = openLo & profile[2 * a];
+          const hi = openHi & profile[2 * a + 1];
+          if (lo | hi) {
+            if (a < 32) atkLo |= 1 << a;
+            else atkHi = 1;
+          } else {
+            rAtk = true;
+          }
+          spLo |= lo;
+          spHi |= hi;
+          priorPairs[2 * a] |= openLo;
+          priorPairs[2 * a + 1] |= openHi;
+          pairs[2 * a] |= lo;
+          pairs[2 * a + 1] |= hi;
+        }
+        const rSpd = !!((priorLo & ~spLo) || (priorHi & ~spHi));
+        res = [atkLo >>> 0, atkHi, spLo >>> 0, spHi, rAtk, rSpd];
+        byRoom.set(room, res);
+      }
+      const k2 = 2 * k;
+      attackTie[k2] = res[0];
+      attackTie[k2 + 1] = res[1];
+      speedTie[k2] = res[2];
+      speedTie[k2 + 1] = res[3];
+      if (res[4]) restrictAttack = true;
+      if (res[5]) restrictSpeed = true;
+      if (res[2] | res[3]) keys.push(k);
+      continue;
+    }
+    const k2 = 2 * k;
+    const sLo = speedLo & (oldSpeed ? oldSpeed[k2] : -1);
+    const sHi = speedHi & (oldSpeed ? oldSpeed[k2 + 1] : 1);
     let priorLo = 0;
     let priorHi = 0;
-    for (const a of attack) {
-      if (oldAttack && !bit(oldAttack, a, 2 * k)) continue;
+    for (let ai = 0; ai < nAttack; ai++) {
+      const a = attack[ai];
+      if (oldAttack && !bit(oldAttack, a, k2)) continue;
       const limit = room - a;
       const openLo = sLo & lowWordThrough(limit);
       const openHi = limit >= 32 ? sHi : 0;
@@ -2356,17 +2559,17 @@ function sharedAttackProjection(A, B, C, hit, left, right, speeds, work) {
       priorHi |= openHi;
       const lo = openLo & profile[2 * a];
       const hi = openHi & profile[2 * a + 1];
-      if (lo | hi) attackTie[2 * k + (a >>> 5)] |= 1 << (a & 31);
+      if (lo | hi) attackTie[k2 + (a >>> 5)] |= 1 << (a & 31);
       else restrictAttack = true;
-      speedTie[2 * k] |= lo;
-      speedTie[2 * k + 1] |= hi;
+      speedTie[k2] |= lo;
+      speedTie[k2 + 1] |= hi;
       priorPairs[2 * a] |= openLo;
       priorPairs[2 * a + 1] |= openHi;
       pairs[2 * a] |= lo;
       pairs[2 * a + 1] |= hi;
     }
-    if ((priorLo & ~speedTie[2 * k]) || (priorHi & ~speedTie[2 * k + 1])) restrictSpeed = true;
-    if (speedTie[2 * k] || speedTie[2 * k + 1]) keys.push(k);
+    if ((priorLo & ~speedTie[k2]) || (priorHi & ~speedTie[k2 + 1])) restrictSpeed = true;
+    if (speedTie[k2] || speedTie[k2 + 1]) keys.push(k);
   }
   const ties = {};
   if (restrictAttack) ties[hit.stat] = attackTie;
@@ -2410,6 +2613,15 @@ export function projectSharedAttacks(knowledge, joints, orders) {
       if (b !== a && incoming.has(b) && !hits.has(`${a}|${b}`)) cycles.push({ a, b, hit: null });
     }
   }
+  const unaryIndexCache = new Map();
+  const indexUnary = j => {
+    let idx = unaryIndexCache.get(j);
+    if (!idx) {
+      idx = indexJoints([{ attacker: j.attacker, defender: j.defender, stat: j.stat, rows: j.rows }])[0];
+      unaryIndexCache.set(j, idx);
+    }
+    return idx;
+  };
   const work = { left: MAX_SHARED_ATTACK_WORK };
   for (const { a, b, hit } of cycles) {
     if (work.left < 0) break;
@@ -2430,8 +2642,8 @@ export function projectSharedAttacks(knowledge, joints, orders) {
       const links = hit ? [hit, left, right] : [left, right];
       work.left -= links.reduce((sum, j) => sum + j.rows.length, 0);
       if (work.left < 0) break;
-      const legs = indexJoints(links.map(({ attacker, defender, stat, rows }) => ({ attacker, defender, stat, rows })));
-      if (sharedAttackProjection(A, B, knowledge.get(left.attacker), ...(hit ? legs : [open, ...legs]), speeds, work)) {
+      const legs = hit ? [indexUnary(hit), indexUnary(left), indexUnary(right)] : [open, indexUnary(left), indexUnary(right)];
+      if (sharedAttackProjection(A, B, knowledge.get(left.attacker), legs[0], legs[1], legs[2], speeds, work)) {
         tighten(A);
         moved.add(a);
       }

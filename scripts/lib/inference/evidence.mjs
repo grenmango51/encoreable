@@ -4656,17 +4656,25 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     let value = cache.get(key);
     if (value !== undefined) {
       const ns = natStatsCache.get(key);
-      if (ns) for (let i = 0; i < ns.length; i += 2) { const r = byId.get(ns[i]); if (r) r.natStats |= ns[i + 1]; }
+      if (ns) for (let i = 0; i < ns.length; i += 2) {
+        const r = byId.get(ns[i]);
+        if (r) {
+          const bits = ns[i + 1];
+          r.natStats |= (bits & 31);
+          if (bits & 32) r.needsNaturePass = true;
+        }
+      }
       return value;
     }
-    const before = recs.length ? recs.map(r => r.natStats) : null;
+    const before = recs.length ? recs.map(r => r.natStats | (r.needsNaturePass ? 32 : 0)) : null;
     value = make();
     if (!hiddenTaint) {
       cache.set(key, value);
       if (before) {
         let ns = null;
         for (let i = 0; i < before.length; i++) {
-          const d = recs[i].natStats & ~before[i];
+          const cur = recs[i].natStats | (recs[i].needsNaturePass ? 32 : 0);
+          const d = cur & ~before[i];
           if (d) (ns ||= []).push(recs[i].id, d);
         }
         if (ns) natStatsCache.set(key, ns);
