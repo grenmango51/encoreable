@@ -13701,8 +13701,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           let sig = null;
           let keptStarts;
           if (groupMemo) {
-            const defV = needDef ? KEY_DEF[k] : 0;
-            const spdV = needSpd ? KEY_SPD[k] : 0;
+            const defV = needDef ? KEY_DIM.def[k] : 0;
+            const spdV = needSpd ? KEY_DIM.spd[k] : 0;
             let s = `${hp},${defV},${spdV},${setIdOf(enterSet)}`;
             for (let q = 0; q < L; q++) s += `,${setIdOf(postSets[q])}`;
             for (let hi = 0; hi < heldSteps.length; hi++) s += `,${tieMask(stepInfos[heldSteps[hi]].stepHeld, k)}`;
