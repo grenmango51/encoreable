@@ -24,6 +24,8 @@ import {
 
 const bit = (row, v, at = 0) => ((row[at + (v >>> 5)] >>> (v & 31)) & 1) === 1;
 const openWords = [0xFFFFFFFF, 1];
+// Every Speed of one Pokemon compatible with every Speed of another.
+const openSpeeds = Uint32Array.from({ length: 2 * SPAN }, (_, i) => (i & 1 ? 1 : 0xFFFFFFFF));
 
 /** `joints` from an evidence pass, indexed so a team can be checked quickly. */
 export function indexJoints(joints) {
@@ -2310,8 +2312,9 @@ export function projectSharedAttacks(knowledge, joints, orders) {
     const A = knowledge.get(a);
     const B = knowledge.get(b);
     const rules = speedRules(a, A, B, neighbors.get(a)?.get(b) || []);
-    const speeds = rules.length && compatibleSpeeds(rules, A, B);
-    if (!speeds) continue;
+    // Without a Speed rule, or with one every pair meets, the damage cycle
+    // still binds; every Speed pair is then compatible.
+    const speeds = compatibleSpeeds(rules, A, B) || openSpeeds;
     for (const [key, left] of incoming.get(a)) {
       const right = incoming.get(b).get(key);
       if (!right || left.attacker === b) continue;

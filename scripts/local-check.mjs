@@ -772,6 +772,11 @@ function checkStarCutoffs() {
   const unread = knowledge();
   projectSharedAttacks(unread, [direct, { ...toA, rows: [toA.rows[1]] }, toB], orders);
   assert.ok(containsSpread(unread.get(a), { hp: 0, atk: 1, spe: 1 }));
+  // With no Speed rule between the defenders, the damage cycle still binds.
+  const unordered = knowledge();
+  assert.deepEqual([...projectSharedAttacks(unordered, [direct, toA, toB], [])], [a]);
+  assert.ok(!containsSpread(unordered.get(a), { hp: 0, atk: 1, spe: 0 }));
+  assert.ok(containsSpread(unordered.get(a), { hp: 0, atk: 0, spe: 1 }));
   console.log('PASS: shared-attacker projections require one witness value and preserve missing rows.');
 }
 
