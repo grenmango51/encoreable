@@ -1075,10 +1075,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       // used of them is rebuilt with the promising changes, the rest wait
       // in the fallback.
       const alike = new Map();
+      // An item that did nothing on the probe printed what the held one did,
+      // which can still have been what the rebuild could not get past (a
+      // Focus Sash ruling out the knockout the replay shows). Such items are
+      // alike to the probe: the most used of them waits in the fallback.
+      let inert = null;
       for (const item of candidatesFor(s, i, 'item')) {
         if (toID(item) === toID(bestSets[s][i].item)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item }, Boolean(usage));
         const weight = share(bestSets[s][i], 'item', item);
+        if (!pr.acted && !pr.impossible && bestSets[s][i].item && (!inert || weight > inert.weight)) inert = { item, weight };
         if (promising(pr)) {
           if (!alike.has(pr.log)) alike.set(pr.log, []);
           alike.get(pr.log).push({ item, weight, reach: pr.reach });
@@ -1086,6 +1092,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           reshI.push(item);
           reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
         }
+      }
+      if (inert) {
+        reshI.push(inert.item);
+        reshaped.push({ weight: inert.weight, cand: itemGuess(s, i, { item: inert.item }) });
       }
       for (const group of alike.values()) {
         const [first, ...rest] = group.sort((a, b) => b.weight - a.weight);
