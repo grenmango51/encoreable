@@ -162,6 +162,19 @@ const namedBy = lines => [...new Set(lines.flatMap(l => String(l || '').split('|
  * dice - as `channel` sees it, through the line that opens the turn after
  * `turn`, or null where the simulator stops it.
  */
+// The server's validator settles each set's starting forme from its ability,
+// item and moves before the battle (Battle Bond Greninja starts as
+// Greninja-Bond, which the log still prints as Greninja). A rebuild's team goes
+// through the same rewrite; the set itself keeps the species the log shows.
+const validators = new Map();
+function startingForme(formatid, set) {
+  if (!set) return set;
+  if (!validators.has(formatid)) validators.set(formatid, TeamValidator.get(formatid));
+  const out = { ...set, moves: [...(set.moves || [])] };
+  validators.get(formatid).validateForme(out);
+  return out;
+}
+
 async function replayWith(inputLog, packedTeams, turn, channel, exactNames = null) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
@@ -607,7 +620,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
       if (pm && Number(pm[2]) - 1 === sideIdx) {
         const meta = JSON.parse(pm[3]);
         patchedTeam = Teams.unpack(meta.team);
-        if (patchedTeam?.[monIdx]) patchedTeam[monIdx] = { ...patchedTeam[monIdx], ...patch };
+        if (patchedTeam?.[monIdx]) patchedTeam[monIdx] = startingForme(formatid, { ...patchedTeam[monIdx], ...patch });
         line = `>player ${pm[1]} ${JSON.stringify({ ...meta, team: Teams.pack(patchedTeam) })}`;
       }
       await stream.write(line);
@@ -1075,10 +1088,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       // used of them is rebuilt with the promising changes, the rest wait
       // in the fallback.
       const alike = new Map();
+      // An item that did nothing on the probe printed what the held one did,
+      // which can still have been what the rebuild could not get past (a
+      // Focus Sash ruling out the knockout the replay shows). Such items are
+      // alike to the probe: the most used of them waits in the fallback.
+      let inert = null;
       for (const item of candidatesFor(s, i, 'item')) {
         if (toID(item) === toID(bestSets[s][i].item)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item }, Boolean(usage));
         const weight = share(bestSets[s][i], 'item', item);
+        if (!pr.acted && !pr.impossible && bestSets[s][i].item && (!inert || weight > inert.weight)) inert = { item, weight };
         if (promising(pr)) {
           if (!alike.has(pr.log)) alike.set(pr.log, []);
           alike.get(pr.log).push({ item, weight, reach: pr.reach });
@@ -1086,6 +1105,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           reshI.push(item);
           reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
         }
+      }
+      if (inert) {
+        reshI.push(inert.item);
+        reshaped.push({ weight: inert.weight, cand: itemGuess(s, i, { item: inert.item }) });
       }
       for (const group of alike.values()) {
         const [first, ...rest] = group.sort((a, b) => b.weight - a.weight);
@@ -1988,7 +2011,7 @@ async function inferOnce({
   const hasHeldSpe = id => Boolean(held.get(id)?.has('spe'));
   let evidenceTurn = 0;
   const setWith = (set, pick) => ({ ...set, ...(set.nature ? {} : { nature: pick?.nature || 'Serious' }), evs: pick });
-  const packOf = chosen => sets.map((team, s) => Teams.pack(team.map((set, i) => setWith(set, chosen[s][i]))));
+  const packOf = chosen => sets.map((team, s) => Teams.pack(team.map((set, i) => startingForme(formatid, setWith(set, chosen[s][i])))));
   const signature = chosen => JSON.stringify(chosen.map(team => team.map(e => (e.nature ? [...STAT_IDS.map(x => e[x]), e.nature] : STAT_IDS.map(x => e[x])))));
   const sameTeam = (a, b) => a.every((team, s) => team.every((e, i) => sameGuess(e, b[s][i])));
   const evOf = (chosen, id) => {
@@ -4838,7 +4861,7 @@ export async function certifyRanges(inf, {
   const witness = async (picks) => {
     const sig = signature(picks);
     if (!tried.has(sig)) {
-      const packedTeams = baseSets.map((team, s) => Teams.pack(team.map((set, i) => ({
+      const packedTeams = baseSets.map((team, s) => Teams.pack(team.map((set, i) => startingForme(formatid, {
         ...set, ...(set.nature ? {} : { nature: picks[s][i]?.nature || 'Serious' }), evs: picks[s][i],
       }))));
       const built = await reconstruct({
