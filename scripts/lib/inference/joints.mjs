@@ -2411,6 +2411,9 @@ function sharedAttackProjection(A, B, C, hit, left, right, speeds, work) {
     }
   }
   const byWitness = new Map();
+  // The attack and Speed pairs each witness row leaves open, before the
+  // partner narrows them: the attacker's value needs one of them supported.
+  const opensByWitness = new Map();
   const attackTie = newTie();
   const speedTie = newTie();
   const pairs = new Uint32Array(stride);
@@ -2434,7 +2437,9 @@ function sharedAttackProjection(A, B, C, hit, left, right, speeds, work) {
         for (let i = 0; i < stride; i++) profile[i] |= support[c * stride + i];
       }
       byWitness.set(witnessRow, profile);
+      opensByWitness.set(witnessRow, new Uint32Array(stride));
     }
+    const opens = opensByWitness.get(witnessRow);
     const room = BUDGET - KEY_SUM[k] - otherFloor;
     const sLo = speedLo & (oldSpeed ? oldSpeed[2 * k] : -1);
     const sHi = speedHi & (oldSpeed ? oldSpeed[2 * k + 1] : 1);
@@ -2456,6 +2461,8 @@ function sharedAttackProjection(A, B, C, hit, left, right, speeds, work) {
       speedTie[2 * k + 1] |= hi;
       priorPairs[2 * a] |= openLo;
       priorPairs[2 * a + 1] |= openHi;
+      opens[2 * a] |= openLo;
+      opens[2 * a + 1] |= openHi;
       pairs[2 * a] |= lo;
       pairs[2 * a + 1] |= hi;
     }
@@ -2478,7 +2485,26 @@ function sharedAttackProjection(A, B, C, hit, left, right, speeds, work) {
     }
     if (restricted) ties[pair] = tie;
   }
-  return intersectKnowledge(A, keys, A.dom, ties);
+  // The shared attacker keeps a value only if some defender key reads it with
+  // an attack and Speed the partner supports at that same value.
+  const held = new Uint8Array(SPAN);
+  for (const [witnessRow, opens] of opensByWitness) {
+    if ((work.left -= common.length * attack.length) < 0) return false;
+    for (const c of common) {
+      if (held[c] || !bit(witnessRow, c)) continue;
+      for (const a of attack) {
+        const at = c * stride + 2 * a;
+        if ((opens[2 * a] & support[at]) || (opens[2 * a + 1] & support[at + 1])) { held[c] = 1; break; }
+      }
+    }
+  }
+  let attacker = false;
+  if (common.some(c => !held[c])) {
+    const kept = [];
+    for (let k = C.keys.indexOf(1); k >= 0; k = C.keys.indexOf(1, k + 1)) if (!via || held[via[k]]) kept.push(k);
+    attacker = intersectKnowledge(C, kept, via ? C.dom : { ...C.dom, [left.stat]: held });
+  }
+  return { defender: intersectKnowledge(A, keys, A.dom, ties), attacker };
 }
 
 /** Project completed shared-attacker triangles after the ordinary inference. */
@@ -2525,9 +2551,16 @@ export function projectSharedAttacks(knowledge, joints, orders) {
       work.left -= links.reduce((sum, j) => sum + j.rows.length, 0);
       if (work.left < 0) break;
       const legs = indexJoints(links.map(({ attacker, defender, stat, rows }) => ({ attacker, defender, stat, rows })));
-      if (sharedAttackProjection(A, B, knowledge.get(left.attacker), ...(hit ? legs : [open, ...legs]), speeds, work)) {
+      const C = knowledge.get(left.attacker);
+      const cut = sharedAttackProjection(A, B, C, ...(hit ? legs : [open, ...legs]), speeds, work);
+      if (cut?.defender) {
         tighten(A);
         moved.add(a);
+      }
+      if (cut?.attacker) {
+        count('shared attack projection narrowed the attacker');
+        tighten(C);
+        moved.add(left.attacker);
       }
       if (work.left < 0) break;
     }

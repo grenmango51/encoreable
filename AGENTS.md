@@ -143,7 +143,8 @@ key budget the sweep left unused.
 
 After an open-sheet rebuild, a bounded projection joins two Pokémon with damage rows that read
 the same stat of a third, when a hit, a Speed rule or both join the two. The projection uses one
-shared stat value for both rows and intersects only completed support.
+shared stat value for both rows and intersects only completed support. The third keeps only the
+values of that stat some completion reads.
 
 A pair search also keeps each key group's own pairs of flat values. Where they leave out a pair
 the whole support keeps and the key's room fits, they become a keyed pair tie: a table per key,
