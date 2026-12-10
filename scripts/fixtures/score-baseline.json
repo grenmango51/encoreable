@@ -1,5 +1,5 @@
 {
- "commit": "c147a07bb31c",
+ "commit": "4f0ef5054f14",
  "pool": "1e0b71cf750545f5",
  "usage": "52468dff24156b2b",
  "counts": {
@@ -22,24 +22,24 @@
   },
   "exactShare": 0.009838131239701463,
   "medianLog10Spreads": 7.569073463570877,
-  "probes": 1086665,
-  "rebuilds": 8920,
-  "passes": 69862,
-  "events": 1104825057,
-  "cpu": 15237.610000000002,
+  "probes": 1082132,
+  "rebuilds": 8883,
+  "passes": 66039,
+  "events": 1083873846,
+  "cpu": 16295.279999999992,
   "broken": 0,
   "brokenCases": 0,
   "seconds": {
-   "median": 4.7,
-   "p95": 46,
-   "p99": 95,
-   "max": 1004.4
+   "median": 5.8,
+   "p95": 64.5,
+   "p99": 92.3,
+   "max": 962
   },
   "perCase": {
    "probes": {
     "median": 398,
-    "p95": 2886,
-    "p99": 5880,
+    "p95": 2801,
+    "p99": 5788,
     "max": 30616
    },
    "passes": {
@@ -51,14 +51,14 @@
    "rounds": {
     "median": 5,
     "p95": 14,
-    "p99": 20,
+    "p99": 19,
     "max": 81
    },
    "events": {
     "median": 450393,
     "p95": 2237741,
-    "p99": 5207912,
-    "max": 56909627
+    "p99": 5009255,
+    "max": 56945075
    }
   },
   "ranked": 2354,
@@ -371,7 +371,7 @@
   "fuzz:101 p1@p2/closed": {
    "result": "PASS",
    "battle": "0f0cc8dbdf6ce1e5",
-   "events": 6800000,
+   "events": 6900000,
    "spreads": {
     "p1:0": 2869926885,
     "p1:1": 2869926885,
@@ -3149,7 +3149,7 @@
   "fuzz:150 p2@p1/closed": {
    "result": "PASS",
    "battle": "567761946729549f",
-   "events": 8300000,
+   "events": 8400000,
    "spreads": {
     "p2:0": 2869926885,
     "p2:1": 1843574610,
@@ -17042,7 +17042,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723324884 p1@p2/closed": {
    "result": "PASS",
    "battle": "e0d0bd85a8c1d9cb",
-   "events": 30000000,
+   "events": 9800000,
    "spreads": {
     "p1:0": 2869926885,
     "p1:1": 345327,
@@ -17473,7 +17473,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723402906 p1@p2/closed": {
    "result": "PASS",
    "battle": "9fc2b8fad006bb50",
-   "events": 3200000,
+   "events": 3100000,
    "spreads": {
     "p1:0": 2869926885,
     "p1:1": 2869926885,
@@ -18380,7 +18380,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723572696 p2@p1/closed": {
    "result": "PASS",
    "battle": "641784b05f356bfd",
-   "events": 5400000,
+   "events": 4500000,
    "spreads": {
     "p2:0": 2869926885,
     "p2:1": 2869926885,
