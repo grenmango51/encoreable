@@ -535,6 +535,48 @@ function snapPlain(o) {
   return out;
 }
 
+/**
+ * Records what each die of a replay goes to: the Pokemon acting, its move and
+ * the range drawn, with the log's length when it was drawn.
+ */
+function traceDice(battle) {
+  const st = install(battle);
+  st.trace = [];
+  Object.defineProperty(st, 'mark', {
+    configurable: true,
+    get: () => ({ at: battle.log.length, who: battle.activePokemon?.fullname || '', move: battle.activeMove?.id || '' }),
+    set() {},
+  });
+  return st.trace;
+}
+const diePurpose = d => `${d.mark.who}|${d.mark.move}|${d.from}|${d.to}`;
+const rebuildDice = new WeakMap();
+/** What each die of a rebuild's own replay went to, in order. */
+async function diceOf(built) {
+  if (rebuildDice.has(built)) return rebuildDice.get(built);
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const _ of stream); })();
+  let dice = [];
+  try {
+    const rawInput = Array.isArray(built.inputLog) ? built.inputLog : String(built.inputLog).split('\n');
+    for (const raw of rawInput) {
+      const line = String(raw).trimEnd();
+      if (!line.startsWith('>')) continue;
+      await stream.write(line);
+      if (line.startsWith('>start')) dice = traceDice(stream.battle);
+    }
+    await new Promise(r => setImmediate(r));
+  } catch {
+    // A replay that stops still names the dice it drew.
+  } finally {
+    stream.destroy?.();
+    await Promise.race([drain, Promise.resolve()]);
+  }
+  const purposes = dice.map(diePurpose);
+  rebuildDice.set(built, purposes);
+  return purposes;
+}
+
 async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, observed, channel, sideIdx, monIdx, patch, allowHpMiss) {
   const dex = Dex.forFormat(formatid);
   const isAbility = patch.ability !== undefined;
@@ -555,6 +597,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   const drain = (async () => { for await (const c of stream) chunks.push(c); })();
   let hookedMons = false;
   let rawLog = [];
+  let dice = [];
   try {
     const rawInput = Array.isArray(baseBuilt.inputLog) ? baseBuilt.inputLog : String(baseBuilt.inputLog).split('\n');
     for (const raw of rawInput) {
@@ -570,7 +613,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
       await stream.write(line);
       if (line.startsWith('>start')) {
         const battle = stream.battle;
-        install(battle);
+        dice = traceDice(battle);
         const origFind = battle.findEventHandlers;
         battle.findEventHandlers = function (...fArgs) {
           const list = origFind.apply(this, fArgs);
@@ -731,7 +774,26 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   // Read past those lines for deciding which guesses get a fresh rebuild.
   const hpReach = allowHpMiss && reach.expected && reach.actual && sameButHp(reach.expected, reach.actual)
     ? reachOf(rawLog, observed, channel, true) : reach;
-  return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice };
+  // A probe replays the last rebuild's dice by ordinal. Where it spent one,
+  // before the line it first missed, on another Pokemon, move or range than
+  // that rebuild did (a faster Pokemon drawing its damage first, a draw an
+  // item adds), every later die took another's value: what the probe printed
+  // from there says nothing about the change.
+  const shifted = async () => {
+    if (!hpReach.actual || hpReach.turn === Infinity) return false;
+    const lenient = hpReach !== reach;
+    const shows = r => r.turn === hpReach.turn && r.index === hpReach.index && r.actual === hpReach.actual;
+    let lo = 1;
+    let hi = rawLog.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (shows(reachOf(rawLog.slice(0, mid), observed, channel, lenient))) hi = mid;
+      else lo = mid + 1;
+    }
+    const base = await diceOf(baseBuilt);
+    return dice.some((d, k) => d.mark.at < lo && base[k] !== diePurpose(d));
+  };
+  return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice, shifted };
 }
 
 function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
@@ -1014,7 +1076,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (promising(pr)) {
           if (!alike.has(pr.log)) alike.set(pr.log, []);
           alike.get(pr.log).push({ item, weight, reach: pr.reach });
-        } else if (reshapes(pr) || unjudged(pr)) {
+        } else if (reshapes(pr) || unjudged(pr) || (pr.acted && !pr.impossible && await pr.shifted())) {
           reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
         }
       }
