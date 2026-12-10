@@ -595,12 +595,17 @@ function standInPriorities(dex, species, formatid, moves) {
  * A move the condition `effect` (as a `cant` line prints it) refuses, when no
  * shown move is one. The condition is put on the Pokemon and the simulator's
  * `BeforeMove` decides, for each move the species can learn that may fill a
- * slot. A condition that refuses every move (a flinch) needs none. Priority 0
+ * slot, under each outcome of the chances it takes (a freeze thaws one time
+ * in five). A status is set as a status and any other condition started as
+ * a volatile; an effect that is neither (an ability) refuses nothing here.
+ * A condition that refuses every move (a flinch) needs none. Priority 0
  * first, then a damaging move aimed at one Pokemon, then by name.
  */
 function refusedStandIn(dex, species, formatid, effect, shown) {
   const condition = dex.conditions.get(effect.replace(/^move: /, ''));
   if (!condition?.exists) return null;
+  const isStatus = condition.effectType === 'Status';
+  if (!isStatus && condition.effectType !== 'Condition') return null;
   let learnable = [];
   for (const id of [species.id, toID(species.baseSpecies)]) {
     learnable = [...(dex.species.getMovePool(id) || [])].sort().map(m => dex.moves.get(m))
@@ -611,18 +616,23 @@ function refusedStandIn(dex, species, formatid, effect, shown) {
   const { battle, pokemon } = priorityProbe(formatid, species);
   try {
     const target = battle.p2.active[0];
-    const refuses = (move) => {
+    const clear = () => (isStatus ? pokemon.setStatus('') : pokemon.removeVolatile(condition.id));
+    const refusesUnder = (move, outcome) => {
       const logged = battle.log.length;
+      const chance = battle.randomChance;
       try {
-        pokemon.removeVolatile(condition.id);
-        if (!pokemon.addVolatile(condition.id, pokemon)) return false;
+        clear();
+        if (!(isStatus ? pokemon.setStatus(condition.id, pokemon, null, true) : pokemon.addVolatile(condition.id, pokemon))) return false;
+        battle.randomChance = () => outcome;
         const went = battle.runEvent('BeforeMove', pokemon, target, battle.dex.getActiveMove(move));
         return went === false && battle.log.slice(logged).some(line => line === `|cant|${pokemon}|${effect}`);
       } finally {
-        pokemon.removeVolatile(condition.id);
+        battle.randomChance = chance;
+        clear();
         battle.log.length = logged;
       }
     };
+    const refuses = (move) => refusesUnder(move, false) || refusesUnder(move, true);
     if (shown.some(refuses)) return null;
     const refused = learnable.filter(refuses);
     if (refused.length === learnable.length) return null;
@@ -1144,9 +1154,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       startedAt.get(slotOf(p[2])).set(p[3], sKey);
     }
     if (kind === '-end' && /^move: /.test(p[3] || '')) startedAt.get(slotOf(p[2]))?.delete(p[3]);
-    // `|cant|X|move: Throat Chop` - a condition refused X's choice without
-    // naming it: the choice was one of the moves that condition refuses.
-    if (kind === 'cant' && !p[4] && /^move: /.test(p[3] || '')) {
+    // `|cant|X|move: Throat Chop`, `|cant|X|frz` - a condition refused X's
+    // choice without naming it: the choice was one of the moves that
+    // condition refuses (a frozen Pokemon's was no move that thaws it).
+    if (kind === 'cant' && !p[4] && p[3]) {
       const ms = movesetOf(sKey);
       const mon = ms?.origin && !ms.ambiguous ? monOf(ms.origin) : null;
       if (mon && !mon.refusedBy.includes(p[3])) mon.refusedBy.push(p[3]);
