@@ -468,6 +468,19 @@ function amountOnly(a, b) {
     && (status(x[3]) === status(y[3]) || fainted(x[3]) || fainted(y[3]));
 }
 
+/**
+ * A Pokemon moving where the replay shows another Pokemon's line (its move,
+ * or a flinch that stopped it), or two lines of one kind from the same effect
+ * for different Pokemon (Grassy Terrain's heals): the order differs.
+ */
+function orderOnly(a, b) {
+  const x = String(a || '').split('|');
+  const y = String(b || '').split('|');
+  if (!x[2] || !y[2] || x[2] === y[2]) return false;
+  if (y[1] === 'move') return true;
+  return x[1] === y[1] && !!tagsOfLine(a).from && tagsOfLine(a).from === tagsOfLine(b).from;
+}
+
 function tagsOfLine(line) {
   return Object.fromEntries(String(line || '').split('|').slice(2)
     .map(f => /^\[([a-z]+)\]\s*(.*)$/.exec(f.trim())).filter(Boolean).map(m => [m[1], m[2]]));
@@ -947,10 +960,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const activeItemsBySlot = new Map();
     const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.hpReach);
     // A change that acted and first missed only the amount a line shows (a
-    // faint included) may need another spread, which the probe holds fixed.
+    // faint included), or the order two Pokemon moved in, may need another
+    // spread, which the probe holds fixed.
     const reshaped = [];
     const share = (set, field, value) => closedUsageShares(usage, dex, set, field)?.[toID(value)] || 0;
-    const reshapes = pr => pr.acted && !pr.impossible && amountOnly(pr.hpReach.expected, pr.hpReach.actual);
+    const reshapes = pr => pr.acted && !pr.impossible && (amountOnly(pr.hpReach.expected, pr.hpReach.actual) || orderOnly(pr.hpReach.expected, pr.hpReach.actual));
     for (const { s, i, key } of fielded) {
       const actA = [];
       for (const a of searchAbilities(s, i)) {
@@ -974,13 +988,22 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       activeAbilsBySlot.set(key, actA);
       const actI = [];
+      // A probe replays the last rebuild's dice. Where the held item decided
+      // one (Wide Lens on a hit that would otherwise miss), the slot with no
+      // item stops short of that rebuild, and so does every item whose probe
+      // stops there the same way: the probe says nothing about it.
+      const bare = bestSets[s][i].item
+        ? (await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item: '' }, false)).reach
+        : null;
+      const unjudged = pr => bare && reachedFurther(baseReach, bare)
+        && pr.reach.turn === bare.turn && pr.reach.index === bare.index && pr.reach.actual === bare.actual;
       for (const item of candidatesFor(s, i, 'item')) {
         if (toID(item) === toID(bestSets[s][i].item)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item }, Boolean(usage));
         if (promising(pr)) {
           actI.push(item);
           candidates.push({ reach: pr.reach, cand: itemGuess(s, i, { item }) });
-        } else if (reshapes(pr)) {
+        } else if (reshapes(pr) || unjudged(pr)) {
           reshaped.push({ weight: share(bestSets[s][i], 'item', item), cand: itemGuess(s, i, { item }) });
         }
       }

@@ -931,6 +931,16 @@ function checkPriorityStandIns(dex, formatid) {
   assert.ok(dex.moves.get(chopped[0]).flags.sound && dex.moves.get(chopped[0]).priority === 0);
   assert.ok(!refused('Primarina', 'Calm Mind', 'Hyper Voice').boxes.standIns.some(move => dex.moves.get(move).flags.sound));
   console.log('PASS: a choice a condition refused unnamed gets a stand-in that condition refuses.');
+  // A move a foe's condition refused by name is the foe's own when the
+  // simulator refuses it only for a foe that knows it (Imprison), not when
+  // the refused Pokemon carries the condition (Heal Block).
+  const imprisoned = (effect) => setsFromLog(['|poke|p1|Indeedee-F, L50', '|poke|p2|Farigiraf, L50',
+    '|switch|p1a: Indeedee|Indeedee-F, L50|100/100', '|switch|p2a: Farigiraf|Farigiraf, L50|100/100',
+    '|move|p2a: Farigiraf|Imprison|p2a: Farigiraf', `|-start|p2a: Farigiraf|${effect}`,
+    `|cant|p1a: Indeedee|${effect}|Trick Room`], 'p2', formatid, { standIn: true }).sets[0];
+  assert.ok(imprisoned('move: Imprison').moves.includes('Trick Room'));
+  assert.ok(!imprisoned('move: Heal Block').moves.includes('Trick Room'));
+  console.log('PASS: a move refused by a foe\'s condition that needs the foe to know it is the foe\'s.');
   const talon = sheet('Talonflame');
   assert.deepEqual(talon.moves, ['Blaze Kick', 'Endure', 'Upper Hand', 'Feint']);
   const grim = sheet('Grimmsnarl');
