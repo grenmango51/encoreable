@@ -2863,10 +2863,12 @@ async function inferOnce({
       const prevMove = at > 0 && !ACTION_START.has(kind(diff.actual))
         ? turnLines.slice(0, at).findLast(l => kind(l) === 'move' && who(l) && who(l) !== who(diff.expected)) : null;
       const spe = id => dims.find(d => d.id === id && d.stat === 'spe');
-      const collateralOf = (d) => {
+      // Under `nat` when given: the guess moved to another surviving nature.
+      const collateralOf = (d, nat = null) => {
         const map = new Map();
         const rawKn = knowledge.get(d.id);
-        const baseEv = start[d.s][d.i];
+        const baseEv = nat ? { ...start[d.s][d.i], nature: nat } : start[d.s][d.i];
+        if (nat && !rawKn?.natures?.get(nat)) return map;
         const kn = (baseEv.nature && rawKn?.natures?.get(canonicalNatureName(baseEv.nature))) || rawKn;
         for (const v of d.alive) {
           const sp = spreadAt(kn, 'spe', v, baseEv);
@@ -2957,21 +2959,39 @@ async function inferOnce({
               return stays(prefixPins(fresh.pins, upTo), levelOf(retryBudget()), fresh);
             }
           }
-          const col = collateralOf(d);
-          const candidates = d.alive.filter(v => v !== d.now && col.has(v))
-            .map(v => ({
-              v,
-              col: col.get(v),
-              dist: Math.abs(v - d.now),
-              diff: da ? tFa[v] - tFb[bNow] : tFa[aNow] - tFb[v],
-            }))
-            .filter(x => x.diff >= 0)
-            .sort((x, y) => x.col - y.col || x.dist - y.dist);
+          // With its nature unresolved, the order can need a nature the
+          // guess does not have - a +10% Speed past every neutral one's top -
+          // so each surviving nature's own table is read, the guess's first.
+          const fx = da ? fa : fb;
+          const nowNat = start[d.s][d.i].nature ? canonicalNatureName(start[d.s][d.i].nature) : null;
+          const knD = knowledge.get(d.id);
+          const natRank = natureOrder.get(d.id) || [];
+          const natures = knD?.natures && !knD.nature && fx.byNature && nowNat
+            ? [nowNat, ...[...knD.natures.keys()].map(canonicalNatureName).filter(n => n !== nowNat && fx.byNature[n])]
+            : [null];
+          const candidates = [];
+          for (const n of natures) {
+            const moved = n !== null && n !== nowNat;
+            const col = collateralOf(d, moved ? n : null);
+            const tD = moved ? fx.byNature[n] : (da ? tFa : tFb);
+            for (const v of d.alive) {
+              if ((!moved && v === d.now) || !col.has(v)) continue;
+              candidates.push({
+                v,
+                nature: moved ? n : null,
+                col: col.get(v),
+                dist: Math.abs(v - d.now),
+                rank: moved ? (natRank.includes(n) ? natRank.indexOf(n) : natRank.length) : -1,
+                diff: da ? tD[v] - tFb[bNow] : tFa[aNow] - tD[v],
+              });
+            }
+          }
+          candidates.sort((x, y) => (x.nature !== null) - (y.nature !== null) || x.col - y.col || x.dist - y.dist || x.rank - y.rank);
           for (const [cand, isTie] of [[candidates.find(x => x.diff > 0), false], [candidates.find(x => x.diff === 0), true]]) {
             if (!cand || found || ahead || !affordable()) continue;
-            const changes = [{ ...d, value: cand.v }];
+            const changes = [{ ...d, value: cand.v, ...(cand.nature ? { nature: cand.nature } : {}) }];
             const got = await probe(changes, knowledge, { tie: isTie });
-            if (got?.b && !got.cached) judge(changes, got, d);
+            if (got?.b && !got.cached) judge(changes, got, cand.nature ? null : d);
           }
         }
       }
