@@ -75,7 +75,161 @@ const pairsOf = ties => Object.entries(ties || {}).filter(([n]) => n.includes('|
 });
 /** Whether every pair tie allows the flat values in `vals`. */
 const pairsAllow = (pairs, vals) => pairs.every(({ a, b, m }) => m[vals[a] * SPAN + vals[b]] === 1);
-const cloneTies = ties => Object.fromEntries(Object.entries(ties || {}).map(([s, t]) => [s, t.slice()]));
+
+/**
+ * A keyed pair tie: a pair tie each key holds on its own. A partner can read
+ * two flat stats of a Pokemon together and differently at different keys - its
+ * hit reads the key, the key decides which of the partner's own spreads are
+ * left, and those decide which Attack and Speed pairs meet a hit and a Speed
+ * order back. Pair ties for all keys at once would lose that.
+ *
+ * Held in a ties object under the symbol KEYED, so code that copies ties by
+ * name leaves them out, keeping more spreads, never fewer:
+ * `ties[KEYED][name] = { at, tables }`, `at` a Uint16Array over the keys with
+ * 0 for a key that holds none and otherwise its table's index, and each table
+ * 33 rows of two words, the second stat's values beside each value of the
+ * first, as a key tie is written. Tables are shared and never written to.
+ */
+export const KEYED = Symbol.for('encoreable keyed pair ties');
+const MAX_KEYED_TABLES = 0xffff;
+const keyedOf = ties => Object.entries(ties?.[KEYED] || {}).map(([n, { at, tables }]) => {
+  const [a, b] = n.split('|');
+  return { a, b, at, tables };
+});
+const hasTies = ties => !!ties && (Object.keys(ties).length > 0 || !!ties[KEYED]);
+const keyedBit = (table, x, y) => (y < 32 ? (table[2 * x] >>> y) & 1 : table[2 * x + 1] & 1) === 1;
+/** Whether every keyed pair tie allows the flat values in `vals` at key `k`. */
+const keyedAllow = (keyed, k, vals) => keyed.every(({ a, b, at, tables }) => !at[k] || keyedBit(tables[at[k]], vals[a], vals[b]));
+const keyedSig = (keyed, k) => {
+  let sig = '';
+  for (const { at } of keyed) sig += `${at[k]};`;
+  return sig;
+};
+/**
+ * The pair ties as rows of bits, the way a keyed table holds them: index 0
+ * Attack beside Special Attack, 1 Attack beside Speed, 2 Special Attack beside
+ * Speed, each null where no pair tie holds. `keyedRows` adds the keyed ones of
+ * key `k`, on copies.
+ */
+function pairRows(pairs) {
+  const rows = [null, null, null];
+  for (const { a, b, m } of pairs) {
+    const i = FLAT.indexOf(a);
+    const j = FLAT.indexOf(b);
+    const row = (rows[i + j - 1] ||= new Uint32Array(2 * SPAN).fill(0xffffffff));
+    for (let x = 0; x < SPAN; x++) {
+      let lo = 0;
+      let hi = 0;
+      for (let y = 0; y < SPAN; y++) {
+        if ((i < j ? m[x * SPAN + y] : m[y * SPAN + x]) !== 1) continue;
+        if (y < 32) lo |= 1 << y;
+        else hi = 1;
+      }
+      row[2 * x] &= lo;
+      row[2 * x + 1] &= hi;
+    }
+  }
+  return rows;
+}
+// Keyed ties are named in FLAT order, as `pairName` writes them.
+function keyedRows(rows, keyed, k) {
+  let out = rows;
+  for (const { a, b, at, tables } of keyed) {
+    if (!at[k]) continue;
+    if (out === rows) out = rows.slice();
+    const i = FLAT.indexOf(a) + FLAT.indexOf(b) - 1;
+    const table = tables[at[k]];
+    out[i] = out[i] ? out[i].map((w, n) => (w & table[n]) >>> 0) : table;
+  }
+  return out;
+}
+const rowHas = (row, x, y) => ((y < 32 ? row[2 * x] >>> y : row[2 * x + 1]) & 1) === 1;
+
+/**
+ * Each whole choice of the three flat values `vals` the pair rows allow, as
+ * `visit(atk, spa, spe)`.
+ */
+function eachTriple(vals, [r01, r02, r12], visit) {
+  const [as, bs, cs] = vals;
+  for (let i = 0; i < as.length; i++) {
+    const a = as[i];
+    for (let j = 0; j < bs.length; j++) {
+      const b = bs[j];
+      if (r01 && !rowHas(r01, a, b)) continue;
+      for (let n = 0; n < cs.length; n++) {
+        const c = cs[n];
+        if (r02 && !rowHas(r02, a, c)) continue;
+        if (r12 && !rowHas(r12, b, c)) continue;
+        visit(a, b, c);
+      }
+    }
+  }
+}
+
+const cloneTies = ties => {
+  const out = Object.fromEntries(Object.entries(ties || {}).map(([s, t]) => [s, t.slice()]));
+  if (ties?.[KEYED]) {
+    out[KEYED] = Object.fromEntries(Object.entries(ties[KEYED]).map(([n, { at, tables }]) => [n, { at: at.slice(), tables: tables.slice() }]));
+  }
+  return out;
+};
+
+/**
+ * Narrow the keyed pair tie `name` of `kn`: each entry's `table` holds at each
+ * of its `keys`, beside any table that key holds already. Returns how many
+ * live keys it narrowed.
+ */
+export function narrowKeyedPair(kn, name, entries) {
+  const all = ((kn.ties ||= {})[KEYED] ||= {});
+  const tie = (all[name] ||= { at: new Uint16Array(KEYS), tables: [null] });
+  const { at, tables } = tie;
+  const ids = new Map(tables.map((t, i) => [t && t.join(','), i]));
+  let narrowed = 0;
+  for (const { keys, table } of entries) {
+    const fresh = new Map();
+    for (const k of keys) {
+      if (!kn.keys[k]) continue;
+      const old = at[k];
+      let id = fresh.get(old);
+      if (id === undefined) {
+        let next = table;
+        if (old) {
+          const had = tables[old];
+          next = had.map((w, i) => (w & table[i]) >>> 0);
+          if (next.every((w, i) => w === had[i])) next = null;
+        }
+        if (next) {
+          const sig = next.join(',');
+          id = ids.get(sig);
+          if (id === undefined && tables.length < MAX_KEYED_TABLES) {
+            id = tables.length;
+            tables.push(next);
+            ids.set(sig, id);
+          }
+        }
+        if (id === undefined) id = old;
+        fresh.set(old, id);
+      }
+      if (id !== old) { at[k] = id; narrowed++; }
+    }
+  }
+  return narrowed;
+}
+
+/** The keyed pair ties of `from` added to `kn`'s. Returns how many live keys they narrowed. */
+function intersectKeyed(kn, from) {
+  let narrowed = 0;
+  for (const [name, { at, tables }] of Object.entries(from || {})) {
+    const byTable = new Map();
+    for (let k = 0; k < KEYS; k++) {
+      if (!at[k] || !kn.keys[k]) continue;
+      if (!byTable.has(at[k])) byTable.set(at[k], []);
+      byTable.get(at[k]).push(k);
+    }
+    narrowed += narrowKeyedPair(kn, name, [...byTable].map(([id, keys]) => ({ keys, table: tables[id] })));
+  }
+  return narrowed;
+}
 const wordValues = (lo, hi) => {
   const out = [];
   for (let v = 0; v < 32; v++) if ((lo >>> v) & 1) out.push(v);
@@ -91,8 +245,9 @@ const wordValues = (lo, hi) => {
 export function supported(keys, dom, ties = {}) {
   const tied = FLAT.filter(s => ties?.[s]);
   const pairs = pairsOf(ties);
+  const keyed = keyedOf(ties);
   let list = [...keys];
-  if (!tied.length && !pairs.length) return { keys: list, dom };
+  if (!tied.length && !pairs.length && !keyed.length) return { keys: list, dom };
   const out = { ...dom };
   for (let round = 0; round < 8; round++) {
     let changed = false;
@@ -127,6 +282,56 @@ export function supported(keys, dom, ties = {}) {
       }
       out[a] = ma;
       out[b] = mb;
+    }
+    // A keyed pair tie keeps a key only beside a pair its table allows, and
+    // a value only where some key keeps it.
+    for (const { a, b, at, tables } of keyed) {
+      const [aLo, aHi] = maskWords(out[a]);
+      const [bLo, bHi] = maskWords(out[b]);
+      const ta = ties[a];
+      const tb = ties[b];
+      const memo = new Map();
+      let keepA = [0, 0];
+      let keepB = [0, 0];
+      const kept = [];
+      for (const k of list) {
+        const xLo = ta ? (ta[2 * k] & aLo) >>> 0 : aLo;
+        const xHi = ta ? ta[2 * k + 1] & aHi : aHi;
+        const yLo = tb ? (tb[2 * k] & bLo) >>> 0 : bLo;
+        const yHi = tb ? tb[2 * k + 1] & bHi : bHi;
+        let got;
+        if (!at[k]) got = [xLo, xHi, yLo, yHi];
+        else {
+          const sig = `${at[k]}|${xLo}|${xHi}|${yLo}|${yHi}`;
+          got = memo.get(sig);
+          if (!got) {
+            const table = tables[at[k]];
+            got = [0, 0, 0, 0];
+            for (const x of wordValues(xLo, xHi)) {
+              const lo = (table[2 * x] & yLo) >>> 0;
+              const hi = table[2 * x + 1] & yHi;
+              if (!(lo | hi)) continue;
+              if (x < 32) got[0] = (got[0] | (1 << x)) >>> 0;
+              else got[1] = 1;
+              got[2] = (got[2] | lo) >>> 0;
+              got[3] |= hi;
+            }
+            memo.set(sig, got);
+          }
+        }
+        if (!((got[0] | got[1]) && (got[2] | got[3]))) { changed = true; continue; }
+        kept.push(k);
+        keepA = [(keepA[0] | got[0]) >>> 0, keepA[1] | got[1]];
+        keepB = [(keepB[0] | got[2]) >>> 0, keepB[1] | got[3]];
+      }
+      list = kept;
+      for (const [stat, [lo, hi]] of [[a, keepA], [b, keepB]]) {
+        const mask = out[stat].slice();
+        for (let v = 0; v < SPAN; v++) {
+          if (mask[v] && !(v < 32 ? (lo >>> v) & 1 : hi & 1)) { mask[v] = 0; changed = true; }
+        }
+        out[stat] = mask;
+      }
     }
     if (!changed) break;
   }
@@ -254,6 +459,7 @@ function intersectSingle(kn, keys, flat, ties = {}) {
       mine[i] = both;
     }
   }
+  if (ties?.[KEYED] && intersectKeyed(kn, ties[KEYED])) moved = true;
   return moved;
 }
 
@@ -356,12 +562,13 @@ let keyOkStamp = 0;
 function tiedBudget(keys, dom, ties, spent) {
   const tied = FLAT.filter(s => ties[s]);
   const pairs = pairsOf(ties);
+  const keyed = keyedOf(ties);
   const words = FLAT.map(s => maskWords(dom[s]));
   if (++keyOkStamp >= 0xffffffff) { keyOkStamps.fill(0); keyOkStamp = 1; }
   const stampOf = keyOkStamp;
   const flatOk = Object.fromEntries(FLAT.map(s => [s, new Uint8Array(SPAN)]));
   const fit = (total, room) => (spent ? total === room : total <= room);
-  if (tied.length === 1 && !pairs.length) {
+  if (tied.length === 1 && !pairs.length && !keyed.length) {
     const t = tied[0];
     const free = FLAT.filter(x => x !== t);
     const vals = Object.fromEntries(free.map(x => [x, aliveOf(dom[x])]));
@@ -425,33 +632,25 @@ function tiedBudget(keys, dom, ties, spent) {
     // Per signature, the totals the whole choices reach, and each flat value's
     // own; per signature and room, what fits.
     const TOTALS = 3 * (SPAN - 1) + 1;
+    const rows = pairRows(pairs);
     const memo = new Map();
     for (const k of keys) {
       const room = BUDGET - KEY_SUM[k];
       if (room < 0) continue;
-      const sig = sigFor(k, ties, words);
+      const sig = sigFor(k, ties, words) + keyedSig(keyed, k);
       let by = memo.get(sig);
       if (!by) {
         const { lists } = listsFor(k, dom, ties, words);
         const vals = FLAT.map(x => lists[x] || aliveOf(dom[x]));
         const any = new Uint8Array(TOTALS);
         const at = FLAT.map(() => new Array(SPAN).fill(null));
-        const v = {};
-        for (const a of vals[0]) {
-          v.atk = a;
-          for (const b of vals[1]) {
-            v.spa = b;
-            for (const c of vals[2]) {
-              v.spe = c;
-              if (!pairsAllow(pairs, v)) continue;
-              const t = a + b + c;
-              any[t] = 1;
-              (at[0][a] ||= new Uint8Array(TOTALS))[t] = 1;
-              (at[1][b] ||= new Uint8Array(TOTALS))[t] = 1;
-              (at[2][c] ||= new Uint8Array(TOTALS))[t] = 1;
-            }
-          }
-        }
+        eachTriple(vals, keyedRows(rows, keyed, k), (a, b, c) => {
+          const t = a + b + c;
+          any[t] = 1;
+          (at[0][a] ||= new Uint8Array(TOTALS))[t] = 1;
+          (at[1][b] ||= new Uint8Array(TOTALS))[t] = 1;
+          (at[2][c] ||= new Uint8Array(TOTALS))[t] = 1;
+        });
         by = { any, at, rooms: new Map() };
         memo.set(sig, by);
       }
@@ -534,8 +733,8 @@ function tightenSingle(kn) {
       return moved || any;
     }
     let changed = false;
-    const hasTies = Object.keys(kn.ties || {}).length > 0;
-    if (!hasTies) {
+    const tied = hasTies(kn.ties);
+    if (!tied) {
       const fits = budgetTestFromMask(kn.keys, kn.dom, kn.spent);
       if (fits.anyKeyCut) {
         const okBySum = fits.keyOkBySum;
@@ -549,7 +748,7 @@ function tightenSingle(kn) {
       continue;
     }
     const keys = maskKeys(kn.keys);
-    if (hasTies) {
+    if (tied) {
       const sup = supported(keys, kn.dom, kn.ties);
       if (sup.keys.length < keys.length) {
         const keep = new Uint8Array(KEYS);
@@ -561,7 +760,7 @@ function tightenSingle(kn) {
       }
       if (changed) { moved = true; continue; }
     }
-    const fits = hasTies ? tiedBudget(keys, kn.dom, kn.ties, kn.spent) : budgetTest(keys, kn.dom, kn.spent);
+    const fits = tied ? tiedBudget(keys, kn.dom, kn.ties, kn.spent) : budgetTest(keys, kn.dom, kn.spent);
     for (const k of keys) if (!fits.key(k)) { kn.keys[k] = 0; changed = true; }
     for (const [j, s] of FLAT.entries()) {
       for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !fits.flat[j](v)) { kn.dom[s][v] = 0; changed = true; }
@@ -756,7 +955,7 @@ function sums(lists) {
  * using all 66.
  */
 export function spreadCount(keys, dom, ties = {}) {
-  if (pairsOf(ties).length) return pairedCount(keys, dom, ties);
+  if (pairsOf(ties).length || ties?.[KEYED]) return pairedCount(keys, dom, ties);
   const tied = FLAT.filter(s => ties?.[s]);
   const flat = sums(FLAT.filter(s => !tied.includes(s)).map(s => aliveOf(dom[s])));
   const upTo = new Float64Array(flat.length);
@@ -834,27 +1033,18 @@ function listsFor(k, dom, ties, words) {
   return { lists, sig };
 }
 
-/** For each total of the three flat stats, the whole choices of them every pair tie allows. */
-function pairedSums(lists, dom, pairs) {
+/** For each total of the three flat stats, the whole choices of them every pair tie allows at key `k`. */
+function pairedSums(lists, dom, rows) {
   const vals = FLAT.map(s => lists[s] || aliveOf(dom[s]));
   const out = new Float64Array(3 * (SPAN - 1) + 1);
-  const v = {};
-  for (const x of vals[0]) {
-    v.atk = x;
-    for (const y of vals[1]) {
-      v.spa = y;
-      for (const z of vals[2]) {
-        v.spe = z;
-        if (pairsAllow(pairs, v)) out[x + y + z]++;
-      }
-    }
-  }
+  eachTriple(vals, rows, (x, y, z) => { out[x + y + z]++; });
   return out;
 }
 
 /** `spreadCount` with a pair tie: every key's own choices of the flat stats, enumerated. */
 function pairedCount(keys, dom, ties) {
-  const pairs = pairsOf(ties);
+  const rows = pairRows(pairsOf(ties));
+  const keyed = keyedOf(ties);
   const words = FLAT.map(s => maskWords(dom[s]));
   const memo = new Map();
   let total = 0;
@@ -862,11 +1052,11 @@ function pairedCount(keys, dom, ties) {
   for (const k of keys) {
     const room = BUDGET - KEY_SUM[k];
     if (room < 0) continue;
-    const sig = sigFor(k, ties, words);
+    const sig = sigFor(k, ties, words) + keyedSig(keyed, k);
     let by = memo.get(sig);
     if (!by) {
       const { lists } = listsFor(k, dom, ties, words);
-      const at = pairedSums(lists, dom, pairs);
+      const at = pairedSums(lists, dom, keyedRows(rows, keyed, k));
       const upTo = new Float64Array(at.length);
       let run = 0;
       for (let t = 0; t < at.length; t++) { run += at[t]; upTo[t] = run; }
@@ -886,7 +1076,7 @@ export function spreadsLeft(kn, keys, dom) {
     for (const sub of kn.natures.values()) sum += spreadsLeft(sub);
     return sum;
   }
-  if (keys === undefined && !Object.keys(kn.ties || {}).length) {
+  if (keys === undefined && !hasTies(kn.ties)) {
     const d = dom ?? kn.dom;
     const flat = sums(FLAT.map(s => aliveOf(d[s])));
     const upTo = new Float64Array(flat.length);
@@ -927,7 +1117,7 @@ export function valuesOf(keys, dom, spent = false, ties = {}) {
   const grids = { def: new Uint8Array(SPAN * SPAN), spd: new Uint8Array(SPAN * SPAN) };
   const { keys: list, dom: flat } = supported(keys, dom, ties);
   if (!list.length || FLAT.some(s => !flat[s].includes(1))) return { values, grids };
-  const fits = Object.keys(ties || {}).length ? tiedBudget(list, flat, ties, spent) : budgetTest(list, flat, spent);
+  const fits = hasTies(ties) ? tiedBudget(list, flat, ties, spent) : budgetTest(list, flat, spent);
   let any = false;
   for (const k of list) {
     if (!fits.key(k)) continue;
@@ -1087,7 +1277,7 @@ export function closestSpread(kn, prev) {
     }
     return best ? best.spread : null;
   }
-  if (pairsOf(kn.ties).length) return closestPaired(kn, prev);
+  if (pairsOf(kn.ties).length || kn.ties?.[KEYED]) return closestPaired(kn, prev);
   if (FLAT.some(s => kn.ties?.[s])) return closestTied(kn, prev);
   const A = aliveOf(kn.dom.atk);
   const S = aliveOf(kn.dom.spa);
@@ -1203,6 +1393,7 @@ function closestTied(kn, prev) {
 function closestPaired(kn, prev) {
   const w = statWeights(kn);
   const pairs = pairsOf(kn.ties);
+  const keyed = keyedOf(kn.ties);
   const words = FLAT.map(s => maskWords(kn.dom[s]));
   const memo = new Map();
   let win = null;
@@ -1212,7 +1403,7 @@ function closestPaired(kn, prev) {
     if (room < 0) continue;
     const keyCost = Math.abs(KEY_HP[k] - prev.hp) * w.hp + Math.abs(KEY_DEF[k] - prev.def) * w.def + Math.abs(KEY_SPD[k] - prev.spd) * w.spd;
     if (win && keyCost > win.cost) continue;
-    const sig = sigFor(k, kn.ties, words);
+    const sig = sigFor(k, kn.ties, words) + keyedSig(keyed, k);
     let best = memo.get(sig);
     if (!best) {
       const { lists } = listsFor(k, kn.dom, kn.ties, words);
@@ -1227,7 +1418,7 @@ function closestPaired(kn, prev) {
           const cxy = cx + Math.abs(y - prev.spa) * w.spa;
           for (const z of vals[2]) {
             v.spe = z;
-            if (!pairsAllow(pairs, v)) continue;
+            if (!pairsAllow(pairs, v) || !keyedAllow(keyed, k, v)) continue;
             const cost = cxy + Math.abs(z - prev.spe) * w.spe;
             if (!at[x + y + z] || cost < at[x + y + z].cost) at[x + y + z] = { cost, vals: { ...v } };
           }
@@ -1305,7 +1496,8 @@ export function containsSpread(kn, evs, nature = null) {
   const k = keyOf(e.hp, e.def, e.spd);
   return kn.keys[k] === 1
     && FLAT.every(x => kn.dom[x][e[x]] === 1 && (!kn.ties?.[x] || tieHas(kn.ties[x], k, e[x])))
-    && pairsAllow(pairsOf(kn.ties), e);
+    && pairsAllow(pairsOf(kn.ties), e)
+    && keyedAllow(keyedOf(kn.ties), k, e);
 }
 
 /** A copy of `kn` with `stat` held at `value`, and the budget and ties pushed through. */
@@ -1422,7 +1614,33 @@ function packSingleKnowledge(kn) {
     });
     ties[name] = { words, at: toBase64(new Uint8Array(at.buffer)) };
   }
-  return { spent: kn.spent, keys: packBits(kn.keys), dom: Object.fromEntries(FLAT.map(s => [s, packBits(kn.dom[s])])), ties };
+  const out = { spent: kn.spent, keys: packBits(kn.keys), dom: Object.fromEntries(FLAT.map(s => [s, packBits(kn.dom[s])])), ties };
+  // Keyed pair ties: the tables the alive keys use, each as the two words of
+  // its rows that hold any value and then those rows' words; which alive keys
+  // hold one, as bits over the alive keys in order; and, for those, the
+  // table's place among them.
+  for (const [name, { at, tables }] of Object.entries(kn.ties?.[KEYED] || {})) {
+    const used = [];
+    const seen = new Map();
+    const held = new Uint8Array(alive.length);
+    const index = [];
+    alive.forEach((k, i) => {
+      if (!at[k]) return;
+      if (!seen.has(at[k])) { seen.set(at[k], used.length); used.push(tables[at[k]]); }
+      held[i] = 1;
+      index.push(seen.get(at[k]));
+    });
+    if (!used.length) continue;
+    const words = [];
+    for (const t of used) {
+      const rows = [];
+      for (let x = 0; x < SPAN; x++) if (t[2 * x] | t[2 * x + 1]) rows.push(x);
+      words.push(...tieWords(rows), ...rows.flatMap(x => [t[2 * x], t[2 * x + 1]]));
+    }
+    const places = used.length <= 0x100 ? Uint8Array.from(index) : new Uint8Array(Uint16Array.from(index).buffer);
+    (out.keyed ||= {})[name] = { tables: toBase64(new Uint8Array(Uint32Array.from(words).buffer)), held: packBits(held), at: toBase64(places) };
+  }
+  return out;
 }
 
 export function packKnowledge(kn) {
@@ -1446,6 +1664,24 @@ function unpackSingleKnowledge(packed) {
     const tie = newTie();
     alive.forEach((k, i) => { [tie[2 * k], tie[2 * k + 1]] = t.words[at[i]]; });
     ties[name] = tie;
+  }
+  for (const [name, t] of Object.entries(packed.keyed || {})) {
+    const bytes = fromBase64(t.tables);
+    const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+    const tables = [null];
+    for (let i = 0; i < words.length;) {
+      const table = new Uint32Array(2 * SPAN);
+      const rows = wordValues(words[i], words[i + 1]);
+      i += 2;
+      for (const x of rows) { table[2 * x] = words[i++]; table[2 * x + 1] = words[i++]; }
+      tables.push(table);
+    }
+    const raw = fromBase64(t.at);
+    const places = tables.length - 1 <= 0x100 ? raw : new Uint16Array(raw.buffer, raw.byteOffset, raw.byteLength / 2);
+    const held = unpackBits(t.held, alive.length);
+    const at = new Uint16Array(KEYS);
+    for (let i = 0, j = 0; i < alive.length; i++) if (held[i]) at[alive[i]] = places[j++] + 1;
+    (ties[KEYED] ||= {})[name] = { at, tables };
   }
   const dom = Object.fromEntries(FLAT.map(s => [s, unpackBits(packed.dom[s], SPAN)]));
   return { known: false, spent: !!packed.spent, keys, dom, ties };

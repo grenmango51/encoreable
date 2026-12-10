@@ -19,7 +19,7 @@
 
 import { count } from './census.mjs';
 import {
-  BUDGET, FLAT, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, cloneKnowledge, containsSpread, intersectKnowledge, keyOf, newTie, pairName, speedOrderKey, tieWords, tighten,
+  BUDGET, FLAT, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, cloneKnowledge, containsSpread, intersectKnowledge, keyOf, narrowKeyedPair, newTie, pairName, speedOrderKey, tieWords, tighten,
 } from './knowledge.mjs';
 
 const bit = (row, v, at = 0) => ((row[at + (v >>> 5)] >>> (v & 31)) & 1) === 1;
@@ -1036,37 +1036,117 @@ function supportCovers(endpoint, fit, support) {
   return true;
 }
 
-function projectEndpoint(endpoint, work) {
+// With `keyed`, each group also keeps its own flat pair support, for keyed
+// pair ties. A fit the whole support already covers is scanned for that
+// alone, on work of its own: when that runs out, the endpoint gets no keyed
+// ties. The projection is the one without them, on no more of `work`.
+function projectEndpoint(endpoint, work, keyed = false) {
   const support = new Uint32Array(projectionSize);
   const allSpeeds = new Map();
   // Support only grows, so a fit it once covered stays covered.
   const covered = new Set();
+  let pairs = keyed && endpoint.pairTies.some(Boolean);
+  const extra = pairs && { flatPairs: 0, maxFlatPairs: work.maxFlatPairs ?? MAX_FLAT_PAIRS };
+  endpoint.keyedPairs = pairs;
   for (const group of endpoint.groups) {
     if (!group.matches.size && !group.flatSupport) continue;
-    const own = group.flatSupport?.slice(0, 6) ?? new Uint32Array(6);
-    if (group.flatSupport) for (let i = 0; i < group.flatSupport.length; i++) support[i] |= group.flatSupport[i];
+    const own = new Uint32Array(pairs ? projectionSize : 6);
+    if (group.flatSupport) {
+      own.set(group.flatSupport.subarray(0, own.length));
+      // A support with no pair masks leaves this group's pairs open.
+      if (pairs && group.flatSupport.length < projectionSize) group.openPairs = true;
+      for (let i = 0; i < group.flatSupport.length; i++) support[i] |= group.flatSupport[i];
+    }
     for (const [fit, [lo, hi]] of group.matches) {
+      if (pairs && supportCovers(endpoint, fit, own)) continue;
       let bySpeeds = allSpeeds.get(fit);
       if (!bySpeeds) allSpeeds.set(fit, bySpeeds = new Map());
       const speedKey = (lo >>> 0) * 2 + (hi & 1);
       let flat = bySpeeds.get(speedKey);
       if (!flat) {
-        if (ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)))) continue;
-        flat = flatSupport(endpoint, fit, lo, hi, work);
-        if (!flat) return null;
+        const known = ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)));
+        if (known && !pairs) continue;
+        flat = flatSupport(endpoint, fit, lo, hi, known ? extra : work);
+        if (!flat && !known) return null;
+        if (!flat) {
+          pairs = false;
+          endpoint.keyedPairs = false;
+          count('joint keyed pair work capped');
+          continue;
+        }
         bySpeeds.set(speedKey, flat);
-        for (let i = 0; i < flat.length; i++) support[i] |= flat[i];
+        if (!known) for (let i = 0; i < flat.length; i++) support[i] |= flat[i];
       }
-      own[0] |= flat[0];
-      own[1] |= flat[1];
-      own[2] |= flat[2];
-      own[3] |= flat[3];
-      own[4] |= flat[4];
-      own[5] |= flat[5];
+      for (let i = 0; i < 6; i++) own[i] |= flat[i];
+      // A fit's pair rows are empty outside its own first values.
+      if (pairs) {
+        for (let i = 0; i < flatPairs.length; i++) {
+          if (!endpoint.pairTies[i]) continue;
+          for (const v of flatPairs[i][0] === 0 ? fit.atks : fit.spas) {
+            const at = pairOffset(i, v);
+            own[at] |= flat[at];
+            own[at + 1] |= flat[at + 1];
+          }
+        }
+      }
     }
     group.support = own;
   }
   return projectionOf(endpoint, support, work);
+}
+
+// A group's own pair support becomes a keyed pair tie on its keys where it
+// leaves out a pair the whole support keeps beside the group's own values
+// and the group's room still fits beside the third stat's least own value.
+function applyKeyedPairs({ kn, groups, pairTies, keyedPairs }, support) {
+  if (!keyedPairs) return 0;
+  let narrowed = 0;
+  for (const [i, [a, b]] of flatPairs.entries()) {
+    if (!pairTies[i]) continue;
+    const c = 3 - a - b;
+    const entries = [];
+    for (const group of groups) {
+      const own = group.support;
+      if (!own || own.length < projectionSize || group.openPairs) continue;
+      const thirds = wordValues(own[2 * c], own[2 * c + 1]);
+      if (!thirds.length) continue;
+      const bLo = own[2 * b];
+      const bHi = own[2 * b + 1];
+      let cuts = false;
+      for (const x of wordValues(own[2 * a], own[2 * a + 1])) {
+        const at = pairOffset(i, x);
+        // The pairs the knowledge would keep here and the group does not.
+        let lo = (support[at] & bLo & ~own[at]) >>> 0;
+        let hi = support[at + 1] & bHi & ~own[at + 1];
+        if (!(lo | hi)) continue;
+        if (kn.spent) {
+          let fit = 0;
+          for (const z of thirds) {
+            const y = group.local.room - x - z;
+            if (y >= 0 && y < 32) fit |= 1 << y;
+          }
+          if (!thirds.some(z => group.local.room - x - z === 32)) hi = 0;
+          lo &= fit;
+        } else {
+          const room = group.local.room - x - thirds[0];
+          lo &= lowWordThrough(room);
+          if (room < 32) hi = 0;
+        }
+        if (lo | hi) { cuts = true; break; }
+      }
+      if (!cuts) continue;
+      const table = new Uint32Array(2 * SPAN);
+      for (const x of wordValues(own[2 * a], own[2 * a + 1])) {
+        const at = pairOffset(i, x);
+        table[2 * x] = (own[at] & bLo) >>> 0;
+        table[2 * x + 1] = own[at + 1] & bHi;
+      }
+      entries.push({ keys: group.keys, table });
+    }
+    if (entries.length) narrowed += narrowKeyedPair(kn, pairNames[i], entries);
+  }
+  if (narrowed) count('joint keyed pair keys narrowed', narrowed);
+  return narrowed;
 }
 
 function projectionOf(endpoint, support, work) {
@@ -1253,11 +1333,14 @@ function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
       }
     }
   }
-  const pa = projectEndpoint(a, work);
+  const pa = projectEndpoint(a, work, true);
   if (!pa) return null;
-  const pb = projectEndpoint(b, work);
+  const pb = projectEndpoint(b, work, true);
   if (!pb) return null;
-  return applyProjection(a, pa) + applyProjection(b, pb);
+  const removed = applyProjection(a, pa) + applyProjection(b, pb);
+  applyKeyedPairs(a, pa.support);
+  applyKeyedPairs(b, pb.support);
+  return removed;
 }
 
 function applyCommonSupport(A, B, ab, ba, rules, through, withCross = false) {
@@ -1294,11 +1377,14 @@ function applyCommonSupport(A, B, ab, ba, rules, through, withCross = false) {
     }
   }
   // Both projections are tentative until the bounded pair search finishes.
-  const pa = projectEndpoint(a, work);
+  const pa = projectEndpoint(a, work, true);
   if (!pa) return null;
-  const pb = projectEndpoint(b, work);
+  const pb = projectEndpoint(b, work, true);
   if (!pb) return null;
-  return applyProjection(a, pa) + applyProjection(b, pb);
+  const removed = applyProjection(a, pa) + applyProjection(b, pb);
+  applyKeyedPairs(a, pa.support);
+  applyKeyedPairs(b, pb.support);
+  return removed;
 }
 
 const keyedSignature = (dimensions, key, prefix) => {

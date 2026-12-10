@@ -16,8 +16,8 @@ import { clearCensus, takeCensus } from './lib/inference/census.mjs';
 import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
 import { applyJoints, applyStar, applyStarProofs, indexJoints, projectSharedAttacks } from './lib/inference/joints.mjs';
 import {
-  FLAT, KEYS, SPAN, aliveOf, containsSpread, freshKnowledge, intersectKnowledge,
-  keyOf, newTie, pinKnowledge, tieHas, unpackKnowledge,
+  BUDGET, FLAT, KEYED, KEYS, KEY_DEF, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, closestSpread, containsSpread, freshKnowledge, intersectKnowledge,
+  keyOf, newTie, packKnowledge, pinKnowledge, spreadsLeft, tieHas, tighten, unpackKnowledge,
 } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
@@ -570,6 +570,56 @@ function checkReseatingMoves(dir, dex) {
 
 // Two partners can each support a focal key while requiring different
 // focal Attacks. Exchange the end groups without changing their point budgets.
+// A partner reads its focal Pokemon's Attack and Speed together and
+// differently at its two keys: which partner key a focal Attack meets decides
+// the partner's room for Speed, and the focal key the partner's Attack. Only a
+// keyed pair tie holds the exact support; it keeps every spread a partner
+// completes, and counting, membership, packing and tightening agree on it.
+function checkKeyedPairTies() {
+  const range = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+  const words = values => values.reduce(([lo, hi], v) => (v < 32 ? [(lo | (1 << v)) >>> 0, hi] : [lo, 1]), [0, 0]);
+  const values = range(0, 12);
+  const know = keys => {
+    const kn = freshKnowledge({}, false);
+    kn.keys.fill(0);
+    for (const k of keys) kn.keys[k] = 1;
+    for (const stat of FLAT) kn.dom[stat].fill(0);
+    for (const v of values) { kn.dom.atk[v] = 1; kn.dom.spe[v] = 1; }
+    kn.dom.spa[0] = 1;
+    return kn;
+  };
+  const focalKeys = [keyOf(0, 0, 0), keyOf(1, 0, 0)];
+  const partnerKeys = [keyOf(20, 20, 16), keyOf(20, 20, 22)];
+  const focalHits = { [partnerKeys[0]]: range(0, 2), [partnerKeys[1]]: range(3, 8) };
+  const partnerHits = { [focalKeys[0]]: [0], [focalKeys[1]]: [3] };
+  const speeds = range(0, 32);
+  const orders = [{ fast: 'p2:0', slow: 'p1:0', tf: speeds, ts: speeds, strict: true }];
+  const joints = [
+    { attacker: 'p1:0', defender: 'p2:0', stat: 'atk', rows: partnerKeys.map(k => [k, ...words(focalHits[k])]) },
+    { attacker: 'p2:0', defender: 'p1:0', stat: 'atk', rows: focalKeys.map(k => [k, ...words(partnerHits[k])]) },
+  ];
+  const spreads = keys => keys.flatMap(k => values.flatMap(atk => values.map(spe => ({ k, atk, spe }))))
+    .filter(s => s.atk + s.spe <= BUDGET - KEY_SUM[s.k]);
+  const evs = s => ({ hp: KEY_HP[s.k], def: KEY_DEF[s.k], spd: KEY_SPD[s.k], atk: s.atk, spa: 0, spe: s.spe });
+  const meets = (a, b) => focalHits[b.k].includes(a.atk) && partnerHits[a.k].includes(b.atk) && b.spe > a.spe;
+  const focal = know(focalKeys);
+  const partner = know(partnerKeys);
+  const all = spreads(focalKeys);
+  const partners = spreads(partnerKeys);
+  const real = all.filter(a => partners.some(b => meets(a, b)));
+  applyJoints(new Map([['p1:0', focal], ['p2:0', partner]]), indexJoints(joints), orders);
+  tighten(focal);
+  assert.deepEqual(Object.keys(focal.ties[KEYED] || {}), ['atk|spe']);
+  const unkeyed = { ...focal, ties: { ...focal.ties, [KEYED]: undefined } };
+  assert(spreadsLeft(unkeyed) > real.length, 'the fixture no longer needs a keyed pair tie');
+  const round = unpackKnowledge(JSON.parse(JSON.stringify(packKnowledge(focal))));
+  for (const kn of [focal, round]) {
+    assert.equal(spreadsLeft(kn), real.length);
+    assert.deepEqual(all.filter(s => containsSpread(kn, evs(s))), real);
+    assert(containsSpread(kn, closestSpread(kn, evs({ k: focalKeys[1], atk: 8, spe: 3 }))));
+  }
+}
+
 function checkStarCutoffs() {
   const focalKeys = [keyOf(0, 0, 2), keyOf(0, 1, 1), keyOf(0, 2, 0)];
   const partnerKeys = [keyOf(0, 0, 0), keyOf(0, 1, 0)];
@@ -1581,6 +1631,7 @@ checkReseatingMoves('', runtimeDex);
 checkReseatingMoves(path.join('mods', format.mod), championsDex);
 console.log('PASS: loopback configuration and format verification successful.');
 checkStarCutoffs();
+checkKeyedPairTies();
 checkPriorityStandIns(championsDex, format.id);
 await checkUnshownMoveCategory(championsDex, format.id);
 await checkIndependentClosedProof(championsDex, format.id);

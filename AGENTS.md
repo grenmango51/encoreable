@@ -145,6 +145,11 @@ After an open-sheet rebuild, a bounded projection joins two Pokémon with damage
 the same stat of a third, when a hit, a Speed rule or both join the two. The projection uses one
 shared stat value for both rows and intersects only completed support.
 
+A pair search also keeps each key group's own pairs of flat values. Where they leave out a pair
+the whole support keeps and the key's room fits, they become a keyed pair tie: a table per key,
+held under `KEYED` in a ties object, so code that copies ties by name drops it and keeps more.
+Scans only those ties need spend work of their own, and stop the ties, not the search.
+
 The fuzz audit retries unresolved kept sets with the recorded choices. The rebuilt input log
 counts as a witness only when it reproduces the observed view in a fresh simulator.
 The oracle checks the immutable lines after a mutable log entry under both possible offsets
