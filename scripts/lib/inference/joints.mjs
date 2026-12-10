@@ -308,7 +308,9 @@ const MAX_PROFILE_STEPS = 16_000_000;
 // class pair, so it can afford sixteen times the class-pair search's.
 const MAX_PROFILE_FLAT_PROFILES = 16 * MAX_FLAT_PROFILES;
 const MAX_PROFILE_FLAT_PAIRS = 16 * MAX_FLAT_PAIRS;
-const MAX_SHARED_ATTACK_WORK = 2_000_000;
+// Work shared by every shared-attacker triangle of one rebuild. Across the
+// corpus's spectator views, the most any needed was 14 million.
+const MAX_SHARED_ATTACK_WORK = 32_000_000;
 // All focal Pokémon in one sweep share this smaller work budget.
 const MAX_STAR_CLASSES = 7_680_000;
 const MAX_STAR_KEYS = 35_840_000;
