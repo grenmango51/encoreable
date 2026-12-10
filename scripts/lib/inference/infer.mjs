@@ -1020,6 +1020,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const coupled = [];
     const activeAbilsBySlot = new Map();
     const activeItemsBySlot = new Map();
+    const reshapedAbilsBySlot = new Map();
+    const reshapedItemsBySlot = new Map();
     const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.hpReach);
     // A change that acted and first missed only the amount a line shows (a
     // faint included), or the order two Pokemon moved in, may need another
@@ -1034,6 +1036,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       || orderOnly(pr.hpReach.expected, pr.hpReach.actual) || pr.refused);
     for (const { s, i, key } of fielded) {
       const actA = [];
+      const reshA = [];
       for (const a of searchAbilities(s, i)) {
         if (toID(a) === toID(bestSets[s][i].ability)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { ability: a }, Boolean(usage));
@@ -1042,6 +1045,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           actA.push(a);
           candidates.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         } else if (reshapes(pr)) {
+          reshA.push(a);
           reshaped.push({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         }
         for (const q of pr.allyQueries) {
@@ -1054,7 +1058,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         }
       }
       activeAbilsBySlot.set(key, actA);
+      reshapedAbilsBySlot.set(key, reshA);
       const actI = [];
+      const reshI = [];
       // A probe replays the last rebuild's dice. Where the held item decided
       // one (Wide Lens on a hit that would otherwise miss), the slot with no
       // item stops short of that rebuild, and so does every item whose probe
@@ -1077,6 +1083,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           if (!alike.has(pr.log)) alike.set(pr.log, []);
           alike.get(pr.log).push({ item, weight, reach: pr.reach });
         } else if (reshapes(pr) || unjudged(pr) || (pr.acted && !pr.impossible && await pr.shifted())) {
+          reshI.push(item);
           reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
         }
       }
@@ -1084,16 +1091,34 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const [first, ...rest] = group.sort((a, b) => b.weight - a.weight);
         actI.push(first.item);
         candidates.push({ reach: first.reach, cand: itemGuess(s, i, { item: first.item }) });
-        for (const { item, weight } of rest) reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
+        for (const { item, weight } of rest) {
+          reshI.push(item);
+          reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
+        }
       }
       activeItemsBySlot.set(key, actI);
+      reshapedItemsBySlot.set(key, reshI);
     }
     candidates.push(...coupled);
     for (const { s, i, key } of fielded) {
-      for (const a of activeAbilsBySlot.get(key) || []) {
-        for (const item of activeItemsBySlot.get(key) || []) {
+      const actA = activeAbilsBySlot.get(key) || [];
+      const actI = activeItemsBySlot.get(key) || [];
+      for (const a of actA) {
+        for (const item of actI) {
           candidates.push({ reach: baseReach, cand: itemGuess(s, i, { ability: a, item }) });
         }
+      }
+      // An ability and an item that each moved the replay along, one of them
+      // only short of an amount or an order its probe held fixed (Adaptability
+      // with the Focus Sash that lets it hit as hard as the replay shows), are
+      // tried together in the fallback too.
+      const pairs = [
+        ...actA.flatMap(a => (reshapedItemsBySlot.get(key) || []).map(item => [a, item])),
+        ...(reshapedAbilsBySlot.get(key) || []).flatMap(a => actI.map(item => [a, item])),
+      ];
+      for (const [a, item] of pairs) {
+        const weight = share(bestSets[s][i], 'ability', a) * share(bestSets[s][i], 'item', item);
+        reshaped.push({ weight, cand: itemGuess(s, i, { ability: a, item }) });
       }
     }
     candidates.sort((x, y) => (reachedFurther(x.reach, y.reach) ? -1 : reachedFurther(y.reach, x.reach) ? 1 : 0));
