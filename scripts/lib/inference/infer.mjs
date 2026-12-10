@@ -731,7 +731,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   // Read past those lines for deciding which guesses get a fresh rebuild.
   const hpReach = allowHpMiss && reach.expected && reach.actual && sameButHp(reach.expected, reach.actual)
     ? reachOf(rawLog, observed, channel, true) : reach;
-  return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach };
+  return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach, log: candLines.join('\n') };
 }
 
 function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
@@ -997,15 +997,27 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         : null;
       const unjudged = pr => bare && reachedFurther(baseReach, bare)
         && pr.reach.turn === bare.turn && pr.reach.index === bare.index && pr.reach.actual === bare.actual;
+      // Items whose probes print the same log behaved alike on these
+      // choices and dice (every Mega Stone another species holds): the most
+      // used of them is rebuilt with the promising changes, the rest wait
+      // in the fallback.
+      const alike = new Map();
       for (const item of candidatesFor(s, i, 'item')) {
         if (toID(item) === toID(bestSets[s][i].item)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item }, Boolean(usage));
+        const weight = share(bestSets[s][i], 'item', item);
         if (promising(pr)) {
-          actI.push(item);
-          candidates.push({ reach: pr.reach, cand: itemGuess(s, i, { item }) });
+          if (!alike.has(pr.log)) alike.set(pr.log, []);
+          alike.get(pr.log).push({ item, weight, reach: pr.reach });
         } else if (reshapes(pr) || unjudged(pr)) {
-          reshaped.push({ weight: share(bestSets[s][i], 'item', item), cand: itemGuess(s, i, { item }) });
+          reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
         }
+      }
+      for (const group of alike.values()) {
+        const [first, ...rest] = group.sort((a, b) => b.weight - a.weight);
+        actI.push(first.item);
+        candidates.push({ reach: first.reach, cand: itemGuess(s, i, { item: first.item }) });
+        for (const { item, weight } of rest) reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
       }
       activeItemsBySlot.set(key, actI);
     }
