@@ -4795,9 +4795,11 @@ export async function inferSpreads(options) {
       // A shared attack or component cut can leave a pair or star without the
       // partner that supported it, and what that removes can open the next.
       const changed = new Set();
+      // The rebuild played these spreads: a team every link allows.
+      const team = res.picks && new Map(res.picks.flatMap((side, s) => side.map((evs, i) => [`p${s + 1}:${i}`, fullEvs(evs)])));
       for (let round = 0; round < 4; round++) {
         const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
-        for (const id of projectComponents(res.knowledge, res.joints, res.orders)) moved.add(id);
+        for (const id of projectComponents(res.knowledge, res.joints, res.orders, team)) moved.add(id);
         for (const id of moved) changed.add(id);
         if (!moved.size || !settleJointSupport(res.knowledge, res.joints, res.orders)) break;
         count('shared attack settles');
