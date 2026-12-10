@@ -316,7 +316,9 @@ const MAX_SHARED_ATTACK_WORK = 32_000_000;
 // All focal Pokémon in one sweep share this smaller work budget.
 const MAX_STAR_CLASSES = 7_680_000;
 const MAX_STAR_KEYS = 35_840_000;
-const MAX_STAR_FLAT_WORK = 122_880_000;
+// A Regidrago's 695 thousand slack spreads in a corpus spectator view needed
+// twice the flat work this once had.
+const MAX_STAR_FLAT_WORK = 245_760_000;
 const MAX_STAR_SPEED_TESTS = 6_400_000;
 const MAX_STAR_PROFILES = 524_288;
 const MAX_STAR_PLANES = 1_200; // Per star. Each memo entry holds two planes.
