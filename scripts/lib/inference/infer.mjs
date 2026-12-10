@@ -731,7 +731,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   // Read past those lines for deciding which guesses get a fresh rebuild.
   const hpReach = allowHpMiss && reach.expected && reach.actual && sameButHp(reach.expected, reach.actual)
     ? reachOf(rawLog, observed, channel, true) : reach;
-  return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach, log: candLines.join('\n') };
+  return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice };
 }
 
 function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
@@ -964,7 +964,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // spread, which the probe holds fixed.
     const reshaped = [];
     const share = (set, field, value) => closedUsageShares(usage, dex, set, field)?.[toID(value)] || 0;
-    const reshapes = pr => pr.acted && !pr.impossible && (amountOnly(pr.hpReach.expected, pr.hpReach.actual) || orderOnly(pr.hpReach.expected, pr.hpReach.actual));
+    // A change under which the simulator refused a choice of the last
+    // rebuild (Choice Band where that rebuild chose another move on a turn
+    // the replay never showed) took the replay off those choices: its probe
+    // says nothing about the change, which joins the fallback too.
+    const reshapes = pr => pr.acted && !pr.impossible && (amountOnly(pr.hpReach.expected, pr.hpReach.actual)
+      || orderOnly(pr.hpReach.expected, pr.hpReach.actual) || pr.refused);
     for (const { s, i, key } of fielded) {
       const actA = [];
       for (const a of searchAbilities(s, i)) {
