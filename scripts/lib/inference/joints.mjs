@@ -302,12 +302,14 @@ const MAX_CLASS_PAIRS = 800_000;
 const MAX_FLAT_PROFILES = 32_768;
 const MAX_FLAT_PAIRS = 2_400_000;
 const MAX_CROSS_TESTS = 2_400_000;
-// Class and partner-profile steps of one pair's profile search.
-const MAX_PROFILE_STEPS = 16_000_000;
+// Class and partner-profile steps of one pair's profile search. On the
+// corpus's spectator views a pair needed up to 23 million.
+const MAX_PROFILE_STEPS = 32_000_000;
 // The profile search spends its flat work once per class and profile, not per
-// class pair, so it can afford sixteen times the class-pair search's.
+// class pair, so it can afford sixteen times the class-pair search's, and
+// twice that for its flat pairs.
 const MAX_PROFILE_FLAT_PROFILES = 16 * MAX_FLAT_PROFILES;
-const MAX_PROFILE_FLAT_PAIRS = 16 * MAX_FLAT_PAIRS;
+const MAX_PROFILE_FLAT_PAIRS = 32 * MAX_FLAT_PAIRS;
 // Work shared by every shared-attacker triangle of one rebuild. Across the
 // corpus's spectator views, the most any needed was 14 million.
 const MAX_SHARED_ATTACK_WORK = 32_000_000;
