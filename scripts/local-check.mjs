@@ -980,6 +980,12 @@ function checkPriorityStandIns(dex, formatid) {
   const chopped = refused('Primarina', 'Calm Mind').boxes.standIns;
   assert.ok(dex.moves.get(chopped[0]).flags.sound && dex.moves.get(chopped[0]).priority === 0);
   assert.ok(!refused('Primarina', 'Calm Mind', 'Hyper Voice').boxes.standIns.some(move => dex.moves.get(move).flags.sound));
+  // A frozen Pokemon's unseen choice was no move that thaws it.
+  const frozen = (...used) => setsFromLog(['|poke|p1|Incineroar, L50', '|switch|p1a: Incineroar|Incineroar, L50|100/100',
+    ...used.map(move => `|move|p1a: Incineroar|${move}|p2a: Snorlax`), '|cant|p1a: Incineroar|frz'], 'p1', formatid, { standIn: true }).sets[0];
+  const thawless = frozen('Flare Blitz').boxes.standIns;
+  assert.ok(!dex.moves.get(thawless[0]).flags.defrost && dex.moves.get(thawless[0]).priority === 0);
+  assert.ok(!frozen('Flare Blitz', 'Darkest Lariat').boxes.standIns.includes(thawless[0]));
   console.log('PASS: a choice a condition refused unnamed gets a stand-in that condition refuses.');
   // A move a foe's condition refused by name is the foe's own when the
   // simulator refuses it only for a foe that knows it (Imprison), not when
