@@ -38,7 +38,7 @@ import {
 } from './knowledge.mjs';
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, orderedNatures, usualSpreads, withinUsageCut } from './usage.mjs';
 import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
-import { applyJoints, indexJoints, projectSharedAttacks } from './joints.mjs';
+import { applyJoints, indexJoints, projectComponents, projectSharedAttacks } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
 const require = createRequire(import.meta.url);
@@ -4792,11 +4792,12 @@ export async function inferSpreads(options) {
   try {
     res = await inferOnce(options);
     if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
-      // A shared attack cut can leave a pair or star without the partner that
-      // supported it, and what that removes can open the next shared attack.
+      // A shared attack or component cut can leave a pair or star without the
+      // partner that supported it, and what that removes can open the next.
       const changed = new Set();
       for (let round = 0; round < 4; round++) {
         const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
+        for (const id of projectComponents(res.knowledge, res.joints, res.orders)) moved.add(id);
         for (const id of moved) changed.add(id);
         if (!moved.size || !settleJointSupport(res.knowledge, res.joints, res.orders)) break;
         count('shared attack settles');

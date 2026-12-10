@@ -14,7 +14,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { clearCensus, takeCensus } from './lib/inference/census.mjs';
 import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
-import { applyJoints, applyStar, applyStarProofs, indexJoints, projectSharedAttacks } from './lib/inference/joints.mjs';
+import { applyJoints, applyStar, applyStarProofs, indexJoints, linksAllow, projectComponents, projectSharedAttacks } from './lib/inference/joints.mjs';
 import {
   BUDGET, FLAT, KEYED, KEYS, KEY_DEF, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, closestSpread, containsSpread, freshKnowledge, intersectKnowledge,
   keyOf, newTie, packKnowledge, pinKnowledge, spreadsLeft, tieHas, tighten, unpackKnowledge,
@@ -834,6 +834,86 @@ function checkStarCutoffs() {
   assert.ok(containsSpread(raced.get(a), { hp: 0, atk: 1, spe: 0 }));
   assert.ok(containsSpread(raced.get(a), { hp: 1, atk: 0, spe: 1 }));
   console.log('PASS: shared-attacker projections require one witness value and preserve missing rows.');
+}
+
+// A cycle of four Pokémon, its links and one Speed rule drawn at random:
+// the component projection keeps exactly the spreads some whole team allows,
+// as far as keys, per-key ties and pair ties can say, and it removes some
+// that the pair and star projections leave.
+{
+  const ids = ['p1:0', 'p2:0', 'p1:1', 'p2:1'];
+  const stats = ['atk', 'spa', 'atk', 'spa'];
+  const keys = [keyOf(0, 0, 0), keyOf(1, 0, 0), keyOf(0, 1, 0)];
+  const speeds = Array.from({ length: SPAN }, (_, v) => v);
+  const orders = [{ fast: ids[0], slow: ids[2], tf: speeds, ts: speeds }];
+  // The flat stats each one's links and rule read; the others stay at 0.
+  const read = ids.map((id, i) => FLAT.filter(s => s === stats[i] || (s === 'spe' && i % 2 === 0)));
+  let seed = 7;
+  const draw = n => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+  // A tie between each one's key and its attacking stat closes the cycle:
+  // without one, a key and a flat stat are independent and pairs suffice.
+  let ties;
+  const fresh = () => new Map(ids.map((id, i) => {
+    const kn = freshKnowledge({}, false);
+    kn.keys.fill(0);
+    for (const k of keys) kn.keys[k] = 1;
+    for (const s of FLAT) { kn.dom[s].fill(0); kn.dom[s].fill(1, 0, read[i].includes(s) ? 3 : 1); }
+    kn.ties = { [stats[i]]: ties[i].slice() };
+    return [id, kn];
+  }));
+  const spreadsOf = kn => keys.flatMap(k => aliveOf(kn.dom.atk).flatMap(atk => aliveOf(kn.dom.spa).flatMap(spa =>
+    aliveOf(kn.dom.spe).map(spe => ({ hp: KEY_HP[k], def: KEY_DEF[k], spd: KEY_SPD[k], atk, spa, spe })))))
+    .filter(e => containsSpread(kn, e));
+  const name = e => FLAT.map(s => e[s]).join(',') + '/' + keyOf(e.hp, e.def, e.spd);
+  let beyondPairs = 0;
+  for (let round = 0; round < 60; round++) {
+    const joints = ids.map((id, i) => ({ attacker: id, defender: ids[(i + 1) % 4], stat: stats[i],
+      // Each row leaves out at least one of the three values, so every link binds.
+      rows: keys.map(k => [k, 1 + draw(6), 0]) }));
+    const index = indexJoints(joints);
+    ties = ids.map(() => {
+      const tie = newTie();
+      for (const k of keys) tie[2 * k] = 1 + draw(7);
+      return tie;
+    });
+    const before = fresh();
+    const all = ids.map(id => spreadsOf(before.get(id)));
+    const supported = ids.map(() => new Set());
+    const team = new Map();
+    const holds = s => linksAllow(index, team) && orders.every(o => !team.has(o.fast) || !team.has(o.slow) || team.get(o.fast).spe >= team.get(o.slow).spe);
+    const visit = i => {
+      if (i === ids.length) { ids.forEach((id, j) => supported[j].add(name(team.get(id)))); return; }
+      for (const e of all[i]) { team.set(ids[i], e); if (holds()) visit(i + 1); team.delete(ids[i]); }
+    };
+    visit(0);
+    const projected = fresh();
+    projectComponents(projected, joints, orders);
+    const paired = fresh();
+    applyJoints(paired, index, orders);
+    ids.forEach((id, i) => {
+      // What keys, per-key ties and pair ties can hold of the supported set.
+      const kept = all[i].filter(e => supported[i].has(name(e)));
+      const has = (e, fields) => kept.some(x => keyOf(x.hp, x.def, x.spd) === keyOf(e.hp, e.def, e.spd) && fields.every(s => x[s] === e[s]));
+      const pairOk = (e) => {
+        for (let x = 0; x < read[i].length; x++) for (let y = x + 1; y < read[i].length; y++) {
+          const [s, t] = [read[i][x], read[i][y]];
+          if (!kept.some(k => k[s] === e[s] && k[t] === e[t])) return false;
+        }
+        return true;
+      };
+      for (const e of all[i]) {
+        const representable = !kept.length ? false : has(e, []) && read[i].every(s => has(e, [s])) && pairOk(e);
+        const inSupport = supported[i].has(name(e));
+        const after = containsSpread(projected.get(id), e);
+        assert.ok(!inSupport || after, `component projection removed a supported spread ${id} ${name(e)}`);
+        if (kept.length) assert.equal(after, representable, `component projection ${id} ${name(e)} round ${round}`);
+        if (inSupport) assert.ok(containsSpread(paired.get(id), e));
+        if (!after && containsSpread(paired.get(id), e)) beyondPairs++;
+      }
+    });
+  }
+  assert.ok(beyondPairs > 0, 'no random cycle needed more than pairs');
+  console.log(`PASS: component projections keep exactly what whole teams allow (${beyondPairs} spreads beyond pairs and stars).`);
 }
 
 // A hit on a known Pokemon can read two of the attacker's fields together

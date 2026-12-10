@@ -2564,3 +2564,704 @@ export function sampleSpreads(kn, n, seed = 1) {
   }
   return out;
 }
+
+// ------------------------------------------------------------ components
+
+// A linked component of Pokémon, projected exactly: each Pokémon keeps the
+// spreads some whole assignment of the component meets every link and Speed
+// rule with. Pairs, stars and the shared attack read at most three Pokémon;
+// a cycle of four or more is read only here. A Pokémon's values are its
+// classes: spreads every link and rule beside it reads alike. Each link, and
+// each pair's Speed rules together, is a factor reading a class through a
+// small signature. The search tries one class per distinct signature toward
+// the Pokémon still open, splits what is left into connected parts, and keeps
+// what each part proved under the signatures that cross into it. A class it
+// never reached is kept, so running out of work removes nothing.
+const MAX_COMPONENT_WORK = 200_000_000;
+const MAX_COMPONENT_CLASSES = 2_000_000; // per Pokémon
+const MAX_COMPONENT_FLAT = 60_000_000; // per Pokémon
+const MAX_COMPONENT_MEMO = 1_000_000;
+const MAX_COMPONENT_CACHE = 64_000_000; // bytes of allowed-signature masks
+const MAX_COMPONENT_INDEX = 128_000_000; // bytes of sorted class indexes
+const SPAN3 = SPAN * SPAN * SPAN;
+const componentCapped = Symbol('component projection work');
+const keyProjections = { hp: KEY_HP, def: KEY_DEF, spd: KEY_SPD };
+const keyedNames = ['hp', 'def', 'spd'];
+const packFlat = (a, b, c) => (a * SPAN + b) * SPAN + c;
+
+function componentFlatLists(kn, key, values) {
+  return FLAT.map((s, i) => kn.ties?.[s] ? values[i].filter(v => bit(kn.ties[s], v, 2 * key)) : values[i]);
+}
+
+function visitComponentFlats(kn, lists, room, apply) {
+  const ab = kn.ties?.[pairNames[0]], ac = kn.ties?.[pairNames[1]], bc = kn.ties?.[pairNames[2]];
+  for (const a of lists[0]) {
+    if (a > room) break;
+    for (const b of lists[1]) {
+      if (a + b > room) break;
+      if (ab && !ab[a * SPAN + b]) continue;
+      for (const c of lists[2]) {
+        if (a + b + c > room) break;
+        if (kn.spent && a + b + c !== room) continue;
+        if ((ac && !ac[a * SPAN + c]) || (bc && !bc[b * SPAN + c])) continue;
+        apply(a, b, c);
+      }
+    }
+  }
+}
+
+function componentLinkFields(link, id, read) {
+  if (link.attacker === id) {
+    read.add(link.stat);
+    for (const [other] of link.minimumTotals || []) read.add(other);
+    for (const { a, b } of link.pairRows || []) { read.add(a); read.add(b); }
+    for (const { other, otherOnDefender } of link.crossRows || []) if (other >= 0 && !otherOnDefender) read.add(fields[other]);
+  }
+  if (link.defender === id) {
+    for (const { target, other, otherOnDefender } of link.crossRows || []) {
+      read.add(fields[target]);
+      if (other >= 0 && otherOnDefender) read.add(fields[other]);
+    }
+  }
+}
+
+// How the links and rules beside `id` read one of its keys and flat values.
+function componentSignatures(id, links, rules) {
+  const read = new Set(rules.length ? ['spe'] : []);
+  for (const link of links) componentLinkFields(link, id, read);
+  const flatRead = FLAT.map(s => read.has(s));
+  const keyedRead = keyedNames.filter(s => read.has(s));
+  const incoming = links.filter(link => link.defender === id);
+  const ids = new WeakMap();
+  let next = 1;
+  const objectID = obj => {
+    if (!obj) return 0;
+    let v = ids.get(obj);
+    if (v === undefined) ids.set(obj, v = next++);
+    return v;
+  };
+  const keyCode = key => {
+    const parts = keyedRead.map(s => keyProjections[s][key]);
+    for (const j of incoming) {
+      const row = j.byKey.get(key);
+      parts.push(objectID(row));
+      // A missing unary row leaves the whole link open.
+      if (!row) continue;
+      for (const [, totals] of j.minimumTotals || []) parts.push(totals.get(key) || 0);
+      for (const { byKey } of j.pairRows || []) parts.push(objectID(byKey.get(key)));
+      for (const { byKey } of j.crossRows || []) parts.push(objectID(byKey.get(key)));
+    }
+    return parts.join('/');
+  };
+  const flatCode = (a, b, c) => packFlat(flatRead[0] ? a : 0, flatRead[1] ? b : 0, flatRead[2] ? c : 0);
+  return { keyCode, flatCode, flatRead };
+}
+
+// The values each field of `kn` can still take.
+function componentValues(kn) {
+  const values = Object.fromEntries(FLAT.map(s => [s, aliveOf(kn.dom[s])]));
+  for (const [s, dim] of Object.entries(keyProjections)) {
+    const alive = new Uint8Array(SPAN);
+    for (let k = 0; k < KEYS; k++) if (kn.keys[k]) alive[dim[k]] = 1;
+    values[s] = aliveOf(alive);
+  }
+  return values;
+}
+
+// A link without the rows no live value of its attacker can fail.
+function componentLink(j, knowledge, values) {
+  const mine = values.get(j.attacker);
+  const D = knowledge.get(j.defender);
+  const mask = Object.fromEntries(fields.map(s => [s, tieWords(mine[s])]));
+  const byKey = new Map();
+  const minimumTotals = (j.minimumTotals || []).map(([other]) => [other, new Map()]);
+  const pairRows = (j.pairRows || []).map(({ a, b }) => ({ a, b, byKey: new Map() }));
+  const crossRows = (j.crossRows || []).map(({ byKey: rows, ...rest }) => ({ ...rest, byKey: new Map() }));
+  const unary = new Map();
+  const pairCache = new Map();
+  const narrowPair = (source, a, b) => {
+    const table = new Uint32Array(SPAN * 2);
+    let restricts = false;
+    const [lo, hi] = mask[b];
+    for (const v of mine[a]) {
+      const x = (source[2 * v] & lo) >>> 0, y = source[2 * v + 1] & hi;
+      table[2 * v] = x;
+      table[2 * v + 1] = y;
+      if (x !== lo || y !== hi) restricts = true;
+    }
+    if (!restricts) return null;
+    const code = `${a}|${b}|${table.join(',')}`;
+    if (!pairCache.has(code)) pairCache.set(code, table);
+    return pairCache.get(code);
+  };
+  const [lo, hi] = mask[j.stat];
+  for (const [k, row] of j.byKey) {
+    if (!D.keys[k]) continue;
+    const x = (row[0] & lo) >>> 0, y = row[1] & hi;
+    let restricts = x !== lo || y !== hi;
+    for (const [i, [other, totals]] of (j.minimumTotals || []).entries()) {
+      const v = totals.get(k);
+      if (v > mine[j.stat][0] + mine[other][0]) { minimumTotals[i][1].set(k, v); restricts = true; }
+    }
+    for (const [i, { a, b, byKey: rows }] of (j.pairRows || []).entries()) {
+      const source = rows.get(k);
+      const table = source && narrowPair(source, a, b);
+      if (table) { pairRows[i].byKey.set(k, table); restricts = true; }
+    }
+    for (const [i, { byKey: rows }] of (j.crossRows || []).entries()) {
+      if (rows.has(k)) { crossRows[i].byKey.set(k, rows.get(k)); restricts = true; }
+    }
+    if (!restricts) continue;
+    const id = x + y * 2 ** 32;
+    if (!unary.has(id)) unary.set(id, [x, y]);
+    byKey.set(k, unary.get(id));
+  }
+  return {
+    ...j, byKey, minimumTotals: minimumTotals.filter(([, m]) => m.size),
+    pairRows: pairRows.filter(p => p.byKey.size), crossRows: crossRows.filter(p => p.byKey.size),
+  };
+}
+
+// The Speed rules between two Pokémon, read for their natures, without those
+// every live pair of Speeds meets.
+function componentRules(a, b, A, B, orders, values) {
+  const rules = speedRules(a, A, B, orders);
+  const aSpe = values.get(a).spe, bSpe = values.get(b).spe;
+  return rules.filter(({ forward, f, s, strict }) => {
+    const fast = forward ? aSpe : bSpe, slow = forward ? bSpe : aSpe;
+    const min = Math.min(...fast.map(v => f[v])), max = Math.max(...slow.map(v => s[v]));
+    return strict ? !(min > max) : !(min >= max);
+  }).map(rule => ({ ...rule, fast: rule.forward ? a : b, slow: rule.forward ? b : a }));
+}
+
+const rulesAllow = (rules, view) => rules.every(({ fast, slow, f, s, strict }) => {
+  const x = f[view.get(fast).spe];
+  const y = s[view.get(slow).spe];
+  return strict ? x > y : x >= y;
+});
+
+// A Pokémon's classes: a key's signature and a flat code, with the keys and
+// flat values each stands for counted by the groups that build it.
+function componentDomain(kn, id, links, rules, work) {
+  const { keyCode, flatCode } = componentSignatures(id, links, rules);
+  const values = FLAT.map(s => aliveOf(kn.dom[s]));
+  const sigs = new Map(), profiles = new Map(), groups = new Map();
+  const tieStats = FLAT.filter(s => kn.ties?.[s]);
+  for (let key = 0; key < KEYS; key++) {
+    if (!kn.keys[key]) continue;
+    const room = BUDGET - KEY_SUM[key];
+    if (room < 0) continue;
+    if (--work.left < 0) throw componentCapped;
+    const signature = keyCode(key);
+    if (!sigs.has(signature)) sigs.set(signature, sigs.size);
+    const sig = sigs.get(signature);
+    const local = room + '/' + tieStats.map(s => kn.ties[s][2 * key] + '/' + kn.ties[s][2 * key + 1]).join('/');
+    if (!profiles.has(local)) profiles.set(local, { key, room, bins: null });
+    const code = sig + ':' + local;
+    let group = groups.get(code);
+    if (!group) groups.set(code, group = { index: groups.size, sig, profile: profiles.get(local), key, keys: [] });
+    group.keys.push(key);
+  }
+  const classOf = new Map();
+  const keyRep = [], flatRep = [];
+  let flatWork = 0;
+  for (const group of groups.values()) {
+    const profile = group.profile;
+    if (!profile.bins) {
+      const lists = componentFlatLists(kn, profile.key, values);
+      flatWork += lists[0].length * lists[1].length * lists[2].length;
+      if (flatWork > MAX_COMPONENT_FLAT || (work.left -= lists[0].length * lists[1].length * lists[2].length) < 0) throw componentCapped;
+      profile.bins = new Map();
+      visitComponentFlats(kn, lists, profile.room, (a, b, c) => {
+        const code = flatCode(a, b, c);
+        if (!profile.bins.has(code)) profile.bins.set(code, packFlat(a, b, c));
+      });
+    }
+    if ((work.left -= profile.bins.size) < 0) throw componentCapped;
+    for (const [code, flat] of profile.bins) {
+      const at = group.sig * SPAN3 + code;
+      if (classOf.has(at)) continue;
+      if (keyRep.length >= MAX_COMPONENT_CLASSES) throw componentCapped;
+      classOf.set(at, keyRep.length);
+      // Every key of the signature reads alike: the group's first stands for it.
+      keyRep.push(group.key);
+      flatRep.push(flat);
+    }
+  }
+  return { n: keyRep.length, keyRep: Int32Array.from(keyRep), flatRep: Int32Array.from(flatRep), groups: [...groups.values()], classOf, state: new Int8Array(keyRep.length) };
+}
+
+function componentEvs(dom, i) {
+  const key = dom.keyRep[i], f = dom.flatRep[i];
+  return { hp: KEY_HP[key], atk: Math.floor(f / (SPAN * SPAN)), def: KEY_DEF[key], spa: Math.floor(f / SPAN) % SPAN, spd: KEY_SPD[key], spe: f % SPAN };
+}
+
+function componentSide(dom, id, links, rules) {
+  const f = componentSignatures(id, links, rules);
+  const keyMemo = new Map(), primaries = new Map(), codes = new Map();
+  const sigOf = new Int32Array(dom.n);
+  const rep = [];
+  for (let i = 0; i < dom.n; i++) {
+    const key = dom.keyRep[i];
+    let primary = keyMemo.get(key);
+    if (primary === undefined) {
+      const text = f.keyCode(key);
+      primary = primaries.get(text);
+      if (primary === undefined) primaries.set(text, primary = primaries.size);
+      keyMemo.set(key, primary);
+    }
+    const flat = dom.flatRep[i];
+    const code = primary * SPAN3 + f.flatCode(Math.floor(flat / (SPAN * SPAN)), Math.floor(flat / SPAN) % SPAN, flat % SPAN);
+    let sig = codes.get(code);
+    if (sig === undefined) { codes.set(code, sig = codes.size); rep.push(i); }
+    sigOf[i] = sig;
+  }
+  return { sigOf, count: codes.size, rep: Int32Array.from(rep), offsets: null, order: null };
+}
+
+function indexSide(side) {
+  if (side.offsets) return;
+  const n = side.sigOf.length;
+  const offsets = new Int32Array(side.count + 1);
+  for (let i = 0; i < n; i++) offsets[side.sigOf[i] + 1]++;
+  for (let s = 0; s < side.count; s++) offsets[s + 1] += offsets[s];
+  const fill = offsets.slice(0, side.count);
+  const order = new Int32Array(n);
+  for (let i = 0; i < n; i++) order[fill[side.sigOf[i]]++] = i;
+  side.offsets = offsets;
+  side.order = order;
+}
+
+// Mark each class of the component's Pokémon 1 when some whole assignment
+// uses it and -1 when none can. Throws `componentCapped` when out of work,
+// leaving the classes it decided marked.
+function solveComponent(ids, doms, factors, work) {
+  const n = ids.length;
+  const spend = (k = 1) => { if ((work.left -= k) < 0) throw componentCapped; };
+  const view = new Map();
+  const holds = (factor, ea, eb) => {
+    spend();
+    view.clear();
+    view.set(ids[factor.a], ea);
+    view.set(ids[factor.b], eb);
+    return factor.link ? linksAllow([factor.link], view) : rulesAllow(factor.rules, view);
+  };
+  const adj = Array.from({ length: n }, () => []);
+  const nbr = new Int32Array(n);
+  for (const f of factors) {
+    adj[f.a].push({ f, s: 0, other: f.b });
+    adj[f.b].push({ f, s: 1, other: f.a });
+    nbr[f.a] |= 1 << f.b;
+    nbr[f.b] |= 1 << f.a;
+  }
+  const repEvs = (f, s, sig) => (f.evs[s][sig] ||= componentEvs(doms[s ? f.b : f.a], f.sides[s].rep[sig]));
+  let cacheBytes = 0;
+  // Which of side s's signatures the other side's signature x allows.
+  function allowed(f, s, x) {
+    let got = f.cache[s].get(x);
+    if (got) return got;
+    if (cacheBytes > MAX_COMPONENT_CACHE) {
+      for (const g of factors) { g.cache[0].clear(); g.cache[1].clear(); }
+      cacheBytes = 0;
+    }
+    const side = f.sides[s];
+    indexSide(side);
+    const bits = new Uint8Array(side.count);
+    let classes = 0;
+    const ex = repEvs(f, 1 - s, x);
+    for (let y = 0; y < side.count; y++) {
+      const ey = repEvs(f, s, y);
+      if (s ? holds(f, ex, ey) : holds(f, ey, ex)) { bits[y] = 1; classes += side.offsets[y + 1] - side.offsets[y]; }
+    }
+    got = { bits, classes };
+    f.cache[s].set(x, got);
+    cacheBytes += side.count + 64;
+    return got;
+  }
+  const assign = new Int32Array(n).fill(-1);
+  const partsMemo = new Map();
+  function partsOf(U) {
+    let got = partsMemo.get(U);
+    if (got) return got;
+    got = [];
+    let left = U;
+    while (left) {
+      let comp = left & -left, frontier = comp;
+      while (frontier) {
+        const i = 31 - Math.clz32(frontier & -frontier);
+        frontier &= frontier - 1;
+        const add = nbr[i] & U & ~comp;
+        comp |= add;
+        frontier |= add;
+      }
+      got.push(comp);
+      left &= ~comp;
+    }
+    partsMemo.set(U, got);
+    return got;
+  }
+  const infos = new Map();
+  function infoOf(C) {
+    let got = infos.get(C);
+    if (got) return got;
+    const members = [];
+    for (let i = 0; i < n; i++) if (C & (1 << i)) members.push(i);
+    const boundary = [];
+    factors.forEach((f, k) => {
+      const inA = !!(C & (1 << f.a)), inB = !!(C & (1 << f.b));
+      if (inA !== inB) boundary.push([k, inA ? 1 : 0]);
+    });
+    const touching = members.filter(i => nbr[i] & ~C);
+    const pool = touching.length ? touching : members;
+    const degree = i => adj[i].filter(({ other }) => C & (1 << other)).length;
+    let choice = pool[0];
+    for (const i of pool) {
+      const di = degree(i), dc = degree(choice);
+      if (di > dc || (di === dc && doms[i].n < doms[choice].n)) choice = i;
+    }
+    got = { members, boundary, choice };
+    infos.set(C, got);
+    return got;
+  }
+  const memo = new Map();
+  // A part's answer depends on the rest only through the signatures of the
+  // assigned ends of the factors crossing into it.
+  function memoKey(C, info) {
+    let key = String(C);
+    for (const [k, inA] of info.boundary) {
+      const f = factors[k];
+      key += ',' + f.sides[inA].sigOf[assign[inA ? f.b : f.a]];
+    }
+    return key;
+  }
+  const indexes = new Map();
+  let indexBytes = 0;
+  // Y's classes sorted by their signatures toward open partners, then toward
+  // assigned ones. skip[l][p] is the first position after p whose open
+  // signatures or first l + 1 assigned ones differ.
+  function patternIndex(Y, fixed, open) {
+    const code = Y + ':' + fixed.map(x => x.k).join(',');
+    let got = indexes.get(code);
+    if (got) return got;
+    const N = doms[Y].n;
+    if (indexBytes > MAX_COMPONENT_INDEX) { indexes.clear(); indexBytes = 0; }
+    spend(N * (2 + fixed.length));
+    const openId = new Int32Array(N);
+    const seen = new Map();
+    for (let c = 0; c < N; c++) {
+      const v = open.map(x => x.side.sigOf[c]).join(',');
+      let id = seen.get(v);
+      if (id === undefined) seen.set(v, id = seen.size);
+      openId[c] = id;
+    }
+    const groups = seen.size;
+    let order = new Int32Array(N);
+    for (let c = 0; c < N; c++) order[c] = c;
+    let spare = new Int32Array(N);
+    const sortBy = (column, size) => {
+      const counts = new Int32Array(size + 1);
+      for (let p = 0; p < N; p++) counts[column(order[p]) + 1]++;
+      for (let v = 0; v < size; v++) counts[v + 1] += counts[v];
+      for (let p = 0; p < N; p++) { const c = order[p]; spare[counts[column(c)]++] = c; }
+      [order, spare] = [spare, order];
+    };
+    for (let l = fixed.length - 1; l >= 0; l--) { const sig = fixed[l].side.sigOf; sortBy(c => sig[c], fixed[l].side.count); }
+    sortBy(c => openId[c], groups);
+    const starts = [];
+    for (let p = 0; p < N; p++) if (!p || openId[order[p]] !== openId[order[p - 1]]) starts.push(p);
+    starts.push(N);
+    const skip = fixed.map(() => new Int32Array(N));
+    for (let p = N - 1; p >= 0; p--) {
+      let same = p + 1 < N && openId[order[p]] === openId[order[p + 1]];
+      for (let l = 0; l < fixed.length; l++) {
+        const sig = fixed[l].side.sigOf;
+        same = same && sig[order[p]] === sig[order[p + 1]];
+        skip[l][p] = same ? skip[l][p + 1] : p + 1;
+      }
+    }
+    got = { order, starts: Int32Array.from(starts), skip };
+    indexes.set(code, got);
+    indexBytes += 4 * N * (2 + fixed.length);
+    return got;
+  }
+  // One class of Y per distinct signature toward its open partners among
+  // those every assigned partner allows.
+  function* candidates(Y) {
+    const fixed = [], open = [];
+    adj[Y].forEach(({ f, s, other }, k) => {
+      const x = { k, f, s, other, side: f.sides[s] };
+      (assign[other] >= 0 ? fixed : open).push(x);
+    });
+    fixed.sort((x, y) => y.side.count - x.side.count || x.k - y.k);
+    const masks = [];
+    for (const x of fixed) {
+      const a = allowed(x.f, x.s, x.f.sides[1 - x.s].sigOf[assign[x.other]]);
+      if (!a.classes) return;
+      masks.push(a);
+    }
+    let driver = -1;
+    masks.forEach((a, l) => { if (driver < 0 || a.classes < masks[driver].classes) driver = l; });
+    let openCount = 1;
+    for (const x of open) openCount = Math.min(openCount * x.side.count, doms[Y].n);
+    if (!fixed.length || masks[driver].classes <= 8 * openCount) {
+      const seen = new Set();
+      const fresh = c => {
+        for (let l = 0; l < fixed.length; l++) if (l !== driver && !masks[l].bits[fixed[l].side.sigOf[c]]) return false;
+        const code = open.map(x => x.side.sigOf[c]).join(',');
+        if (seen.has(code)) return false;
+        seen.add(code);
+        return true;
+      };
+      if (driver >= 0) {
+        const { offsets, order } = fixed[driver].side, bits = masks[driver].bits;
+        for (let y = 0; y < bits.length; y++) {
+          if (!bits[y]) continue;
+          for (let p = offsets[y]; p < offsets[y + 1]; p++) {
+            spend();
+            if (fresh(order[p])) yield order[p];
+          }
+        }
+      } else {
+        for (let c = 0; c < doms[Y].n; c++) {
+          spend();
+          if (fresh(c)) yield c;
+        }
+      }
+      return;
+    }
+    const { order, starts, skip } = patternIndex(Y, fixed, open);
+    const sigs = fixed.map(x => x.side.sigOf);
+    for (let g = 0; g + 1 < starts.length; g++) {
+      for (let p = starts[g], end = starts[g + 1]; p < end;) {
+        spend();
+        const c = order[p];
+        let l = 0;
+        while (l < fixed.length && masks[l].bits[sigs[l][c]]) l++;
+        if (l === fixed.length) { yield c; break; }
+        p = skip[l][p];
+      }
+    }
+  }
+  function solveSet(U) {
+    const done = [];
+    for (const C of partsOf(U)) {
+      if (!solvePart(C)) {
+        for (const D of done) for (const i of infos.get(D).members) assign[i] = -1;
+        return false;
+      }
+      done.push(C);
+    }
+    return true;
+  }
+  function solvePart(C) {
+    spend();
+    const info = infoOf(C);
+    const key = memoKey(C, info);
+    const hit = memo.get(key);
+    if (hit !== undefined) {
+      if (!hit) return false;
+      info.members.forEach((i, k) => { assign[i] = hit[k]; });
+      return true;
+    }
+    const Y = info.choice, rest = C & ~(1 << Y);
+    let ok = false;
+    for (const c of candidates(Y)) {
+      assign[Y] = c;
+      if (!rest || solveSet(rest)) { ok = true; break; }
+    }
+    if (memo.size >= MAX_COMPONENT_MEMO) memo.clear();
+    if (ok) memo.set(key, Int32Array.from(info.members, i => assign[i]));
+    else { assign[Y] = -1; memo.set(key, false); }
+    return ok;
+  }
+  const kept = [];
+  const record = () => {
+    const solution = Int32Array.from(assign);
+    for (let i = 0; i < n; i++) doms[i].state[solution[i]] = 1;
+    kept.unshift(solution);
+    if (kept.length > 8) kept.pop();
+  };
+  const fits = (i, u, solution) => adj[i].every(({ f, s, other }) =>
+    allowed(f, s, f.sides[1 - s].sigOf[solution[other]]).bits[f.sides[s].sigOf[u]]);
+  // Keep a found assignment, set i to u, and solve again only the Pokémon
+  // that then conflict, then their partners too. Failing proves nothing.
+  function repair(i, u, solution) {
+    let U = 0;
+    for (const { f, s, other } of adj[i]) {
+      if (!allowed(f, s, f.sides[1 - s].sigOf[solution[other]]).bits[f.sides[s].sigOf[u]]) U |= 1 << other;
+    }
+    for (let r = 0; r < 2 && U; r++) {
+      assign.set(solution);
+      assign[i] = u;
+      for (let j = 0; j < n; j++) if (U & (1 << j)) assign[j] = -1;
+      if (solveSet(U)) return true;
+      let grown = U;
+      for (let j = 0; j < n; j++) if (U & (1 << j)) grown |= nbr[j];
+      grown &= ~(1 << i);
+      if (grown === U) break;
+      U = grown;
+    }
+    return false;
+  }
+  const all = 2 ** n - 1;
+  assign.fill(-1);
+  if (!solveSet(all)) return false;
+  record();
+  for (let i = 0; i < n; i++) {
+    const dom = doms[i];
+    for (let u = 0; u < dom.n; u++) {
+      if (dom.state[u]) continue;
+      const at = kept.findIndex(solution => fits(i, u, solution));
+      if (at >= 0) {
+        if (at) kept.unshift(kept.splice(at, 1)[0]);
+        dom.state[u] = 1;
+        continue;
+      }
+      if (kept.length && repair(i, u, kept[0])) { record(); continue; }
+      assign.fill(-1);
+      assign[i] = u;
+      if (solveSet(all & ~(1 << i))) record();
+      else dom.state[u] = -1;
+    }
+  }
+  return true;
+}
+
+// Narrow kn to the classes not proved impossible, as far as its keys, flat
+// domains, per-key ties and flat pair ties can say.
+function keepComponentClasses(kn, dom, flatRead) {
+  if (!dom.state.includes(-1)) return false;
+  const keys = [];
+  const flat = Object.fromEntries(FLAT.map((s, i) => [s, flatRead[i] ? new Uint8Array(SPAN) : kn.dom[s]]));
+  const ties = {};
+  FLAT.forEach((s, i) => { if (flatRead[i]) ties[s] = newTie(); });
+  const pairs = flatPairs.map(([x, y]) => flatRead[x] && flatRead[y] ? new Uint8Array(SPAN * SPAN) : null);
+  const digits = code => [Math.floor(code / (SPAN * SPAN)), Math.floor(code / SPAN) % SPAN, code % SPAN];
+  for (const group of dom.groups) {
+    const words = FLAT.map(() => [0, 0]);
+    let any = false;
+    for (const [code] of group.profile.bins) {
+      if (dom.state[dom.classOf.get(group.sig * SPAN3 + code)] === -1) continue;
+      any = true;
+      const v = digits(code);
+      FLAT.forEach((s, i) => {
+        if (!flatRead[i]) return;
+        flat[s][v[i]] = 1;
+        if (v[i] < 32) words[i][0] |= 1 << v[i];
+        else words[i][1] = 1;
+      });
+      pairs.forEach((m, p) => { if (m) m[v[flatPairs[p][0]] * SPAN + v[flatPairs[p][1]]] = 1; });
+    }
+    if (!any) continue;
+    for (const key of group.keys) {
+      keys.push(key);
+      FLAT.forEach((s, i) => {
+        if (!flatRead[i]) return;
+        ties[s][2 * key] = words[i][0] >>> 0;
+        ties[s][2 * key + 1] = words[i][1];
+      });
+    }
+  }
+  pairs.forEach((m, p) => { if (m) ties[pairNames[p]] = m; });
+  return intersectKnowledge(kn, keys, flat, ties);
+}
+
+/**
+ * Project each linked component exactly and keep, of every Pokémon in it,
+ * the spreads some whole assignment of the component allows. A Pokémon with
+ * natures still open takes no part; neither do its links. Returns the ids it
+ * narrowed.
+ */
+export function projectComponents(knowledge, joints, orders) {
+  const moved = new Set();
+  const usable = id => {
+    const kn = knowledge.get(id);
+    return kn && !kn.natures && kn.keys.includes(1) && FLAT.every(s => kn.dom[s].includes(1));
+  };
+  const index = indexJoints(joints).filter(j => j.attacker !== j.defender && usable(j.attacker) && usable(j.defender));
+  if (!index.length) return moved;
+  const values = new Map([...knowledge.keys()].filter(usable).map(id => [id, componentValues(knowledge.get(id))]));
+  const links = index.map(j => componentLink(j, knowledge, values)).filter(j => j.byKey.size);
+  const edges = new Map();
+  const edgeOf = (a, b) => {
+    const [x, y] = a < b ? [a, b] : [b, a];
+    const key = `${x}|${y}`;
+    if (!edges.has(key)) edges.set(key, { a: x, b: y, links: [], rules: [] });
+    return edges.get(key);
+  };
+  for (const j of links) edgeOf(j.attacker, j.defender).links.push(j);
+  const neighbors = speedNeighbors(orders);
+  for (const [a, partners] of neighbors) {
+    if (!values.has(a)) continue;
+    for (const [b, rules] of partners) {
+      if (a >= b || !values.has(b)) continue;
+      const kept = componentRules(a, b, knowledge.get(a), knowledge.get(b), rules, values);
+      if (kept.length) edgeOf(a, b).rules.push(...kept);
+    }
+  }
+  const byNode = new Map();
+  for (const edge of edges.values()) {
+    for (const id of [edge.a, edge.b]) {
+      if (!byNode.has(id)) byNode.set(id, []);
+      byNode.get(id).push(edge);
+    }
+  }
+  const seen = new Set();
+  let capped = 0;
+  for (const seed of byNode.keys()) {
+    if (seen.has(seed)) continue;
+    const ids = [seed];
+    seen.add(seed);
+    for (let i = 0; i < ids.length; i++) {
+      for (const edge of byNode.get(ids[i])) {
+        for (const id of [edge.a, edge.b]) if (!seen.has(id)) { seen.add(id); ids.push(id); }
+      }
+    }
+    // Pairs and trees are the pair and star projections'.
+    const own = [...new Set(ids.flatMap(id => byNode.get(id)))];
+    if (ids.length < 3 || ids.length > 30 || own.length < ids.length) continue;
+    const at = new Map(ids.map((id, i) => [id, i]));
+    const work = { left: MAX_COMPONENT_WORK };
+    let doms = null;
+    try {
+      doms = ids.map(id => {
+        const mine = byNode.get(id);
+        return componentDomain(knowledge.get(id), id, mine.flatMap(e => e.links), mine.flatMap(e => e.rules), work);
+      });
+      const factors = [];
+      for (const edge of own) {
+        const a = at.get(edge.a), b = at.get(edge.b);
+        const parts = [...edge.links.map(link => ({ link, rules: [] })), ...(edge.rules.length ? [{ link: null, rules: edge.rules }] : [])];
+        for (const part of parts) {
+          const plinks = part.link ? [part.link] : [];
+          factors.push({
+            a, b, ...part,
+            sides: [componentSide(doms[a], edge.a, plinks, part.rules), componentSide(doms[b], edge.b, plinks, part.rules)],
+            cache: [new Map(), new Map()], evs: [[], []],
+          });
+        }
+      }
+      if (!solveComponent(ids, doms, factors, work)) {
+        // The links admit no team: nothing here can be trusted to cut.
+        count('component projection empty');
+        doms = null;
+      } else count('component projections completed');
+    } catch (error) {
+      if (error !== componentCapped) throw error;
+      capped++;
+    } finally {
+      count('component projection work', MAX_COMPONENT_WORK - Math.max(0, work.left));
+    }
+    // A class is removed only once a whole search proved it impossible; one
+    // the work never reached stays.
+    if (doms) ids.forEach((id, i) => {
+      const kn = knowledge.get(id);
+      if (kn.known || !doms[i]) return;
+      const mine = byNode.get(id);
+      const read = componentSignatures(id, mine.flatMap(e => e.links), mine.flatMap(e => e.rules)).flatRead;
+      if (keepComponentClasses(kn, doms[i], read)) { tighten(kn); moved.add(id); }
+    });
+  }
+  if (capped) count('component projection capped', capped);
+  return moved;
+}

@@ -150,6 +150,12 @@ the whole support keeps and the key's room fits, they become a keyed pair tie: a
 held under `KEYED` in a ties object, so code that copies ties by name drops it and keeps more.
 Scans only those ties need spend work of their own, and stop the ties, not the search.
 
+At the end of a complete inference, that projection, an exact projection of each linked component
+of three or more Pokémon that holds a cycle (`projectComponents`), and the joint settle alternate
+until none moves. The component projection searches whole assignments of classes of spreads its
+links and Speed rules read alike, with counted work, and removes only classes a finished search
+proved impossible: as far as keys, per-key ties and pair ties can say.
+
 The fuzz audit retries unresolved kept sets with the recorded choices. The rebuilt input log
 counts as a witness only when it reproduces the observed view in a fresh simulator.
 The oracle checks the immutable lines after a mutable log entry under both possible offsets
