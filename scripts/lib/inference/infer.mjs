@@ -4792,9 +4792,18 @@ export async function inferSpreads(options) {
   try {
     res = await inferOnce(options);
     if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
-      const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
+      // A shared attack cut can leave a pair or star without the partner that
+      // supported it, and what that removes can open the next shared attack.
+      const changed = new Set();
+      for (let round = 0; round < 4; round++) {
+        const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
+        for (const id of moved) changed.add(id);
+        if (!moved.size || !settleJointSupport(res.knowledge, res.joints, res.orders)) break;
+        count('shared attack settles');
+        for (const p of res.pokemon) if (!p.known) changed.add(p.id);
+      }
       for (const p of res.pokemon) {
-        if (moved.has(p.id)) Object.assign(p, summarise(res.knowledge.get(p.id)));
+        if (changed.has(p.id)) Object.assign(p, summarise(res.knowledge.get(p.id)));
       }
     }
   } finally { inferring--; }
