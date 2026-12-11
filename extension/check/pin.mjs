@@ -96,7 +96,7 @@ async function checkIllusion() {
   assert.equal(spectator.stop, 'complete');
   assert.deepEqual(spectator.sets[1].map(set => set.item), ['Air Balloon', '', 'Air Balloon', '', '', '']);
   assert.deepEqual(spectator.pokemon.map(p => p.spreads), Array(12).fill(2869926885));
-  assert.equal(spectator.work.events, 10385);
+  assert.equal(spectator.work.events, 10457);
   await checkLegacyCertification(spectator, spectatorOptions);
   console.log('  [PASS] a no-sheet spectator replay preserves the base equipment, spread counts, work and certification');
 }
