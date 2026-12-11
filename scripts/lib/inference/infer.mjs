@@ -596,6 +596,9 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   const effectObj = isAbility ? dex.abilities.get(patch.ability) : dex.items.get(patch.item);
   const allyQueries = [];
   let acted = false;
+  // The events the change acted on: two changes that print the same log can
+  // still read the evidence otherwise (a damage modifier and an accuracy one).
+  const actedOn = new Set();
   let calledRelevant = false;
   let patchedTeam = null;
 
@@ -638,6 +641,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
             if (typeof h.callback !== 'function') {
               acted = true;
               calledRelevant = true;
+              actedOn.add(evName);
               continue;
             }
             const origCb = h.callback;
@@ -650,14 +654,12 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               ourDepth++;
               let ret;
               try { ret = origCb.apply(this, callArgs); } finally { ourDepth--; }
-              if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore) {
+              if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore
+                || (ret !== undefined && (typeof ret === 'boolean' || ret === null || !callArgs.length || ret !== callArgs[0]))
+                || (trapBefore !== null && `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` !== trapBefore)
+                || snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
                 acted = true;
-              } else if (ret !== undefined && (typeof ret === 'boolean' || ret === null || !callArgs.length || ret !== callArgs[0])) {
-                acted = true;
-              } else if (trapBefore !== null && `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` !== trapBefore) {
-                acted = true;
-              } else if (snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
-                acted = true;
+                actedOn.add(evName);
               }
               return ret;
             };
@@ -683,6 +685,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
             || ret !== expectedRet
             || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
             acted = true;
+            actedOn.add(eventid);
           }
           return ret;
         };
@@ -700,6 +703,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               if (p === mon && isAbility && ids.includes(effectObj.id)) {
                 acted = true;
                 calledRelevant = true;
+                actedOn.add('hasAbility');
               } else if (p !== mon && isAbility) {
                 for (const qid of ids) allyQueries.push({ allyIndex: idx, abilityId: qid });
               }
@@ -712,6 +716,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               const ids = Array.isArray(item) ? item.map(toID) : [toID(item)];
               if (ourDepth === 0 && ids.includes(effectObj.id)) {
                 acted = true;
+                actedOn.add('hasItem');
               }
               return origHasItem.call(this, item);
             };
@@ -724,6 +729,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               this.item = saved;
               if (withItem !== withoutItem) {
                 acted = true;
+                actedOn.add('isGrounded');
               }
               return withItem;
             };
@@ -806,7 +812,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
     const base = await diceOf(baseBuilt);
     return dice.some((d, k) => d.mark.at < lo && base[k] !== diePurpose(d));
   };
-  return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice, shifted };
+  return { acted: acted || calledRelevant, actedOn: [...actedOn].sort().join(','), allyQueries, impossible, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice, shifted };
 }
 
 function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
@@ -1089,10 +1095,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         : null;
       const unjudged = pr => bare && reachedFurther(baseReach, bare)
         && pr.reach.turn === bare.turn && pr.reach.index === bare.index && pr.reach.actual === bare.actual;
-      // Items whose probes print the same log behaved alike on these
-      // choices and dice (every Mega Stone another species holds): the most
-      // used of them is rebuilt with the promising changes, the rest wait
-      // in the fallback.
+      // Items whose probes print the same log, acting on the same events,
+      // behaved alike on these choices and dice (every Mega Stone another
+      // species holds): the most used of them is rebuilt with the promising
+      // changes, the rest wait in the fallback. Dragon Fang and Bright Powder
+      // can print the same log, but one changes a damage calculation the
+      // evidence reads and the other an accuracy check.
       const alike = new Map();
       // An item that did nothing on the probe printed what the held one did,
       // which can still have been what the rebuild could not get past (a
@@ -1105,8 +1113,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const weight = share(bestSets[s][i], 'item', item);
         if (!pr.acted && !pr.impossible && bestSets[s][i].item && (!inert || weight > inert.weight)) inert = { item, weight };
         if (promising(pr)) {
-          if (!alike.has(pr.log)) alike.set(pr.log, []);
-          alike.get(pr.log).push({ item, weight, reach: pr.reach });
+          const same = `${pr.actedOn}\n${pr.log}`;
+          if (!alike.has(same)) alike.set(same, []);
+          alike.get(same).push({ item, weight, reach: pr.reach });
         } else if (reshapes(pr) || unjudged(pr) || (pr.acted && !pr.impossible && await pr.shifted())) {
           reshI.push(item);
           reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
