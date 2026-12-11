@@ -1047,7 +1047,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // says nothing about the change, which joins the fallback too.
     const reshapes = pr => pr.acted && !pr.impossible && (amountOnly(pr.hpReach.expected, pr.hpReach.actual)
       || orderOnly(pr.hpReach.expected, pr.hpReach.actual) || pr.refused);
-    for (const { s, i, key } of fielded) {
+    // A rebuild that proved its sets impossible left some Pokemon no spread.
+    // Changes to those Pokemon go first among changes that reach as far: an
+    // item that reads another of its hits otherwise (Dragon Fang on an earlier
+    // Dragon Energy) can free the stat the stopping hit could not fit.
+    const emptiedIds = new Set(best.stop === 'impossible' ? best.emptiedIds || [] : []);
+    const slots = [...fielded].sort((a, b) => Number(emptiedIds.has(`p${b.s + 1}:${b.i}`)) - Number(emptiedIds.has(`p${a.s + 1}:${a.i}`)));
+    for (const { s, i, key } of slots) {
       const actA = [];
       const reshA = [];
       for (const a of searchAbilities(s, i)) {
@@ -1123,7 +1129,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       reshapedItemsBySlot.set(key, reshI);
     }
     candidates.push(...coupled);
-    for (const { s, i, key } of fielded) {
+    for (const { s, i, key } of slots) {
       const actA = activeAbilsBySlot.get(key) || [];
       const actI = activeItemsBySlot.get(key) || [];
       for (const a of actA) {
@@ -3557,6 +3563,8 @@ async function inferOnce({
   let deepest = null;
   let stalled = 0;
   let stop = null;
+  // The Pokemon a round proved had no spread left under these sets.
+  let emptiedIds = [];
   let lastMark = null;
   const constrainHeld = (kn, id) => {
     const coords = held.get(id);
@@ -3756,6 +3764,7 @@ async function inferOnce({
     if ((pin || sets.some((team, s) => !known?.[s] && team.some(x => x?.boxes)))
       && [...knowledge.values()].some(kn => !kn.known && emptied(kn))) {
       stop = 'impossible';
+      emptiedIds = [...knowledge].filter(([, kn]) => !kn.known && emptied(kn)).map(([id]) => id);
       break;
     }
     for (const [id, hn] of [...heldNature]) {
@@ -4426,6 +4435,7 @@ async function inferOnce({
     warnings,
     lost,
     stop: itemConflict ? 'item-clause' : stop,
+    emptiedIds,
   }, triedReadings);
 
   // Where the search starts decides, more than anything, whether a hard battle
