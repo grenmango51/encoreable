@@ -950,13 +950,13 @@ function checkPriorityStandIns(dex, formatid) {
 
   const whim = sheet('Whimsicott');
   assert.equal(whim.moves[0], 'Beat Up');
-  assert.equal(whim.moves.length, 4);
-  assert.equal(whim.boxes.standIns.length, 4);
+  assert.equal(whim.moves.length, whim.boxes.standIns.length);
+  assert.ok(whim.boxes.standIns.some(move => dex.moves.get(move).priority < 0));
   const boosted = whim.boxes.standIns.filter(move => readPriority('Whimsicott', 'Prankster', move) === 1
     && readPriority('Whimsicott', 'Infiltrator', move) === 0);
   assert.equal(boosted.length, 1);
   const withBeatUp = sheet('Whimsicott', 'Beat Up');
-  assert.equal(withBeatUp.moves.length, 4);
+  assert.equal(withBeatUp.moves.length, whim.moves.length);
   assert.ok(!withBeatUp.boxes.standIns.includes('Beat Up'));
   assert.ok(withBeatUp.boxes.standIns.some(move => readPriority('Whimsicott', 'Prankster', move) === 1));
   // Charm is priority 0 only without Prankster: a Prankster Whimsicott that
@@ -970,9 +970,9 @@ function checkPriorityStandIns(dex, formatid) {
   const shifting = rilla.boxes.standIns.filter(move => readPriority('Rillaboom', 'Overgrow', move) === 0
     && readPriority('Rillaboom', 'Overgrow', move, (battle, pokemon) => { battle.field.terrain = 'grassyterrain'; }) === 1);
   assert.equal(shifting.length, 1);
-  assert.ok(!rilla.moves.includes('Focus Punch'));
+  assert.ok(rilla.moves.includes('Focus Punch'));
   // Grassy Glide shown leaves priority 0 open in Grassy Terrain.
-  assert.deepEqual(sheet('Rillaboom', 'Grassy Glide').boxes.standIns, ['Assurance', 'Endure', 'Fake Out']);
+  assert.deepEqual(sheet('Rillaboom', 'Grassy Glide').boxes.standIns, ['Assurance', 'Endure', 'Fake Out', 'Focus Punch']);
   // A choice Throat Chop refused without naming it was a move Throat Chop
   // refuses: the simulator says which, and one takes a slot unless one is shown.
   const refused = (species, ...used) => setsFromLog([`|poke|p1|${species}, L50`, `|switch|p1a: ${species}|${species}, L50|100/100`,
@@ -1001,17 +1001,22 @@ function checkPriorityStandIns(dex, formatid) {
     '|switch|p1a: Indeedee|Indeedee-F, L50|100/100', '|switch|p2a: Farigiraf|Farigiraf, L50|100/100',
     '|move|p2a: Farigiraf|Imprison|p2a: Farigiraf', `|-start|p2a: Farigiraf|${effect}`,
     `|cant|p1a: Indeedee|${effect}|Trick Room`], 'p2', formatid, { standIn: true }).sets[0];
-  assert.ok(imprisoned('move: Imprison').moves.includes('Trick Room'));
-  assert.ok(!imprisoned('move: Heal Block').moves.includes('Trick Room'));
+  // Read, not a stand-in: every bracket's stand-in can be Trick Room too.
+  const readMoves = set => set.moves.filter(move => !(set.boxes.standIns || []).includes(move));
+  assert.ok(readMoves(imprisoned('move: Imprison')).includes('Trick Room'));
+  assert.ok(!readMoves(imprisoned('move: Heal Block')).includes('Trick Room'));
   console.log('PASS: a move refused by a foe\'s condition that needs the foe to know it is the foe\'s.');
   const talon = sheet('Talonflame');
-  assert.deepEqual(talon.moves, ['Blaze Kick', 'Endure', 'Upper Hand', 'Feint']);
+  assert.deepEqual(talon.moves, ['Blaze Kick', 'Endure', 'Upper Hand', 'Feint', 'Quick Attack', 'Whirlwind']);
   const grim = sheet('Grimmsnarl');
-  assert.deepEqual(grim.moves, ['Assurance', 'Endure', 'Fake Out', 'Sucker Punch']);
+  assert.deepEqual(grim.moves, ['Assurance', 'Endure', 'Fake Out', 'Sucker Punch', 'Focus Punch']);
+  // Two moves shown leave two slots, and a positive bracket does not take
+  // the one below every action: a faster Pokemon knocked out first.
+  assert.ok(sheet('Gardevoir', 'Hyper Voice', 'Psychic').moves.includes('Trick Room'));
   for (const move of sheet('Comfey').boxes.standIns) {
     assert.ok(!['sound', 'heal', 'charge', 'recharge', 'gravity'].some(flag => dex.moves.get(move).flags[flag]));
   }
-  console.log('PASS: a move hook takes a lower bracket\'s slot, and a filtered move stays out.');
+  console.log('PASS: every bracket gets a stand-in, a hook\'s too, and a filtered move stays out.');
 }
 
 // Two spreads can deal the same damage while choosing different categories.

@@ -1375,10 +1375,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     let moves = [...mon.moves, ...extraMoves];
     const fallbackMove = !moves.length ? standInMove(dex, species) : null;
     // A choice that never ran may have been a move the log never showed, of
-    // any priority, including one only a hook gives. Slots left are filled
-    // from the brackets the shown moves do not already cover.
+    // any priority, including one only a hook gives. Every bracket the shown
+    // moves do not already cover gets one: the unseen moves can be any of
+    // them, so the four-move cap would leave some out (an unseen Trick Room
+    // after two positive brackets, and a Pokemon knocked out before it moved).
     const standIns = standIn && moves.length < 4
-      ? standInMoves(dex, species, 4 - moves.length, formatid, moves, mon.refusedBy)
+      ? standInMoves(dex, species, Infinity, formatid, moves, mon.refusedBy)
       : [];
     moves = [...moves, ...standIns];
     // Keep the first nonempty observation as the search's starting guess.
