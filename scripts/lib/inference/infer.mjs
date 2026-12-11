@@ -1032,6 +1032,27 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       && !ruled.get(`${side}:${index}`)?.has(toID(a)))) break;
   }
 
+  // A guess holding an ability a rebuild announced and the replay did not
+  // print steps past it, as the first guess does, rather than being dropped.
+  const pastRuled = teams => cloneTeamsWithBoxes(teams, (s, i, set) => {
+    if (known?.[s] || set?.boxes?.ability !== 'assumed' || !ruled.get(`${s}:${i}`)?.has(toID(set.ability))) return {};
+    const untried = searchAbilities(s, i).filter(a => !ruled.get(`${s}:${i}`).has(toID(a)));
+    return untried.length ? { ability: usage ? rank(set, 'ability', untried)[0] : untried[0] } : {};
+  });
+  const abilitiesOf = teams => teams.map(team => team.map(set => toID(set?.ability)).join('|')).join('||');
+  const rebuildPastRuled = async (cand) => {
+    cand = pastRuled(cand);
+    let tried = await runHypothesis(cand);
+    while (tried.ruledOutAbility && Date.now() < deadline) {
+      const next = pastRuled(cand);
+      if (abilitiesOf(next) === abilitiesOf(cand)) break;
+      cand = next;
+      tried = await runHypothesis(cand);
+    }
+    return { cand, tried };
+  };
+  // Promising changes a step left unbuilt when it stopped early.
+  const skipped = [];
   const climbSteps = 4;
   for (let step = 0; !exhausted && !best.complete && step < climbSteps && Date.now() < deadline; step++) {
     const baseLines = battleLines(best.built.rawLog || []);
@@ -1163,23 +1184,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     candidates.sort((x, y) => (reachedFurther(x.reach, y.reach) ? -1 : reachedFurther(y.reach, x.reach) ? 1 : 0));
     let nextBest = null;
     let nextSets = null;
-    // A guess holding an ability a rebuild announced and the replay did not
-    // print steps past it, as the first guess does, rather than being dropped.
-    const pastRuled = teams => cloneTeamsWithBoxes(teams, (s, i, set) => {
-      if (known?.[s] || set?.boxes?.ability !== 'assumed' || !ruled.get(`${s}:${i}`)?.has(toID(set.ability))) return {};
-      const untried = searchAbilities(s, i).filter(a => !ruled.get(`${s}:${i}`).has(toID(a)));
-      return untried.length ? { ability: usage ? rank(set, 'ability', untried)[0] : untried[0] } : {};
-    });
-    const abilitiesOf = teams => teams.map(team => team.map(set => toID(set?.ability)).join('|')).join('||');
-    const consider = async (cand) => {
-      cand = pastRuled(cand);
-      let tried = await runHypothesis(cand);
-      while (tried.ruledOutAbility && Date.now() < deadline) {
-        const next = pastRuled(cand);
-        if (abilitiesOf(next) === abilitiesOf(cand)) break;
-        cand = next;
-        tried = await runHypothesis(cand);
-      }
+    const consider = async (guess) => {
+      const { cand, tried } = await rebuildPastRuled(guess);
       if (tried.ruledOutAbility) return false;
       if (tried.complete) { nextBest = tried; nextSets = cand; return true; }
       if (furtherReach(tried, nextBest || best)) { nextBest = tried; nextSets = cand; }
@@ -1191,8 +1197,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // ran out of search there proves nothing, and the others still go, as
     // they do on the last step, which no step follows.
     const last = step === climbSteps - 1;
-    for (const { cand } of candidates) {
-      if (Date.now() >= deadline || await consider(cand) || (!last && nextBest?.stop === 'impossible')) break;
+    for (const [k, { cand }] of candidates.entries()) {
+      if (Date.now() >= deadline || await consider(cand)) break;
+      if (!last && nextBest?.stop === 'impossible' && nextBest.emptiedIds?.length) {
+        skipped.push(...candidates.slice(k + 1).map(c => c.cand));
+        break;
+      }
     }
     // Only when nothing probed reached further, most used first, up to the
     // first that does.
@@ -1218,6 +1228,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     best = nextBest;
     bestSets = nextSets;
     currentSets = bestSets;
+  }
+  // A climb that gave up from where it went rebuilds the changes its early
+  // stops skipped, which a step that built all its promising changes would
+  // have tried, up to the first that rebuilds the log.
+  for (const guess of skipped) {
+    if (exhausted || best.complete || Date.now() >= deadline) break;
+    const { cand, tried } = await rebuildPastRuled(guess);
+    if (tried.complete && !tried.ruledOutAbility) {
+      best = tried;
+      bestSets = cand;
+      currentSets = bestSets;
+    }
   }
 
   if (!exhausted && !best.complete && !wide && start === 'default' && Date.now() < deadline) {
@@ -4656,16 +4678,22 @@ async function inferOnce({
         const otherImpossible = other && [...other.knowledge.values()].some(kn => !kn.known && emptied(kn));
         if (!otherImpossible) {
           merge(other ? other.knowledge : blank, [0, 1], other?.orders);
+          // Another reading leaves every Pokemon a spread.
+          res.emptiedIds = [];
         }
         if (other?.complete && !res.complete) {
           Object.assign(res, { complete: true, built: other.built, sets: other.sets, picks: other.picks, stop: other.stop, emptiedIds: other.emptiedIds });
           for (const p of res.pokemon) p.used = other.pokemon.find(q => q.id === p.id)?.used ?? p.used;
         }
       }
-      if (!seeded) merge(blank, [0, 1]);
+      if (!seeded) {
+        merge(blank, [0, 1]);
+        res.emptiedIds = [];
+      }
     } else {
       onProgress(`${open.length} switch-ins could each be the Illusion user: every Pokemon keeps every spread`);
       merge(blank, [0, 1]);
+      res.emptiedIds = [];
     }
     res.checks.push({
       turn: Math.min(...open.map(turnOf)),
