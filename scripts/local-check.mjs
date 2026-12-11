@@ -987,6 +987,13 @@ function checkPriorityStandIns(dex, formatid) {
   assert.ok(!dex.moves.get(thawless[0]).flags.defrost && dex.moves.get(thawless[0]).priority === 0);
   assert.ok(!frozen('Flare Blitz', 'Darkest Lariat').boxes.standIns.includes(thawless[0]));
   console.log('PASS: a choice a condition refused unnamed gets a stand-in that condition refuses.');
+  // A move another called from its user's own slots is the user's (Sleep
+  // Talk); one called from anywhere (Metronome) is not.
+  const called = (caller, species) => setsFromLog([`|poke|p1|${species}, L50`, `|switch|p1a: ${species}|${species}, L50|100/100`,
+    `|move|p1a: ${species}|${caller}|p1a: ${species}`, `|move|p1a: ${species}|Wave Crash|p2a: Snorlax|[from] move: ${caller}`], 'p1', formatid).sets[0].moves;
+  assert.ok(called('Sleep Talk', 'Dondozo').includes('Wave Crash'));
+  assert.ok(!called('Metronome', 'Clefable').includes('Wave Crash'));
+  console.log('PASS: a move Sleep Talk called is its user\'s own; one Metronome called is not.');
   // A move a foe's condition refused by name is the foe's own when the
   // simulator refuses it only for a foe that knows it (Imprison), not when
   // the refused Pokemon carries the condition (Heal Block).

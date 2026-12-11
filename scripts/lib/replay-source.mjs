@@ -674,6 +674,43 @@ function refusalNeedsHolderMove(dex, formatid, effect, moveName) {
   return needs;
 }
 
+const callerOwnMoveTests = new Map();
+
+/**
+ * Whether the move `callerName` (as a `[from] move:` tag prints it) called
+ * `moveName` only because its user knows that move. The simulator decides:
+ * the caller's hit is run once by a Pokemon that knows the move and once by
+ * one that does not, with every random pick taking the move when offered.
+ */
+function callerNeedsOwnMove(dex, formatid, callerName, moveName) {
+  const caller = dex.moves.get(callerName);
+  const move = dex.moves.get(moveName);
+  if (!caller.exists || !move.exists) return false;
+  const key = `${formatid}|${caller.id}|${move.id}`;
+  if (callerOwnMoveTests.has(key)) return callerOwnMoveTests.get(key);
+  const calls = (moves) => {
+    const { battle } = priorityProbe(formatid, dex.species.get('Wobbuffet'), moves);
+    try {
+      const user = battle.p2.active[0];
+      if (!user) return false;
+      const active = battle.dex.getActiveMove(caller);
+      const target = battle.getRandomTarget(user, active);
+      battle.sample = items => items.find(item => toID(item?.id ?? item) === move.id) ?? items[0];
+      const logged = battle.log.length;
+      battle.singleEvent('Hit', active, {}, target, user, active);
+      return battle.log.slice(logged).some(line => line.startsWith(`|move|${user}|${move.name}|`)
+        && line.includes(`|[from] move: ${caller.name}`));
+    } catch {
+      return false;
+    } finally {
+      battle.destroy();
+    }
+  };
+  const needs = calls([caller.name, move.name]) && !calls([caller.name, 'Splash']);
+  callerOwnMoveTests.set(key, needs);
+  return needs;
+}
+
 /**
  * At most `count` stand-ins for choices that never ran. The priority-0 one
  * comes first unless a move already shown takes priority 0 in every world
@@ -1133,6 +1170,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (kind === 'move') {
       lastMover = sKey;
       if (!from || from === 'lockedmove') addMove(movesetOf(sKey), p[3]);
+      // A move another one called from its user's own slots (Sleep Talk's).
+      else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
+        addMove(movesetOf(sKey), p[3]);
+      }
     }
     // `|cant|X|ability: A|Move|[of] Y` - Armor Tail, Queenly Majesty, Dazzling,
     // Damp: X's ability stopped Y's move, which Y's own move line already named.
