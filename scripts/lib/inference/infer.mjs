@@ -1191,18 +1191,24 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       if (furtherReach(tried, nextBest || best)) { nextBest = tried; nextSets = cand; }
       return false;
     };
-    // Up to the first that reaches further to a line the evidence proved no
-    // spread fits: the next step probes again from it, which costs less than
-    // rebuilding every other promising change here. One that got further and
-    // ran out of search there proves nothing, and the others still go, as
-    // they do on the last step, which no step follows.
+    // Up to the first that reaches further: the next step probes again from
+    // it, which costs less than rebuilding every other promising change here.
+    // The rest wait. On the last step, which no step follows, all go.
     const last = step === climbSteps - 1;
     for (const [k, { cand }] of candidates.entries()) {
       if (Date.now() >= deadline || await consider(cand)) break;
-      if (!last && nextBest?.stop === 'impossible' && nextBest.emptiedIds?.length) {
+      if (!last && nextBest) {
         skipped.push(...candidates.slice(k + 1).map(c => c.cand));
         break;
       }
+    }
+    // Where none of this step's promising changes reaches further, the step
+    // the climb came by may have been a dead end (Choice Specs getting past
+    // one turn on choices the lock then rejects): the promising changes the
+    // earlier steps left waiting go before this step's fallback, in order,
+    // up to the first that reaches further than this step's start.
+    while (!nextBest && skipped.length && Date.now() < deadline) {
+      if (await consider(skipped.shift())) break;
     }
     // Only when nothing probed reached further, most used first, up to the
     // first that does.
