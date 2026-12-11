@@ -1169,8 +1169,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       if (furtherReach(tried, nextBest || best)) { nextBest = tried; nextSets = cand; }
       return false;
     };
+    // Up to the first that reaches further: the next step probes again from
+    // it, which costs less than rebuilding every other promising change here.
     for (const { cand } of candidates) {
-      if (Date.now() >= deadline || await consider(cand)) break;
+      if (Date.now() >= deadline || await consider(cand) || nextBest) break;
     }
     // Only when nothing probed reached further, most used first, up to the
     // first that does.
