@@ -4627,6 +4627,8 @@ async function inferOnce({
     const open = [...chosen, ...unsettled.map(x => x.at)];
     let seeded = !stays.valid || stays.valid(base);
     const merge = (from, sides, fromOrders = [], spare = null) => {
+      // Another reading, or every spread, leaves every Pokemon a spread.
+      res.emptiedIds = [];
       res.orders = seeded ? commonOrders(res.orders, fromOrders) : fromOrders.slice();
       if (!seeded) {
         for (const s of sides) {
@@ -4678,22 +4680,16 @@ async function inferOnce({
         const otherImpossible = other && [...other.knowledge.values()].some(kn => !kn.known && emptied(kn));
         if (!otherImpossible) {
           merge(other ? other.knowledge : blank, [0, 1], other?.orders);
-          // Another reading leaves every Pokemon a spread.
-          res.emptiedIds = [];
         }
         if (other?.complete && !res.complete) {
           Object.assign(res, { complete: true, built: other.built, sets: other.sets, picks: other.picks, stop: other.stop, emptiedIds: other.emptiedIds });
           for (const p of res.pokemon) p.used = other.pokemon.find(q => q.id === p.id)?.used ?? p.used;
         }
       }
-      if (!seeded) {
-        merge(blank, [0, 1]);
-        res.emptiedIds = [];
-      }
+      if (!seeded) merge(blank, [0, 1]);
     } else {
       onProgress(`${open.length} switch-ins could each be the Illusion user: every Pokemon keeps every spread`);
       merge(blank, [0, 1]);
-      res.emptiedIds = [];
     }
     res.checks.push({
       turn: Math.min(...open.map(turnOf)),
