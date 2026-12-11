@@ -1032,7 +1032,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       && !ruled.get(`${side}:${index}`)?.has(toID(a)))) break;
   }
 
-  for (let step = 0; !exhausted && !best.complete && step < 4 && Date.now() < deadline; step++) {
+  const climbSteps = 4;
+  for (let step = 0; !exhausted && !best.complete && step < climbSteps && Date.now() < deadline; step++) {
     const baseLines = battleLines(best.built.rawLog || []);
     const baseReach = reachOf(best.built.rawLog || [], observed, channel);
     const candidates = [];
@@ -1095,8 +1096,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         : null;
       const unjudged = pr => bare && reachedFurther(baseReach, bare)
         && pr.reach.turn === bare.turn && pr.reach.index === bare.index && pr.reach.actual === bare.actual;
-      // Items whose probes print the same log, acting on the same events,
-      // behaved alike on these choices and dice (every Mega Stone another
+      // Items whose probes print the same log, with the same events seen
+      // acting, behaved alike on these choices and dice (every Mega Stone another
       // species holds): the most used of them is rebuilt with the promising
       // changes, the rest wait in the fallback. Dragon Fang and Bright Powder
       // can print the same log, but one changes a damage calculation the
@@ -1187,9 +1188,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // Up to the first that reaches further to a line the evidence proved no
     // spread fits: the next step probes again from it, which costs less than
     // rebuilding every other promising change here. One that got further and
-    // ran out of search there proves nothing, and the others still go.
+    // ran out of search there proves nothing, and the others still go, as
+    // they do on the last step, which no step follows.
+    const last = step === climbSteps - 1;
     for (const { cand } of candidates) {
-      if (Date.now() >= deadline || await consider(cand) || nextBest?.stop === 'impossible') break;
+      if (Date.now() >= deadline || await consider(cand) || (!last && nextBest?.stop === 'impossible')) break;
     }
     // Only when nothing probed reached further, most used first, up to the
     // first that does.
@@ -4655,7 +4658,7 @@ async function inferOnce({
           merge(other ? other.knowledge : blank, [0, 1], other?.orders);
         }
         if (other?.complete && !res.complete) {
-          Object.assign(res, { complete: true, built: other.built, sets: other.sets, picks: other.picks, stop: other.stop });
+          Object.assign(res, { complete: true, built: other.built, sets: other.sets, picks: other.picks, stop: other.stop, emptiedIds: other.emptiedIds });
           for (const p of res.pokemon) p.used = other.pokemon.find(q => q.id === p.id)?.used ?? p.used;
         }
       }
