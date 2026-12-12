@@ -596,6 +596,9 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   const effectObj = isAbility ? dex.abilities.get(patch.ability) : dex.items.get(patch.item);
   const allyQueries = [];
   let acted = false;
+  // The events the change acted on: two changes that print the same log can
+  // still read the evidence otherwise (a damage modifier and an accuracy one).
+  const actedOn = new Set();
   let calledRelevant = false;
   let patchedTeam = null;
 
@@ -638,6 +641,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
             if (typeof h.callback !== 'function') {
               acted = true;
               calledRelevant = true;
+              actedOn.add(evName);
               continue;
             }
             const origCb = h.callback;
@@ -650,14 +654,12 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               ourDepth++;
               let ret;
               try { ret = origCb.apply(this, callArgs); } finally { ourDepth--; }
-              if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore) {
+              if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore
+                || (ret !== undefined && (typeof ret === 'boolean' || ret === null || !callArgs.length || ret !== callArgs[0]))
+                || (trapBefore !== null && `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` !== trapBefore)
+                || snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
                 acted = true;
-              } else if (ret !== undefined && (typeof ret === 'boolean' || ret === null || !callArgs.length || ret !== callArgs[0])) {
-                acted = true;
-              } else if (trapBefore !== null && `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` !== trapBefore) {
-                acted = true;
-              } else if (snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
-                acted = true;
+                actedOn.add(evName);
               }
               return ret;
             };
@@ -683,6 +685,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
             || ret !== expectedRet
             || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
             acted = true;
+            actedOn.add(eventid);
           }
           return ret;
         };
@@ -700,6 +703,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               if (p === mon && isAbility && ids.includes(effectObj.id)) {
                 acted = true;
                 calledRelevant = true;
+                actedOn.add('hasAbility');
               } else if (p !== mon && isAbility) {
                 for (const qid of ids) allyQueries.push({ allyIndex: idx, abilityId: qid });
               }
@@ -712,6 +716,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               const ids = Array.isArray(item) ? item.map(toID) : [toID(item)];
               if (ourDepth === 0 && ids.includes(effectObj.id)) {
                 acted = true;
+                actedOn.add('hasItem');
               }
               return origHasItem.call(this, item);
             };
@@ -724,6 +729,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               this.item = saved;
               if (withItem !== withoutItem) {
                 acted = true;
+                actedOn.add('isGrounded');
               }
               return withItem;
             };
@@ -806,7 +812,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
     const base = await diceOf(baseBuilt);
     return dice.some((d, k) => d.mark.at < lo && base[k] !== diePurpose(d));
   };
-  return { acted: acted || calledRelevant, allyQueries, impossible, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice, shifted };
+  return { acted: acted || calledRelevant, actedOn: [...actedOn].sort().join(','), allyQueries, impossible, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice, shifted };
 }
 
 function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
@@ -1026,7 +1032,29 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       && !ruled.get(`${side}:${index}`)?.has(toID(a)))) break;
   }
 
-  for (let step = 0; !exhausted && !best.complete && step < 4 && Date.now() < deadline; step++) {
+  // A guess holding an ability a rebuild announced and the replay did not
+  // print steps past it, as the first guess does, rather than being dropped.
+  const pastRuled = teams => cloneTeamsWithBoxes(teams, (s, i, set) => {
+    if (known?.[s] || set?.boxes?.ability !== 'assumed' || !ruled.get(`${s}:${i}`)?.has(toID(set.ability))) return {};
+    const untried = searchAbilities(s, i).filter(a => !ruled.get(`${s}:${i}`).has(toID(a)));
+    return untried.length ? { ability: usage ? rank(set, 'ability', untried)[0] : untried[0] } : {};
+  });
+  const abilitiesOf = teams => teams.map(team => team.map(set => toID(set?.ability)).join('|')).join('||');
+  const rebuildPastRuled = async (cand) => {
+    cand = pastRuled(cand);
+    let tried = await runHypothesis(cand);
+    while (tried.ruledOutAbility && Date.now() < deadline) {
+      const next = pastRuled(cand);
+      if (abilitiesOf(next) === abilitiesOf(cand)) break;
+      cand = next;
+      tried = await runHypothesis(cand);
+    }
+    return { cand, tried };
+  };
+  // Promising changes a step left unbuilt when it stopped early.
+  const skipped = [];
+  const climbSteps = 4;
+  for (let step = 0; !exhausted && !best.complete && step < climbSteps && Date.now() < deadline; step++) {
     const baseLines = battleLines(best.built.rawLog || []);
     const baseReach = reachOf(best.built.rawLog || [], observed, channel);
     const candidates = [];
@@ -1047,7 +1075,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // says nothing about the change, which joins the fallback too.
     const reshapes = pr => pr.acted && !pr.impossible && (amountOnly(pr.hpReach.expected, pr.hpReach.actual)
       || orderOnly(pr.hpReach.expected, pr.hpReach.actual) || pr.refused);
-    for (const { s, i, key } of fielded) {
+    // A rebuild that proved its sets impossible left some Pokemon no spread.
+    // Changes to those Pokemon go first among changes that reach as far: an
+    // item that reads another of its hits otherwise (Dragon Fang on an earlier
+    // Dragon Energy) can free the stat the stopping hit could not fit.
+    const emptiedIds = new Set(best.stop === 'impossible' ? best.emptiedIds || [] : []);
+    const slots = [...fielded].sort((a, b) => Number(emptiedIds.has(`p${b.s + 1}:${b.i}`)) - Number(emptiedIds.has(`p${a.s + 1}:${a.i}`)));
+    for (const { s, i, key } of slots) {
       const actA = [];
       const reshA = [];
       for (const a of searchAbilities(s, i)) {
@@ -1083,11 +1117,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         : null;
       const unjudged = pr => bare && reachedFurther(baseReach, bare)
         && pr.reach.turn === bare.turn && pr.reach.index === bare.index && pr.reach.actual === bare.actual;
-      // Items whose probes print the same log behaved alike on these
-      // choices and dice (every Mega Stone another species holds): the most
-      // used of them is rebuilt with the promising changes, the rest wait
-      // in the fallback.
+      // Items whose probes print the same log, with the same events seen
+      // acting, behaved alike on these choices and dice (every Mega Stone another
+      // species holds): the most used of them is rebuilt with the promising
+      // changes, the rest wait in the fallback. Dragon Fang and Bright Powder
+      // can print the same log, but one changes a damage calculation the
+      // evidence reads and the other an accuracy check.
       const alike = new Map();
+      const fallbackAlike = new Map();
       // An item that did nothing on the probe printed what the held one did,
       // which can still have been what the rebuild could not get past (a
       // Focus Sash ruling out the knockout the replay shows). Such items are
@@ -1099,11 +1136,19 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const weight = share(bestSets[s][i], 'item', item);
         if (!pr.acted && !pr.impossible && bestSets[s][i].item && (!inert || weight > inert.weight)) inert = { item, weight };
         if (promising(pr)) {
-          if (!alike.has(pr.log)) alike.set(pr.log, []);
-          alike.get(pr.log).push({ item, weight, reach: pr.reach });
+          const same = `${pr.actedOn}\n${pr.log}`;
+          if (!alike.has(same)) alike.set(same, []);
+          alike.get(same).push({ item, weight, reach: pr.reach });
         } else if (reshapes(pr) || unjudged(pr) || (pr.acted && !pr.impossible && await pr.shifted())) {
           reshI.push(item);
-          reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
+          const same = `${pr.actedOn}\n${pr.log}`;
+          if (!fallbackAlike.has(same)) fallbackAlike.set(same, []);
+          fallbackAlike.get(same).push({ item, weight });
+        }
+      }
+      for (const group of fallbackAlike.values()) {
+        for (const [k, { item, weight }] of group.sort((a, b) => b.weight - a.weight).entries()) {
+          reshaped.push({ weight, echo: k > 0, cand: itemGuess(s, i, { item }) });
         }
       }
       if (inert) {
@@ -1116,14 +1161,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         candidates.push({ reach: first.reach, cand: itemGuess(s, i, { item: first.item }) });
         for (const { item, weight } of rest) {
           reshI.push(item);
-          reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
+          reshaped.push({ weight, echo: true, cand: itemGuess(s, i, { item }) });
         }
       }
       activeItemsBySlot.set(key, actI);
       reshapedItemsBySlot.set(key, reshI);
     }
     candidates.push(...coupled);
-    for (const { s, i, key } of fielded) {
+    for (const { s, i, key } of slots) {
       const actA = activeAbilsBySlot.get(key) || [];
       const actI = activeItemsBySlot.get(key) || [];
       for (const a of actA) {
@@ -1147,35 +1192,38 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     candidates.sort((x, y) => (reachedFurther(x.reach, y.reach) ? -1 : reachedFurther(y.reach, x.reach) ? 1 : 0));
     let nextBest = null;
     let nextSets = null;
-    // A guess holding an ability a rebuild announced and the replay did not
-    // print steps past it, as the first guess does, rather than being dropped.
-    const pastRuled = teams => cloneTeamsWithBoxes(teams, (s, i, set) => {
-      if (known?.[s] || set?.boxes?.ability !== 'assumed' || !ruled.get(`${s}:${i}`)?.has(toID(set.ability))) return {};
-      const untried = searchAbilities(s, i).filter(a => !ruled.get(`${s}:${i}`).has(toID(a)));
-      return untried.length ? { ability: usage ? rank(set, 'ability', untried)[0] : untried[0] } : {};
-    });
-    const abilitiesOf = teams => teams.map(team => team.map(set => toID(set?.ability)).join('|')).join('||');
-    const consider = async (cand) => {
-      cand = pastRuled(cand);
-      let tried = await runHypothesis(cand);
-      while (tried.ruledOutAbility && Date.now() < deadline) {
-        const next = pastRuled(cand);
-        if (abilitiesOf(next) === abilitiesOf(cand)) break;
-        cand = next;
-        tried = await runHypothesis(cand);
-      }
+    const consider = async (guess) => {
+      const { cand, tried } = await rebuildPastRuled(guess);
       if (tried.ruledOutAbility) return false;
       if (tried.complete) { nextBest = tried; nextSets = cand; return true; }
       if (furtherReach(tried, nextBest || best)) { nextBest = tried; nextSets = cand; }
       return false;
     };
-    for (const { cand } of candidates) {
+    // Up to the first that reaches further: the next step probes again from
+    // it, which costs less than rebuilding every other promising change here.
+    // The rest wait. On the last step, which no step follows, all go.
+    const last = step === climbSteps - 1;
+    for (const [k, { cand }] of candidates.entries()) {
       if (Date.now() >= deadline || await consider(cand)) break;
+      if (!last && nextBest) {
+        skipped.push(...candidates.slice(k + 1).map(c => c.cand));
+        break;
+      }
+    }
+    // Where none of this step's promising changes reaches further, the step
+    // the climb came by may have been a dead end (Choice Specs getting past
+    // one turn on choices the lock then rejects): the promising changes the
+    // earlier steps left waiting go before this step's fallback, in order,
+    // up to the first that reaches further than this step's start.
+    while (!nextBest && skipped.length && Date.now() < deadline) {
+      if (await consider(skipped.shift())) break;
     }
     // Only when nothing probed reached further, most used first, up to the
-    // first that does.
+    // first that does. A change whose probe matched another's on the same
+    // Pokemon, log and events alike (every Mega Stone another species holds),
+    // says the least and goes last.
     if (!nextBest) {
-      for (const { cand } of reshaped.sort((a, b) => b.weight - a.weight)) {
+      for (const { cand } of reshaped.sort((a, b) => Number(Boolean(a.echo)) - Number(Boolean(b.echo)) || b.weight - a.weight)) {
         if (Date.now() >= deadline || await consider(cand) || nextBest) break;
       }
     }
@@ -1196,6 +1244,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     best = nextBest;
     bestSets = nextSets;
     currentSets = bestSets;
+  }
+  // A climb that gave up from where it went rebuilds the changes its early
+  // stops skipped, which a step that built all its promising changes would
+  // have tried, up to the first that rebuilds the log.
+  for (const guess of skipped) {
+    if (exhausted || best.complete || Date.now() >= deadline) break;
+    const { cand, tried } = await rebuildPastRuled(guess);
+    if (tried.complete && !tried.ruledOutAbility) {
+      best = tried;
+      bestSets = cand;
+      currentSets = bestSets;
+    }
   }
 
   if (!exhausted && !best.complete && !wide && start === 'default' && Date.now() < deadline) {
@@ -3555,6 +3615,8 @@ async function inferOnce({
   let deepest = null;
   let stalled = 0;
   let stop = null;
+  // The Pokemon a round proved had no spread left under these sets.
+  let emptiedIds = [];
   let lastMark = null;
   const constrainHeld = (kn, id) => {
     const coords = held.get(id);
@@ -3754,6 +3816,7 @@ async function inferOnce({
     if ((pin || sets.some((team, s) => !known?.[s] && team.some(x => x?.boxes)))
       && [...knowledge.values()].some(kn => !kn.known && emptied(kn))) {
       stop = 'impossible';
+      emptiedIds = [...knowledge].filter(([, kn]) => !kn.known && emptied(kn)).map(([id]) => id);
       break;
     }
     for (const [id, hn] of [...heldNature]) {
@@ -4424,6 +4487,7 @@ async function inferOnce({
     warnings,
     lost,
     stop: itemConflict ? 'item-clause' : stop,
+    emptiedIds,
   }, triedReadings);
 
   // Where the search starts decides, more than anything, whether a hard battle
@@ -4579,6 +4643,8 @@ async function inferOnce({
     const open = [...chosen, ...unsettled.map(x => x.at)];
     let seeded = !stays.valid || stays.valid(base);
     const merge = (from, sides, fromOrders = [], spare = null) => {
+      // Another reading, or every spread, leaves every Pokemon a spread.
+      res.emptiedIds = [];
       res.orders = seeded ? commonOrders(res.orders, fromOrders) : fromOrders.slice();
       if (!seeded) {
         for (const s of sides) {
@@ -4632,7 +4698,7 @@ async function inferOnce({
           merge(other ? other.knowledge : blank, [0, 1], other?.orders);
         }
         if (other?.complete && !res.complete) {
-          Object.assign(res, { complete: true, built: other.built, sets: other.sets, picks: other.picks, stop: other.stop });
+          Object.assign(res, { complete: true, built: other.built, sets: other.sets, picks: other.picks, stop: other.stop, emptiedIds: other.emptiedIds });
           for (const p of res.pokemon) p.used = other.pokemon.find(q => q.id === p.id)?.used ?? p.used;
         }
       }
