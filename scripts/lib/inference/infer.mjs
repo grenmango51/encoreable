@@ -1175,12 +1175,22 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   let xReadStat = false;
   let xReadUnknownMoves = false;
   const xReadHp = new Set();
-  const otherLooked = new Map();
+  const otherEvents = [];
+  let curBattle = null;
   const addOtherLooked = (pid, name) => {
     if (pid === targetPid && ((isAbility && name.startsWith('#ability:')) || (!isAbility && name.startsWith('#item:')))) return;
-    let s = otherLooked.get(pid);
-    if (!s) otherLooked.set(pid, s = new Set());
-    s.add(name);
+    otherEvents.push([curBattle?.log?.length ?? 0, pid, name, ourDepth > 0]);
+  };
+  const scopedOtherLooked = (fromAt, toAt, onlyInside = false) => {
+    const out = new Map();
+    for (let k = 0; k < otherEvents.length; k++) {
+      const [at, pid, name, inside] = otherEvents[k];
+      if (!inside && (onlyInside || at < fromAt || at > toAt)) continue;
+      let s = out.get(pid);
+      if (!s) out.set(pid, s = new Set());
+      s.add(name);
+    }
+    return out;
   };
 
   const stream = new BattleStream({ keepAlive: true });
@@ -1216,6 +1226,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
       stream._write(line);
       if (line.startsWith('>start') && stream.battle) {
         const battle = stream.battle;
+        curBattle = battle;
         dice = traceDice(battle);
         const origRandom = battle.prng.random;
         let drawSeq = 0;
@@ -1431,7 +1442,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   const logChanged = divIdx < base.visLines.length || divIdx < candVis.length;
   if (logChanged && !acted) { acted = true; actedAt = 0; }
 
-  const baseInfo = { acted, effectActed, xReadHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked, divIdx, divCmdIdx };
+  const baseInfo = { acted, effectActed, xReadHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx };
 
   // Case 1: Refused confirmed observed move choice (Choice lock / Assault Vest / etc.).
   if (refusedMoveDisabled && prefixMatches) {
@@ -1443,7 +1454,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     if (candDicePurposes.some((p, k) => base.baseDice[k]?.purpose !== p)) {
       return { ...baseInfo, contradicted: false };
     }
-    return { ...baseInfo, contradicted: true, kind: 'choice', turn: refusedTurn };
+    return { ...baseInfo, otherLooked: scopedOtherLooked(actedAt, rawLog.length, true), contradicted: true, kind: 'choice', turn: refusedTurn };
   }
 
   if (!logChanged) return { ...baseInfo, contradicted: false };
@@ -1563,7 +1574,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     }
   }
 
-  return { ...baseInfo, contradicted: true, kind: 'line', divIdx, expected, actual };
+  return { ...baseInfo, otherLooked: scopedOtherLooked(actedAt, divRawAt, false), contradicted: true, kind: 'line', divIdx, expected, actual };
 }
 
 function refuteClosedEquipment({
@@ -1613,10 +1624,16 @@ function refuteClosedEquipment({
           if (oList.length <= 1) continue;
           const oBase = bestSets[os][oi][ofield] || '';
           const alwaysAll = os === s && oi === i && ofield === 'ability';
-          const bearingVals = alwaysAll
-            ? oList
-            : oList.filter(v => toID(v) === toID(oBase) || !v || effectMatchesLooked(dex, ofield, v, oLook));
-          const unique = [...new Map(bearingVals.map(v => [toID(v), v])).values()];
+          let unique;
+          if (alwaysAll) {
+            unique = [...new Map(oList.map(v => [toID(v), v])).values()];
+          } else {
+            const active = oList.filter(v => v && effectMatchesLooked(dex, ofield, v, oLook));
+            const baseBears = Boolean(oBase && effectMatchesLooked(dex, ofield, oBase, oLook));
+            if (!active.length && !baseBears) continue;
+            const bearingVals = [oBase, ...(oList.includes('') ? [''] : []), ...active];
+            unique = [...new Map(bearingVals.map(v => [toID(v), v])).values()];
+          }
           if (unique.length > 1) otherSlots.push({ s: os, i: oi, pid: opid, field: ofield, base: oBase, vals: unique });
         }
       }

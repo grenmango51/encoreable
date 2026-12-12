@@ -2923,7 +2923,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
 
     // For each local profile, compute legal flat-interface projections (and spread weights if measuring).
     const nf = ifFlatIdx.length;
-    const fStride1 = nf >= 2 ? SPAN : 1;
+    const fStride1 = nf === 3 ? SPAN : 1;
     const fStride0 = nf === 3 ? SPAN * SPAN : nf === 2 ? SPAN : 1;
     const fTotal = nf === 0 ? 1 : nf === 1 ? SPAN : nf === 2 ? SPAN * SPAN : SPAN * SPAN * SPAN;
     const localCan = new Array(locals.length);
@@ -4253,7 +4253,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
         const lAC = lk?.[1] || null;
         const lBC = lk?.[2] || null;
         const room = local.room;
-        const fStride1 = nf >= 2 ? SPAN : 1;
+        const fStride1 = nf === 3 ? SPAN : 1;
         const fStride0 = nf === 3 ? SPAN * SPAN : nf === 2 ? SPAN : 1;
 
         for (let ai = 0; ai < atks.length; ai++) {
