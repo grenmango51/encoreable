@@ -1124,6 +1124,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       // can print the same log, but one changes a damage calculation the
       // evidence reads and the other an accuracy check.
       const alike = new Map();
+      const fallbackAlike = new Map();
       // An item that did nothing on the probe printed what the held one did,
       // which can still have been what the rebuild could not get past (a
       // Focus Sash ruling out the knockout the replay shows). Such items are
@@ -1140,7 +1141,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           alike.get(same).push({ item, weight, reach: pr.reach });
         } else if (reshapes(pr) || unjudged(pr) || (pr.acted && !pr.impossible && await pr.shifted())) {
           reshI.push(item);
-          reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
+          const same = `${pr.actedOn}\n${pr.log}`;
+          if (!fallbackAlike.has(same)) fallbackAlike.set(same, []);
+          fallbackAlike.get(same).push({ item, weight });
+        }
+      }
+      for (const group of fallbackAlike.values()) {
+        for (const [k, { item, weight }] of group.sort((a, b) => b.weight - a.weight).entries()) {
+          reshaped.push({ weight, echo: k > 0, cand: itemGuess(s, i, { item }) });
         }
       }
       if (inert) {
@@ -1153,7 +1161,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         candidates.push({ reach: first.reach, cand: itemGuess(s, i, { item: first.item }) });
         for (const { item, weight } of rest) {
           reshI.push(item);
-          reshaped.push({ weight, cand: itemGuess(s, i, { item }) });
+          reshaped.push({ weight, echo: true, cand: itemGuess(s, i, { item }) });
         }
       }
       activeItemsBySlot.set(key, actI);
@@ -1211,9 +1219,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       if (await consider(skipped.shift())) break;
     }
     // Only when nothing probed reached further, most used first, up to the
-    // first that does.
+    // first that does. A change whose probe matched another's on the same
+    // Pokemon, log and events alike (every Mega Stone another species holds),
+    // says the least and goes last.
     if (!nextBest) {
-      for (const { cand } of reshaped.sort((a, b) => b.weight - a.weight)) {
+      for (const { cand } of reshaped.sort((a, b) => Number(Boolean(a.echo)) - Number(Boolean(b.echo)) || b.weight - a.weight)) {
         if (Date.now() >= deadline || await consider(cand) || nextBest) break;
       }
     }
