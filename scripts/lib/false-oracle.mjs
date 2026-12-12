@@ -1846,12 +1846,12 @@ function closedMembership(teams, unknown, read, inf, observed, joints, dex = nul
       if (eq) {
         const itemId = toID(set.item);
         const abilId = toID(set.ability);
-        const itemInCut = !dex || !usage || withinUsageCut(usage, dex, asRead, 'item', set.item);
-        const abilInCut = !dex || !usage || withinUsageCut(usage, dex, asRead, 'ability', set.ability);
-        if (itemInCut && !eq.items.some(x => toID(x) === itemId)) missing.push(`${pid} eq-item ${set.item || 'none'}`);
-        if (abilInCut && !eq.abilities.some(x => toID(x) === abilId)) missing.push(`${pid} eq-ability ${set.ability || 'none'}`);
-        if (itemInCut && abilInCut && eq.classes?.length) {
-          const cls = eq.classes.find(c => c.items.some(x => toID(x) === itemId) && c.abilities.some(x => toID(x) === abilId));
+        const checkItem = asRead.boxes?.item === 'assumed' && (!dex || !usage || withinUsageCut(usage, dex, asRead, 'item', set.item));
+        const checkAbil = asRead.boxes?.ability === 'assumed' && (!dex || !usage || withinUsageCut(usage, dex, asRead, 'ability', set.ability));
+        if (checkItem && !eq.items.some(x => toID(x) === itemId)) missing.push(`${pid} eq-item ${set.item || 'none'}`);
+        if (checkAbil && !eq.abilities.some(x => toID(x) === abilId)) missing.push(`${pid} eq-ability ${set.ability || 'none'}`);
+        if ((checkItem || checkAbil) && eq.classes?.length) {
+          const cls = eq.classes.find(c => (!checkItem || c.items.some(x => toID(x) === itemId)) && (!checkAbil || c.abilities.some(x => toID(x) === abilId)));
           if (!cls) missing.push(`${pid} eq-pair ${set.item || 'none'}/${set.ability || 'none'}`);
           else if (!containsSpread(cls.knowledge, evs, set.nature)) {
             missing.push(`${pid} spread under ${set.nature} (${set.item || 'none'}/${set.ability || 'none'})`);
@@ -1905,7 +1905,8 @@ export async function* closedOracleCases({ only, views, audit }) {
       const started = Date.now();
       const battle = { ...fixture, formatid, seed: fixtureSeed, channel };
       const observed = play(battle, packed);
-      if (!observed?.includes(`|turn|${turns.length + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
+      const moveTurns = turns.filter(choices => choices.some(choice => choice?.startsWith('move '))).length;
+      if (!observed?.includes(`|turn|${moveTurns + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
       const choiceVerification = verifyFixtureChoices(battle, packed, observed);
       if (observed.some(line => line.startsWith('|showteam|'))) throw new Error(`${id}: fixture published a team sheet`);
       for (const required of fixture.shows || []) {

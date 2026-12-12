@@ -383,9 +383,12 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       if (eq && !outsideUsageCut.length) {
         const realItemId = toID(truth[s][i].item);
         const realAbilId = toID(truth[s][i].ability);
-        const hasItem = eq.items.some(x => toID(x) === realItemId);
-        const hasAbil = eq.abilities.some(x => toID(x) === realAbilId);
-        const cls = eq.classes?.find(c => c.items.some(x => toID(x) === realItemId) && c.abilities.some(x => toID(x) === realAbilId));
+        const checkItem = sets[s][i].boxes?.item === 'assumed';
+        const checkAbil = sets[s][i].boxes?.ability === 'assumed';
+        const hasItem = !checkItem || eq.items.some(x => toID(x) === realItemId);
+        const hasAbil = !checkAbil || eq.abilities.some(x => toID(x) === realAbilId);
+        const cls = eq.classes?.find(c => (!checkItem || c.items.some(x => toID(x) === realItemId))
+          && (!checkAbil || c.abilities.some(x => toID(x) === realAbilId)));
         eqKept = hasItem && hasAbil && (!eq.classes?.length || (!!cls && containsSpread(cls.knowledge, real, truth[s][i].nature)));
       }
       pokemon.push({

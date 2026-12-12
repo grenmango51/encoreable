@@ -1578,12 +1578,12 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
 }
 
 function refuteClosedEquipment({
-  formatid, dex, built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap = 350_000,
+  formatid, dex, built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap = 600_000,
 }) {
   const startEv = eventsNow();
   const base = baselineClosedReplay(formatid, built, bestSets, observed, channel, known);
-  const actedItems = new Map();
-  const actedAbilities = new Map();
+  const provedInertItems = new Map();
+  const provedInertAbilities = new Map();
   const refutedPairs = new Map(); // pid -> Set<"itemId|abilId">
   const markPairRefuted = (pid, itemId, abilId) => {
     let s = refutedPairs.get(pid);
@@ -1592,31 +1592,44 @@ function refuteClosedEquipment({
   };
   let refutedCount = 0;
 
+  const slotCap = Math.max(100_000, Math.floor(eventCap / Math.max(1, fielded.length)));
   const testSlotField = (s, i, field) => {
     const pid = `p${s + 1}:${i}`;
     const survMap = field === 'item' ? survivingItems : survivingAbilities;
     const curList = survMap.get(pid) || [];
     if (curList.length <= 1) return;
+    const slotEvStart = eventsNow();
     const looked = base.lookedByPid.get(pid);
     const baseVal = bestSets[s][i][field] || '';
-    const actedSet = field === 'item'
-      ? (actedItems.get(pid) || (actedItems.set(pid, new Set()), actedItems.get(pid)))
-      : (actedAbilities.get(pid) || (actedAbilities.set(pid, new Set()), actedAbilities.get(pid)));
+    const inertSet = field === 'item'
+      ? (provedInertItems.get(pid) || (provedInertItems.set(pid, new Set()), provedInertItems.get(pid)))
+      : (provedInertAbilities.get(pid) || (provedInertAbilities.set(pid, new Set()), provedInertAbilities.get(pid)));
 
     const everDamaged = base.hpBeforeLine(pid, base.visLines.length).everDamaged;
-    const isBearing = r => r.effectActed || r.xReadStat || (everDamaged && r.xReadMaxHp.size > 0);
-    if (baseVal && effectMatchesLooked(dex, field, baseVal, looked) && Date.now() < deadline && (eventsNow() - startEv) < eventCap) {
+    const valBears = r => r.effectActed || r.xReadStat || r.xDrewRng || r.xReadUnknownMoves || (everDamaged && r.xReadMaxHp.size > 0);
+    const withinBudget = () => Date.now() < deadline && (eventsNow() - startEv) < eventCap && (eventsNow() - slotEvStart) < slotCap;
+
+    if (!baseVal) {
+      inertSet.add('');
+    } else if (!effectMatchesLooked(dex, field, baseVal, looked)) {
+      inertSet.add(toID(baseVal));
+    } else if (withinBudget()) {
       const rb = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, baseVal);
-      if (isBearing(rb)) actedSet.add(toID(baseVal));
+      if (!valBears(rb) && rb.divIdx >= base.visLines.length) inertSet.add(toID(baseVal));
     }
 
     const kept = [];
     for (const val of curList) {
       if (toID(val) === toID(baseVal)) { kept.push(val); continue; }
-      if (Date.now() >= deadline || (eventsNow() - startEv) >= eventCap) { kept.push(val); continue; }
-      if (val && !effectMatchesLooked(dex, field, val, looked)) { kept.push(val); continue; }
+      if (!val) inertSet.add('');
+      if (val && !effectMatchesLooked(dex, field, val, looked)) {
+        inertSet.add(toID(val));
+        kept.push(val);
+        continue;
+      }
+      if (!withinBudget()) { kept.push(val); continue; }
       const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val);
-      if (isBearing(r0)) actedSet.add(toID(val));
+      if (!valBears(r0) && r0.divIdx >= base.visLines.length) inertSet.add(toID(val));
       if (!r0.contradicted) { kept.push(val); continue; }
 
       // Verify contradiction holds under EVERY bearing combination of other active hidden slots
@@ -1682,7 +1695,7 @@ function refuteClosedEquipment({
     base.close();
   }
 
-  return { base, actedItems, actedAbilities, refutedPairs, refutedCount };
+  return { base, provedInertItems, provedInertAbilities, refutedPairs, refutedCount };
 }
 
 function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
@@ -2166,7 +2179,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
 
-    const { base: refBase, actedItems, actedAbilities, refutedPairs, refutedCount } = refuteClosedEquipment({
+    const { base: refBase, provedInertItems, provedInertAbilities, refutedPairs, refutedCount } = refuteClosedEquipment({
       formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
     });
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
@@ -2225,8 +2238,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const abilities = survivingAbilities.get(pid) || [bestSets[s][i].ability || ''];
       const baseItem = bestSets[s][i].item || '';
       const baseAbil = bestSets[s][i].ability || '';
-      const actI = actedItems.get(pid) || new Set();
-      const actA = actedAbilities.get(pid) || new Set();
+      const inertI = provedInertItems.get(pid) || new Set();
+      const inertA = provedInertAbilities.get(pid) || new Set();
       const rPairs = refutedPairs.get(pid) || new Set();
 
       if (items.length <= 1 && abilities.length <= 1) {
@@ -2234,15 +2247,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         continue;
       }
 
-      // Collapse all non-bearing items into one inert class and non-bearing abilities into one inert class.
-      const inertItems = items.filter(it => !actI.has(toID(it)));
-      const bearingItems = items.filter(it => actI.has(toID(it)));
+      // Collapse ONLY equipment proved inert on the full replay into one inert class;
+      // any bearing or untested item/ability stays separate so budget cuts stay 100% sound.
+      const inertItems = items.filter(it => inertI.has(toID(it)));
+      const bearingItems = items.filter(it => !inertI.has(toID(it)));
       const itemGroups = [
         ...(inertItems.length ? [{ list: inertItems, rep: inertItems.find(x => toID(x) === toID(baseItem)) ?? (inertItems.includes('') ? '' : inertItems[0]) }] : []),
         ...bearingItems.map(it => ({ list: [it], rep: it })),
       ];
-      const inertAbils = abilities.filter(a => !actA.has(toID(a)));
-      const bearingAbils = abilities.filter(a => actA.has(toID(a)));
+      const inertAbils = abilities.filter(a => inertA.has(toID(a)));
+      const bearingAbils = abilities.filter(a => !inertA.has(toID(a)));
       const abilGroups = [
         ...(inertAbils.length ? [{ list: inertAbils, rep: inertAbils.find(x => toID(x) === toID(baseAbil)) ?? inertAbils[0] }] : []),
         ...bearingAbils.map(a => ({ list: [a], rep: a })),
