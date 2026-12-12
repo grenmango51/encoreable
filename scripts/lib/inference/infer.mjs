@@ -983,27 +983,18 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
     if (line.startsWith('>start') && stream.battle) {
       const battle = stream.battle;
       dice = traceDice(battle);
-      const origFind = battle.findEventHandlers;
-      battle.findEventHandlers = function (...fArgs) {
-        const evName = fArgs[1];
-        const target = fArgs[0];
-        const source = fArgs[2];
-        const recordEv = (p, prefix) => {
-          if (!p?.side) return;
-          const idx = p.side.pokemon.indexOf(p);
-          if (idx >= 0) addLooked(`${p.side.id}:${idx}`, prefix + evName);
-        };
-        if (target?.side) recordEv(target, '');
-        if (source?.side) recordEv(source, 'Source');
-        for (const side of this.sides || []) {
-          if (!side) continue;
-          for (const p of side.active || []) {
-            if (!p) continue;
-            recordEv(p, 'Any');
-            if (target?.side) recordEv(p, target.side === side ? 'Ally' : 'Foe');
+      const origFind = battle.findPokemonEventHandlers;
+      battle.findPokemonEventHandlers = function (pokemon, callbackName, getKey) {
+        if (pokemon?.side) {
+          const idx = pokemon.side.pokemon.indexOf(pokemon);
+          if (idx >= 0) {
+            const pid = `${pokemon.side.id}:${idx}`;
+            const ev = String(callbackName || '').startsWith('on') ? callbackName.slice(2) : String(callbackName || '');
+            addLooked(pid, ev);
+            if (callbackName === 'onSwitchIn') addLooked(pid, 'Start');
           }
         }
-        return origFind.apply(this, fArgs);
+        return origFind.call(this, pokemon, callbackName, getKey);
       };
       const origSingle = battle.singleEvent;
       battle.singleEvent = function (eventid, effect, ...rest) {
@@ -1163,6 +1154,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     || holder?.volatiles?.[ef.id]?.sourceEffect?.id === effectObj.id
   ));
   let ourDepth = 0;
+  let aliveCheckDepth = 0;
   let acted = false;
   let effectActed = false;
   let actedAt = Infinity;
@@ -1175,6 +1167,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   let xReadStat = false;
   let xReadUnknownMoves = false;
   const xReadHp = new Set();
+  const xReadMaxHp = new Set();
   const otherEvents = [];
   let curBattle = null;
   const addOtherLooked = (pid, name) => {
@@ -1270,28 +1263,19 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
             return origSpread.call(this, amounts, targets, ...rest);
           };
         }
-        const origFind = battle.findEventHandlers;
-        battle.findEventHandlers = function (...fArgs) {
-          const list = origFind.apply(this, fArgs);
-          const evName = fArgs[1];
-          const target = fArgs[0];
-          const source = fArgs[2];
-          const recEv = (p, pfx) => {
-            if (!p?.side) return;
-            const idx = p.side.pokemon.indexOf(p);
-            if (idx >= 0) addOtherLooked(`${p.side.id}:${idx}`, pfx + evName);
-          };
-          if (target?.side) recEv(target, '');
-          if (source?.side) recEv(source, 'Source');
-          for (const side of this.sides || []) {
-            if (!side) continue;
-            for (const p of side.active || []) {
-              if (!p) continue;
-              recEv(p, 'Any');
-              if (target?.side) recEv(p, target.side === side ? 'Ally' : 'Foe');
+        const origFind = battle.findPokemonEventHandlers;
+        battle.findPokemonEventHandlers = function (pokemon, callbackName, getKey) {
+          const list = origFind.call(this, pokemon, callbackName, getKey);
+          if (pokemon?.side) {
+            const idx = pokemon.side.pokemon.indexOf(pokemon);
+            if (idx >= 0) {
+              const pid = `${pokemon.side.id}:${idx}`;
+              const ev = String(callbackName || '').startsWith('on') ? callbackName.slice(2) : String(callbackName || '');
+              addOtherLooked(pid, ev);
+              if (callbackName === 'onSwitchIn') addOtherLooked(pid, 'Start');
             }
           }
-          if (evName === 'TakeItem' || !effectObj) return list;
+          if (callbackName === 'onTakeItem' || !effectObj) return list;
           for (const h of list) {
             if (!isOurs(h.effect, h.effectHolder) || h.__closedWrapped) continue;
             h.__closedWrapped = true;
@@ -1346,6 +1330,16 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         const battle = stream.battle;
         capturedMon = battle.sides[targetSide]?.pokemon?.[targetIdx] || null;
         for (const [sIdx, side] of battle.sides.entries()) {
+          const origAllies = side.allies;
+          side.allies = function (...a) {
+            aliveCheckDepth++;
+            try { return origAllies.apply(this, a); } finally { aliveCheckDepth--; }
+          };
+          const origFoes = side.foes;
+          side.foes = function (...a) {
+            aliveCheckDepth++;
+            try { return origFoes.apply(this, a); } finally { aliveCheckDepth--; }
+          };
           const sideUnknown = !known?.[sIdx];
           for (const [mIdx, p] of side.pokemon.entries()) {
             const pid = `${side.id}:${mIdx}`;
@@ -1393,7 +1387,13 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
                 let cur = desc.value;
                 Object.defineProperty(p, hpProp, {
                   configurable: true, enumerable: desc.enumerable,
-                  get() { if (ourDepth > 0) xReadHp.add(pid); return cur; },
+                  get() {
+                    if (ourDepth > 0 && aliveCheckDepth === 0) {
+                      xReadHp.add(pid);
+                      if (hpProp !== 'hp') xReadMaxHp.add(pid);
+                    }
+                    return cur;
+                  },
                   set(v) { cur = v; },
                 });
               }
@@ -1442,7 +1442,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   const logChanged = divIdx < base.visLines.length || divIdx < candVis.length;
   if (logChanged && !acted) { acted = true; actedAt = 0; }
 
-  const baseInfo = { acted, effectActed, xReadHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx };
+  const baseInfo = { acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx };
 
   // Case 1: Refused confirmed observed move choice (Choice lock / Assault Vest / etc.).
   if (refusedMoveDisabled && prefixMatches) {
@@ -1603,13 +1603,20 @@ function refuteClosedEquipment({
       ? (actedItems.get(pid) || (actedItems.set(pid, new Set()), actedItems.get(pid)))
       : (actedAbilities.get(pid) || (actedAbilities.set(pid, new Set()), actedAbilities.get(pid)));
 
+    const everDamaged = base.hpBeforeLine(pid, base.visLines.length).everDamaged;
+    const isBearing = r => r.effectActed || r.xReadStat || (everDamaged && r.xReadMaxHp.size > 0);
+    if (baseVal && effectMatchesLooked(dex, field, baseVal, looked) && Date.now() < deadline && (eventsNow() - startEv) < eventCap) {
+      const rb = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, baseVal);
+      if (isBearing(rb)) actedSet.add(toID(baseVal));
+    }
+
     const kept = [];
     for (const val of curList) {
       if (toID(val) === toID(baseVal)) { kept.push(val); continue; }
       if (Date.now() >= deadline || (eventsNow() - startEv) >= eventCap) { kept.push(val); continue; }
       if (val && !effectMatchesLooked(dex, field, val, looked)) { kept.push(val); continue; }
       const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val);
-      if (r0.effectActed || r0.xReadHp.size > 0 || r0.xReadStat) actedSet.add(toID(val));
+      if (isBearing(r0)) actedSet.add(toID(val));
       if (!r0.contradicted) { kept.push(val); continue; }
 
       // Verify contradiction holds under EVERY bearing combination of other active hidden slots
@@ -1673,20 +1680,6 @@ function refuteClosedEquipment({
     for (const { s, i } of fielded) testSlotField(s, i, 'item');
   } finally {
     base.close();
-  }
-
-  // Always treat a non-empty scaffold item/ability that matched any looked event as bearing.
-  for (const { s, i } of fielded) {
-    const pid = `p${s + 1}:${i}`;
-    const looked = base.lookedByPid.get(pid);
-    if (bestSets[s][i].item && effectMatchesLooked(dex, 'item', bestSets[s][i].item, looked)) {
-      if (!actedItems.has(pid)) actedItems.set(pid, new Set());
-      actedItems.get(pid).add(toID(bestSets[s][i].item));
-    }
-    if (bestSets[s][i].ability && effectMatchesLooked(dex, 'ability', bestSets[s][i].ability, looked)) {
-      if (!actedAbilities.has(pid)) actedAbilities.set(pid, new Set());
-      actedAbilities.get(pid).add(toID(bestSets[s][i].ability));
-    }
   }
 
   return { base, actedItems, actedAbilities, refutedPairs, refutedCount };
@@ -2222,7 +2215,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
     const priorEvents = Math.max(1, stageStartEvents - (options._closedMeterStart || 0));
-    const stage2bEventCap = Math.max(2_200_000, Math.floor(priorEvents * 0.75));
+    const stage2bEventCap = Math.min(4_500_000, Math.max(1_500_000, Math.floor(priorEvents * 0.5)));
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge }]
     const MAX_EQUIP_CLASSES = 20;
 
