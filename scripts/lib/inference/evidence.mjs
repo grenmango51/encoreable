@@ -4275,8 +4275,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   // ------------------------------------------------------------ who is who
 
+  const onlyLiveNatureName = (kn) => {
+    if (!kn?.natures) return null;
+    let only = null;
+    for (const [name, sub] of kn.natures) {
+      if (!sub.keys.includes(1) || !FLAT.every(x => sub.dom[x].includes(1))) continue;
+      if (only) return null;
+      only = name;
+    }
+    return only;
+  };
   const natureTagged = [...knowledge].filter(([, kn]) => !kn.known && (kn.nature || kn.natures));
-  const passKey = natureTagged.length ? `|${natureTagged.map(([id, kn]) => `${id}:${kn.nature || '*'}`).join(',')}` : '';
+  const passKey = natureTagged.length ? `|${natureTagged.map(([id, kn]) => `${id}:${kn.nature || onlyLiveNatureName(kn) || '*'}`).join(',')}` : '';
   let traceable = recordTrace && !natureTagged.length;
   const noTrace = () => { traceable = false; };
   const traceSteps = [];
@@ -4309,7 +4319,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Max HP is set once, from the species the Pokemon entered the battle as:
       // a Mega Evolution or a Transform changes every other stat, never HP.
       const hpSpecies = pokemon.species;
-      const candidateNature = kn.nature || pokemon.set.nature;
+      const onlyNat = !kn.nature ? onlyLiveNatureName(kn) : null;
+      const candidateNature = kn.nature || onlyNat || pokemon.set.nature;
       const rec = {
         id,
         _idx: recs.length,
@@ -4317,7 +4328,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         pokemon,
         name: pokemon.name,
         kn,
-        unpinned: !!kn.natures && !kn.nature,
+        unpinned: !!kn.natures && !kn.nature && !onlyNat,
         needsNaturePass: false,
         knKeys: maskKeys(kn.keys),
         exact: channel === -1 || side.id === `p${channel}`,
@@ -5056,6 +5067,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return lists.reduce((acc, list) => acc.flatMap(a => list.map(x => [...a, x])), [[]]);
   };
   const MAX_HIDDEN_COMBOS = 256;
+  const hasItemClause = !!battle.dex.formats.getRuleTable(battle.format)?.has('itemclause');
+  const itemClauseOk = (slots, combo) => {
+    if (!hasItemClause) return true;
+    const seenSide = [new Set(), new Set()];
+    for (let k = 0; k < slots.length; k++) {
+      const id = combo[k];
+      if (!id || slots[k].kind !== 'item') continue;
+      const sideIdx = slots[k].rec.side === 'p2' ? 1 : 0;
+      if (seenSide[sideIdx].has(id)) return false;
+      seenSide[sideIdx].add(id);
+    }
+    return true;
+  };
   // The assignments of hidden items and abilities `run` is to be read under,
   // each `[[slot, id], ...]`: null where none on the field bears on it, false
   // where one bears on it in a way a dry run cannot ask, or in more ways than
@@ -5074,6 +5098,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!combos) return false;
         let grew = false;
         for (const combo of combos) {
+          if (!itemClauseOk(slots, combo)) continue;
           const sig = combo.join('|');
           if (seen.has(sig)) continue;
           seen.add(sig);
@@ -5097,7 +5122,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const choices = slots.map((sl, k) => [...(sl.ids.some(id => !rel[k].has(id)) ? [''] : []), ...rel[k]]);
     const combos = product(choices);
     if (!combos) return false;
-    return combos.map(combo => slots.map((sl, k) => [sl, combo[k]]));
+    const legal = combos.filter(combo => itemClauseOk(slots, combo));
+    return legal.length ? legal.map(combo => slots.map((sl, k) => [sl, combo[k]])) : null;
   }
   // The proof can use this dry answer if every supported assignment gives
   // the same answer and lines. A stateful effect or an exhausted enumeration
@@ -6222,6 +6248,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       try {
         for (const slot of hit.liveAt) {
           for (const id of slot.ids) {
+            if (hasItemClause && slot.kind === 'item' && id
+              && hit.liveAt.some(s2 => s2 !== slot && s2.kind === 'item' && s2.rec.side === slot.rec.side && s2.rec.pokemon.item === id)) continue;
             const got = withHidden([[slot, id]], () => dryRow(hit, patches, new Map()));
             const miss = got.find(x => !have.has(x));
             if (miss !== undefined) throw new Error(`${what}: ${slot.rec.id}'s ${slot.kind} ${id || 'none'} deals ${miss}, outside the rows read under the hidden alternatives`);
@@ -7292,6 +7320,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (id !== '') continue;
             for (const alternative of slot.ids) {
               if (!alternative || assignments.some(a => a.some(([s, value]) => s === slot && value === alternative))) continue;
+              if (hasItemClause && slot.kind === 'item'
+                && assign.some(([s2, value]) => s2 !== slot && s2.kind === 'item' && s2.rec.side === slot.rec.side && value === alternative)) continue;
               const reference = assign.slice();
               reference[j] = [slot, alternative];
               let change;

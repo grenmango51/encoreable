@@ -1824,7 +1824,7 @@ function* closedCandidates(dex, team, side, observed, knowledge, usage, read) {
   }
 }
 
-function closedMembership(teams, unknown, read, inf, observed, joints) {
+function closedMembership(teams, unknown, read, inf, observed, joints, dex = null, usage = null) {
   const spreads = new Map();
   const missing = [];
   for (const [s, team] of teams.entries()) {
@@ -1840,6 +1840,22 @@ function closedMembership(teams, unknown, read, inf, observed, joints) {
       for (const field of ['ability', 'item']) {
         if (['read', 'only'].includes(asRead.boxes[field]) && toID(asRead[field]) !== toID(set[field])) {
           missing.push(`${pid} ${field} ${set[field] || 'none'}`);
+        }
+      }
+      const eq = inf.equipment?.get(pid);
+      if (eq) {
+        const itemId = toID(set.item);
+        const abilId = toID(set.ability);
+        const itemInCut = !dex || !usage || withinUsageCut(usage, dex, asRead, 'item', set.item);
+        const abilInCut = !dex || !usage || withinUsageCut(usage, dex, asRead, 'ability', set.ability);
+        if (itemInCut && !eq.items.some(x => toID(x) === itemId)) missing.push(`${pid} eq-item ${set.item || 'none'}`);
+        if (abilInCut && !eq.abilities.some(x => toID(x) === abilId)) missing.push(`${pid} eq-ability ${set.ability || 'none'}`);
+        if (itemInCut && abilInCut && eq.classes?.length) {
+          const cls = eq.classes.find(c => c.items.some(x => toID(x) === itemId) && c.abilities.some(x => toID(x) === abilId));
+          if (!cls) missing.push(`${pid} eq-pair ${set.item || 'none'}/${set.ability || 'none'}`);
+          else if (!containsSpread(cls.knowledge, evs, set.nature)) {
+            missing.push(`${pid} spread under ${set.nature} (${set.item || 'none'}/${set.ability || 'none'})`);
+          }
         }
       }
       const moves = new Set(set.moves.map(move => toID(move)));
@@ -1939,7 +1955,7 @@ export async function* closedOracleCases({ only, views, audit }) {
         seen.add(candidate[unknown]);
         const verdict = classify(battle, candidate, observed, true, choices);
         if (!pid && verdict.oracle !== 'matched') result.plantedRegression = true;
-        const missing = closedMembership(changed, unknown, read, inf, observed, joints);
+        const missing = closedMembership(changed, unknown, read, inf, observed, joints, dex, usage);
         const probe = { field, pid, patch, ...verdict, ...(missing.length ? { missing } : {}) };
         const outside = missing.length ? outsideOf(changed[unknown]) : [];
         played.push({ probe, outside });
@@ -1950,7 +1966,10 @@ export async function* closedOracleCases({ only, views, audit }) {
         result.runs += probe.runs;
         if (probe.oracle === 'unresolved') result.unresolved.push(probe);
         else if (probe.oracle === 'matched' && probe.missing) {
-          const removed = probe.missing.some(problem => !outside.some(slot => problem.startsWith(`${slot} spread under `)));
+          const removed = probe.missing.some(problem => !outside.some(slot => (
+            problem.startsWith(`${slot} spread under `)
+            || problem.startsWith(`${slot} eq-`)
+          )));
           (removed ? result.soundnessErrors : result.outsideUsageLosses).push(probe);
         } else if (probe.oracle === 'excluded' && !probe.missing) result.falsePositives.push(probe);
         else if (probe.oracle === 'matched') result.matched++;

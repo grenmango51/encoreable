@@ -2597,8 +2597,8 @@ export function projectSharedAttacks(knowledge, joints, orders) {
 
 // ------------------------------------------------------------ exact team consistency
 
-const MAX_TEAM_WORK = 160_000_000;
-const MAX_TEAM_QUERY_WORK = 6_000_000;
+const MAX_TEAM_WORK = 40_000_000;
+const MAX_TEAM_QUERY_WORK = 2_000_000;
 const MAX_TEAM_TUPLES = 65_536;
 const MAX_TEAM_CLASSES = 8_192;
 const TEAM_SAT = 1;
@@ -3376,7 +3376,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
 
   // Lazy cross mask builder: edgeMask(e, cA, cB) -> Uint32Array(Wb)
   const crossMaskFor = (e, outUid, aCrossId, bCrossId) => {
-    const key = (outUid * 1024 + aCrossId) * 1024 + bCrossId;
+    const key = `${outUid}|${aCrossId}|${bCrossId}`;
     let mask = e.crossCache.get(key);
     if (mask) return mask;
     const base = e.masks[outUid];
@@ -3468,22 +3468,24 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
               const bEdgeIdx = bNode.inEdges.indexOf(e);
               const outUid = cls.outUids[ei];
               const aCid = cls.outACross[ei];
-              const seenB = new Set();
+              const ownByBCid = new Map();
               for (let w = 0; w < bC.length; w++) {
                 let word = bC[w];
                 while (word) {
                   const lsb = word & -word;
                   const cb = (w << 5) + (31 - Math.clz32(lsb));
                   const bCid = bNode.classes[cb].inBCross[bEdgeIdx];
-                  if (!seenB.has(bCid)) {
-                    seenB.add(bCid);
-                    const cm = crossMaskFor(e, outUid, aCid, bCid);
-                    if (maskIntersects(cm, bNode.classes[cb].ownMask)) maskOrInto(bTmp, cm);
-                  }
+                  let om = ownByBCid.get(bCid);
+                  if (!om) ownByBCid.set(bCid, om = new Uint32Array(bNode.Wg));
+                  maskOrInto(om, bNode.classes[cb].ownMask);
                   word ^= lsb;
                 }
               }
-              if ((budget.left -= (seenB.size + 1) * bNode.Wg) < 0) return null;
+              for (const [bCid, om] of ownByBCid) {
+                const cm = crossMaskFor(e, outUid, aCid, bCid);
+                for (let gw = 0; gw < bTmp.length; gw++) bTmp[gw] |= cm[gw] & om[gw];
+              }
+              if ((budget.left -= (ownByBCid.size + 1) * bNode.Wg) < 0) return null;
               bRes = maskAndInto(liveG[e.b], bTmp);
             }
             if (bRes < 0) return false;
@@ -3531,19 +3533,23 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
               }
               if ((budget.left -= byUid.length * bNode.Wg) < 0) return null;
             } else {
-              // Refine over active (cA, cB) pairs for cross edge.
+              // Refine over active (outUid, aCid) × bCid pairs for cross edge.
               const bC = liveC[e.b];
-              const bActive = [];
+              const bEdgeIdx = bNode.inEdges.indexOf(e);
+              const ownByBCid = new Map();
               for (let w = 0; w < bC.length; w++) {
                 let word = bC[w];
                 while (word) {
                   const lsb = word & -word;
-                  bActive.push((w << 5) + (31 - Math.clz32(lsb)));
+                  const cb = (w << 5) + (31 - Math.clz32(lsb));
+                  const bCid = bNode.classes[cb].inBCross[bEdgeIdx];
+                  let om = ownByBCid.get(bCid);
+                  if (!om) ownByBCid.set(bCid, om = new Uint32Array(bNode.Wg));
+                  maskOrInto(om, bNode.classes[cb].ownMask);
                   word ^= lsb;
                 }
               }
-              const bEdgeIdx = bNode.inEdges.indexOf(e);
-              const seenPairs = new Set();
+              const seenA = new Set();
               for (let w = 0; w < cMask.length; w++) {
                 let word = cMask[w];
                 while (word) {
@@ -3552,19 +3558,18 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
                   const clsA = node.classes[ca];
                   const outUid = clsA.outUids[ei];
                   const aCid = clsA.outACross[ei];
-                  for (let bi = 0; bi < bActive.length; bi++) {
-                    const cb = bActive[bi];
-                    const bCid = bNode.classes[cb].inBCross[bEdgeIdx];
-                    const pKey = (outUid * 1024 + aCid) * 1024 + bCid;
-                    if (seenPairs.has(pKey)) continue;
-                    seenPairs.add(pKey);
-                    const cm = crossMaskFor(e, outUid, aCid, bCid);
-                    if (maskIntersects(cm, bNode.classes[cb].ownMask)) maskOrInto(bTmp, cm);
+                  const aKey = `${outUid}|${aCid}`;
+                  if (!seenA.has(aKey)) {
+                    seenA.add(aKey);
+                    for (const [bCid, om] of ownByBCid) {
+                      const cm = crossMaskFor(e, outUid, aCid, bCid);
+                      for (let gw = 0; gw < bTmp.length; gw++) bTmp[gw] |= cm[gw] & om[gw];
+                    }
                   }
                   word ^= lsb;
                 }
               }
-              if ((budget.left -= (seenPairs.size + 1) * bNode.Wg) < 0) return null;
+              if ((budget.left -= (seenA.size * ownByBCid.size + 1) * bNode.Wg) < 0) return null;
             }
             const bRes = maskAndInto(liveG[e.b], bTmp);
             if (bRes < 0) return false;

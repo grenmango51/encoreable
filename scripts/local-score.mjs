@@ -116,7 +116,7 @@ import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
 import { closedUsageFor, closedUsageShares, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
-import { candidateNatures, fullEvs } from './lib/inference/knowledge.mjs';
+import { candidateNatures, containsSpread, fullEvs } from './lib/inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
 import { spareThreads } from './lib/speculate.mjs';
 
@@ -378,9 +378,23 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       const misread = closed ? closedMissed(replayed.channels[channel], `p${s + 1}`, truth[s], i, (inf.sets || sets)[s][i], dex, sets[s][i]) : [];
       const fields = ['item', 'ability'];
       const outsideUsageCut = closed ? outsideUsageFields(snapshot, dex, sets[s][i], truth[s][i]) : [];
+      const eq = closed ? inf.equipment?.get(p.id) : null;
+      let eqKept = true;
+      if (eq && !outsideUsageCut.length) {
+        const realItemId = toID(truth[s][i].item);
+        const realAbilId = toID(truth[s][i].ability);
+        const hasItem = eq.items.some(x => toID(x) === realItemId);
+        const hasAbil = eq.abilities.some(x => toID(x) === realAbilId);
+        const cls = eq.classes?.find(c => c.items.some(x => toID(x) === realItemId) && c.abilities.some(x => toID(x) === realAbilId));
+        eqKept = hasItem && hasAbil && (!eq.classes?.length || (!!cls && containsSpread(cls.knowledge, real, truth[s][i].nature)));
+      }
       pokemon.push({
-        id: p.id, species: p.species, seen: p.seen, kept: (closed ? p.contains(real, truth[s][i].nature) : p.contains(real)) && !misread.length, spreads: p.spreads,
-        ...(closed ? { usageData: fields.filter(field => closedUsageShares(snapshot, dex, sets[s][i], field)), outsideUsageCut } : {}),
+        id: p.id, species: p.species, seen: p.seen, kept: (closed ? (p.contains(real, truth[s][i].nature) && eqKept) : p.contains(real)) && !misread.length, spreads: p.spreads,
+        ...(closed ? {
+          usageData: fields.filter(field => closedUsageShares(snapshot, dex, sets[s][i], field)),
+          outsideUsageCut,
+          ...(eq ? { itemsLeft: eq.items.length, abilitiesLeft: eq.abilities.length, equipClasses: eq.classes?.length || 1 } : {}),
+        } : {}),
         ...(misread.length ? { misread } : {}),
         // The spread the rebuild used: when the rebuild reproduces the log, it is
         // a spread the log allows, so it must have survived too.
