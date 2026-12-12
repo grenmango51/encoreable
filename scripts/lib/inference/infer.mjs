@@ -38,7 +38,7 @@ import {
 } from './knowledge.mjs';
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, orderedNatures, usualSpreads, withinUsageCut } from './usage.mjs';
 import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
-import { applyJoints, indexJoints, projectSharedAttacks } from './joints.mjs';
+import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
 const require = createRequire(import.meta.url);
@@ -4836,6 +4836,7 @@ export async function inferSpreads(options) {
     res = await inferOnce(options);
     if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
       const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
+      for (const id of projectTeamConsistency(res.knowledge, res.joints, res.orders)) moved.add(id);
       for (const p of res.pokemon) {
         if (moved.has(p.id)) Object.assign(p, summarise(res.knowledge.get(p.id)));
       }

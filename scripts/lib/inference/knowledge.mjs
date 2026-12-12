@@ -694,6 +694,104 @@ function uniteSingleKnowledge(kn, other) {
     }
     ties[s] = tie;
   }
+  const keyedNames = new Set([...Object.keys(kn.ties?.[KEYED] || {}), ...Object.keys(other.ties?.[KEYED] || {})]);
+  if (keyedNames.size) {
+    const outKeyed = {};
+    for (const name of keyedNames) {
+      const [a, b] = name.split('|');
+      const aMask = [maskWords(kn.dom[a]), maskWords(other.dom[a])];
+      const bMask = [maskWords(kn.dom[b]), maskWords(other.dom[b])];
+      const srcs = [kn, other];
+      const globalPair = ties[name];
+      const at = new Uint16Array(KEYS);
+      const tables = [null];
+      const ids = new Map();
+      const memo = new Map();
+      let anyKeyed = false;
+      for (let k = 0; k < KEYS; k++) {
+        const k0 = kn.keys[k];
+        const k1 = other.keys[k];
+        if (!k0 && !k1) continue;
+        const t0 = k0 ? (kn.ties?.[KEYED]?.[name]?.at[k] || 0) : -1;
+        const t1 = k1 ? (other.ties?.[KEYED]?.[name]?.at[k] || 0) : -1;
+        // If neither surviving side restricts this key via keyed pair tie, skip unless one side has a tighter key/pair tie.
+        if (t0 <= 0 && t1 <= 0 && (!k0 || !k1)) continue;
+        const sig = `${t0}|${t1}|${k0 ? `${kn.ties?.[a]?.[2 * k] ?? -1},${kn.ties?.[a]?.[2 * k + 1] ?? -1},${kn.ties?.[b]?.[2 * k] ?? -1},${kn.ties?.[b]?.[2 * k + 1] ?? -1}` : 'x'}|${k1 ? `${other.ties?.[a]?.[2 * k] ?? -1},${other.ties?.[a]?.[2 * k + 1] ?? -1},${other.ties?.[b]?.[2 * k] ?? -1},${other.ties?.[b]?.[2 * k + 1] ?? -1}` : 'x'}`;
+        let id = memo.get(sig);
+        if (id === undefined) {
+          const table = new Uint32Array(2 * SPAN);
+          for (let si = 0; si < 2; si++) {
+            const src = srcs[si];
+            if (!src.keys[k]) continue;
+            const ta = src.ties?.[a];
+            const tb = src.ties?.[b];
+            const xLo = ta ? (ta[2 * k] & aMask[si][0]) >>> 0 : aMask[si][0];
+            const xHi = ta ? ta[2 * k + 1] & aMask[si][1] : aMask[si][1];
+            const yLo = tb ? (tb[2 * k] & bMask[si][0]) >>> 0 : bMask[si][0];
+            const yHi = tb ? tb[2 * k + 1] & bMask[si][1] : bMask[si][1];
+            const gp = src.ties?.[name];
+            const kt = src.ties?.[KEYED]?.[name];
+            const ktab = kt && kt.at[k] ? kt.tables[kt.at[k]] : null;
+            for (const x of wordValues(xLo, xHi)) {
+              let lo = yLo;
+              let hi = yHi;
+              if (gp) {
+                let plo = 0;
+                let phi = 0;
+                const off = x * SPAN;
+                for (let y = 0; y < 32; y++) if (gp[off + y]) plo |= 1 << y;
+                if (gp[off + 32]) phi = 1;
+                lo &= plo;
+                hi &= phi;
+              }
+              if (ktab) {
+                lo &= ktab[2 * x];
+                hi &= ktab[2 * x + 1];
+              }
+              table[2 * x] = (table[2 * x] | lo) >>> 0;
+              table[2 * x + 1] |= hi;
+            }
+          }
+          // Check whether `table` is strictly tighter than unioned key ties + global pair tie.
+          const uALo = ties[a] ? ties[a][2 * k] : ((aMask[0][0] | aMask[1][0]) >>> 0);
+          const uAHi = ties[a] ? ties[a][2 * k + 1] : (aMask[0][1] | aMask[1][1]);
+          const uBLo = ties[b] ? ties[b][2 * k] : ((bMask[0][0] | bMask[1][0]) >>> 0);
+          const uBHi = ties[b] ? ties[b][2 * k + 1] : (bMask[0][1] | bMask[1][1]);
+          let tighter = false;
+          for (const x of wordValues(uALo, uAHi)) {
+            let expLo = uBLo;
+            let expHi = uBHi;
+            if (globalPair) {
+              let plo = 0;
+              let phi = 0;
+              const off = x * SPAN;
+              for (let y = 0; y < 32; y++) if (globalPair[off + y]) plo |= 1 << y;
+              if (globalPair[off + 32]) phi = 1;
+              expLo &= plo;
+              expHi &= phi;
+            }
+            if ((expLo & ~table[2 * x]) || (expHi & ~table[2 * x + 1])) { tighter = true; break; }
+          }
+          if (!tighter) {
+            id = 0;
+          } else {
+            const tsig = table.join(',');
+            id = ids.get(tsig);
+            if (id === undefined && tables.length < MAX_KEYED_TABLES) {
+              id = tables.length;
+              tables.push(table);
+              ids.set(tsig, id);
+            }
+            if (id === undefined) id = 0;
+          }
+          memo.set(sig, id);
+        }
+        if (id) { at[k] = id; anyKeyed = true; }
+      }
+      if (anyKeyed) outKeyed[name] = { at, tables };
+    }
+    if (Object.keys(outKeyed).length) ties[KEYED] = outKeyed;
+  }
   for (let k = 0; k < KEYS; k++) if (other.keys[k]) kn.keys[k] = 1;
   for (const s of FLAT) for (let v = 0; v < SPAN; v++) if (other.dom[s][v]) kn.dom[s][v] = 1;
   kn.ties = ties;
