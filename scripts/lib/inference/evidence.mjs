@@ -10744,6 +10744,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const checkNoHeal = !printed && hpBefore === M0;
     const checkCutHeal = !!printed && printed.at === prefix.cutoffAt && hpBefore < M0;
     if (!checkNoHeal && !checkCutHeal) return out;
+    let alreadyFull = false;
+    if (checkNoHeal && !rec.pending.length) {
+      let hi = rec.history.length - 1;
+      while (hi >= 0 && rec.history[hi].change.same && rec.history[hi].token == null) hi--;
+      if (hi < 0) alreadyFull = true;
+      else if (rec.history[hi].token != null) {
+        const tok = rec.history[hi].token;
+        alreadyFull = rec.hpTable.every(M => {
+          const b = interval(rec, M, tok);
+          return b && b[0] === M && b[1] === M;
+        });
+      }
+      if (alreadyFull && prefix.cutoffAt === Infinity) return out;
+    }
     const ord = residualHealOrdinal++;
     const probe = independent(() => memo(`resheal|${ord}|${rec.id}|${M0}${passKey}`, () => {
       const dry = (h) => guarded(() => {
@@ -10793,7 +10807,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         atCut = true;
       }
     }
-    if (wantFull === null) return out;
+    if (wantFull === null || (wantFull && alreadyFull && !atCut)) return out;
     if (!printed) {
       sync();
       if (state.ended || !rec.chain) return out;
