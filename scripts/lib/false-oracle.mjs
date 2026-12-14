@@ -1827,6 +1827,7 @@ function* closedCandidates(dex, team, side, observed, knowledge, usage, read) {
 function closedMembership(teams, unknown, read, inf, observed, joints, dex = null, usage = null) {
   const spreads = new Map();
   const missing = [];
+  const classOrders = [];
   for (const [s, team] of teams.entries()) {
     const side = `p${s + 1}`;
     for (const [i, set] of team.entries()) {
@@ -1853,8 +1854,11 @@ function closedMembership(teams, unknown, read, inf, observed, joints, dex = nul
         if ((checkItem || checkAbil) && eq.classes?.length) {
           const cls = eq.classes.find(c => (!checkItem || c.items.some(x => toID(x) === itemId)) && (!checkAbil || c.abilities.some(x => toID(x) === abilId)));
           if (!cls) missing.push(`${pid} eq-pair ${set.item || 'none'}/${set.ability || 'none'}`);
-          else if (!containsSpread(cls.knowledge, evs, set.nature)) {
-            missing.push(`${pid} spread under ${set.nature} (${set.item || 'none'}/${set.ability || 'none'})`);
+          else {
+            if (!containsSpread(cls.knowledge, evs, set.nature)) {
+              missing.push(`${pid} spread under ${set.nature} (${set.item || 'none'}/${set.ability || 'none'})`);
+            }
+            if (cls.orders?.length) classOrders.push([pid, cls.orders]);
           }
         }
       }
@@ -1874,6 +1878,9 @@ function closedMembership(teams, unknown, read, inf, observed, joints, dex = nul
     }
   }
   if (!ordersAllow(inf.orders, spreads, inf.knowledge)) missing.push('speed order');
+  for (const [pid, orders] of classOrders) {
+    if (!ordersAllow(orders, spreads, inf.knowledge)) missing.push(`${pid} eq-order`);
+  }
   if (!linksAllow(joints, spreads)) missing.push('joint');
   return [...new Set(missing)];
 }

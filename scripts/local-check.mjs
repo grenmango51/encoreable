@@ -13,8 +13,8 @@ import {
 import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { clearCensus, takeCensus } from './lib/inference/census.mjs';
-import { combineGames, inferenceRecord } from './lib/inference/infer.mjs';
-import { applyJoints, applyStar, applyStarProofs, indexJoints, projectSharedAttacks } from './lib/inference/joints.mjs';
+import { combineGames, inferSpreads, inferenceRecord } from './lib/inference/infer.mjs';
+import { applyJoints, applyStar, applyStarProofs, indexJoints, projectSharedAttacks, projectTeamConsistency } from './lib/inference/joints.mjs';
 import {
   BUDGET, FLAT, KEYED, KEYS, KEY_DEF, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, closestSpread, containsSpread, freshKnowledge, intersectKnowledge,
   keyOf, newTie, packKnowledge, pinKnowledge, spreadsLeft, tieHas, tighten, unpackKnowledge,
@@ -41,7 +41,7 @@ const configPath = path.join(RUNTIME_DIR, 'config', 'config.js');
 const QUEUE = 'runtime/sim/battle-queue.ts';
 const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
 const require = createRequire(import.meta.url);
-const { Battle, BattleStream, Side, Teams, TeamValidator } = require('pokemon-showdown');
+const { Battle, BattleStream, Side, Teams, TeamValidator, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 // The server copy has its own Dex. Load it before watching the oracle's simulator.
 const { Dex: runtimeDex } = require(path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.js'));
@@ -50,6 +50,7 @@ assert.ok(format.exists, 'Format gen9championsvgc2026regmd not found in the simu
 const championsDex = runtimeDex.forFormat(format);
 const { BATTLES, gradeBattleDate } = require('./fixtures/benchmark.js');
 const itemGains = require('./fixtures/item-gains.js');
+const falseFixtures = require('./fixtures/false.js');
 const { simulatorFingerprint, previewMode } = startSimulatorAudit();
 
 // Dice and target reads index even the raw lines that battleLines drops.
@@ -1645,11 +1646,392 @@ async function checkClosedUsage(dex) {
   checkBestOfUsageCut();
 }
 
+function checkTeamConsistency() {
+  const make = (keys, { atk = [0], spa = [0], spe = [0] } = {}, known = false) => {
+    const kn = freshKnowledge(known ? { evs: { hp: KEY_HP[keys[0]], def: KEY_DEF[keys[0]], spd: KEY_SPD[keys[0]], atk: atk[0], spa: spa[0], spe: spe[0] } } : {}, known);
+    if (known) return kn;
+    kn.keys.fill(0);
+    for (const k of keys) kn.keys[k] = 1;
+    for (const stat of FLAT) kn.dom[stat].fill(0);
+    for (const v of atk) kn.dom.atk[v] = 1;
+    for (const v of spa) kn.dom.spa[v] = 1;
+    for (const v of spe) kn.dom.spe[v] = 1;
+    return kn;
+  };
+  const speeds = Array.from({ length: SPAN }, (_, sp) => sp);
+
+  // 1. 4-Pokémon cycle (a >= c >= d >= b and a hits b): pair, star, and
+  // triangle projections keep (bulky, spe=20), while global team consistency
+  // proves a.atk + a.spe = 30 + 20 > 46 impossible.
+  {
+    const a = 'p1:0', b = 'p2:0', c = 'p1:1', d = 'p2:1';
+    const kA = keyOf(20, 0, 0), weak = keyOf(0, 0, 0), bulky = keyOf(0, 10, 0), k0 = keyOf(0, 0, 0);
+    const map = new Map([
+      [a, make([kA], { atk: [0, 30], spe: [10, 20] })],
+      [b, make([weak, bulky], { spe: [10, 20] })],
+      [c, make([k0], { spe: [10, 20] })],
+      [d, make([k0], { spe: [10, 20] })],
+    ]);
+    const joints = indexJoints([{ attacker: a, defender: b, stat: 'atk', rows: [[weak, 1, 0], [bulky, 1 << 30, 0]] }]);
+    const orders = [
+      { fast: d, slow: b, tf: speeds, ts: speeds },
+      { fast: c, slow: d, tf: speeds, ts: speeds },
+      { fast: a, slow: c, tf: speeds, ts: speeds },
+    ];
+    applyJoints(map, joints, orders);
+    projectSharedAttacks(map, joints, orders);
+    assert(containsSpread(map.get(b), { def: 10, spe: 20 }), 'pair/star/triangle projections should not close the 4-cycle');
+    projectTeamConsistency(map, joints, orders);
+    assert(!containsSpread(map.get(b), { def: 10, spe: 20 }), 'projectTeamConsistency must eliminate the 4-cycle FP');
+    assert(containsSpread(map.get(b), { def: 10, spe: 10 }) && containsSpread(map.get(b), { def: 0, spe: 20 }));
+  }
+
+  // 2. nf === 2 (atk + spa with no Speed orders): stride indexing must keep
+  // asymmetric (atk=3, spa=7) and drop swapped (atk=7, spa=3).
+  {
+    const a = 'p1:0', b = 'p2:0';
+    const kA = keyOf(20, 20, 16), kB = keyOf(0, 0, 0);
+    const map = new Map([
+      [a, make([kA], { atk: [3, 7], spa: [3, 7], spe: [0] })],
+      [b, make([kB], { spe: [0] })],
+    ]);
+    const joints = indexJoints([
+      { attacker: a, defender: b, stat: 'atk', rows: [[kB, 1 << 3, 0]] },
+      { attacker: a, defender: b, stat: 'spa', rows: [[kB, 1 << 7, 0]] },
+    ]);
+    projectTeamConsistency(map, joints, []);
+    assert(containsSpread(map.get(a), { hp: 20, def: 20, spd: 16, atk: 3, spa: 7, spe: 0 }));
+    assert(!containsSpread(map.get(a), { hp: 20, def: 20, spd: 16, atk: 7, spa: 3, spe: 0 }));
+  }
+
+  // 3. hasCross joint-row consistency: kBad requires atk=1 on spe=1 while the
+  // cross row requires atk=2 on (a.spe=1, b.spe=1).
+  {
+    const a = 'p1:0', b = 'p2:0';
+    const k0 = keyOf(0, 0, 0), k1 = keyOf(1, 0, 0), kBad = keyOf(2, 0, 0);
+    const A = make([k0], { atk: [1, 2], spe: [0, 1] });
+    const B = make([k0, k1, kBad], { spe: [0, 1] });
+    B.ties.spe = newTie();
+    B.ties.spe[2 * k0] = 1 << 0;
+    B.ties.spe[2 * k1] = 1 << 1;
+    B.ties.spe[2 * kBad] = 1 << 1;
+    const joints = indexJoints([{
+      attacker: a, defender: b, stat: 'atk',
+      rows: [[k0, (1 << 1) | (1 << 2), 0], [k1, (1 << 1) | (1 << 2), 0], [kBad, 1 << 1, 0]],
+      crossRows: [{
+        target: 'spe', other: 'spe', otherOnDefender: false,
+        members: [[0, 1 << 0], [1, 1 << 1], [0, 1 << 1], [1, 1 << 0]],
+        rows: [[[k0, k1, kBad], [0, 1 << 1, 1, 1 << 2, 2, 0, 3, 0]]],
+      }],
+    }]);
+    projectTeamConsistency(new Map([[a, A], [b, B]]), joints, []);
+    assert.equal(B.keys[kBad], 0);
+    assert.equal(B.keys[k0], 1);
+    assert.equal(B.keys[k1], 1);
+    assert(containsSpread(A, { atk: 1, spe: 0 }) && containsSpread(A, { atk: 2, spe: 1 }));
+    assert(!containsSpread(A, { atk: 1, spe: 1 }) && !containsSpread(A, { atk: 2, spe: 0 }));
+  }
+
+  // 4. Known-Pokémon interaction: constrains unknown partners without mutating
+  // the known Pokémon's own knowledge.
+  {
+    const a = 'p1:0', b = 'p2:0', k = 'p2:1';
+    const k0 = keyOf(0, 0, 0);
+    const allSpe = Array.from({ length: 11 }, (_, i) => i);
+    const A = make([k0], { atk: [0], spe: allSpe });
+    const B = make([k0], { spe: allSpe });
+    const K = make([k0], { spe: [5] }, true);
+    const snap = () => JSON.stringify([[...K.keys], FLAT.map(s => [...K.dom[s]]), K.ties]);
+    const before = snap();
+    const joints = indexJoints([{ attacker: a, defender: b, stat: 'atk', rows: [[k0, 1, 0]] }]);
+    const orders = [
+      { fast: k, slow: a, tf: speeds, ts: speeds },
+      { fast: a, slow: b, tf: speeds, ts: speeds },
+    ];
+    projectTeamConsistency(new Map([[a, A], [b, B], [k, K]]), joints, orders);
+    assert.equal(Math.max(...aliveOf(A.dom.spe)), 5);
+    assert.equal(Math.max(...aliveOf(B.dom.spe)), 5);
+    assert.equal(snap(), before);
+  }
+  console.log('PASS: projectTeamConsistency handles 4-mon cycles, nf=2 atk+spa strides, crossRows, and known Pokemon.');
+}
+
+async function checkClosedStage2(dex, formatid) {
+  const mon = (species, ability, held, moveList, evs = {}, nature = 'Hardy') => ({
+    name: species, species, ability, item: held, moves: moveList, evs, nature,
+    gender: ['Metagross', 'Gholdengo'].includes(species) ? 'N' : 'M', level: 50,
+  });
+  const bench = [
+    mon('Gengar', 'Cursed Body', 'Gengarite', ['Protect'], { spe: 32 }, 'Timid'),
+    mon('Metagross', 'Clear Body', 'Metagrossite', ['Protect'], { atk: 32 }, 'Adamant'),
+    mon('Charizard', 'Solar Power', 'Charizardite Y', ['Protect'], { spa: 32 }, 'Timid'),
+    mon('Baxcalibur', 'Thermal Exchange', 'Baxcalibrite', ['Protect'], { atk: 32 }, 'Adamant'),
+    mon('Tyranitar', 'Sand Stream', 'Tyranitarite', ['Protect'], { atk: 32 }, 'Adamant'),
+    mon('Slowbro', 'Regenerator', 'Slowbronite', ['Protect'], { hp: 32 }, 'Bold'),
+  ];
+  const pad = leads => [...leads, ...bench.filter(b => !leads.some(a => a.species === b.species)).slice(0, 4)];
+  const playClosed = async (teams, turns, fmt = formatid, battleDate = '2026-12-07') => {
+    const inputLog = [
+      `>start ${JSON.stringify({ formatid: fmt, seed: '1,2,3,4' })}`,
+      ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: `Player ${i + 1}`, team: Teams.pack(team) })}`),
+      '>p1 team 1234', '>p2 team 1234',
+      ...turns.flatMap(t => t.map((c, i) => `>p${i + 1} ${c}`)),
+    ];
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const _ of stream) { /* discard */ } })();
+    let observed;
+    try {
+      await stream.write(inputLog.join('\n'));
+      observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+    const read = setsFromLog(observed, 'p2', fmt, { standIn: true, channel: 1 }).sets;
+    const inf = await inferSpreads({
+      formatid: fmt, sets: [teams[0], read], known: [true, false],
+      playerNames: ['Player 1', 'Player 2'], observed, channel: 1, battleDate,
+      sampleSeed: 1, threads: 1, usage: usageSpreads()?.spreads || null,
+    });
+    return { observed, inf };
+  };
+
+  // 1. Simulator refutation (2-move Choice lock, Intimidate, Flame/Toxic Orb,
+  // Life Orb) + Item Clause propagation from Gyarados's revealed Leftovers.
+  {
+    const p1 = pad([
+      mon('Gengar', 'Cursed Body', 'Gengarite', ['Night Shade', 'Protect'], { spe: 32 }, 'Timid'),
+      mon('Clefable', 'Unaware', 'Babiri Berry', ['Amnesia', 'Protect'], { hp: 32, def: 16 }, 'Calm'),
+    ]);
+    const p2 = pad([
+      mon('Dragonite', 'Inner Focus', 'Yache Berry', ['Protect', 'Facade'], { hp: 16, atk: 16, spe: 16 }, 'Adamant'),
+      mon('Gyarados', 'Moxie', 'Leftovers', ['Dragon Dance', 'Protect'], { hp: 16, def: 16, spd: 16 }, 'Impish'),
+    ]);
+    const { inf } = await playClosed([p1, p2], [
+      ['move 1 2, move 1', 'move 1, move 1'],
+      ['move 2, move 1', 'move 2 2, move 2'],
+    ]);
+    assert.equal(inf.complete, true);
+    const dEq = inf.equipment.get('p2:0');
+    const gEq = inf.equipment.get('p2:1');
+    const dItems = new Set(dEq.items.map(toID));
+    const gAbils = new Set(gEq.abilities.map(toID));
+    assert(dItems.has('yacheberry'), 'real Yache Berry must survive');
+    for (const refuted of ['choicescarf', 'choiceband', 'choicespecs', 'assaultvest', 'flameorb', 'toxicorb', 'lifeorb', 'leftovers']) {
+      assert(!dItems.has(refuted), `Dragonite should refute ${refuted}`);
+    }
+    assert(gAbils.has('moxie') && !gAbils.has('intimidate'), 'Gyarados should refute unshown Intimidate');
+    assert(containsSpread(inf.knowledge.get('p2:0'), p2[0].evs, p2[0].nature));
+    assert(containsSpread(inf.knowledge.get('p2:1'), p2[1].evs, p2[1].nature));
+  }
+
+  // 2. Sitrus Berry 50/100g boundary soundness (101/201 -> 50/100g, no eat).
+  {
+    const p1 = pad([
+      mon('Clefable', 'Unaware', 'Babiri Berry', ['Amnesia', 'Protect'], { hp: 32, def: 16 }, 'Calm'),
+      mon('Eelektross', 'Levitate', 'Eelektrossite', ['Super Fang', 'Protect'], { hp: 16, spe: 4 }, 'Modest'),
+    ]);
+    const p2 = pad([
+      mon('Farigiraf', 'Armor Tail', 'Sitrus Berry', ['Nasty Plot', 'Protect'], { hp: 6, spe: 0 }, 'Hardy'),
+      mon('Slowbro', 'Regenerator', 'Slowbronite', ['Protect'], { hp: 32 }, 'Bold'),
+    ]);
+    const { observed, inf } = await playClosed([p1, p2], [['move 1, move 1 1', 'move 1, move 1']]);
+    assert.equal(inf.complete, true);
+    assert(observed.includes('|-damage|p2a: Farigiraf|50/100g'));
+    assert(!observed.some(l => l.includes('Sitrus Berry')));
+    const fEq = inf.equipment.get('p2:0');
+    assert(fEq.items.some(x => toID(x) === 'sitrusberry'), 'Sitrus Berry at 50/100g boundary must not be refuted');
+    assert(containsSpread(inf.knowledge.get('p2:0'), p2[0].evs, p2[0].nature));
+  }
+
+  // 3. Stage 2B correlated item partitioning on Miracle Seed Rillaboom.
+  {
+    const p1 = pad([
+      mon('Snorlax', 'Thick Fat', 'Chople Berry', ['Amnesia', 'Protect'], { hp: 32, def: 16, spd: 18 }, 'Impish'),
+      mon('Clefable', 'Unaware', 'Babiri Berry', ['Protect'], { hp: 32 }, 'Calm'),
+    ]);
+    const p2 = pad([
+      mon('Rillaboom', 'Grassy Surge', 'Miracle Seed', ['Grassy Glide', 'Protect'], { hp: 16, atk: 32, spe: 18 }, 'Adamant'),
+      mon('Slowbro', 'Regenerator', 'Slowbronite', ['Protect'], { hp: 32 }, 'Bold'),
+    ]);
+    const { inf } = await playClosed([p1, p2], [['move 1, move 1', 'move 1 1, move 1']]);
+    assert.equal(inf.complete, true);
+    const rEq = inf.equipment.get('p2:0');
+    assert(rEq.items.some(x => toID(x) === 'miracleseed'));
+    assert(containsSpread(inf.knowledge.get('p2:0'), p2[0].evs, p2[0].nature));
+    assert(rEq.classes?.length >= 2, 'Miracle Seed vs Choice Band/inert items must partition into correlated classes');
+    const msCls = rEq.classes.find(c => c.items.some(x => toID(x) === 'miracleseed'));
+    assert(msCls && containsSpread(msCls.knowledge, p2[0].evs, p2[0].nature));
+  }
+  console.log('PASS: closed Stage 2 refutes Choice/Intimidate/Flame Orb, propagates Item Clause, partitions items, and keeps Sitrus at 50/100g.');
+}
+
+async function checkFront3EvidenceHooks(dex, formatid) {
+  const member = (species, ability, moveList, evs = {}, held = '', nature = 'Hardy') => ({
+    name: species, species, ability, item: held, moves: moveList, evs, nature, gender: 'M', level: 50,
+  });
+  const bench = [
+    member('Torkoal', 'Shell Armor', ['Protect']), member('Pelipper', 'Keen Eye', ['Protect']),
+    member('Raichu', 'Static', ['Protect']), member('Clefable', 'Cute Charm', ['Protect']),
+  ];
+  const playRaw = async (teams, turns, channel = 1, fmt = formatid, seed = '1,2,3,4') => {
+    const inputLog = [
+      `>start ${JSON.stringify({ formatid: fmt, seed })}`,
+      ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: `Player ${i + 1}`, team: Teams.pack(team) })}`),
+      '>p1 team 1234', '>p2 team 1234',
+      ...turns.flatMap(t => t.flatMap((c, i) => c ? [`>p${i + 1} ${c}`] : [])),
+    ];
+    const stream = new BattleStream({ keepAlive: true });
+    const drain = (async () => { for await (const _ of stream) { /* discard */ } })();
+    try {
+      await stream.write(inputLog.join('\n'));
+      return { inputLog, observed: battleLines(extractChannelMessages(stream.battle.log.join('\n'), [channel])[channel]) };
+    } finally {
+      stream.destroy();
+      await drain;
+    }
+  };
+  const applyPass = async (teams, inputLog, observed, channel = 1, extra = {}) => {
+    const kn = new Map(teams.flatMap((team, s) => team.map((set, i) => [
+      `p${s + 1}:${i}`, freshKnowledge(set, channel === 1 && s === 0, false, dex),
+    ])));
+    const pass = await evidencePass({ inputLog, observed, channel, knowledge: kn, cache: new Map(), record: true, ...extra });
+    for (const r of pass.recs) if (kn.has(r.id) && !kn.get(r.id).known) intersectKnowledge(kn.get(r.id), r.keys, r.flat, r.ties);
+    return { kn, pass };
+  };
+
+  // 3.1 Download def vs spd comparison
+  {
+    const t1 = [
+      member('Gengar', 'Cursed Body', ['Night Shade', 'Clear Smog', 'Protect'], { spa: 0, spe: 32 }),
+      member('Scizor', 'Swarm', ['Aerial Ace', 'Baton Pass'], { atk: 0, spe: 0 }),
+      member('Porygon-Z', 'Download', ['Protect']),
+      bench[0], bench[1], bench[2],
+    ];
+    const t2 = [
+      member('Arcanine', 'Justified', ['Sunny Day'], { def: 32, spd: 0 }),
+      member('Gardevoir', 'Synchronize', ['Sunny Day'], { hp: 32, def: 32, spd: 0 }),
+      ...bench,
+    ];
+    const { inputLog, observed } = await playRaw([t1, t2], [
+      ['move 1 2, move 1 2', 'move 1, move 1'],
+      ['move 2 2, move 2', 'move 1, move 1'],
+      ['switch 3', null],
+    ]);
+    const { kn, pass } = await applyPass([t1, t2], inputLog, observed);
+    assert(pass.events.some(e => e.what.includes('Download')));
+    assert(containsSpread(kn.get('p2:0'), { def: 32, spd: 0 }, 'Hardy'));
+    assert(!containsSpread(kn.get('p2:0'), { def: 0, spd: 32 }, 'Hardy'));
+  }
+
+  // 3.2 Grassy Terrain non-heal cutoff gate
+  {
+    const t1 = [member('Rillaboom', 'Grassy Surge', ['Grassy Glide', 'Protect']), bench[0], bench[1], bench[2]];
+    const t2 = [member('Snorlax', 'Thick Fat', ['Sunny Day'], { hp: 16, def: 16 }), bench[3], bench[1], bench[2]];
+    const { inputLog, observed } = await playRaw([t1, t2], [['move 1 1, move 1', 'move 1, move 1']]);
+    const noHealObs = observed.filter(l => !/^\|-heal\|p2a: Snorlax\|.*Grassy Terrain/.test(l));
+    assert(noHealObs.length < observed.length);
+    const { pass } = await applyPass([t1, t2], inputLog, noHealObs);
+    assert(pass.events.some(e => e.what === 'Grassy Terrain did not heal Snorlax'), 'Grassy Terrain non-heal cutoff should fire');
+  }
+
+  // 3.3 Figy Berry nature cut (21 -> 4 -Atk natures)
+  {
+    const fmt = `${formatid}@@@+Figy Berry`;
+    const benchClosed = [
+      member('Gengar', 'Cursed Body', ['Protect'], { spe: 32 }, 'Gengarite', 'Timid'),
+      member('Charizard', 'Solar Power', ['Protect'], { spa: 32 }, 'Charizardite Y', 'Timid'),
+      member('Baxcalibur', 'Thermal Exchange', ['Protect'], { atk: 32 }, 'Baxcalibrite', 'Adamant'),
+      member('Tyranitar', 'Sand Stream', ['Protect'], { atk: 32 }, 'Tyranitarite', 'Adamant'),
+    ];
+    const t1 = [
+      member('Incineroar', 'Intimidate', ['Endure', 'Protect'], { hp: 16, def: 16, spd: 16, spe: 10 }, 'Figy Berry', 'Modest'),
+      member('Annihilape', 'Defiant', ['Close Combat', 'Protect'], { atk: 32, spe: 32 }, 'Life Orb', 'Adamant'),
+      ...benchClosed,
+    ];
+    const t2 = [
+      member('Incineroar', 'Intimidate', ['Endure', 'Protect'], { hp: 16, def: 16, spd: 16, spe: 0 }, 'Figy Berry', 'Bold'),
+      member('Annihilape', 'Defiant', ['Close Combat', 'Protect'], { atk: 32, spe: 28 }, 'Life Orb', 'Adamant'),
+      ...benchClosed,
+    ];
+    const { observed } = await playRaw([t1, t2], [['move 1, move 1 1', 'move 1, move 1 1']], 1, fmt);
+    const read = setsFromLog(observed, 'p2', fmt, { standIn: true, channel: 1 }).sets;
+    const inf = await inferSpreads({
+      formatid: fmt, sets: [t1, read], known: [true, false],
+      playerNames: ['Player 1', 'Player 2'], observed, channel: 1, sampleSeed: 1, threads: 1,
+      usage: usageSpreads()?.spreads || null,
+    });
+    assert.equal(inf.complete, true);
+    const liveNatures = [...inf.knowledge.get('p2:0').natures].filter(([, sub]) => spreadsLeft(sub) > 0).map(([n]) => n).sort();
+    assert.deepEqual(liveNatures, ['Bold', 'Calm', 'Modest', 'Timid']);
+    assert(containsSpread(inf.knowledge.get('p2:0'), t2[0].evs, 'Bold'));
+  }
+
+  // 3.4A Clangorous Soul (M=200 at 33/100) and Belly Drum (cutoff) self-HP thresholds
+  {
+    const t1 = [
+      member('Kommo-o', 'Overcoat', ['Dragon Claw', 'Clangorous Soul', 'Protect'], { atk: 20, spe: 32 }, 'Dragon Fang'),
+      member('Gengar', 'Cursed Body', ['Night Shade', 'Protect'], { spe: 28 }),
+      ...bench,
+    ];
+    const t2 = [
+      member('Samurott', 'Shell Armor', ['Copycat', 'Swords Dance'], { hp: 30 }),
+      member('Slowbro', 'Oblivious', ['Protect']),
+      ...bench,
+    ];
+    const { inputLog, observed } = await playRaw([t1, t2], [
+      ['move 1 1, move 1 1', 'move 2, move 1'],
+      ['move 2, move 2', 'move 1, move 1'],
+    ]);
+    const { kn } = await applyPass([t1, t2], inputLog, observed);
+    assert(containsSpread(kn.get('p2:0'), { hp: 30 }, 'Hardy'));
+    assert(!containsSpread(kn.get('p2:0'), { hp: 31 }, 'Hardy'));
+  }
+  {
+    const t1 = [member('Gengar', 'Cursed Body', ['Night Shade'], { spe: 32 }), bench[0], bench[1], bench[2]];
+    const t2 = [member('Azumarill', 'Thick Fat', ['Belly Drum'], { hp: 16 }), bench[3], bench[1], bench[2]];
+    const { inputLog, observed } = await playRaw([t1, t2], [['move 1 1, move 1', 'move 1, move 1']]);
+    const drumAt = observed.findIndex(l => l.startsWith('|move|p2a: Azumarill|Belly Drum'));
+    const failObs = [...observed.slice(0, drumAt + 1), '|-fail|p2a: Azumarill', '|turn|2'];
+    const { kn, pass } = await applyPass([t1, t2], inputLog, failObs);
+    assert(pass.events.some(e => e.what === 'Azumarill had too little HP for Belly Drum'));
+    assert(!containsSpread(kn.get('p2:0'), { hp: 16 }, 'Hardy'));
+  }
+
+  // 3.4B Multi-hit Berserk threshold gate
+  {
+    const t1 = [
+      member('Farigiraf', 'Armor Tail', ['Twin Beam'], { spa: 32, spe: 32 }, 'Life Orb', 'Modest'),
+      bench[0], bench[1], bench[2],
+    ];
+    const t2 = [member('Drampa', 'Berserk', ['Sunny Day'], { hp: 16, spd: 0 }), bench[3], bench[1], bench[2]];
+    const { inputLog, observed } = await playRaw([t1, t2], [['move 1 1, move 1', 'move 1, move 1']]);
+    const full = await applyPass([t1, t2], inputLog, observed);
+    assert(containsSpread(full.kn.get('p2:0'), { hp: 16, spd: 0 }, 'Hardy'));
+    const noBerserkObs = observed.filter(l => !/Berserk|\|-boost\|p2a: Drampa\|spa\|1/.test(l));
+    const cut = await applyPass([t1, t2], inputLog, noBerserkObs);
+    assert(cut.pass.events.some(e => e.what === 'Berserk did not fire on Drampa'));
+    assert(!containsSpread(cut.kn.get('p2:0'), { hp: 16, spd: 0 }, 'Hardy'));
+  }
+
+  // 3.5 Multi-hit Shell Bell sameVictim coupling
+  {
+    const f = falseFixtures.audit.find(x => x.id === 'spectator-multihit-shell-bell');
+    const { inputLog, observed } = await playRaw(f.teams, f.turns, 1, formatid, f.seed);
+    const { kn, pass } = await applyPass(f.teams, inputLog, observed, 1);
+    assert(pass.events.some(e => e.what === 'Shell Bell on Dragonite'));
+    assert(containsSpread(kn.get('p2:0'), { hp: 16, def: 16 }, 'Hardy'));
+    assert(!containsSpread(kn.get('p2:0'), { hp: 32, def: 12 }, 'Hardy'));
+  }
+  console.log('PASS: Front 3 evidence hooks pass Download, Grassy Terrain, Figy Berry, Clangorous Soul, Belly Drum, Berserk, and multi-hit Shell Bell.');
+}
+
 checkReseatingMoves('', runtimeDex);
 checkReseatingMoves(path.join('mods', format.mod), championsDex);
 console.log('PASS: loopback configuration and format verification successful.');
 checkStarCutoffs();
 checkKeyedPairTies();
+checkTeamConsistency();
 checkPriorityStandIns(championsDex, format.id);
 await checkUnshownMoveCategory(championsDex, format.id);
 await checkIndependentClosedProof(championsDex, format.id);
@@ -1657,6 +2039,8 @@ await checkClosedMovePreparation(championsDex, format.id);
 await checkClosedMovePreparationHp(championsDex, format.id);
 await checkDrainAfterUnreadHit(championsDex, format.id);
 await checkDisguisedLeadSwitchOrder(format.id);
+await checkClosedStage2(championsDex, format.id);
+await checkFront3EvidenceHooks(championsDex, format.id);
 await checkClosedUsage(championsDex);
 checkOracleCheckpointKey();
 console.log('PASS: oracle checkpoint keys depend on snapshot values and preserve distinct states.');

@@ -266,6 +266,35 @@ module.exports.closedRestore = auditFixture('closed-restore-redirect', [
   hidden: { side: 1, slot: 1, patch: { ability: 'Lightning Rod' } },
 });
 
+// In-cut Reg M-D bench pool (every species, ability, and Mega Stone is strictly
+// above the 1% cut in 2026-12-07, and Mega Stones never collide with held items).
+const incutMon = (species, ability, held, moveList, evs = {}, nature = 'Hardy') => ({
+  name: species, species, ability, item: held, moves: moveList, evs, nature,
+  gender: ['Metagross', 'Gholdengo'].includes(species) ? 'N' : 'M', level: 50,
+});
+const incutBench = [
+  incutMon('Gengar', 'Cursed Body', 'Gengarite', ['Protect'], { spe: 32 }, 'Timid'),
+  incutMon('Metagross', 'Clear Body', 'Metagrossite', ['Protect'], { atk: 32 }, 'Adamant'),
+  incutMon('Charizard', 'Solar Power', 'Charizardite Y', ['Protect'], { spa: 32 }, 'Timid'),
+  incutMon('Baxcalibur', 'Thermal Exchange', 'Baxcalibrite', ['Protect'], { atk: 32 }, 'Adamant'),
+  incutMon('Tyranitar', 'Sand Stream', 'Tyranitarite', ['Protect'], { atk: 32 }, 'Adamant'),
+  incutMon('Slowbro', 'Regenerator', 'Slowbronite', ['Protect'], { hp: 32 }, 'Bold'),
+];
+const closedIncut = (id, leads, turns, extra = {}) => ({
+  id,
+  formatid: 'gen9championsvgc2026regmd',
+  teams: leads.map(lead => [
+    ...lead,
+    ...incutBench.filter(b => !lead.some(a => a.species === b.species)).slice(0, 4),
+  ]),
+  turns,
+  auditSlice: null,
+  known: [true, false],
+  channel: 1,
+  drawLimit: 512,
+  ...extra,
+});
+
 // Drought and both items are shown on p1. Timid Torkoal moves ahead of
 // Slowbro and its Attack nature also matters to the damage display.
 module.exports.closed = [
@@ -281,6 +310,99 @@ module.exports.closed = [
         /^\|-weather\|SunnyDay\|\[from\] ability: Drought\|/,
         /^\|-damage\|p2a:.*\|\[from\] item: Rocky Helmet\|\[of\] p1b:/,
         /^\|-damage\|p1a:.*\|\[from\] item: Life Orb$/,
+      ],
+    }),
+  // All 12 slots are inside Reg M-D's 1% cut. Non-entry abilities, status moves,
+  // opponent boosts, a contact hit below 50% HP, and end-of-turn upkeep refute
+  // Intimidate, Drought, Air Balloon, Leftovers, Flame/Toxic Orb, Rocky Helmet,
+  // Assault Vest, Mirror Herb, Sitrus Berry, and Life Orb.
+  closedIncut('closed-incut-equipment-refutation',
+    [
+      [incutMon('Arcanine', 'Flash Fire', 'Wide Lens', ['Howl', 'Extreme Speed'], { hp: 0, atk: 24, def: 0, spe: 10 }, 'Adamant'),
+        incutMon('Ninetales', 'Flash Fire', 'Shuca Berry', ['Calm Mind', 'Protect'], { hp: 16, def: 16, spd: 16 }, 'Timid')],
+      [incutMon('Dragonite', 'Inner Focus', 'Yache Berry', ['Dragon Claw', 'Protect'], { hp: 16, atk: 32, spe: 18 }, 'Adamant'),
+        incutMon('Gyarados', 'Moxie', 'Wacan Berry', ['Dragon Dance', 'Protect'], { hp: 16, def: 16, spd: 16 }, 'Impish')],
+    ],
+    [['move 1, move 1', 'move 1 1, move 1']],
+    {
+      shows: [
+        /^\|-boost\|p1b: Ninetales\|spa\|1$/,
+        /^\|-damage\|p1a: Arcanine\|/,
+        /^\|-boost\|p2b: Gyarados\|atk\|1$/,
+      ],
+    }),
+  // Both leads use two distinct moves (refuting Choice Band/Specs/Scarf) and deal
+  // damage without recoil (refuting Life Orb), while their partners reveal
+  // Leftovers and Sitrus Berry so Item Clause eliminates them from the leads.
+  closedIncut('closed-incut-choice-and-life-orb',
+    [
+      [incutMon('Gholdengo', 'Good as Gold', 'Metal Coat', ['Nasty Plot', 'Hex'], { spa: 16, spe: 32 }, 'Modest'),
+        incutMon('Archaludon', 'Sturdy', 'Leftovers', ['Iron Defense', 'Dragon Pulse'], { hp: 16, spa: 32, spe: 18 }, 'Modest')],
+      [incutMon('Annihilape', 'Defiant', 'Spell Tag', ['Bulk Up', 'Facade'], { hp: 16, atk: 32, spe: 18 }, 'Adamant'),
+        incutMon('Incineroar', 'Intimidate', 'Sitrus Berry', ['Bulk Up', 'Swords Dance'], { hp: 0, atk: 16, def: 16 }, 'Adamant')],
+    ],
+    [
+      ['move 1, move 2 2', 'move 1, move 1'],
+      ['move 2 2, move 1', 'move 2 2, move 1'],
+    ],
+    {
+      shows: [
+        /^\|-enditem\|p2b: Incineroar\|Sitrus Berry\|\[eat\]$/,
+        /^\|-heal\|p1b: Archaludon\|.*\|\[from\] item: Leftovers$/,
+        /^\|move\|p1a: Gholdengo\|Hex\|p2b: Incineroar$/,
+        /^\|move\|p2a: Annihilape\|Facade\|p1b: Archaludon$/,
+      ],
+    }),
+  // Miracle Seed Rillaboom and Mystic Water Primarina deal damage that separates
+  // boosting items from inert items and partitions (item) <-> (nature, evs).
+  closedIncut('closed-incut-correlated-equipment',
+    [
+      [incutMon('Rillaboom', 'Grassy Surge', 'Miracle Seed', ['Grassy Glide', 'Protect'], { hp: 16, atk: 32, spe: 18 }, 'Adamant'),
+        incutMon('Clefable', 'Unaware', 'Babiri Berry', ['Amnesia', 'Protect'], { hp: 32, def: 16, spd: 18 }, 'Calm')],
+      [incutMon('Primarina', 'Liquid Voice', 'Mystic Water', ['Chilling Water', 'Protect'], { hp: 16, spa: 32, spe: 18 }, 'Modest'),
+        incutMon('Snorlax', 'Thick Fat', 'Chople Berry', ['Amnesia', 'Protect'], { hp: 32, def: 16, spd: 18 }, 'Impish')],
+    ],
+    [['move 1 2, move 1', 'move 1 2, move 1']],
+    {
+      shows: [
+        /^\|-fieldstart\|move: Grassy Terrain\|\[from\] ability: Grassy Surge\|/,
+        /^\|move\|p1a: Rillaboom\|Grassy Glide\|p2b: Snorlax$/,
+        /^\|move\|p2a: Primarina\|Chilling Water\|p1b: Clefable$/,
+      ],
+    }),
+  // Both Sitrus Berry Farigiraf land at exactly 101/201 (50/100g), one HP above
+  // the Sitrus trigger. Neither eats its berry; Sitrus Berry must remain kept.
+  closedIncut('closed-incut-sitrus-boundary',
+    [
+      [incutMon('Farigiraf', 'Armor Tail', 'Sitrus Berry', ['Nasty Plot', 'Protect'], { hp: 6, spe: 2 }, 'Hardy'),
+        incutMon('Eelektross', 'Levitate', 'Eelektrossite', ['Super Fang', 'Protect'], { hp: 16, spe: 4 }, 'Modest')],
+      [incutMon('Farigiraf', 'Armor Tail', 'Sitrus Berry', ['Nasty Plot', 'Protect'], { hp: 6, spe: 0 }, 'Hardy'),
+        incutMon('Eelektross', 'Levitate', 'Eelektrossite', ['Super Fang', 'Protect'], { hp: 16, spe: 0 }, 'Modest')],
+    ],
+    [['move 1, move 1 1', 'move 1, move 1 1']],
+    {
+      shows: [
+        /^\|-damage\|p[12]a: Farigiraf\|50\/100g$/,
+        /^\|-damage\|p[12]a: Farigiraf\|101\/201$/,
+      ],
+    }),
+  // Both Incineroar endure Close Combat into Figy Berry confusion, proving a
+  // -Atk nature and eliminating 17 of the 21 nature classes in both closed views.
+  closedIncut('closed-incut-figy-nature',
+    [
+      [incutMon('Incineroar', 'Intimidate', 'Figy Berry', ['Endure', 'Protect'], { hp: 16, def: 16, spd: 16, spe: 2 }, 'Modest'),
+        incutMon('Annihilape', 'Defiant', 'Life Orb', ['Close Combat', 'Protect'], { atk: 32, spe: 32 }, 'Adamant')],
+      [incutMon('Incineroar', 'Intimidate', 'Figy Berry', ['Endure', 'Protect'], { hp: 16, def: 16, spd: 16, spe: 0 }, 'Bold'),
+        incutMon('Annihilape', 'Defiant', 'Life Orb', ['Close Combat', 'Protect'], { atk: 32, spe: 28 }, 'Adamant')],
+    ],
+    [['move 1, move 1 1', 'move 1, move 1 1']],
+    {
+      formatid: 'gen9championsvgc2026regmd@@@+Figy Berry',
+      shows: [
+        /^\|-enditem\|p1a: Incineroar\|Figy Berry\|\[eat\]$/,
+        /^\|-start\|p1a: Incineroar\|confusion$/,
+        /^\|-enditem\|p2a: Incineroar\|Figy Berry\|\[eat\]$/,
+        /^\|-start\|p2a: Incineroar\|confusion$/,
       ],
     }),
 ];
@@ -559,6 +681,145 @@ module.exports.audit = [
         /^\|move\|p1a:.*\|Dragon Claw\|p2a:/, /^\|-damage\|p2a:/,
         /^\|-damage\|p1a:.*\|\[from\] item: Rocky Helmet\|\[of\] p2a:/,
         /^\|-damage\|p1a:.*\|\[from\] item: Life Orb$/,
+      ],
+    }),
+  // A pure 4-Pokémon cycle with zero triangles: Gardevoir >= Falinks,
+  // Decidueye >= Gardevoir, Goodra-Hisui >= Decidueye, and Goodra-Hisui hits
+  // Falinks with Facade and Dragon Pulse across a full-HP Heal Pulse. Pair,
+  // star, and triangle projections miss the 3-hop Speed chain to Falinks;
+  // global team consistency proves the fast bulky Falinks impossible.
+  both('spectator-four-mon-cycle',
+    [{ ...withEvs(moves(guardedGoodra, 'Facade', 'Dragon Pulse', 'Dragon Tail'), { atk: 23, spa: 22, spe: 21 }), nature: 'Hasty' },
+      member('Decidueye', 'Overgrow', ['Swords Dance', 'Nasty Plot', 'Protect', 'Helping Hand'], { spe: 20 })],
+    [withEvs(moves(falinks, 'Swords Dance', 'Helping Hand'), { spe: 12 }),
+      member('Gardevoir', 'Synchronize', ['Heal Pulse', 'Calm Mind', 'Vacuum Wave'], { spe: 9 })],
+    [
+      ['move 3 2, move 4 -1', 'move 1, move 2'],
+      ['move 1 1, move 1', 'move 2 -2, move 3 2'],
+      ['move 3 2, move 2', 'move 2 -2, move 1 -1'],
+      ['move 2 1, move 3', 'move 2 -2, move 3 2'],
+    ],
+    {
+      'p1:0': { atk: [14, 23, 32], spa: [14, 22], spe: [21, 32] },
+      'p2:0': { def: [0, 16, 20], spe: [12, 22, 26] },
+    },
+    {
+      seed: '1,2,3,5',
+      drawLimit: 2048,
+      excludedSpreads: [{ 'p2:0': { hp: 0, def: 20, spd: 0, spe: 22 } }],
+      partnerSlices: {
+        'p2:0': {
+          'p1:0': { atk: [0, 23, 32], spa: [0, 22, 32], spe: [21, 29, 32] },
+          'p1:1': { spe: [20, 29] },
+          'p2:1': { spe: [9, 18] },
+        },
+      },
+      shows: [
+        /^\|move\|p1a: Goodra\|Facade\|p2a: Falinks$/,
+        /^\|-heal\|p2a: Falinks\|100\/100$/,
+        /^\|move\|p1a: Goodra\|Dragon Pulse\|p2a: Falinks$/,
+      ],
+    }),
+  // Baton Pass brings Porygon-Z in after Gardevoir's (Def, SpD) is narrowed.
+  // Download boosts SpA, proving Arcanine's Def - SpD outweighs Gardevoir's.
+  {
+    id: 'solo-download-def-spd',
+    formatid: 'gen9championsvgc2026regmd',
+    known: [true, false],
+    channel: 1,
+    teams: [
+      [
+        member('Gengar', 'Cursed Body', ['Night Shade', 'Clear Smog', 'Protect'], { spa: 0, spe: 32 }),
+        member('Scizor', 'Swarm', ['Aerial Ace', 'Baton Pass'], { atk: 0, spe: 0 }),
+        member('Porygon-Z', 'Download', ['Protect']),
+        teams[0][1], teams[0][2], teams[0][3],
+      ],
+      [
+        member('Arcanine', 'Justified', ['Sunny Day'], { def: 32, spd: 0 }),
+        member('Gardevoir', 'Synchronize', ['Sunny Day'], { hp: 32, def: 32, spd: 0 }),
+        slowbro, teams[1][2], teams[1][3], teams[1][5],
+      ],
+    ],
+    turns: [
+      ['move 1 2, move 1 2', 'move 1, move 1'],
+      ['move 2 2, move 2', 'move 1, move 1'],
+      ['switch 3', null],
+    ],
+    auditSlice: { 'p2:0': { def: [0, 8, 16, 24, 32], spd: [0, 8, 16, 24, 32] } },
+    excludedSpreads: [{ 'p2:0': { def: 0, spd: 32 } }],
+    drawLimit: 8192,
+    shows: [
+      /^\|switch\|p1b: Porygon-Z\|/,
+      /^\|-ability\|p1b: Porygon-Z\|Download\|boost$/,
+      /^\|-boost\|p1b: Porygon-Z\|spa\|1$/,
+    ],
+  },
+  // Snorlax takes a hit and uses Rest to return to full HP; Grassy Terrain does
+  // not heal it at upkeep. Verifies full-HP residual heal gate soundness.
+  solo('solo-grassy-full-hp',
+    member('Rillaboom', 'Grassy Surge', ['Grassy Glide', 'Protect']),
+    member('Snorlax', 'Thick Fat', ['Rest', 'Sunny Day'], { hp: 16, def: 16 }),
+    [turn()], bulk,
+    {
+      shows: [
+        /^\|-fieldstart\|move: Grassy Terrain\|\[from\] ability: Grassy Surge\|/,
+        /^\|-heal\|p2a: Snorlax\|100\/100 slp\|\[silent\]$/,
+      ],
+    }),
+  // Azumarill takes Night Shade above half HP and succeeds with Belly Drum.
+  solo('solo-belly-drum-threshold',
+    withEvs(nightShade, { spe: 32 }),
+    member('Azumarill', 'Thick Fat', ['Belly Drum', 'Protect'], { hp: 16 }),
+    [turn()], { hp: null, def: [0, 16, 32] },
+    {
+      shows: [/^\|-setboost\|p2a: Azumarill\|atk\|6\|\[from\] move: Belly Drum$/],
+    }),
+  // Kommo-o (hp: 0, maxhp 150) takes two fixed 50-damage hits down to 50/150
+  // (33/100), strictly above floor(150 * 33 / 100) = 49, and succeeds with
+  // Clangorous Soul down to 1/150 (1/100).
+  auditFixture('solo-clangorous-soul-threshold',
+    [
+      [withEvs(moves(nightShade, 'Night Shade', 'Protect'), { spe: 32 }),
+        member('Annihilape', 'Vital Spirit', ['Seismic Toss', 'Protect'], { spe: 32 })],
+      [member('Kommo-o', 'Overcoat', ['Clangorous Soul', 'Protect'], { hp: 0 }), moves(slowbro, 'Protect')],
+    ],
+    [['move 1 1, move 1 1', 'move 1, move 1']],
+    { 'p2:0': { hp: null, def: [0, 16, 32] } },
+    {
+      shows: [
+        /^\|-damage\|p2a: Kommo-o\|33\/100$/,
+        /^\|move\|p2a: Kommo-o\|Clangorous Soul\|p2a: Kommo-o$/,
+        /^\|-damage\|p2a: Kommo-o\|1\/100$/,
+      ],
+    }),
+  // Twin Beam drops Drampa across half HP over two hits, triggering Berserk.
+  solo('solo-multihit-berserk',
+    item({ ...member('Farigiraf', 'Armor Tail', ['Twin Beam', 'Protect'], { spa: 32, spe: 32 }), nature: 'Modest' }, 'Life Orb'),
+    member('Drampa', 'Berserk', ['Sunny Day'], { hp: 16, spd: 0 }),
+    [turn()], specialBulk,
+    {
+      shows: [
+        /^\|-hitcount\|p2a: Drampa\|2$/,
+        /^\|-ability\|p2a: Drampa\|Berserk\|boost$/,
+        /^\|-boost\|p2a: Drampa\|spa\|1$/,
+      ],
+    }),
+  // Multi-hit Scale Shot + Shell Bell in spectator view couples the sum of hit
+  // damages to Samurott's actual HP drop via sameVictim.
+  both('spectator-multihit-shell-bell',
+    [item(withEvs(moves(dragonite, 'Scale Shot'), { hp: 16, atk: 24, spe: 2 }), 'Shell Bell'),
+      withEvs(nightShade, { spe: 32 })],
+    [withEvs(samurott, { hp: 16, def: 16 }), moves(slowbro, 'Protect')],
+    [['move 1 1, move 1 -1', 'move 1, move 1']],
+    { 'p1:0': { hp: [12, 16, 20], atk: [20, 24, 28] }, 'p2:0': { hp: [16, 24, 32], def: [0, 12, 16] } },
+    {
+      seed: '1,2,3,5',
+      drawLimit: 4096,
+      excludedSpreads: [{ 'p2:0': { hp: 32, def: 12 } }],
+      partnerSlices: { 'p2:0': { 'p1:0': { hp: [12, 16, 20], atk: [20, 24, 28] } } },
+      shows: [
+        /^\|-hitcount\|p2a: Samurott\|5$/,
+        /^\|-heal\|p1a: Dragonite\|.*\|\[from\] item: Shell Bell\|\[of\] p2a: Samurott$/,
       ],
     }),
 ];
