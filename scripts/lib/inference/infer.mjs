@@ -2903,7 +2903,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         });
       } else {
         // Budget limit hit: keep class soundly with its verified prefix knowledge (clamped to prunedBaseKn)!
-        dbg2(cls, `rebuild ${subRes.complete ? 'complete' : `stopped (${subRes.stop}, ${subRes.limits})`}`);
+        dbg2(cls, `rebuild ${subRes.complete ? 'complete' : `stopped (${subRes.stop}, ${subRes.limits})`}${subRes.stop === 'impossible' ? ` emptied ${subRes.emptiedIds}; knowledge ${[...(subRes.knowledge || [])].map(([id, kn]) => `${id}:${kn.known ? 'known' : spreadsLeft(kn)}`).join(' ')}` : ''}`);
         entry.budgetHit = true;
         surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
       }
