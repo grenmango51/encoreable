@@ -2597,8 +2597,8 @@ export function projectSharedAttacks(knowledge, joints, orders) {
 
 // ------------------------------------------------------------ exact team consistency
 
-const MAX_TEAM_WORK = 80_000_000;
-const MAX_TEAM_SETUP_WORK = 80_000_000;
+const MAX_TEAM_WORK = 160_000_000;
+const MAX_TEAM_SETUP_WORK = 320_000_000;
 const MAX_TEAM_QUERY_WORK = 2_000_000;
 // Tuples and classes each hold a mask over the Pokemon's key groups. Past the first counts, what
 // bounds them is the words those masks take; the work budget bounds the time.
