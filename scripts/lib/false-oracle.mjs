@@ -56,7 +56,7 @@ const rejectRandom = () => { throw unsupported; };
 // actually offered and the log it emitted, including actors forced to skip.
 class AmbiguousChoices extends Error {}
 
-function visibleChoices(battle, choices, id) {
+function visibleChoices(battle, choices, id, looseSlots = null) {
   const fail = why => { throw new AmbiguousChoices(`${id}: turn ${battle.turn} does not prove its choices (${why})`); };
   return choices.flatMap((choice, side) => {
     const { active, activeRequest, pokemon: team } = battle.sides[side];
@@ -90,7 +90,9 @@ function visibleChoices(battle, choices, id) {
         fail('move or target can be substituted');
       }
       const target = match[2] ? pokemon.getAtLoc(Number(match[2])) : null;
-      if (match[2] && (!target || target.fainted)) fail('unavailable target');
+      // A loose selection is tried, not read off the log: any target Showdown
+      // takes, a fainted one too.
+      if (match[2] && (!target || target.fainted) && !looseSlots?.has(`${side}:${slot}`)) fail('unavailable target');
       // A Mega Evolution, chosen or not, shows at the start of the turn.
       const megaShown = !!activeRequest?.active?.[slot]?.canMegaEvo;
       // Every selection this request offers the slot, with the same Mega
@@ -1318,7 +1320,11 @@ function classifyFixture(fixture, packedTeams, observed, choices) {
       if (!s) {
         if (choices && battle.turn) {
           if (battle.requestState === 'switch') visibleReplacements(battle, window, id);
-          else checkLooseOffers(battle, visibleChoices(battle, window, id), choices.loose, Math.floor(index / 2) - 1, id);
+          else {
+            const at = Math.floor(index / 2) - 1;
+            const looseSlots = new Set((choices.loose || []).filter(l => l.window === at).map(l => `${l.side}:${l.slot}`));
+            checkLooseOffers(battle, visibleChoices(battle, window, id, looseSlots), choices.loose, at, id);
+          }
         }
         // Check both sides against their starting requests before either
         // chooses: the last owed choice can advance the battle and replace the
