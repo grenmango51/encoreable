@@ -2960,25 +2960,27 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
     }
 
-    // Re-apply Item Clause across teammates' equipment classes after Stage 2B.
-    if (propagateClosedItemClause(bestSets, known, survivingItems, itemClause)) {
+    // Re-apply Item Clause across teammates' equipment classes after Stage 2B,
+    // then hold every class to its slot's final item list: the propagation
+    // above may already have narrowed a list whose classes were published.
+    if (propagateClosedItemClause(bestSets, known, survivingItems, itemClause)) stage2bChanged = true;
+    for (const [pid, classes] of equipClasses) {
+      if (!survivingItems.has(pid)) continue;
+      const allowedI = new Set(survivingItems.get(pid).map(toID));
+      const kept = classes.map(c => ({ ...c, items: c.items.filter(it => allowedI.has(toID(it))) })).filter(c => c.items.length);
+      if (!kept.length || kept.reduce((n, c) => n + c.items.length, 0) === classes.reduce((n, c) => n + c.items.length, 0)) continue;
       stage2bChanged = true;
-      for (const [pid, classes] of equipClasses) {
-        const allowedI = new Set((survivingItems.get(pid) || []).map(toID));
-        const kept = classes.map(c => ({ ...c, items: c.items.filter(it => allowedI.has(toID(it))) })).filter(c => c.items.length);
-        if (kept.length && kept.length < classes.length) {
-          const unionKn = cloneOneKn(kept[0].knowledge);
-          for (let k = 1; k < kept.length; k++) uniteKnowledge(unionKn, kept[k].knowledge);
-          tighten(unionKn);
-          if (!isEmptiedKn(unionKn)) {
-            const bkn = prunedBaseKn.get(pid);
-            intersectKnowledge(bkn, maskKeys(unionKn.keys), unionKn.dom, unionKn.ties, unionKn.natures);
-            tighten(bkn);
-            for (const c of kept) c.knowledge = clampTo(c.knowledge, bkn);
-            equipClasses.set(pid, kept);
-          }
-        }
+      if (kept.length < classes.length) {
+        const unionKn = cloneOneKn(kept[0].knowledge);
+        for (let k = 1; k < kept.length; k++) uniteKnowledge(unionKn, kept[k].knowledge);
+        tighten(unionKn);
+        if (isEmptiedKn(unionKn)) continue;
+        const bkn = prunedBaseKn.get(pid);
+        intersectKnowledge(bkn, maskKeys(unionKn.keys), unionKn.dom, unionKn.ties, unionKn.natures);
+        tighten(bkn);
+        for (const c of kept) c.knowledge = clampTo(c.knowledge, bkn);
       }
+      equipClasses.set(pid, kept);
     }
 
     // A class read before a teammate's item was ruled out read its hits and
