@@ -961,8 +961,9 @@ function effectMatchesLooked(dex, field, val, looked) {
   if (!eff?.exists) return false;
   const id = eff.id;
   if (looked.has(`#${field}:${id}`) || looked.has(`#${field}:*`)) return true;
-  if (field === 'item' && looked.has('#grounded') && ['airballoon', 'ironball'].includes(id)) return true;
-  if (field === 'ability' && looked.has('#grounded') && id === 'levitate') return true;
+  // Groundedness reads items and abilities in ways no handler name shows:
+  // every one is then run, never set aside unasked.
+  if (looked.has('#grounded')) return true;
   const checkObj = (obj) => {
     if (!obj) return false;
     for (const k of Object.keys(obj)) {
@@ -1549,6 +1550,10 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     }
     return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, rawLog.length, true), contradicted: true, kind: 'choice', turn: refusedTurn };
   }
+  // A refused choice the replay never showed (a flinch, a stand-in for a
+  // choice the log hides) says nothing about the candidate: the real player
+  // may have chosen otherwise. Only an earlier visible line can refute it.
+  if (divCmdIdx >= 0 && prefixMatches) return { ...baseInfo, contradicted: false };
 
   if (!logChanged) return { ...baseInfo, contradicted: false };
 

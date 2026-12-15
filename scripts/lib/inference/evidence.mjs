@@ -5186,7 +5186,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const combos = product(choices);
     if (!combos) return false;
     const legal = combos.filter(combo => itemClauseOk(slots, combo));
-    return legal.length ? legal.map(combo => slots.map((sl, k) => [sl, combo[k]])) : null;
+    return legal.length ? legal.map(combo => slots.map((sl, k) => [sl, combo[k]])) : false;
   }
   // The proof can use this dry answer if every supported assignment gives
   // the same answer and lines. A stateful effect or an exhausted enumeration
@@ -12230,7 +12230,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Flavour pinch berries (`Figy`, `Wiki`, `Mago`, `Aguav`, `Iapapa`) read
   // `pokemon.getNature()` inside `onEat` and add `confusion` iff the nature
   // lowers their disliked stat. Ask `onEat` dry under the candidate nature
-  // across surviving abilities and drop mismatched natures.
+  // and drop mismatched natures. A hidden item or ability anywhere on the
+  // field could stop the confusion silently (Own Tempo does), so then the
+  // berry is read as it plays and narrows nothing.
   const eatNatureFns = new Map();
   const checksEatNature = (effect) => {
     const fn = effect?.effectType === 'Item' ? effect.onEat : null;
@@ -12243,7 +12245,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const rec = eventid === 'Eat' && !state.dry && !state.ended && checksEatNature(effect) && target
       ? byPokemon.get(target) : null;
     if (!rec || rec.kn.known || couldBeDisguised(target)
-      || (effect?.effectType === 'Item' && liveSlots().some(s => s.rec === rec && s.kind === 'item'))) {
+      || liveSlots().length) {
       return eatSingle.call(this, eventid, effect, effectState, target, source, ...rest);
     }
     if (rec.unpinned) {

@@ -146,28 +146,28 @@ the same stat of a third, when a hit, a Speed rule or both join the two. The pro
 shared stat value for both rows and intersects only completed support. The third keeps only the
 values of that stat some completion reads.
 
-An exact bounded team-consistency solver (`projectTeamConsistency`) then projects across all
-surviving damage links, Speed rules and keyed pair ties together, keeping only spreads that extend
-to a full multi-Pokémon assignment within budget (and keeping untouched values when a query hits
-its work cap).
+A team solver (`projectTeamConsistency`) then takes every surviving damage link, Speed rule and
+keyed pair tie of a component together. It removes a value only when arc consistency or an
+exhaustive search proves no consistent team; a capped query proves nothing, and Pokémon with
+unresolved natures stay out of it.
 
 A pair search also keeps each key group's own pairs of flat values. Where they leave out a pair
 the whole support keeps and the key's room fits, they become a keyed pair tie: a table per key,
 held under `KEYED` in a ties object, so code that copies ties by name drops it and keeps more.
 Scans only those ties need spend work of their own, and stop the ties, not the search.
 
-In closed-sheet player views, after a complete rebuild settles, simulator-proved refutation tests
-bearing unshown items and abilities on guarded candidate replays across Showdown's own HP boundary
-witnesses and propagates Item Clause. Surviving equipment is partitioned into behavioral classes
-with per-class knowledge and Speed orders, clamped to the Phase A knowledge so budget limits never
-widen a Pokémon.
+In closed-sheet player views, after a complete rebuild, each unshown item and ability that bears
+on the replay is played in the rebuild in place of the guess. One that makes a visible line differ
+is ruled out, unless a die, a stat, an unseen move or an HP figure could explain the difference,
+or the line is a choice the replay never showed. Item Clause carries the result to teammates. What
+survives is split into classes of equipment that play alike, each with its own knowledge, clamped
+to the knowledge before the split.
 
-Evidence extraction also hooks simulator-driven `onStart`/`onSwitchIn` stat comparisons,
-`onResidual` full-HP non-heal gates (skipping redundant probes when already at full HP), `onEat`
-flavour-confusion nature checks, self-HP threshold moves, multi-hit threshold gates, and same-victim
-multi-hit recoil/drain spans. Closed-sheet hidden-equipment tracking resolves `suppressingWeather()`
-through Dex weather-suppressing abilities rather than a wildcard, excludes read-only `.target`
-references from stateful-ability blocks, and skips pure-lock/absent-volatile move preparation.
+Evidence also reads, through the simulator: switch-in stat comparisons, end-of-turn heals that do
+nothing at full HP, a pinch berry's confusion (which settles the nature, unless hidden equipment on
+the field could stop it), HP thresholds of the user's own moves and of multi-hit gates, and recoil
+or drain spans over the hits of one move. Weather suppression asks the abilities the Dex marks as
+suppressing it.
 
 The fuzz audit retries unresolved kept sets with the recorded choices. The rebuilt input log
 counts as a witness only when it reproduces the observed view in a fresh simulator.
