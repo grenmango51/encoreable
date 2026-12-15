@@ -494,6 +494,16 @@ function orderOnly(a, b) {
   return x[1] === y[1] && !!tagsOfLine(a).from && tagsOfLine(a).from === tagsOfLine(b).from;
 }
 
+/**
+ * The same Pokemon using the same move at another target: a random target or
+ * a redirection, which another die or another choice can change.
+ */
+function targetOnly(a, b) {
+  const x = String(a || '').split('|');
+  const y = String(b || '').split('|');
+  return x[1] === 'move' && y[1] === 'move' && x[2] === y[2] && x[3] === y[3] && x[4] !== y[4];
+}
+
 function tagsOfLine(line) {
   return Object.fromEntries(String(line || '').split('|').slice(2)
     .map(f => /^\[([a-z]+)\]\s*(.*)$/.exec(f.trim())).filter(Boolean).map(m => [m[1], m[2]]));
@@ -2161,8 +2171,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       || pr.reach.actual !== baseReach.actual;
     const ranked = pr => ({ reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr) });
     // A change that acted and first missed only the amount a line shows (a
-    // faint included), or the order two Pokemon moved in, may need another
-    // spread, which the probe holds fixed.
+    // faint included), the order two Pokemon moved in, or the target of a
+    // move (Choice Scarf moving Politoed first, after which Dragapult's Curse
+    // took another random target), may need another spread or die, which the
+    // probe holds fixed.
     const reshaped = [];
     const share = (set, field, value) => closedUsageShares(usage, dex, set, field)?.[toID(value)] || 0;
     // A change under which the simulator refused a choice of the last
@@ -2170,7 +2182,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // the replay never showed) took the replay off those choices: its probe
     // says nothing about the change, which joins the fallback too.
     const reshapes = pr => pr.acted && !pr.impossible && (amountOnly(pr.hpReach.expected, pr.hpReach.actual)
-      || orderOnly(pr.hpReach.expected, pr.hpReach.actual) || pr.refused);
+      || orderOnly(pr.hpReach.expected, pr.hpReach.actual) || targetOnly(pr.hpReach.expected, pr.hpReach.actual)
+      || pr.refused);
     // A rebuild that proved its sets impossible left some Pokemon no spread.
     // Changes to those Pokemon go first among changes that reach as far: an
     // item that reads another of its hits otherwise (Dragon Fang on an earlier
