@@ -4273,6 +4273,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     noted.add(key);
     count(`set aside: ${String(reason).replace(/\d+/g, 'n')}`);
     checks.push({ turn: battle.turn, what, reason });
+    if (natureHits === true) count(`DIAG final: ${String(what).replace(new RegExp(`${MARK}[^${MARK_END}]*${MARK_END}`, 'g'), '')} :: ${reason}`);
   };
 
   // ------------------------------------------------------------ who is who
@@ -5772,6 +5773,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     clone.willCrit = crit;
     if (!T.chain) initChain(T);
     const what = `${named(S)}'s ${clone.name} hit ${named(T)}`;
+    if (natureHits === true) count(`DIAG final: ${label(S)}'s ${clone.name} hit ${label(T)} :: (seen)`);
     const unshown = unshownMoveChoices.get(move);
     if (unshown) {
       hit.natureDeferred = unshown.length > 0;
