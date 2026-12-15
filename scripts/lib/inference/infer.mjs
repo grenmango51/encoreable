@@ -740,7 +740,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
     rawLog = [...(stream.battle?.log || [])];
     if (!baseBuilt.report.complete && !acted && !isAbility) {
       const battle = stream.battle;
-      const mon = battle?.sides?.[sideIdx]?.pokemon?.find(p => rosterIndexOf(p) === monIdx);
+      const mon = battle?.sides?.[sideIdx]?.pokemon?.[monIdx];
       if (mon) {
       const foes = battle.sides[1 - sideIdx]?.pokemon || [];
       battle.ended = false;
