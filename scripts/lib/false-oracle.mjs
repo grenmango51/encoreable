@@ -82,12 +82,13 @@ function visibleChoices(battle, choices, id) {
       if (!requested || pokemon.fainted || pokemon.illusion) {
         fail('non-visible move selection');
       }
+      // Only the chosen move runs: its own targeting callbacks can show
+      // another target than the one chosen. Callbacks on the field are
+      // caught as they run (guardChoiceEvents).
       const move = battle.dex.moves.get(requested.id);
-      if (move.id === 'struggle' || move.smartTarget || offered.some(({ id: moveid, disabled }) => {
-        if (disabled) return false;
-        const option = battle.dex.moves.get(moveid);
-        return option.onModifyTarget || option.onModifyMove;
-      })) fail('move or target can be substituted');
+      if (move.id === 'struggle' || move.smartTarget || move.onModifyTarget || move.onModifyMove) {
+        fail('move or target can be substituted');
+      }
       const target = match[2] ? pokemon.getAtLoc(Number(match[2])) : null;
       if (match[2] && (!target || target.fainted)) fail('unavailable target');
       // A Mega Evolution, chosen or not, shows at the start of the turn.
@@ -132,7 +133,15 @@ function checkVisibleMoves(lines, expected, id, turn) {
   });
   const switched = expected.filter(entry => entry.switchLine).every(({ switchLine }) => lines.some(line => line.startsWith(switchLine)));
   const lastMove = lines.findLastIndex(line => line.startsWith('|move|'));
-  const changedMons = lines.slice(0, Math.max(lastMove, 0)).some(line => /^\|(drag|replace|swap|faint)\|/.test(line));
+  // A faint empties a slot, and a later move chosen at one target can be
+  // turned onto the other: such a move proves no target after it. A move
+  // with no chosen target (spread, self, side) is not turned.
+  const firstFaint = lines.findIndex(line => line.startsWith('|faint|'));
+  const changedMons = lines.slice(0, Math.max(lastMove, 0)).some(line => /^\|(drag|replace|swap)\|/.test(line))
+    || (firstFaint >= 0 && lines.slice(firstFaint).some(line => {
+      const parts = line.startsWith('|move|') && line.split('|');
+      return parts && acting.some(({ actor, target }) => actor === parts[2] && target);
+    }));
   if (!allVisible || !switched || changedMons) throw new AmbiguousChoices(`${id}: turn ${turn} does not prove every actor's move and target`);
 }
 
