@@ -6143,7 +6143,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         .some(id => bearing(slot, id, readied, true)));
       if (preparedBy) {
         hit.supported = false;
-        if (natureHits && (!natureFocus || S.id === natureFocus || T.id === natureFocus) && !blockedBySub && prepLooked?.start && prepLooked.hits === 1) {
+        if (natureHits && (!natureFocus || S.id === natureFocus || T.id === natureFocus) && !blockedBySub && prepLooked?.start && prepLooked.spreads === 0) {
           hit.preparation = prepLooked;
           return hit;
         }
@@ -7228,7 +7228,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // damage, or the absence of a secondary effect, from the scaffold.
   function preparedMoveChange(T, original, ctx) {
     const prep = original.preparation;
-    if (!prep?.start || prep.hits !== 1 || prep.spreads !== 1 || ctx.startAt > prefix.cutoffAt) return null;
+    // Each target of the move's first damage batch: a spread move's hits are
+    // all worked out before any of them lands.
+    if (!prep?.start || prep.spreads !== 1 || ctx.startAt > prefix.cutoffAt) return null;
     const source = original.source;
     const target = original.target;
     const end = {};
@@ -7298,7 +7300,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const getDamage = actions.getDamage;
       undo.push(override(actions, 'getDamage', function (s, t, move, suppress) {
         if (!rolling) return getDamage.call(this, s, t, move, suppress);
-        if (branch || s !== source || t !== target || move.id !== original.clone.id) throw UNRESOLVED_DRY;
+        if (s !== source || move.id !== original.clone.id) throw UNRESOLVED_DRY;
+        if (t !== target) {
+          // Another target of the batch takes the dice it took in the real
+          // run; only this target's amount is read, so what the other's
+          // calculation reads is not this hit's.
+          const was = reading;
+          reading = null;
+          try { return getDamage.call(this, s, t, move, suppress); } finally { reading = was; }
+        }
+        if (branch) throw UNRESOLVED_DRY;
         reading = null;
         const clone = cloneMove(move);
         const items = snapItems([s, t]);
@@ -7316,7 +7327,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const spreadDamage = battle.spreadDamage;
       undo.push(override(battle, 'spreadDamage', function (amounts, targets, s, effect, ...rest) {
         if (!rolling) return spreadDamage.call(this, amounts, targets, s, effect, ...rest);
-        if (!branch || s !== source || targets?.filter(Boolean).length !== 1 || !targets.includes(target)
+        if (!branch || s !== source || !targets?.includes(target)
           || amounts[targets.indexOf(target)] !== branch.raw || draw !== expectedDice.length
           || (!assign.length && !sameLines(shownLines(battle.log.slice(prep.logAt)), realLines))) throw UNRESOLVED_DRY;
         rolling = false;
