@@ -11733,9 +11733,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // at most CATEGORY_CAP combinations.
   const CATEGORIES = ['Physical', 'Special'];
   const CATEGORY_CAP = 60000;
-  // Runs a switch-in stat comparison may spend on Pokemon with open natures.
-  const STAT_START_RUNS = 400000;
-  const STAT_START_OVER = Symbol('stat comparison over its runs');
   let categoryOrdinal = 0;
   const namedCategories = (line) => {
     const parts = String(line || '').split('|');
@@ -12011,7 +12008,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       });
       combos *= open ? g.vals.length : g.tuples.length;
     }
-    if (!open && combos > CATEGORY_CAP) return;
+    if (combos > CATEGORY_CAP) {
+      if (open) note(what, `it read stats under open natures in ${combos} combinations, more than are run, so it was not read`);
+      return;
+    }
     const realSig = realLines.join('\n');
     const sigFor = statPatches => memo(`sstart|${ord}|${statPatches.map(p => `${byPokemon.get(p.pokemon)?.id}:${Object.entries(p.stats).map(([k, v]) => `${k}=${v}`).join(',')}`).join(';')}${passKey}`, () => guarded(() => {
       const undo = patchAll(statPatches);
@@ -12058,7 +12058,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // completion by the others that plays the shown line; once found, every
       // vector in it is kept. A vector none completes is dropped, the same
       // answer as running every combination. The completion that last fitted
-      // is tried first. More runs than STAT_START_RUNS set the read aside.
+      // is tried first.
       const hit = groups.map(g => new Uint8Array(g.vals.length));
       const last = groups.map(() => 0);
       let runs = 0;
@@ -12066,7 +12066,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const vector = [];
         const step = (j) => {
           if (j === groups.length) {
-            if (++runs > STAT_START_RUNS) throw STAT_START_OVER;
+            runs++;
             return fits(vector);
           }
           if (j === fixed) { vector[j] = at; return step(j + 1); }
@@ -12080,14 +12080,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!step(0)) return;
         vector.forEach((v, j) => { hit[j][v] = 1; last[j] = v; });
       };
-      try {
-        for (const [j, g] of groups.entries()) for (let v = 0; v < g.vals.length; v++) if (!hit[j][v]) search(j, v);
-      } catch (error) {
-        if (error !== STAT_START_OVER) throw error;
-        sync();
-        note(what, `it read stats under open natures in more than ${STAT_START_RUNS} runs, so it was not read`);
-        return;
-      }
+      for (const [j, g] of groups.entries()) for (let v = 0; v < g.vals.length; v++) if (!hit[j][v]) search(j, v);
       count(`stat comparison runs under open natures`, runs);
       for (const [j, g] of groups.entries()) {
         for (let v = 0; v < g.vals.length; v++) if (hit[j][v]) for (const t of g.of[v]) keep[j][t] = 1;
