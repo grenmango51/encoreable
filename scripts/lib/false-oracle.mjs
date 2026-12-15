@@ -2091,7 +2091,7 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
  * of the choices the log allows. The cut game is a battle of its own, so what the oracle
  * proves of it holds for the inference given that much of the log.
  */
-export async function* closedMimicCases({ dirs, only, views, turns = 3, candidateLimit = Infinity, nodeLimit = 0 }) {
+export async function* closedMimicCases({ dirs, only, views, turns = 3, candidateLimit = Infinity, nodeLimit = 0, drawLimit = 2048 }) {
   startSimulatorAudit();
   const files = dirs.flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => join(dir, f)));
   for (const file of files) {
@@ -2130,7 +2130,7 @@ export async function* closedMimicCases({ dirs, only, views, turns = 3, candidat
         yield { id, view, skipped: unproved };
         continue;
       }
-      const fixture = { ...original, turns: prefixes.slice(0, cut || Math.min(turns, prefixes.length)).flat(), drawLimit: 512 };
+      const fixture = { ...original, turns: prefixes.slice(0, cut || Math.min(turns, prefixes.length)).flat(), drawLimit };
       try {
         yield await closedOracleView({ ...fixture, channel }, teams, {
           battleDate: '2026-12-07', usageFormat: id.slice('mimic:'.length).replace(/-\d+$/, ''), candidateLimit,

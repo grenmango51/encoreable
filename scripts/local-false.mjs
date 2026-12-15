@@ -13,7 +13,7 @@
  *   npm run false -- --oracle            bounded RNG enumeration for regression fixtures
  *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
  *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
- *   npm run false -- --oracle --sheets closed --mimic-dir <dir>[,<dir>...] [--turns 3] [--candidate-limit <n>] [--node-limit <n>]
+ *   npm run false -- --oracle --sheets closed --mimic-dir <dir>[,<dir>...] [--turns 3] [--candidate-limit <n>] [--node-limit <n>] [--draw-limit 2048]
  *                                        each view cut to its longest proved prefix; with --node-limit, unproved choices are searched
  *                                        the same on real games, each played as a mimic battle cut to its first turns
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
@@ -1037,7 +1037,7 @@ if (flag('sample-report')) {
     ? closedMimicCases({
       dirs: mimicDirs(), only: selection('only'), views: selection('views'),
       turns: Number(arg('turns', '3')), candidateLimit: Number(arg('candidate-limit', 'Infinity')),
-      nodeLimit: Number(arg('node-limit', '0')),
+      nodeLimit: Number(arg('node-limit', '0')), drawLimit: Number(arg('draw-limit', '2048')),
     })
     : closedOracleCases({ only: selection('only'), views: selection('views'), audit });
   for await (const row of rows) {
@@ -1082,7 +1082,7 @@ if (flag('sample-report')) {
   const done = cases.filter(row => !row.error && !row.skipped);
   const total = field => done.reduce((sum, row) => sum + row[field].length, 0);
   console.log(`Closed oracle total: ${done.length} fixture views${done.length < cases.length ? ` (${cases.filter(row => row.error).length} errors, ${cases.filter(row => row.skipped).length} skipped)` : ''}, ${done.reduce((sum, row) => sum + row.checked, 0)} teams, `
-    + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved, ${lateLoadReport(cases)}`);
+    + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved, ${lateLoadReport(done)}`);
   printChoiceVerification(done.map(row => row.choiceVerification));
 } else if (oracle) {
   const only = arg('only');
