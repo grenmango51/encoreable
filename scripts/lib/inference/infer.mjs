@@ -1572,7 +1572,10 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   // A refused choice the replay never showed (a flinch, a stand-in for a
   // choice the log hides) says nothing about the candidate: the real player
   // may have chosen otherwise. Only an earlier visible line can refute it.
-  if (divCmdIdx >= 0 && prefixMatches) return { ...baseInfo, contradicted: false, why: 'unshown-refusal' };
+  if (divCmdIdx >= 0 && prefixMatches) {
+    const seen = [...(base.observedChoices.get(targetPid)?.get(refusedTurn) || [])];
+    return { ...baseInfo, contradicted: false, why: `unshown-refusal (turn ${refusedTurn}, shown ${seen}, disabled ${refusedMoveDisabled}, ${chunks.at(-1)?.split('\n').find(l => l.includes('|error|'))})` };
+  }
 
   if (!logChanged) return { ...baseInfo, contradicted: false, why: 'same-log' };
 
@@ -1682,7 +1685,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   for (let k = 0; k < dice.length; k++) {
     const d = dice[k];
     if (d.mark.at >= actedAt && d.mark.at < divRawAt) {
-      if (afterSameHp && d.from === 16 && d.to === -1) continue;
+      if ((afterSameHp || pastHp) && d.from === 16 && d.to === -1) continue;
       if (d.chance && (d.chanceNum <= 0 || d.chanceNum >= d.from)) continue;
       const lo = d.to >= 0 ? d.from : 0;
       const hi = d.to >= 0 ? d.to - 1 : d.from - 1;
@@ -1695,9 +1698,11 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     }
   }
   if (postActDice.length > 0 && !forceDice && !opts.skipPostDice) {
-    if (postActDice.length > 2) return { ...baseInfo, contradicted: false, why: 'post-dice>2' };
-    // Flip post-act dice to alternate outcomes to see if another PRNG roll matches observed.
-    const combos = postActDice.reduce((acc, d) => acc.flatMap(m => d.vals.map(v => new Map([...m, [d.seq, v]]))), [new Map()]);
+    if (postActDice.length > 3) return { ...baseInfo, contradicted: false, why: 'post-dice>3' };
+    // Flip post-act dice to alternate outcomes to see if another PRNG roll
+    // matches observed: any of them, each die kept or flipped.
+    const combos = postActDice.reduce((acc, d) => acc.flatMap(m => [m, ...d.vals.map(v => new Map([...m, [d.seq, v]]))]), [new Map()])
+      .filter(m => m.size);
     for (const fd of combos) {
       const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd });
       if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
@@ -2552,6 +2557,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
     const MAX_EQUIP_CLASSES = 20;
     let stage2bChanged = false;
+    // Every class of every Pokemon first gets the cheap reads: the prefix
+    // evidence and whether the swapped log replays. Rebuilds, which can take
+    // a budget whole, come after, with what is left.
+    const splitPokemon = [];
+    const pendingRebuilds = [];
 
     for (const { s, i } of fielded) {
       const pid = `p${s + 1}:${i}`;
@@ -2636,15 +2646,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         continue;
       }
 
-      const beforeSp = spreadsLeft(prunedBaseKn.get(pid));
-      const surviving = [];
-      let budgetHit = false;
+      const entry = { pid, items, abilities, beforeSp: spreadsLeft(prunedBaseKn.get(pid)), surviving: [], budgetHit: false };
+      splitPokemon.push(entry);
+      const { surviving } = entry;
       const dbg2 = (cls, why) => process.env.ENCOREABLE_CLOSED_DEBUG
         && process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
       for (const cls of rawClasses) {
         if (!withinStage2()) {
           dbg2(cls, 'budget');
-          budgetHit = true;
+          entry.budgetHit = true;
           surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: cloneOneKn(prunedBaseKn.get(pid)) });
           continue;
         }
@@ -2679,48 +2689,56 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           });
           continue;
         }
-        // Diverged mid-battle and survived prefix: run compact rebuild with P pinned to this class if budget remains!
-        if (stage2EventDeadline - eventsNow() < 150_000 || Date.now() >= deadline) {
-          dbg2(cls, 'no budget for a rebuild');
-          budgetHit = true;
-          surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
-          continue;
-        }
-        const subRes = absorbWorkOnly(await inferSpreads({
-          ...options,
-          sets: candSets,
-          truth: null,
-          hypotheses: false,
-          parallel: null,
-          noRestarts: true,
-          spend: { rebuilds: 1, fruitless: new Set() },
-          maxProbes: 40,
-          maxRounds: 2,
-          eventDeadline: stage2EventDeadline,
-          hidden: Object.keys(classHidden).length ? classHidden : null,
-          focusId: pid,
-          joints: false,
-        }));
-        const subKn = subRes.knowledge?.get(pid);
-        const subCapped = subRes.limits?.includes('deadline') || subRes.limits?.includes('eventCap');
-        if (subKn && isEmptiedKn(subKn) && !subCapped) {
-          count('closed equipment class refuted by rebuild evidence');
-          dbg2(cls, 'refuted by rebuild evidence');
-          continue;
-        }
-        if (subRes.complete && subKn && !isEmptiedKn(subKn)) {
-          surviving.push({
-            items: cls.items, abilities: cls.abilities, knowledge: clampTo(subKn, prunedBaseKn.get(pid)),
-            ...(subRes.orders?.length ? { orders: subRes.orders } : {}),
-          });
-        } else {
-          // Budget limit hit: keep class soundly with its verified prefix knowledge (clamped to prunedBaseKn)!
-          dbg2(cls, `rebuild ${subRes.complete ? 'complete' : `stopped (${subRes.stop}, ${subRes.limits})`}`);
-          budgetHit = true;
-          surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
-        }
+        pendingRebuilds.push({ entry, cls, candSets, classHidden, pre, dbg2 });
       }
+    }
 
+    for (const { entry, cls, candSets, classHidden, pre, dbg2 } of pendingRebuilds) {
+      const { pid, surviving } = entry;
+      // Diverged mid-battle and survived prefix: run compact rebuild with P pinned to this class if budget remains!
+      if (stage2EventDeadline - eventsNow() < 150_000 || Date.now() >= deadline) {
+        dbg2(cls, 'no budget for a rebuild');
+        entry.budgetHit = true;
+        surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
+        continue;
+      }
+      const subRes = absorbWorkOnly(await inferSpreads({
+        ...options,
+        sets: candSets,
+        truth: null,
+        hypotheses: false,
+        parallel: null,
+        noRestarts: true,
+        spend: { rebuilds: 1, fruitless: new Set() },
+        maxProbes: 40,
+        maxRounds: 2,
+        eventDeadline: stage2EventDeadline,
+        hidden: Object.keys(classHidden).length ? classHidden : null,
+        focusId: pid,
+        joints: false,
+      }));
+      const subKn = subRes.knowledge?.get(pid);
+      const subCapped = subRes.limits?.includes('deadline') || subRes.limits?.includes('eventCap');
+      if (subKn && isEmptiedKn(subKn) && !subCapped) {
+        count('closed equipment class refuted by rebuild evidence');
+        dbg2(cls, 'refuted by rebuild evidence');
+        continue;
+      }
+      if (subRes.complete && subKn && !isEmptiedKn(subKn)) {
+        surviving.push({
+          items: cls.items, abilities: cls.abilities, knowledge: clampTo(subKn, prunedBaseKn.get(pid)),
+          ...(subRes.orders?.length ? { orders: subRes.orders } : {}),
+        });
+      } else {
+        // Budget limit hit: keep class soundly with its verified prefix knowledge (clamped to prunedBaseKn)!
+        dbg2(cls, `rebuild ${subRes.complete ? 'complete' : `stopped (${subRes.stop}, ${subRes.limits})`}`);
+        entry.budgetHit = true;
+        surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
+      }
+    }
+
+    for (const entry of splitPokemon) {
+      const { pid, items, abilities, surviving } = entry;
       if (surviving.length) {
         const unionKn = cloneOneKn(surviving[0].knowledge);
         for (let k = 1; k < surviving.length; k++) uniteKnowledge(unionKn, surviving[k].knowledge);
@@ -2732,13 +2750,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           for (const c of surviving) c.knowledge = clampTo(c.knowledge, bkn);
           const nextItems = [...new Set(surviving.flatMap(c => c.items))];
           const nextAbils = [...new Set(surviving.flatMap(c => c.abilities))];
-          if (spreadsLeft(bkn) < beforeSp || nextItems.length < items.length || nextAbils.length < abilities.length) {
+          if (spreadsLeft(bkn) < entry.beforeSp || nextItems.length < items.length || nextAbils.length < abilities.length) {
             stage2bChanged = true;
           }
           survivingItems.set(pid, nextItems);
           survivingAbilities.set(pid, nextAbils);
           equipClasses.set(pid, surviving);
-          if (!budgetHit) propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+          if (!entry.budgetHit) propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
         }
       }
     }
