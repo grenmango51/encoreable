@@ -3154,6 +3154,7 @@ async function inferOnce({
         const activeMulti = multiIds.filter(id => seenNow.has(id));
         const subTargets = (passes > 1 && !baseMoved && !prevSubMoved ? [] : activeMulti.filter(id => needNatureSet.has(id)))
           .filter(id => !focusId || id === focusId);
+        if (process.env.ENCOREABLE_DIAG_WRITES) console.error('DIAGS', who, 'first', first, 'passes', passes, 'baseMoved', baseMoved, 'prevSubMoved', prevSubMoved, 'need', [...needNatureSet].join(','), 'multi', activeMulti.join(','), 'sub', subTargets.join(','), 'focus', focusId, 'taint', !!basePass.hiddenTaint);
         const subEvents = new Map();
         const extraLent = new Map(basePass.recs.map(r => [r.id, new Set(r.lent || [])]));
         const extraChecks = [...(basePass.checks || [])];
