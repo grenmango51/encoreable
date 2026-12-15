@@ -3959,7 +3959,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
   let phase = 'first';
   let phaseFrom = totalWork.left;
   const phaseWork = (next) => {
-    count(`team consistency work: ${phase}`, phaseFrom - Math.max(0, totalWork.left));
+    count(`team consistency work: ${phase}`, Math.max(0, phaseFrom) - Math.max(0, totalWork.left));
     phase = next;
     phaseFrom = totalWork.left;
   };
