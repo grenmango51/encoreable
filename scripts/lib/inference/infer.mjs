@@ -2095,20 +2095,34 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         .filter(candidate => !itemClauseProblems(formatid, [...holders, candidate])?.length);
       return [{ i, candidates }];
     }).sort((a, b) => a.candidates.length - b.candidates.length);
-    const next = team.slice();
-    const assign = at => {
-      if (at === slots.length) return true;
-      const { i, candidates } = slots[at];
+    const assign = (todo, held, next, at = 0) => {
+      if (at === todo.length) return true;
+      const { i, candidates } = todo[at];
       for (const set of candidates) {
-        if (itemClauseProblems(formatid, [...holders, set])?.length) continue;
-        holders.push(set);
+        if (itemClauseProblems(formatid, [...held, set])?.length) continue;
+        held.push(set);
         next[i] = set;
-        if (assign(at + 1)) return true;
-        holders.pop();
+        if (assign(todo, held, next, at + 1)) return true;
+        held.pop();
       }
       return false;
     };
-    return assign(0) ? next : team;
+    // Only the slots whose item now clashes move; the rest keep theirs. Moving
+    // every slot let a teammate the change pushed off its item take another
+    // one's (an unbrought Annihilape's Choice Scarf, given to Politoed, sent
+    // it to Dragapult's Focus Sash and Dragapult back to Life Orb), turning
+    // the change into one already rebuilt.
+    const kept = [...holders];
+    const keep = team.slice();
+    const clashing = [];
+    for (const slot of slots) {
+      const set = team[slot.i];
+      if (itemClauseProblems(formatid, [...kept, set])?.length) clashing.push(slot);
+      else kept.push(set);
+    }
+    if (assign(clashing, kept, keep)) return keep;
+    const next = team.slice();
+    return assign(slots, [...holders], next) ? next : team;
   });
   const itemGuess = (s, i, patch) => withItemClause(
     cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? patch : {})), s, i,
