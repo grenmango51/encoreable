@@ -1584,7 +1584,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   const actUnplaced = logChanged && !acted;
   if (actUnplaced) { acted = true; actedAt = 0; actedEventIdx = 0; }
 
-  const baseInfo = { acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx };
+  const baseInfo = { acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divLine: candVis[divIdx] ?? null, divCmdIdx };
 
   const sameDiePurpose = (a, b) => {
     if (!a || !b) return false;
@@ -1842,6 +1842,9 @@ function refuteClosedEquipment({
   }
   const provedInertItems = new Map();
   const provedInertAbilities = new Map();
+  // Items whose run did nothing up to where it left the replay, by that
+  // place: up to it they play alike, though not past it.
+  const quietPrefix = new Map(); // pid -> Map<itemId, key>
   const refutedPairs = new Map(); // pid -> Set<"itemId|abilId">
   const markPairRefuted = (pid, itemId, abilId) => {
     let s = refutedPairs.get(pid);
@@ -1992,6 +1995,9 @@ function refuteClosedEquipment({
       if (val && !bearsAny && r0.divIdx >= base.visLines.length) {
         inertSet.add(toID(val));
         debug(pid, field, val, `plays as inert (acted ${r0.effectActed})`);
+      } else if (val && !bearsAny && field === 'item') {
+        if (!quietPrefix.has(pid)) quietPrefix.set(pid, new Map());
+        quietPrefix.get(pid).set(toID(val), `${r0.divIdx}|${r0.divLine}`);
       }
       const refutedOutcomes = outcomes.filter(o => o.refuted);
       if (refutedOutcomes.length === outcomes.length) {
@@ -2019,7 +2025,7 @@ function refuteClosedEquipment({
   }
 
   // The caller closes `base` when it has no more candidates to try.
-  return { base, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove: proveRefuted };
+  return { base, provedInertItems, provedInertAbilities, quietPrefix, refutedPairs, refutedCount, prove: proveRefuted };
 }
 
 function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
@@ -2618,7 +2624,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
 
-    const { base: refBase, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
+    const { base: refBase, provedInertItems, provedInertAbilities, quietPrefix, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
       formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap: stage2aEventCap,
       eventCapMax: STAGE2_SCALE * Math.max(1_000_000, Math.floor(priorEvents * 0.5)),
     });
@@ -2753,7 +2759,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           if (!validItems.length || !validAbils.length) continue;
           const repItem = validItems.find(x => toID(x) === toID(ig.rep)) ?? validItems[0];
           const repAbil = validAbils.find(x => toID(x) === toID(ag.rep)) ?? validAbils[0];
-          rawClasses.push({ items: validItems, abilities: validAbils, repItem, repAbil });
+          // A class of one item quiet up to where its run left the replay
+          // reads that prefix as every other such item with the same
+          // abilities: they share one prefix read.
+          const quiet = validItems.length === 1 && toID(repAbil) === toID(baseAbil) && quietPrefix.get(pid)?.get(toID(repItem));
+          rawClasses.push({ items: validItems, abilities: validAbils, repItem, repAbil, ...(quiet ? { prefixKey: `${quiet}|${validAbils.map(toID).join(',')}` } : {}) });
         }
       }
       return { pid, items, abilities, baseItem, baseAbil, inertItems, inertAbils, rawClasses };
@@ -2762,7 +2772,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // Stage 2B's budget grows with its question: the classes to read, each
     // at what the reads so far cost on average, up to half of the work
     // before Stage 2 (and never below the flat cap).
-    const classReads = partitions.reduce((n, p) => n + (!p.trivial && p.rawClasses.length > 1 && p.rawClasses.length <= MAX_EQUIP_CLASSES ? p.rawClasses.length : 0), 0);
+    const readsOf = classes => classes.filter(c => !c.prefixKey).length + new Set(classes.filter(c => c.prefixKey).map(c => c.prefixKey)).size;
+    const classReads = partitions.reduce((n, p) => n + (!p.trivial && p.rawClasses.length > 1 && p.rawClasses.length <= MAX_EQUIP_CLASSES ? readsOf(p.rawClasses) : 0), 0);
     let classReadsDone = 0;
     let classReadEvents = 0;
     const stage2bMax = STAGE2_SCALE * Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
@@ -2829,6 +2840,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const { surviving } = entry;
       const dbg2 = (cls, why) => process.env.ENCOREABLE_CLOSED_DEBUG
         && process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
+      const prefixReads = new Map(); // prefixKey -> { pre, refuted, hiddenKey }
       for (const cls of rawClasses) {
         if (!withinStage2()) {
           dbg2(cls, 'budget');
@@ -2841,14 +2853,28 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const patches = diffPatches(candSets);
         const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
 
-        // Fast exact check on swapped scaffold input log (0 rebuilds!).
-        const pre = await classRead(() => settleClosedFocus({
+        // Fast exact check on swapped scaffold input log (0 rebuilds!). A
+        // class whose swap moves no teammate shares its prefix group's read,
+        // made with the teammates' whole hidden lists so it holds for each.
+        const shared = cls.prefixKey && patches.every(([cs, ci]) => cs === s && ci === i) ? cls.prefixKey : null;
+        let group = shared && prefixReads.get(shared);
+        if (shared && !group) {
+          const groupHidden = prunedHiddenOf(candSets, pid, false);
+          const pre = await classRead(() => settleClosedFocus({
+            inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
+            focusId: pid, hidden: groupHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+          }));
+          prefixReads.set(shared, group = { pre, refuted: pre.empty && withinStage2(), hidden: groupHidden });
+        } else if (group) {
+          count('closed equipment classes read by their prefix group');
+        }
+        const pre = group ? group.pre : await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
         }));
-        if (pre.empty && withinStage2()) {
+        if (group ? group.refuted : pre.empty && withinStage2()) {
           count('closed equipment class refuted by prefix evidence');
-          dbg2(cls, 'refuted by prefix evidence');
+          dbg2(cls, `refuted by prefix evidence${group ? ` (group ${shared})` : ''}`);
           continue;
         }
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
