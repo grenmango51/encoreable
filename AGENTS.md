@@ -165,10 +165,10 @@ stat was read, only such a line or a refused choice counts, and in a run that al
 value (each of the holder's own abilities is paired with an item, and every combination of the other
 hidden slots that bear is tried) only the candidate's own line or refusal. Item Clause carries the
 result to teammates. What survives is split into classes of equipment that play alike. Every class
-is read cheaply first (prefix evidence, nature passes, whether the swapped log replays). A class
-whose Pokemon hit or was hit then gets a nature pass per live nature that reads every hit as the
-first pass does, within its share of Stage 2B's budget. Rebuilds take what is left. Each class keeps
-its own knowledge, clamped to the knowledge before the split.
+is read cheaply first (prefix evidence, nature passes, whether the swapped log replays), and
+rebuilds take what is left. A class of one item keeps it off its teammates' hidden lists (Item
+Clause), so its Speed orders do not union their speeds over it. Each class keeps its own knowledge
+and orders, clamped to the knowledge before the split.
 
 Evidence also reads, through the simulator: switch-in stat comparisons, end-of-turn heals that do
 nothing at full HP, a pinch berry's confusion (which settles the nature, unless hidden equipment on
