@@ -1698,7 +1698,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     }
   }
   if (postActDice.length > 0 && !forceDice && !opts.skipPostDice) {
-    if (postActDice.length > 3) return { ...baseInfo, contradicted: false, why: 'post-dice>3' };
+    if (postActDice.length > 3) {
+      return { ...baseInfo, contradicted: false, why: `post-dice>3 (acted at ${actedAt}, diverged at ${divRawAt}: ${postActDice.map(d => `${dice[d.seq].purpose ?? diePurpose(dice[d.seq])}@${dice[d.seq].mark.at}`)})` };
+    }
     // Flip post-act dice to alternate outcomes to see if another PRNG roll
     // matches observed: any of them, each die kept or flipped.
     const combos = postActDice.reduce((acc, d) => acc.flatMap(m => [m, ...d.vals.map(v => new Map([...m, [d.seq, v]]))]), [new Map()])
@@ -1920,6 +1922,7 @@ async function settleClosedFocus({
   eventDeadline = Infinity, maxPasses = 2,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
+  let cutShort = false;
   const activeHidden = hidden && Object.keys(hidden).length ? hidden : null;
   const cache = new Map();
   let orders = [];
@@ -1956,7 +1959,7 @@ async function settleClosedFocus({
       for (const [nat, sub] of k.natures) {
         if (isEmptiedKn(sub)) continue;
         if (runOnly && !runOnly.has(nat)) continue;
-        if (Date.now() >= deadline || eventsNow() >= eventDeadline) break;
+        if (Date.now() >= deadline || eventsNow() >= eventDeadline) { cutShort = true; break; }
         const passKn = new Map(kn);
         passKn.set(id, sub);
         const subPass = await readEvidence({
@@ -1986,7 +1989,7 @@ async function settleClosedFocus({
     if (focusId && isEmptiedKn(kn.get(focusId))) break;
   }
   const focusKn = focusId ? kn.get(focusId) : null;
-  return { knowledge: kn, focusKn, orders, empty: focusId ? isEmptiedKn(focusKn) : false, moved: anyMoved };
+  return { knowledge: kn, focusKn, orders, empty: focusId ? isEmptiedKn(focusKn) : false, moved: anyMoved, cutShort };
 }
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
@@ -2682,7 +2685,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           complete = probe.divIdx >= refBase.visLines.length && !probe.contradicted;
         }
         if (complete) {
-          dbg2(cls, 'swapped log reproduces');
+          dbg2(cls, `swapped log reproduces (${spreadsLeft(pre.focusKn)} spreads, natures ${[...pre.focusKn.natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n]) => n)}${pre.cutShort ? ', nature passes cut short' : ''})`);
           surviving.push({
             items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)),
             ...(pre.orders?.length ? { orders: pre.orders } : {}),
