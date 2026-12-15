@@ -1978,6 +1978,8 @@ function refuteClosedEquipment({
     if (kept.length) survMap.set(pid, kept);
   };
 
+  // The caller closes the base: Stage 2B's probes still read HP witnesses
+  // off its battle, which closing destroys.
   try {
     for (const { s, i } of fielded) testSlotField(s, i, 'ability');
     for (const { s, i } of fielded) testSlotField(s, i, 'item');
