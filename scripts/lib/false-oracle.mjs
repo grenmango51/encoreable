@@ -1930,7 +1930,7 @@ const copyClosedTeam = team => team.map(set => ({
  * draw search excludes is a false positive; one it drops and a replay matches
  * is a soundness error.
  */
-async function closedOracleView(battle, teams, { battleDate, usageFormat, check, candidateLimit = Infinity }) {
+async function closedOracleView(battle, teams, { battleDate, usageFormat, check, candidateLimit = Infinity, searchChoices = 0 }) {
   const { id, formatid, channel } = battle;
   const started = Date.now();
   const dex = Dex.forFormat(formatid);
@@ -1994,7 +1994,19 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
     candidate[unknown] = Teams.pack(changed[unknown]);
     if (seen.has(candidate[unknown])) continue;
     seen.add(candidate[unknown]);
-    const verdict = classify(battle, candidate, observed, true, choices);
+    let verdict = classify(battle, candidate, observed, true, choices);
+    if (searchChoices && choices.unproved && verdict.oracle === 'unresolved') {
+      // The log does not prove the recorded choices (a real game seldom
+      // does): search the choices it allows with the dice, the recorded ones
+      // first, as the open-sheet audit does.
+      const search = replayOracle(fixtureInputLog(battle, candidate), candidate, observed, battle.channel, searchChoices);
+      verdict = {
+        oracle: search.verdict === 'witness' ? 'matched' : search.verdict,
+        runs: verdict.runs + search.runs,
+        ...(search.reasons ? { reason: search.reasons.at(-1), reasons: search.reasons } : {}),
+        ...(search.divergence ? { divergence: search.divergence } : {}),
+      };
+    }
     if (!pid && verdict.oracle !== 'matched') result.plantedRegression = true;
     const missing = closedMembership(changed, unknown, read, inf, observed, joints, dex, usage);
     const probe = { field, pid, patch, ...verdict, ...(missing.length ? { missing } : {}) };
@@ -2027,7 +2039,7 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
  * player's screen. The cut game is a battle of its own, so what the oracle
  * proves of it holds for the inference given that much of the log.
  */
-export async function* closedMimicCases({ dirs, only, views, turns = 3, candidateLimit = Infinity }) {
+export async function* closedMimicCases({ dirs, only, views, turns = 3, candidateLimit = Infinity, nodeLimit = 512 }) {
   startSimulatorAudit();
   const files = dirs.flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => join(dir, f)));
   for (const file of files) {
@@ -2052,6 +2064,7 @@ export async function* closedMimicCases({ dirs, only, views, turns = 3, candidat
       try {
         yield await closedOracleView({ ...fixture, channel }, original.teams.map(copyClosedTeam), {
           battleDate: '2026-12-07', usageFormat: id.slice('mimic:'.length).replace(/-\d+$/, ''), candidateLimit,
+          searchChoices: nodeLimit,
         });
       } catch (error) {
         yield { id, view, error: error.stack || String(error) };

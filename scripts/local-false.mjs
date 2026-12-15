@@ -13,7 +13,8 @@
  *   npm run false -- --oracle            bounded RNG enumeration for regression fixtures
  *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
  *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
- *   npm run false -- --oracle --sheets closed --mimic-dir <dir>[,<dir>...] [--turns 3] [--candidate-limit <n>]
+ *   npm run false -- --oracle --sheets closed --mimic-dir <dir>[,<dir>...] [--turns 3] [--candidate-limit <n>] [--node-limit 512]
+ *                                        (choices the log does not prove are searched with the dice, up to the node limit)
  *                                        the same on real games, each played as a mimic battle cut to its first turns
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   ENCOREABLE_VERIFY_ORACLE=1 compares snapshot search with replay from the start.
@@ -1036,6 +1037,7 @@ if (flag('sample-report')) {
     ? closedMimicCases({
       dirs: mimicDirs(), only: selection('only'), views: selection('views'),
       turns: Number(arg('turns', '3')), candidateLimit: Number(arg('candidate-limit', 'Infinity')),
+      nodeLimit: Number(arg('node-limit', '512')),
     })
     : closedOracleCases({ only: selection('only'), views: selection('views'), audit });
   for await (const row of rows) {
