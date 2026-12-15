@@ -1742,26 +1742,36 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
       const lo = d.to >= 0 ? d.from : 0;
       const hi = d.to >= 0 ? d.to - 1 : d.from - 1;
       if (hi > lo) {
+        // A chance die has two outcomes, one each side of its threshold; any
+        // other die is tried at every value it could have taken.
         const vals = d.chance
           ? [d.value < d.chanceNum ? hi : lo]
-          : [...new Set([lo, hi].filter(v => v !== d.value))];
-        if (vals.length) postActDice.push({ seq: k, vals });
+          : Array.from({ length: hi - lo + 1 }, (_, v) => lo + v).filter(v => v !== d.value);
+        if (vals.length) postActDice.push({ seq: k, from: d.from, to: d.to, vals });
       }
     }
   }
-  if (postActDice.length > 0 && !forceDice && !opts.skipPostDice) {
-    // Every mix of kept and flipped dice is a run: three dice always, up to
-    // five when the caller gives a work budget to stop on.
-    if (postActDice.length > (opts.within ? 5 : 3)) {
-      return { ...baseInfo, contradicted: false, why: `post-dice>3 (acted at ${actedAt}, diverged at ${divRawAt}: ${postActDice.map(d => `${dice[d.seq].purpose ?? diePurpose(dice[d.seq])}@${dice[d.seq].mark.at}`)})` };
+  if (opts.sweptDice) {
+    // A run the top run forced dice or HP into: the top run tries every value
+    // of the dice it swept, with every HP it tries. A die this run threw that
+    // the top run did not sweep is left untried, so nothing is proved.
+    const unswept = postActDice.filter(d => !opts.sweptDice.some(x => x.seq === d.seq && x.from === d.from && x.to === d.to));
+    if (unswept.length) return { ...baseInfo, contradicted: false, why: `post-dice-unswept (${unswept.length})` };
+  } else if (postActDice.length > 0) {
+    // Every mix of kept and changed dice is a run: three dice and 64 runs
+    // always, up to five dice and 512 runs when the caller gives a work
+    // budget to stop on.
+    const runs = postActDice.reduce((n, d) => n * (d.vals.length + 1), 1) - 1;
+    if (postActDice.length > (opts.within ? 5 : 3) || runs > (opts.within ? 512 : 64)) {
+      return { ...baseInfo, contradicted: false, why: `post-dice>3 (${runs} runs, acted at ${actedAt}, diverged at ${divRawAt}: ${postActDice.map(d => `${dice[d.seq].purpose ?? diePurpose(dice[d.seq])}@${dice[d.seq].mark.at}`)})` };
     }
-    // Flip post-act dice to alternate outcomes to see if another PRNG roll
-    // matches observed: any of them, each die kept or flipped.
+    // Change post-act dice to every other outcome to see if another PRNG
+    // roll matches observed: any of them, each die kept or changed.
     const combos = postActDice.reduce((acc, d) => acc.flatMap(m => [m, ...d.vals.map(v => new Map([...m, [d.seq, v]]))]), [new Map()])
       .filter(m => m.size);
     for (const fd of combos) {
       if (opts.within && !opts.within()) return { ...baseInfo, contradicted: false, why: 'post-dice budget' };
-      const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd });
+      const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd, sweptDice: postActDice });
       if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
     }
   }
@@ -1788,7 +1798,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         ? { M, h, afterHpVisIdx: hpState.lastHpVisIdx, afterHpLine: hpState.lastHpLine, afterHpKind: hpState.lastHpLine.split('|')[1] }
         : { M, h, beforeCmdIdx: Math.max(0, divCmdIdx) };
       const wRes = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, {
-        ...opts, hpInject: inj, ohkoBoost: isOhkoFromFull, skipPostDice: true,
+        ...opts, hpInject: inj, ohkoBoost: isOhkoFromFull, sweptDice: opts.sweptDice || postActDice,
       });
       if (!wRes.contradicted) return { ...baseInfo, contradicted: false, why: 'hp-witness-alt' };
     }
