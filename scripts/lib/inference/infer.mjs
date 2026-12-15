@@ -2073,6 +2073,9 @@ async function settleClosedFocus({
   return { knowledge: kn, focusKn, orders, empty: focusId ? isEmptiedKn(focusKn) : false, moved: anyMoved, cutShort };
 }
 
+// Every closed Stage 2 budget, times this.
+const STAGE2_SCALE = 1;
+
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
   const player = closedPlayerView(formatid, channel);
@@ -2524,7 +2527,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
       const { refutedCount, base: partialBase } = refuteClosedEquipment({
         formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
-        eventCap: Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15))),
+        eventCap: STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15))),
       });
       partialBase.close();
       propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
@@ -2541,8 +2544,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
     const stageStartEvents = eventsNow();
     const priorEvents = Math.max(1, stageStartEvents - (options._closedMeterStart || 0));
-    const stage2aEventCap = Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
-    const stage2bEventCap = Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
+    const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
+    const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts where Stage 2A's work ends: a refutation that
     // needed many runs leaves the classes their own share.
     let stage2EventDeadline = stageStartEvents + stage2bEventCap;
