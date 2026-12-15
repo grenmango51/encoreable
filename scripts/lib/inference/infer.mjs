@@ -1873,7 +1873,7 @@ function refuteClosedEquipment({
         const r = own.length ? guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, own) : r0;
         if (own.length && valBears(r)) bearsAny = true;
         if (!r.contradicted) return { refuted: false, why: r.why, at: r.divIdx };
-        if (own.length && !r.ours) return { refuted: false, why: 'not the item\'s own line', at: r.divIdx };
+        if (own.length && !r.ours) return { refuted: false, why: `not the item's own line (${JSON.stringify(r.expected)} -> ${JSON.stringify(r.actual)})`, at: r.divIdx };
         return proveRefuted(s, i, field, val, r, own);
       };
       const pairs = field === 'item' ? ownAbilities : [null];
