@@ -6002,7 +6002,27 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         && readList.every(r => r.ds.length === 1)) {
         const open = readList.flatMap(r => r.ds.filter(d => d.variants));
         natureUnion = open.length > 0 && new Set(open.map(d => d.owner)).size === open.length;
+        if (!natureUnion) count(`DIAG nature refused: ${open.length ? 'two stats of one owner' : 'no open'}`);
       }
+      if (natureHits && unresolvedNature.size && !natureUnion) {
+        const why = [];
+        if (missingDep) why.push('missingDep');
+        if (blockedBySub) why.push('sub');
+        if (extraVars.length) why.push('extraVars');
+        if (back.size) why.push('back');
+        if (targetHp) why.push('targetHp');
+        if (sourceHp) why.push('sourceHp');
+        if (hit.onReal) why.push('onReal');
+        if (dryExtraDraw) why.push('extraDraw');
+        if (!usesModify) why.push('noModify');
+        if (clone.basePowerCallback) why.push('bpCallback');
+        for (const st of ['pre', 'bp', 'atk', 'def', 'mod', 'other']) if (statIn([st])) why.push(`statIn:${st}`);
+        if (!readList.every(r => r.ds.length === 1)) why.push('pairDep');
+        if (!supportedShape) why.push('shape');
+        count(`DIAG nature refused: ${why.join(',') || 'open-check'}`);
+        count(`DIAG nature refused move: ${clone.name}: ${why.join(',')}`);
+      }
+      if (natureHits && unresolvedNature.size && natureUnion) count('DIAG nature union read');
       const supported = supportedShape && (!unresolvedNature.size || natureUnion);
       const sHasAtk = sStages.has('atk');
       const sPurePre = usesModify
