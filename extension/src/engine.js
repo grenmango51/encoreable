@@ -523,11 +523,11 @@ const valuesList = kn => Object.fromEntries(Object.entries(valuesOfKnowledge(kn)
 const reachFrom = (kn, values, spread) => Object.fromEntries(STAT_IDS.map(s => [s, values[s].filter(v => containsSpread(kn, { ...spread, [s]: v }))]));
 
 /**
- * What the Stat Point sliders of a branch show, for every Pokemon of both
+ * What the Stat Point panel of a branch shows, for every Pokemon of both
  * teams in team order: its stats at each Stat Point for each forme it can
  * take, the spread its battle uses, and - for one whose Stat Points were
- * inferred - each stat's possible values, the spread the sliders open on, how
- * far each slider goes from there with nothing else moving, and whether the
+ * inferred - each stat's possible values and range, the spread Pin a Pokemon
+ * opens on, how far each stat goes from there with nothing else moving, and whether the
  * battle's spread is still one of them: its own game always allows it, the
  * other games of a set combined with it need not.
  *
@@ -577,7 +577,7 @@ export function spreadPanel(key, inference) {
 }
 
 /**
- * One slider moved: `stat` to `value`, the others kept where `current` has
+ * One stat of a pin moved: `stat` to `value`, the others kept where `current` has
  * them if that spread survives, and otherwise moved to the nearest one that
  * does.
  */
@@ -588,13 +588,6 @@ export function spreadMove(handle, id, stat, value, current) {
   const found = containsSpread(panel.kn, wanted) ? wanted : spreadAt(panel.kn, stat, Number(value), current);
   if (!found) return null;
   const spread = Object.fromEntries(STAT_IDS.map(s => [s, found[s]]));
-  return { spread, reach: reachFrom(panel.kn, panel.values, spread) };
-}
-
-/** The reach of a spread already chosen, as when the sliders go back to where they opened. */
-export function spreadReach(handle, id, spread) {
-  const panel = panels.get(`${handle}|${id}`);
-  if (!panel) throw new Error(`no Stat Point panel for ${id}`);
   return { spread, reach: reachFrom(panel.kn, panel.values, spread) };
 }
 
@@ -823,6 +816,6 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
 
 export const methods = {
   resim, open, branch, choose, undo, forfeit, view, exportLog, close, reconstructReplay, rngCommand,
-  combineSet, spreadPanel, spreadMove, spreadReach, spreadPanelClose,
+  combineSet, spreadPanel, spreadMove, spreadPanelClose,
   teamEditor, editTeams, conditionReplay,
 };

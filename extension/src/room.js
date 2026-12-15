@@ -547,7 +547,6 @@ import { installTeamEditor } from './team-editor.js';
 
   // So does the Stat Point panel.
   installSpreads({
-    call,
     branchOf: (roomid) => {
       const m = FAKE_ROOM.exec(String(roomid || ''));
       return m ? branches.get(Number(m[1])) || null : null;

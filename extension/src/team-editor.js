@@ -119,7 +119,7 @@ function setupPins(dialog, b, model, call) {
   }
   function prepare() {
     const p = selected();
-    spread = complete ? b.sliders?.[p.id]?.spread || (p.usedFits ? p.used : p.spread) : p.used;
+    spread = complete ? (p.usedFits ? p.used : p.spread) : p.used;
     const [side, i] = p.id.split(':');
     area.value = model.sets[Number(side[1]) - 1][Number(i)];
     showStats();
@@ -232,10 +232,12 @@ export function installTeamEditor({ call, apply }) {
       dialog.querySelector('.enc-pin-panel').hidden = view !== 'pin';
       areas.forEach((area, i) => { area.value = (view === 'sets' ? edited : model.evidence)[i]; area.readOnly = view !== 'sets'; area.wrap = view === 'sets' ? 'off' : 'soft'; });
       dialog.querySelectorAll('[data-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === view)));
-      dialog.querySelector('.enc-team-help').textContent = view === 'sets'
-        ? 'Edit stats, moves, item, ability or nature in Showdown export format. EVs are Champions Stat Points; IVs stay 31. Apply opens a new branch with the same visible history.'
+      const help = view === 'sets' ? ''
         : view === 'pin' ? 'Hold one Pokémon fixed and check what the replay leaves possible for the others.'
           : 'Original replay evidence. Ranges assume its original items, abilities and natures; not every combination fits. Unknown stays unknown when you test a set.';
+      const helpEl = dialog.querySelector('.enc-team-help');
+      helpEl.textContent = help;
+      helpEl.hidden = !help;
       applyButton.disabled = view !== 'sets' || busy;
       resetButton.disabled = view !== 'sets' || busy;
       status.hidden = applyButton.hidden = resetButton.hidden = view === 'pin';
