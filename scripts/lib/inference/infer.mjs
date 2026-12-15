@@ -2820,6 +2820,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
     };
 
+    const queued = [];
     for (const [k, { s, i }] of fielded.entries()) {
       const { pid, items, abilities, baseItem, baseAbil, inertItems, inertAbils, rawClasses, trivial } = partitions[k];
       if (trivial) {
@@ -2873,7 +2874,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const { surviving } = entry;
       const dbg2 = (cls, why) => process.env.ENCOREABLE_CLOSED_DEBUG
         && process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
-      for (const cls of rawClasses) {
+      queued.push({ s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes: rawClasses });
+    }
+    // Each Pokemon's classes are read in turn with the others', its own
+    // equipment's first: one with many classes does not spend the budget its
+    // teammates' need.
+    for (let round = 0; queued.some(q => round < q.classes.length); round++) {
+      for (const { s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes } of queued) {
+        if (round >= classes.length) continue;
+        const cls = classes[round];
         if (!withinStage2()) {
           dbg2(cls, 'budget');
           entry.budgetHit = true;
