@@ -93,15 +93,13 @@ function visibleChoices(battle, choices, id) {
       if (match[2] && (!target || target.fainted)) fail('unavailable target');
       // A Mega Evolution, chosen or not, shows at the start of the turn.
       const megaShown = !!activeRequest?.active?.[slot]?.canMegaEvo;
-      // Every other selection the request offered this slot, with the same
-      // Mega Evolution: what it could have chosen if its move never shows.
+      // Every selection this request offers the slot, with the same Mega
+      // Evolution: what it could have chosen if its move never shows. Showdown
+      // takes any target its position allows, a fainted one too.
       const alternatives = offered.flatMap(({ disabled, target: kind }, i) => {
         if (disabled) return [];
         const locs = battle.actions.targetTypeChoices(kind)
-          ? [...active.keys()].flatMap(n => [n + 1, -(n + 1)]).filter(loc => {
-            const at = pokemon.getAtLoc(loc);
-            return at && !at.fainted && battle.validTargetLoc(loc, pokemon, kind);
-          })
+          ? [...active.keys()].flatMap(n => [n + 1, -(n + 1)]).filter(loc => battle.validTargetLoc(loc, pokemon, kind))
           : [null];
         return locs.map(loc => `move ${i + 1}${loc === null ? '' : ` ${loc}`}${match[3] || ''}`);
       });
@@ -1270,6 +1268,10 @@ function classify(fixture, packedTeams, observed, prune = true, choices = null) 
   const legacyOnly = fixtureHasReferenceText(fixture, packedTeams);
   const search = legacyOnly ? legacy : () => classifyFixture(fixture, packedTeams, observed, choices);
   let result = search();
+  // Only the snapshot search checks a loose actor's offers on every branch.
+  if (legacyOnly && choices?.loose?.length && result.oracle === 'excluded') {
+    result = { ...result, oracle: 'unresolved', reason: 'loose selections need the snapshot search' };
+  }
   const late = simulatorLoadCount();
   if (late && result.oracle === 'matched' && (legacyOnly || result.runs === 1)) {
     // A snapshot witness already replayed from the start.
@@ -1316,7 +1318,7 @@ function classifyFixture(fixture, packedTeams, observed, choices) {
       if (!s) {
         if (choices && battle.turn) {
           if (battle.requestState === 'switch') visibleReplacements(battle, window, id);
-          else visibleChoices(battle, window, id);
+          else checkLooseOffers(battle, visibleChoices(battle, window, id), choices.loose, Math.floor(index / 2) - 1, id);
         }
         // Check both sides against their starting requests before either
         // chooses: the last owed choice can advance the battle and replace the
@@ -2143,6 +2145,19 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
   }
   return { ...result, ...simulatorLoadReport(), seconds: (Date.now() - started) / 1000,
     parityVerification: summarizeParityVerification(played.map(({ probe }) => probe.parityVerification)) };
+}
+
+// A loose actor's selections were listed from the planted team's request. A
+// candidate's equipment, moves or dice can offer others: such a branch proves
+// nothing, so every branch that reaches the window must offer the same list.
+function checkLooseOffers(battle, entries, loose, window, id) {
+  for (const { window: at, side, slot, alternatives } of loose || []) {
+    if (at !== window) continue;
+    const entry = entries.find(e => e.side === side && e.slot === slot && e.alternatives);
+    if (entry?.alternatives.join('|') !== alternatives.join('|')) {
+      throw new AmbiguousChoices(`${id}: turn ${battle.turn} offers a loose actor other selections`);
+    }
+  }
 }
 
 // An exclusion under the recorded selections of actors whose moves never
