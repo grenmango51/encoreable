@@ -894,4 +894,41 @@ module.exports.closedCorpus = [
     turnCount: 1,
     drawLimit: 2048,
   },
+  // mimic 2728325494 (2026-12-13), 2 turns. p2a flinches on turns 1 and 2, so the
+  // oracle tries every selection its request offered (looseTurns). On main,
+  // p2@p1/closed keeps 88 corner spreads of Sneasler (p2:5) that -damage refutes
+  // under every selection.
+  {
+    id: "closed-corpus-flinch-damage",
+    formatid: "gen9championsvgc2026regmd",
+    usageFormat: "gen9championsvgc2026regmdbo3",
+    seed: "9190,60944,54757,29373",
+    source: "mimic:gen9championsvgc2026regmdbo3-2728325494",
+    preview: ["team 135426", "team 163425"],
+    teams: [
+      [
+        {"name": "Salamence", "species": "Salamence", "item": "Salamencite", "ability": "Intimidate", "moves": ["Protect", "Tailwind", "Draco Meteor", "Hyper Voice"], "nature": "Modest", "evs": {"hp": 2, "atk": 0, "def": 0, "spa": 32, "spd": 0, "spe": 32}, "gender": "M", "level": 50},
+        {"name": "Incineroar", "species": "Incineroar", "item": "Sitrus Berry", "ability": "Intimidate", "moves": ["Fake Out", "Parting Shot", "Flare Blitz", "Taunt"], "nature": "Careful", "evs": {"hp": 28, "atk": 0, "def": 2, "spa": 0, "spd": 10, "spe": 26}, "gender": "M", "level": 50},
+        {"name": "Rillaboom", "species": "Rillaboom", "item": "Life Orb", "ability": "Grassy Surge", "moves": ["Fake Out", "Grassy Glide", "Wood Hammer", "High Horsepower"], "nature": "Adamant", "evs": {"hp": 32, "atk": 15, "def": 0, "spa": 0, "spd": 19, "spe": 0}, "gender": "F", "level": 50},
+        {"name": "Basculegion", "species": "Basculegion", "item": "Focus Sash", "ability": "Adaptability", "moves": ["Protect", "Aqua Jet", "Last Respects", "Liquidation"], "nature": "Adamant", "evs": {"hp": 4, "atk": 23, "def": 13, "spa": 0, "spd": 0, "spe": 26}, "gender": "M", "level": 50},
+        {"name": "Sneasler", "species": "Sneasler", "item": "White Herb", "ability": "Unburden", "moves": ["Protect", "Fake Out", "Dire Claw", "Close Combat"], "nature": "Jolly", "evs": {"hp": 2, "atk": 32, "def": 0, "spa": 0, "spd": 0, "spe": 32}, "gender": "F", "level": 50},
+        {"name": "Floette", "species": "Floette-Eternal", "item": "Floettite", "ability": "Flower Veil", "moves": ["Moonblast", "Draining Kiss", "Calm Mind", "Protect"], "nature": "Modest", "evs": {"hp": 14, "atk": 0, "def": 14, "spa": 19, "spd": 0, "spe": 19}, "gender": "F", "level": 50},
+      ],
+      [
+        {"name": "Salamence", "species": "Salamence", "item": "Salamencite", "ability": "Intimidate", "moves": ["Hyper Voice", "Tailwind", "Protect", "Draco Meteor"], "nature": "Timid", "evs": {"hp": 7, "atk": 0, "def": 0, "spa": 26, "spd": 1, "spe": 32}, "gender": "F", "level": 50},
+        {"name": "Rillaboom", "species": "Rillaboom", "item": "Assault Vest", "ability": "Grassy Surge", "moves": ["Fake Out", "Grassy Glide", "Wood Hammer", "High Horsepower"], "nature": "Adamant", "evs": {"hp": 32, "atk": 5, "def": 0, "spa": 0, "spd": 21, "spe": 8}, "gender": "M", "level": 50},
+        {"name": "Kingambit", "species": "Kingambit", "item": "Chople Berry", "ability": "Defiant", "moves": ["Kowtow Cleave", "Low Kick", "Protect", "Sucker Punch"], "nature": "Adamant", "evs": {"hp": 0, "atk": 32, "def": 0, "spa": 0, "spd": 2, "spe": 32}, "gender": "F", "level": 50},
+        {"name": "Basculegion", "species": "Basculegion", "item": "Sitrus Berry", "ability": "Adaptability", "moves": ["Last Respects", "Protect", "Aqua Jet", "Wave Crash"], "nature": "Adamant", "evs": {"hp": 21, "atk": 6, "def": 15, "spa": 0, "spd": 14, "spe": 10}, "gender": "M", "level": 50},
+        {"name": "Heatran", "species": "Heatran", "item": "Leftovers", "ability": "Flash Fire", "moves": ["Heat Wave", "Flash Cannon", "Earth Power", "Protect"], "nature": "Modest", "evs": {"hp": 19, "atk": 7, "def": 0, "spa": 14, "spd": 22, "spe": 4}, "gender": "M", "level": 50},
+        {"name": "Sneasler", "species": "Sneasler", "item": "Focus Sash", "ability": "Poison Touch", "moves": ["Poison Jab", "Protect", "Fake Out", "Close Combat"], "nature": "Jolly", "evs": {"hp": 2, "atk": 32, "def": 0, "spa": 0, "spd": 0, "spe": 32}, "gender": "M", "level": 50},
+      ],
+    ],
+    turns: [
+      ["switch 3, move 1 1", "move 4 1 mega, move 3 1"],
+      ["move 2 1, move 4 2", "move 2, switch 3"],
+    ],
+    turnCount: 2,
+    looseTurns: [1, 2],
+    drawLimit: 2048,
+  },
 ];

@@ -1,4 +1,4 @@
-import { equal, notEqual, throws } from 'node:assert/strict';
+import { deepEqual, equal, notEqual, throws } from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'module';
@@ -1349,14 +1349,22 @@ function classifyFixture(fixture, packedTeams, observed, choices) {
 /**
  * The real-game closed fixtures prove their choices from both players'
  * screens: the proof reads switches, Mega Evolution, doubles replacements and
- * a turn a pivot splits, and the fixtures were cut where it holds.
+ * a turn a pivot splits, and the fixtures were cut where it holds. An actor
+ * shown only unable to move leaves its selection loose, on exactly the turns
+ * the fixture names.
  */
 export function checkCorpusChoiceProofs() {
   for (const fixture of fixtures.closedCorpus || []) {
     const packed = fixture.teams.map(team => Teams.pack(team));
     for (const channel of [1, 2]) {
-      const observed = play({ ...fixture, channel }, packed, { proveChoices: true });
+      const loose = [];
+      const observed = play({ ...fixture, channel }, packed, { proveChoices: true, loose });
       if (!observed?.includes(`|turn|${fixture.turnCount + 1}`)) throw new Error(`${fixture.id}: did not play its proved turns from p${channel}'s screen`);
+      deepEqual(loose.map(({ turn }) => turn), fixture.looseTurns || [], `${fixture.id}: loose selections from p${channel}'s screen`);
+      if (loose.some(({ recorded, alternatives }) => !alternatives.includes(recorded))) {
+        throw new Error(`${fixture.id}: a loose selection's alternatives leave out the recorded one`);
+      }
+      if (loose.length) throws(() => play({ ...fixture, channel }, packed, { proveChoices: true }), AmbiguousChoices);
     }
   }
 }
