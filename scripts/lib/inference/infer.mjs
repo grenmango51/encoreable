@@ -612,6 +612,8 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   const chunks = [];
   const drain = (async () => { for await (const c of stream) chunks.push(c); })();
   let hookedMons = false;
+  let probed = null;
+  let replayActedOn = null;
   let rawLog = [];
   let dice = [];
   try {
@@ -694,7 +696,10 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
         hookedMons = true;
         const battle = stream.battle;
         const sideMons = battle.sides[sideIdx].pokemon;
+        // Hooked before any switch, while the side is still in team order;
+        // switches reorder it later.
         const mon = sideMons[monIdx];
+        probed = mon;
         if (mon) {
           for (const [idx, p] of sideMons.entries()) {
             const origHas = p.hasAbility;
@@ -738,9 +743,12 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
       }
     }
     rawLog = [...(stream.battle?.log || [])];
+    // The events seen on the replay's own choices and dice, before any move
+    // tried below that the replay never made.
+    replayActedOn = [...actedOn].sort().join(',');
     if (!baseBuilt.report.complete && !acted && !isAbility) {
       const battle = stream.battle;
-      const mon = battle?.sides?.[sideIdx]?.pokemon?.[monIdx];
+      const mon = probed;
       if (mon) {
       const foes = battle.sides[1 - sideIdx]?.pokemon || [];
       battle.ended = false;
@@ -814,7 +822,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
     const base = await diceOf(baseBuilt);
     return dice.some((d, k) => d.mark.at < lo && base[k] !== diePurpose(d));
   };
-  return { acted: acted || calledRelevant, actedOn: [...actedOn].sort().join(','), allyQueries, impossible, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice, shifted };
+  return { acted: acted || calledRelevant, actedOn: replayActedOn ?? [...actedOn].sort().join(','), allyQueries, impossible, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice, shifted };
 }
 
 function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
