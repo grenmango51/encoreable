@@ -1550,20 +1550,20 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   // Case 1: Refused confirmed observed move choice (Choice lock / Assault Vest / etc.).
   if (refusedMoveDisabled && prefixMatches) {
     if (xReadStat || xReadUnknownMoves || xDrewRng || xReadHp.size > 0) {
-      return { ...baseInfo, contradicted: false };
+      return { ...baseInfo, contradicted: false, why: 'choice-guard-read' };
     }
     // Verify no earlier die diverged before the refused choice.
     if (dice.some((d, k) => !sameDiePurpose(base.baseDice[k], d))) {
-      return { ...baseInfo, contradicted: false };
+      return { ...baseInfo, contradicted: false, why: 'choice-pre-dice' };
     }
     return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, rawLog.length, true), contradicted: true, kind: 'choice', turn: refusedTurn };
   }
   // A refused choice the replay never showed (a flinch, a stand-in for a
   // choice the log hides) says nothing about the candidate: the real player
   // may have chosen otherwise. Only an earlier visible line can refute it.
-  if (divCmdIdx >= 0 && prefixMatches) return { ...baseInfo, contradicted: false };
+  if (divCmdIdx >= 0 && prefixMatches) return { ...baseInfo, contradicted: false, why: 'unshown-refusal' };
 
-  if (!logChanged) return { ...baseInfo, contradicted: false };
+  if (!logChanged) return { ...baseInfo, contradicted: false, why: 'same-log' };
 
   let expected = base.visLines[divIdx];
   let actual = candVis[divIdx];
@@ -1597,17 +1597,17 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     }
   }
 
-  if (!expected && !actual) return { ...baseInfo, contradicted: false };
+  if (!expected && !actual) return { ...baseInfo, contradicted: false, why: 'no-lines' };
   if (expected && actual && (sameButHp(expected, actual) || amountOnly(expected, actual))) {
-    return { ...baseInfo, contradicted: false };
+    return { ...baseInfo, contradicted: false, why: 'hp-only' };
   }
   const turnIdx = base.lineTurn[Math.min(divIdx, base.lineTurn.length - 1)] ?? 0;
   const wantTurn = base.wantTurns[turnIdx] || [];
   if (expected && actual && isClosedOrderSwap(expected, actual, wantTurn)) {
-    return { ...baseInfo, contradicted: false };
+    return { ...baseInfo, contradicted: false, why: 'order-swap' };
   }
   if (xReadStat || xReadUnknownMoves || xDrewRng) {
-    return { ...baseInfo, contradicted: false };
+    return { ...baseInfo, contradicted: false, why: 'x-read-stat-moves-rng' };
   }
 
   // Locate approximate raw log cutoff for divIdx (binary search).
@@ -1630,7 +1630,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
 
   // Verify no die BEFORE actedAt diverged, and check any post-act dice before divRawAt.
   const preActBad = dice.some((d, k) => d.mark.at < actedAt && !sameDiePurpose(base.baseDice[k], d));
-  if (preActBad) return { ...baseInfo, contradicted: false };
+  if (preActBad) return { ...baseInfo, contradicted: false, why: 'pre-act-dice' };
   const postActDice = [];
   for (let k = 0; k < dice.length; k++) {
     const d = dice[k];
@@ -1648,19 +1648,19 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     }
   }
   if (postActDice.length > 0 && !forceDice && !opts.skipPostDice) {
-    if (postActDice.length > 2) return { ...baseInfo, contradicted: false };
+    if (postActDice.length > 2) return { ...baseInfo, contradicted: false, why: 'post-dice>2' };
     // Flip post-act dice to alternate outcomes to see if another PRNG roll matches observed.
     const combos = postActDice.reduce((acc, d) => acc.flatMap(m => d.vals.map(v => new Map([...m, [d.seq, v]]))), [new Map()]);
     for (const fd of combos) {
       const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd });
-      if (!alt.contradicted) return { ...baseInfo, contradicted: false };
+      if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
     }
   }
 
   // Verify HP reads (if X read any unknown Pokemon's HP).
   if (xReadHp.size > 0 && !hpInject && !ohkoBoost) {
     if ([...xReadHp].some(pid => pid !== targetPid)) {
-      return { ...baseInfo, contradicted: false };
+      return { ...baseInfo, contradicted: false, why: 'hp-read-other' };
     }
     const hpState = base.hpBeforeLine(targetPid, divIdx);
     const targetName = candSets[targetSide][targetIdx].name || candSets[targetSide][targetIdx].species;
@@ -1673,7 +1673,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
 
     // Recompute exact boundary (M, h) witnesses via Showdown's own getHealth() (cached on base!).
     const witnesses = base.witnessesFor(targetSide, targetIdx, candSets[targetSide][targetIdx], hpState.lastHpStr, hpState.everDamaged, xReadMaxHp.size > 0);
-    if (!witnesses?.length) return { ...baseInfo, contradicted: false };
+    if (!witnesses?.length) return { ...baseInfo, contradicted: false, why: 'no-hp-witness' };
     for (const [M, h] of witnesses) {
       const inj = hpState.lastHpVisIdx >= 0 && hpState.everDamaged
         ? { M, h, afterHpVisIdx: hpState.lastHpVisIdx, afterHpLine: hpState.lastHpLine, afterHpKind: hpState.lastHpLine.split('|')[1] }
@@ -1681,7 +1681,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
       const wRes = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, {
         ...opts, hpInject: inj, ohkoBoost: isOhkoFromFull, skipPostDice: true,
       });
-      if (!wRes.contradicted) return { ...baseInfo, contradicted: false };
+      if (!wRes.contradicted) return { ...baseInfo, contradicted: false, why: 'hp-witness-alt' };
     }
   }
 
@@ -1702,6 +1702,8 @@ function refuteClosedEquipment({
     s.add(`${itemId}|${abilId}`);
   };
   let refutedCount = 0;
+  const debug = process.env.ENCOREABLE_CLOSED_DEBUG
+    ? (pid, field, val, why) => process.stderr.write(`[closed 2A] ${pid} ${field} ${val || '(none)'}: ${why}\n`) : () => {};
 
   const slotCap = Math.max(100_000, Math.floor(eventCap / Math.max(1, fielded.length)));
   const testSlotField = (s, i, field) => {
@@ -1740,12 +1742,13 @@ function refuteClosedEquipment({
       if (val && !effectMatchesLooked(dex, field, val, looked)) {
         inertSet.add(toID(val));
         kept.push(val);
+        debug(pid, field, val, 'never looked at');
         continue;
       }
-      if (!withinBudget()) { kept.push(val); continue; }
+      if (!withinBudget()) { kept.push(val); debug(pid, field, val, 'budget'); continue; }
       const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val);
       if (val && !valBears(r0) && r0.divIdx >= base.visLines.length) inertSet.add(toID(val));
-      if (!r0.contradicted) { kept.push(val); continue; }
+      if (!r0.contradicted) { kept.push(val); debug(pid, field, val, `kept: ${r0.why}${r0.why === 'same-log' || r0.why === 'hp-only' ? '' : ` at ${r0.divIdx}`}`); continue; }
 
       // Verify contradiction holds under EVERY bearing combination of other active hidden slots
       // (and ALWAYS all surviving abilities of P when testing P's item).
@@ -1773,11 +1776,11 @@ function refuteClosedEquipment({
         }
       }
       const comboCount = otherSlots.reduce((n, sl) => n * sl.vals.length, 1);
-      if (comboCount > 16) { kept.push(val); continue; }
+      if (comboCount > 16) { kept.push(val); debug(pid, field, val, `combos ${comboCount}: ${otherSlots.map(o => `${o.pid}.${o.field}x${o.vals.length}`).join(' ')}`); continue; }
       let allContradicted = true;
       const combos = otherSlots.reduce((acc, sl) => acc.flatMap(c => sl.vals.map(v => [...c, [sl.s, sl.i, sl.field, v, sl.base]])), [[]]);
       for (const combo of combos) {
-        if (Date.now() >= deadline || (eventsNow() - startEv) >= eventCap) { allContradicted = false; break; }
+        if (Date.now() >= deadline || (eventsNow() - startEv) >= eventCap) { allContradicted = false; debug(pid, field, val, 'combo budget'); break; }
         const patches = combo.filter(([,,, v, b]) => toID(v) !== toID(b)).map(([os, oi, of, v]) => [os, oi, { [of]: v }]);
         if (!patches.length) continue;
         if (itemClause) {
@@ -1787,6 +1790,7 @@ function refuteClosedEquipment({
         const rc = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, patches);
         if (!rc.contradicted) {
           allContradicted = false;
+          debug(pid, field, val, `combo kept (${rc.why}): ${JSON.stringify(patches)}`);
           if (field === 'item' && otherSlots.length === 1 && otherSlots[0].pid === pid && otherSlots[0].field === 'ability') {
             markPairRefuted(pid, toID(val), toID(bestSets[s][i].ability));
           }
@@ -1794,6 +1798,7 @@ function refuteClosedEquipment({
         }
       }
       if (allContradicted) {
+        debug(pid, field, val, `refuted (${r0.kind} ${JSON.stringify(r0.expected)} -> ${JSON.stringify(r0.actual)}, ${combos.length} combos)`);
         refutedCount++;
         count(`closed ${field} refuted by simulator`);
       } else {
@@ -2496,6 +2501,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         }
       }
 
+      if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+        process.stderr.write(`[closed 2B] ${pid} items ${items.length} (inert ${inertItems.length}) abilities ${abilities.length} (inert ${inertAbils.length}): ${rawClasses.length} classes, stage events left ${stage2EventDeadline - eventsNow()}\n`);
+      }
       if (rawClasses.length <= 1 || rawClasses.length > MAX_EQUIP_CLASSES || !withinStage2()) {
         // Still apply single-class exact knowledge when all surviving equipment is inert (1 class)!
         if (rawClasses.length === 1 && withinStage2()) {
@@ -2534,8 +2542,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const beforeSp = spreadsLeft(prunedBaseKn.get(pid));
       const surviving = [];
       let budgetHit = false;
+      const dbg2 = (cls, why) => process.env.ENCOREABLE_CLOSED_DEBUG
+        && process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
       for (const cls of rawClasses) {
         if (!withinStage2()) {
+          dbg2(cls, 'budget');
           budgetHit = true;
           surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: cloneOneKn(prunedBaseKn.get(pid)) });
           continue;
@@ -2552,6 +2563,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         });
         if (pre.empty && withinStage2()) {
           count('closed equipment class refuted by prefix evidence');
+          dbg2(cls, 'refuted by prefix evidence');
           continue;
         }
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
@@ -2563,6 +2575,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           complete = probe.divIdx >= refBase.visLines.length && !probe.contradicted;
         }
         if (complete) {
+          dbg2(cls, 'swapped log reproduces');
           surviving.push({
             items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)),
             ...(pre.orders?.length ? { orders: pre.orders } : {}),
@@ -2571,6 +2584,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         }
         // Diverged mid-battle and survived prefix: run compact rebuild with P pinned to this class if budget remains!
         if (stage2EventDeadline - eventsNow() < 150_000 || Date.now() >= deadline) {
+          dbg2(cls, 'no budget for a rebuild');
           budgetHit = true;
           surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
           continue;
@@ -2594,6 +2608,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const subCapped = subRes.limits?.includes('deadline') || subRes.limits?.includes('eventCap');
         if (subKn && isEmptiedKn(subKn) && !subCapped) {
           count('closed equipment class refuted by rebuild evidence');
+          dbg2(cls, 'refuted by rebuild evidence');
           continue;
         }
         if (subRes.complete && subKn && !isEmptiedKn(subKn)) {
@@ -2603,6 +2618,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           });
         } else {
           // Budget limit hit: keep class soundly with its verified prefix knowledge (clamped to prunedBaseKn)!
+          dbg2(cls, `rebuild ${subRes.complete ? 'complete' : `stopped (${subRes.stop}, ${subRes.limits})`}`);
           budgetHit = true;
           surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
         }
