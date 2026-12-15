@@ -1826,11 +1826,14 @@ function refuteClosedEquipment({
     if (kept.length) survMap.set(pid, kept);
   };
 
+  // The caller closes the base: Stage 2B's probes still read HP witnesses
+  // off its battle, which closing destroys.
   try {
     for (const { s, i } of fielded) testSlotField(s, i, 'ability');
     for (const { s, i } of fielded) testSlotField(s, i, 'item');
-  } finally {
+  } catch (err) {
     base.close();
+    throw err;
   }
 
   return { base, provedInertItems, provedInertAbilities, refutedPairs, refutedCount };
@@ -2713,6 +2716,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const classes = equipClasses.get(pid) || [{ items, abilities, knowledge: best.knowledge.get(pid) }];
       equipment.set(pid, { items, abilities, classes });
     }
+    refBase.close();
   }
   best.joints = [];
 
