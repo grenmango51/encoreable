@@ -149,9 +149,9 @@ values of that stat some completion reads.
 A team solver (`projectTeamConsistency`) then takes every surviving damage link, Speed rule and
 keyed pair tie of a component together. It removes a value only when arc consistency or an
 exhaustive search proves no consistent team; a capped query proves nothing, and Pokémon with
-unresolved natures stay out of it. A capped set of values is asked again in halves. All its work,
-setup and witness sweeps included, is charged to one budget per inference, and the census names
-the cap that stopped a component.
+unresolved natures stay out of it. A capped set of values is asked again in halves. All its work
+is charged, witness sweeps to the search budget and building tuples and tables to a setup budget
+of its own, and the census names the cap that stopped a component.
 
 A pair search also keeps each key group's own pairs of flat values. Where they leave out a pair
 the whole support keeps and the key's room fits, they become a keyed pair tie: a table per key,
