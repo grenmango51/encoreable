@@ -7280,10 +7280,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             get() {
               if (!ownReads && !livenessDepth && (reading || (calculating && p !== source && p !== target))
                 && !(reading === 'Damage' && p === target)) {
-                // This read is the core hit loop's test for a living target.
+                // This read is the core hit loop's test for a living target,
+                // or addVolatile's that its holder or linked source still stands.
                 const frames = new Error().stack?.split('\n');
-                if (reading !== 'preparation' || key !== 'hp'
-                  || !frames?.[3]?.includes('Array.every') || !frames[4]?.includes('hitStepMoveHitLoop')) throw UNRESOLVED_DRY;
+                const living = (frames?.[3]?.includes('Array.every') && frames[4]?.includes('hitStepMoveHitLoop'))
+                  || frames?.[2]?.includes('Pokemon.addVolatile');
+                if (reading !== 'preparation' || key !== 'hp' || !living) throw UNRESOLVED_DRY;
               }
               return value;
             },
