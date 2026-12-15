@@ -1825,6 +1825,9 @@ function refuteClosedEquipment({
   const totalRuns = [...runsFor.values()].reduce((a, b) => a + b, 0);
   eventCap = Math.max(eventCap, Math.min(eventCapMax, Math.ceil(runCost * totalRuns * 1.25)));
   if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+    process.stderr.write(`[closed 2A] budget ${eventCap} (a run ${runCost}, ${totalRuns} runs, at most ${eventCapMax})\n`);
+  }
+  if (process.env.ENCOREABLE_CLOSED_DEBUG) {
     process.stderr.write(`[closed 2A] base replay shares ${base.trustedLen} of ${base.visLines.length} lines with the replay\n`);
   }
   const provedInertItems = new Map();
@@ -1930,7 +1933,7 @@ function refuteClosedEquipment({
         debug(pid, field, val, 'never looked at');
         continue;
       }
-      if (!withinBudget()) { kept.push(val); debug(pid, field, val, 'budget'); continue; }
+      if (!withinBudget()) { kept.push(val); debug(pid, field, val, `budget (slot ${eventsNow() - slotEvStart} of ${slotCap}, stage ${eventsNow() - startEv} of ${eventCap})`); continue; }
       const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [], { within: withinBudget });
       // An item is tried with each of its holder's own abilities: a pair
       // goes when its run contradicts the replay under every combination
