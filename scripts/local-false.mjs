@@ -676,15 +676,20 @@ async function runOracleFuzz(range, outPath, resume) {
   if (!Number.isSafeInteger(i) || !Number.isSafeInteger(n) || i >= n) throw new Error('--shard <i>/<n>');
   if (resume && !outPath) throw new Error('--resume requires --out');
   const verificationLimit = choiceVerificationLimit();
+  // A corpus run is numbered by place in the folder: resume only over the same
+  // games, named and fingerprinted in order.
+  const corpus = games.length ? games.map(file => (
+    `${path.basename(file, '.json')}:${createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 16)}`
+  )) : null;
   const options = {
-    range, cap, views, shard, ...(verificationLimit === null ? {} : { verificationLimit }),
+    range, cap, views, shard, ...(corpus ? { corpus } : {}), ...(verificationLimit === null ? {} : { verificationLimit }),
     ...(process.env.ENCOREABLE_VERIFY_ORACLE === '1' ? { verifyOracle: true } : {}),
   };
   const saved = resume && fs.existsSync(outPath) ? JSON.parse(fs.readFileSync(outPath, 'utf8')) : null;
   const marked = (saved?.cases || []).flatMap(row => sampleLoadedLate(row) ? [row] : Object.values(row.byView || {}).filter(sampleLoadedLate));
   if (marked.length) throw new Error(savedLateLoadMessage(marked));
   if (saved && JSON.stringify(saved.oracleFuzz) !== JSON.stringify(options)) {
-    throw new Error('--resume requires the original fuzz range, turns, views, shard and verifier settings');
+    throw new Error('--resume requires the original fuzz range or corpus games, turns, views, shard and verifier settings');
   }
   const compatible = saved?.fuzzAuditRevision === FUZZ_AUDIT_REVISION ? saved.cases || [] : [];
   const done = new Map(compatible.filter(row => !row.error && row.lateLoads === 0 && views.every(view => {
@@ -701,6 +706,7 @@ async function runOracleFuzz(range, outPath, resume) {
     const game = games[number];
     const id = game ? `mimic:${path.basename(game, '.json')}` : `fuzz:${number}`;
     let row = done.get(number);
+    if (row?.id !== id) row = null;
     if (!row) {
       const started = Date.now();
       try {
