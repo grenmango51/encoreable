@@ -7401,7 +7401,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hiddenSafe++;
     try {
       const alternatives = hiddenAlternatives(null, prep.slots, assign => replay(assign, false, 1), true);
-      if (alternatives === false || alternatives?.length > 8) { count(`DIAG prep null: alternatives=${alternatives === false ? 'false' : alternatives.length} ${original.clone?.name}`); return null; }
+      if (alternatives === false || alternatives?.length > 32) { count(`DIAG prep null: alternatives=${alternatives === false ? 'false' : alternatives.length} ${original.clone?.name}`); return null; }
       const assignments = alternatives || [[]];
       const branches = assignments.map(assign => replay(assign, true, assignments.length));
       if (verifyHidden()) {
