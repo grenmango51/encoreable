@@ -1858,6 +1858,12 @@ function refuteClosedEquipment({
   // on it.
   const proveRefuted = (s, i, field, val, r0, own = [], within = () => Date.now() < deadline && (eventsNow() - startEv) < eventCap) => {
     const ownFixed = field === 'item' || own.some(([os, oi]) => os === s && oi === i);
+    // The team the run `r0` played: the rebuild's with `own` patched in (the
+    // holder's other field, teammates an Item Clause repair moved). Each
+    // other slot's values are tried against the value it held there.
+    const teams = bestSets.map(team => team.map(set => ({ ...set })));
+    for (const [os, oi, p] of own) Object.assign(teams[os][oi], p);
+    teams[s][i][field] = val;
     const otherSlots = [];
     for (const { s: os, i: oi } of fielded) {
       const opid = `p${os + 1}:${oi}`;
@@ -1866,7 +1872,7 @@ function refuteClosedEquipment({
         if (os === s && oi === i && (ofield === field || ownFixed)) continue;
         const oList = (ofield === 'item' ? survivingItems : survivingAbilities).get(opid) || [];
         if (oList.length <= 1) continue;
-        const oBase = bestSets[os][oi][ofield] || '';
+        const oBase = teams[os][oi][ofield] || '';
         const active = oList.filter(v => v && effectMatchesLooked(dex, ofield, v, oLook));
         const baseBears = Boolean(oBase && effectMatchesLooked(dex, ofield, oBase, oLook));
         if (!active.length && !baseBears) continue;
@@ -1876,17 +1882,35 @@ function refuteClosedEquipment({
         const inert = oList.find(v => v && toID(v) !== toID(oBase) && !effectMatchesLooked(dex, ofield, v, oLook));
         const bearingVals = [oBase, ...(oList.includes('') ? [''] : []), ...active, ...(inert && baseBears ? [inert] : [])];
         const unique = [...new Map(bearingVals.map(v => [toID(v), v])).values()];
-        if (unique.length > 1) otherSlots.push({ s: os, i: oi, pid: opid, field: ofield, base: oBase, vals: unique });
+        const bearing = new Set([...active, ...(baseBears ? [oBase] : [])].map(toID));
+        if (unique.length > 1) otherSlots.push({ s: os, i: oi, pid: opid, field: ofield, base: oBase, vals: unique, bearing });
       }
     }
     const comboCount = otherSlots.reduce((n, sl) => n * sl.vals.length, 1);
     if (comboCount > 16) return { refuted: false, why: `combos ${comboCount}: ${otherSlots.map(o => `${o.pid}.${o.field}x${o.vals.length}`).join(' ')}` };
-    const combos = otherSlots.reduce((acc, sl) => acc.flatMap(c => sl.vals.map(v => [...c, [sl.s, sl.i, sl.field, v, sl.base]])), [[]]);
+    const combos = otherSlots.reduce((acc, sl) => acc.flatMap(c => sl.vals.map(v => [...c, [sl, v]])), [[]]);
+    // Items no assignment can move: the candidate, and a slot with one value
+    // left. A value standing for quiet ones can trade places with another.
+    const pinned = [];
+    if (itemClause) {
+      if (field === 'item') pinned.push({ ...teams[s][i], item: val });
+      for (const { s: os, i: oi } of fielded) {
+        const list = os === s && !(oi === i && field === 'item') ? survivingItems.get(`p${os + 1}:${oi}`) : null;
+        if (list?.length === 1 && list[0]) pinned.push({ ...teams[os][oi], item: list[0] });
+      }
+    }
     for (const combo of combos) {
       if (!within()) return { refuted: false, why: 'combo budget' };
-      const patches = combo.filter(([,,, v, b]) => toID(v) !== toID(b)).map(([os, oi, of, v]) => [os, oi, { [of]: v }]);
+      // Each assignment whole: one whose fixed items break Item Clause is no
+      // team at all, whatever the quiet slots hold.
+      if (itemClause) {
+        const holders = [...pinned, ...combo
+          .filter(([sl, v]) => sl.s === s && sl.field === 'item' && v && sl.bearing.has(toID(v)))
+          .map(([sl, v]) => ({ ...teams[s][sl.i], item: v }))];
+        if (itemClauseProblems(formatid, holders)?.length) continue;
+      }
+      const patches = combo.filter(([sl, v]) => toID(v) !== toID(sl.base)).map(([sl, v]) => [sl.s, sl.i, { [sl.field]: v }]);
       if (!patches.length) continue;
-      if (itemClause && field === 'item' && patches.some(([os, oi, p]) => p.item && toID(p.item) === toID(val) && os === s && oi !== i)) continue;
       // Only the candidate's handlers are guarded: another value's line could
       // hang on a spread or a die, so only the candidate's line counts here.
       const rc = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [...own, ...patches], { within });
