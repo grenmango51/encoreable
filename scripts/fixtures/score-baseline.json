@@ -1,5 +1,5 @@
 {
- "commit": "ddbabe4d4c46",
+ "commit": "770a37ec5532",
  "pool": "1e0b71cf750545f5",
  "usage": "52468dff24156b2b",
  "counts": {
@@ -22,18 +22,18 @@
   },
   "exactShare": 0.009838131239701463,
   "medianLog10Spreads": 7.569073463570877,
-  "probes": 1072181,
-  "rebuilds": 8823,
-  "passes": 61850,
-  "events": 1080291320,
-  "cpu": 17721.29999999998,
+  "probes": 1074958,
+  "rebuilds": 8851,
+  "passes": 62904,
+  "events": 1087011813,
+  "cpu": 17079.649999999976,
   "broken": 0,
   "brokenCases": 0,
   "seconds": {
-   "median": 6.3,
-   "p95": 71,
-   "p99": 95.6,
-   "max": 422.6
+   "median": 5.6,
+   "p95": 68.9,
+   "p99": 110.1,
+   "max": 393
   },
   "perCase": {
    "probes": {
@@ -52,13 +52,13 @@
     "median": 5,
     "p95": 14,
     "p99": 20,
-    "max": 33
+    "max": 34
    },
    "events": {
     "median": 453637,
     "p95": 2322441,
     "p99": 5736980,
-    "max": 28679572
+    "max": 28681592
    }
   },
   "ranked": 2354,
@@ -17042,7 +17042,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723324884 p1@p2/closed": {
    "result": "PASS",
    "battle": "e0d0bd85a8c1d9cb",
-   "events": 21000000,
+   "events": 26000000,
    "spreads": {
     "p1:0": 2869926885,
     "p1:1": 345327,
@@ -18380,7 +18380,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723572696 p2@p1/closed": {
    "result": "PASS",
    "battle": "641784b05f356bfd",
-   "events": 6600000,
+   "events": 8100000,
    "spreads": {
     "p2:0": 2869926885,
     "p2:1": 2869926885,
