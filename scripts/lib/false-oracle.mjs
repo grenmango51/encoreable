@@ -141,14 +141,27 @@ function visibleReplacements(battle, choices, id) {
     const side = battle.sides[i];
     if (choice === null && side.activeRequest?.wait) return [];
     const slots = side.activeRequest?.forceSwitch || [];
-    const match = /^switch (\d+)$/.exec(choice);
-    const slot = slots.indexOf(true);
-    const entrant = match && side.pokemon[Number(match[1]) - 1];
-    if (slot < 0 || slot !== slots.lastIndexOf(true) || !entrant || entrant.isActive || entrant.fainted
-      || side.pokemon.filter(p => p.name === entrant.name).length !== 1) {
-      throw new AmbiguousChoices(`${id}: turn ${battle.turn} does not prove its replacement choice`);
-    }
-    return [`|switch|${side.active[slot].getSlot()}: ${entrant.name}|`];
+    const fail = () => { throw new AmbiguousChoices(`${id}: turn ${battle.turn} does not prove its replacement choice`); };
+    // A doubles replacement names each slot: the one it refills by the
+    // Pokémon brought in, shown by name, and the other as a pass. A side that
+    // could hold Illusion proves no replacement.
+    const parts = String(choice).split(',').map(part => part.trim());
+    if (!slots.includes(true) || parts.length !== slots.length
+      || side.pokemon.some(p => Object.values(battle.dex.species.get(p.species.name).abilities)
+        .some(ability => battle.dex.abilities.get(ability).id === 'illusion'))) fail();
+    const entrants = new Set();
+    return slots.flatMap((must, slot) => {
+      if (!must) {
+        if (parts[slot] !== 'pass') fail();
+        return [];
+      }
+      const match = /^switch (\d+)$/.exec(parts[slot]);
+      const entrant = match && side.pokemon[Number(match[1]) - 1];
+      if (!entrant || entrant.isActive || entrant.fainted || entrants.has(entrant)
+        || side.pokemon.filter(p => p.name === entrant.name).length !== 1) fail();
+      entrants.add(entrant);
+      return [`|switch|${side.active[slot].getSlot()}: ${entrant.name}|`];
+    });
   });
 }
 
