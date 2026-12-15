@@ -1609,23 +1609,16 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     return Array.from({ length: hi - lo + 1 }, (_, v) => lo + v).filter(v => v !== d.value);
   };
   const sameDraw = (a, b) => a.seq === b.seq && a.from === b.from && a.to === b.to && a.chance === b.chance && a.chanceNum === b.chanceNum;
-  // The dice a contradiction read before `endAt` stand on. One thrown before
-  // the candidate acted (at `actAt`) with another outcome leaves it
-  // unresolved: the rebuild chose its outcome, and the replay may have had
-  // another. Each one after is tried at every outcome, every mix of them a
-  // run, or the run is one a top run forced dice into, which covers only the
-  // draws that top run swept, each the same draw. Undefined when they all
-  // hold the contradiction.
+  // The dice after the candidate acted (at `actAt`) that a contradiction read
+  // before `endAt` stands on: each is tried at every outcome, every mix of
+  // them a run, or the run is one a top run forced dice into, which covers
+  // only the draws that top run swept, each the same draw. Undefined when
+  // they all hold the contradiction.
   const diceVerdict = (actAt, endAt, skip = () => false) => {
     const post = [];
     for (let k = 0; k < dice.length; k++) {
       const d = dice[k];
-      if (d.mark.at >= endAt) continue;
-      if (d.mark.at < actAt) {
-        const others = othersOf(d);
-        if (others === null || others.length) return { ...baseInfo, contradicted: false, why: `pre-act-die (${diePurpose(d)}@${d.mark.at})` };
-        continue;
-      }
+      if (d.mark.at >= endAt || d.mark.at < actAt) continue;
       if (skip(d)) continue;
       const others = othersOf(d);
       if (others === null) return { ...baseInfo, contradicted: false, why: `post-act-fraction (${diePurpose(d)}@${d.mark.at})` };
