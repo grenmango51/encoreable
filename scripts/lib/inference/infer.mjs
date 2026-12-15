@@ -2850,6 +2850,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           surviving.push({
             items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)),
             ...(pre.orders?.length ? { orders: pre.orders } : {}),
+            reread: { inputLog: swapLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: JSON.stringify(classHidden) },
           });
           continue;
         }
@@ -2893,6 +2894,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         surviving.push({
           items: cls.items, abilities: cls.abilities, knowledge: clampTo(subKn, prunedBaseKn.get(pid)),
           ...(subRes.orders?.length ? { orders: subRes.orders } : {}),
+          ...(subRes.built?.inputLog ? { reread: { inputLog: subRes.built.inputLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: JSON.stringify(classHidden) } } : {}),
         });
       } else {
         // Budget limit hit: keep class soundly with its verified prefix knowledge (clamped to prunedBaseKn)!
@@ -2946,6 +2948,40 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         }
       }
     }
+
+    // A class read before a teammate's item was ruled out read its hits and
+    // orders over that item too: it is read again on the narrower lists.
+    for (const [pid, classes] of equipClasses) {
+      let reread = false;
+      for (const c of classes) {
+        if (!c.reread || !withinStage2()) continue;
+        const hidden = prunedHiddenOf(c.reread.candSets, pid, c.reread.holdsOne);
+        if (JSON.stringify(hidden) === c.reread.hiddenKey) continue;
+        const res = await settleClosedFocus({
+          inputLog: c.reread.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
+          focusId: pid, hidden: Object.keys(hidden).length ? hidden : null, simCache, disguiseCandidates, deadline,
+          eventDeadline: stage2EventDeadline, maxPasses: 1,
+        });
+        count('closed classes read again on narrower hidden lists');
+        if (res.empty || !res.focusKn) continue;
+        c.knowledge = clampTo(res.focusKn, c.knowledge);
+        if (res.orders?.length) c.orders = res.orders;
+        reread = true;
+      }
+      if (reread) {
+        const unionKn = cloneOneKn(classes[0].knowledge);
+        for (let k = 1; k < classes.length; k++) uniteKnowledge(unionKn, classes[k].knowledge);
+        tighten(unionKn);
+        if (!isEmptiedKn(unionKn)) {
+          const bkn = prunedBaseKn.get(pid);
+          intersectKnowledge(bkn, maskKeys(unionKn.keys), unionKn.dom, unionKn.ties, unionKn.natures);
+          tighten(bkn);
+          for (const c of classes) c.knowledge = clampTo(c.knowledge, bkn);
+          stage2bChanged = true;
+        }
+      }
+    }
+    for (const classes of equipClasses.values()) for (const c of classes) delete c.reread;
 
     // Propagate newly narrowed speeds across teammates under the final pruned hidden set!
     const finalHidden = prunedHiddenOf(bestSets);
