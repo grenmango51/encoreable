@@ -2884,9 +2884,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }));
       const subKn = subRes.knowledge?.get(pid);
       const subCapped = subRes.limits?.includes('deadline') || subRes.limits?.includes('eventCap');
-      if (subKn && isEmptiedKn(subKn) && !subCapped) {
+      // The rebuild's evidence left no spread for this Pokemon, or for
+      // another hidden one, under this class (every other hidden slot's
+      // values unioned): the class is impossible.
+      const emptiedOther = subRes.stop === 'impossible'
+        && [...(subRes.knowledge?.values() || [])].some(kn => !kn.known && isEmptiedKn(kn));
+      if (((subKn && isEmptiedKn(subKn)) || emptiedOther) && !subCapped) {
         count('closed equipment class refuted by rebuild evidence');
-        dbg2(cls, 'refuted by rebuild evidence');
+        dbg2(cls, `refuted by rebuild evidence${emptiedOther ? ` (${(subRes.emptiedIds || []).join(',')} left with no spread)` : ''}`);
         continue;
       }
       if (subRes.complete && subKn && !isEmptiedKn(subKn)) {
