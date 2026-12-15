@@ -3898,6 +3898,13 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
   };
 
   let capped = false;
+  let phase = 'first';
+  let phaseFrom = totalWork.left;
+  const phaseWork = (next) => {
+    count(`team consistency work: ${phase}`, phaseFrom - Math.max(0, totalWork.left));
+    phase = next;
+    phaseFrom = totalWork.left;
+  };
   const runQuery = (pinNode, pinC, pinG, maxBudget = opts.queryBudget) => {
     if (totalWork.left <= 0) { capped = true; count('team consistency capped: total work'); return TEAM_CAPPED; }
     querySeq++;
@@ -3919,7 +3926,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       count(`team consistency capped: ${cap < maxBudget ? 'total work' : 'query'}`);
       return TEAM_CAPPED;
     }
-    if (ans === TEAM_UNSAT) return TEAM_UNSAT;
+    if (ans === TEAM_UNSAT) { count('team consistency queries refuted'); return TEAM_UNSAT; }
+    count('team consistency queries satisfied');
     sweepWitness(ans);
     return TEAM_SAT;
   };
@@ -3935,6 +3943,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
   for (let i = 0; i < m; i++) if (!nodes[i].known) unkIndices.push(i);
   const nUnk = Math.max(1, unkIndices.length);
 
+  phaseWork('A');
   // Phase A: Union-mask closure on unproven external classes C_i (2 rounds for fair per-node share).
   for (let round = 0; round < 2 && totalWork.left > 0; round++) {
     const share = round === 0 ? Math.max(opts.queryBudget, Math.floor(totalWork.left / (2 * nUnk))) : Infinity;
@@ -3963,6 +3972,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     }
   }
 
+  phaseWork('B');
   // Phase B: Union-mask closure on unproven key groups G_i (2 rounds for fair per-node share).
   for (let round = 0; round < 2 && totalWork.left > 0; round++) {
     const share = round === 0 ? Math.max(opts.queryBudget, Math.floor(totalWork.left / (2 * nUnk))) : Infinity;
@@ -3991,6 +4001,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     }
   }
 
+  phaseWork('C');
   // Phase C: Union-mask closure on unproven (g, c) pairs (exact key ties & keyed pair ties!).
   // Two rounds: round 1 gives every node a fair work share so no single hard node starves others.
   if (opts.closePairs && totalWork.left > 0) {
@@ -4129,6 +4140,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     }
   }
 
+  phaseWork('end');
   // Exact measurement report (if requested for auditing).
   if (opts.measure) {
     report.capped = capped;
