@@ -3739,10 +3739,18 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
   // Sweep a valid witness W = [c_0, ..., c_{m-1}] across ALL nodes, proving every
   // single-node variation compatible with all other nodes' fixed classes in W!
   // Its work is charged to the solver's total, so a witness is never free; a cross mask the total
-  // cannot pay for is not built, and what would have needed it is left unproven.
+  // cannot pay for, once the sweep's work so far is paid, is not built, and what would have needed
+  // it is left unproven: the solver is then capped.
   const sweepWitness = (W) => {
     if (report) report.witnesses++;
     let cost = 0;
+    const sweepMask = (e, outUid, aCrossId, bCrossId) => {
+      totalWork.left -= cost;
+      cost = 0;
+      const cm = crossMaskFor(e, outUid, aCrossId, bCrossId, totalWork);
+      if (!cm && !capped) { capped = true; count('team consistency capped: sweep'); }
+      return cm;
+    };
     // Precompute for each node i: envNonCross[i] = AND of non-cross incoming edge masks at W.
     const envNonCross = nodes.map((node) => {
       cost += (1 + node.inEdges.length) * node.Wg;
@@ -3770,7 +3778,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         const aEdgeIdx = aNode.outEdges.indexOf(e2);
         const clsA = aNode.classes[W[e2.a]];
         const m2 = e2.hasCross
-          ? crossMaskFor(e2, clsA.outUids[aEdgeIdx], clsA.outACross[aEdgeIdx], clsB.inBCross[ei], totalWork)
+          ? sweepMask(e2, clsA.outUids[aEdgeIdx], clsA.outACross[aEdgeIdx], clsB.inBCross[ei])
           : e2.masks[clsA.outUids[aEdgeIdx]];
         if (!m2) { env.fill(0); break; }
         maskAndInto(env, m2);
@@ -3812,7 +3820,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
               const lsb = word & -word;
               const cid = (w << 5) + (31 - Math.clz32(lsb));
               const cls = node.classes[cid];
-              const cm = crossMaskFor(e, cls.outUids[ei], cls.outACross[ei], bCid, totalWork);
+              const cm = sweepMask(e, cls.outUids[ei], cls.outACross[ei], bCid);
               if (cm && maskIntersects(cm, oEnv)) {
                 allowed[w] |= lsb;
               }
@@ -3843,7 +3851,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
               const aNode = nodes[e.a];
               const aEdgeIdx = aNode.outEdges.indexOf(e);
               const clsA = aNode.classes[W[e.a]];
-              const cm = crossMaskFor(e, clsA.outUids[aEdgeIdx], clsA.outACross[aEdgeIdx], cls.inBCross[ei], totalWork);
+              const cm = sweepMask(e, clsA.outUids[aEdgeIdx], clsA.outACross[aEdgeIdx], cls.inBCross[ei]);
               if (!cm || maskAndInto(scratch, cm) < 0) ok = false;
             }
           }
