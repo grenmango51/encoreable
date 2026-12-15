@@ -1238,6 +1238,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   // disabled a move (a choice lock): it prints nothing and plays alike
   // until a choice is refused, which it then explains.
   let lockActed = false;
+  let lockAt = Infinity;
   let actedAt = Infinity;
   let actedEventIdx = Infinity;
   const markActed = (battle, atLog = battle?.log?.length ?? 0, atEv = otherEvents.length) => {
@@ -1398,7 +1399,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
                 || snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
                 markActed(battle, logBefore, evBefore);
               }
-              if (monChanged) lockActed = true;
+              if (monChanged) { lockActed = true; lockAt = Math.min(lockAt, logBefore); }
               return ret;
             };
           }
@@ -1448,7 +1449,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
               || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
               markActed(battle, logBefore, evBefore);
             }
-            if (monChanged) lockActed = true;
+            if (monChanged) { lockActed = true; lockAt = Math.min(lockAt, logBefore); }
             return ret;
           } finally {
             aliveCheckDepth = savedAlive;
@@ -1580,6 +1581,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   while (divIdx < base.visLines.length && divIdx < candVis.length && base.visLines[divIdx] === candVis[divIdx]) divIdx++;
   const prefixMatches = divIdx === candVis.length;
   const logChanged = divIdx < base.visLines.length || divIdx < candVis.length;
+  // Where the candidate first acted or locked a choice, before an unplaced
+  // act moves it to the start.
+  const choiceActAt = Math.min(acted ? actedAt : Infinity, lockAt);
   // The log changed with no act seen: where the candidate acted is unknown.
   const actUnplaced = logChanged && !acted;
   if (actUnplaced) { acted = true; actedAt = 0; actedEventIdx = 0; }
@@ -1593,6 +1597,64 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     return a.to >= 0 && b.to >= 0 && a.mark.who === b.mark.who && a.mark.move === b.mark.move && (a.to - a.from) === (b.to - b.from);
   };
 
+  // Every outcome a die could have shown besides its own: null when they
+  // cannot be listed (a draw of a fraction), none when it had no other. A
+  // chance - `random(d) < n` - has one on each side of its threshold.
+  const othersOf = d => {
+    if (d.from < 0 && d.to < 0) return null;
+    const lo = d.to >= 0 ? d.from : 0;
+    const hi = d.to >= 0 ? d.to - 1 : d.from - 1;
+    if (hi <= lo) return [];
+    if (d.chance) return d.chanceNum <= 0 || d.chanceNum > hi ? [] : [d.value < d.chanceNum ? hi : lo];
+    return Array.from({ length: hi - lo + 1 }, (_, v) => lo + v).filter(v => v !== d.value);
+  };
+  const sameDraw = (a, b) => a.seq === b.seq && a.from === b.from && a.to === b.to && a.chance === b.chance && a.chanceNum === b.chanceNum;
+  // The dice a contradiction read before `endAt` stand on. One thrown before
+  // the candidate acted (at `actAt`) with another outcome leaves it
+  // unresolved: the rebuild chose its outcome, and the replay may have had
+  // another. Each one after is tried at every outcome, every mix of them a
+  // run, or the run is one a top run forced dice into, which covers only the
+  // draws that top run swept, each the same draw. Undefined when they all
+  // hold the contradiction.
+  const diceVerdict = (actAt, endAt, skip = () => false) => {
+    const post = [];
+    for (let k = 0; k < dice.length; k++) {
+      const d = dice[k];
+      if (d.mark.at >= endAt) continue;
+      if (d.mark.at < actAt) {
+        const others = othersOf(d);
+        if (others === null || others.length) return { ...baseInfo, contradicted: false, why: `pre-act-die (${diePurpose(d)}@${d.mark.at})` };
+        continue;
+      }
+      if (skip(d)) continue;
+      const others = othersOf(d);
+      if (others === null) return { ...baseInfo, contradicted: false, why: `post-act-fraction (${diePurpose(d)}@${d.mark.at})` };
+      if (others.length) post.push({ seq: k, from: d.from, to: d.to, chance: d.chance, chanceNum: d.chanceNum, vals: others });
+    }
+    if (opts.sweptDice) {
+      const unswept = post.filter(d => !opts.sweptDice.some(x => sameDraw(x, d)));
+      if (unswept.length) return { ...baseInfo, contradicted: false, why: `post-dice-unswept (${unswept.length})` };
+      return undefined;
+    }
+    sweptHere = post;
+    if (!post.length) return undefined;
+    // Three dice and 64 runs always, up to five dice and 512 runs when the
+    // caller gives a work budget to stop on.
+    const runs = post.reduce((n, d) => n * (d.vals.length + 1), 1) - 1;
+    if (post.length > (opts.within ? 5 : 3) || runs > (opts.within ? 512 : 64)) {
+      return { ...baseInfo, contradicted: false, why: `post-dice>3 (${runs} runs, acted at ${actAt}, read to ${endAt}: ${post.map(d => `${dice[d.seq].purpose ?? diePurpose(dice[d.seq])}@${dice[d.seq].mark.at}`)})` };
+    }
+    const combos = post.reduce((acc, d) => acc.flatMap(m => [m, ...d.vals.map(v => new Map([...m, [d.seq, v]]))]), [new Map()])
+      .filter(m => m.size);
+    for (const fd of combos) {
+      if (opts.within && !opts.within()) return { ...baseInfo, contradicted: false, why: 'post-dice budget' };
+      const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd, sweptDice: post });
+      if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
+    }
+    return undefined;
+  };
+  let sweptHere = [];
+
   // Case 1: Refused confirmed observed move choice (Choice lock / Assault Vest / etc.).
   if (refusedMoveDisabled && prefixMatches && candVis.length > base.trustedLen) {
     return { ...baseInfo, contradicted: false, why: 'past-reach' };
@@ -1605,6 +1667,8 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     if (dice.some((d, k) => !sameDiePurpose(base.baseDice[k], d))) {
       return { ...baseInfo, contradicted: false, why: 'choice-pre-dice' };
     }
+    const unresolved = diceVerdict(choiceActAt === Infinity ? 0 : choiceActAt, Infinity);
+    if (unresolved) return unresolved;
     return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, rawLog.length, true), contradicted: true, kind: 'choice', turn: refusedTurn, ours: effectActed || lockActed };
   }
   // A refused choice the replay never showed (a flinch, a stand-in for a
@@ -1733,48 +1797,8 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   // Verify no die BEFORE actedAt diverged, and check any post-act dice before divRawAt.
   const preActBad = dice.some((d, k) => d.mark.at < actedAt && !sameDiePurpose(base.baseDice[k], d));
   if (preActBad) return { ...baseInfo, contradicted: false, why: 'pre-act-dice' };
-  const postActDice = [];
-  for (let k = 0; k < dice.length; k++) {
-    const d = dice[k];
-    if (d.mark.at >= actedAt && d.mark.at < divRawAt) {
-      if ((afterSameHp || pastHp) && d.from === 16 && d.to === -1) continue;
-      if (d.chance && (d.chanceNum <= 0 || d.chanceNum >= d.from)) continue;
-      const lo = d.to >= 0 ? d.from : 0;
-      const hi = d.to >= 0 ? d.to - 1 : d.from - 1;
-      if (hi > lo) {
-        // A chance die has two outcomes, one each side of its threshold; any
-        // other die is tried at every value it could have taken.
-        const vals = d.chance
-          ? [d.value < d.chanceNum ? hi : lo]
-          : Array.from({ length: hi - lo + 1 }, (_, v) => lo + v).filter(v => v !== d.value);
-        if (vals.length) postActDice.push({ seq: k, from: d.from, to: d.to, vals });
-      }
-    }
-  }
-  if (opts.sweptDice) {
-    // A run the top run forced dice or HP into: the top run tries every value
-    // of the dice it swept, with every HP it tries. A die this run threw that
-    // the top run did not sweep is left untried, so nothing is proved.
-    const unswept = postActDice.filter(d => !opts.sweptDice.some(x => x.seq === d.seq && x.from === d.from && x.to === d.to));
-    if (unswept.length) return { ...baseInfo, contradicted: false, why: `post-dice-unswept (${unswept.length})` };
-  } else if (postActDice.length > 0) {
-    // Every mix of kept and changed dice is a run: three dice and 64 runs
-    // always, up to five dice and 512 runs when the caller gives a work
-    // budget to stop on.
-    const runs = postActDice.reduce((n, d) => n * (d.vals.length + 1), 1) - 1;
-    if (postActDice.length > (opts.within ? 5 : 3) || runs > (opts.within ? 512 : 64)) {
-      return { ...baseInfo, contradicted: false, why: `post-dice>3 (${runs} runs, acted at ${actedAt}, diverged at ${divRawAt}: ${postActDice.map(d => `${dice[d.seq].purpose ?? diePurpose(dice[d.seq])}@${dice[d.seq].mark.at}`)})` };
-    }
-    // Change post-act dice to every other outcome to see if another PRNG
-    // roll matches observed: any of them, each die kept or changed.
-    const combos = postActDice.reduce((acc, d) => acc.flatMap(m => [m, ...d.vals.map(v => new Map([...m, [d.seq, v]]))]), [new Map()])
-      .filter(m => m.size);
-    for (const fd of combos) {
-      if (opts.within && !opts.within()) return { ...baseInfo, contradicted: false, why: 'post-dice budget' };
-      const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd, sweptDice: postActDice });
-      if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
-    }
-  }
+  const unresolved = diceVerdict(actedAt, divRawAt, d => (afterSameHp || pastHp) && d.from === 16 && d.to === -1);
+  if (unresolved) return unresolved;
 
   // Verify HP reads (if X read any unknown Pokemon's HP).
   if (xReadHp.size > 0 && !hpInject && !ohkoBoost) {
@@ -1798,7 +1822,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         ? { M, h, afterHpVisIdx: hpState.lastHpVisIdx, afterHpLine: hpState.lastHpLine, afterHpKind: hpState.lastHpLine.split('|')[1] }
         : { M, h, beforeCmdIdx: Math.max(0, divCmdIdx) };
       const wRes = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, {
-        ...opts, hpInject: inj, ohkoBoost: isOhkoFromFull, sweptDice: opts.sweptDice || postActDice,
+        ...opts, hpInject: inj, ohkoBoost: isOhkoFromFull, sweptDice: opts.sweptDice || sweptHere,
       });
       if (!wRes.contradicted) return { ...baseInfo, contradicted: false, why: 'hp-witness-alt' };
     }
