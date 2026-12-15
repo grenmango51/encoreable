@@ -1937,7 +1937,7 @@ function closedMembership(teams, unknown, read, inf, observed, joints, dex = nul
 
 export async function* closedOracleCases({ only, views, audit }) {
   startSimulatorAudit();
-  const fixtureList = [...fixtures, ...fixtures.closed, ...(audit ? fixtures.audit : [])];
+  const fixtureList = [...fixtures, ...fixtures.closed, ...(fixtures.closedCorpus || []), ...(audit ? fixtures.audit : [])];
   for (const fixture of fixtureList) {
     const { id, formatid = defaultFormat, seed: fixtureSeed = seed, turns } = fixture;
     if (only && !only.has(id)) continue;
@@ -1947,13 +1947,13 @@ export async function* closedOracleCases({ only, views, audit }) {
       const problems = validator.validateTeam(team);
       if (problems) throw new Error(`${id}: ${problems.join(', ')}`);
     }
-    const moveTurns = turns.filter(choices => choices.some(choice => choice?.startsWith('move '))).length;
+    const moveTurns = fixture.turnCount ?? turns.filter(choices => choices.some(choice => choice?.startsWith('move '))).length;
     for (const channel of [1, 2]) {
       const view = `p${channel === 1 ? 2 : 1}@p${channel}/closed`;
       if (views && !views.has(view)) continue;
       // The fixture is a synthetic battle.
       const row = await closedOracleView({ ...fixture, formatid, seed: fixtureSeed, channel }, teams, {
-        battleDate: '2026-12-07',
+        battleDate: '2026-12-07', usageFormat: fixture.usageFormat,
         check(observed) {
           if (!observed?.includes(`|turn|${moveTurns + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
           for (const required of fixture.shows || []) {
