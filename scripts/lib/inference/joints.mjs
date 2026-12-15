@@ -2781,6 +2781,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
   const m = ids.length;
   const idxOf = new Map(ids.map((id, i) => [id, i]));
   const report = opts.measure ? { ids, nodes: new Map(), capped: false, witnesses: 0, queries: 0 } : null;
+  const capComponent = (reason) => {
+    count(`team consistency capped: ${reason}`);
+    if (report) { report.capped = true; report.reason = reason; }
+    return { cuts: 0, moved: new Set(), capped: true, report };
+  };
 
   // 1. Determine interface fields for each node.
   const nodes = ids.map((id, i) => {
@@ -2933,8 +2938,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
 
     for (const local of locals) {
       if ((totalWork.left -= 100) < 0) {
-        if (report) report.capped = true;
-        return { cuts: 0, moved: new Set(), capped: true, report };
+        return capComponent('setup work');
       }
       const can = new Uint8Array(fTotal);
       const cnt = opts.measure ? new Uint32Array(fTotal) : null;
@@ -3055,8 +3059,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     }
 
     if (groupsByKeyVals.size * aliveFlatTuples.length > opts.maxTuples) {
-      if (report) report.capped = true;
-      return { cuts: 0, moved: new Set(), capped: true, report };
+      return capComponent('tuples');
     }
 
     const tuples = [];
@@ -3152,8 +3155,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       let uid = projCache.get(pSig);
       if (uid === undefined) {
         if ((totalWork.left -= bProfs.length) < 0) {
-          if (report) report.capped = true;
-          return { cuts: 0, moved: new Set(), capped: true, report };
+          return capComponent('edge work');
         }
         const mask = new Uint32Array(Wb);
         for (let pi = 0; pi < bProfs.length; pi++) {
@@ -3305,8 +3307,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       let cls = classMap.get(sig);
       if (!cls) {
         if (classes.length >= opts.maxClasses) {
-          if (report) report.capped = true;
-          return { cuts: 0, moved: new Set(), capped: true, report };
+          return capComponent('classes');
         }
         cls = {
           id: classes.length,
@@ -3687,8 +3688,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
   // Initial Bitset GAC.
   const initRes = propagate(rootC, rootG, totalWork);
   if (initRes === null) {
-    if (report) report.capped = true;
-    return { cuts: 0, moved: new Set(), capped: true, report };
+    return capComponent('first propagation');
   }
   if (initRes === false) return { cuts: 0, moved: new Set(), capped: false, report };
 
@@ -3899,7 +3899,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
 
   let capped = false;
   const runQuery = (pinNode, pinC, pinG, maxBudget = opts.queryBudget) => {
-    if (totalWork.left <= 0) { capped = true; return TEAM_CAPPED; }
+    if (totalWork.left <= 0) { capped = true; count('team consistency capped: total work'); return TEAM_CAPPED; }
     querySeq++;
     if (report) report.queries++;
     const cap = Math.min(totalWork.left, maxBudget);
@@ -3914,7 +3914,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     }
     const ans = search(lc, lg, qBudget, seeds, pinNode, pinG);
     totalWork.left -= cap - Math.max(0, qBudget.left);
-    if (ans === TEAM_CAPPED) { capped = true; return TEAM_CAPPED; }
+    if (ans === TEAM_CAPPED) {
+      capped = true;
+      count(`team consistency capped: ${cap < maxBudget ? 'total work' : 'query'}`);
+      return TEAM_CAPPED;
+    }
     if (ans === TEAM_UNSAT) return TEAM_UNSAT;
     sweepWitness(ans);
     return TEAM_SAT;
