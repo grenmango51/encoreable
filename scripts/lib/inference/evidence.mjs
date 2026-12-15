@@ -11733,6 +11733,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // at most CATEGORY_CAP combinations.
   const CATEGORIES = ['Physical', 'Special'];
   const CATEGORY_CAP = 60000;
+  // Runs a switch-in stat comparison may spend on Pokemon with open natures.
+  const STAT_START_RUNS = 400000;
+  const STAT_START_OVER = Symbol('stat comparison over its runs');
   let categoryOrdinal = 0;
   const namedCategories = (line) => {
     const parts = String(line || '').split('|');
@@ -11944,7 +11947,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (rec.unpinned) {
         // A pass that reads across natures tries each candidate value under
         // every nature still open for this Pokemon (`values` below).
-        if (!natureHits || !plain(rec, s) || !(FLAT.includes(s) || KEY_DIM[s])) { rec.needsNaturePass = true; return; }
+        if (natureHits !== true || !plain(rec, s) || !(FLAT.includes(s) || KEY_DIM[s])) { rec.needsNaturePass = true; return; }
         let g = groups.find(x => x.rec === rec);
         if (!g) groups.push(g = { rec, stats: [], open: true });
         if (!g.stats.includes(s)) g.stats.push(s);
@@ -11959,12 +11962,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!g.stats.includes(s)) g.stats.push(s);
     }
     if (!groups.length) return;
-    // A nature subpass reads only what can narrow the Pokemon it is for.
-    if (groups.some(g => g.open) && natureFocus && !groups.some(g => g.rec.id === natureFocus)) {
-      for (const g of groups) if (g.open) g.rec.needsNaturePass = true;
-      return;
-    }
-    let count = 1;
+    const open = groups.some(g => g.open);
+    let combos = 1;
     for (const g of groups) {
       g.flat = g.stats.every(s => FLAT.includes(s));
       if (g.flat ? g.stats.length > 2 : !g.stats.every(s => KEY_DIM[s])) return;
@@ -11989,23 +11988,30 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const forme = g.rec.pokemon.species;
       const natures = g.open ? natureTuples(g.rec, g.stats, g.flat) : null;
       if (g.open && !natures.length) return;
-      g.values = g.tuples.map(t => {
-        if (!g.open) return [g.stats.map((st, i) => depOf(g.rec, st).at(t[i]))];
-        const key = t.join(',');
-        const under = natures.filter(([, has]) => has.has(key));
-        const seen = new Map();
-        for (const [n] of under.length ? under : natures) {
-          const v = g.stats.map((st, i) => g.rec.statFor(n, st, t[i], forme));
-          seen.set(v.join(','), v);
+      // Each distinct vector of stat values once (`vals`), with the tuples
+      // that stand for it (`of`) and, per tuple, the vectors it stands for.
+      const index = new Map();
+      g.vals = [];
+      g.of = [];
+      g.values = g.tuples.map((t, ti) => {
+        const vs = [];
+        const add = (v) => {
+          const key = v.join(',');
+          let at = index.get(key);
+          if (at === undefined) { index.set(key, at = g.vals.length); g.vals.push(v); g.of.push([]); }
+          if (!vs.includes(at)) { vs.push(at); g.of[at].push(ti); }
+        };
+        if (!g.open) add(g.stats.map((st, i) => depOf(g.rec, st).at(t[i])));
+        else {
+          const key = t.join(',');
+          const under = natures.filter(([, has]) => has.has(key));
+          for (const [n] of under.length ? under : natures) add(g.stats.map((st, i) => g.rec.statFor(n, st, t[i], forme)));
         }
-        return [...seen.values()];
+        return vs;
       });
-      count *= g.values.reduce((n, vs) => n + vs.length, 0);
+      combos *= open ? g.vals.length : g.tuples.length;
     }
-    if (count > CATEGORY_CAP) {
-      if (groups.some(g => g.open)) note(what, `it read stats under open natures in ${count} combinations, more than are run, so it was not read`);
-      return;
-    }
+    if (!open && combos > CATEGORY_CAP) return;
     const realSig = realLines.join('\n');
     const sigFor = statPatches => memo(`sstart|${ord}|${statPatches.map(p => `${byPokemon.get(p.pokemon)?.id}:${Object.entries(p.stats).map(([k, v]) => `${k}=${v}`).join(',')}`).join(';')}${passKey}`, () => guarded(() => {
       const undo = patchAll(statPatches);
@@ -12031,20 +12037,62 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (own === null || own !== realSig) return;
     noTrace();
     const keep = groups.map(g => new Uint8Array(g.tuples.length));
-    const walk = (i, at, values) => {
-      if (i === groups.length) {
-        const sig = sigFor(groups.map((g, j) => ({
-          pokemon: g.rec.pokemon,
-          stats: Object.fromEntries(g.stats.map((s, k) => [s, values[j][k]])),
-        })));
-        if (sig === null || (atCut ? sig.split('\n')[0] === wantSig : sig === wantSig)) at.forEach((t, j) => { keep[j][t] = 1; });
+    const fits = (vector) => {
+      const sig = sigFor(groups.map((g, j) => ({
+        pokemon: g.rec.pokemon,
+        stats: Object.fromEntries(g.stats.map((s, k) => [s, g.vals[vector[j]][k]])),
+      })));
+      return sig === null || (atCut ? sig.split('\n')[0] === wantSig : sig === wantSig);
+    };
+    if (!open) {
+      const walk = (i, at, vector) => {
+        if (i === groups.length) {
+          if (fits(vector)) at.forEach((t, j) => { keep[j][t] = 1; });
+          return;
+        }
+        for (let t = 0; t < groups[i].tuples.length; t++) walk(i + 1, [...at, t], [...vector, groups[i].values[t][0]]);
+      };
+      walk(0, [], []);
+    } else {
+      // Under open natures, each stat vector of each Pokemon needs one
+      // completion by the others that plays the shown line; once found, every
+      // vector in it is kept. A vector none completes is dropped, the same
+      // answer as running every combination. The completion that last fitted
+      // is tried first. More runs than STAT_START_RUNS set the read aside.
+      const hit = groups.map(g => new Uint8Array(g.vals.length));
+      const last = groups.map(() => 0);
+      let runs = 0;
+      const search = (fixed, at) => {
+        const vector = [];
+        const step = (j) => {
+          if (j === groups.length) {
+            if (++runs > STAT_START_RUNS) throw STAT_START_OVER;
+            return fits(vector);
+          }
+          if (j === fixed) { vector[j] = at; return step(j + 1); }
+          const n = groups[j].vals.length;
+          for (let d = 0; d < n; d++) {
+            vector[j] = (last[j] + d) % n;
+            if (step(j + 1)) return true;
+          }
+          return false;
+        };
+        if (!step(0)) return;
+        vector.forEach((v, j) => { hit[j][v] = 1; last[j] = v; });
+      };
+      try {
+        for (const [j, g] of groups.entries()) for (let v = 0; v < g.vals.length; v++) if (!hit[j][v]) search(j, v);
+      } catch (error) {
+        if (error !== STAT_START_OVER) throw error;
+        sync();
+        note(what, `it read stats under open natures in more than ${STAT_START_RUNS} runs, so it was not read`);
         return;
       }
-      for (let t = 0; t < groups[i].tuples.length; t++) {
-        for (const v of groups[i].values[t]) walk(i + 1, [...at, t], [...values, v]);
+      count(`stat comparison runs under open natures`, runs);
+      for (const [j, g] of groups.entries()) {
+        for (let v = 0; v < g.vals.length; v++) if (hit[j][v]) for (const t of g.of[v]) keep[j][t] = 1;
       }
-    };
-    walk(0, [], []);
+    }
     sync();
     const turn = battle.turn;
     const said = `${what} chose ${wantSig}`;
