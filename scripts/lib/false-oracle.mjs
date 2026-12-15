@@ -1,6 +1,6 @@
 import { equal, notEqual, throws } from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,9 +21,9 @@ import { evidencePass } from './inference/evidence.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
 import { closedUsageFor, withinUsageCut } from './inference/usage.mjs';
-import { usageSpreads } from './mimic.mjs';
+import { mimicRecipe, playMimic, usageSpreads } from './mimic.mjs';
 import { reconstructRecorded } from './reconstruct.mjs';
-import { setsFromLog } from './replay-source.mjs';
+import { loadSource, setsFromLog } from './replay-source.mjs';
 import { spreadAt } from './inference/knowledge.mjs';
 import { firstDivergence as firstFuzzDivergence } from './protocol.mjs';
 
@@ -1891,100 +1891,171 @@ export async function* closedOracleCases({ only, views, audit }) {
   for (const fixture of fixtureList) {
     const { id, formatid = defaultFormat, seed: fixtureSeed = seed, turns } = fixture;
     if (only && !only.has(id)) continue;
-    const dex = Dex.forFormat(formatid);
-    const battleDate = '2026-12-07'; // The fixture is a synthetic battle.
-    const usage = closedUsageFor(formatid, battleDate);
     const validator = TeamValidator.get(formatid);
-    const copyTeam = team => team.map(set => ({
-      ...set, evs: fullEvs(set.evs), moves: [...set.moves], ...(set.ivs ? { ivs: { ...set.ivs } } : {}),
-    }));
-    const teams = fixture.teams.map(copyTeam);
+    const teams = fixture.teams.map(copyClosedTeam);
     for (const team of teams) {
       const problems = validator.validateTeam(team);
       if (problems) throw new Error(`${id}: ${problems.join(', ')}`);
     }
-    const packed = teams.map(team => Teams.pack(team));
+    const moveTurns = turns.filter(choices => choices.some(choice => choice?.startsWith('move '))).length;
     for (const channel of [1, 2]) {
-      const unknown = channel === 1 ? 1 : 0;
-      const side = `p${unknown + 1}`;
-      const view = `${side}@p${channel}/closed`;
+      const view = `p${channel === 1 ? 2 : 1}@p${channel}/closed`;
       if (views && !views.has(view)) continue;
-      const started = Date.now();
-      const battle = { ...fixture, formatid, seed: fixtureSeed, channel };
-      const observed = play(battle, packed);
-      const moveTurns = turns.filter(choices => choices.some(choice => choice?.startsWith('move '))).length;
-      if (!observed?.includes(`|turn|${moveTurns + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
-      const choiceVerification = verifyFixtureChoices(battle, packed, observed);
-      if (observed.some(line => line.startsWith('|showteam|'))) throw new Error(`${id}: fixture published a team sheet`);
-      for (const required of fixture.shows || []) {
-        if (!observed.some(line => required.test(line))) throw new Error(`${id}: missing expected protocol ${required}`);
-      }
-      const choices = {};
-      try {
-        play(battle, packed, { proveChoices: true });
-      } catch (error) {
-        if (!(error instanceof AmbiguousChoices)) throw error;
-        choices.unproved = error.message;
-      }
-      const read = setsFromLog(observed, side, formatid, { standIn: true, channel }).sets;
-      const base = set => dex.species.get(set?.species).baseSpecies;
-      if (read.length !== teams[unknown].length || read.some((set, i) => base(set) !== base(teams[unknown][i]))) {
-        throw new Error(`${id} ${view}: closed sheet does not match preview order`);
-      }
-      const known = [channel === 1, channel === 2];
-      const sets = teams.map((team, s) => known[s] ? team : read);
-      const inf = await inferSpreads({
-        formatid, sets, known, playerNames, observed, channel, battleDate, sampleSeed: 1, threads: 1, usage: usageSpreads()?.spreads || null,
+      // The fixture is a synthetic battle.
+      const row = await closedOracleView({ ...fixture, formatid, seed: fixtureSeed, channel }, teams, {
+        battleDate: '2026-12-07',
+        check(observed) {
+          if (!observed?.includes(`|turn|${moveTurns + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
+          for (const required of fixture.shows || []) {
+            if (!observed.some(line => required.test(line))) throw new Error(`${id}: missing expected protocol ${required}`);
+          }
+        },
       });
-      const inferenceMs = Date.now() - started;
-      const joints = indexJoints(inf.joints);
-      const outsideOf = team => team.flatMap((set, i) => ['ability', 'item'].some(field => (
-        !withinUsageCut(usage, dex, read[i], field, set[field])
-      )) ? [`${side}:${i}`] : []);
-      const result = {
-        id, view, inferenceMs, complete: inf.complete, stop: inf.stop, checked: 0, runs: 0, matched: 0, rejected: 0,
-        soundnessErrors: [], falsePositives: [], unresolved: [], choiceVerification,
-        usageMonth: usage?.month ?? null, usageFormat: usage?.format ?? null, usageFormatFallback: usage?.formatFallback ?? false,
-        outsideUsageCut: outsideOf(teams[unknown]), outsideUsageLosses: [],
-      };
-      const seen = new Set();
-      const played = [];
-      const candidates = closedCandidates(dex, teams[unknown], side, observed, inf.knowledge, usage, read);
-      for (const { pid, field, patch } of [{ field: 'truth' }, ...candidates]) {
-        const changed = teams.slice();
-        if (pid) {
-          const i = Number(pid.split(':')[1]);
-          changed[unknown] = copyTeam(teams[unknown].map((set, j) => i === j ? { ...set, ...patch } : set));
-          if (validator.validateTeam(changed[unknown]) || changed[unknown][i].species !== teams[unknown][i].species) continue;
-        }
-        const candidate = packed.slice();
-        candidate[unknown] = Teams.pack(changed[unknown]);
-        if (seen.has(candidate[unknown])) continue;
-        seen.add(candidate[unknown]);
-        const verdict = classify(battle, candidate, observed, true, choices);
-        if (!pid && verdict.oracle !== 'matched') result.plantedRegression = true;
-        const missing = closedMembership(changed, unknown, read, inf, observed, joints, dex, usage);
-        const probe = { field, pid, patch, ...verdict, ...(missing.length ? { missing } : {}) };
-        const outside = missing.length ? outsideOf(changed[unknown]) : [];
-        played.push({ probe, outside });
+      yield row;
+      if (simulatorLoadCount()) return;
+    }
+  }
+}
+
+const copyClosedTeam = team => team.map(set => ({
+  ...set, evs: fullEvs(set.evs), moves: [...set.moves], ...(set.ivs ? { ivs: { ...set.ivs } } : {}),
+}));
+
+/**
+ * One closed-sheet view of a battle given as a fixture (teams, seed, preview
+ * and turns of choices): the hidden side's sets are read off the log, the
+ * inference runs, and every legal set alternative one fielded Pokémon at a
+ * time (in-cut items and abilities, natures, range corners, moves) is played
+ * with the fixture's choices. An alternative the inference keeps and a full
+ * draw search excludes is a false positive; one it drops and a replay matches
+ * is a soundness error.
+ */
+async function closedOracleView(battle, teams, { battleDate, usageFormat, check, candidateLimit = Infinity }) {
+  const { id, formatid, channel } = battle;
+  const started = Date.now();
+  const dex = Dex.forFormat(formatid);
+  const usage = closedUsageFor(formatid, battleDate, usageFormat);
+  const validator = TeamValidator.get(formatid);
+  const unknown = channel === 1 ? 1 : 0;
+  const side = `p${unknown + 1}`;
+  const view = `${side}@p${channel}/closed`;
+  const names = battle.names || playerNames;
+  const packed = teams.map(team => Teams.pack(team));
+  const observed = play(battle, packed);
+  check?.(observed);
+  const choiceVerification = verifyFixtureChoices(battle, packed, observed);
+  if (observed.some(line => line.startsWith('|showteam|'))) throw new Error(`${id}: fixture published a team sheet`);
+  const choices = {};
+  try {
+    play(battle, packed, { proveChoices: true });
+  } catch (error) {
+    if (!(error instanceof AmbiguousChoices)) throw error;
+    choices.unproved = error.message;
+  }
+  const read = setsFromLog(observed, side, formatid, { standIn: true, channel }).sets;
+  const base = set => dex.species.get(set?.species).baseSpecies;
+  if (read.length !== teams[unknown].length || read.some((set, i) => base(set) !== base(teams[unknown][i]))) {
+    throw new Error(`${id} ${view}: closed sheet does not match preview order`);
+  }
+  const known = [channel === 1, channel === 2];
+  const sets = teams.map((team, s) => known[s] ? team : read);
+  const inf = await inferSpreads({
+    formatid, sets, known, playerNames: names, observed, channel, battleDate, sampleSeed: 1, threads: 1,
+    usage: usageSpreads()?.spreads || null, ...(usageFormat ? { usageFormat } : {}),
+  });
+  const inferenceMs = Date.now() - started;
+  const joints = indexJoints(inf.joints);
+  const outsideOf = team => team.flatMap((set, i) => ['ability', 'item'].some(field => (
+    !withinUsageCut(usage, dex, read[i], field, set[field])
+  )) ? [`${side}:${i}`] : []);
+  const result = {
+    id, view, inferenceMs, complete: inf.complete, stop: inf.stop, checked: 0, runs: 0, matched: 0, rejected: 0,
+    soundnessErrors: [], falsePositives: [], unresolved: [], choiceVerification,
+    usageMonth: usage?.month ?? null, usageFormat: usage?.format ?? null, usageFormatFallback: usage?.formatFallback ?? false,
+    outsideUsageCut: outsideOf(teams[unknown]), outsideUsageLosses: [],
+    ...(choices.unproved ? { unproved: choices.unproved } : {}),
+    turns: battle.turns.length,
+  };
+  const seen = new Set();
+  const played = [];
+  const candidates = closedCandidates(dex, teams[unknown], side, observed, inf.knowledge, usage, read);
+  for (const { pid, field, patch } of [{ field: 'truth' }, ...candidates]) {
+    if (played.length > candidateLimit) {
+      result.candidateLimit = candidateLimit;
+      break;
+    }
+    const changed = teams.slice();
+    if (pid) {
+      const i = Number(pid.split(':')[1]);
+      changed[unknown] = copyClosedTeam(teams[unknown].map((set, j) => i === j ? { ...set, ...patch } : set));
+      if (validator.validateTeam(changed[unknown]) || changed[unknown][i].species !== teams[unknown][i].species) continue;
+    }
+    const candidate = packed.slice();
+    candidate[unknown] = Teams.pack(changed[unknown]);
+    if (seen.has(candidate[unknown])) continue;
+    seen.add(candidate[unknown]);
+    const verdict = classify(battle, candidate, observed, true, choices);
+    if (!pid && verdict.oracle !== 'matched') result.plantedRegression = true;
+    const missing = closedMembership(changed, unknown, read, inf, observed, joints, dex, usage);
+    const probe = { field, pid, patch, ...verdict, ...(missing.length ? { missing } : {}) };
+    const outside = missing.length ? outsideOf(changed[unknown]) : [];
+    played.push({ probe, outside });
+  }
+  for (const { probe: raw, outside } of played) {
+    const probe = currentOracleVerdict(raw);
+    result.checked++;
+    result.runs += probe.runs;
+    if (probe.oracle === 'unresolved') result.unresolved.push(probe);
+    else if (probe.oracle === 'matched' && probe.missing) {
+      const removed = probe.missing.some(problem => !outside.some(slot => (
+        problem.startsWith(`${slot} spread under `)
+        || problem.startsWith(`${slot} eq-`)
+      )));
+      (removed ? result.soundnessErrors : result.outsideUsageLosses).push(probe);
+    } else if (probe.oracle === 'excluded' && !probe.missing) result.falsePositives.push(probe);
+    else if (probe.oracle === 'matched') result.matched++;
+    else result.rejected++;
+  }
+  return { ...result, ...simulatorLoadReport(), seconds: (Date.now() - started) / 1000,
+    parityVerification: summarizeParityVerification(played.map(({ probe }) => probe.parityVerification)) };
+}
+
+/**
+ * The closed oracle on real games: each game in `dirs` played again as a
+ * mimic battle (its open sheets with planted spreads, its real choices), cut
+ * to its first `turns` turns and put through `closedOracleView` from each
+ * player's screen. The cut game is a battle of its own, so what the oracle
+ * proves of it holds for the inference given that much of the log.
+ */
+export async function* closedMimicCases({ dirs, only, views, turns = 3, candidateLimit = Infinity }) {
+  startSimulatorAudit();
+  const files = dirs.flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => join(dir, f)));
+  for (const file of files) {
+    const id = `mimic:${file.split('/').at(-1).slice(0, -'.json'.length)}`;
+    if (only && !only.has(id)) continue;
+    let setup;
+    try {
+      const recipe = mimicRecipe(id, loadSource(file));
+      if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
+      setup = prepareFuzzBattle(id, await playMimic(recipe));
+      if (!setup.matches) throw new Error(`${id}: the mimic choices do not replay`);
+    } catch (error) {
+      yield { id, error: error.stack || String(error) };
+      continue;
+    }
+    const { original, prefixes } = setup;
+    const cut = prefixes.slice(0, turns);
+    const fixture = { ...original, turns: cut.flat(), drawLimit: 512 };
+    for (const channel of [1, 2]) {
+      const view = `p${channel === 1 ? 2 : 1}@p${channel}/closed`;
+      if (views && !views.has(view)) continue;
+      try {
+        yield await closedOracleView({ ...fixture, channel }, original.teams.map(copyClosedTeam), {
+          battleDate: '2026-12-07', usageFormat: id.slice('mimic:'.length).replace(/-\d+$/, ''), candidateLimit,
+        });
+      } catch (error) {
+        yield { id, view, error: error.stack || String(error) };
       }
-      for (const { probe: raw, outside } of played) {
-        const probe = currentOracleVerdict(raw);
-        result.checked++;
-        result.runs += probe.runs;
-        if (probe.oracle === 'unresolved') result.unresolved.push(probe);
-        else if (probe.oracle === 'matched' && probe.missing) {
-          const removed = probe.missing.some(problem => !outside.some(slot => (
-            problem.startsWith(`${slot} spread under `)
-            || problem.startsWith(`${slot} eq-`)
-          )));
-          (removed ? result.soundnessErrors : result.outsideUsageLosses).push(probe);
-        } else if (probe.oracle === 'excluded' && !probe.missing) result.falsePositives.push(probe);
-        else if (probe.oracle === 'matched') result.matched++;
-        else result.rejected++;
-      }
-      yield { ...result, ...simulatorLoadReport(), seconds: (Date.now() - started) / 1000,
-        parityVerification: summarizeParityVerification(played.map(({ probe }) => probe.parityVerification)) };
       if (simulatorLoadCount()) return;
     }
   }

@@ -13,6 +13,8 @@
  *   npm run false -- --oracle            bounded RNG enumeration for regression fixtures
  *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
  *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
+ *   npm run false -- --oracle --sheets closed --mimic-dir <dir>[,<dir>...] [--turns 3] [--candidate-limit <n>]
+ *                                        the same on real games, each played as a mimic battle cut to its first turns
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   ENCOREABLE_VERIFY_ORACLE=1 compares snapshot search with replay from the start.
  *   ENCOREABLE_VERIFY_CHOICES=1 checks each side's accepted choices before Showdown commits the turn.
@@ -72,7 +74,7 @@ import {
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
 import {
-  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow,
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, choiceVerificationLimit, closedMimicCases, closedOracleCases, oracleCases, ordersAllow,
   replayOracle, summarizeChoiceVerification, summarizeParityVerification,
 } from './lib/false-oracle.mjs';
 
@@ -1020,8 +1022,21 @@ if (flag('sample-report')) {
     if (a === 'move' && expected.split('|')[2] !== actual.split('|')[2]) return 'move order';
     return a;
   };
-  for await (const row of closedOracleCases({ only: selection('only'), views: selection('views'), audit })) {
+  const mimicDirs = arg('mimic-dir');
+  const rows = mimicDirs
+    ? closedMimicCases({
+      dirs: mimicDirs.split(',').map(dir => path.resolve(dir)), only: selection('only'), views: selection('views'),
+      turns: Number(arg('turns', '3')), candidateLimit: Number(arg('candidate-limit', 'Infinity')),
+    })
+    : closedOracleCases({ only: selection('only'), views: selection('views'), audit });
+  for await (const row of rows) {
     cases.push(row);
+    if (row.error) {
+      console.error(`${row.id}${row.view ? ` ${row.view}` : ''} ERROR ${row.error}`);
+      process.exitCode = 1;
+      save();
+      continue;
+    }
     printChoiceRequests(`${row.id} ${row.view}`, row.choiceVerification);
     printParityVerification([row.parityVerification], `${row.id} ${row.view}`);
     const { soundnessErrors, falsePositives, unresolved, checked, runs, matched, rejected, seconds, inferenceMs } = row;
@@ -1030,6 +1045,8 @@ if (flag('sample-report')) {
       + `${lateLoadReport([row])}, ${seconds.toFixed(2)} s (inference ${(inferenceMs / 1000).toFixed(2)} s)`);
     if (row.outsideUsageCut.length) console.log(`  outside usage cut: ${row.outsideUsageCut.join(', ')} (truth), ${row.outsideUsageLosses.length} matches dropped`);
     if (!row.complete) console.log(`  inference stopped at ${row.stop}`);
+    if (row.unproved) console.log(`  choices not proved by the log: ${row.unproved}`);
+    if (row.candidateLimit) console.log(`  candidates cut at ${row.candidateLimit}`);
     for (const probe of soundnessErrors) console.error(`  SOUNDNESS FAILURE ${JSON.stringify(probe)}`);
     const counts = new Map();
     for (const probe of falsePositives) {
@@ -1046,10 +1063,11 @@ if (flag('sample-report')) {
     save();
   }
   if (!cases.length) throw new Error('no matching closed oracle fixture views');
-  const total = field => cases.reduce((sum, row) => sum + row[field].length, 0);
-  console.log(`Closed oracle total: ${cases.length} fixture views, ${cases.reduce((sum, row) => sum + row.checked, 0)} teams, `
+  const done = cases.filter(row => !row.error);
+  const total = field => done.reduce((sum, row) => sum + row[field].length, 0);
+  console.log(`Closed oracle total: ${done.length} fixture views${done.length < cases.length ? ` (${cases.length - done.length} errors)` : ''}, ${done.reduce((sum, row) => sum + row.checked, 0)} teams, `
     + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved, ${lateLoadReport(cases)}`);
-  printChoiceVerification(cases.map(row => row.choiceVerification));
+  printChoiceVerification(done.map(row => row.choiceVerification));
 } else if (oracle) {
   const only = arg('only');
   if (oracleFuzz) {
