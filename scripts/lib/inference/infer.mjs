@@ -1234,6 +1234,10 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   let aliveCheckDepth = 0;
   let acted = false;
   let effectActed = false;
+  // Whether a handler of the candidate started or ended a volatile or
+  // disabled a move (a choice lock): it prints nothing and plays alike
+  // until a choice is refused, which it then explains.
+  let lockActed = false;
   let actedAt = Infinity;
   let actedEventIdx = Infinity;
   const markActed = (battle, atLog = battle?.log?.length ?? 0, atEv = otherEvents.length) => {
@@ -1391,10 +1395,10 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
               if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore
                 || (ret !== undefined && (typeof ret === 'boolean' || ret === null || !callArgs.length || ret !== callArgs[0]))
                 || (trapBefore !== null && `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` !== trapBefore)
-                || snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)
-                || monChanged) {
+                || snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
                 markActed(battle, logBefore, evBefore);
               }
+              if (monChanged) lockActed = true;
               return ret;
             };
           }
@@ -1441,9 +1445,10 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
             const monChanged = monBefore !== null && snapMon(rest[1]) !== monBefore;
             xReadUnknownMoves = readMovesAfter;
             if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore || ret !== expectedRet
-              || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore) || monChanged) {
+              || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
               markActed(battle, logBefore, evBefore);
             }
+            if (monChanged) lockActed = true;
             return ret;
           } finally {
             aliveCheckDepth = savedAlive;
@@ -1600,7 +1605,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     if (dice.some((d, k) => !sameDiePurpose(base.baseDice[k], d))) {
       return { ...baseInfo, contradicted: false, why: 'choice-pre-dice' };
     }
-    return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, rawLog.length, true), contradicted: true, kind: 'choice', turn: refusedTurn, ours: effectActed };
+    return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, rawLog.length, true), contradicted: true, kind: 'choice', turn: refusedTurn, ours: effectActed || lockActed };
   }
   // A refused choice the replay never showed (a flinch, a stand-in for a
   // choice the log hides) says nothing about the candidate: the real player
@@ -1985,7 +1990,7 @@ function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
 
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, simCache, disguiseCandidates, deadline,
-  eventDeadline = Infinity, maxPasses = 2, subNatureHits = false,
+  eventDeadline = Infinity, maxPasses = 2, subNatureHits = false, wideDeadline = Infinity,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
   let cutShort = false;
@@ -2012,11 +2017,6 @@ async function settleClosedFocus({
     const targetIds = focusId
       ? [focusId].filter(id => basePass.recs.some(r => r.id === id && r.seen && r.needsNaturePass))
       : basePass.recs.filter(r => r.seen && r.needsNaturePass).map(r => r.id);
-    if (process.env.ENCOREABLE_CLOSED_DEBUG && focusId) {
-      const fr = basePass.recs.find(r => r.id === focusId);
-      const fk = kn.get(focusId);
-      process.stderr.write(`[closed focus] ${focusId} pass ${pass}: seen ${fr?.seen} needsNaturePass ${fr?.needsNaturePass} moved ${moved} natures ${fk?.natures ? [...fk.natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n, sub]) => `${n}:${spreadsLeft(sub)}`).join(',') : '-'}\n`);
-    }
 
     let subMovedAny = false;
     const nextMovedNatures = new Map();
@@ -2035,14 +2035,9 @@ async function settleClosedFocus({
         passKn.set(id, sub);
         const subPass = await readEvidence({
           inputLog, observed, channel, knowledge: passKn, cache, simCache, record: false,
-          // With subNatureHits, read as the first pass reads: with this
-          // Pokemon's nature fixed, a hit hidden equipment could have readied
-          // otherwise is replayed under each assignment instead of set aside,
-          // and another Pokemon's open nature is a union, never a choice.
-          joints: false, hidden: activeHidden, natureHits: subNatureHits, disguiseCandidates,
+          joints: false, hidden: activeHidden, natureHits: false, disguiseCandidates,
         });
         const r = subPass.recs.find(x => x.id === id);
-        if (process.env.ENCOREABLE_CLOSED_DEBUG && focusId) process.stderr.write(`[closed focus] ${id} ${nat}: rec ${Boolean(r)} seen ${r?.seen} before ${spreadsLeft(sub)} keys ${r ? Object.entries(r.flat || {}).map(([st, v]) => `${st}:${v?.size ?? v?.length ?? '?'}`).join(' ') : '-'}\n`);
         if (r && intersectKnowledge(sub, r.keys, r.flat, r.ties)) {
           tighten(sub);
           subMoved = true;
@@ -2064,8 +2059,40 @@ async function settleClosedFocus({
     if (!moved && !subMovedAny) break;
     if (focusId && isEmptiedKn(kn.get(focusId))) break;
   }
+  // A wide pass per nature left, read as the first pass reads: with this
+  // Pokemon's nature fixed, a hit hidden equipment could have readied
+  // otherwise is replayed under each assignment instead of set aside, and
+  // another Pokemon's open nature is a union, never a choice. It reads every
+  // hit, so it runs last and only within its own share of the budget.
+  let wideNatures = 0;
+  const wideKn = focusId && subNatureHits ? kn.get(focusId) : null;
+  if (wideKn?.natures && !isEmptiedKn(wideKn) && !cutShort) {
+    let wideMoved = false;
+    for (const [, sub] of wideKn.natures) {
+      if (isEmptiedKn(sub)) continue;
+      if (Date.now() >= deadline || eventsNow() >= Math.min(eventDeadline, wideDeadline)) { cutShort = true; break; }
+      const passKn = new Map(kn);
+      passKn.set(focusId, sub);
+      const subPass = await readEvidence({
+        inputLog, observed, channel, knowledge: passKn, cache, simCache, record: false,
+        joints: false, hidden: activeHidden, natureHits: true, disguiseCandidates,
+      });
+      wideNatures++;
+      const r = subPass.recs.find(x => x.id === focusId);
+      if (r && intersectKnowledge(sub, r.keys, r.flat, r.ties)) {
+        tighten(sub);
+        wideMoved = true;
+      }
+    }
+    if (wideMoved) {
+      syncKnowledge(wideKn);
+      orderSpeeds(kn, orders);
+      tighten(wideKn);
+      anyMoved = true;
+    }
+  }
   const focusKn = focusId ? kn.get(focusId) : null;
-  return { knowledge: kn, focusKn, orders, empty: focusId ? isEmptiedKn(focusKn) : false, moved: anyMoved, cutShort };
+  return { knowledge: kn, focusKn, orders, empty: focusId ? isEmptiedKn(focusKn) : false, moved: anyMoved, cutShort, wideNatures };
 }
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
@@ -2643,7 +2670,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const splitPokemon = [];
     const pendingRebuilds = [];
 
+    // A class's wide nature passes get half of an even share of what is
+    // left, counting this Pokemon's classes still to read and one for each
+    // Pokemon after it: the rest is for the cheap reads and the rebuilds.
+    let fieldedLeft = fielded.length;
+    const wideShare = classesHere => eventsNow()
+      + Math.floor(Math.max(0, stage2EventDeadline - eventsNow()) / (2 * (classesHere + fieldedLeft)));
     for (const { s, i } of fielded) {
+      fieldedLeft--;
       const pid = `p${s + 1}:${i}`;
       const items = survivingItems.get(pid) || [''];
       const abilities = survivingAbilities.get(pid) || [bestSets[s][i].ability || ''];
@@ -2712,7 +2746,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const res = await settleClosedFocus({
             inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
             focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
-            subNatureHits: attacked,
+            subNatureHits: attacked, wideDeadline: wideShare(1),
           });
           if (!res.empty && res.focusKn) {
             intersectKnowledge(prunedBaseKn.get(pid), maskKeys(res.focusKn.keys), res.focusKn.dom, res.focusKn.ties, res.focusKn.natures);
@@ -2757,7 +2791,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const pre = await settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
-          subNatureHits: attacked,
+          subNatureHits: attacked, wideDeadline: wideShare(rawClasses.length - rawClasses.indexOf(cls)),
         });
         if (pre.empty && withinStage2()) {
           count('closed equipment class refuted by prefix evidence');
@@ -2791,7 +2825,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           }
         }
         if (complete) {
-          dbg2(cls, `swapped log reproduces (${spreadsLeft(pre.focusKn)} spreads, natures ${[...pre.focusKn.natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n]) => n)}${pre.cutShort ? ', nature passes cut short' : ''})`);
+          dbg2(cls, `swapped log reproduces (${spreadsLeft(pre.focusKn)} spreads, natures ${[...pre.focusKn.natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n]) => n)}${pre.wideNatures ? `, ${pre.wideNatures} wide nature passes` : ''}${pre.cutShort ? ', nature passes cut short' : ''})`);
           surviving.push({
             items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)),
             ...(pre.orders?.length ? { orders: pre.orders } : {}),
