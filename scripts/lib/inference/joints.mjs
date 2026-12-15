@@ -2860,9 +2860,12 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     const locals = new Map();
     const fineGroups = new Map();
     const buckets = new Map();
+    // Each key's signatures read every incoming link's rows once.
+    const keyCost = 1 + inLinks.length + ifKeyIdx.length;
     for (let k = kn.keys.indexOf(1); k >= 0; k = kn.keys.indexOf(1, k + 1)) {
       const room = BUDGET - KEY_SUM[k];
       if (room < 0) continue;
+      if ((totalWork.left -= keyCost) < 0) return capComponent('setup work');
       const words = hasKeyTies ? domains.map((w, j) => {
         const tie = flatTies[j >> 1];
         return tie ? (w & tie[2 * k + (j & 1)]) >>> 0 : w;
@@ -3065,7 +3068,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     const tuples = [];
     const selfView = ownSelf.length ? new Map() : null;
     for (const [kvSig, { kv, groups: gList }] of groupsByKeyVals) {
+      // A tuple allocates its mask and asks each group's local profiles.
+      let tupleCost = Wg;
+      for (const g of gList) tupleCost += g.localIds.length + ownSelf.length;
       for (const { vals: fv, fIdx } of aliveFlatTuples) {
+        if ((totalWork.left -= tupleCost) < 0) return capComponent('setup work');
         const ownMask = new Uint32Array(Wg);
         let any = false;
         const statVals = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 };
@@ -3125,6 +3132,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       return v;
     };
     const bRowProfiles = new Map();
+    if ((totalWork.left -= bGroups.length * (1 + rawEdge.links.length)) < 0) return capComponent('edge work');
     for (let gi = 0; gi < bGroups.length; gi++) {
       const k = bGroups[gi].rep;
       let rSig = '';
@@ -3293,6 +3301,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
 
     const classMap = new Map();
     const classes = [];
+    if ((totalWork.left -= node.tuples.length * (1 + node.outEdges.length + node.inEdges.length)) < 0) {
+      return capComponent('classes');
+    }
     for (let ui = 0; ui < node.tuples.length; ui++) {
       const u = node.tuples[ui];
       const sc = speIdx >= 0 && node.speedNbrs.length ? speClassOfVal[u.statVals.spe] : 0;
@@ -3328,6 +3339,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     node.classes = classes;
     node.nC = classes.length;
     node.Wc = (node.nC + 31) >>> 5;
+    let indexCost = node.nC * (node.Wg + 1) + node.nSpeClasses * node.Wc;
+    for (const e of node.outEdges) indexCost += e.masks.length * node.Wc;
+    if ((totalWork.left -= indexCost) < 0) return capComponent('classes');
 
     // Precompute reverse class bitsets per outgoing uid, per cross id, and per speed class.
     node.classOfOutUid = node.outEdges.map((e, ei) => {
@@ -3361,6 +3375,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
 
   // Precompute speed compatibility class bitsets: node.speedCompat[nbrIdx][otherSpeClass] -> Uint32Array(node.Wc)
   for (const node of nodes) {
+    for (const { other } of node.speedNbrs) totalWork.left -= nodes[other].nSpeClasses * node.nSpeClasses * (1 + node.Wc);
+    if (totalWork.left < 0) return capComponent('classes');
     node.speedCompat = node.speedNbrs.map(({ other, table }) => {
       const oNode = nodes[other];
       const byOtherSpe = Array.from({ length: oNode.nSpeClasses }, () => new Uint32Array(node.Wc));
@@ -3694,10 +3710,13 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
 
   // Sweep a valid witness W = [c_0, ..., c_{m-1}] across ALL nodes, proving every
   // single-node variation compatible with all other nodes' fixed classes in W!
+  // Its work is charged to the solver's total, so a witness is never free.
   const sweepWitness = (W) => {
     if (report) report.witnesses++;
+    let cost = 0;
     // Precompute for each node i: envNonCross[i] = AND of non-cross incoming edge masks at W.
     const envNonCross = nodes.map((node) => {
+      cost += (1 + node.inEdges.length) * node.Wg;
       const env = rootG[node.i].slice();
       for (const e of node.inEdges) {
         if (e.hasCross) continue;
@@ -3711,6 +3730,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     // Precompute for each edge e: otherEnv(B, \e) = OwnMask[W[B]] & rootG[B] & AND_{e' != e} edgeMask(e', W).
     const otherEnvByEdge = edges.map((e) => {
       const bNode = nodes[e.b];
+      cost += (1 + bNode.inEdges.length) * bNode.Wg;
       const clsB = bNode.classes[W[e.b]];
       const env = clsB.ownMask.slice();
       maskAndInto(env, rootG[e.b]);
@@ -3732,6 +3752,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       const node = nodes[i];
       // Find all c' in rootC[i] compatible with all speed neighbors and outgoing edges at W.
       const compat = rootC[i].slice();
+      cost += (1 + node.speedNbrs.length) * node.Wc;
       for (let si = 0; si < node.speedNbrs.length; si++) {
         const other = node.speedNbrs[si].other;
         const oSpe = nodes[other].classes[W[other]].speClass;
@@ -3745,12 +3766,14 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
         allowed.fill(0);
         if (!e.hasCross) {
           const byUid = node.classOfOutUid[ei];
+          cost += byUid.length * (node.Wc + nodes[e.b].Wg);
           for (let uid = 0; uid < byUid.length; uid++) {
             if (!maskIntersects(compat, byUid[uid])) continue;
             if (maskIntersects(e.masks[uid], oEnv)) maskOrInto(allowed, byUid[uid]);
           }
         } else {
           const bNode = nodes[e.b];
+          cost += maskPopcount(compat) * bNode.Wg;
           const bEdgeIdx = bNode.inEdges.indexOf(e);
           const bCid = bNode.classes[W[e.b]].inBCross[bEdgeIdx];
           for (let w = 0; w < compat.length; w++) {
@@ -3773,6 +3796,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       const hasInCross = node.inEdges.some(e => e.hasCross);
       const baseEnv = envNonCross[i];
       const scratch = tmpG[i];
+      cost += maskPopcount(compat) * node.Wg * (3 + (hasInCross ? node.inEdges.length : 0));
       for (let w = 0; w < compat.length; w++) {
         let word = compat[w];
         while (word) {
@@ -3801,8 +3825,10 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
         }
       }
     }
+    totalWork.left -= cost;
   };
 
+  const branchCost = 8 + nodes.reduce((sum, n) => sum + n.Wc + n.Wg, 0);
   // Recursive MRV search with bitset forward-checking and coverage-guided value ordering!
   let querySeq = 0;
   const search = (liveC, liveG, budget, seeds, targetNode, targetG) => {
@@ -3884,7 +3910,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     }
     const order = firstPass.length ? firstPass.concat(secondPass) : secondPass;
     for (let oi = 0; oi < order.length; oi++) {
-      if ((budget.left -= 8) < 0) return TEAM_CAPPED;
+      // A branch copies every node's live masks.
+      if ((budget.left -= branchCost) < 0) return TEAM_CAPPED;
       const cid = order[oi];
       const nextC = liveC.map(a => a.slice());
       const nextG = liveG.map(a => a.slice());
@@ -4022,6 +4049,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
         let anyNew = false;
         for (let w = 0; w < mask.length; w++) if (mask[w] & ~done[w]) { anyNew = true; break; }
         if (!anyNew) return;
+        totalWork.left -= cls.tuples.length * mask.length;
         for (let ti = 0; ti < cls.tuples.length; ti++) {
           const u = cls.tuples[ti];
           const f0 = u.fv[0];
@@ -4085,6 +4113,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
               const { nf, stride, gCov } = st;
               const useful = new Uint32Array(node.Wg);
               let anyUseful = false;
+              totalWork.left -= cls.tuples.length * node.Wg;
               for (let ti = 0; ti < cls.tuples.length; ti++) {
                 const u = cls.tuples[ti];
                 const f0 = u.fv[0];
@@ -4121,6 +4150,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
             if (res === TEAM_UNSAT) {
               maskOrInto(deadGC[i][cid], remG);
               for (let w = 0; w < remG.length; w++) cls.ownMask[w] = (cls.ownMask[w] & ~remG[w]) >>> 0;
+              totalWork.left -= node.nC * node.Wg;
               rebuildOwnIndex(node);
               const pRes = propagate(rootC, rootG, totalWork, [[i, 1, 1]]);
               if (pRes === null) { capped = true; break; }
