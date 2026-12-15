@@ -166,7 +166,7 @@ showed. Past HP amounts alone, only a later line its own handler printed counts.
 stat was read, only such a line or a refused choice counts, and in a run that also changed another
 value (each of the holder's own abilities is paired with an item, and every combination of the other
 hidden slots that bear is tried) only the candidate's own line or refusal. Item Clause carries the
-result to teammates. What survives is split into classes of equipment that play alike. Every class
+result to teammates. What survives is split into classes of equipment that play alike: a value plays as the others only if its run reached the replay's end doing nothing, and items quiet up to the same divergence share one read of the prefix before it, each read on its own past it. A refutation holds only over every whole team Item Clause allows, with every outcome of each die thrown after the candidate acted. Every class
 is read cheaply first (prefix evidence, nature passes, whether the swapped log replays), and
 rebuilds take what is left. A class of one item keeps it off its teammates' hidden lists (Item
 Clause), so its Speed orders do not union their speeds over it. A class read before a teammate's
