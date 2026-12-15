@@ -5998,11 +5998,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const usesModify = allEnteredMod;
       // One stat per unresolved Pokemon. A pair of independently chosen
       // natures with two stats from the same Pokemon would lose that link.
-      // Keep state-dependent or otherwise more complicated rows deferred.
+      // Keep rows with more complicated stat reads deferred. HP the row
+      // reads, and a base power worked out by the move's own code, are its
+      // HP classes and its base power whatever the nature: the union is
+      // taken in each class.
       let natureUnion = false;
-      if (natureHits && unresolvedNature.size && !missingDep && !blockedBySub && !extraVars.length && !back.size && !targetHp && !sourceHp
+      if (natureHits && unresolvedNature.size && !missingDep && !blockedBySub && !extraVars.length && !back.size
         && !hit.onReal && !dryExtraDraw && usesModify
-        && !clone.basePowerCallback && !statIn(['pre', 'bp', 'atk', 'def', 'mod', 'other'])
+        && !statIn(['pre', 'bp', 'atk', 'def', 'mod', 'other'])
         && readList.every(r => r.ds.length === 1)) {
         const open = readList.flatMap(r => r.ds.filter(d => d.variants));
         natureUnion = open.length > 0 && new Set(open.map(d => d.owner)).size === open.length
@@ -6642,6 +6645,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const nSC = uSs.length;
       const nAC = uAs.length;
       const nDC = uDs.length;
+      // The nature row budget counts each HP class a row is run in too.
+      if (hit.natureUnion && aVariants * dVariants * nTC * nSC * (hit.alts?.length || prepared?.assignments || 1) > 8192) {
+        hit.supported = false;
+        deferNature();
+        count('damage readings over the nature row budget');
+        return hit;
+      }
       // What a row is handed: the class's stats and the HP state standing for it.
       const rowPatches = (uT, uS, uA, uD) => {
         const sp = { pokemon: source, stats: {} };
@@ -7009,8 +7019,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const s = hit.sStates[sx];
             const uS = { s, xVec: xReaders.map(r => r.dep.at(s ? s[r.col] : ownValue(r.dep))) };
             for (const [ai, di] of [[0, 0], [nAC - 1, nDC - 1]]) {
-              const full = dryRow(hit, rowPatches(tState, uS, uAs[ai], uDs[di]), new Map());
-              const merged = classRows[((ti * nSC + si) * nAC + ai) * nDC + di];
+              // Under a nature union a class row is the set of every variant's
+              // damage, so the full rows are taken together the same way.
+              let full;
+              let merged = classRows[((ti * nSC + si) * nAC + ai) * nDC + di];
+              if (hit.natureUnion) {
+                const amounts = new Set();
+                for (const a of uAs[ai].variants || [uAs[ai]]) {
+                  for (const d of uDs[di].variants || [uDs[di]]) {
+                    for (const v of dryRow(hit, rowPatches(tState, uS, a, d), new Map())) amounts.add(v);
+                  }
+                }
+                full = [...amounts].sort((x, y) => x - y);
+                merged = [...merged].sort((x, y) => x - y);
+              } else {
+                full = dryRow(hit, rowPatches(tState, uS, uAs[ai], uDs[di]), new Map());
+              }
               if (full.length !== merged.length || full.some((v, i) => v !== merged[i])) {
                 throw new Error(`a merged HP state's damage row differs from its own: ${what}, ${merged.join(',')} against ${full.join(',')}`);
               }
