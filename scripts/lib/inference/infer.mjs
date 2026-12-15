@@ -1889,7 +1889,7 @@ async function settleClosedFocus({
         passKn.set(id, sub);
         const subPass = await readEvidence({
           inputLog, observed, channel, knowledge: passKn, cache, simCache, record: false,
-          joints: false, hidden: activeHidden, natureHits: false, disguiseCandidates,
+          joints: false, hidden: activeHidden, natureHits: id, disguiseCandidates,
         });
         const r = subPass.recs.find(x => x.id === id);
         if (r && intersectKnowledge(sub, r.keys, r.flat, r.ties)) {
@@ -3179,7 +3179,9 @@ async function inferOnce({
             // A joint from a conditional reading stands only if the nature it
             // assumed is forced. Other pinned natures already meet that test.
             const keepLinks = wantJoints && onlyLiveNature(kn) === sub;
-            const subPass = await evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false, hidden });
+            // Hits on this Pokemon are read across the natures still open for the
+            // others, as the base pass reads them on the final scaffold.
+            const subPass = await evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false, hidden, natureHits: who === 'final' && !first ? id : false });
             work.passes++;
             const r = subPass.recs.find(x => x.id === id);
             if (r) {
