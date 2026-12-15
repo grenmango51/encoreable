@@ -1312,6 +1312,21 @@ function classifyFixture(fixture, packedTeams, observed, choices) {
   return result;
 }
 
+/**
+ * The real-game closed fixtures prove their choices from both players'
+ * screens: the proof reads switches, Mega Evolution, doubles replacements and
+ * a turn a pivot splits, and the fixtures were cut where it holds.
+ */
+export function checkCorpusChoiceProofs() {
+  for (const fixture of fixtures.closedCorpus || []) {
+    const packed = fixture.teams.map(team => Teams.pack(team));
+    for (const channel of [1, 2]) {
+      const observed = play({ ...fixture, channel }, packed, { proveChoices: true });
+      if (!observed?.includes(`|turn|${fixture.turnCount + 1}`)) throw new Error(`${fixture.id}: did not play its proved turns from p${channel}'s screen`);
+    }
+  }
+}
+
 export function checkOracleCheckpointKey() {
   const key = value => checkpointKey(serialize(value));
   const packed = ['|t:|', '|gametype|doubles'];
