@@ -11545,6 +11545,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const d = { owner: null, deps: ds, own: entry.own, at: (v0, v1) => entry.grid[v0 * SPAN + v1] };
         if (ownAt(d) === actual) dep = d;
       }
+      if (process.env.ENCOREABLE_DIAG_WRITES) console.error('DIAGW', what, rec.id, s, 'pass', JSON.stringify(natureHits), passKey, 'unpinned', rec.unpinned, 'asked', asked === null ? 'null' : asked === undefined ? 'undef' : 'map', 'entry', JSON.stringify(entry && { moving: entry.moving, base: entry.base, own: entry.own }), 'actual', actual, 'dep', !!dep);
       if (dep) {
         rec.deps[s] = dep;
         rec.unmapped.delete(s);
