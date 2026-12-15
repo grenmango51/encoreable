@@ -2012,7 +2012,11 @@ async function settleClosedFocus({
         passKn.set(id, sub);
         const subPass = await readEvidence({
           inputLog, observed, channel, knowledge: passKn, cache, simCache, record: false,
-          joints: false, hidden: activeHidden, natureHits: false, disguiseCandidates,
+          // Read as the first pass reads: with this Pokemon's nature fixed, a
+          // hit hidden equipment could have readied otherwise is replayed
+          // under each assignment instead of set aside, and another
+          // Pokemon's open nature is a union, never a choice.
+          joints: false, hidden: activeHidden, natureHits: true, disguiseCandidates,
         });
         const r = subPass.recs.find(x => x.id === id);
         if (process.env.ENCOREABLE_CLOSED_DEBUG && focusId) process.stderr.write(`[closed focus] ${id} ${nat}: rec ${Boolean(r)} seen ${r?.seen} before ${spreadsLeft(sub)} keys ${r ? Object.entries(r.flat || {}).map(([st, v]) => `${st}:${v?.size ?? v?.length ?? '?'}`).join(' ') : '-'}\n`);
