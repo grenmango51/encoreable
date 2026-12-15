@@ -1750,7 +1750,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     }
   }
   if (postActDice.length > 0 && !forceDice && !opts.skipPostDice) {
-    if (postActDice.length > 3) {
+    // Every mix of kept and flipped dice is a run: three dice always, up to
+    // five when the caller gives a work budget to stop on.
+    if (postActDice.length > (opts.within ? 5 : 3)) {
       return { ...baseInfo, contradicted: false, why: `post-dice>3 (acted at ${actedAt}, diverged at ${divRawAt}: ${postActDice.map(d => `${dice[d.seq].purpose ?? diePurpose(dice[d.seq])}@${dice[d.seq].mark.at}`)})` };
     }
     // Flip post-act dice to alternate outcomes to see if another PRNG roll
@@ -1758,6 +1760,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     const combos = postActDice.reduce((acc, d) => acc.flatMap(m => [m, ...d.vals.map(v => new Map([...m, [d.seq, v]]))]), [new Map()])
       .filter(m => m.size);
     for (const fd of combos) {
+      if (opts.within && !opts.within()) return { ...baseInfo, contradicted: false, why: 'post-dice budget' };
       const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd });
       if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
     }
@@ -1854,7 +1857,7 @@ function refuteClosedEquipment({
       if (itemClause && field === 'item' && patches.some(([os, oi, p]) => p.item && toID(p.item) === toID(val) && os === s && oi !== i)) continue;
       // Only the candidate's handlers are guarded: another value's line could
       // hang on a spread or a die, so only the candidate's line counts here.
-      const rc = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [...own, ...patches]);
+      const rc = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [...own, ...patches], { within });
       if (!rc.contradicted || !rc.ours) return { refuted: false, why: `combo (${rc.why ?? 'not the candidate\'s line'}): ${JSON.stringify(patches)}` };
     }
     return { refuted: true };
@@ -1909,7 +1912,7 @@ function refuteClosedEquipment({
         continue;
       }
       if (!withinBudget()) { kept.push(val); debug(pid, field, val, 'budget'); continue; }
-      const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val);
+      const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [], { within: withinBudget });
       // An item is tried with each of its holder's own abilities: a pair
       // goes when its run contradicts the replay under every combination
       // of the other hidden slots, and the item when every pair goes. It
@@ -1922,7 +1925,7 @@ function refuteClosedEquipment({
       let pairsLeft = 0;
       const tryPair = (abil) => {
         const own = field === 'item' && toID(abil) !== toID(baseAbil) ? [[s, i, { ability: abil }]] : [];
-        const r = own.length ? guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, own) : r0;
+        const r = own.length ? guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, own, { within: withinBudget }) : r0;
         if (own.length && valBears(r)) bearsAny = true;
         if (!r.contradicted) return { refuted: false, why: r.why, at: r.divIdx };
         if (own.length && !r.ours) return { refuted: false, why: `not the item's own line (${JSON.stringify(r.expected)} -> ${JSON.stringify(r.actual)})`, at: r.divIdx };
@@ -2876,6 +2879,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         continue;
       }
       if (subRes.complete && subKn && !isEmptiedKn(subKn)) {
+        dbg2(cls, `rebuild reproduces (${spreadsLeft(subKn)} spreads)`);
         surviving.push({
           items: cls.items, abilities: cls.abilities, knowledge: clampTo(subKn, prunedBaseKn.get(pid)),
           ...(subRes.orders?.length ? { orders: subRes.orders } : {}),
