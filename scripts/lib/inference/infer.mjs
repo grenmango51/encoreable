@@ -2352,8 +2352,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
     const stageStartEvents = eventsNow();
     const priorEvents = Math.max(1, stageStartEvents - (options._closedMeterStart || 0));
-    const stage2aEventCap = Math.min(350_000, Math.max(150_000, Math.floor(priorEvents * 0.12)));
-    const stage2bEventCap = Math.min(1_200_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
+    const stage2aEventCap = 1e12 || Math.min(350_000, Math.max(150_000, Math.floor(priorEvents * 0.12)));
+    const stage2bEventCap = 1e12 || Math.min(1_200_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
     const stage2EventDeadline = stageStartEvents + stage2bEventCap;
     const withinStage2 = () => Date.now() < deadline && eventsNow() < stage2EventDeadline;
 
