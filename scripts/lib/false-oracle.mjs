@@ -59,11 +59,24 @@ class AmbiguousChoices extends Error {}
 function visibleChoices(battle, choices, id) {
   const fail = why => { throw new AmbiguousChoices(`${id}: turn ${battle.turn} does not prove its choices (${why})`); };
   return choices.flatMap((choice, side) => {
-    const { active, activeRequest } = battle.sides[side];
-    const moves = choice?.split(',').map(part => /^move (\d+)(?: ([+-]?\d+))?$/.exec(part.trim())) || [];
-    if (moves.length !== active.length) fail('missing active Pokémon');
-    return active.map((pokemon, slot) => {
-      const match = moves[slot];
+    const { active, activeRequest, pokemon: team } = battle.sides[side];
+    const parts = choice?.split(',').map(part => part.trim()) || [];
+    if (parts.length !== active.length) fail('missing active Pokémon');
+    return active.flatMap((pokemon, slot) => {
+      // A fainted slot passes: nothing of it shows, and nothing else can.
+      if (parts[slot] === 'pass' && pokemon?.fainted) return [];
+      // A switch shows the Pokémon it brings in by name, unless the name is
+      // not its own: a side that could hold Illusion proves no switch.
+      const switching = /^switch (\d+)$/.exec(parts[slot]);
+      if (switching) {
+        const entrant = team[Number(switching[1]) - 1];
+        if (!entrant || entrant.isActive || entrant.fainted || pokemon.illusion
+          || team.filter(p => p.name === entrant.name).length !== 1
+          || team.some(p => Object.values(battle.dex.species.get(p.species.name).abilities)
+            .some(ability => battle.dex.abilities.get(ability).id === 'illusion'))) fail('non-visible switch');
+        return [{ switchLine: `|switch|${pokemon.getSlot()}: ${entrant.name}|` }];
+      }
+      const match = /^move (\d+)(?: ([+-]?\d+))?( mega)?$/.exec(parts[slot]);
       const offered = activeRequest?.active?.[slot]?.moves;
       const requested = match && offered?.[Number(match[1]) - 1];
       if (!requested || pokemon.fainted || pokemon.illusion) {
@@ -77,7 +90,9 @@ function visibleChoices(battle, choices, id) {
       })) fail('move or target can be substituted');
       const target = match[2] ? pokemon.getAtLoc(Number(match[2])) : null;
       if (match[2] && (!target || target.fainted)) fail('unavailable target');
-      return { actor: pokemon.toString(), move: move.id, target: target?.toString() };
+      // A Mega Evolution, chosen or not, shows at the start of the turn.
+      const megaShown = !!activeRequest?.active?.[slot]?.canMegaEvo;
+      return [{ actor: pokemon.toString(), move: move.id, target: target?.getSlot(), ...(megaShown ? { mega: !!match[3] } : {}) }];
     });
   });
 }
@@ -103,15 +118,22 @@ function guardChoiceEvents(battle, id) {
 }
 
 function checkVisibleMoves(lines, expected, id, turn) {
+  // A target is compared by its slot: a switch before the move puts another
+  // Pokémon there, and with no faint, swap or drag before the last move no
+  // other slot's choice can land on it.
   const moves = lines.filter(line => line.startsWith('|move|')).map(line => line.split('|'));
-  const allVisible = moves.length === expected.length && expected.every(({ actor, move, target }) => {
+  const acting = expected.filter(entry => entry.move);
+  const allVisible = moves.length === acting.length && acting.every(({ actor, move, target, mega }) => {
     const matching = moves.filter(parts => parts[2] === actor);
     if (matching.length !== 1) return false;
     const [, , , name, shown, ...attrs] = matching[0];
-    return toID(name) === move && (!target || shown === target) && !attrs.some(a => a.startsWith('[from]'));
+    if (mega !== undefined && lines.some(line => line.startsWith(`|-mega|${actor}|`)) !== mega) return false;
+    return toID(name) === move && (!target || shown.split(':')[0] === target) && !attrs.some(a => a.startsWith('[from]'));
   });
-  const changedMons = lines.some(line => /^\|(switch|drag|replace|swap|faint)\|/.test(line));
-  if (!allVisible || changedMons) throw new AmbiguousChoices(`${id}: turn ${turn} does not prove every actor's move and target`);
+  const switched = expected.filter(entry => entry.switchLine).every(({ switchLine }) => lines.some(line => line.startsWith(switchLine)));
+  const lastMove = lines.findLastIndex(line => line.startsWith('|move|'));
+  const changedMons = lines.slice(0, Math.max(lastMove, 0)).some(line => /^\|(drag|replace|swap|faint)\|/.test(line));
+  if (!allVisible || !switched || changedMons) throw new AmbiguousChoices(`${id}: turn ${turn} does not prove every actor's move and target`);
 }
 
 function visibleReplacements(battle, choices, id) {
@@ -204,7 +226,16 @@ function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardCh
   const check = () => { if (observed) checkPrefix(battle, observed, channel, recordMismatch); };
   try {
     const startTurns = snapshot ? turns : [fixture.preview || preview, ...turns];
+    // A turn's moves are read once the turn has played: a replacement in its
+    // middle asks for a choice before the rest of its moves show.
+    let pending = null;
+    const settle = () => {
+      if (!pending) return;
+      checkVisibleMoves(channelLines(battle.log.slice(pending.at), channel), pending.expected, id, pending.turn);
+      pending = null;
+    };
     for (const choices of startTurns) {
+      if (pending && battle.turn !== pending.turn) settle();
       checkChoices?.(battle, choices);
       const turn = battle.turn;
       const at = battle.log.length;
@@ -224,16 +255,22 @@ function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardCh
       if (proveChoices && expected) {
         const lines = channelLines(battle.log.slice(at), channel);
         if (replacing) {
-          const seen = lines.filter(line => /^\|(switch|drag|replace|swap|faint|move)\|/.test(line));
+          // A replacement in the middle of a turn (a pivot move, an Eject
+          // Button) is followed by the rest of the turn, whose moves the
+          // turn's own check reads.
+          const end = pending ? lines.findIndex(line => /^\|(move|turn|upkeep)(\||$)/.test(line)) : -1;
+          const seen = (end < 0 ? lines : lines.slice(0, end)).filter(line => /^\|(switch|drag|replace|swap|faint|move)\|/.test(line));
           if (seen.length !== expected.length || !expected.every(prefix => seen.some(line => line.startsWith(prefix)))) {
             throw new AmbiguousChoices(`${id}: turn ${turn} does not show every selected replacement`);
           }
         } else {
-          checkVisibleMoves(lines, expected, id, turn);
+          settle();
+          pending = { expected, at, turn };
         }
       }
       check();
     }
+    settle();
     return channelLines(battle.log, channel);
   } catch (error) {
     if (error instanceof AmbiguousChoices) check();
@@ -2035,11 +2072,13 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
 /**
  * The closed oracle on real games: each game in `dirs` played again as a
  * mimic battle (its open sheets with planted spreads, its real choices), cut
- * to its first `turns` turns and put through `closedOracleView` from each
- * player's screen. The cut game is a battle of its own, so what the oracle
+ * to the longest prefix of at most `turns` turns whose choices its log proves
+ * from that player's screen, and put through `closedOracleView`; a view whose
+ * first turn proves nothing is skipped, unless `nodeLimit` asks for a search
+ * of the choices the log allows. The cut game is a battle of its own, so what the oracle
  * proves of it holds for the inference given that much of the log.
  */
-export async function* closedMimicCases({ dirs, only, views, turns = 3, candidateLimit = Infinity, nodeLimit = 512 }) {
+export async function* closedMimicCases({ dirs, only, views, turns = 3, candidateLimit = Infinity, nodeLimit = 0 }) {
   startSimulatorAudit();
   const files = dirs.flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => join(dir, f)));
   for (const file of files) {
@@ -2056,13 +2095,31 @@ export async function* closedMimicCases({ dirs, only, views, turns = 3, candidat
       continue;
     }
     const { original, prefixes } = setup;
-    const cut = prefixes.slice(0, turns);
-    const fixture = { ...original, turns: cut.flat(), drawLimit: 512 };
+    const teams = original.teams.map(copyClosedTeam);
+    const packed = teams.map(team => Teams.pack(team));
     for (const channel of [1, 2]) {
       const view = `p${channel === 1 ? 2 : 1}@p${channel}/closed`;
       if (views && !views.has(view)) continue;
+      // The longest cut, up to `turns`, whose choices the log proves: the
+      // fixture classifier then needs no search over choices.
+      let cut = Math.min(turns, prefixes.length);
+      let unproved = null;
+      for (; cut > 0; cut--) {
+        try {
+          play({ ...original, turns: prefixes.slice(0, cut).flat(), channel }, packed, { proveChoices: true });
+          break;
+        } catch (error) {
+          if (!(error instanceof AmbiguousChoices)) throw error;
+          unproved ??= error.message;
+        }
+      }
+      if (!cut && !nodeLimit) {
+        yield { id, view, skipped: unproved };
+        continue;
+      }
+      const fixture = { ...original, turns: prefixes.slice(0, cut || Math.min(turns, prefixes.length)).flat(), drawLimit: 512 };
       try {
-        yield await closedOracleView({ ...fixture, channel }, original.teams.map(copyClosedTeam), {
+        yield await closedOracleView({ ...fixture, channel }, teams, {
           battleDate: '2026-12-07', usageFormat: id.slice('mimic:'.length).replace(/-\d+$/, ''), candidateLimit,
           searchChoices: nodeLimit,
         });

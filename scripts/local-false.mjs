@@ -13,8 +13,8 @@
  *   npm run false -- --oracle            bounded RNG enumeration for regression fixtures
  *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
  *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
- *   npm run false -- --oracle --sheets closed --mimic-dir <dir>[,<dir>...] [--turns 3] [--candidate-limit <n>] [--node-limit 512]
- *                                        (choices the log does not prove are searched with the dice, up to the node limit)
+ *   npm run false -- --oracle --sheets closed --mimic-dir <dir>[,<dir>...] [--turns 3] [--candidate-limit <n>] [--node-limit <n>]
+ *                                        each view cut to its longest proved prefix; with --node-limit, unproved choices are searched
  *                                        the same on real games, each played as a mimic battle cut to its first turns
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   ENCOREABLE_VERIFY_ORACLE=1 compares snapshot search with replay from the start.
@@ -1037,11 +1037,16 @@ if (flag('sample-report')) {
     ? closedMimicCases({
       dirs: mimicDirs(), only: selection('only'), views: selection('views'),
       turns: Number(arg('turns', '3')), candidateLimit: Number(arg('candidate-limit', 'Infinity')),
-      nodeLimit: Number(arg('node-limit', '512')),
+      nodeLimit: Number(arg('node-limit', '0')),
     })
     : closedOracleCases({ only: selection('only'), views: selection('views'), audit });
   for await (const row of rows) {
     cases.push(row);
+    if (row.skipped) {
+      console.log(`${row.id} ${row.view}: skipped, no turn proves its choices (${row.skipped})`);
+      save();
+      continue;
+    }
     if (row.error) {
       console.error(`${row.id}${row.view ? ` ${row.view}` : ''} ERROR ${row.error}`);
       process.exitCode = 1;
@@ -1074,9 +1079,9 @@ if (flag('sample-report')) {
     save();
   }
   if (!cases.length) throw new Error('no matching closed oracle fixture views');
-  const done = cases.filter(row => !row.error);
+  const done = cases.filter(row => !row.error && !row.skipped);
   const total = field => done.reduce((sum, row) => sum + row[field].length, 0);
-  console.log(`Closed oracle total: ${done.length} fixture views${done.length < cases.length ? ` (${cases.length - done.length} errors)` : ''}, ${done.reduce((sum, row) => sum + row.checked, 0)} teams, `
+  console.log(`Closed oracle total: ${done.length} fixture views${done.length < cases.length ? ` (${cases.filter(row => row.error).length} errors, ${cases.filter(row => row.skipped).length} skipped)` : ''}, ${done.reduce((sum, row) => sum + row.checked, 0)} teams, `
     + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved, ${lateLoadReport(cases)}`);
   printChoiceVerification(done.map(row => row.choiceVerification));
 } else if (oracle) {
