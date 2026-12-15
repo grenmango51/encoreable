@@ -1567,7 +1567,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     if (dice.some((d, k) => !sameDiePurpose(base.baseDice[k], d))) {
       return { ...baseInfo, contradicted: false, why: 'choice-pre-dice' };
     }
-    return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, rawLog.length, true), contradicted: true, kind: 'choice', turn: refusedTurn };
+    return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, rawLog.length, true), contradicted: true, kind: 'choice', turn: refusedTurn, ours: effectActed };
   }
   // A refused choice the replay never showed (a flinch, a stand-in for a
   // choice the log hides) says nothing about the candidate: the real player
@@ -1739,7 +1739,10 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     }
   }
 
-  return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, Math.max(0, divRawAt - 1), false), contradicted: true, kind: 'line', divIdx, expected, actual };
+  // Whether the candidate's own handler printed the line that differs: a
+  // run that changed other values too refutes only by such a line.
+  const ours = ourLines.some(([a, b]) => divRawAt - 1 >= a && divRawAt - 1 < b);
+  return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, Math.max(0, divRawAt - 1), false), contradicted: true, kind: 'line', divIdx, expected, actual, ours };
 }
 
 function refuteClosedEquipment({
@@ -1761,6 +1764,49 @@ function refuteClosedEquipment({
   let refutedCount = 0;
   const debug = process.env.ENCOREABLE_CLOSED_DEBUG
     ? (pid, field, val, why) => process.stderr.write(`[closed 2A] ${pid} ${field} ${val || '(none)'}: ${why}\n`) : () => {};
+
+  // Whether a contradiction `r0`, read with the candidate `val` (and the
+  // holder's own other field as `own` patches give it), holds under every
+  // combination of the values the other hidden slots could hold that bear
+  // on it.
+  const proveRefuted = (s, i, field, val, r0, own = [], within = () => Date.now() < deadline && (eventsNow() - startEv) < eventCap) => {
+    const ownFixed = field === 'item' || own.some(([os, oi]) => os === s && oi === i);
+    const otherSlots = [];
+    for (const { s: os, i: oi } of fielded) {
+      const opid = `p${os + 1}:${oi}`;
+      const oLook = r0.otherLooked.get(opid);
+      for (const ofield of ['ability', 'item']) {
+        if (os === s && oi === i && (ofield === field || ownFixed)) continue;
+        const oList = (ofield === 'item' ? survivingItems : survivingAbilities).get(opid) || [];
+        if (oList.length <= 1) continue;
+        const oBase = bestSets[os][oi][ofield] || '';
+        const active = oList.filter(v => v && effectMatchesLooked(dex, ofield, v, oLook));
+        const baseBears = Boolean(oBase && effectMatchesLooked(dex, ofield, oBase, oLook));
+        if (!active.length && !baseBears) continue;
+        // Values with no handler for anything the run looked at all play
+        // alike: one of them stands for the rest, beside the base and
+        // every value that bears.
+        const inert = oList.find(v => v && toID(v) !== toID(oBase) && !effectMatchesLooked(dex, ofield, v, oLook));
+        const bearingVals = [oBase, ...(oList.includes('') ? [''] : []), ...active, ...(inert && baseBears ? [inert] : [])];
+        const unique = [...new Map(bearingVals.map(v => [toID(v), v])).values()];
+        if (unique.length > 1) otherSlots.push({ s: os, i: oi, pid: opid, field: ofield, base: oBase, vals: unique });
+      }
+    }
+    const comboCount = otherSlots.reduce((n, sl) => n * sl.vals.length, 1);
+    if (comboCount > 16) return { refuted: false, why: `combos ${comboCount}: ${otherSlots.map(o => `${o.pid}.${o.field}x${o.vals.length}`).join(' ')}` };
+    const combos = otherSlots.reduce((acc, sl) => acc.flatMap(c => sl.vals.map(v => [...c, [sl.s, sl.i, sl.field, v, sl.base]])), [[]]);
+    for (const combo of combos) {
+      if (!within()) return { refuted: false, why: 'combo budget' };
+      const patches = combo.filter(([,,, v, b]) => toID(v) !== toID(b)).map(([os, oi, of, v]) => [os, oi, { [of]: v }]);
+      if (!patches.length) continue;
+      if (itemClause && field === 'item' && patches.some(([os, oi, p]) => p.item && toID(p.item) === toID(val) && os === s && oi !== i)) continue;
+      // Only the candidate's handlers are guarded: another value's line could
+      // hang on a spread or a die, so only the candidate's line counts here.
+      const rc = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [...own, ...patches]);
+      if (!rc.contradicted || !rc.ours) return { refuted: false, why: `combo (${rc.why ?? 'not the candidate\'s line'}): ${JSON.stringify(patches)}` };
+    }
+    return { refuted: true };
+  };
 
   const slotCap = Math.max(100_000, Math.floor(eventCap / Math.max(1, fielded.length)));
   const testSlotField = (s, i, field) => {
@@ -1812,67 +1858,42 @@ function refuteClosedEquipment({
       }
       if (!withinBudget()) { kept.push(val); debug(pid, field, val, 'budget'); continue; }
       const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val);
-      if (val && !valBears(r0) && (r0.divIdx >= base.visLines.length || baseBears)) inertSet.add(toID(val));
-      if (!r0.contradicted) { kept.push(val); debug(pid, field, val, `kept: ${r0.why}${r0.why === 'same-log' || r0.why === 'hp-only' ? '' : ` at ${r0.divIdx}`}`); continue; }
-
-      // Verify contradiction holds under EVERY bearing combination of other active hidden slots
-      // (and ALWAYS all surviving abilities of P when testing P's item).
-      const otherSlots = [];
-      for (const { s: os, i: oi } of fielded) {
-        const opid = `p${os + 1}:${oi}`;
-        const oLook = r0.otherLooked.get(opid);
-        for (const ofield of ['ability', 'item']) {
-          if (os === s && oi === i && ofield === field) continue;
-          const oList = (ofield === 'item' ? survivingItems : survivingAbilities).get(opid) || [];
-          if (oList.length <= 1) continue;
-          const oBase = bestSets[os][oi][ofield] || '';
-          const alwaysAll = os === s && oi === i && ofield === 'ability';
-          let unique;
-          if (alwaysAll) {
-            unique = [...new Map(oList.map(v => [toID(v), v])).values()];
-          } else {
-            const active = oList.filter(v => v && effectMatchesLooked(dex, ofield, v, oLook));
-            const baseBears = Boolean(oBase && effectMatchesLooked(dex, ofield, oBase, oLook));
-            if (!active.length && !baseBears) continue;
-            // Values with no handler for anything the run looked at all play
-            // alike: one of them stands for the rest, beside the base and
-            // every value that bears.
-            const inert = oList.find(v => v && toID(v) !== toID(oBase) && !effectMatchesLooked(dex, ofield, v, oLook));
-            const bearingVals = [oBase, ...(oList.includes('') ? [''] : []), ...active, ...(inert && baseBears ? [inert] : [])];
-            unique = [...new Map(bearingVals.map(v => [toID(v), v])).values()];
-          }
-          if (unique.length > 1) otherSlots.push({ s: os, i: oi, pid: opid, field: ofield, base: oBase, vals: unique });
-        }
+      // An item is tried with each of its holder's own abilities: a pair
+      // goes when its run contradicts the replay under every combination
+      // of the other hidden slots, and the item when every pair goes. It
+      // does nothing only if it does nothing with every one of them.
+      const ownAbilities = field === 'item'
+        ? [...new Map((survivingAbilities.get(pid) || [bestSets[s][i].ability || '']).map(v => [toID(v), v])).values()]
+        : [];
+      const baseAbil = bestSets[s][i].ability || '';
+      let bearsAny = Boolean(val && valBears(r0));
+      let pairsLeft = 0;
+      const tryPair = (abil) => {
+        const own = field === 'item' && toID(abil) !== toID(baseAbil) ? [[s, i, { ability: abil }]] : [];
+        const r = own.length ? guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, own) : r0;
+        if (own.length && valBears(r)) bearsAny = true;
+        if (!r.contradicted) return { refuted: false, why: r.why, at: r.divIdx };
+        if (own.length && !r.ours) return { refuted: false, why: 'not the item\'s own line', at: r.divIdx };
+        return proveRefuted(s, i, field, val, r, own);
+      };
+      const pairs = field === 'item' ? ownAbilities : [null];
+      const outcomes = [];
+      for (const abil of pairs) {
+        if (!withinBudget()) { outcomes.push({ abil, refuted: false, why: 'budget' }); bearsAny = true; continue; }
+        outcomes.push({ abil, ...tryPair(abil) });
       }
-      const comboCount = otherSlots.reduce((n, sl) => n * sl.vals.length, 1);
-      if (comboCount > 16) { kept.push(val); debug(pid, field, val, `combos ${comboCount}: ${otherSlots.map(o => `${o.pid}.${o.field}x${o.vals.length}`).join(' ')}`); continue; }
-      let allContradicted = true;
-      const combos = otherSlots.reduce((acc, sl) => acc.flatMap(c => sl.vals.map(v => [...c, [sl.s, sl.i, sl.field, v, sl.base]])), [[]]);
-      for (const combo of combos) {
-        if (Date.now() >= deadline || (eventsNow() - startEv) >= eventCap) { allContradicted = false; debug(pid, field, val, 'combo budget'); break; }
-        const patches = combo.filter(([,,, v, b]) => toID(v) !== toID(b)).map(([os, oi, of, v]) => [os, oi, { [of]: v }]);
-        if (!patches.length) continue;
-        if (itemClause) {
-          const dup = patches.some(([os, oi, p]) => p.item && toID(p.item) === toID(val) && os === s && oi !== i && field === 'item');
-          if (dup) continue;
-        }
-        const rc = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, patches);
-        if (!rc.contradicted) {
-          allContradicted = false;
-          debug(pid, field, val, `combo kept (${rc.why}): ${JSON.stringify(patches)}`);
-          if (field === 'item' && otherSlots.length === 1 && otherSlots[0].pid === pid && otherSlots[0].field === 'ability') {
-            markPairRefuted(pid, toID(val), toID(bestSets[s][i].ability));
-          }
-          break;
-        }
-      }
-      if (allContradicted) {
-        debug(pid, field, val, `refuted (${r0.kind} ${JSON.stringify(r0.expected)} -> ${JSON.stringify(r0.actual)}, ${combos.length} combos)`);
+      if (val && !bearsAny && (r0.divIdx >= base.visLines.length || baseBears)) inertSet.add(toID(val));
+      const refutedOutcomes = outcomes.filter(o => o.refuted);
+      if (refutedOutcomes.length === outcomes.length) {
+        debug(pid, field, val, `refuted (${r0.kind ?? 'by pairs'} ${JSON.stringify(r0.expected)} -> ${JSON.stringify(r0.actual)}${field === 'item' ? `, with ${ownAbilities.length} abilities` : ''})`);
         refutedCount++;
         count(`closed ${field} refuted by simulator`);
-      } else {
-        kept.push(val);
+        continue;
       }
+      kept.push(val);
+      for (const o of refutedOutcomes) markPairRefuted(pid, toID(val), toID(o.abil));
+      pairsLeft = outcomes.length - refutedOutcomes.length;
+      debug(pid, field, val, `kept: ${outcomes.filter(o => !o.refuted).map(o => `${o.abil ?? ''} ${o.why}${o.at !== undefined && !['same-log', 'hp-only'].includes(o.why) ? ` at ${o.at}` : ''}`).join('; ')}${refutedOutcomes.length ? ` (pairs refuted with ${refutedOutcomes.map(o => o.abil)})` : ''}${pairsLeft ? '' : ''}`);
     }
     if (kept.length) survMap.set(pid, kept);
   };
@@ -1880,11 +1901,13 @@ function refuteClosedEquipment({
   try {
     for (const { s, i } of fielded) testSlotField(s, i, 'ability');
     for (const { s, i } of fielded) testSlotField(s, i, 'item');
-  } finally {
+  } catch (error) {
     base.close();
+    throw error;
   }
 
-  return { base, provedInertItems, provedInertAbilities, refutedPairs, refutedCount };
+  // The caller closes `base` when it has no more candidates to try.
+  return { base, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove: proveRefuted };
 }
 
 function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
@@ -2441,10 +2464,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         }
       }
       propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
-      const { refutedCount } = refuteClosedEquipment({
+      const { refutedCount, base: partialBase } = refuteClosedEquipment({
         formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
         eventCap: Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15))),
       });
+      partialBase.close();
       propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
       if (refutedCount) count('closed equipment refuted before an incomplete rebuild stopped', refutedCount);
       equipment = new Map();
@@ -2478,7 +2502,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
 
-    const { base: refBase, provedInertItems, provedInertAbilities, refutedPairs, refutedCount } = refuteClosedEquipment({
+    const { base: refBase, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
       formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap: stage2aEventCap,
     });
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
@@ -2683,6 +2707,24 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           if (toID(cls.repAbil) !== toID(baseAbil)) extraPatches.push([s, i, { ability: cls.repAbil }]);
           const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'item', cls.repItem, extraPatches);
           complete = probe.divIdx >= refBase.visLines.length && !probe.contradicted;
+          // Its members play as its representative: a contradiction that
+          // holds whatever the other hidden slots hold refutes them all. The
+          // probe guards the handlers of one changed value: with the item as
+          // the rebuild's, that is the ability; with both changed, only the
+          // item's own line counts.
+          const abilityOnly = toID(cls.repItem) === toID(baseItem);
+          const field = abilityOnly ? 'ability' : 'item';
+          const val = abilityOnly ? cls.repAbil : cls.repItem;
+          const others = patches.filter(([cs, ci]) => cs !== s || ci !== i);
+          const own = abilityOnly ? [] : extraPatches.filter(([cs, ci]) => cs === s && ci === i);
+          const verdict = !probe.contradicted || !withinStage2() ? null
+            : abilityOnly ? guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'ability', val, others) : probe;
+          if (verdict?.contradicted && (!(own.length || others.length) || verdict.ours)
+            && prove(s, i, field, val, verdict, [...others, ...own], withinStage2).refuted) {
+            count('closed equipment class refuted by simulator');
+            dbg2(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
+            continue;
+          }
         }
         if (complete) {
           dbg2(cls, `swapped log reproduces (${spreadsLeft(pre.focusKn)} spreads, natures ${[...pre.focusKn.natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n]) => n)}${pre.cutShort ? ', nature passes cut short' : ''})`);
@@ -2809,6 +2851,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       if (teamFinal.orders?.length) best.orders = teamFinal.orders;
     }
 
+    refBase.close();
+    if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+      const { counts } = takeCensus();
+      process.stderr.write(`[closed census] ${JSON.stringify(Object.fromEntries(Object.entries(counts).filter(([k]) => !k.endsWith(' events'))))}\n`);
+    }
     // Write refined knowledge and equipment map back onto `best`.
     equipment = new Map();
     for (const p of best.pokemon) {
