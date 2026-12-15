@@ -156,12 +156,19 @@ the whole support keeps and the key's room fits, they become a keyed pair tie: a
 held under `KEYED` in a ties object, so code that copies ties by name drops it and keeps more.
 Scans only those ties need spend work of their own, and stop the ties, not the search.
 
-In closed-sheet player views, after a complete rebuild, each unshown item and ability that bears
-on the replay is played in the rebuild in place of the guess. One that makes a visible line differ
-is ruled out, unless a die, a stat, an unseen move or an HP figure could explain the difference,
-or the line is a choice the replay never showed. Item Clause carries the result to teammates. What
-survives is split into classes of equipment that play alike, each with its own knowledge, clamped
-to the knowledge before the split.
+In closed-sheet player views, after a rebuild (an incomplete one up to the lines it shares with
+the replay), each unshown item and ability that bears on the replay is played in the rebuild in
+place of the guess. One that makes a visible line differ is ruled out, unless a die, a stat, an
+unseen move or an HP figure could explain the difference, or the line is a choice the replay never
+showed. Past HP amounts alone, only a later line its own handler printed counts. After a hidden
+stat was read, only such a line or a refused choice counts, and in a run that also changed another
+value (each of the holder's own abilities is paired with an item, and every combination of the other
+hidden slots that bear is tried) only the candidate's own line or refusal. Item Clause carries the
+result to teammates. What survives is split into classes of equipment that play alike. Every class
+is read cheaply first (prefix evidence, nature passes, whether the swapped log replays). A class
+whose Pokemon hit or was hit then gets a nature pass per live nature that reads every hit as the
+first pass does, within its share of Stage 2B's budget. Rebuilds take what is left. Each class keeps
+its own knowledge, clamped to the knowledge before the split.
 
 Evidence also reads, through the simulator: switch-in stat comparisons, end-of-turn heals that do
 nothing at full HP, a pinch berry's confusion (which settles the nature, unless hidden equipment on
