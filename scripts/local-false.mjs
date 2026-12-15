@@ -27,6 +27,7 @@
  *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
  *   npm run false -- --joint-samples 0:4 --only fuzz:101 --views p2@p1 --out samples.jsonl
  *   npm run false -- --sample-report part-0.jsonl,part-1.jsonl
+ *   npm run false -- --joint-samples 0:4 --mimic-dir <dir> [--only mimic:<id>]   the same on a corpus folder's games
  *
  * A matching replay outside the returned spreads, links, or speed orders is a soundness failure.
  * A pair the link allows and the battle's own dice do not replay may still
@@ -73,6 +74,7 @@ import {
 } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
+import { loadSource } from './lib/replay-source.mjs';
 import {
   CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, choiceVerificationLimit, closedMimicCases, closedOracleCases, oracleCases, ordersAllow,
   replayOracle, summarizeChoiceVerification, summarizeParityVerification,
@@ -98,6 +100,7 @@ const arg = (name, fallback = null) => {
   return i >= 0 ? process.argv[i + 1] : fallback;
 };
 const flag = name => process.argv.includes(`--${name}`);
+const mimicDirs = () => (arg('mimic-dir') ? arg('mimic-dir').split(',').map(dir => path.resolve(dir)) : []);
 
 async function replayInputLog(inputLog) {
   const stream = new BattleStream({ keepAlive: true });
@@ -136,7 +139,9 @@ async function battleOf(id) {
     return { inputLog: played.inputLog, replayed, same };
   }
   if (id.startsWith('mimic:')) {
-    const recipe = mimicRecipe(id);
+    // A game of a corpus folder (`--mimic-dir`), else one of the benchmark's.
+    const file = mimicDirs().map(dir => path.join(dir, `${id.slice('mimic:'.length)}.json`)).find(f => fs.existsSync(f));
+    const recipe = file ? mimicRecipe(id, loadSource(file)) : mimicRecipe(id);
     if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
     const played = await playMimic(recipe);
     const replayed = await replayInputLog(played.inputLog);
@@ -572,7 +577,12 @@ function casesOf(joint = false) {
   const only = arg('only');
   let cases = BATTLES.filter(b => tier === 'full' || (b.quick && (tier === 'quick' || !b.id.includes(':'))));
   if (!['quick', 'recordings', 'full'].includes(tier)) throw new Error('--tier quick|recordings|full');
-  if (only) {
+  if (mimicDirs().length) {
+    // Every game of the folders, or those --only names: a corpus, not the benchmark.
+    const ids = only ? only.split(',') : mimicDirs().flatMap(dir => fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort()
+      .map(f => `mimic:${f.slice(0, -'.json'.length)}`));
+    cases = ids.map(id => ({ id }));
+  } else if (only) {
     const ids = new Set(only.split(','));
     cases = BATTLES.filter(b => ids.has(b.id));
   }
@@ -1022,10 +1032,9 @@ if (flag('sample-report')) {
     if (a === 'move' && expected.split('|')[2] !== actual.split('|')[2]) return 'move order';
     return a;
   };
-  const mimicDirs = arg('mimic-dir');
-  const rows = mimicDirs
+  const rows = mimicDirs().length
     ? closedMimicCases({
-      dirs: mimicDirs.split(',').map(dir => path.resolve(dir)), only: selection('only'), views: selection('views'),
+      dirs: mimicDirs(), only: selection('only'), views: selection('views'),
       turns: Number(arg('turns', '3')), candidateLimit: Number(arg('candidate-limit', 'Infinity')),
     })
     : closedOracleCases({ only: selection('only'), views: selection('views'), audit });
