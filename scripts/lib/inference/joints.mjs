@@ -4035,8 +4035,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
   // whether anything is left. A refuted set is removed by `refute`; a satisfied one is asked
   // again, smaller by what the witness sweep proved (at least the witness's own member); a capped
   // one, which proves nothing, is split in halves, and a single member that stays capped is left
-  // as it is. False when the share or the total ran out, or a refutation's propagation stopped.
-  const closeSet = (pending, open, ask, refute, outOfShare) => {
+  // as it is, and handed to `leftCapped` if given. False when the share or the total ran out, or a
+  // refutation's propagation stopped.
+  const closeSet = (pending, open, ask, refute, outOfShare, leftCapped = null) => {
     const stack = [pending];
     while (stack.length) {
       if (outOfShare() || totalWork.left <= 0) return false;
@@ -4053,6 +4054,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           count('team consistency queries split');
           const [lo, hi] = splitMask(set);
           stack.push(hi, lo);
+        } else if (leftCapped) {
+          leftCapped(set);
         }
       }
     }
@@ -4169,8 +4172,12 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     }
 
     const nextCid = new Int32Array(m);
+    // Classes of each node with a member left capped in round 0: round 1 asks them again wider,
+    // as phases A and B do, where it would otherwise only go on from nextCid.
+    const cappedCids = unkIndices.map(() => new Set());
     for (let round = 0; round < 2 && totalWork.left > 0; round++) {
-      for (const i of unkIndices) {
+      for (let ui = 0; ui < unkIndices.length; ui++) {
+        const i = unkIndices[ui];
         if (totalWork.left <= 0) break;
         const st = covState[i];
         if (!st) continue;
@@ -4179,10 +4186,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         const share = roundShare(round);
         const outOfShare = () => startLeft - totalWork.left >= share;
         const pinC = new Uint32Array(node.Wc);
-        for (; nextCid[i] < node.nC && totalWork.left > 0; nextCid[i]++) {
-          if (outOfShare()) break;
-          const cid = nextCid[i];
-          if (!(rootC[i][cid >>> 5] & (1 << (cid & 31)))) continue;
+        const closeClass = (cid) => {
           const cls = node.classes[cid];
           pinC.fill(0);
           pinC[cid >>> 5] = 1 << (cid & 31);
@@ -4248,7 +4252,23 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
             if (pRes === null) capped = true;
             return pRes === true;
           };
-          if (!closeSet(cls.ownMask.slice(), open, ask, refute, outOfShare) && outOfShare()) break;
+          const leftCapped = round === 0 ? () => cappedCids[ui].add(cid) : null;
+          return closeSet(cls.ownMask.slice(), open, ask, refute, outOfShare, leftCapped);
+        };
+        const resumeAt = nextCid[i];
+        for (; nextCid[i] < node.nC && totalWork.left > 0; nextCid[i]++) {
+          if (outOfShare()) break;
+          const cid = nextCid[i];
+          if (!(rootC[i][cid >>> 5] & (1 << (cid & 31)))) continue;
+          if (!closeClass(cid) && outOfShare()) break;
+        }
+        if (round === 1) {
+          for (const cid of cappedCids[ui]) {
+            if (totalWork.left <= 0) break;
+            if (cid >= resumeAt) continue; // closed again above
+            if (!(rootC[i][cid >>> 5] & (1 << (cid & 31)))) continue;
+            closeClass(cid);
+          }
         }
       }
     }
