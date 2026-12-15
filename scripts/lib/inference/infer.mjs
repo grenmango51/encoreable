@@ -1769,7 +1769,11 @@ function refuteClosedEquipment({
             const active = oList.filter(v => v && effectMatchesLooked(dex, ofield, v, oLook));
             const baseBears = Boolean(oBase && effectMatchesLooked(dex, ofield, oBase, oLook));
             if (!active.length && !baseBears) continue;
-            const bearingVals = [oBase, ...(oList.includes('') ? [''] : []), ...active];
+            // Values with no handler for anything the run looked at all play
+            // alike: one of them stands for the rest, beside the base and
+            // every value that bears.
+            const inert = oList.find(v => v && toID(v) !== toID(oBase) && !effectMatchesLooked(dex, ofield, v, oLook));
+            const bearingVals = [oBase, ...(oList.includes('') ? [''] : []), ...active, ...(inert && baseBears ? [inert] : [])];
             unique = [...new Map(bearingVals.map(v => [toID(v), v])).values()];
           }
           if (unique.length > 1) otherSlots.push({ s: os, i: oi, pid: opid, field: ofield, base: oBase, vals: unique });
