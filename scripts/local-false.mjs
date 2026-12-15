@@ -13,6 +13,9 @@
  *   npm run false -- --oracle            bounded RNG enumeration for regression fixtures
  *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
  *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
+ *   npm run false -- --oracle --sheets closed --mimic-dir <dir>[,<dir>...] [--turns 3] [--candidate-limit <n>] [--node-limit <n>] [--draw-limit 2048]
+ *                                        each view cut to its longest proved prefix; with --node-limit, unproved choices are searched
+ *                                        the same on real games, each played as a mimic battle cut to its first turns
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   ENCOREABLE_VERIFY_ORACLE=1 compares snapshot search with replay from the start.
  *   ENCOREABLE_VERIFY_CHOICES=1 checks each side's accepted choices before Showdown commits the turn.
@@ -21,10 +24,13 @@
  *   Late module loads are named, counted in oracle reports, and make the command exit 1.
  *   npm run false -- --oracle --fuzz 1-300 --turns 1 --shard 0/8 --out <file>
  *                                        enumerate short Reg M-D games from all three views
+ *   npm run false -- --oracle --mimic-dir <dir> [--only mimic:<id>,...] [--turns 1] [--views ...]
+ *                                        the same on a corpus folder's games, played again as mimic battles
  *   Paste emitted entries into module.exports.fuzz in fixtures/false.js and replay with --oracle --only <id>.
  *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
  *   npm run false -- --joint-samples 0:4 --only fuzz:101 --views p2@p1 --out samples.jsonl
  *   npm run false -- --sample-report part-0.jsonl,part-1.jsonl
+ *   npm run false -- --joint-samples 0:4 --mimic-dir <dir> [--only mimic:<id>]   the same on a corpus folder's games
  *
  * A matching replay outside the returned spreads, links, or speed orders is a soundness failure.
  * A pair the link allows and the battle's own dice do not replay may still
@@ -71,8 +77,9 @@ import {
 } from './lib/inference/knowledge.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
+import { loadSource } from './lib/replay-source.mjs';
 import {
-  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, choiceVerificationLimit, closedOracleCases, oracleCases, ordersAllow,
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, choiceVerificationLimit, closedMimicCases, closedOracleCases, oracleCases, ordersAllow,
   replayOracle, summarizeChoiceVerification, summarizeParityVerification,
 } from './lib/false-oracle.mjs';
 
@@ -96,6 +103,7 @@ const arg = (name, fallback = null) => {
   return i >= 0 ? process.argv[i + 1] : fallback;
 };
 const flag = name => process.argv.includes(`--${name}`);
+const mimicDirs = () => (arg('mimic-dir') ? arg('mimic-dir').split(',').map(dir => path.resolve(dir)) : []);
 
 async function replayInputLog(inputLog) {
   const stream = new BattleStream({ keepAlive: true });
@@ -134,7 +142,9 @@ async function battleOf(id) {
     return { inputLog: played.inputLog, replayed, same };
   }
   if (id.startsWith('mimic:')) {
-    const recipe = mimicRecipe(id);
+    // A game of a corpus folder (`--mimic-dir`), else one of the benchmark's.
+    const file = mimicDirs().map(dir => path.join(dir, `${id.slice('mimic:'.length)}.json`)).find(f => fs.existsSync(f));
+    const recipe = file ? mimicRecipe(id, loadSource(file)) : mimicRecipe(id);
     if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
     const played = await playMimic(recipe);
     const replayed = await replayInputLog(played.inputLog);
@@ -570,7 +580,12 @@ function casesOf(joint = false) {
   const only = arg('only');
   let cases = BATTLES.filter(b => tier === 'full' || (b.quick && (tier === 'quick' || !b.id.includes(':'))));
   if (!['quick', 'recordings', 'full'].includes(tier)) throw new Error('--tier quick|recordings|full');
-  if (only) {
+  if (mimicDirs().length) {
+    // Every game of the folders, or those --only names: a corpus, not the benchmark.
+    const ids = only ? only.split(',') : mimicDirs().flatMap(dir => fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort()
+      .map(f => `mimic:${f.slice(0, -'.json'.length)}`));
+    cases = ids.map(id => ({ id }));
+  } else if (only) {
     const ids = new Set(only.split(','));
     cases = BATTLES.filter(b => ids.has(b.id));
   }
@@ -643,6 +658,11 @@ function printFuzzFindings(row) {
 }
 
 async function runOracleFuzz(range, outPath, resume) {
+  // With --mimic-dir, the battles are a corpus folder's games, played again
+  // as mimic battles for --turns turns, numbered by their place in it.
+  const games = mimicDirs().flatMap(dir => fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => path.join(dir, f)))
+    .filter(file => !arg('only') || arg('only').split(',').includes(`mimic:${path.basename(file, '.json')}`));
+  if (mimicDirs().length) range = `0-${games.length - 1}`;
   if (!/^\d+-\d+$/.test(range)) throw new Error('--fuzz needs an inclusive first-last range');
   const [first, last] = range.split('-').map(Number);
   if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first > last) throw new Error('--fuzz needs an inclusive first-last range');
@@ -678,12 +698,18 @@ async function runOracleFuzz(range, outPath, resume) {
   const selectedViews = Object.fromEntries(views.map(view => [view, VIEWS[view]]));
   let teams;
   for (let number = first + i; number <= last; number += n) {
-    const id = `fuzz:${number}`;
+    const game = games[number];
+    const id = game ? `mimic:${path.basename(game, '.json')}` : `fuzz:${number}`;
     let row = done.get(number);
     if (!row) {
       const started = Date.now();
       try {
         const result = await fuzzOracleBattle(id, () => {
+          if (game) {
+            const recipe = mimicRecipe(id, loadSource(game));
+            if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
+            return playMimic({ ...recipe, cap: Math.min(recipe.cap, cap) });
+          }
           teams ||= fuzzTeams().teams;
           return playFuzz(fuzzRecipe(number, teams, cap));
         }, selectedViews);
@@ -731,7 +757,7 @@ const samples = Number(arg('samples', '6'));
 const oracle = flag('oracle');
 const oracleFuzz = flag('fuzz');
 if ((oracleFuzz || flag('turns')) && !oracle) throw new Error('--fuzz and --turns require --oracle');
-if (flag('turns') && !oracleFuzz) throw new Error('--turns requires --fuzz');
+if (flag('turns') && !oracleFuzz && !flag('mimic-dir')) throw new Error('--turns requires --fuzz or --mimic-dir');
 const audit = flag('audit');
 const verifyPruning = flag('verify-pruning');
 if (!oracle && (audit || verifyPruning)) throw new Error('--audit and --verify-pruning require --oracle');
@@ -1020,8 +1046,26 @@ if (flag('sample-report')) {
     if (a === 'move' && expected.split('|')[2] !== actual.split('|')[2]) return 'move order';
     return a;
   };
-  for await (const row of closedOracleCases({ only: selection('only'), views: selection('views'), audit })) {
+  const rows = mimicDirs().length
+    ? closedMimicCases({
+      dirs: mimicDirs(), only: selection('only'), views: selection('views'),
+      turns: Number(arg('turns', '3')), candidateLimit: Number(arg('candidate-limit', 'Infinity')),
+      nodeLimit: Number(arg('node-limit', '0')), drawLimit: Number(arg('draw-limit', '2048')),
+    })
+    : closedOracleCases({ only: selection('only'), views: selection('views'), audit });
+  for await (const row of rows) {
     cases.push(row);
+    if (row.skipped) {
+      console.log(`${row.id} ${row.view}: skipped, no turn proves its choices (${row.skipped})`);
+      save();
+      continue;
+    }
+    if (row.error) {
+      console.error(`${row.id}${row.view ? ` ${row.view}` : ''} ERROR ${row.error}`);
+      process.exitCode = 1;
+      save();
+      continue;
+    }
     printChoiceRequests(`${row.id} ${row.view}`, row.choiceVerification);
     printParityVerification([row.parityVerification], `${row.id} ${row.view}`);
     const { soundnessErrors, falsePositives, unresolved, checked, runs, matched, rejected, seconds, inferenceMs } = row;
@@ -1030,6 +1074,8 @@ if (flag('sample-report')) {
       + `${lateLoadReport([row])}, ${seconds.toFixed(2)} s (inference ${(inferenceMs / 1000).toFixed(2)} s)`);
     if (row.outsideUsageCut.length) console.log(`  outside usage cut: ${row.outsideUsageCut.join(', ')} (truth), ${row.outsideUsageLosses.length} matches dropped`);
     if (!row.complete) console.log(`  inference stopped at ${row.stop}`);
+    if (row.unproved) console.log(`  choices not proved by the log: ${row.unproved}`);
+    if (row.candidateLimit) console.log(`  candidates cut at ${row.candidateLimit}`);
     for (const probe of soundnessErrors) console.error(`  SOUNDNESS FAILURE ${JSON.stringify(probe)}`);
     const counts = new Map();
     for (const probe of falsePositives) {
@@ -1046,17 +1092,18 @@ if (flag('sample-report')) {
     save();
   }
   if (!cases.length) throw new Error('no matching closed oracle fixture views');
-  const total = field => cases.reduce((sum, row) => sum + row[field].length, 0);
-  console.log(`Closed oracle total: ${cases.length} fixture views, ${cases.reduce((sum, row) => sum + row.checked, 0)} teams, `
-    + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved, ${lateLoadReport(cases)}`);
-  printChoiceVerification(cases.map(row => row.choiceVerification));
+  const done = cases.filter(row => !row.error && !row.skipped);
+  const total = field => done.reduce((sum, row) => sum + row[field].length, 0);
+  console.log(`Closed oracle total: ${done.length} fixture views${done.length < cases.length ? ` (${cases.filter(row => row.error).length} errors, ${cases.filter(row => row.skipped).length} skipped)` : ''}, ${done.reduce((sum, row) => sum + row.checked, 0)} teams, `
+    + `${total('soundnessErrors')} soundness failures, ${total('falsePositives')} false positives, ${total('unresolved')} unresolved, ${lateLoadReport(done)}`);
+  printChoiceVerification(done.map(row => row.choiceVerification));
 } else if (oracle) {
   const only = arg('only');
-  if (oracleFuzz) {
-    if (audit || verifyPruning || flag('only')) throw new Error('--fuzz takes a battle range in place of fixture selection');
+  if (oracleFuzz || mimicDirs().length) {
+    if (audit || verifyPruning || (oracleFuzz && flag('only'))) throw new Error('--fuzz takes a battle range in place of fixture selection');
     await runOracleFuzz(arg('fuzz', ''), outPath, resume);
   }
-  if (only) for await (const row of fuzzOracleFixtures(new Set(only.split(',')))) {
+  if (only && !mimicDirs().length) for await (const row of fuzzOracleFixtures(new Set(only.split(',')))) {
     cases.push(row);
     printChoiceRequests(row.id, row.choiceVerification);
     printParityVerification([row.parityVerification], row.id);
@@ -1067,7 +1114,7 @@ if (flag('sample-report')) {
     if (row.error || outcome === 'soundness failure') process.exitCode = 1;
     save();
   }
-  for await (const row of oracleFuzz || simulatorLoadCount() ? [] : oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
+  for await (const row of oracleFuzz || mimicDirs().length || simulatorLoadCount() ? [] : oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
     cases.push(row);
     printChoiceRequests(row.id, row.choiceVerification);
     printParityVerification([row.parityVerification], row.id);
@@ -1110,7 +1157,7 @@ if (flag('sample-report')) {
       || row.cutoffRegression || row.excludedPairRegression || row.excludedSpreadRegression) process.exitCode = 1;
     save();
   }
-  if (!oracleFuzz && !cases.length) throw new Error('no matching oracle fixtures');
+  if (!oracleFuzz && !mimicDirs().length && !cases.length) throw new Error('no matching oracle fixtures');
   printChoiceVerification(cases.map(row => row.choiceVerification));
   const sweeps = cases.map(row => row.audit).filter(Boolean);
   if (sweeps.length) {
