@@ -4211,7 +4211,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   let dryProof = false;
   let checkingHidden = 0;
   const taint = () => {
-    if (dryProof || checkingHidden) throw UNRESOLVED_DRY;
+    if (dryProof || checkingHidden) throw (globalThis.__dryAt = "T4214", UNRESOLVED_DRY);
     hiddenTaint = true;
   };
   const independent = (read, fallback) => {
@@ -4222,7 +4222,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     } catch (error) {
       if (error !== UNRESOLVED_DRY) throw error;
       count('proofs set aside because a dry answer depended on unshown equipment');
-      count(`DIAG dry set aside at ${natureHits ? 'N ' : ''}${String(new Error().stack).split('\n')[3]?.trim().replace(/\(.*:(\d+):\d+\)/, 'L$1')}`);
+      count(`DIAG dry set aside ${natureHits ? 'N ' : ''}${globalThis.__dryAt} ${globalThis.__taintAt || ''}`);
+      globalThis.__taintAt = '';
       return fallback;
     } finally {
       dryProof = false;
@@ -5197,6 +5198,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // the same answer and lines. A stateful effect or an exhausted enumeration
   // leaves the answer unresolved.
   function taintCheck(looked, again, slotsAtStart) {
+    globalThis.__taintAt = String(new Error().stack).split('\n').slice(2, 5).map(x => x.trim().replace(/^at /, '').replace(/\(.*:(\d+):\d+\)/, 'L$1').replace(/file:.*:(\d+):\d+/, 'L$1')).join('<');
     if (hiddenSafe || !looked.size) return;
     // Asked again under every assignment of those that bear on it, the
     // lookups of each rerun added in: an alternative that takes another way
@@ -7276,7 +7278,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       undo.push(override(battle.prng, 'random', function (from, to) {
         if (!rolling) return random.call(this, from, to);
         const die = expectedDice[draw++];
-        if (!die || die.from !== (from ?? -1) || die.to !== (to ?? -1)) throw UNRESOLVED_DRY;
+        if (!die || die.from !== (from ?? -1) || die.to !== (to ?? -1)) throw (globalThis.__dryAt = "T7279", UNRESOLVED_DRY);
         return die.value;
       }));
       // A prefix that reads a stat may have been prepared differently for
@@ -7288,7 +7290,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         for (const method of rec?.kn.known ? [] : ['calculateStat', 'getStat']) {
           const fn = p[method];
           undo.push(override(p, method, function (...args) {
-            if (reading === 'preparation' || reading === 'Damage' || (calculating && p !== source && p !== target)) throw UNRESOLVED_DRY;
+            if (reading === 'preparation' || reading === 'Damage' || (calculating && p !== source && p !== target)) throw (globalThis.__dryAt = "T7291", UNRESOLVED_DRY);
             return fn.apply(this, args);
           }));
         }
@@ -7305,12 +7307,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 // This read is the core hit loop's test for a living target.
                 const frames = new Error().stack?.split('\n');
                 if (reading !== 'preparation' || key !== 'hp'
-                  || !frames?.[3]?.includes('Array.every') || !frames[4]?.includes('hitStepMoveHitLoop')) throw UNRESOLVED_DRY;
+                  || !frames?.[3]?.includes('Array.every') || !frames[4]?.includes('hitStepMoveHitLoop')) throw (globalThis.__dryAt = "T7308", UNRESOLVED_DRY);
               }
               return value;
             },
             set(v) {
-              if (reading === 'preparation' && !ownReads && v !== value) throw UNRESOLVED_DRY;
+              if (reading === 'preparation' && !ownReads && v !== value) throw (globalThis.__dryAt = "T7313", UNRESOLVED_DRY);
               value = v;
             },
           });
@@ -7320,7 +7322,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const getDamage = actions.getDamage;
       undo.push(override(actions, 'getDamage', function (s, t, move, suppress) {
         if (!rolling) return getDamage.call(this, s, t, move, suppress);
-        if (branch || s !== source || t !== target || move.id !== original.clone.id) throw UNRESOLVED_DRY;
+        if (branch || s !== source || t !== target || move.id !== original.clone.id) throw (globalThis.__dryAt = "T7323", UNRESOLVED_DRY);
         reading = null;
         const clone = cloneMove(move);
         const items = snapItems([s, t]);
@@ -7331,7 +7333,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const draws = expectedDice.slice(from, draw);
         if (typeof raw !== 'number' || crit !== original.crit
           || draws.filter(d => d.chance).length > 1
-          || draws.some(d => d.chance ? d.chanceNum !== 1 : d.from !== ROLLS || d.to !== -1)) throw UNRESOLVED_DRY;
+          || draws.some(d => d.chance ? d.chanceNum !== 1 : d.from !== ROLLS || d.to !== -1)) throw (globalThis.__dryAt = "T7334", UNRESOLVED_DRY);
         branch = { clone, items, hpBefore, raw, crit, draws, move };
         return raw;
       }));
@@ -7340,7 +7342,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!rolling) return spreadDamage.call(this, amounts, targets, s, effect, ...rest);
         if (!branch || s !== source || targets?.filter(Boolean).length !== 1 || !targets.includes(target)
           || amounts[targets.indexOf(target)] !== branch.raw || draw !== expectedDice.length
-          || (!assign.length && !sameLines(shownLines(battle.log.slice(prep.logAt)), realLines))) throw UNRESOLVED_DRY;
+          || (!assign.length && !sameLines(shownLines(battle.log.slice(prep.logAt)), realLines))) throw (globalThis.__dryAt = "T7343", UNRESOLVED_DRY);
         rolling = false;
         const handlers = battle.findEventHandlers(target, 'Damage', source);
         const hasEvent = !!handlers.length || effect.onDamage !== undefined;
@@ -7356,8 +7358,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           altCtx.preparedEvent = (M, h, x) => {
             const key = `${M}|${h}|${x}`;
             if (!events.has(key)) {
-              if (events.size >= 8192) throw UNRESOLVED_DRY;
-              const noDice = override(battle.prng, 'random', () => { throw UNRESOLVED_DRY; });
+              if (events.size >= 8192) throw (globalThis.__dryAt = "T7359", UNRESOLVED_DRY);
+              const noDice = override(battle.prng, 'random', () => { throw (globalThis.__dryAt = "T7360", UNRESOLVED_DRY); });
               try {
                 events.set(key, [damageEventShared(prepared, altCtx, T, M, h, x, false)]);
               } finally {
@@ -7373,17 +7375,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           result = true;
           throw end;
         }
-        if (!hasEvent && shown?.length) throw UNRESOLVED_DRY;
+        if (!hasEvent && shown?.length) throw (globalThis.__dryAt = "T7376", UNRESOLVED_DRY);
         const hit = analyseHit(source, target, branch.move, branch.clone, branch.crit, branch.raw,
           branch.items, original.getDamage, branch.draws, branch.hpBefore, false, prepared);
-        if (!hit.supported || hit.backSets) throw UNRESOLVED_DRY;
+        if (!hit.supported || hit.backSets) throw (globalThis.__dryAt = "T7379", UNRESOLVED_DRY);
         result = { hit, change: moveChange(T, hit, branch.raw, altCtx) };
         throw end;
       }));
       try {
         count('hidden move preparation replays');
         prep.run();
-        throw UNRESOLVED_DRY;
+        throw (globalThis.__dryAt = "T7386", UNRESOLVED_DRY);
       } catch (error) {
         if (error !== end) throw error;
         return result;
