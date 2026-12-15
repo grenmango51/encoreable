@@ -743,7 +743,7 @@ const samples = Number(arg('samples', '6'));
 const oracle = flag('oracle');
 const oracleFuzz = flag('fuzz');
 if ((oracleFuzz || flag('turns')) && !oracle) throw new Error('--fuzz and --turns require --oracle');
-if (flag('turns') && !oracleFuzz) throw new Error('--turns requires --fuzz');
+if (flag('turns') && !oracleFuzz && !(flag('sheets') && flag('mimic-dir'))) throw new Error('--turns requires --fuzz or --sheets closed --mimic-dir');
 const audit = flag('audit');
 const verifyPruning = flag('verify-pruning');
 if (!oracle && (audit || verifyPruning)) throw new Error('--audit and --verify-pruning require --oracle');
