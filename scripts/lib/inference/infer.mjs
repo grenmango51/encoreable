@@ -1941,20 +1941,14 @@ function refuteClosedEquipment({
       || [...r.xReadHp].some(wasDamaged);
     const withinBudget = () => Date.now() < deadline && (eventsNow() - startEv) < eventCap && (eventsNow() - slotEvStart) < slotCap;
 
-    // Whether the rebuild's own value did anything. When it did, a value
-    // that does nothing and reads nothing plays as every other such value,
-    // though not as the rebuild's: they make one class of their own.
-    let baseBears = true;
+    // Whether the rebuild's own value did anything: one that did nothing
+    // plays as every other value that does nothing.
     if (baseVal) {
       if (!effectMatchesLooked(dex, field, baseVal, looked)) {
         inertSet.add(toID(baseVal));
-        baseBears = false;
       } else if (withinBudget()) {
         const rb = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, baseVal);
-        if (!valBears(rb) && rb.divIdx >= base.visLines.length) {
-          inertSet.add(toID(baseVal));
-          baseBears = false;
-        }
+        if (!valBears(rb) && rb.divIdx >= base.visLines.length) inertSet.add(toID(baseVal));
       }
     }
 
@@ -1993,9 +1987,11 @@ function refuteClosedEquipment({
         if (!withinBudget()) { outcomes.push({ abil, refuted: false, why: 'budget' }); bearsAny = true; continue; }
         outcomes.push({ abil, ...tryPair(abil) });
       }
-      if (val && !bearsAny && (r0.divIdx >= base.visLines.length || baseBears)) {
+      // A run that stopped early proves nothing of what the value would do
+      // after: it does nothing only if its run reached the replay's end.
+      if (val && !bearsAny && r0.divIdx >= base.visLines.length) {
         inertSet.add(toID(val));
-        debug(pid, field, val, `plays as inert (divIdx ${r0.divIdx} of ${base.visLines.length}, base bears ${baseBears}, acted ${r0.effectActed})`);
+        debug(pid, field, val, `plays as inert (acted ${r0.effectActed})`);
       }
       const refutedOutcomes = outcomes.filter(o => o.refuted);
       if (refutedOutcomes.length === outcomes.length) {
