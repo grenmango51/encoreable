@@ -1913,7 +1913,7 @@ function refuteClosedEquipment({
       // and Item Clause passed. A team that breaks it is no assignment when
       // its fixed items alone break it (the candidate, values that bear,
       // slots with one value left); a value standing for quiet ones may break
-      // it while another of them would not, and that one is never played.
+      // it while another of them would not, and then that one is played.
       const played = teams.map(team => team.map(set => ({ ...set })));
       for (const [sl, v] of combo) played[sl.s][sl.i][sl.field] = v;
       for (const { s: os, i: oi } of fielded) {
@@ -1924,19 +1924,45 @@ function refuteClosedEquipment({
           }
         }
       }
+      const completion = [];
       if (itemClause && itemClauseProblems(formatid, played[s])?.length) {
-        const fixed = [
-          ...(field === 'item' ? [played[s][i]] : []),
-          ...combo.filter(([sl, v]) => sl.s === s && sl.field === 'item' && v && sl.bearing.has(toID(v))).map(([sl]) => played[s][sl.i]),
+        const fixedIdx = new Set([
+          ...(field === 'item' ? [i] : []),
+          ...combo.filter(([sl, v]) => sl.s === s && sl.field === 'item' && v && sl.bearing.has(toID(v))).map(([sl]) => sl.i),
           ...fielded.filter(({ s: os, i: oi }) => os === s && !(oi === i && field === 'item') && listOf(os, oi, 'item')?.length === 1)
-            .map(({ i: oi }) => played[s][oi]),
-        ];
-        if (!itemClauseProblems(formatid, [...new Set(fixed)])?.length) {
-          return { refuted: false, why: `item clause with a quiet stand-in: ${JSON.stringify(combo.map(([sl, v]) => [sl.pid, sl.field, v]))}` };
+            .map(({ i: oi }) => oi),
+        ]);
+        const fixed = [...fixedIdx].map(oi => played[s][oi]);
+        if (itemClauseProblems(formatid, fixed)?.length) continue;
+        // The fixed items pass: a quiet stand-in breaks it. Another value on
+        // that slot's list that bears on nothing the run looked at stands in
+        // instead, and the team it makes is played; with none, nothing is proved.
+        const holders = [...fixed];
+        for (let oi = 0; oi < played[s].length; oi++) {
+          if (fixedIdx.has(oi)) continue;
+          const set = played[s][oi];
+          if (!itemClauseProblems(formatid, [...holders, set])?.length) { holders.push(set); continue; }
+          const oLook = r0.otherLooked.get(`p${s + 1}:${oi}`);
+          const sl = combo.find(([c]) => c.s === s && c.i === oi && c.field === 'item')?.[0];
+          const swap = (listOf(s, oi, 'item') || [])
+            .filter(v => toID(v) !== toID(set.item || '') && !(v && (sl?.bearing.has(toID(v)) || effectMatchesLooked(dex, 'item', v, oLook))))
+            .find(v => !itemClauseProblems(formatid, [...holders, { ...set, item: v }])?.length);
+          if (swap === undefined) {
+            return { refuted: false, why: `item clause with a quiet stand-in, none legal: ${JSON.stringify(combo.map(([c, v]) => [c.pid, c.field, v]))}` };
+          }
+          played[s][oi] = { ...set, item: swap };
+          holders.push(played[s][oi]);
+          completion.push([s, oi, { item: swap }]);
         }
-        continue;
+        if (itemClauseProblems(formatid, played[s])?.length) {
+          return { refuted: false, why: `item clause with a quiet stand-in: ${JSON.stringify(combo.map(([c, v]) => [c.pid, c.field, v]))}` };
+        }
       }
-      const patches = combo.filter(([sl, v]) => toID(v) !== toID(sl.base)).map(([sl, v]) => [sl.s, sl.i, { [sl.field]: v }]);
+      const patches = [
+        ...combo.filter(([sl, v]) => toID(v) !== toID(sl.base) && !completion.some(([cs, ci]) => cs === sl.s && ci === sl.i && sl.field === 'item'))
+          .map(([sl, v]) => [sl.s, sl.i, { [sl.field]: v }]),
+        ...completion,
+      ];
       if (!patches.length) continue;
       // Only the candidate's handlers are guarded: another value's line could
       // hang on a spread or a die, so only the candidate's line counts here.
