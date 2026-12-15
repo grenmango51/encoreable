@@ -4483,6 +4483,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const ownValue = dep => fullEvs(dep.owner.pokemon.set.evs)[dep.stat];
   const ownAt = dep => (dep.own !== undefined ? dep.own : dep.deps ? dep.at(ownValue(dep.deps[0]), ownValue(dep.deps[1])) : dep.at(ownValue(dep)));
   const damageStats = new Map();
+  // A nature subpass names the Pokemon whose nature it fixed: it reads across
+  // the others' natures only the hits that read a stat of that one, since no
+  // other hit can narrow it.
+  const natureFocus = typeof natureHits === 'string' ? natureHits : null;
   function damageDep(rec, stat) {
     const dep = depOf(rec, stat);
     if (dep || !natureHits || rec.unmapped.has(stat) || (!FLAT.includes(stat) && !KEY_DIM[stat])) return dep;
@@ -5818,7 +5822,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hiddenSafe++;
     let shape;
     try {
-    shape = memo(`hit|${ord}${passKey}${natureHits ? '|nature' : ''}`, () => {
+    shape = memo(`hit|${ord}${passKey}${natureHits ? `|nature${natureFocus ? `:${natureFocus}` : ''}` : ''}`, () => {
       // Which stats and HP stages the calculation reads, observed rather than
       // assumed: Body Press, Foul Play and Psyshock read something else, and
       // Wonder Room swaps.
@@ -6002,7 +6006,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         && !clone.basePowerCallback && !statIn(['pre', 'bp', 'atk', 'def', 'mod', 'other'])
         && readList.every(r => r.ds.length === 1)) {
         const open = readList.flatMap(r => r.ds.filter(d => d.variants));
-        natureUnion = open.length > 0 && new Set(open.map(d => d.owner)).size === open.length;
+        natureUnion = open.length > 0 && new Set(open.map(d => d.owner)).size === open.length
+          && (!natureFocus || [...vars.values()].some(x => x.owner === natureFocus));
         if (!natureUnion) count(`DIAG nature refused: ${open.length ? 'two stats of one owner' : 'no open'}`);
       }
       if (natureHits && unresolvedNature.size && !natureUnion) {
@@ -6159,7 +6164,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         .some(id => bearing(slot, id, readied, true)));
       if (preparedBy) {
         hit.supported = false;
-        if (natureHits && !blockedBySub && prepLooked?.start && prepLooked.hits === 1) {
+        if (natureHits && (!natureFocus || S.id === natureFocus || T.id === natureFocus) && !blockedBySub && prepLooked?.start && prepLooked.hits === 1) {
           hit.preparation = prepLooked;
           return hit;
         }
