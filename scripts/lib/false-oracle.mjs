@@ -93,7 +93,22 @@ function visibleChoices(battle, choices, id) {
       if (match[2] && (!target || target.fainted)) fail('unavailable target');
       // A Mega Evolution, chosen or not, shows at the start of the turn.
       const megaShown = !!activeRequest?.active?.[slot]?.canMegaEvo;
-      return [{ actor: pokemon.toString(), move: move.id, target: target?.getSlot(), ...(megaShown ? { mega: !!match[3] } : {}) }];
+      // Every other selection the request offered this slot, with the same
+      // Mega Evolution: what it could have chosen if its move never shows.
+      const alternatives = offered.flatMap(({ disabled, target: kind }, i) => {
+        if (disabled) return [];
+        const locs = battle.actions.targetTypeChoices(kind)
+          ? [...active.keys()].flatMap(n => [n + 1, -(n + 1)]).filter(loc => {
+            const at = pokemon.getAtLoc(loc);
+            return at && !at.fainted && battle.validTargetLoc(loc, pokemon, kind);
+          })
+          : [null];
+        return locs.map(loc => `move ${i + 1}${loc === null ? '' : ` ${loc}`}${match[3] || ''}`);
+      });
+      return [{
+        actor: pokemon.toString(), move: move.id, target: target?.getSlot(), ...(megaShown ? { mega: !!match[3] } : {}),
+        side, slot, recorded: parts[slot], alternatives,
+      }];
     });
   });
 }
@@ -118,12 +133,18 @@ function guardChoiceEvents(battle, id) {
   };
 }
 
-function checkVisibleMoves(lines, expected, id, turn) {
+function checkVisibleMoves(lines, expected, id, turn, loose = false) {
   // A target is compared by its slot: a switch before the move puts another
   // Pokémon there, and with no faint, swap or drag before the last move no
   // other slot's choice can land on it.
   const moves = lines.filter(line => line.startsWith('|move|')).map(line => line.split('|'));
-  const acting = expected.filter(entry => entry.move);
+  // With `loose`, an actor the turn shows only as unable to move (a flinch,
+  // full paralysis, sleep) is returned instead: its selection is unproved,
+  // and the caller tries every one its request offered.
+  const unseen = loose ? expected.filter(entry => entry.move
+    && !moves.some(parts => parts[2] === entry.actor)
+    && lines.some(line => line.startsWith(`|cant|${entry.actor}|`))) : [];
+  const acting = expected.filter(entry => entry.move && !unseen.includes(entry));
   const allVisible = moves.length === acting.length && acting.every(({ actor, move, target, mega }) => {
     const matching = moves.filter(parts => parts[2] === actor);
     if (matching.length !== 1) return false;
@@ -143,6 +164,7 @@ function checkVisibleMoves(lines, expected, id, turn) {
       return parts && acting.some(({ actor, target }) => actor === parts[2] && target);
     }));
   if (!allVisible || !switched || changedMons) throw new AmbiguousChoices(`${id}: turn ${turn} does not prove every actor's move and target`);
+  return unseen;
 }
 
 function visibleReplacements(battle, choices, id) {
@@ -242,7 +264,7 @@ function teamPreviewSnapshot(fixture, packedTeams) {
   }
 }
 
-function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardChoices = proveChoices, snapshot, recordMismatch, checkChoices } = {}) {
+function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardChoices = proveChoices, snapshot, recordMismatch, checkChoices, loose } = {}) {
   const { turns, channel, id } = fixture;
   const battle = createBattle(fixture, packedTeams, { setupPrng, proveChoices: guardChoices, snapshot });
   const check = () => { if (observed) checkPrefix(battle, observed, channel, recordMismatch); };
@@ -253,10 +275,13 @@ function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardCh
     let pending = null;
     const settle = () => {
       if (!pending) return;
-      checkVisibleMoves(channelLines(battle.log.slice(pending.at), channel), pending.expected, id, pending.turn);
+      const unseen = checkVisibleMoves(channelLines(battle.log.slice(pending.at), channel), pending.expected, id, pending.turn, !!loose);
+      for (const { side, slot, recorded, alternatives } of unseen) {
+        loose.push({ window: pending.window, turn: pending.turn, side, slot, recorded, alternatives });
+      }
       pending = null;
     };
-    for (const choices of startTurns) {
+    for (const [k, choices] of startTurns.entries()) {
       if (pending && battle.turn !== pending.turn) settle();
       checkChoices?.(battle, choices);
       const turn = battle.turn;
@@ -287,7 +312,7 @@ function play(fixture, packedTeams, { setupPrng, observed, proveChoices, guardCh
           }
         } else {
           settle();
-          pending = { expected, at, turn };
+          pending = { expected, at, turn, window: snapshot ? k : k - 1 };
         }
       }
       check();
@@ -2019,9 +2044,9 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
   check?.(observed);
   const choiceVerification = verifyFixtureChoices(battle, packed, observed);
   if (observed.some(line => line.startsWith('|showteam|'))) throw new Error(`${id}: fixture published a team sheet`);
-  const choices = {};
+  const choices = { loose: [] };
   try {
-    play(battle, packed, { proveChoices: true });
+    play(battle, packed, { proveChoices: true, loose: choices.loose });
   } catch (error) {
     if (!(error instanceof AmbiguousChoices)) throw error;
     choices.unproved = error.message;
@@ -2048,6 +2073,9 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
     usageMonth: usage?.month ?? null, usageFormat: usage?.format ?? null, usageFormatFallback: usage?.formatFallback ?? false,
     outsideUsageCut: outsideOf(teams[unknown]), outsideUsageLosses: [],
     ...(choices.unproved ? { unproved: choices.unproved } : {}),
+    ...(choices.loose.length ? { looseChoices: choices.loose.map(({ turn, side, slot, alternatives }) => (
+      { turn, side, slot, alternatives: alternatives.length }
+    )) } : {}),
     turns: battle.turns.length,
   };
   const seen = new Set();
@@ -2081,6 +2109,9 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
         ...(search.divergence ? { divergence: search.divergence } : {}),
       };
     }
+    if (!choices.unproved && choices.loose.length && verdict.oracle === 'excluded') {
+      verdict = looseChoiceVerdict(battle, candidate, observed, choices, verdict);
+    }
     if (!pid && verdict.oracle !== 'matched') result.plantedRegression = true;
     const missing = closedMembership(changed, unknown, read, inf, observed, joints, dex, usage);
     const probe = { field, pid, patch, ...verdict, ...(missing.length ? { missing } : {}) };
@@ -2104,6 +2135,41 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
   }
   return { ...result, ...simulatorLoadReport(), seconds: (Date.now() - started) / 1000,
     parityVerification: summarizeParityVerification(played.map(({ probe }) => probe.parityVerification)) };
+}
+
+// An exclusion under the recorded selections of actors whose moves never
+// showed holds only if every selection their requests offered also excludes
+// the candidate. A divergence before the first such turn begins is settled
+// before any of them chose.
+const looseChoiceLimit = 256;
+function looseChoiceVerdict(battle, candidate, observed, choices, verdict) {
+  const { loose } = choices;
+  const begins = observed.indexOf(`|turn|${Math.min(...loose.map(({ turn }) => turn))}`);
+  if (begins >= 0 && verdict.divergence && verdict.divergence.index < begins) return verdict;
+  let combos = [[]];
+  for (const { alternatives } of loose) {
+    combos = combos.flatMap(combo => alternatives.map(choice => [...combo, choice]));
+    if (combos.length > looseChoiceLimit) return { ...verdict, oracle: 'unresolved', reason: 'loose choice limit' };
+  }
+  let { runs } = verdict;
+  let unresolved = null;
+  for (const combo of combos) {
+    if (combo.every((choice, i) => choice === loose[i].recorded)) continue;
+    const turns = battle.turns.map(window => window.slice());
+    for (const [i, choice] of combo.entries()) {
+      const { window, side, slot } = loose[i];
+      const parts = turns[window][side].split(',').map(part => part.trim());
+      parts[slot] = choice;
+      turns[window][side] = parts.join(', ');
+    }
+    const alternative = classify({ ...battle, turns }, candidate, observed, true, choices);
+    runs += alternative.runs;
+    if (alternative.oracle === 'matched') return { ...verdict, oracle: 'matched', runs, looseChoice: combo };
+    if (alternative.oracle === 'unresolved') unresolved ??= alternative.reason || 'unresolved';
+  }
+  return unresolved
+    ? { ...verdict, oracle: 'unresolved', runs, reason: `loose choice: ${unresolved}` }
+    : { ...verdict, runs, looseChoices: combos.length };
 }
 
 /**
@@ -2143,7 +2209,7 @@ export async function* closedMimicCases({ dirs, only, views, turns = 3, candidat
       let unproved = null;
       for (; cut > 0; cut--) {
         try {
-          play({ ...original, turns: prefixes.slice(0, cut).flat(), channel }, packed, { proveChoices: true });
+          play({ ...original, turns: prefixes.slice(0, cut).flat(), channel }, packed, { proveChoices: true, loose: [] });
           break;
         } catch (error) {
           if (!(error instanceof AmbiguousChoices)) throw error;
