@@ -2598,14 +2598,21 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
     stage2EventDeadline = eventsNow() + stage2bEventCap;
 
-    const prunedHiddenOf = (teams, excludePid = null) => {
+    // With `holdsOne`, the excluded Pokemon is a class of one item: Item
+    // Clause keeps that item off its teammates, so their hidden lists drop it.
+    const prunedHiddenOf = (teams, excludePid = null, holdsOne = false) => {
       const out = {};
+      const [hs, hi] = excludePid ? [Number(excludePid[1]) - 1, Number(excludePid.split(':')[1])] : [-1, -1];
+      const holder = holdsOne && teams[hs]?.[hi]?.item ? teams[hs][hi] : null;
       for (const [s, team] of teams.entries()) {
         if (known?.[s]) continue;
         for (const [i, set] of team.entries()) {
           const pid = `p${s + 1}:${i}`;
           if (pid === excludePid) continue;
-          const items = survivingItems.get(pid);
+          const listed = survivingItems.get(pid);
+          const items = holder && s === hs && listed
+            ? listed.filter(it => !it || !itemClauseProblems(formatid, [holder, { ...set, item: it }])?.length)
+            : listed;
           const abilities = survivingAbilities.get(pid);
           const itemList = items && items.length > 1 ? items
             : (items && items.length === 1 && toID(items[0]) !== toID(set?.item) ? [items[0], set?.item || ''] : null);
@@ -2750,7 +2757,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (rawClasses.length === 1 && withinStage2()) {
           const only = rawClasses[0];
           const candSets = withItemClause(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item: only.repItem, ability: only.repAbil } : {})), s, i);
-          const classHidden = prunedHiddenOf(candSets, pid);
+          const classHidden = prunedHiddenOf(candSets, pid, only.items.length === 1);
           const patches = diffPatches(candSets);
           const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
           const beforeSp = spreadsLeft(prunedBaseKn.get(pid));
@@ -2794,7 +2801,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           continue;
         }
         const candSets = withItemClause(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item: cls.repItem, ability: cls.repAbil } : {})), s, i);
-        const classHidden = prunedHiddenOf(candSets, pid);
+        const classHidden = prunedHiddenOf(candSets, pid, cls.items.length === 1);
         const patches = diffPatches(candSets);
         const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
 
