@@ -2597,7 +2597,7 @@ export function projectSharedAttacks(knowledge, joints, orders) {
 
 // ------------------------------------------------------------ exact team consistency
 
-const MAX_TEAM_WORK = 40_000_000;
+const MAX_TEAM_WORK = 80_000_000;
 const MAX_TEAM_QUERY_WORK = 2_000_000;
 // Tuples and classes each hold a mask over the Pokemon's key groups. Past the first counts, what
 // bounds them is the words those masks take; the work budget bounds the time.
@@ -3846,6 +3846,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     totalWork.left -= cost;
   };
 
+  let lastWitness = null;
   const branchCost = 8 + nodes.reduce((sum, n) => sum + n.Wc + n.Wg, 0);
   // Recursive MRV search with bitset forward-checking and coverage-guided value ordering!
   let querySeq = 0;
@@ -3927,6 +3928,12 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       if (shift) secondPass.push(...secondPass.splice(0, shift));
     }
     const order = firstPass.length ? firstPass.concat(secondPass) : secondPass;
+    // Away from the pinned Pokemon, try first the class the last witness gave it: the rest of a
+    // team that worked is the likeliest to work again.
+    if (lastWitness && pick !== targetNode) {
+      const at = order.indexOf(lastWitness[pick]);
+      if (at > 0) order.unshift(order.splice(at, 1)[0]);
+    }
     for (let oi = 0; oi < order.length; oi++) {
       // A branch copies every node's live masks.
       if ((budget.left -= branchCost) < 0) return TEAM_CAPPED;
@@ -3974,6 +3981,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     if (ans === TEAM_UNSAT) { count('team consistency queries refuted'); return TEAM_UNSAT; }
     count('team consistency queries satisfied');
     sweepWitness(ans);
+    lastWitness = ans;
     return TEAM_SAT;
   };
 
