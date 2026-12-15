@@ -7376,9 +7376,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hiddenSafe++;
     try {
       const alternatives = hiddenAlternatives(null, prep.slots, assign => replay(assign, false, 1), true);
-      // Each assignment is one replay of the move's preparation; the rows
-      // they read are held to the per-hit budget in `analyseHit`.
-      if (alternatives === false || alternatives?.length > 32) return null;
+      if (alternatives === false || alternatives?.length > 8) return null;
       const assignments = alternatives || [[]];
       const branches = assignments.map(assign => replay(assign, true, assignments.length));
       if (verifyHidden()) {
