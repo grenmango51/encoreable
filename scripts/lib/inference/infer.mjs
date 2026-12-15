@@ -2154,6 +2154,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const reshapedAbilsBySlot = new Map();
     const reshapedItemsBySlot = new Map();
     const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.hpReach);
+    // Whether a probe's log differs from the last rebuild's by the line that
+    // rebuild stopped at: a change that leaves every line through it as it was
+    // bore on nothing the evidence read there.
+    const bears = pr => pr.reach.turn !== baseReach.turn || pr.reach.index !== baseReach.index
+      || pr.reach.actual !== baseReach.actual;
+    const ranked = pr => ({ reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr) });
     // A change that acted and first missed only the amount a line shows (a
     // faint included), or the order two Pokemon moved in, may need another
     // spread, which the probe holds fixed.
@@ -2180,7 +2186,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
         if (promising(pr)) {
           actA.push(a);
-          candidates.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
+          candidates.push({ ...ranked(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         } else if (reshapes(pr)) {
           reshA.push(a);
           reshaped.push({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
@@ -2188,7 +2194,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         for (const q of pr.allyQueries) {
           const match = searchAbilities(s, q.allyIndex).find(x => toID(x) === q.abilityId);
           if (match && toID(match) !== toID(bestSets[s][q.allyIndex].ability)) {
-            coupled.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (
+            coupled.push({ ...ranked(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (
               cs === s && ci === i ? { ability: a } : cs === s && ci === q.allyIndex ? { ability: match } : {}
             )) });
           }
@@ -2228,7 +2234,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (promising(pr)) {
           const same = `${pr.actedOn}\n${pr.log}`;
           if (!alike.has(same)) alike.set(same, []);
-          alike.get(same).push({ item, weight, reach: pr.reach });
+          alike.get(same).push({ item, weight, ...ranked(pr) });
         } else if (reshapes(pr) || unjudged(pr) || (pr.acted && !pr.impossible && await pr.shifted())) {
           reshI.push(item);
           const same = `${pr.actedOn}\n${pr.log}`;
@@ -2248,7 +2254,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const group of alike.values()) {
         const [first, ...rest] = group.sort((a, b) => b.weight - a.weight);
         actI.push(first.item);
-        candidates.push({ reach: first.reach, cand: itemGuess(s, i, { item: first.item }) });
+        candidates.push({ reach: first.reach, hpReach: first.hpReach, bears: first.bears, cand: itemGuess(s, i, { item: first.item }) });
         for (const { item, weight } of rest) {
           reshI.push(item);
           reshaped.push({ weight, echo: true, cand: itemGuess(s, i, { item }) });
@@ -2263,7 +2269,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const actI = activeItemsBySlot.get(key) || [];
       for (const a of actA) {
         for (const item of actI) {
-          candidates.push({ reach: baseReach, cand: itemGuess(s, i, { ability: a, item }) });
+          candidates.push({ reach: baseReach, hpReach: baseReach, bears: false, cand: itemGuess(s, i, { ability: a, item }) });
         }
       }
       // An ability and an item that each moved the replay along, one of them
@@ -2279,7 +2285,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         reshaped.push({ weight, cand: itemGuess(s, i, { ability: a, item }) });
       }
     }
-    candidates.sort((x, y) => (reachedFurther(x.reach, y.reach) ? -1 : reachedFurther(y.reach, x.reach) ? 1 : 0));
+    // The probe holds the spreads fixed, so how far it reads past lines that
+    // differ only in HP is what ranks a change, not the first such line: the
+    // real Assault Vest first missed an HP figure two turns before the stop,
+    // while a Life Orb got one line further and stopped on its own recoil.
+    // Among those that read as far, a change that bore on the lines through
+    // the stop goes first.
+    const further = (x, y) => (reachedFurther(x, y) ? -1 : reachedFurther(y, x) ? 1 : 0);
+    candidates.sort((x, y) => further(x.hpReach, y.hpReach) || Number(y.bears) - Number(x.bears) || further(x.reach, y.reach));
     let nextBest = null;
     let nextSets = null;
     const consider = async (guess) => {
