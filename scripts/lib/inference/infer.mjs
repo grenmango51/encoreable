@@ -1934,7 +1934,10 @@ function refuteClosedEquipment({
         if (!withinBudget()) { outcomes.push({ abil, refuted: false, why: 'budget' }); bearsAny = true; continue; }
         outcomes.push({ abil, ...tryPair(abil) });
       }
-      if (val && !bearsAny && (r0.divIdx >= base.visLines.length || baseBears)) inertSet.add(toID(val));
+      if (val && !bearsAny && (r0.divIdx >= base.visLines.length || baseBears)) {
+        inertSet.add(toID(val));
+        debug(pid, field, val, `plays as inert (divIdx ${r0.divIdx} of ${base.visLines.length}, base bears ${baseBears}, acted ${r0.effectActed})`);
+      }
       const refutedOutcomes = outcomes.filter(o => o.refuted);
       if (refutedOutcomes.length === outcomes.length) {
         debug(pid, field, val, `refuted (${r0.kind ?? 'by pairs'} ${JSON.stringify(r0.expected)} -> ${JSON.stringify(r0.actual)}${field === 'item' ? `, with ${ownAbilities.length} abilities` : ''})`);
