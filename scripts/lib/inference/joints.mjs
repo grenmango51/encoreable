@@ -2599,8 +2599,14 @@ export function projectSharedAttacks(knowledge, joints, orders) {
 
 const MAX_TEAM_WORK = 40_000_000;
 const MAX_TEAM_QUERY_WORK = 2_000_000;
+// Tuples and classes each hold a mask over the Pokemon's key groups. Past the first counts, what
+// bounds them is the words those masks take; the work budget bounds the time.
 const MAX_TEAM_TUPLES = 65_536;
 const MAX_TEAM_CLASSES = 8_192;
+const MAX_TEAM_TUPLES_HELD = 1_048_576;
+const MAX_TEAM_TUPLE_WORDS = 16_777_216;
+const MAX_TEAM_CLASSES_HELD = 131_072;
+const MAX_TEAM_CLASS_WORDS = 2_097_152;
 const TEAM_SAT = 1;
 const TEAM_UNSAT = 0;
 const TEAM_CAPPED = -1;
@@ -3061,9 +3067,17 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       }
     }
 
-    if (groupsByKeyVals.size * aliveFlatTuples.length > opts.maxTuples) {
+    const tupleCount = groupsByKeyVals.size * aliveFlatTuples.length;
+    if (tupleCount > opts.maxTuples && (tupleCount > MAX_TEAM_TUPLES_HELD || tupleCount * Wg > MAX_TEAM_TUPLE_WORDS)) {
       return capComponent('tuples');
     }
+    // Building the tuples must leave most of the budget to solve with.
+    let setupCost = 0;
+    for (const { groups: gList } of groupsByKeyVals.values()) {
+      setupCost += Wg * aliveFlatTuples.length;
+      for (const g of gList) setupCost += (g.localIds.length + ownSelf.length) * aliveFlatTuples.length;
+    }
+    if (tupleCount > opts.maxTuples && setupCost > totalWork.left / 4) return capComponent('tuples');
 
     const tuples = [];
     const selfView = ownSelf.length ? new Map() : null;
@@ -3318,7 +3332,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       }
       let cls = classMap.get(sig);
       if (!cls) {
-        if (classes.length >= opts.maxClasses) {
+        if (classes.length >= opts.maxClasses
+          && (classes.length >= MAX_TEAM_CLASSES_HELD || classes.length * node.Wg >= MAX_TEAM_CLASS_WORDS)) {
           return capComponent('classes');
         }
         cls = {
