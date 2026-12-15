@@ -2687,14 +2687,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const abilities = survivingAbilities.get(pid) || [bestSets[s][i].ability || ''];
       const baseItem = bestSets[s][i].item || '';
       const baseAbil = bestSets[s][i].ability || '';
-      // Whether it used a damaging move: only then can a nature pass that
-      // reads every hit, as the first pass does, narrow it by its own hit.
-      // Either read is sound; the wide one costs more.
+      // Whether it used a damaging move or took a hit: only then can a
+      // nature pass that reads every hit, as the first pass does, narrow it
+      // by a hit of its own. Either read is sound; the wide one costs more.
       const ownName = bestSets[s][i].name || bestSets[s][i].species;
+      const isOwn = who => identSide(who) === `p${s + 1}` && identName(who) === ownName;
       const attacked = lines.some((l) => {
         const p = l.split('|');
-        return p[1] === 'move' && identSide(p[2]) === `p${s + 1}` && identName(p[2]) === ownName
-          && dex.moves.get(p[3]).category !== 'Status';
+        return (p[1] === 'move' && isOwn(p[2]) && dex.moves.get(p[3]).category !== 'Status')
+          || (p[1] === '-damage' && isOwn(p[2]) && !p.slice(4).some(t => t.startsWith('[from]')));
       });
       const inertI = provedInertItems.get(pid) || new Set();
       const inertA = provedInertAbilities.get(pid) || new Set();
