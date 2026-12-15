@@ -1802,9 +1802,28 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
 
 function refuteClosedEquipment({
   formatid, dex, built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap = 600_000,
+  eventCapMax = eventCap,
 }) {
   const startEv = eventsNow();
   const base = baselineClosedReplay(formatid, built, bestSets, observed, channel, known);
+  // The budget grows with the question: a run per value a slot's handlers
+  // were looked up for (an item once per ability of its holder), each about
+  // the base replay's cost, up to `eventCapMax`.
+  const runCost = Math.max(1, eventsNow() - startEv);
+  const runsFor = new Map();
+  for (const { s, i } of fielded) {
+    const pid = `p${s + 1}:${i}`;
+    const looked = base.lookedByPid.get(pid);
+    const abilities = (survivingAbilities.get(pid) || []).length || 1;
+    for (const field of ['ability', 'item']) {
+      const list = (field === 'item' ? survivingItems : survivingAbilities).get(pid) || [];
+      if (list.length <= 1) continue;
+      const bearing = list.filter(v => v && effectMatchesLooked(dex, field, v, looked)).length;
+      runsFor.set(`${pid}|${field}`, 1 + bearing * (field === 'item' ? abilities : 1));
+    }
+  }
+  const totalRuns = [...runsFor.values()].reduce((a, b) => a + b, 0);
+  eventCap = Math.max(eventCap, Math.min(eventCapMax, Math.ceil(runCost * totalRuns * 1.25)));
   if (process.env.ENCOREABLE_CLOSED_DEBUG) {
     process.stderr.write(`[closed 2A] base replay shares ${base.trustedLen} of ${base.visLines.length} lines with the replay\n`);
   }
@@ -1863,9 +1882,9 @@ function refuteClosedEquipment({
     return { refuted: true };
   };
 
-  const slotCap = Math.max(100_000, Math.floor(eventCap / Math.max(1, fielded.length)));
   const testSlotField = (s, i, field) => {
     const pid = `p${s + 1}:${i}`;
+    const slotCap = Math.max(100_000, Math.floor(eventCap * (runsFor.get(`${pid}|${field}`) || 0) / Math.max(1, totalRuns)));
     const survMap = field === 'item' ? survivingItems : survivingAbilities;
     const curList = survMap.get(pid) || [];
     if (curList.length <= 1) return;
@@ -2528,6 +2547,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const { refutedCount, base: partialBase } = refuteClosedEquipment({
         formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
         eventCap: STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15))),
+        eventCapMax: STAGE2_SCALE * Math.max(1_000_000, Math.floor(priorEvents * 0.5)),
       });
       partialBase.close();
       propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
@@ -2565,9 +2585,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     const { base: refBase, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
       formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap: stage2aEventCap,
+      eventCapMax: STAGE2_SCALE * Math.max(1_000_000, Math.floor(priorEvents * 0.5)),
     });
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
-    stage2EventDeadline = eventsNow() + stage2bEventCap;
+    const stage2bStart = eventsNow();
+    count('closed stage 2A events', stage2bStart - stageStartEvents);
+    stage2EventDeadline = stage2bStart + stage2bEventCap;
 
     // With `holdsOne`, the excluded Pokemon is a class of one item: Item
     // Clause keeps that item off its teammates, so their hidden lists drop it.
@@ -2921,6 +2944,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
 
     refBase.close();
+    count('closed stage 2B events', eventsNow() - stage2bStart);
     if (process.env.ENCOREABLE_CLOSED_DEBUG) {
       const { counts } = takeCensus();
       process.stderr.write(`[closed census] ${JSON.stringify(Object.fromEntries(Object.entries(counts).filter(([k]) => !k.endsWith(' events'))))}\n`);
