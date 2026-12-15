@@ -4222,6 +4222,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     } catch (error) {
       if (error !== UNRESOLVED_DRY) throw error;
       count('proofs set aside because a dry answer depended on unshown equipment');
+      count(`DIAG dry set aside at ${natureHits ? 'N ' : ''}${String(new Error().stack).split('\n')[3]?.trim().replace(/\(.*:(\d+):\d+\)/, 'L$1')}`);
       return fallback;
     } finally {
       dryProof = false;
@@ -6163,6 +6164,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           return hit;
         }
         count(`hits an unshown ${preparedBy.kind} could have readied otherwise`);
+        if (natureHits) count(`DIAG readied N: sub=${!!blockedBySub} start=${!!prepLooked?.start} hits=${prepLooked?.hits}`);
         if (HIDDEN_DEBUG) {
           const names = [...(readied.get(preparedBy.rec.pokemon) || [])];
           const by = [...preparedBy.ids, toID(preparedBy.kind === 'item' ? preparedBy.rec.pokemon.item : preparedBy.rec.pokemon.ability)]
