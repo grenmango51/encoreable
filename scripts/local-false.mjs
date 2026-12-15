@@ -24,6 +24,8 @@
  *   Late module loads are named, counted in oracle reports, and make the command exit 1.
  *   npm run false -- --oracle --fuzz 1-300 --turns 1 --shard 0/8 --out <file>
  *                                        enumerate short Reg M-D games from all three views
+ *   npm run false -- --oracle --mimic-dir <dir> [--only mimic:<id>,...] [--turns 1] [--views ...]
+ *                                        the same on a corpus folder's games, played again as mimic battles
  *   Paste emitted entries into module.exports.fuzz in fixtures/false.js and replay with --oracle --only <id>.
  *   npm run false -- --rebuild           also rebuild every team the true dice miss, searching the dice
  *   npm run false -- --joint-samples 0:4 --only fuzz:101 --views p2@p1 --out samples.jsonl
@@ -656,6 +658,11 @@ function printFuzzFindings(row) {
 }
 
 async function runOracleFuzz(range, outPath, resume) {
+  // With --mimic-dir, the battles are a corpus folder's games, played again
+  // as mimic battles for --turns turns, numbered by their place in it.
+  const games = mimicDirs().flatMap(dir => fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => path.join(dir, f)))
+    .filter(file => !arg('only') || arg('only').split(',').includes(`mimic:${path.basename(file, '.json')}`));
+  if (mimicDirs().length) range = `0-${games.length - 1}`;
   if (!/^\d+-\d+$/.test(range)) throw new Error('--fuzz needs an inclusive first-last range');
   const [first, last] = range.split('-').map(Number);
   if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first > last) throw new Error('--fuzz needs an inclusive first-last range');
@@ -691,12 +698,18 @@ async function runOracleFuzz(range, outPath, resume) {
   const selectedViews = Object.fromEntries(views.map(view => [view, VIEWS[view]]));
   let teams;
   for (let number = first + i; number <= last; number += n) {
-    const id = `fuzz:${number}`;
+    const game = games[number];
+    const id = game ? `mimic:${path.basename(game, '.json')}` : `fuzz:${number}`;
     let row = done.get(number);
     if (!row) {
       const started = Date.now();
       try {
         const result = await fuzzOracleBattle(id, () => {
+          if (game) {
+            const recipe = mimicRecipe(id, loadSource(game));
+            if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
+            return playMimic({ ...recipe, cap: Math.min(recipe.cap, cap) });
+          }
           teams ||= fuzzTeams().teams;
           return playFuzz(fuzzRecipe(number, teams, cap));
         }, selectedViews);
@@ -744,7 +757,7 @@ const samples = Number(arg('samples', '6'));
 const oracle = flag('oracle');
 const oracleFuzz = flag('fuzz');
 if ((oracleFuzz || flag('turns')) && !oracle) throw new Error('--fuzz and --turns require --oracle');
-if (flag('turns') && !oracleFuzz && !(flag('sheets') && flag('mimic-dir'))) throw new Error('--turns requires --fuzz or --sheets closed --mimic-dir');
+if (flag('turns') && !oracleFuzz && !flag('mimic-dir')) throw new Error('--turns requires --fuzz or --mimic-dir');
 const audit = flag('audit');
 const verifyPruning = flag('verify-pruning');
 if (!oracle && (audit || verifyPruning)) throw new Error('--audit and --verify-pruning require --oracle');
@@ -1086,11 +1099,11 @@ if (flag('sample-report')) {
   printChoiceVerification(done.map(row => row.choiceVerification));
 } else if (oracle) {
   const only = arg('only');
-  if (oracleFuzz) {
-    if (audit || verifyPruning || flag('only')) throw new Error('--fuzz takes a battle range in place of fixture selection');
+  if (oracleFuzz || mimicDirs().length) {
+    if (audit || verifyPruning || (oracleFuzz && flag('only'))) throw new Error('--fuzz takes a battle range in place of fixture selection');
     await runOracleFuzz(arg('fuzz', ''), outPath, resume);
   }
-  if (only) for await (const row of fuzzOracleFixtures(new Set(only.split(',')))) {
+  if (only && !mimicDirs().length) for await (const row of fuzzOracleFixtures(new Set(only.split(',')))) {
     cases.push(row);
     printChoiceRequests(row.id, row.choiceVerification);
     printParityVerification([row.parityVerification], row.id);
@@ -1101,7 +1114,7 @@ if (flag('sample-report')) {
     if (row.error || outcome === 'soundness failure') process.exitCode = 1;
     save();
   }
-  for await (const row of oracleFuzz || simulatorLoadCount() ? [] : oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
+  for await (const row of oracleFuzz || mimicDirs().length || simulatorLoadCount() ? [] : oracleCases({ only: only ? new Set(only.split(',')) : null, audit, verifyPruning })) {
     cases.push(row);
     printChoiceRequests(row.id, row.choiceVerification);
     printParityVerification([row.parityVerification], row.id);
@@ -1144,7 +1157,7 @@ if (flag('sample-report')) {
       || row.cutoffRegression || row.excludedPairRegression || row.excludedSpreadRegression) process.exitCode = 1;
     save();
   }
-  if (!oracleFuzz && !cases.length) throw new Error('no matching oracle fixtures');
+  if (!oracleFuzz && !mimicDirs().length && !cases.length) throw new Error('no matching oracle fixtures');
   printChoiceVerification(cases.map(row => row.choiceVerification));
   const sweeps = cases.map(row => row.audit).filter(Boolean);
   if (sweeps.length) {
