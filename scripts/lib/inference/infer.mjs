@@ -1962,7 +1962,7 @@ function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
 
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, simCache, disguiseCandidates, deadline,
-  eventDeadline = Infinity, maxPasses = 2,
+  eventDeadline = Infinity, maxPasses = 2, subNatureHits = false,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
   let cutShort = false;
@@ -2012,11 +2012,11 @@ async function settleClosedFocus({
         passKn.set(id, sub);
         const subPass = await readEvidence({
           inputLog, observed, channel, knowledge: passKn, cache, simCache, record: false,
-          // Read as the first pass reads: with this Pokemon's nature fixed, a
-          // hit hidden equipment could have readied otherwise is replayed
-          // under each assignment instead of set aside, and another
-          // Pokemon's open nature is a union, never a choice.
-          joints: false, hidden: activeHidden, natureHits: true, disguiseCandidates,
+          // With subNatureHits, read as the first pass reads: with this
+          // Pokemon's nature fixed, a hit hidden equipment could have readied
+          // otherwise is replayed under each assignment instead of set aside,
+          // and another Pokemon's open nature is a union, never a choice.
+          joints: false, hidden: activeHidden, natureHits: subNatureHits, disguiseCandidates,
         });
         const r = subPass.recs.find(x => x.id === id);
         if (process.env.ENCOREABLE_CLOSED_DEBUG && focusId) process.stderr.write(`[closed focus] ${id} ${nat}: rec ${Boolean(r)} seen ${r?.seen} before ${spreadsLeft(sub)} keys ${r ? Object.entries(r.flat || {}).map(([st, v]) => `${st}:${v?.size ?? v?.length ?? '?'}`).join(' ') : '-'}\n`);
@@ -2626,6 +2626,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const abilities = survivingAbilities.get(pid) || [bestSets[s][i].ability || ''];
       const baseItem = bestSets[s][i].item || '';
       const baseAbil = bestSets[s][i].ability || '';
+      // Whether it used a damaging move: only then can a nature pass that
+      // reads every hit, as the first pass does, narrow it by its own hit.
+      // Either read is sound; the wide one costs more.
+      const ownName = bestSets[s][i].name || bestSets[s][i].species;
+      const attacked = lines.some((l) => {
+        const p = l.split('|');
+        return p[1] === 'move' && identSide(p[2]) === `p${s + 1}` && identName(p[2]) === ownName
+          && dex.moves.get(p[3]).category !== 'Status';
+      });
       const inertI = provedInertItems.get(pid) || new Set();
       const inertA = provedInertAbilities.get(pid) || new Set();
       const rPairs = refutedPairs.get(pid) || new Set();
@@ -2680,6 +2689,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const res = await settleClosedFocus({
             inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
             focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+            subNatureHits: attacked,
           });
           if (!res.empty && res.focusKn) {
             intersectKnowledge(prunedBaseKn.get(pid), maskKeys(res.focusKn.keys), res.focusKn.dom, res.focusKn.ties, res.focusKn.natures);
@@ -2724,6 +2734,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const pre = await settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+          subNatureHits: attacked,
         });
         if (pre.empty && withinStage2()) {
           count('closed equipment class refuted by prefix evidence');
