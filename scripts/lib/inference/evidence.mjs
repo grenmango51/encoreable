@@ -11563,6 +11563,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (state.dry || state.ended || !writesStats(effect, eventid)) return run();
     const involved = [...new Set([target, source])].filter(p => p && typeof p === 'object' && byPokemon.has(p)).map(p => byPokemon.get(p));
     const ord = writeOrdinal++;
+    for (const rec of involved) for (const s of MOVABLE) depOf(rec, s);
     const asked = independent(() => memo(`writes|${ord}${passKey}`, () => askWrites(involved, run)), null);
     const outer = writes;
     writes = [];
