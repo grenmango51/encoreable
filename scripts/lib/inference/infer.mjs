@@ -2074,7 +2074,7 @@ async function settleClosedFocus({
 }
 
 // Every closed Stage 2 budget, times this.
-const STAGE2_SCALE = 1;
+const STAGE2_SCALE = 10;
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
