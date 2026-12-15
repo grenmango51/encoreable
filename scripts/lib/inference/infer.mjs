@@ -1102,6 +1102,11 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
   const close = () => { try { stream.destroy?.(); } catch {} };
   const visLines = visibleLinesOf(rawLog, channel);
   const { turns: wantTurns, lineTurn } = visibleByTurn(visLines);
+  // The lines the rebuild shares with the replay. Past them the rebuild's
+  // choices and dice are not the replay's, so nothing there refutes.
+  const wantVis = battleLines(observed.filter(l => typeof l === 'string').map(l => (l.startsWith('|t:|') ? '|t:|' : l)));
+  let trustedLen = 0;
+  while (trustedLen < visLines.length && trustedLen < wantVis.length && visLines[trustedLen] === wantVis[trustedLen]) trustedLen++;
   const baseDice = dice.map(d => ({ ...d, purpose: diePurpose(d) }));
   const observedChoices = observedChoicesOf(observed, sets, known);
   const nameToPid = new Map();
@@ -1133,7 +1138,7 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
     }
     return { everDamaged, lastHpStr, lastHpVisIdx, lastHpLine };
   };
-  return { rawInput, rawLog, visLines, wantTurns, lineTurn, baseDice, lookedByPid, observedChoices, cmdRawStart, hpBeforeLine, nameToPid, witnessesFor, close };
+  return { rawInput, rawLog, visLines, trustedLen, wantTurns, lineTurn, baseDice, lookedByPid, observedChoices, cmdRawStart, hpBeforeLine, nameToPid, witnessesFor, close };
 }
 
 function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = true) {
@@ -1238,6 +1243,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   const xReadHp = new Set();
   const xReadMaxHp = new Set();
   const otherEvents = [];
+  const ourLines = [];
   let curBattle = null;
   const addOtherLooked = (pid, name) => {
     if (pid === targetPid && ((isAbility && name.startsWith('#ability:')) || (!isAbility && name.startsWith('#item:')))) return;
@@ -1359,6 +1365,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
               ourDepth++;
               let ret;
               try { ret = origCb.apply(this, callArgs); } finally { ourDepth--; }
+              if (battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
               if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore
                 || (ret !== undefined && (typeof ret === 'boolean' || ret === null || !callArgs.length || ret !== callArgs[0]))
                 || (trapBefore !== null && `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` !== trapBefore)
@@ -1403,6 +1410,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
             ourDepth++;
             let ret;
             try { ret = origSingle.call(this, eventid, effect, ...rest); } finally { ourDepth--; }
+            if (battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
             if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore || ret !== expectedRet
               || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
               markActed(battle, logBefore, evBefore);
@@ -1548,6 +1556,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   };
 
   // Case 1: Refused confirmed observed move choice (Choice lock / Assault Vest / etc.).
+  if (refusedMoveDisabled && prefixMatches && candVis.length > base.trustedLen) {
+    return { ...baseInfo, contradicted: false, why: 'past-reach' };
+  }
   if (refusedMoveDisabled && prefixMatches) {
     if (xReadStat || xReadUnknownMoves || xDrewRng || xReadHp.size > 0) {
       return { ...baseInfo, contradicted: false, why: 'choice-guard-read' };
@@ -1598,8 +1609,30 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   }
 
   if (!expected && !actual) return { ...baseInfo, contradicted: false, why: 'no-lines' };
+  if (divIdx >= base.trustedLen) return { ...baseInfo, contradicted: false, why: 'past-reach' };
+  // Another HP amount says nothing: another spread or roll could print the
+  // replay's. Past amounts alone, with no faint, a later line the candidate's
+  // own handler printed still refutes it (checked below): the dice up to it
+  // are the rebuild's, and an HP the replay did not show that changed the
+  // course would have printed a line of its own first.
+  let pastHp = false;
   if (expected && actual && (sameButHp(expected, actual) || amountOnly(expected, actual))) {
-    return { ...baseInfo, contradicted: false, why: 'hp-only' };
+    const fainting = l => /\|0 fnt(?:\||$)/.test(l);
+    const amountAlike = (a, b) => (sameButHp(a, b) || amountOnly(a, b)) && !fainting(a) && !fainting(b);
+    if (!effectObj || afterSameHp || !amountAlike(expected, actual)) return { ...baseInfo, contradicted: false, why: 'hp-only' };
+    let k = divIdx;
+    while (k < base.visLines.length && k < candVis.length
+      && (base.visLines[k] === candVis[k] || amountAlike(base.visLines[k], candVis[k]))) k++;
+    if (k >= base.trustedLen || (k >= base.visLines.length && k >= candVis.length)) {
+      return { ...baseInfo, contradicted: false, why: 'hp-only' };
+    }
+    divIdx = k;
+    expected = base.visLines[k];
+    actual = candVis[k];
+    if (!expected || !actual || sameButHp(expected, actual) || amountOnly(expected, actual)) {
+      return { ...baseInfo, contradicted: false, why: 'hp-only' };
+    }
+    pastHp = true;
   }
   const turnIdx = base.lineTurn[Math.min(divIdx, base.lineTurn.length - 1)] ?? 0;
   const wantTurn = base.wantTurns[turnIdx] || [];
@@ -1620,6 +1653,20 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     else loRaw = mid + 1;
   }
   const divRawAt = loRaw;
+  if (pastHp) {
+    const ours = ourLines.some(([a, b]) => divRawAt - 1 >= a && divRawAt - 1 < b);
+    // The candidate's own HP read stands only where its own HP lines were
+    // the rebuild's: the witnesses below start from them.
+    const targetSet = candSets[targetSide][targetIdx];
+    const isTarget = line => {
+      const who = String(line || '').split('|')[2];
+      return identSide(who) === `p${targetSide + 1}` && identName(who) === (targetSet.name || targetSet.species);
+    };
+    const ownHpMoved = candVis.slice(0, divIdx).some((line, k) => line !== base.visLines[k] && (isTarget(line) || isTarget(base.visLines[k])));
+    if (!ours || [...xReadHp].some(pid => pid !== targetPid) || (xReadHp.size && ownHpMoved)) {
+      return { ...baseInfo, contradicted: false, why: 'hp-then-other' };
+    }
+  }
   if (divCmdIdx < 0) {
     divCmdIdx = 0;
     for (let ci = 0; ci < cmdRawStart.length; ci++) {
@@ -1693,6 +1740,9 @@ function refuteClosedEquipment({
 }) {
   const startEv = eventsNow();
   const base = baselineClosedReplay(formatid, built, bestSets, observed, channel, known);
+  if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+    process.stderr.write(`[closed 2A] base replay shares ${base.trustedLen} of ${base.visLines.length} lines with the replay\n`);
+  }
   const provedInertItems = new Map();
   const provedInertAbilities = new Map();
   const refutedPairs = new Map(); // pid -> Set<"itemId|abilId">
@@ -1727,12 +1777,20 @@ function refuteClosedEquipment({
       || [...r.xReadHp].some(wasDamaged);
     const withinBudget = () => Date.now() < deadline && (eventsNow() - startEv) < eventCap && (eventsNow() - slotEvStart) < slotCap;
 
+    // Whether the rebuild's own value did anything. When it did, a value
+    // that does nothing and reads nothing plays as every other such value,
+    // though not as the rebuild's: they make one class of their own.
+    let baseBears = true;
     if (baseVal) {
       if (!effectMatchesLooked(dex, field, baseVal, looked)) {
         inertSet.add(toID(baseVal));
+        baseBears = false;
       } else if (withinBudget()) {
         const rb = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, baseVal);
-        if (!valBears(rb) && rb.divIdx >= base.visLines.length) inertSet.add(toID(baseVal));
+        if (!valBears(rb) && rb.divIdx >= base.visLines.length) {
+          inertSet.add(toID(baseVal));
+          baseBears = false;
+        }
       }
     }
 
@@ -1747,7 +1805,7 @@ function refuteClosedEquipment({
       }
       if (!withinBudget()) { kept.push(val); debug(pid, field, val, 'budget'); continue; }
       const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val);
-      if (val && !valBears(r0) && r0.divIdx >= base.visLines.length) inertSet.add(toID(val));
+      if (val && !valBears(r0) && (r0.divIdx >= base.visLines.length || baseBears)) inertSet.add(toID(val));
       if (!r0.contradicted) { kept.push(val); debug(pid, field, val, `kept: ${r0.why}${r0.why === 'same-log' || r0.why === 'hp-only' ? '' : ` at ${r0.divIdx}`}`); continue; }
 
       // Verify contradiction holds under EVERY bearing combination of other active hidden slots
@@ -2357,13 +2415,47 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       Object.assign(p, summarise(kn), { afterEvents: spreadsLeft(kn), contains: (evs, nature = null) => containsSpread(kn, evs, nature) });
     }
     Object.assign(best, { events: [], orders: [] });
+    // A rebuild that stopped short still plays the replay's own lines up to
+    // where it stopped. An item or ability refuted inside them is refuted:
+    // the proof reads no line past them. Spreads stay as they are.
+    const partial = !exhausted && !best.complete && best.built?.inputLog && player
+      && !fielded.some(({ s, i }) => couldDisguise(dex, bestSets[s][i]));
+    if (partial && Date.now() < deadline) {
+      const priorEvents = Math.max(1, eventsNow() - (options._closedMeterStart || 0));
+      const survivingItems = new Map();
+      const survivingAbilities = new Map();
+      for (const [s, team] of bestSets.entries()) {
+        if (known?.[s]) continue;
+        for (const [i, set] of team.entries()) {
+          const pid = `p${s + 1}:${i}`;
+          survivingItems.set(pid, set.boxes?.item === 'assumed' ? candidatesFor(s, i, 'item', bestSets) : [set.item || '']);
+          survivingAbilities.set(pid, set.boxes?.ability === 'assumed' ? candidatesFor(s, i, 'ability', bestSets) : [set.ability || '']);
+        }
+      }
+      propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+      const { refutedCount } = refuteClosedEquipment({
+        formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
+        eventCap: Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15))),
+      });
+      propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+      if (refutedCount) count('closed equipment refuted before an incomplete rebuild stopped', refutedCount);
+      equipment = new Map();
+      for (const p of best.pokemon) {
+        if (p.known) continue;
+        const items = survivingItems.get(p.id) || [''];
+        const abilities = survivingAbilities.get(p.id) || [];
+        equipment.set(p.id, { items, abilities, classes: [{ items, abilities, knowledge: best.knowledge.get(p.id) }] });
+      }
+    }
   } else {
     // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
     const stageStartEvents = eventsNow();
     const priorEvents = Math.max(1, stageStartEvents - (options._closedMeterStart || 0));
-    const stage2aEventCap = Math.min(350_000, Math.max(150_000, Math.floor(priorEvents * 0.12)));
-    const stage2bEventCap = Math.min(1_200_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
-    const stage2EventDeadline = stageStartEvents + stage2bEventCap;
+    const stage2aEventCap = Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
+    const stage2bEventCap = Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
+    // Stage 2B's budget starts where Stage 2A's work ends: a refutation that
+    // needed many runs leaves the classes their own share.
+    let stage2EventDeadline = stageStartEvents + stage2bEventCap;
     const withinStage2 = () => Date.now() < deadline && eventsNow() < stage2EventDeadline;
 
     const survivingItems = new Map();
@@ -2382,6 +2474,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap: stage2aEventCap,
     });
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+    stage2EventDeadline = eventsNow() + stage2bEventCap;
 
     const prunedHiddenOf = (teams, excludePid = null) => {
       const out = {};
