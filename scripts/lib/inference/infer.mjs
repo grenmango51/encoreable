@@ -1234,6 +1234,15 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   };
   let xDrewRng = false;
   let xReadStat = false;
+  // Each read of a hidden-side Pokemon's stat: where in the log, whether the
+  // candidate had acted by its end, and which stat. The replay was rebuilt on
+  // one spread each, and a read another spread could change cannot let the
+  // line after it refute the candidate: any read once the candidate acted
+  // (Choice Scarf acts inside the Speed read), and any other stat read in the
+  // candidate's turn before it acted, as a damage calculation reads the attack
+  // before Adaptability's STAB. A Speed read before the act only orders what
+  // follows, and a difference in order is set aside on its own.
+  const hiddenStatReads = [];
   let xReadUnknownMoves = false;
   const xReadHp = new Set();
   const xReadMaxHp = new Set();
@@ -1474,7 +1483,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
                 const origM = p[mName];
                 p[mName] = function (...mArgs) {
                   if (ourDepth > 0) xReadStat = true;
-                  return origM.apply(this, mArgs);
+                  const value = origM.apply(this, mArgs);
+                  if (ourDepth === 0) hiddenStatReads.push([battle.log.length, acted, toID(mArgs[0])]);
+                  return value;
                 };
               }
               for (const hpProp of ['hp', 'maxhp', 'baseMaxhp']) {
@@ -1536,7 +1547,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   while (divIdx < base.visLines.length && divIdx < candVis.length && base.visLines[divIdx] === candVis[divIdx]) divIdx++;
   const prefixMatches = divIdx === candVis.length;
   const logChanged = divIdx < base.visLines.length || divIdx < candVis.length;
-  if (logChanged && !acted) { acted = true; actedAt = 0; actedEventIdx = 0; }
+  // The log changed with no act seen: where the candidate acted is unknown.
+  const actUnplaced = logChanged && !acted;
+  if (actUnplaced) { acted = true; actedAt = 0; actedEventIdx = 0; }
 
   const baseInfo = { acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx };
 
@@ -1620,6 +1633,16 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     else loRaw = mid + 1;
   }
   const divRawAt = loRaw;
+  let actTurnAt = 0;
+  if (!actUnplaced) {
+    for (let k = Math.min(actedAt, rawLog.length) - 1; k >= 0; k--) {
+      if (rawLog[k].startsWith('|turn|')) { actTurnAt = k; break; }
+    }
+  }
+  if (hiddenStatReads.some(([at, afterAct, stat]) => at < divRawAt
+    && (afterAct || actUnplaced || (stat !== 'spe' && at >= actTurnAt)))) {
+    return { ...baseInfo, contradicted: false };
+  }
   if (divCmdIdx < 0) {
     divCmdIdx = 0;
     for (let ci = 0; ci < cmdRawStart.length; ci++) {
