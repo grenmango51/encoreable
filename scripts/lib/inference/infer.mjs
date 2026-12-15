@@ -537,6 +537,13 @@ function announcedAbilityOf(diff, candSets, observed, formatid) {
   };
 }
 
+// What a handler can change on a Pokemon it is handed without printing or
+// returning anything: the moves it disables and the volatiles it starts or
+// ends (a choice lock).
+function snapMon(p) {
+  return `${Object.keys(p.volatiles || {}).join(',')}|${p.moveSlots.map(m => (m.disabled ? 1 : 0)).join('')}`;
+}
+
 function snapPlain(o) {
   let out = '';
   for (const k of Object.keys(o)) {
@@ -1362,14 +1369,21 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
               const evBefore = otherEvents.length;
               const trapBefore = callArgs[0]?.side ? `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` : null;
               const snaps = callArgs.map(a => (a && typeof a === 'object' && !a.sides && !a.side && !a.pokemon ? snapPlain(a) : null));
+              const readMovesBefore = xReadUnknownMoves;
+              const monSnaps = callArgs.map(a => (a?.side && a.moveSlots ? snapMon(a) : null));
+              xReadUnknownMoves = readMovesBefore;
               ourDepth++;
               let ret;
               try { ret = origCb.apply(this, callArgs); } finally { ourDepth--; }
               if (battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
+              const readMovesAfter = xReadUnknownMoves;
+              const monChanged = monSnaps.some((s, idx) => s !== null && snapMon(callArgs[idx]) !== s);
+              xReadUnknownMoves = readMovesAfter;
               if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore
                 || (ret !== undefined && (typeof ret === 'boolean' || ret === null || !callArgs.length || ret !== callArgs[0]))
                 || (trapBefore !== null && `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` !== trapBefore)
-                || snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
+                || snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)
+                || monChanged) {
                 markActed(battle, logBefore, evBefore);
               }
               return ret;
@@ -1407,12 +1421,18 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
             const evBefore = otherEvents.length;
             const trapBefore = rest[1]?.side ? `${rest[1].trapped}|${rest[1].maybeTrapped}` : null;
             const expectedRet = rest[4] === undefined ? true : rest[4];
+            const readMovesBefore = xReadUnknownMoves;
+            const monBefore = rest[1]?.side && rest[1].moveSlots ? snapMon(rest[1]) : null;
+            xReadUnknownMoves = readMovesBefore;
             ourDepth++;
             let ret;
             try { ret = origSingle.call(this, eventid, effect, ...rest); } finally { ourDepth--; }
             if (battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
+            const readMovesAfter = xReadUnknownMoves;
+            const monChanged = monBefore !== null && snapMon(rest[1]) !== monBefore;
+            xReadUnknownMoves = readMovesAfter;
             if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore || ret !== expectedRet
-              || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
+              || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore) || monChanged) {
               markActed(battle, logBefore, evBefore);
             }
             return ret;
