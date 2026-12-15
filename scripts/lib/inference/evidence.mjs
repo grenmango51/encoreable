@@ -5274,6 +5274,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const slotsAtStart = liveSlots(true);
       const { out, looked } = recording(fn);
       const printed = battle.log.slice(from);
+      const baseAfter = snapshot(battle, extra).taken;
       // The same question from the same start under an assignment: the same
       // answer and the same lines. Its own dry state is handed back after.
       const again = (assign) => {
@@ -5285,7 +5286,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const before = battle.log.length;
           const { out: alt, looked: more } = recording(() => withHidden(assign, fn));
           const lines = battle.log.slice(before);
-          return { same: sameAnswer(alt, out) && lines.length === printed.length && lines.every((l, k) => l === printed[k]), looked: more };
+          const same = sameAnswer(alt, out) && lines.length === printed.length && lines.every((l, k) => l === printed[k]);
+          if (!same && dryProof) {
+            const altAfter = snapshot(battle, extra).taken;
+            const d = snapshotDiff({ ...baseAfter, length: 0, hints: 0 }, { ...altAfter, length: 0, hints: 0 });
+            const eff = battle.effect?.name || '';
+            count(`DIAG alt differs: ${assign.map(([sl, id]) => `${sl.kind}:${id || '-'}`).join('+')} answer=${sameAnswer(alt, out) ? 'same' : 'diff'} lines=${lines.length - printed.length} state=${d ? String(d).replace(/\d+/g, 'n').slice(0, 60) : 'same'} ${String(new Error().stack).split('\n').slice(4, 6).map(x => x.trim().replace(/^at /, '').replace(/\(.*:(\d+):\d+\)/, '')).join('<')}`);
+          }
+          return { same, looked: more };
         } catch {
           return { same: false, looked: new Map() };
         } finally {
