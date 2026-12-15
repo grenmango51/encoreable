@@ -1989,6 +1989,11 @@ async function settleClosedFocus({
     const targetIds = focusId
       ? [focusId].filter(id => basePass.recs.some(r => r.id === id && r.seen && r.needsNaturePass))
       : basePass.recs.filter(r => r.seen && r.needsNaturePass).map(r => r.id);
+    if (process.env.ENCOREABLE_CLOSED_DEBUG && focusId) {
+      const fr = basePass.recs.find(r => r.id === focusId);
+      const fk = kn.get(focusId);
+      process.stderr.write(`[closed focus] ${focusId} pass ${pass}: seen ${fr?.seen} needsNaturePass ${fr?.needsNaturePass} moved ${moved} natures ${fk?.natures ? [...fk.natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n, sub]) => `${n}:${spreadsLeft(sub)}`).join(',') : '-'}\n`);
+    }
 
     let subMovedAny = false;
     const nextMovedNatures = new Map();
@@ -2010,6 +2015,7 @@ async function settleClosedFocus({
           joints: false, hidden: activeHidden, natureHits: false, disguiseCandidates,
         });
         const r = subPass.recs.find(x => x.id === id);
+        if (process.env.ENCOREABLE_CLOSED_DEBUG && focusId) process.stderr.write(`[closed focus] ${id} ${nat}: rec ${Boolean(r)} seen ${r?.seen} before ${spreadsLeft(sub)} keys ${r ? Object.entries(r.flat || {}).map(([st, v]) => `${st}:${v?.size ?? v?.length ?? '?'}`).join(' ') : '-'}\n`);
         if (r && intersectKnowledge(sub, r.keys, r.flat, r.ties)) {
           tighten(sub);
           subMoved = true;
