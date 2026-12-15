@@ -1714,7 +1714,11 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
       if (rawLog[k].startsWith('|turn|')) { actTurnAt = k; break; }
     }
   }
-  if (hiddenStatReads.some(([at, afterAct, stat]) => at < divRawAt
+  // A line the candidate's own handler printed, reading no hidden stat, HP
+  // or die (each guarded on its own), stands: a stat read before it changes only
+  // amounts, the order or a faint, and each of those shows first.
+  const oursLine = ourLines.some(([a, b]) => divRawAt - 1 >= a && divRawAt - 1 < b);
+  if (!oursLine && hiddenStatReads.some(([at, afterAct, stat]) => at < divRawAt
     && (afterAct || actUnplaced || (stat !== 'spe' && at >= actTurnAt)))) {
     return { ...baseInfo, contradicted: false, why: 'hidden-stat-read' };
   }
