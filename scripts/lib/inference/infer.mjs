@@ -2684,7 +2684,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const splitPokemon = [];
     const pendingRebuilds = [];
 
-    for (const { s, i } of fielded) {
+    // Each fielded Pokemon's surviving pairs, partitioned into classes that
+    // play alike: values proved inert on the replay share one class.
+    const partitionOf = (s, i) => {
       const pid = `p${s + 1}:${i}`;
       const items = survivingItems.get(pid) || [''];
       const abilities = survivingAbilities.get(pid) || [bestSets[s][i].ability || ''];
@@ -2694,13 +2696,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const inertA = provedInertAbilities.get(pid) || new Set();
       const rPairs = refutedPairs.get(pid) || new Set();
 
-      if (items.length <= 1 && abilities.length <= 1) {
-        equipClasses.set(pid, [{
-          items: [...items], abilities: [...abilities], knowledge: cloneOneKn(prunedBaseKn.get(pid)),
-          ...(best.orders?.length ? { orders: best.orders } : {}),
-        }]);
-        continue;
-      }
+      if (items.length <= 1 && abilities.length <= 1) return { pid, items, abilities, trivial: true };
 
       // Collapse ONLY equipment proved inert on the full replay into one inert class;
       // any bearing or untested item/ability stays separate so budget cuts stay 100% sound.
@@ -2727,6 +2723,35 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const repAbil = validAbils.find(x => toID(x) === toID(ag.rep)) ?? validAbils[0];
           rawClasses.push({ items: validItems, abilities: validAbils, repItem, repAbil });
         }
+      }
+      return { pid, items, abilities, baseItem, baseAbil, inertItems, inertAbils, rawClasses };
+    };
+    const partitions = fielded.map(({ s, i }) => partitionOf(s, i));
+    // Stage 2B's budget grows with its question: the classes to read, each
+    // at what the reads so far cost on average, up to half of the work
+    // before Stage 2 (and never below the flat cap).
+    const classReads = partitions.reduce((n, p) => n + (!p.trivial && p.rawClasses.length > 1 && p.rawClasses.length <= MAX_EQUIP_CLASSES ? p.rawClasses.length : 0), 0);
+    let classReadsDone = 0;
+    let classReadEvents = 0;
+    const stage2bMax = STAGE2_SCALE * Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
+    const classRead = async (fn) => {
+      const from = eventsNow();
+      try { return await fn(); } finally {
+        classReadEvents += eventsNow() - from;
+        classReadsDone++;
+        const want = Math.ceil(classReadEvents / classReadsDone * classReads * 1.25);
+        stage2EventDeadline = Math.max(stage2EventDeadline, stage2bStart + Math.min(stage2bMax, want));
+      }
+    };
+
+    for (const [k, { s, i }] of fielded.entries()) {
+      const { pid, items, abilities, baseItem, baseAbil, inertItems, inertAbils, rawClasses, trivial } = partitions[k];
+      if (trivial) {
+        equipClasses.set(pid, [{
+          items: [...items], abilities: [...abilities], knowledge: cloneOneKn(prunedBaseKn.get(pid)),
+          ...(best.orders?.length ? { orders: best.orders } : {}),
+        }]);
+        continue;
       }
 
       if (process.env.ENCOREABLE_CLOSED_DEBUG) {
@@ -2785,10 +2810,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
 
         // Fast exact check on swapped scaffold input log (0 rebuilds!).
-        const pre = await settleClosedFocus({
+        const pre = await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
-        });
+        }));
         if (pre.empty && withinStage2()) {
           count('closed equipment class refuted by prefix evidence');
           dbg2(cls, 'refuted by prefix evidence');
