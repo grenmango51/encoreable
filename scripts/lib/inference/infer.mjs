@@ -1916,25 +1916,35 @@ function refuteClosedEquipment({
     const comboCount = otherSlots.reduce((n, sl) => n * sl.vals.length, 1);
     if (comboCount > 16) return { refuted: false, why: `combos ${comboCount}: ${otherSlots.map(o => `${o.pid}.${o.field}x${o.vals.length}`).join(' ')}` };
     const combos = otherSlots.reduce((acc, sl) => acc.flatMap(c => sl.vals.map(v => [...c, [sl, v]])), [[]]);
-    // Items no assignment can move: the candidate, and a slot with one value
-    // left. A value standing for quiet ones can trade places with another.
-    const pinned = [];
-    if (itemClause) {
-      if (field === 'item') pinned.push({ ...teams[s][i], item: val });
-      for (const { s: os, i: oi } of fielded) {
-        const list = os === s && !(oi === i && field === 'item') ? survivingItems.get(`p${os + 1}:${oi}`) : null;
-        if (list?.length === 1 && list[0]) pinned.push({ ...teams[os][oi], item: list[0] });
-      }
-    }
+    const listOf = (os, oi, f) => (f === 'item' ? survivingItems : survivingAbilities).get(`p${os + 1}:${oi}`);
     for (const combo of combos) {
       if (!within()) return { refuted: false, why: 'combo budget' };
-      // Each assignment whole: one whose fixed items break Item Clause is no
-      // team at all, whatever the quiet slots hold.
-      if (itemClause) {
-        const holders = [...pinned, ...combo
-          .filter(([sl, v]) => sl.s === s && sl.field === 'item' && v && sl.bearing.has(toID(v)))
-          .map(([sl, v]) => ({ ...teams[s][sl.i], item: v }))];
-        if (itemClauseProblems(formatid, holders)?.length) continue;
+      // The team this assignment plays, whole: every value on its slot's list,
+      // and Item Clause passed. A team that breaks it is no assignment when
+      // its fixed items alone break it (the candidate, values that bear,
+      // slots with one value left); a value standing for quiet ones may break
+      // it while another of them would not, and that one is never played.
+      const played = teams.map(team => team.map(set => ({ ...set })));
+      for (const [sl, v] of combo) played[sl.s][sl.i][sl.field] = v;
+      for (const { s: os, i: oi } of fielded) {
+        for (const f of ['item', 'ability']) {
+          const list = listOf(os, oi, f);
+          if (list && !list.some(v => toID(v) === toID(played[os][oi][f] || ''))) {
+            return { refuted: false, why: `plays ${f} ${played[os][oi][f] || '(none)'} on p${os + 1}:${oi}, off its list` };
+          }
+        }
+      }
+      if (itemClause && itemClauseProblems(formatid, played[s])?.length) {
+        const fixed = [
+          ...(field === 'item' ? [played[s][i]] : []),
+          ...combo.filter(([sl, v]) => sl.s === s && sl.field === 'item' && v && sl.bearing.has(toID(v))).map(([sl]) => played[s][sl.i]),
+          ...fielded.filter(({ s: os, i: oi }) => os === s && !(oi === i && field === 'item') && listOf(os, oi, 'item')?.length === 1)
+            .map(({ i: oi }) => played[s][oi]),
+        ];
+        if (!itemClauseProblems(formatid, [...new Set(fixed)])?.length) {
+          return { refuted: false, why: `item clause with a quiet stand-in: ${JSON.stringify(combo.map(([sl, v]) => [sl.pid, sl.field, v]))}` };
+        }
+        continue;
       }
       const patches = combo.filter(([sl, v]) => toID(v) !== toID(sl.base)).map(([sl, v]) => [sl.s, sl.i, { [sl.field]: v }]);
       if (!patches.length) continue;
