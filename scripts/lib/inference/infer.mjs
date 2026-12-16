@@ -1230,6 +1230,9 @@ function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = t
   return [...picked.values()];
 }
 
+// SCRATCH (attribution only): ENCOREABLE_SCRATCH_OFF=S1a,S3b,S3c,S10,S11 turns a round-3 fix off.
+const SCRATCH_OFF = new Set(String(process.env.ENCOREABLE_SCRATCH_OFF || '').split(',').filter(Boolean));
+
 // Every outcome a die could have shown besides its own: null when they
 // cannot be listed (a draw of a fraction), none when it had no other. A
 // chance - `random(d) < n` - has one on each side of its threshold.
@@ -1293,7 +1296,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     }
   }
   if (runs) count('closed pre-act dice runs', runs);
-  return { ...top, otherLooked: looked };
+  return SCRATCH_OFF.has('S10') ? top : { ...top, otherLooked: looked };
 }
 
 function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
@@ -1675,7 +1678,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   }
 
   // A forced die the run never drew at its value is no outcome tried.
-  if (forceDice && [...forceDice].some(([k, v]) => k >= dice.length || dice[k].value !== v)) {
+  if (!SCRATCH_OFF.has('S11') && forceDice && [...forceDice].some(([k, v]) => k >= dice.length || dice[k].value !== v)) {
     return { contradicted: false, why: 'forced-die-unapplied', otherLooked: new Map(), diceTrace: dice, actRawLine: 0, actRawChoice: 0 };
   }
   // Whether a forced run's line `k`, shown before the candidate acted, is one
@@ -1691,6 +1694,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       if (visibleLinesOf(rawLog.slice(0, r), channel).length > k) { divRaw = r; break; }
     }
     const preDiv = { contradicted: false, firstDiv: k, diceTrace: dice, actRawLine: divRaw, actRawChoice: divRaw, otherLooked: new Map() };
+    if (SCRATCH_OFF.has('S3b')) return { ...preDiv, preDiv: 'proved', why: 'pre-dice-ruled-out' };
     if (expected === undefined || actual === undefined) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-truncated' };
     if (sameButHp(expected, actual) || amountOnly(expected, actual)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-hp' };
     const turnIdx = base.lineTurn[Math.min(k, base.lineTurn.length - 1)] ?? 0;
@@ -1722,13 +1726,13 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   const actRawLine = actedAt;
   // A lock is an act: the dice before it are swept as the ones before an act,
   // the ones after it as the ones after, on one boundary.
-  const actRawChoice = choiceActAt === Infinity ? 0 : choiceActAt;
+  const actRawChoice = SCRATCH_OFF.has('S3c') && actUnplaced ? 0 : choiceActAt === Infinity ? 0 : choiceActAt;
   // With no act or lock seen, every line the run shows otherwise came before it.
   const actVisMin = !opts.preForced ? 0
-    : choiceActAt === Infinity ? Infinity : visibleLinesOf(rawLog.slice(0, choiceActAt), channel).length;
+    : (SCRATCH_OFF.has('S3c') && actUnplaced) || choiceActAt === Infinity ? (SCRATCH_OFF.has('S3c') && !logChanged ? 0 : Infinity) : visibleLinesOf(rawLog.slice(0, choiceActAt), channel).length;
   // A forced run that shows otherwise before the candidate acted: a run cut
   // short with every line it shows the replay's is read on as any other.
-  if (opts.preForced && divIdx < actVisMin && !prefixMatches) return preDivergence(candVis, divIdx);
+  if (opts.preForced && divIdx < actVisMin && (!prefixMatches || SCRATCH_OFF.has('S3b'))) return preDivergence(candVis, divIdx);
   const baseInfo = {
     acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx,
     diceTrace: dice, actRawLine, actRawChoice, firstDiv: divIdx, actVisMin, targetLooked,
@@ -2147,12 +2151,12 @@ function refuteClosedEquipment({
     // A value no handler of which Showdown asked for does nothing: under the
     // rebuild's ability, by the base replay; under another, by that
     // ability's own run, which must reach the replay's end.
-    const unasked = val => !effectMatchesLooked(dex, field, val, looked) && holderAbilities.every(abil => {
+    const unasked = val => !effectMatchesLooked(dex, field, val, looked) && (SCRATCH_OFF.has('S1a') || holderAbilities.every(abil => {
       if (abil === null || toID(abil) === toID(bestSets[s][i].ability || '')) return true;
       const rb = baseRun(abil);
       return Boolean(rb) && !rb.contradicted && rb.divIdx >= base.visLines.length
         && !effectMatchesLooked(dex, field, val, rb.targetLooked);
-    });
+    }));
 
     // Whether the rebuild's own value did anything: one that did nothing
     // plays as every other value that does nothing.
