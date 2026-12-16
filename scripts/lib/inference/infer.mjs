@@ -2698,12 +2698,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // other stop, a change on a Pokemon the stopping lines name whose probe
     // the simulator refused a choice of the last rebuild under (Assault Vest
     // on the Archaludon whose damage the replay shows otherwise, refusing its
-    // Protect) joins them too, after the changes that bore on the stop.
+    // Protect) joins them too, after the changes that bore on the stop, if
+    // its probe read the replay unchanged into the stopping turn: one that
+    // first missed an earlier line (Life Orb recoil the replay never shows,
+    // turns before) printed it, or lost the replay there to its refusal.
     const named = (s, i) => [baseReach.expected, baseReach.actual].some((line) => {
       const who = String(line || '').split('|')[2];
       return identSide(who) === `p${s + 1}` && identName(who) === (bestSets[s][i].name || bestSets[s][i].species);
     });
-    const ordersOn = (pr, s, i) => reshapes(pr) && named(s, i) && (orderStop ? pr.orderActed : pr.refused);
+    const ordersOn = (pr, s, i) => reshapes(pr) && named(s, i) && (orderStop ? pr.orderActed : pr.refused && pr.reach.turn === baseReach.turn);
     const ranked = (pr, s, i) => ({
       reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr), gains: reachedFurther(pr.hpReach, baseHp), speedly: orderStop && pr.orderActed,
       named: named(s, i),
