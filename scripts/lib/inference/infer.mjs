@@ -2457,6 +2457,7 @@ const STAGE2_SCALE = 1;
 const COST = {
   noRebuild: process.env.ENCOREABLE_COST_NOREBUILD === '1',
   wideQuick: process.env.ENCOREABLE_COST_WIDEQUICK === '1',
+  complete: process.env.ENCOREABLE_COST_COMPLETE === '1',
   aScale: Number(process.env.ENCOREABLE_COST_ASCALE || 1),
   bScale: Number(process.env.ENCOREABLE_COST_BSCALE || 1),
 };
@@ -3222,6 +3223,116 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         && process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
       queued.push({ s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes: rawClasses });
     }
+    if (COST.complete) {
+      // Phase 1: every class read quickly (one pass, no nature passes): what
+      // refutes a class shows there. Phase 2: full reads a Pokemon at a time,
+      // fewest live classes first, only with the budget for all of them, and
+      // none after one reads as wide as the Pokemon (its union cannot narrow).
+      const quickOpts = { maxPasses: 1, naturePasses: false };
+      for (const q of queued) q.live = [];
+      for (let round = 0; queued.some(q => round < q.classes.length); round++) {
+        for (const q of queued) {
+          const { s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes } = q;
+          if (round >= classes.length) continue;
+          const cls = classes[round];
+          if (!withinStage2()) {
+            dbg2(cls, 'budget');
+            count('closed 2B classes kept unread at the budget');
+            entry.budgetHit = true;
+            surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: cloneOneKn(prunedBaseKn.get(pid)) });
+            continue;
+          }
+          const candSets = withItemClause(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item: cls.repItem, ability: cls.repAbil } : {})), s, i);
+          const classHidden = prunedHiddenOf(candSets, pid, cls.items.length === 1);
+          const patches = diffPatches(candSets);
+          const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
+          const preEv = eventsNow();
+          const pre = await settleClosedFocus({
+            inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
+            focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline, ...quickOpts,
+          });
+          count(`closed 2B class quick reads, ${pre.empty ? 'emptied' : 'kept'} events`, eventsNow() - preEv);
+          entry.events += eventsNow() - preEv;
+          if (pre.empty && withinStage2()) {
+            count('closed equipment class refuted by prefix evidence');
+            dbg2(cls, 'refuted by prefix evidence');
+            continue;
+          }
+          let complete = !patches.length;
+          const probeEv = eventsNow();
+          if (!complete && withinStage2()) {
+            const extraPatches = patches.filter(([cs, ci]) => cs !== s || ci !== i);
+            if (toID(cls.repAbil) !== toID(baseAbil)) extraPatches.push([s, i, { ability: cls.repAbil }]);
+            const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'item', cls.repItem, extraPatches);
+            complete = probe.divIdx >= refBase.visLines.length && !probe.contradicted;
+            const abilityOnly = toID(cls.repItem) === toID(baseItem);
+            const field = abilityOnly ? 'ability' : 'item';
+            const val = abilityOnly ? cls.repAbil : cls.repItem;
+            const others = patches.filter(([cs, ci]) => cs !== s || ci !== i);
+            const own = abilityOnly ? [] : extraPatches.filter(([cs, ci]) => cs === s && ci === i);
+            const verdict = !probe.contradicted || !withinStage2() ? null
+              : abilityOnly ? guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'ability', val, others) : probe;
+            if (verdict?.contradicted && (!(own.length || others.length) || verdict.ours)
+              && prove(s, i, field, val, verdict, [...others, ...own], withinStage2).refuted) {
+              count('closed 2B class probes, refuted events', eventsNow() - probeEv);
+              count('closed equipment class refuted by simulator');
+              dbg2(cls, 'refuted by its probe');
+              continue;
+            }
+          }
+          count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
+          entry.events += eventsNow() - probeEv;
+          q.live.push({ cls, candSets, classHidden, swapLog, complete, quick: pre });
+        }
+      }
+      let fullReads = 0;
+      let fullEvents = 0;
+      let quickReads = 0;
+      let quickEvents = 0;
+      for (const q of queued) for (const c of q.live) { quickReads++; }
+      const order = [...queued].sort((a, b) => a.live.length - b.live.length);
+      for (const q of order) {
+        const { pid, entry, surviving, dbg2 } = q;
+        const est = fullReads ? fullEvents / fullReads : 200_000;
+        let wide = q.live.length > 0 && !(stage2EventDeadline - eventsNow() >= est * q.live.length);
+        if (wide && q.live.length) count('closed 2B Pokemon left to quick reads, budget');
+        for (const c of q.live) {
+          let kn = c.quick.focusKn;
+          let orders = c.quick.orders;
+          if (!wide && withinStage2()) {
+            const fEv = eventsNow();
+            const full = await classRead(() => settleClosedFocus({
+              inputLog: c.swapLog, observed: lines, channel, baseKnowledge: new Map([...prunedBaseKn, [pid, clampTo(c.quick.focusKn, prunedBaseKn.get(pid))]]),
+              focusId: pid, hidden: c.classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+            }));
+            fullReads++;
+            fullEvents += eventsNow() - fEv;
+            entry.events += eventsNow() - fEv;
+            const outcome = full.empty ? 'emptied' : full.focusKn && spreadsLeft(full.focusKn) < entry.beforeSp ? 'narrower' : 'as wide';
+            count(`closed 2B class full reads, ${outcome} events`, eventsNow() - fEv);
+            if (full.empty && withinStage2()) {
+              count('closed equipment class refuted by prefix evidence');
+              dbg2(c.cls, 'refuted by its full read');
+              continue;
+            }
+            if (!full.empty && full.focusKn) { kn = full.focusKn; orders = full.orders; }
+            if (outcome === 'as wide') wide = true;
+          } else if (!wide) {
+            wide = true;
+          }
+          if (c.complete) {
+            surviving.push({
+              items: c.cls.items, abilities: c.cls.abilities, knowledge: clampTo(kn, prunedBaseKn.get(pid)),
+              ...(orders?.length ? { orders } : {}),
+              reread: { inputLog: c.swapLog, candSets: c.candSets, holdsOne: c.cls.items.length === 1, hiddenKey: JSON.stringify(c.classHidden) },
+            });
+          } else {
+            entry.budgetHit = true;
+            surviving.push({ items: c.cls.items, abilities: c.cls.abilities, knowledge: clampTo(kn, prunedBaseKn.get(pid)) });
+          }
+        }
+      }
+    } else
     // Each Pokemon's classes are read in turn with the others', its own
     // equipment's first: one with many classes does not spend the budget its
     // teammates' need.
