@@ -1423,6 +1423,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // whether it took a line out, which moves every later index.
   const moveLineFinal = new Map();
   let logSpliced = false;
+  let readAll = false;
   try {
     for (let ci = 0; ci < patchedInput.length; ci++) {
       const line = patchedInput[ci];
@@ -1700,13 +1701,21 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       // acted is read no further: whether the replay rules it out is read
       // off that line below.
       if (opts.preForced && !acted && lockAt === Infinity && stream.battle) {
-        const vis = visibleLinesOf(stream.battle.log, channel);
+        const battle = stream.battle;
+        const vis = visibleLinesOf(battle.log, channel);
         for (; checkedVis < vis.length; checkedVis++) {
-          if (vis[checkedVis] !== base.visLines[checkedVis]) { stoppedAt = checkedVis; break; }
+          if (vis[checkedVis] === base.visLines[checkedVis]) continue;
+          // A move line Showdown can still amend is read again once it stops.
+          const open = battle.lastMoveLine;
+          if (open >= 0 && visibleLinesOf(battle.log.slice(0, open), channel).length === checkedVis) break;
+          stoppedAt = checkedVis;
+          break;
         }
         if (stoppedAt >= 0) break;
       }
     }
+    // Every input line read, none refused: no die is left to draw.
+    readAll = stoppedAt < 0 && divCmdIdx < 0;
     rawLog = [...(stream.battle?.log || [])];
   } catch {
     if (!rawLog.length && stream.battle?.log) rawLog = [...stream.battle.log];
@@ -1749,11 +1758,12 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     // A line taken out moves the indices the dice were marked with.
     if (logSpliced) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-log-spliced' };
     // A move line Showdown can still edit depends on every die drawn until it
-    // stops: one it never stopped editing could change on a die not drawn.
+    // stops: one still open in a run read no further could change on a die
+    // not drawn.
     const lineAt = divRaw - 1;
-    const editable = lineAt === curBattle?.lastMoveLine || moveLineFinal.has(lineAt);
-    if (editable && !moveLineFinal.has(lineAt)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-open-move-line' };
-    const dependsTo = editable ? moveLineFinal.get(lineAt) + 1 : divRaw;
+    const open = lineAt === curBattle?.lastMoveLine && !moveLineFinal.has(lineAt);
+    if (open && !readAll) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-open-move-line' };
+    const dependsTo = open ? Infinity : moveLineFinal.has(lineAt) ? moveLineFinal.get(lineAt) + 1 : divRaw;
     // Past the lines the rebuild shares with the replay, nothing is proved.
     if (k >= base.trustedLen) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-past-reach' };
     if (sameButHp(expected, actual) || amountOnly(expected, actual)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-hp' };
