@@ -1774,7 +1774,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     const lastForced = Math.max(...forceDice.keys());
     const later = dice.filter((d, j) => j > lastForced && d.mark.at < dependsTo).map(dieOthers);
     if (later.some(o => o === null)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-fraction' };
-    if (later.some(o => o.length)) return { ...preDiv, preDiv: 'die', why: 'pre-dice-later-die' };
+    // The branch's own sweep must reach every die the line depends on, up to
+    // where Showdown stops amending it, not only those before it was written.
+    if (later.some(o => o.length)) return { ...preDiv, actRawLine: dependsTo, actRawChoice: dependsTo, preDiv: 'die', why: 'pre-dice-later-die' };
     return { ...preDiv, preDiv: 'proved', why: 'pre-dice-ruled-out' };
   };
   if (stoppedAt >= 0) return preDivergence(visibleLinesOf(rawLog, channel), stoppedAt);
