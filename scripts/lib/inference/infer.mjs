@@ -2468,6 +2468,7 @@ const COST = {
   quickOnly: process.env.ENCOREABLE_COST_QUICKONLY === '1',
   resettle: process.env.ENCOREABLE_COST_RESETTLE || 'full',
   reread: process.env.ENCOREABLE_COST_REREAD || 'full',
+  fewest: process.env.ENCOREABLE_COST_FEWEST === '1',
   aScale: Number(process.env.ENCOREABLE_COST_ASCALE || 1),
   bScale: Number(process.env.ENCOREABLE_COST_BSCALE || 1),
 };
@@ -3243,11 +3244,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       // none after one reads as wide as the Pokemon (its union cannot narrow).
       const quickOpts = { maxPasses: 1, naturePasses: false };
       for (const q of queued) q.live = [];
-      for (let round = 0; queued.some(q => round < q.classes.length); round++) {
-        for (const q of queued) {
-          const { s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes } = q;
-          if (round >= classes.length) continue;
-          const cls = classes[round];
+      const steps = [];
+      if (COST.fewest) {
+        for (const q of [...queued].sort((a, b) => a.classes.length - b.classes.length)) for (const cls of q.classes) steps.push([q, cls]);
+      } else {
+        for (let round = 0; queued.some(q => round < q.classes.length); round++) for (const q of queued) if (round < q.classes.length) steps.push([q, q.classes[round]]);
+      }
+      for (const [q, cls] of steps) {
+        {
+          const { s, i, pid, baseItem, baseAbil, entry, surviving, dbg2 } = q;
           if (!withinStage2()) {
             dbg2(cls, 'budget');
             count('closed 2B classes kept unread at the budget');
