@@ -20,7 +20,7 @@ import { maskKeys, rangesOf } from './inference/knowledge.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
-import { closedUsageFor, withinUsageCut } from './inference/usage.mjs';
+import { closedUsageFor, shownAbilities, withinUsageCut } from './inference/usage.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './mimic.mjs';
 import { reconstructRecorded } from './reconstruct.mjs';
 import { loadSource, setsFromLog } from './replay-source.mjs';
@@ -1900,7 +1900,7 @@ function* closedCandidates(dex, team, side, observed, knowledge, usage, read) {
     const candidate = (field, patch) => ({ pid, field, patch });
     const species = dex.species.get(set.species);
     const equipment = {
-      ability: new Set(Object.values(species.abilities)),
+      ability: new Set(shownAbilities(dex, species.name)),
       item: ['', ...dex.items.all().filter(item => item.exists).map(item => item.name)],
     };
     for (const [field, values] of Object.entries(equipment)) {

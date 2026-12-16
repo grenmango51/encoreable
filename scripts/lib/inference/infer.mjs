@@ -36,7 +36,7 @@ import {
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
-import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, orderedNatures, usualSpreads, withinUsageCut } from './usage.mjs';
+import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, orderedNatures, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
 import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
@@ -386,8 +386,7 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
       if (!orig) return rSet;
       const patch = {};
       if (rSet.boxes?.ability === 'assumed' && orig.ability) {
-        const sp = dex.species.get(rSet.species);
-        if (Object.values(sp.abilities || {}).some(a => toID(a) === toID(orig.ability))) patch.ability = orig.ability;
+        if (shownAbilities(dex, rSet.species).some(a => toID(a) === toID(orig.ability))) patch.ability = orig.ability;
       }
       if (rSet.boxes?.item === 'assumed' && orig.boxes?.item === 'assumed' && !orig.boxes.assumedItem) {
         if (!orig.item || !readItems.has(toID(orig.item))) patch.item = orig.item || '';
@@ -869,7 +868,7 @@ function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
     const set = teams[s][i];
     if (set.boxes?.[field] !== 'assumed') return [set[field] || ''];
     const legal = field === 'item' ? availableItems(teams[s], s, i)
-      : [...new Set(Object.values(dex.species.get(set.species).abilities || {}).filter(Boolean))];
+      : shownAbilities(dex, set.species);
     return legal.filter(value => withinUsageCut(usage, dex, sets[s][i], field, value));
   };
 }
