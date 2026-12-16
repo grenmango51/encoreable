@@ -172,9 +172,9 @@ swapped log replays), and never rebuilt: one that shows otherwise keeps what its
 settle after Stage 2A refutes something, and a class read again, read the same way. A class of one item keeps it off its teammates' hidden lists (Item
 Clause), so its Speed orders do not union their speeds over it. A class read before a teammate's
 item was ruled out is read again on the narrower lists. Each class keeps its own knowledge and
-orders, clamped to the knowledge before the split. Both stages' budgets grow with the question,
-up to half the events spent before them: Stage 2A a base replay per value to try, each slot its
-share; Stage 2B the classes to read at their average cost so far.
+orders, clamped to the knowledge before the split. Both stages' budgets grow with the question:
+Stage 2A a base replay per value to try, each slot its share, up to half the events spent before
+it; Stage 2B the classes to read at their average cost so far, up to a quarter.
 
 Evidence also reads, through the simulator: switch-in stat comparisons, end-of-turn heals that do
 nothing at full HP, a pinch berry's confusion (which settles the nature, unless hidden equipment on

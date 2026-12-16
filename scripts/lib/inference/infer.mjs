@@ -2988,7 +2988,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const stageStartEvents = eventsNow();
     const priorEvents = Math.max(1, stageStartEvents - (options._closedMeterStart || 0));
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
-    const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
+    const stage2bEventCap = STAGE2_SCALE * Math.min(1_250_000, Math.max(500_000, Math.floor(priorEvents * 0.15)));
     // Stage 2B's budget starts where Stage 2A's work ends: a refutation that
     // needed many runs leaves the classes their own share.
     let stage2EventDeadline = stageStartEvents + stage2bEventCap;
@@ -3147,12 +3147,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     };
     const partitions = fielded.map(({ s, i }) => partitionOf(s, i));
     // Stage 2B's budget grows with its question: the classes to read, each
-    // at what the reads so far cost on average, up to half of the work
+    // at what the reads so far cost on average, up to a quarter of the work
     // before Stage 2 (and never below the flat cap).
     const classReads = partitions.reduce((n, p) => n + (!p.trivial && p.rawClasses.length > 1 && p.rawClasses.length <= MAX_EQUIP_CLASSES ? p.rawClasses.length : 0), 0);
     let classReadsDone = 0;
     let classReadEvents = 0;
-    const stage2bMax = STAGE2_SCALE * Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
+    const stage2bMax = STAGE2_SCALE * Math.max(stage2bEventCap, Math.floor(priorEvents * 0.25));
     const classRead = async (fn) => {
       const from = eventsNow();
       try { return await fn(); } finally {
