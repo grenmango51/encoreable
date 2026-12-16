@@ -1283,7 +1283,8 @@ const dieOthers = d => {
  * or die) is one the replay rules out, and is not mixed further; one a later
  * die could still bring back has that die's outcomes tried; any other is
  * alive. The candidate is refuted only if every live run contradicts the
- * replay, and the teammate values each read join the ones its proof tries;
+ * replay, and the teammate values each run read, ruled out or not, join the
+ * ones its proof tries;
  * past the cap, or on a run read no further, nothing is proved.
  */
 function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
@@ -1311,6 +1312,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         if (opts.within && !opts.within()) return unproved('pre-dice budget');
         const fd = new Map([...forced, [seq, v]]);
         const alt = guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd, preForced: true });
+        // A branch the replay rules out was ruled out on the teammate values
+        // it read: another of theirs could keep it.
+        if (alt.preDiv) mergeLooked(looked, alt.otherLooked);
         if (alt.preDiv === 'proved') continue;
         // Shown otherwise before the act, but a later die's outcome could
         // bring the replay's line back: those outcomes are tried.
@@ -1738,7 +1742,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     const expected = base.visLines[k];
     const actual = vis[k];
     const divRaw = rawAtVisible(vis, k);
-    const preDiv = { contradicted: false, firstDiv: k, diceTrace: dice, actRawLine: divRaw, actRawChoice: divRaw, otherLooked: new Map() };
+    // The teammate values every read of the run asked for: a verdict that
+    // discards the run stands on them as one that keeps it does.
+    const preDiv = { contradicted: false, firstDiv: k, diceTrace: dice, actRawLine: divRaw, actRawChoice: divRaw, otherLooked: scopedOtherLooked(0, Infinity) };
     if (expected === undefined || actual === undefined) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-truncated' };
     // A line taken out moves the indices the dice were marked with.
     if (logSpliced) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-log-spliced' };
