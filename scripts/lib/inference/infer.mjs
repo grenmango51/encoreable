@@ -1325,7 +1325,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         if (++runs > cap) return unproved(`pre-dice>${cap} (acted at ${actOf(top)})`);
         if (opts.within && !opts.within()) return unproved('pre-dice budget');
         const fd = new Map([...forced, [seq, v]]);
+        const preEv = eventsNow();
         const alt = guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd, preForced: true });
+        count('closed runs before the act, dice forced events', eventsNow() - preEv);
         // A branch the replay rules out was ruled out on the teammate values
         // it read: another of theirs could keep it.
         if (alt.preDiv) mergeLooked(looked, alt.otherLooked);
@@ -1865,7 +1867,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       .filter(m => m.size);
     for (const fd of combos) {
       if (opts.within && !opts.within()) return { ...baseInfo, contradicted: false, why: 'post-dice budget' };
+      const altEv = eventsNow();
       const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: new Map([...(opts.forceDice || []), ...fd]), sweptDice: post });
+      count('closed runs after the act, dice forced events', eventsNow() - altEv);
       if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
       mergeLooked(childLooked, alt.otherLooked);
     }
@@ -2035,9 +2039,11 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       const inj = hpState.lastHpVisIdx >= 0 && hpState.everDamaged
         ? { M, h, afterHpVisIdx: hpState.lastHpVisIdx, afterHpLine: hpState.lastHpLine, afterHpKind: hpState.lastHpLine.split('|')[1] }
         : { M, h, beforeCmdIdx: Math.max(0, divCmdIdx) };
+      const wEv = eventsNow();
       const wRes = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, {
         ...opts, hpInject: inj, ohkoBoost: isOhkoFromFull, sweptDice: opts.sweptDice || sweptHere,
       });
+      count('closed runs with an HP witness events', eventsNow() - wEv);
       if (!wRes.contradicted) return { ...baseInfo, contradicted: false, why: 'hp-witness-alt' };
       mergeLooked(childLooked, wRes.otherLooked);
     }
@@ -2238,7 +2244,9 @@ function refuteClosedEquipment({
       const key = abil === null ? '' : toID(abil);
       if (!baseRuns.has(key)) {
         const own = abil !== null && toID(abil) !== toID(bestSets[s][i].ability || '') ? [[s, i, { ability: abil }]] : [];
+        const ev = eventsNow();
         baseRuns.set(key, withinBudget() ? guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, baseVal, own) : null);
+        count('closed 2A base value runs events', eventsNow() - ev);
       }
       return baseRuns.get(key);
     };
@@ -2277,6 +2285,7 @@ function refuteClosedEquipment({
         continue;
       }
       if (!withinBudget()) { kept.push(val); debug(pid, field, val, `budget (slot ${eventsNow() - slotEvStart} of ${slotCap}, stage ${eventsNow() - startEv} of ${eventCap})`); continue; }
+      const valEv = eventsNow();
       const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [], { within: withinBudget });
       // An item is tried with each of its holder's own abilities: a pair
       // goes when its run contradicts the replay under every combination
@@ -2298,7 +2307,8 @@ function refuteClosedEquipment({
         if (r.divIdx < base.visLines.length) ranOut = false;
         if (!r.contradicted) return { refuted: false, why: r.why, at: r.divIdx };
         if (own.length && !r.ours) return { refuted: false, why: `not the item's own line (${JSON.stringify(r.expected)} -> ${JSON.stringify(r.actual)})`, at: r.divIdx };
-        return proveRefuted(s, i, field, val, r, own);
+        const pEv = eventsNow();
+        try { return proveRefuted(s, i, field, val, r, own); } finally { count('closed 2A proofs over the other hidden slots events', eventsNow() - pEv); }
       };
       const pairs = field === 'item' ? ownAbilities : [null];
       const outcomes = [];
@@ -2317,8 +2327,10 @@ function refuteClosedEquipment({
         debug(pid, field, val, `refuted (${r0.kind ?? 'by pairs'} ${JSON.stringify(r0.expected)} -> ${JSON.stringify(r0.actual)}${field === 'item' ? `, with ${ownAbilities.length} abilities` : ''})`);
         refutedCount++;
         count(`closed ${field} refuted by simulator`);
+        count('closed 2A value runs, refuted events', eventsNow() - valEv);
         continue;
       }
+      count(`closed 2A value runs, kept${outcomes.some(o => o.why === 'budget' || /budget|pre-dice>|post-dice>|combos /.test(o.why || '')) ? ' at a cap' : ''} events`, eventsNow() - valEv);
       kept.push(val);
       for (const o of refutedOutcomes) markPairRefuted(pid, toID(val), toID(o.abil));
       pairsLeft = outcomes.length - refutedOutcomes.length;
@@ -2373,7 +2385,7 @@ function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
 
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, simCache, disguiseCandidates, deadline,
-  eventDeadline = Infinity, maxPasses = 2,
+  eventDeadline = Infinity, maxPasses = 2, naturePasses = true,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
   let cutShort = false;
@@ -2397,7 +2409,7 @@ async function settleClosedFocus({
     moved = orderSpeeds(kn, orders) || moved;
     for (const [id, k] of kn) if (!focusId || id === focusId) moved = tighten(k) || moved;
 
-    const targetIds = focusId
+    const targetIds = !naturePasses ? [] : focusId
       ? [focusId].filter(id => basePass.recs.some(r => r.id === id && r.seen && r.needsNaturePass))
       : basePass.recs.filter(r => r.seen && r.needsNaturePass).map(r => r.id);
 
@@ -2448,6 +2460,10 @@ async function settleClosedFocus({
 
 // Every closed Stage 2 budget, times this.
 const STAGE2_SCALE = 1;
+// A Stage 2B read: one evidence pass, its hits read over the natures left
+// open, none read again a nature at a time. Reading each class so leaves
+// more narrowed for the events than reading fewer classes to the end.
+const QUICK_READ = { maxPasses: 1, naturePasses: false };
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
@@ -3076,10 +3092,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       tighten(out);
       return isEmptiedKn(out) ? cloneOneKn(bound) : out;
     };
-    const absorbWorkOnly = (res) => {
-      for (const k of Object.keys(work)) work[k] += res.work[k];
-      return res;
-    };
 
     const simCache = new Map();
     const disguiseCandidates = new Set();
@@ -3090,6 +3102,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const reSettled = await settleClosedFocus({
         inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
         focusId: null, hidden: prunedBaseHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+        ...QUICK_READ,
       });
       for (const p of best.pokemon) {
         if (p.known) continue;
@@ -3107,11 +3120,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
     const MAX_EQUIP_CLASSES = 48;
     let stage2bChanged = false;
-    // Every class of every Pokemon first gets the cheap reads: the prefix
-    // evidence and whether the swapped log replays. Rebuilds, which can take
-    // a budget whole, come after, with what is left.
+    // Every class of every Pokemon gets the cheap reads: the prefix evidence
+    // and whether the swapped log replays. None is rebuilt.
     const splitPokemon = [];
-    const pendingRebuilds = [];
 
     // Each fielded Pokemon's surviving pairs, partitioned into classes that
     // play alike: values proved inert on the replay share one class.
@@ -3200,9 +3211,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const patches = diffPatches(candSets);
           const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
           const beforeSp = spreadsLeft(prunedBaseKn.get(pid));
+          const oneEv = eventsNow();
           const res = await settleClosedFocus({
             inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
             focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+            ...QUICK_READ,
           });
           if (!res.empty && res.focusKn) {
             intersectKnowledge(prunedBaseKn.get(pid), maskKeys(res.focusKn.keys), res.focusKn.dom, res.focusKn.ties, res.focusKn.natures);
@@ -3216,6 +3229,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'item', only.repItem, extraPatches);
             complete = probe.divIdx >= refBase.visLines.length && !probe.contradicted;
           }
+          count(`closed 2B single-class reads, ${spreadsLeft(prunedBaseKn.get(pid)) < beforeSp ? 'narrower' : 'as wide'} events`, eventsNow() - oneEv);
           equipClasses.set(pid, [{
             items: only.items, abilities: only.abilities, knowledge: cloneOneKn(prunedBaseKn.get(pid)),
             ...(complete && res.orders?.length ? { orders: res.orders } : {}),
@@ -3226,7 +3240,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         continue;
       }
 
-      const entry = { pid, items, abilities, beforeSp: spreadsLeft(prunedBaseKn.get(pid)), surviving: [], budgetHit: false };
+      const entry = { pid, items, abilities, beforeSp: spreadsLeft(prunedBaseKn.get(pid)), surviving: [], budgetHit: false, events: 0 };
       splitPokemon.push(entry);
       const { surviving } = entry;
       const dbg2 = (cls, why) => process.env.ENCOREABLE_CLOSED_DEBUG
@@ -3242,6 +3256,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const cls = classes[round];
         if (!withinStage2()) {
           dbg2(cls, 'budget');
+          count('closed 2B classes kept unread at the budget');
           entry.budgetHit = true;
           surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: cloneOneKn(prunedBaseKn.get(pid)) });
           continue;
@@ -3252,10 +3267,20 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
 
         // Fast exact check on swapped scaffold input log (0 rebuilds!).
+        const preEv = eventsNow();
         const pre = await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+          ...QUICK_READ,
         }));
+        const preOutcome = pre.empty ? 'emptied' : pre.focusKn && spreadsLeft(pre.focusKn) < entry.beforeSp ? 'narrower' : 'as wide';
+        count(`closed 2B class prefix reads, ${preOutcome} events`, eventsNow() - preEv);
+        if (entry.wideSeen) {
+          count(`closed 2B class prefix reads after one as wide, ${preOutcome}`);
+          count(`closed 2B class prefix reads after one as wide, ${preOutcome} events`, eventsNow() - preEv);
+        }
+        if (preOutcome === 'as wide') entry.wideSeen = true;
+        entry.events += eventsNow() - preEv;
         if (pre.empty && withinStage2()) {
           count('closed equipment class refuted by prefix evidence');
           dbg2(cls, 'refuted by prefix evidence');
@@ -3264,6 +3289,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
         let complete = !patches.length;
         // Read with the stage's budget left: a class past it is kept unread.
+        const probeEv = eventsNow();
         if (!complete && withinStage2()) {
           const extraPatches = patches.filter(([cs, ci]) => cs !== s || ci !== i);
           if (toID(cls.repAbil) !== toID(baseAbil)) extraPatches.push([s, i, { ability: cls.repAbil }]);
@@ -3283,11 +3309,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             : abilityOnly ? guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'ability', val, others) : probe;
           if (verdict?.contradicted && (!(own.length || others.length) || verdict.ours)
             && prove(s, i, field, val, verdict, [...others, ...own], withinStage2).refuted) {
+            count('closed 2B class probes, refuted events', eventsNow() - probeEv);
+            entry.events += eventsNow() - probeEv;
             count('closed equipment class refuted by simulator');
             dbg2(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
             continue;
           }
         }
+        count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
+        entry.events += eventsNow() - probeEv;
         if (complete) {
           dbg2(cls, `swapped log reproduces (${spreadsLeft(pre.focusKn)} spreads, natures ${[...pre.focusKn.natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n]) => n)}${pre.cutShort ? ', nature passes cut short' : ''})`);
           surviving.push({
@@ -3297,51 +3327,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           });
           continue;
         }
-        pendingRebuilds.push({ entry, cls, candSets, classHidden, pre, dbg2 });
-      }
-    }
-
-    for (const { entry, cls, candSets, classHidden, pre, dbg2 } of pendingRebuilds) {
-      const { pid, surviving } = entry;
-      // Diverged mid-battle and survived prefix: run compact rebuild with P pinned to this class if budget remains!
-      if (stage2EventDeadline - eventsNow() < 150_000 || Date.now() >= deadline) {
-        dbg2(cls, 'no budget for a rebuild');
-        entry.budgetHit = true;
-        surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
-        continue;
-      }
-      const subRes = absorbWorkOnly(await inferSpreads({
-        ...options,
-        sets: candSets,
-        truth: null,
-        hypotheses: false,
-        parallel: null,
-        noRestarts: true,
-        spend: { rebuilds: 1, fruitless: new Set() },
-        maxProbes: 40,
-        maxRounds: 2,
-        eventDeadline: stage2EventDeadline,
-        hidden: Object.keys(classHidden).length ? classHidden : null,
-        focusId: pid,
-        joints: false,
-      }));
-      const subKn = subRes.knowledge?.get(pid);
-      const subCapped = subRes.limits?.includes('deadline') || subRes.limits?.includes('eventCap');
-      if (subKn && isEmptiedKn(subKn) && !subCapped) {
-        count('closed equipment class refuted by rebuild evidence');
-        dbg2(cls, 'refuted by rebuild evidence');
-        continue;
-      }
-      if (subRes.complete && subKn && !isEmptiedKn(subKn)) {
-        dbg2(cls, `rebuild reproduces (${spreadsLeft(subKn)} spreads)`);
-        surviving.push({
-          items: cls.items, abilities: cls.abilities, knowledge: clampTo(subKn, prunedBaseKn.get(pid)),
-          ...(subRes.orders?.length ? { orders: subRes.orders } : {}),
-          ...(subRes.built?.inputLog ? { reread: { inputLog: subRes.built.inputLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: JSON.stringify(classHidden) } } : {}),
-        });
-      } else {
-        // Budget limit hit: keep class soundly with its verified prefix knowledge (clamped to prunedBaseKn)!
-        dbg2(cls, `rebuild ${subRes.complete ? 'complete' : `stopped (${subRes.stop}, ${subRes.limits})`}${subRes.stop === 'impossible' ? ` emptied ${subRes.emptiedIds}; knowledge ${[...(subRes.knowledge || [])].map(([id, kn]) => `${id}:${kn.known ? 'known' : spreadsLeft(kn)}`).join(' ')}` : ''}`);
+        // Shown otherwise before the replay's end, and not refuted: a rebuild
+        // pinned to the class seldom finished, and one that stopped proved
+        // nothing, so the class keeps what its read left.
+        dbg2(cls, 'diverges, kept on its read');
         entry.budgetHit = true;
         surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
       }
@@ -3360,9 +3349,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           for (const c of surviving) c.knowledge = clampTo(c.knowledge, bkn);
           const nextItems = [...new Set(surviving.flatMap(c => c.items))];
           const nextAbils = [...new Set(surviving.flatMap(c => c.abilities))];
-          if (spreadsLeft(bkn) < entry.beforeSp || nextItems.length < items.length || nextAbils.length < abilities.length) {
-            stage2bChanged = true;
-          }
+          const narrowed = spreadsLeft(bkn) < entry.beforeSp || nextItems.length < items.length || nextAbils.length < abilities.length;
+          if (narrowed) stage2bChanged = true;
+          count(`closed 2B split Pokemon, ${narrowed ? 'narrowed' : 'as wide'}`);
+          count(`closed 2B split Pokemon, ${narrowed ? 'narrowed' : 'as wide'} events`, entry.events);
           survivingItems.set(pid, nextItems);
           survivingAbilities.set(pid, nextAbils);
           equipClasses.set(pid, surviving);
@@ -3402,12 +3392,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (!c.reread || !withinStage2()) continue;
         const hidden = prunedHiddenOf(c.reread.candSets, pid, c.reread.holdsOne);
         if (JSON.stringify(hidden) === c.reread.hiddenKey) continue;
+        const rrEv = eventsNow();
         const res = await settleClosedFocus({
           inputLog: c.reread.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: Object.keys(hidden).length ? hidden : null, simCache, disguiseCandidates, deadline,
-          eventDeadline: stage2EventDeadline, maxPasses: 1,
+          eventDeadline: stage2EventDeadline, ...QUICK_READ,
         });
         count('closed classes read again on narrower hidden lists');
+        count('closed 2B rereads events', eventsNow() - rrEv);
         if (res.empty || !res.focusKn) continue;
         c.knowledge = clampTo(res.focusKn, c.knowledge);
         if (res.orders?.length) c.orders = res.orders;
@@ -3430,6 +3422,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     // Propagate newly narrowed speeds across teammates under the final pruned hidden set!
     const finalHidden = prunedHiddenOf(bestSets);
+    const tfEv = eventsNow();
     if (stage2bChanged && withinStage2()) {
       const teamFinal = await settleClosedFocus({
         inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
@@ -3451,6 +3444,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       if (teamFinal.orders?.length) best.orders = teamFinal.orders;
     }
+    count('closed 2B team settle events', eventsNow() - tfEv);
 
     refBase.close();
     count('closed stage 2B events', eventsNow() - stage2bStart);
