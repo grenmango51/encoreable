@@ -494,6 +494,16 @@ function orderOnly(a, b) {
   return x[1] === y[1] && !!tagsOfLine(a).from && tagsOfLine(a).from === tagsOfLine(b).from;
 }
 
+/**
+ * The same Pokemon using the same move at another target: a random target or
+ * a redirection, which another die or another choice can change.
+ */
+function targetOnly(a, b) {
+  const x = String(a || '').split('|');
+  const y = String(b || '').split('|');
+  return x[1] === 'move' && y[1] === 'move' && x[2] === y[2] && x[3] === y[3] && x[4] !== y[4];
+}
+
 function tagsOfLine(line) {
   return Object.fromEntries(String(line || '').split('|').slice(2)
     .map(f => /^\[([a-z]+)\]\s*(.*)$/.exec(f.trim())).filter(Boolean).map(m => [m[1], m[2]]));
@@ -2408,20 +2418,34 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         .filter(candidate => !itemClauseProblems(formatid, [...holders, candidate])?.length);
       return [{ i, candidates }];
     }).sort((a, b) => a.candidates.length - b.candidates.length);
-    const next = team.slice();
-    const assign = at => {
-      if (at === slots.length) return true;
-      const { i, candidates } = slots[at];
+    const assign = (todo, held, next, at = 0) => {
+      if (at === todo.length) return true;
+      const { i, candidates } = todo[at];
       for (const set of candidates) {
-        if (itemClauseProblems(formatid, [...holders, set])?.length) continue;
-        holders.push(set);
+        if (itemClauseProblems(formatid, [...held, set])?.length) continue;
+        held.push(set);
         next[i] = set;
-        if (assign(at + 1)) return true;
-        holders.pop();
+        if (assign(todo, held, next, at + 1)) return true;
+        held.pop();
       }
       return false;
     };
-    return assign(0) ? next : team;
+    // Only the slots whose item now clashes move; the rest keep theirs. Moving
+    // every slot let a teammate the change pushed off its item take another
+    // one's (an unbrought Annihilape's Choice Scarf, given to Politoed, sent
+    // it to Dragapult's Focus Sash and Dragapult back to Life Orb), turning
+    // the change into one already rebuilt.
+    const kept = [...holders];
+    const keep = team.slice();
+    const clashing = [];
+    for (const slot of slots) {
+      const set = team[slot.i];
+      if (itemClauseProblems(formatid, [...kept, set])?.length) clashing.push(slot);
+      else kept.push(set);
+    }
+    if (assign(clashing, kept, keep)) return keep;
+    const next = team.slice();
+    return assign(slots, [...holders], next) ? next : team;
   });
   const itemGuess = (s, i, patch) => withItemClause(
     cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? patch : {})), s, i,
@@ -2477,9 +2501,17 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const reshapedAbilsBySlot = new Map();
     const reshapedItemsBySlot = new Map();
     const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.hpReach);
+    // Whether a probe's log differs from the last rebuild's by the line that
+    // rebuild stopped at: a change that leaves every line through it as it was
+    // bore on nothing the evidence read there.
+    const bears = pr => pr.reach.turn !== baseReach.turn || pr.reach.index !== baseReach.index
+      || pr.reach.actual !== baseReach.actual;
+    const ranked = pr => ({ reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr) });
     // A change that acted and first missed only the amount a line shows (a
-    // faint included), or the order two Pokemon moved in, may need another
-    // spread, which the probe holds fixed.
+    // faint included), the order two Pokemon moved in, or the target of a
+    // move (Choice Scarf moving Politoed first, after which Dragapult's Curse
+    // took another random target), may need another spread or die, which the
+    // probe holds fixed.
     const reshaped = [];
     const share = (set, field, value) => closedUsageShares(usage, dex, set, field)?.[toID(value)] || 0;
     // A change under which the simulator refused a choice of the last
@@ -2487,7 +2519,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // the replay never showed) took the replay off those choices: its probe
     // says nothing about the change, which joins the fallback too.
     const reshapes = pr => pr.acted && !pr.impossible && (amountOnly(pr.hpReach.expected, pr.hpReach.actual)
-      || orderOnly(pr.hpReach.expected, pr.hpReach.actual) || pr.refused);
+      || orderOnly(pr.hpReach.expected, pr.hpReach.actual) || targetOnly(pr.hpReach.expected, pr.hpReach.actual)
+      || pr.refused);
     // A rebuild that proved its sets impossible left some Pokemon no spread.
     // Changes to those Pokemon go first among changes that reach as far: an
     // item that reads another of its hits otherwise (Dragon Fang on an earlier
@@ -2503,7 +2536,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
         if (promising(pr)) {
           actA.push(a);
-          candidates.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
+          candidates.push({ ...ranked(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         } else if (reshapes(pr)) {
           reshA.push(a);
           reshaped.push({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
@@ -2511,7 +2544,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         for (const q of pr.allyQueries) {
           const match = searchAbilities(s, q.allyIndex).find(x => toID(x) === q.abilityId);
           if (match && toID(match) !== toID(bestSets[s][q.allyIndex].ability)) {
-            coupled.push({ reach: pr.reach, cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (
+            coupled.push({ ...ranked(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (
               cs === s && ci === i ? { ability: a } : cs === s && ci === q.allyIndex ? { ability: match } : {}
             )) });
           }
@@ -2551,7 +2584,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (promising(pr)) {
           const same = `${pr.actedOn}\n${pr.log}`;
           if (!alike.has(same)) alike.set(same, []);
-          alike.get(same).push({ item, weight, reach: pr.reach });
+          alike.get(same).push({ item, weight, ...ranked(pr) });
         } else if (reshapes(pr) || unjudged(pr) || (pr.acted && !pr.impossible && await pr.shifted())) {
           reshI.push(item);
           const same = `${pr.actedOn}\n${pr.log}`;
@@ -2571,7 +2604,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const group of alike.values()) {
         const [first, ...rest] = group.sort((a, b) => b.weight - a.weight);
         actI.push(first.item);
-        candidates.push({ reach: first.reach, cand: itemGuess(s, i, { item: first.item }) });
+        candidates.push({ reach: first.reach, hpReach: first.hpReach, bears: first.bears, cand: itemGuess(s, i, { item: first.item }) });
         for (const { item, weight } of rest) {
           reshI.push(item);
           reshaped.push({ weight, echo: true, cand: itemGuess(s, i, { item }) });
@@ -2586,7 +2619,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const actI = activeItemsBySlot.get(key) || [];
       for (const a of actA) {
         for (const item of actI) {
-          candidates.push({ reach: baseReach, cand: itemGuess(s, i, { ability: a, item }) });
+          candidates.push({ reach: baseReach, hpReach: baseReach, bears: false, cand: itemGuess(s, i, { ability: a, item }) });
         }
       }
       // An ability and an item that each moved the replay along, one of them
@@ -2602,7 +2635,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         reshaped.push({ weight, cand: itemGuess(s, i, { ability: a, item }) });
       }
     }
-    candidates.sort((x, y) => (reachedFurther(x.reach, y.reach) ? -1 : reachedFurther(y.reach, x.reach) ? 1 : 0));
+    // The probe holds the spreads fixed, so how far it reads past lines that
+    // differ only in HP is what ranks a change, not the first such line: the
+    // real Assault Vest first missed an HP figure two turns before the stop,
+    // while a Life Orb got one line further and stopped on its own recoil.
+    // Among those that read as far, a change that bore on the lines through
+    // the stop goes first.
+    const further = (x, y) => (reachedFurther(x, y) ? -1 : reachedFurther(y, x) ? 1 : 0);
+    candidates.sort((x, y) => further(x.hpReach, y.hpReach) || Number(y.bears) - Number(x.bears) || further(x.reach, y.reach));
     let nextBest = null;
     let nextSets = null;
     const consider = async (guess) => {
