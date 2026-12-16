@@ -2619,7 +2619,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // bore on nothing the evidence read there.
     const bears = pr => pr.reach.turn !== baseReach.turn || pr.reach.index !== baseReach.index
       || pr.reach.actual !== baseReach.actual;
-    const ranked = pr => ({ reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr) });
+    // How far the last rebuild itself reads past lines that differ only in
+    // HP, as its probes read: a change whose probe reads no further than that
+    // (every item Heatran holds unused) gained nothing there.
+    const baseHp = usage && baseReach.expected && baseReach.actual && sameButHp(baseReach.expected, baseReach.actual)
+      ? reachOf(best.built.rawLog || [], observed, channel, true) : baseReach;
+    const ranked = pr => ({ reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr), gains: reachedFurther(pr.hpReach, baseHp) });
     // A change that acted and first missed only the amount a line shows (a
     // faint included), the order two Pokemon moved in, or the target of a
     // move (Choice Scarf moving Politoed first, after which Dragapult's Curse
@@ -2717,7 +2722,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const group of alike.values()) {
         const [first, ...rest] = group.sort((a, b) => b.weight - a.weight);
         actI.push(first.item);
-        candidates.push({ reach: first.reach, hpReach: first.hpReach, bears: first.bears, cand: itemGuess(s, i, { item: first.item }) });
+        candidates.push({ reach: first.reach, hpReach: first.hpReach, bears: first.bears, gains: first.gains, cand: itemGuess(s, i, { item: first.item }) });
         for (const { item, weight } of rest) {
           reshI.push(item);
           reshaped.push({ weight, echo: true, cand: itemGuess(s, i, { item }) });
@@ -2732,7 +2737,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const actI = activeItemsBySlot.get(key) || [];
       for (const a of actA) {
         for (const item of actI) {
-          candidates.push({ reach: baseReach, hpReach: baseReach, bears: false, cand: itemGuess(s, i, { ability: a, item }) });
+          candidates.push({ reach: baseReach, hpReach: baseReach, bears: false, gains: false, cand: itemGuess(s, i, { ability: a, item }) });
         }
       }
       // An ability and an item that each moved the replay along, one of them
@@ -2748,14 +2753,20 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         reshaped.push({ weight, cand: itemGuess(s, i, { ability: a, item }) });
       }
     }
-    // The probe holds the spreads fixed, so how far it reads past lines that
-    // differ only in HP is what ranks a change, not the first such line: the
-    // real Assault Vest first missed an HP figure two turns before the stop,
-    // while a Life Orb got one line further and stopped on its own recoil.
-    // Among those that read as far, a change that bore on the lines through
-    // the stop goes first.
+    // The probe holds the spreads fixed, so a change that reads further past
+    // lines that differ only in HP than the last rebuild did goes first, the
+    // furthest first, whatever line it first missed: the real Assault Vest
+    // first missed an HP figure two turns before the stop, while a Life Orb
+    // got one line further and stopped on its own recoil. Then the changes
+    // that bore on the lines through the stop, by how far they read, and
+    // last those that bore on none (every item Heatran holds unused, ahead
+    // of which the real Adaptability turned the stopping hit into a
+    // knockout).
     const further = (x, y) => (reachedFurther(x, y) ? -1 : reachedFurther(y, x) ? 1 : 0);
-    candidates.sort((x, y) => further(x.hpReach, y.hpReach) || Number(y.bears) - Number(x.bears) || further(x.reach, y.reach));
+    const bearing = (x, y) => Number(y.bears) - Number(x.bears);
+    candidates.sort((x, y) => Number(y.gains) - Number(x.gains) || (x.gains
+      ? further(x.hpReach, y.hpReach) || bearing(x, y) || further(x.reach, y.reach)
+      : bearing(x, y) || further(x.hpReach, y.hpReach) || further(x.reach, y.reach)));
     let nextBest = null;
     let nextSets = null;
     const consider = async (guess) => {
