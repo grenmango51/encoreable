@@ -2704,8 +2704,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       return identSide(who) === `p${s + 1}` && identName(who) === (bestSets[s][i].name || bestSets[s][i].species);
     });
     const ordersOn = (pr, s, i) => reshapes(pr) && named(s, i) && (orderStop ? pr.orderActed : pr.refused);
-    const ranked = pr => ({
+    const ranked = (pr, s, i) => ({
       reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr), gains: reachedFurther(pr.hpReach, baseHp), speedly: orderStop && pr.orderActed,
+      named: named(s, i),
     });
     // A change that acted and first missed only the amount a line shows (a
     // faint included), the order two Pokemon moved in, or the target of a
@@ -2736,7 +2737,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
         if (promising(pr) || ordersOn(pr, s, i)) {
           actA.push(a);
-          candidates.push({ ...ranked(pr), unjudged: !promising(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
+          candidates.push({ ...ranked(pr, s, i), unjudged: !promising(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         } else if (reshapes(pr)) {
           reshA.push(a);
           reshaped.push({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
@@ -2744,7 +2745,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         for (const q of pr.allyQueries) {
           const match = searchAbilities(s, q.allyIndex).find(x => toID(x) === q.abilityId);
           if (match && toID(match) !== toID(bestSets[s][q.allyIndex].ability)) {
-            coupled.push({ ...ranked(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (
+            coupled.push({ ...ranked(pr, s, i), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (
               cs === s && ci === i ? { ability: a } : cs === s && ci === q.allyIndex ? { ability: match } : {}
             )) });
           }
@@ -2784,7 +2785,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (promising(pr) || ordersOn(pr, s, i)) {
           const same = `${pr.actedOn}\n${pr.log}`;
           if (!alike.has(same)) alike.set(same, []);
-          alike.get(same).push({ item, weight, ...ranked(pr), unjudged: !promising(pr) });
+          alike.get(same).push({ item, weight, ...ranked(pr, s, i), unjudged: !promising(pr) });
         } else if (reshapes(pr) || unjudged(pr) || (pr.acted && !pr.impossible && await pr.shifted())) {
           reshI.push(item);
           const same = `${pr.actedOn}\n${pr.log}`;
@@ -2804,7 +2805,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const group of alike.values()) {
         const [first, ...rest] = group.sort((a, b) => b.weight - a.weight);
         actI.push(first.item);
-        candidates.push({ reach: first.reach, hpReach: first.hpReach, bears: first.bears, gains: first.gains, speedly: first.speedly, unjudged: first.unjudged, cand: itemGuess(s, i, { item: first.item }) });
+        candidates.push({ reach: first.reach, hpReach: first.hpReach, bears: first.bears, gains: first.gains, speedly: first.speedly, named: first.named, unjudged: first.unjudged, cand: itemGuess(s, i, { item: first.item }) });
         for (const { item, weight } of rest) {
           reshI.push(item);
           reshaped.push({ weight, echo: true, cand: itemGuess(s, i, { item }) });
@@ -2847,7 +2848,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // the changes that acted on that order.
     const further = (x, y) => (reachedFurther(x, y) ? -1 : reachedFurther(y, x) ? 1 : 0);
     const bearing = (x, y) => Number(y.bears) - Number(x.bears);
-    const tier = c => (c.speedly ? (c.unjudged ? 1 : 0) : c.unjudged ? 3 : c.bears ? 2 : 4);
+    // A change promoted from the fallback on another stop (a refused choice
+    // on a Pokemon the stopping lines name) goes after the changes on such a
+    // Pokemon whose probes printed the stop unchanged (Kingambit's real
+    // Assault Vest, before the Choice Band that refused its Protect), and
+    // ahead of the unchanged ones on any other.
+    const refusals = candidates.some(c => c.unjudged && !c.speedly);
+    const tier = c => (c.speedly ? (c.unjudged ? 1 : 0) : c.unjudged ? 4 : c.bears ? 2 : refusals && !c.named ? 5 : 3);
     candidates.sort((x, y) => Number(y.gains) - Number(x.gains) || (x.gains
       ? further(x.hpReach, y.hpReach) || bearing(x, y) || further(x.reach, y.reach)
       : tier(x) - tier(y) || bearing(x, y) || further(x.hpReach, y.hpReach) || further(x.reach, y.reach)));
