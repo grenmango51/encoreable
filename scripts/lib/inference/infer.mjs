@@ -1220,7 +1220,62 @@ function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = t
   return [...picked.values()];
 }
 
+// Every outcome a die could have shown besides its own: null when they
+// cannot be listed (a draw of a fraction), none when it had no other. A
+// chance - `random(d) < n` - has one on each side of its threshold.
+const dieOthers = d => {
+  if (d.from < 0 && d.to < 0) return null;
+  const lo = d.to >= 0 ? d.from : 0;
+  const hi = d.to >= 0 ? d.to - 1 : d.from - 1;
+  if (hi <= lo) return [];
+  if (d.chance) return d.chanceNum <= 0 || d.chanceNum > hi ? [] : [d.value < d.chanceNum ? hi : lo];
+  return Array.from({ length: hi - lo + 1 }, (_, v) => lo + v).filter(v => v !== d.value);
+};
+
+/**
+ * A candidate's run, its contradiction held over the dice drawn before the
+ * candidate first acted: each such die is tried at every outcome, and every
+ * mix of them the replay's visible lines allow up to the act (an outcome
+ * that shows otherwise before then is one the replay rules out, and is not
+ * mixed further). The candidate is refuted only if every run it allows
+ * contradicts the replay; past the cap, or on a run read no further, nothing
+ * is proved.
+ */
 function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
+  const top = guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, opts);
+  // A run inside another's sweep is covered by that sweep.
+  if (!top.contradicted || opts.preForced || opts.sweptDice || opts.hpInject) return top;
+  const cap = opts.within ? 512 : 64;
+  const unproved = why => ({ ...top, contradicted: false, why, otherLooked: new Map() });
+  const actOf = r => (r.kind === 'choice' ? r.actRawChoice : r.actRawLine);
+  let runs = 0;
+  const stack = [{ forced: new Map(opts.forceDice || []), res: top, fromSeq: 0 }];
+  while (stack.length) {
+    const { forced, res, fromSeq } = stack.pop();
+    const actRaw = actOf(res);
+    for (let seq = fromSeq; seq < res.diceTrace.length; seq++) {
+      const d = res.diceTrace[seq];
+      if (d.mark.at >= actRaw || forced.has(seq)) continue;
+      const others = dieOthers(d);
+      if (others === null) return unproved(`pre-act-fraction (${diePurpose(d)}@${d.mark.at})`);
+      for (const v of others) {
+        if (++runs > cap) return unproved(`pre-dice>${cap} (acted at ${actOf(top)})`);
+        if (opts.within && !opts.within()) return unproved('pre-dice budget');
+        const fd = new Map([...forced, [seq, v]]);
+        const alt = guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd, preForced: true });
+        // The replay shows otherwise before the candidate acted.
+        if (alt.firstDiv < alt.actVisMin) continue;
+        if (!alt.contradicted) return unproved(`pre-dice-alt (${diePurpose(d)}@${d.mark.at}=${v}: ${alt.why})`);
+        if (top.ours && !alt.ours) return unproved(`pre-dice-alt not the candidate's line (${diePurpose(d)}@${d.mark.at}=${v})`);
+        stack.push({ forced: fd, res: alt, fromSeq: seq + 1 });
+      }
+    }
+  }
+  if (runs) count('closed pre-act dice runs', runs);
+  return top;
+}
+
+function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
   const targetPid = `p${targetSide + 1}:${targetIdx}`;
   const isAbility = field === 'ability';
   const effectObj = val ? (isAbility ? dex.abilities.get(val) : dex.items.get(val)) : null;
@@ -1588,7 +1643,15 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   const actUnplaced = logChanged && !acted;
   if (actUnplaced) { acted = true; actedAt = 0; actedEventIdx = 0; }
 
-  const baseInfo = { acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx };
+  // Where the candidate first acted, for the sweep of the dice before it:
+  // on the line path its act, on the choice path its act or lock.
+  const actRawLine = actedAt;
+  const actRawChoice = actUnplaced ? 0 : choiceActAt === Infinity ? 0 : choiceActAt;
+  const actVisMin = opts.preForced ? visibleLinesOf(rawLog.slice(0, Math.min(actRawLine, actRawChoice)), channel).length : 0;
+  const baseInfo = {
+    acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx,
+    diceTrace: dice, actRawLine, actRawChoice, firstDiv: divIdx, actVisMin,
+  };
 
   const sameDiePurpose = (a, b) => {
     if (!a || !b) return false;
@@ -1597,17 +1660,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     return a.to >= 0 && b.to >= 0 && a.mark.who === b.mark.who && a.mark.move === b.mark.move && (a.to - a.from) === (b.to - b.from);
   };
 
-  // Every outcome a die could have shown besides its own: null when they
-  // cannot be listed (a draw of a fraction), none when it had no other. A
-  // chance - `random(d) < n` - has one on each side of its threshold.
-  const othersOf = d => {
-    if (d.from < 0 && d.to < 0) return null;
-    const lo = d.to >= 0 ? d.from : 0;
-    const hi = d.to >= 0 ? d.to - 1 : d.from - 1;
-    if (hi <= lo) return [];
-    if (d.chance) return d.chanceNum <= 0 || d.chanceNum > hi ? [] : [d.value < d.chanceNum ? hi : lo];
-    return Array.from({ length: hi - lo + 1 }, (_, v) => lo + v).filter(v => v !== d.value);
-  };
+  const othersOf = dieOthers;
   const sameDraw = (a, b) => a.seq === b.seq && a.from === b.from && a.to === b.to && a.chance === b.chance && a.chanceNum === b.chanceNum;
   // The dice after the candidate acted (at `actAt`) that a contradiction read
   // before `endAt` stands on: each is tried at every outcome, every mix of
@@ -1641,7 +1694,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
       .filter(m => m.size);
     for (const fd of combos) {
       if (opts.within && !opts.within()) return { ...baseInfo, contradicted: false, why: 'post-dice budget' };
-      const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd, sweptDice: post });
+      const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: new Map([...(opts.forceDice || []), ...fd]), sweptDice: post });
       if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
     }
     return undefined;
@@ -1657,7 +1710,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
       return { ...baseInfo, contradicted: false, why: 'choice-guard-read' };
     }
     // Verify no earlier die diverged before the refused choice.
-    if (dice.some((d, k) => !sameDiePurpose(base.baseDice[k], d))) {
+    if (!opts.preForced && dice.some((d, k) => !sameDiePurpose(base.baseDice[k], d))) {
       return { ...baseInfo, contradicted: false, why: 'choice-pre-dice' };
     }
     const unresolved = diceVerdict(choiceActAt === Infinity ? 0 : choiceActAt, Infinity);
@@ -1788,7 +1841,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   }
 
   // Verify no die BEFORE actedAt diverged, and check any post-act dice before divRawAt.
-  const preActBad = dice.some((d, k) => d.mark.at < actedAt && !sameDiePurpose(base.baseDice[k], d));
+  // A run whose earlier dice were forced draws what its outcomes lead to:
+  // the sweep that forced them reads every outcome of each.
+  const preActBad = !opts.preForced && dice.some((d, k) => d.mark.at < actedAt && !sameDiePurpose(base.baseDice[k], d));
   if (preActBad) return { ...baseInfo, contradicted: false, why: 'pre-act-dice' };
   const unresolved = diceVerdict(actedAt, divRawAt, d => (afterSameHp || pastHp) && d.from === 16 && d.to === -1);
   if (unresolved) return unresolved;
