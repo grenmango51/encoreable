@@ -2238,7 +2238,9 @@ function refuteClosedEquipment({
       const key = abil === null ? '' : toID(abil);
       if (!baseRuns.has(key)) {
         const own = abil !== null && toID(abil) !== toID(bestSets[s][i].ability || '') ? [[s, i, { ability: abil }]] : [];
+        const ev = eventsNow();
         baseRuns.set(key, withinBudget() ? guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, baseVal, own) : null);
+        count('closed 2A base value runs events', eventsNow() - ev);
       }
       return baseRuns.get(key);
     };
@@ -2277,6 +2279,7 @@ function refuteClosedEquipment({
         continue;
       }
       if (!withinBudget()) { kept.push(val); debug(pid, field, val, `budget (slot ${eventsNow() - slotEvStart} of ${slotCap}, stage ${eventsNow() - startEv} of ${eventCap})`); continue; }
+      const valEv = eventsNow();
       const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [], { within: withinBudget });
       // An item is tried with each of its holder's own abilities: a pair
       // goes when its run contradicts the replay under every combination
@@ -2317,8 +2320,10 @@ function refuteClosedEquipment({
         debug(pid, field, val, `refuted (${r0.kind ?? 'by pairs'} ${JSON.stringify(r0.expected)} -> ${JSON.stringify(r0.actual)}${field === 'item' ? `, with ${ownAbilities.length} abilities` : ''})`);
         refutedCount++;
         count(`closed ${field} refuted by simulator`);
+        count('closed 2A value runs, refuted events', eventsNow() - valEv);
         continue;
       }
+      count(`closed 2A value runs, kept${outcomes.some(o => o.why === 'budget' || /budget|pre-dice>|post-dice>|combos /.test(o.why || '')) ? ' at a cap' : ''} events`, eventsNow() - valEv);
       kept.push(val);
       for (const o of refutedOutcomes) markPairRefuted(pid, toID(val), toID(o.abil));
       pairsLeft = outcomes.length - refutedOutcomes.length;
@@ -3175,6 +3180,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const patches = diffPatches(candSets);
           const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
           const beforeSp = spreadsLeft(prunedBaseKn.get(pid));
+          const oneEv = eventsNow();
           const res = await settleClosedFocus({
             inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
             focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
@@ -3191,6 +3197,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'item', only.repItem, extraPatches);
             complete = probe.divIdx >= refBase.visLines.length && !probe.contradicted;
           }
+          count(`closed 2B single-class reads, ${spreadsLeft(prunedBaseKn.get(pid)) < beforeSp ? 'narrower' : 'as wide'} events`, eventsNow() - oneEv);
           equipClasses.set(pid, [{
             items: only.items, abilities: only.abilities, knowledge: cloneOneKn(prunedBaseKn.get(pid)),
             ...(complete && res.orders?.length ? { orders: res.orders } : {}),
@@ -3201,7 +3208,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         continue;
       }
 
-      const entry = { pid, items, abilities, beforeSp: spreadsLeft(prunedBaseKn.get(pid)), surviving: [], budgetHit: false };
+      const entry = { pid, items, abilities, beforeSp: spreadsLeft(prunedBaseKn.get(pid)), surviving: [], budgetHit: false, events: 0 };
       splitPokemon.push(entry);
       const { surviving } = entry;
       const dbg2 = (cls, why) => process.env.ENCOREABLE_CLOSED_DEBUG
@@ -3217,6 +3224,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const cls = classes[round];
         if (!withinStage2()) {
           dbg2(cls, 'budget');
+          count('closed 2B classes kept unread at the budget');
           entry.budgetHit = true;
           surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: cloneOneKn(prunedBaseKn.get(pid)) });
           continue;
@@ -3227,10 +3235,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
 
         // Fast exact check on swapped scaffold input log (0 rebuilds!).
+        const preEv = eventsNow();
         const pre = await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
         }));
+        count(`closed 2B class prefix reads, ${pre.empty ? 'emptied' : pre.focusKn && spreadsLeft(pre.focusKn) < entry.beforeSp ? 'narrower' : 'as wide'} events`, eventsNow() - preEv);
+        entry.events += eventsNow() - preEv;
         if (pre.empty && withinStage2()) {
           count('closed equipment class refuted by prefix evidence');
           dbg2(cls, 'refuted by prefix evidence');
@@ -3239,6 +3250,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
         let complete = !patches.length;
         // Read with the stage's budget left: a class past it is kept unread.
+        const probeEv = eventsNow();
         if (!complete && withinStage2()) {
           const extraPatches = patches.filter(([cs, ci]) => cs !== s || ci !== i);
           if (toID(cls.repAbil) !== toID(baseAbil)) extraPatches.push([s, i, { ability: cls.repAbil }]);
@@ -3258,11 +3270,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             : abilityOnly ? guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'ability', val, others) : probe;
           if (verdict?.contradicted && (!(own.length || others.length) || verdict.ours)
             && prove(s, i, field, val, verdict, [...others, ...own], withinStage2).refuted) {
+            count('closed 2B class probes, refuted events', eventsNow() - probeEv);
+            entry.events += eventsNow() - probeEv;
             count('closed equipment class refuted by simulator');
             dbg2(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
             continue;
           }
         }
+        count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
+        entry.events += eventsNow() - probeEv;
         if (complete) {
           dbg2(cls, `swapped log reproduces (${spreadsLeft(pre.focusKn)} spreads, natures ${[...pre.focusKn.natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n]) => n)}${pre.cutShort ? ', nature passes cut short' : ''})`);
           surviving.push({
@@ -3285,6 +3301,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
         continue;
       }
+      const rbEv = eventsNow();
       const subRes = absorbWorkOnly(await inferSpreads({
         ...options,
         sets: candSets,
@@ -3301,6 +3318,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         joints: false,
       }));
       const subKn = subRes.knowledge?.get(pid);
+      count(`closed 2B class rebuilds, ${subKn && isEmptiedKn(subKn) ? 'emptied' : subRes.complete ? 'complete' : 'stopped'} events`, eventsNow() - rbEv);
+      entry.events += eventsNow() - rbEv;
       const subCapped = subRes.limits?.includes('deadline') || subRes.limits?.includes('eventCap');
       if (subKn && isEmptiedKn(subKn) && !subCapped) {
         count('closed equipment class refuted by rebuild evidence');
@@ -3335,9 +3354,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           for (const c of surviving) c.knowledge = clampTo(c.knowledge, bkn);
           const nextItems = [...new Set(surviving.flatMap(c => c.items))];
           const nextAbils = [...new Set(surviving.flatMap(c => c.abilities))];
-          if (spreadsLeft(bkn) < entry.beforeSp || nextItems.length < items.length || nextAbils.length < abilities.length) {
-            stage2bChanged = true;
-          }
+          const narrowed = spreadsLeft(bkn) < entry.beforeSp || nextItems.length < items.length || nextAbils.length < abilities.length;
+          if (narrowed) stage2bChanged = true;
+          count(`closed 2B split Pokemon, ${narrowed ? 'narrowed' : 'as wide'}`);
+          count(`closed 2B split Pokemon, ${narrowed ? 'narrowed' : 'as wide'} events`, entry.events);
           survivingItems.set(pid, nextItems);
           survivingAbilities.set(pid, nextAbils);
           equipClasses.set(pid, surviving);
@@ -3377,12 +3397,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (!c.reread || !withinStage2()) continue;
         const hidden = prunedHiddenOf(c.reread.candSets, pid, c.reread.holdsOne);
         if (JSON.stringify(hidden) === c.reread.hiddenKey) continue;
+        const rrEv = eventsNow();
         const res = await settleClosedFocus({
           inputLog: c.reread.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: Object.keys(hidden).length ? hidden : null, simCache, disguiseCandidates, deadline,
           eventDeadline: stage2EventDeadline, maxPasses: 1,
         });
         count('closed classes read again on narrower hidden lists');
+        count('closed 2B rereads events', eventsNow() - rrEv);
         if (res.empty || !res.focusKn) continue;
         c.knowledge = clampTo(res.focusKn, c.knowledge);
         if (res.orders?.length) c.orders = res.orders;
@@ -3405,6 +3427,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     // Propagate newly narrowed speeds across teammates under the final pruned hidden set!
     const finalHidden = prunedHiddenOf(bestSets);
+    const tfEv = eventsNow();
     if (stage2bChanged && withinStage2()) {
       const teamFinal = await settleClosedFocus({
         inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
@@ -3426,6 +3449,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       if (teamFinal.orders?.length) best.orders = teamFinal.orders;
     }
+    count('closed 2B team settle events', eventsNow() - tfEv);
 
     refBase.close();
     count('closed stage 2B events', eventsNow() - stage2bStart);
