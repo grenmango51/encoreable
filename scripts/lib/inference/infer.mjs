@@ -1325,7 +1325,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         if (++runs > cap) return unproved(`pre-dice>${cap} (acted at ${actOf(top)})`);
         if (opts.within && !opts.within()) return unproved('pre-dice budget');
         const fd = new Map([...forced, [seq, v]]);
+        const preEv = eventsNow();
         const alt = guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd, preForced: true });
+        count('closed runs before the act, dice forced events', eventsNow() - preEv);
         // A branch the replay rules out was ruled out on the teammate values
         // it read: another of theirs could keep it.
         if (alt.preDiv) mergeLooked(looked, alt.otherLooked);
@@ -1865,7 +1867,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       .filter(m => m.size);
     for (const fd of combos) {
       if (opts.within && !opts.within()) return { ...baseInfo, contradicted: false, why: 'post-dice budget' };
+      const altEv = eventsNow();
       const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: new Map([...(opts.forceDice || []), ...fd]), sweptDice: post });
+      count('closed runs after the act, dice forced events', eventsNow() - altEv);
       if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
       mergeLooked(childLooked, alt.otherLooked);
     }
@@ -2035,9 +2039,11 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       const inj = hpState.lastHpVisIdx >= 0 && hpState.everDamaged
         ? { M, h, afterHpVisIdx: hpState.lastHpVisIdx, afterHpLine: hpState.lastHpLine, afterHpKind: hpState.lastHpLine.split('|')[1] }
         : { M, h, beforeCmdIdx: Math.max(0, divCmdIdx) };
+      const wEv = eventsNow();
       const wRes = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, {
         ...opts, hpInject: inj, ohkoBoost: isOhkoFromFull, sweptDice: opts.sweptDice || sweptHere,
       });
+      count('closed runs with an HP witness events', eventsNow() - wEv);
       if (!wRes.contradicted) return { ...baseInfo, contradicted: false, why: 'hp-witness-alt' };
       mergeLooked(childLooked, wRes.otherLooked);
     }
@@ -2301,7 +2307,8 @@ function refuteClosedEquipment({
         if (r.divIdx < base.visLines.length) ranOut = false;
         if (!r.contradicted) return { refuted: false, why: r.why, at: r.divIdx };
         if (own.length && !r.ours) return { refuted: false, why: `not the item's own line (${JSON.stringify(r.expected)} -> ${JSON.stringify(r.actual)})`, at: r.divIdx };
-        return proveRefuted(s, i, field, val, r, own);
+        const pEv = eventsNow();
+        try { return proveRefuted(s, i, field, val, r, own); } finally { count('closed 2A proofs over the other hidden slots events', eventsNow() - pEv); }
       };
       const pairs = field === 'item' ? ownAbilities : [null];
       const outcomes = [];
