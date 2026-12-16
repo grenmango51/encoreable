@@ -1366,6 +1366,10 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // before Adaptability's STAB. A Speed read before the act only orders what
   // follows, and a difference in order is set aside on its own.
   const hiddenStatReads = [];
+  // The simulator's actions, each the stretch of the raw log it wrote: a
+  // hidden stat read is tagged with the action it ran in.
+  const actionSpans = [];
+  let curAction = -1;
   let xReadUnknownMoves = false;
   const xReadHp = new Set();
   const xReadMaxHp = new Set();
@@ -1517,6 +1521,16 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           }
           return list;
         };
+        const origRunAction = battle.runAction;
+        battle.runAction = function (...args) {
+          const outer = curAction;
+          curAction = actionSpans.length;
+          actionSpans.push([this.log.length, Infinity]);
+          try { return origRunAction.apply(this, args); } finally {
+            actionSpans[curAction][1] = this.log.length;
+            curAction = outer;
+          }
+        };
         const origRunEvent = battle.runEvent;
         battle.runEvent = function (...args) {
           const savedAlive = aliveCheckDepth;
@@ -1623,7 +1637,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
                 p[mName] = function (...mArgs) {
                   if (ourDepth > 0) xReadStat = true;
                   const value = origM.apply(this, mArgs);
-                  if (ourDepth === 0) hiddenStatReads.push([battle.log.length, acted, toID(mArgs[0])]);
+                  if (ourDepth === 0) hiddenStatReads.push([battle.log.length, acted, toID(mArgs[0]), curAction]);
                   return value;
                 };
               }
@@ -1725,9 +1739,19 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     if (sameButHp(expected, actual) || amountOnly(expected, actual)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-hp' };
     const turnIdx = base.lineTurn[Math.min(k, base.lineTurn.length - 1)] ?? 0;
     if (isClosedOrderSwap(expected, actual, base.wantTurns[turnIdx] || [])) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-order' };
+    // A hidden stat read in the simulator action that wrote the line explains
+    // it; a line written outside every action, any read that turn.
+    const lineAt = divRaw - 1;
+    let lineAction = -1;
+    for (let a = actionSpans.length - 1; a >= 0; a--) {
+      if (actionSpans[a][0] <= lineAt && lineAt < actionSpans[a][1]) { lineAction = a; break; }
+    }
     let turnAt = 0;
     for (let r = Math.min(divRaw, rawLog.length) - 1; r >= 0; r--) if (rawLog[r].startsWith('|turn|')) { turnAt = r; break; }
-    if (hiddenStatReads.some(([at, , stat]) => at < divRaw && at >= turnAt && stat !== 'spe')) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-stat' };
+    const explains = lineAction >= 0
+      ? ([at, , stat, action]) => action === lineAction && at < divRaw && stat !== 'spe'
+      : ([at, , stat]) => at < divRaw && at >= turnAt && stat !== 'spe';
+    if (hiddenStatReads.some(explains)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-stat' };
     const lastForced = Math.max(...forceDice.keys());
     const later = dice.filter((d, j) => j > lastForced && d.mark.at < divRaw).map(dieOthers);
     if (later.some(o => o === null)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-fraction' };
