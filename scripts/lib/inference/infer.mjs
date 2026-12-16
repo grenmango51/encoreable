@@ -1220,7 +1220,62 @@ function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = t
   return [...picked.values()];
 }
 
+// Every outcome a die could have shown besides its own: null when they
+// cannot be listed (a draw of a fraction), none when it had no other. A
+// chance - `random(d) < n` - has one on each side of its threshold.
+const dieOthers = d => {
+  if (d.from < 0 && d.to < 0) return null;
+  const lo = d.to >= 0 ? d.from : 0;
+  const hi = d.to >= 0 ? d.to - 1 : d.from - 1;
+  if (hi <= lo) return [];
+  if (d.chance) return d.chanceNum <= 0 || d.chanceNum > hi ? [] : [d.value < d.chanceNum ? hi : lo];
+  return Array.from({ length: hi - lo + 1 }, (_, v) => lo + v).filter(v => v !== d.value);
+};
+
+/**
+ * A candidate's run, its contradiction held over the dice drawn before the
+ * candidate first acted: each such die is tried at every outcome, and every
+ * mix of them the replay's visible lines allow up to the act (an outcome
+ * that shows otherwise before then is one the replay rules out, and is not
+ * mixed further). The candidate is refuted only if every run it allows
+ * contradicts the replay; past the cap, or on a run read no further, nothing
+ * is proved.
+ */
 function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
+  const top = guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, opts);
+  // A run inside another's sweep is covered by that sweep.
+  if (!top.contradicted || opts.preForced || opts.sweptDice || opts.hpInject) return top;
+  const cap = opts.within ? 512 : 64;
+  const unproved = why => ({ ...top, contradicted: false, why, otherLooked: new Map() });
+  const actOf = r => (r.kind === 'choice' ? r.actRawChoice : r.actRawLine);
+  let runs = 0;
+  const stack = [{ forced: new Map(opts.forceDice || []), res: top, fromSeq: 0 }];
+  while (stack.length) {
+    const { forced, res, fromSeq } = stack.pop();
+    const actRaw = actOf(res);
+    for (let seq = fromSeq; seq < res.diceTrace.length; seq++) {
+      const d = res.diceTrace[seq];
+      if (d.mark.at >= actRaw || forced.has(seq)) continue;
+      const others = dieOthers(d);
+      if (others === null) return unproved(`pre-act-fraction (${diePurpose(d)}@${d.mark.at})`);
+      for (const v of others) {
+        if (++runs > cap) return unproved(`pre-dice>${cap} (acted at ${actOf(top)})`);
+        if (opts.within && !opts.within()) return unproved('pre-dice budget');
+        const fd = new Map([...forced, [seq, v]]);
+        const alt = guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd, preForced: true });
+        // The replay shows otherwise before the candidate acted.
+        if (alt.firstDiv < alt.actVisMin) continue;
+        if (!alt.contradicted) return unproved(`pre-dice-alt (${diePurpose(d)}@${d.mark.at}=${v}: ${alt.why})`);
+        if (top.ours && !alt.ours) return unproved(`pre-dice-alt not the candidate's line (${diePurpose(d)}@${d.mark.at}=${v})`);
+        stack.push({ forced: fd, res: alt, fromSeq: seq + 1 });
+      }
+    }
+  }
+  if (runs) count('closed pre-act dice runs', runs);
+  return top;
+}
+
+function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
   const targetPid = `p${targetSide + 1}:${targetIdx}`;
   const isAbility = field === 'ability';
   const effectObj = val ? (isAbility ? dex.abilities.get(val) : dex.items.get(val)) : null;
@@ -1238,6 +1293,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   // disabled a move (a choice lock): it prints nothing and plays alike
   // until a choice is refused, which it then explains.
   let lockActed = false;
+  let lockAt = Infinity;
   let actedAt = Infinity;
   let actedEventIdx = Infinity;
   const markActed = (battle, atLog = battle?.log?.length ?? 0, atEv = otherEvents.length) => {
@@ -1300,6 +1356,8 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   let hpInjected = false;
 
   const cmdRawStart = [];
+  let checkedVis = 0;
+  let ruledOut = false;
   try {
     for (let ci = 0; ci < patchedInput.length; ci++) {
       const line = patchedInput[ci];
@@ -1398,7 +1456,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
                 || snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
                 markActed(battle, logBefore, evBefore);
               }
-              if (monChanged) lockActed = true;
+              if (monChanged) { lockActed = true; lockAt = Math.min(lockAt, logBefore); }
               return ret;
             };
           }
@@ -1448,7 +1506,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
               || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
               markActed(battle, logBefore, evBefore);
             }
-            if (monChanged) lockActed = true;
+            if (monChanged) { lockActed = true; lockAt = Math.min(lockAt, logBefore); }
             return ret;
           } finally {
             aliveCheckDepth = savedAlive;
@@ -1567,6 +1625,15 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         }
         break;
       }
+      // A run with forced dice that shows otherwise before the candidate
+      // acted is one the replay rules out: it is read no further.
+      if (opts.preForced && !acted && lockAt === Infinity && stream.battle) {
+        const vis = visibleLinesOf(stream.battle.log, channel);
+        for (; checkedVis < vis.length; checkedVis++) {
+          if (vis[checkedVis] !== base.visLines[checkedVis]) { ruledOut = true; break; }
+        }
+        if (ruledOut) break;
+      }
     }
     rawLog = [...(stream.battle?.log || [])];
   } catch {
@@ -1575,16 +1642,31 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     try { stream.destroy?.(); } catch {}
   }
 
+  if (ruledOut) return { contradicted: false, why: 'pre-dice-ruled-out', firstDiv: 0, actVisMin: Infinity };
   const candVis = visibleLinesOf(rawLog, channel);
   let divIdx = 0;
   while (divIdx < base.visLines.length && divIdx < candVis.length && base.visLines[divIdx] === candVis[divIdx]) divIdx++;
   const prefixMatches = divIdx === candVis.length;
   const logChanged = divIdx < base.visLines.length || divIdx < candVis.length;
+  // Where the candidate first acted or locked a choice, before an unplaced
+  // act moves it to the start.
+  const choiceActAt = Math.min(acted ? actedAt : Infinity, lockAt);
   // The log changed with no act seen: where the candidate acted is unknown.
   const actUnplaced = logChanged && !acted;
   if (actUnplaced) { acted = true; actedAt = 0; actedEventIdx = 0; }
 
-  const baseInfo = { acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divLine: candVis[divIdx] ?? null, divCmdIdx };
+  // Where the candidate first acted, for the sweep of the dice before it:
+  // on the line path its act, on the choice path its act or lock.
+  const actRawLine = actedAt;
+  const actRawChoice = actUnplaced ? 0 : choiceActAt === Infinity ? 0 : choiceActAt;
+  // With no act or lock seen, every line the run shows otherwise came before it.
+  const actSeenAt = actUnplaced ? Infinity : choiceActAt;
+  const actVisMin = !opts.preForced ? 0
+    : actSeenAt === Infinity ? (logChanged ? Infinity : 0) : visibleLinesOf(rawLog.slice(0, actSeenAt), channel).length;
+  const baseInfo = {
+    acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx,
+    diceTrace: dice, actRawLine, actRawChoice, firstDiv: divIdx, actVisMin,
+  };
 
   const sameDiePurpose = (a, b) => {
     if (!a || !b) return false;
@@ -1592,6 +1674,47 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     // PRNG.shuffle inside speedSort shifts [from, to) indices when another handler joins the array.
     return a.to >= 0 && b.to >= 0 && a.mark.who === b.mark.who && a.mark.move === b.mark.move && (a.to - a.from) === (b.to - b.from);
   };
+
+  const othersOf = dieOthers;
+  const sameDraw = (a, b) => a.seq === b.seq && a.from === b.from && a.to === b.to && a.chance === b.chance && a.chanceNum === b.chanceNum;
+  // The dice after the candidate acted (at `actAt`) that a contradiction read
+  // before `endAt` stands on: each is tried at every outcome, every mix of
+  // them a run, or the run is one a top run forced dice into, which covers
+  // only the draws that top run swept, each the same draw. Undefined when
+  // they all hold the contradiction.
+  const diceVerdict = (actAt, endAt, skip = () => false) => {
+    const post = [];
+    for (let k = 0; k < dice.length; k++) {
+      const d = dice[k];
+      if (d.mark.at >= endAt || d.mark.at < actAt) continue;
+      if (skip(d)) continue;
+      const others = othersOf(d);
+      if (others === null) return { ...baseInfo, contradicted: false, why: `post-act-fraction (${diePurpose(d)}@${d.mark.at})` };
+      if (others.length) post.push({ seq: k, from: d.from, to: d.to, chance: d.chance, chanceNum: d.chanceNum, vals: others });
+    }
+    if (opts.sweptDice) {
+      const unswept = post.filter(d => !opts.sweptDice.some(x => sameDraw(x, d)));
+      if (unswept.length) return { ...baseInfo, contradicted: false, why: `post-dice-unswept (${unswept.length})` };
+      return undefined;
+    }
+    sweptHere = post;
+    if (!post.length) return undefined;
+    // Three dice and 64 runs always, up to five dice and 512 runs when the
+    // caller gives a work budget to stop on.
+    const runs = post.reduce((n, d) => n * (d.vals.length + 1), 1) - 1;
+    if (post.length > (opts.within ? 5 : 3) || runs > (opts.within ? 512 : 64)) {
+      return { ...baseInfo, contradicted: false, why: `post-dice>3 (${runs} runs, acted at ${actAt}, read to ${endAt}: ${post.map(d => `${dice[d.seq].purpose ?? diePurpose(dice[d.seq])}@${dice[d.seq].mark.at}`)})` };
+    }
+    const combos = post.reduce((acc, d) => acc.flatMap(m => [m, ...d.vals.map(v => new Map([...m, [d.seq, v]]))]), [new Map()])
+      .filter(m => m.size);
+    for (const fd of combos) {
+      if (opts.within && !opts.within()) return { ...baseInfo, contradicted: false, why: 'post-dice budget' };
+      const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: new Map([...(opts.forceDice || []), ...fd]), sweptDice: post });
+      if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
+    }
+    return undefined;
+  };
+  let sweptHere = [];
 
   // Case 1: Refused confirmed observed move choice (Choice lock / Assault Vest / etc.).
   if (refusedMoveDisabled && prefixMatches && candVis.length > base.trustedLen) {
@@ -1602,9 +1725,11 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
       return { ...baseInfo, contradicted: false, why: 'choice-guard-read' };
     }
     // Verify no earlier die diverged before the refused choice.
-    if (dice.some((d, k) => !sameDiePurpose(base.baseDice[k], d))) {
+    if (!opts.preForced && dice.some((d, k) => !sameDiePurpose(base.baseDice[k], d))) {
       return { ...baseInfo, contradicted: false, why: 'choice-pre-dice' };
     }
+    const unresolved = diceVerdict(choiceActAt === Infinity ? 0 : choiceActAt, Infinity);
+    if (unresolved) return unresolved;
     return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, rawLog.length, true), contradicted: true, kind: 'choice', turn: refusedTurn, ours: effectActed || lockActed };
   }
   // A refused choice the replay never showed (a flinch, a stand-in for a
@@ -1731,50 +1856,12 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   }
 
   // Verify no die BEFORE actedAt diverged, and check any post-act dice before divRawAt.
-  const preActBad = dice.some((d, k) => d.mark.at < actedAt && !sameDiePurpose(base.baseDice[k], d));
+  // A run whose earlier dice were forced draws what its outcomes lead to:
+  // the sweep that forced them reads every outcome of each.
+  const preActBad = !opts.preForced && dice.some((d, k) => d.mark.at < actedAt && !sameDiePurpose(base.baseDice[k], d));
   if (preActBad) return { ...baseInfo, contradicted: false, why: 'pre-act-dice' };
-  const postActDice = [];
-  for (let k = 0; k < dice.length; k++) {
-    const d = dice[k];
-    if (d.mark.at >= actedAt && d.mark.at < divRawAt) {
-      if ((afterSameHp || pastHp) && d.from === 16 && d.to === -1) continue;
-      if (d.chance && (d.chanceNum <= 0 || d.chanceNum >= d.from)) continue;
-      const lo = d.to >= 0 ? d.from : 0;
-      const hi = d.to >= 0 ? d.to - 1 : d.from - 1;
-      if (hi > lo) {
-        // A chance die has two outcomes, one each side of its threshold; any
-        // other die is tried at every value it could have taken.
-        const vals = d.chance
-          ? [d.value < d.chanceNum ? hi : lo]
-          : Array.from({ length: hi - lo + 1 }, (_, v) => lo + v).filter(v => v !== d.value);
-        if (vals.length) postActDice.push({ seq: k, from: d.from, to: d.to, vals });
-      }
-    }
-  }
-  if (opts.sweptDice) {
-    // A run the top run forced dice or HP into: the top run tries every value
-    // of the dice it swept, with every HP it tries. A die this run threw that
-    // the top run did not sweep is left untried, so nothing is proved.
-    const unswept = postActDice.filter(d => !opts.sweptDice.some(x => x.seq === d.seq && x.from === d.from && x.to === d.to));
-    if (unswept.length) return { ...baseInfo, contradicted: false, why: `post-dice-unswept (${unswept.length})` };
-  } else if (postActDice.length > 0) {
-    // Every mix of kept and changed dice is a run: three dice and 64 runs
-    // always, up to five dice and 512 runs when the caller gives a work
-    // budget to stop on.
-    const runs = postActDice.reduce((n, d) => n * (d.vals.length + 1), 1) - 1;
-    if (postActDice.length > (opts.within ? 5 : 3) || runs > (opts.within ? 512 : 64)) {
-      return { ...baseInfo, contradicted: false, why: `post-dice>3 (${runs} runs, acted at ${actedAt}, diverged at ${divRawAt}: ${postActDice.map(d => `${dice[d.seq].purpose ?? diePurpose(dice[d.seq])}@${dice[d.seq].mark.at}`)})` };
-    }
-    // Change post-act dice to every other outcome to see if another PRNG
-    // roll matches observed: any of them, each die kept or changed.
-    const combos = postActDice.reduce((acc, d) => acc.flatMap(m => [m, ...d.vals.map(v => new Map([...m, [d.seq, v]]))]), [new Map()])
-      .filter(m => m.size);
-    for (const fd of combos) {
-      if (opts.within && !opts.within()) return { ...baseInfo, contradicted: false, why: 'post-dice budget' };
-      const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd, sweptDice: postActDice });
-      if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
-    }
-  }
+  const unresolved = diceVerdict(actedAt, divRawAt, d => (afterSameHp || pastHp) && d.from === 16 && d.to === -1);
+  if (unresolved) return unresolved;
 
   // Verify HP reads (if X read any unknown Pokemon's HP).
   if (xReadHp.size > 0 && !hpInject && !ohkoBoost) {
@@ -1798,7 +1885,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         ? { M, h, afterHpVisIdx: hpState.lastHpVisIdx, afterHpLine: hpState.lastHpLine, afterHpKind: hpState.lastHpLine.split('|')[1] }
         : { M, h, beforeCmdIdx: Math.max(0, divCmdIdx) };
       const wRes = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, {
-        ...opts, hpInject: inj, ohkoBoost: isOhkoFromFull, sweptDice: opts.sweptDice || postActDice,
+        ...opts, hpInject: inj, ohkoBoost: isOhkoFromFull, sweptDice: opts.sweptDice || sweptHere,
       });
       if (!wRes.contradicted) return { ...baseInfo, contradicted: false, why: 'hp-witness-alt' };
     }
@@ -1842,9 +1929,6 @@ function refuteClosedEquipment({
   }
   const provedInertItems = new Map();
   const provedInertAbilities = new Map();
-  // Items whose run did nothing up to where it left the replay, by that
-  // place: up to it they play alike, though not past it.
-  const quietPrefix = new Map(); // pid -> Map<itemId, key>
   const refutedPairs = new Map(); // pid -> Set<"itemId|abilId">
   const markPairRefuted = (pid, itemId, abilId) => {
     let s = refutedPairs.get(pid);
@@ -1892,27 +1976,63 @@ function refuteClosedEquipment({
     const comboCount = otherSlots.reduce((n, sl) => n * sl.vals.length, 1);
     if (comboCount > 16) return { refuted: false, why: `combos ${comboCount}: ${otherSlots.map(o => `${o.pid}.${o.field}x${o.vals.length}`).join(' ')}` };
     const combos = otherSlots.reduce((acc, sl) => acc.flatMap(c => sl.vals.map(v => [...c, [sl, v]])), [[]]);
-    // Items no assignment can move: the candidate, and a slot with one value
-    // left. A value standing for quiet ones can trade places with another.
-    const pinned = [];
-    if (itemClause) {
-      if (field === 'item') pinned.push({ ...teams[s][i], item: val });
-      for (const { s: os, i: oi } of fielded) {
-        const list = os === s && !(oi === i && field === 'item') ? survivingItems.get(`p${os + 1}:${oi}`) : null;
-        if (list?.length === 1 && list[0]) pinned.push({ ...teams[os][oi], item: list[0] });
-      }
-    }
+    const listOf = (os, oi, f) => (f === 'item' ? survivingItems : survivingAbilities).get(`p${os + 1}:${oi}`);
     for (const combo of combos) {
       if (!within()) return { refuted: false, why: 'combo budget' };
-      // Each assignment whole: one whose fixed items break Item Clause is no
-      // team at all, whatever the quiet slots hold.
-      if (itemClause) {
-        const holders = [...pinned, ...combo
-          .filter(([sl, v]) => sl.s === s && sl.field === 'item' && v && sl.bearing.has(toID(v)))
-          .map(([sl, v]) => ({ ...teams[s][sl.i], item: v }))];
-        if (itemClauseProblems(formatid, holders)?.length) continue;
+      // The team this assignment plays, whole: every value on its slot's list,
+      // and Item Clause passed. A team that breaks it is no assignment when
+      // its fixed items alone break it (the candidate, values that bear,
+      // slots with one value left); a value standing for quiet ones may break
+      // it while another of them would not, and then that one is played.
+      const played = teams.map(team => team.map(set => ({ ...set })));
+      for (const [sl, v] of combo) played[sl.s][sl.i][sl.field] = v;
+      for (const { s: os, i: oi } of fielded) {
+        for (const f of ['item', 'ability']) {
+          const list = listOf(os, oi, f);
+          if (list && !list.some(v => toID(v) === toID(played[os][oi][f] || ''))) {
+            return { refuted: false, why: `plays ${f} ${played[os][oi][f] || '(none)'} on p${os + 1}:${oi}, off its list` };
+          }
+        }
       }
-      const patches = combo.filter(([sl, v]) => toID(v) !== toID(sl.base)).map(([sl, v]) => [sl.s, sl.i, { [sl.field]: v }]);
+      const completion = [];
+      if (itemClause && itemClauseProblems(formatid, played[s])?.length) {
+        const fixedIdx = new Set([
+          ...(field === 'item' ? [i] : []),
+          ...combo.filter(([sl, v]) => sl.s === s && sl.field === 'item' && v && sl.bearing.has(toID(v))).map(([sl]) => sl.i),
+          ...fielded.filter(({ s: os, i: oi }) => os === s && !(oi === i && field === 'item') && listOf(os, oi, 'item')?.length === 1)
+            .map(({ i: oi }) => oi),
+        ]);
+        const fixed = [...fixedIdx].map(oi => played[s][oi]);
+        if (itemClauseProblems(formatid, fixed)?.length) continue;
+        // The fixed items pass: a quiet stand-in breaks it. Another value on
+        // that slot's list that bears on nothing the run looked at stands in
+        // instead, and the team it makes is played; with none, nothing is proved.
+        const holders = [...fixed];
+        for (let oi = 0; oi < played[s].length; oi++) {
+          if (fixedIdx.has(oi)) continue;
+          const set = played[s][oi];
+          if (!itemClauseProblems(formatid, [...holders, set])?.length) { holders.push(set); continue; }
+          const oLook = r0.otherLooked.get(`p${s + 1}:${oi}`);
+          const sl = combo.find(([c]) => c.s === s && c.i === oi && c.field === 'item')?.[0];
+          const swap = (listOf(s, oi, 'item') || [])
+            .filter(v => toID(v) !== toID(set.item || '') && !(v && (sl?.bearing.has(toID(v)) || effectMatchesLooked(dex, 'item', v, oLook))))
+            .find(v => !itemClauseProblems(formatid, [...holders, { ...set, item: v }])?.length);
+          if (swap === undefined) {
+            return { refuted: false, why: `item clause with a quiet stand-in, none legal: ${JSON.stringify(combo.map(([c, v]) => [c.pid, c.field, v]))}` };
+          }
+          played[s][oi] = { ...set, item: swap };
+          holders.push(played[s][oi]);
+          completion.push([s, oi, { item: swap }]);
+        }
+        if (itemClauseProblems(formatid, played[s])?.length) {
+          return { refuted: false, why: `item clause with a quiet stand-in: ${JSON.stringify(combo.map(([c, v]) => [c.pid, c.field, v]))}` };
+        }
+      }
+      const patches = [
+        ...combo.filter(([sl, v]) => toID(v) !== toID(sl.base) && !completion.some(([cs, ci]) => cs === sl.s && ci === sl.i && sl.field === 'item'))
+          .map(([sl, v]) => [sl.s, sl.i, { [sl.field]: v }]),
+        ...completion,
+      ];
       if (!patches.length) continue;
       // Only the candidate's handlers are guarded: another value's line could
       // hang on a spread or a die, so only the candidate's line counts here.
@@ -1950,8 +2070,17 @@ function refuteClosedEquipment({
       if (!effectMatchesLooked(dex, field, baseVal, looked)) {
         inertSet.add(toID(baseVal));
       } else if (withinBudget()) {
-        const rb = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, baseVal);
-        if (!valBears(rb) && rb.divIdx >= base.visLines.length) inertSet.add(toID(baseVal));
+        // Quiet to the replay's end under each of the holder's abilities.
+        const abilities = field === 'item'
+          ? [...new Map((survivingAbilities.get(pid) || [bestSets[s][i].ability || '']).map(v => [toID(v), v])).values()]
+          : [null];
+        const quiet = abilities.every(abil => {
+          if (!withinBudget()) return false;
+          const own = abil !== null && toID(abil) !== toID(bestSets[s][i].ability || '') ? [[s, i, { ability: abil }]] : [];
+          const rb = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, baseVal, own);
+          return !valBears(rb) && rb.divIdx >= base.visLines.length;
+        });
+        if (quiet) inertSet.add(toID(baseVal));
       }
     }
 
@@ -1975,11 +2104,15 @@ function refuteClosedEquipment({
         : [];
       const baseAbil = bestSets[s][i].ability || '';
       let bearsAny = Boolean(val && valBears(r0));
+      // Whether every run, under each of the holder's abilities, reached the
+      // replay's end: a run that stopped proves nothing past the stop.
+      let ranOut = r0.divIdx >= base.visLines.length;
       let pairsLeft = 0;
       const tryPair = (abil) => {
         const own = field === 'item' && toID(abil) !== toID(baseAbil) ? [[s, i, { ability: abil }]] : [];
         const r = own.length ? guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, own, { within: withinBudget }) : r0;
         if (own.length && valBears(r)) bearsAny = true;
+        if (r.divIdx < base.visLines.length) ranOut = false;
         if (!r.contradicted) return { refuted: false, why: r.why, at: r.divIdx };
         if (own.length && !r.ours) return { refuted: false, why: `not the item's own line (${JSON.stringify(r.expected)} -> ${JSON.stringify(r.actual)})`, at: r.divIdx };
         return proveRefuted(s, i, field, val, r, own);
@@ -1992,12 +2125,9 @@ function refuteClosedEquipment({
       }
       // A run that stopped early proves nothing of what the value would do
       // after: it does nothing only if its run reached the replay's end.
-      if (val && !bearsAny && r0.divIdx >= base.visLines.length) {
+      if (val && !bearsAny && ranOut) {
         inertSet.add(toID(val));
         debug(pid, field, val, `plays as inert (acted ${r0.effectActed})`);
-      } else if (val && !bearsAny && field === 'item') {
-        if (!quietPrefix.has(pid)) quietPrefix.set(pid, new Map());
-        quietPrefix.get(pid).set(toID(val), `${r0.divIdx}|${r0.divLine}`);
       }
       const refutedOutcomes = outcomes.filter(o => o.refuted);
       if (refutedOutcomes.length === outcomes.length) {
@@ -2025,7 +2155,7 @@ function refuteClosedEquipment({
   }
 
   // The caller closes `base` when it has no more candidates to try.
-  return { base, provedInertItems, provedInertAbilities, quietPrefix, refutedPairs, refutedCount, prove: proveRefuted };
+  return { base, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove: proveRefuted };
 }
 
 function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
@@ -2624,7 +2754,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
 
-    const { base: refBase, provedInertItems, provedInertAbilities, quietPrefix, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
+    const { base: refBase, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
       formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap: stage2aEventCap,
       eventCapMax: STAGE2_SCALE * Math.max(1_000_000, Math.floor(priorEvents * 0.5)),
     });
@@ -2714,7 +2844,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
-    const MAX_EQUIP_CLASSES = 20;
+    const MAX_EQUIP_CLASSES = 32;
     let stage2bChanged = false;
     // Every class of every Pokemon first gets the cheap reads: the prefix
     // evidence and whether the swapped log replays. Rebuilds, which can take
@@ -2759,21 +2889,20 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           if (!validItems.length || !validAbils.length) continue;
           const repItem = validItems.find(x => toID(x) === toID(ig.rep)) ?? validItems[0];
           const repAbil = validAbils.find(x => toID(x) === toID(ag.rep)) ?? validAbils[0];
-          // A class of one item quiet up to where its run left the replay
-          // reads that prefix as every other such item with the same
-          // abilities: they share one prefix read.
-          const quiet = validItems.length === 1 && toID(repAbil) === toID(baseAbil) && quietPrefix.get(pid)?.get(toID(repItem));
-          rawClasses.push({ items: validItems, abilities: validAbils, repItem, repAbil, ...(quiet ? { prefixKey: `${quiet}|${validAbils.map(toID).join(',')}` } : {}) });
+          rawClasses.push({ items: validItems, abilities: validAbils, repItem, repAbil });
         }
       }
+      // The rebuild's own equipment first: its swapped log is the rebuild's,
+      // read before the budget runs short.
+      const own = c => c.items.some(it => toID(it) === toID(baseItem)) && c.abilities.some(a => toID(a) === toID(baseAbil));
+      rawClasses.sort((a, b) => Number(own(b)) - Number(own(a)));
       return { pid, items, abilities, baseItem, baseAbil, inertItems, inertAbils, rawClasses };
     };
     const partitions = fielded.map(({ s, i }) => partitionOf(s, i));
     // Stage 2B's budget grows with its question: the classes to read, each
     // at what the reads so far cost on average, up to half of the work
     // before Stage 2 (and never below the flat cap).
-    const readsOf = classes => classes.filter(c => !c.prefixKey).length + new Set(classes.filter(c => c.prefixKey).map(c => c.prefixKey)).size;
-    const classReads = partitions.reduce((n, p) => n + (!p.trivial && p.rawClasses.length > 1 && p.rawClasses.length <= MAX_EQUIP_CLASSES ? readsOf(p.rawClasses) : 0), 0);
+    const classReads = partitions.reduce((n, p) => n + (!p.trivial && p.rawClasses.length > 1 && p.rawClasses.length <= MAX_EQUIP_CLASSES ? p.rawClasses.length : 0), 0);
     let classReadsDone = 0;
     let classReadEvents = 0;
     const stage2bMax = STAGE2_SCALE * Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
@@ -2787,6 +2916,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
     };
 
+    const queued = [];
     for (const [k, { s, i }] of fielded.entries()) {
       const { pid, items, abilities, baseItem, baseAbil, inertItems, inertAbils, rawClasses, trivial } = partitions[k];
       if (trivial) {
@@ -2840,8 +2970,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const { surviving } = entry;
       const dbg2 = (cls, why) => process.env.ENCOREABLE_CLOSED_DEBUG
         && process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
-      const prefixReads = new Map(); // prefixKey -> { pre, refuted, hiddenKey }
-      for (const cls of rawClasses) {
+      queued.push({ s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes: rawClasses });
+    }
+    // Each Pokemon's classes are read in turn with the others', its own
+    // equipment's first: one with many classes does not spend the budget its
+    // teammates' need.
+    for (let round = 0; queued.some(q => round < q.classes.length); round++) {
+      for (const { s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes } of queued) {
+        if (round >= classes.length) continue;
+        const cls = classes[round];
         if (!withinStage2()) {
           dbg2(cls, 'budget');
           entry.budgetHit = true;
@@ -2853,28 +2990,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const patches = diffPatches(candSets);
         const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
 
-        // Fast exact check on swapped scaffold input log (0 rebuilds!). A
-        // class whose swap moves no teammate shares its prefix group's read,
-        // made with the teammates' whole hidden lists so it holds for each.
-        const shared = cls.prefixKey && patches.every(([cs, ci]) => cs === s && ci === i) ? cls.prefixKey : null;
-        let group = shared && prefixReads.get(shared);
-        if (shared && !group) {
-          const groupHidden = prunedHiddenOf(candSets, pid, false);
-          const pre = await classRead(() => settleClosedFocus({
-            inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-            focusId: pid, hidden: groupHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
-          }));
-          prefixReads.set(shared, group = { pre, refuted: pre.empty && withinStage2(), hidden: groupHidden });
-        } else if (group) {
-          count('closed equipment classes read by their prefix group');
-        }
-        const pre = group ? group.pre : await classRead(() => settleClosedFocus({
+        // Fast exact check on swapped scaffold input log (0 rebuilds!).
+        const pre = await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
         }));
-        if (group ? group.refuted : pre.empty && withinStage2()) {
+        if (pre.empty && withinStage2()) {
           count('closed equipment class refuted by prefix evidence');
-          dbg2(cls, `refuted by prefix evidence${group ? ` (group ${shared})` : ''}`);
+          dbg2(cls, 'refuted by prefix evidence');
           continue;
         }
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
