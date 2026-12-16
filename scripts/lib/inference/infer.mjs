@@ -2321,16 +2321,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // lines that differ only in HP than the last rebuild did goes first, the
     // furthest first, whatever line it first missed: the real Assault Vest
     // first missed an HP figure two turns before the stop, while a Life Orb
-    // got one line further and stopped on its own recoil. The rest go by the
-    // line they first missed (Adaptability, which turned the stopping hit
-    // into a knockout, before Heatran's items, which changed nothing there).
-    // Among those alike, a change that bore on the lines through the stop
-    // goes first.
+    // got one line further and stopped on its own recoil. Then the changes
+    // that bore on the lines through the stop, by how far they read, and
+    // last those that bore on none (every item Heatran holds unused, ahead
+    // of which the real Adaptability turned the stopping hit into a
+    // knockout).
     const further = (x, y) => (reachedFurther(x, y) ? -1 : reachedFurther(y, x) ? 1 : 0);
     const bearing = (x, y) => Number(y.bears) - Number(x.bears);
     candidates.sort((x, y) => Number(y.gains) - Number(x.gains) || (x.gains
       ? further(x.hpReach, y.hpReach) || bearing(x, y) || further(x.reach, y.reach)
-      : further(x.reach, y.reach) || bearing(x, y)));
+      : bearing(x, y) || further(x.hpReach, y.hpReach) || further(x.reach, y.reach)));
     let nextBest = null;
     let nextSets = null;
     const consider = async (guess) => {
