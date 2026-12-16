@@ -3063,10 +3063,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       tighten(out);
       return isEmptiedKn(out) ? cloneOneKn(bound) : out;
     };
-    const absorbWorkOnly = (res) => {
-      for (const k of Object.keys(work)) work[k] += res.work[k];
-      return res;
-    };
 
     const simCache = new Map();
     const disguiseCandidates = new Set();
@@ -3094,11 +3090,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
     const MAX_EQUIP_CLASSES = 48;
     let stage2bChanged = false;
-    // Every class of every Pokemon first gets the cheap reads: the prefix
-    // evidence and whether the swapped log replays. Rebuilds, which can take
-    // a budget whole, come after, with what is left.
+    // Every class of every Pokemon gets the cheap reads: the prefix evidence
+    // and whether the swapped log replays. None is rebuilt.
     const splitPokemon = [];
-    const pendingRebuilds = [];
 
     // Each fielded Pokemon's surviving pairs, partitioned into classes that
     // play alike: values proved inert on the replay share one class.
@@ -3301,56 +3295,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           });
           continue;
         }
-        pendingRebuilds.push({ entry, cls, candSets, classHidden, pre, dbg2 });
-      }
-    }
-
-    for (const { entry, cls, candSets, classHidden, pre, dbg2 } of pendingRebuilds) {
-      const { pid, surviving } = entry;
-      // Diverged mid-battle and survived prefix: run compact rebuild with P pinned to this class if budget remains!
-      if (stage2EventDeadline - eventsNow() < 150_000 || Date.now() >= deadline) {
-        dbg2(cls, 'no budget for a rebuild');
-        entry.budgetHit = true;
-        surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
-        continue;
-      }
-      const rbEv = eventsNow();
-      const subRes = absorbWorkOnly(await inferSpreads({
-        ...options,
-        sets: candSets,
-        truth: null,
-        hypotheses: false,
-        parallel: null,
-        noRestarts: true,
-        spend: { rebuilds: 1, fruitless: new Set() },
-        maxProbes: 40,
-        maxRounds: 2,
-        eventDeadline: stage2EventDeadline,
-        hidden: Object.keys(classHidden).length ? classHidden : null,
-        focusId: pid,
-        joints: false,
-      }));
-      const subKn = subRes.knowledge?.get(pid);
-      const rbOutcome = subKn && isEmptiedKn(subKn) ? 'emptied' : subRes.complete ? 'complete' : 'stopped';
-      count(`closed 2B class rebuilds, ${rbOutcome}`);
-      count(`closed 2B class rebuilds, ${rbOutcome} events`, eventsNow() - rbEv);
-      entry.events += eventsNow() - rbEv;
-      const subCapped = subRes.limits?.includes('deadline') || subRes.limits?.includes('eventCap');
-      if (subKn && isEmptiedKn(subKn) && !subCapped) {
-        count('closed equipment class refuted by rebuild evidence');
-        dbg2(cls, 'refuted by rebuild evidence');
-        continue;
-      }
-      if (subRes.complete && subKn && !isEmptiedKn(subKn)) {
-        dbg2(cls, `rebuild reproduces (${spreadsLeft(subKn)} spreads)`);
-        surviving.push({
-          items: cls.items, abilities: cls.abilities, knowledge: clampTo(subKn, prunedBaseKn.get(pid)),
-          ...(subRes.orders?.length ? { orders: subRes.orders } : {}),
-          ...(subRes.built?.inputLog ? { reread: { inputLog: subRes.built.inputLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: JSON.stringify(classHidden) } } : {}),
-        });
-      } else {
-        // Budget limit hit: keep class soundly with its verified prefix knowledge (clamped to prunedBaseKn)!
-        dbg2(cls, `rebuild ${subRes.complete ? 'complete' : `stopped (${subRes.stop}, ${subRes.limits})`}${subRes.stop === 'impossible' ? ` emptied ${subRes.emptiedIds}; knowledge ${[...(subRes.knowledge || [])].map(([id, kn]) => `${id}:${kn.known ? 'known' : spreadsLeft(kn)}`).join(' ')}` : ''}`);
+        // Shown otherwise before the replay's end, and not refuted: a rebuild
+        // pinned to the class seldom finished, and one that stopped proved
+        // nothing, so the class keeps what its read left.
+        dbg2(cls, 'diverges, kept on its read');
         entry.budgetHit = true;
         surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
       }
