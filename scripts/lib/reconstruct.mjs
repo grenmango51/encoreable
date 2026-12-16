@@ -36,6 +36,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 import { battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllusion } from './protocol.mjs';
 import { install, traceOn, markDraws, atLine } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
+import { shownAbilities } from './inference/usage.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Teams, toID } = require('pokemon-showdown');
@@ -70,7 +71,7 @@ const identSlot = ident => 'abc'.indexOf(String(ident || '')[2]);
 
 export const setsIllusion = (dex, ability) => /\.illusion\s*=/.test(String(dex.abilities.get(ability).onBeforeSwitchIn || ''));
 export const couldDisguise = (dex, set) => setsIllusion(dex, set.ability)
-  || (set.boxes?.ability === 'assumed' && Object.values(dex.species.get(set.species).abilities || {}).some(a => setsIllusion(dex, a)));
+  || (set.boxes?.ability === 'assumed' && shownAbilities(dex, set.species).some(a => setsIllusion(dex, a)));
 
 /** Tags on a protocol line, as `{ from: 'lockedmove', spread: 'p1a,p1b', ... }`. */
 export function tagsOf(line) {

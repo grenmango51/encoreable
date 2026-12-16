@@ -6,7 +6,7 @@
 import { createRequire } from 'module';
 import history from '../../fixtures/usage-equipment.json' with { type: 'json' };
 
-const { Dex, TeamValidator, toID } = createRequire(import.meta.url)('pokemon-showdown');
+const { Dex, Pokemon, TeamValidator, toID } = createRequire(import.meta.url)('pokemon-showdown');
 const validators = new Map();
 
 export const EQUIPMENT_USAGE_FILE = 'scripts/fixtures/usage-equipment.json';
@@ -49,6 +49,26 @@ export function broughtSpecies(dex, name) {
   return from ? dex.species.get(from).name : given.name;
 }
 
+// The formes the simulator prints under one species name, as it writes a
+// Pokemon's details (Battle Bond Greninja is printed as Greninja), and every
+// ability one of them can have: what a Pokemon the log shows as that species
+// could have.
+const printedFormes = new Map();
+export function formesShownAs(dex, name) {
+  const species = dex.species.get(name);
+  const key = `${dex.currentMod}|${species.id}`;
+  if (!printedFormes.has(key)) {
+    const printed = sp => Pokemon.prototype.getUpdatedDetails.call({ species: sp, gender: '', set: {} }, 100);
+    const base = dex.species.get(species.baseSpecies);
+    const others = [base, ...(base.otherFormes || []).map(forme => dex.species.get(forme))]
+      .filter(sp => sp.exists && sp.id !== species.id && printed(sp) === printed(species));
+    printedFormes.set(key, species.exists ? [species, ...others] : []);
+  }
+  return printedFormes.get(key);
+}
+export const shownAbilities = (dex, name) => [...new Set(formesShownAs(dex, name)
+  .flatMap(sp => Object.values(sp.abilities || {}).filter(Boolean)))];
+
 export function closedUsageShares(snapshot, dex, set, field) {
   const bySpecies = field === 'item' ? snapshot?.items : snapshot?.abilities;
   return bySpecies?.[broughtSpecies(dex, set.species)];
@@ -63,13 +83,21 @@ function allowsEquipment(format, set, field, id) {
   const { dex, ruleTable } = validator;
   const species = dex.species.get(broughtSpecies(dex, set.species));
   const candidate = { name: species.name, species: species.name, [field]: id };
+  // The forme the value starts the Pokemon as must be allowed too: Battle
+  // Bond starts Greninja as Greninja-Bond, which Reg M-C bans.
+  const startsAllowed = () => {
+    const start = { ...candidate, moves: [] };
+    if (validator.validateForme(start).length) return false;
+    const forme = dex.species.get(start.species);
+    return !validator.checkSpecies(start, forme, forme, {});
+  };
   if (field === 'item') {
     const item = dex.items.get(id);
-    return (!id || item.exists) && !validator.checkItem(candidate, item, {});
+    return (!id || item.exists) && !validator.checkItem(candidate, item, {}) && startsAllowed();
   }
   const ability = dex.abilities.get(id);
-  return ability.exists && (!ruleTable.has('obtainableabilities') || Object.values(species.abilities).some(name => toID(name) === id))
-    && !validator.checkAbility(candidate, ability, {});
+  return ability.exists && (!ruleTable.has('obtainableabilities') || shownAbilities(dex, species.name).some(name => toID(name) === id))
+    && !validator.checkAbility(candidate, ability, {}) && startsAllowed();
 }
 
 /** Whether the usage prior permits a value. The log and format decide legality. */
