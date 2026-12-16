@@ -167,8 +167,9 @@ stat was read, only such a line or a refused choice counts, and in a run that al
 value (each of the holder's own abilities is paired with an item, and every combination of the other
 hidden slots that bear is tried) only the candidate's own line or refusal. Item Clause carries the
 result to teammates. What survives is split into classes of equipment that play alike: a value plays as the others only if its runs under each of its holder's abilities reached the replay's end doing nothing, or no run under any of them asked for one of its handlers, and each Pokémon's classes are read in turn with its teammates', the class holding the rebuild's own equipment first. A refutation holds only over the whole teams its runs play, each value on its slot's list and Item Clause passed, with every outcome of each die thrown after the candidate acted or locked a choice, and every mix of outcomes of the dice before it that the replay does not rule out (a line before the act, within the lines the rebuild shares with the replay, that no HP figure, order, hidden stat or later die explains, a move line Showdown amends in place, such as a later `[miss]`, read to where it stops amending it), forced through the interceptor's pins and read back off its trace, the teammate values read on every run the verdict stands on, a run ruled out included, tried too, until no run reads more. Every closed run records what Showdown asks the equipment for with one shared instrumentation. Every class
-is read cheaply (prefix evidence, nature passes, whether the swapped log replays) and never
-rebuilt: one that shows otherwise keeps what its read left. A class of one item keeps it off its teammates' hidden lists (Item
+is read once, cheaply (one evidence pass, its hits over the natures left open, and whether the
+swapped log replays), and never rebuilt: one that shows otherwise keeps what its read left. The
+settle after Stage 2A refutes something, and a class read again, read the same way. A class of one item keeps it off its teammates' hidden lists (Item
 Clause), so its Speed orders do not union their speeds over it. A class read before a teammate's
 item was ruled out is read again on the narrower lists. Each class keeps its own knowledge and
 orders, clamped to the knowledge before the split. Both stages' budgets grow with the question,

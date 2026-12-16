@@ -2385,7 +2385,7 @@ function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
 
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, simCache, disguiseCandidates, deadline,
-  eventDeadline = Infinity, maxPasses = 2,
+  eventDeadline = Infinity, maxPasses = 2, naturePasses = true,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
   let cutShort = false;
@@ -2409,7 +2409,7 @@ async function settleClosedFocus({
     moved = orderSpeeds(kn, orders) || moved;
     for (const [id, k] of kn) if (!focusId || id === focusId) moved = tighten(k) || moved;
 
-    const targetIds = focusId
+    const targetIds = !naturePasses ? [] : focusId
       ? [focusId].filter(id => basePass.recs.some(r => r.id === id && r.seen && r.needsNaturePass))
       : basePass.recs.filter(r => r.seen && r.needsNaturePass).map(r => r.id);
 
@@ -2460,6 +2460,10 @@ async function settleClosedFocus({
 
 // Every closed Stage 2 budget, times this.
 const STAGE2_SCALE = 1;
+// A Stage 2B read: one evidence pass, its hits read over the natures left
+// open, none read again a nature at a time. Reading each class so leaves
+// more narrowed for the events than reading fewer classes to the end.
+const QUICK_READ = { maxPasses: 1, naturePasses: false };
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
@@ -3073,6 +3077,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const reSettled = await settleClosedFocus({
         inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
         focusId: null, hidden: prunedBaseHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+        ...QUICK_READ,
       });
       for (const p of best.pokemon) {
         if (p.known) continue;
@@ -3185,6 +3190,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const res = await settleClosedFocus({
             inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
             focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+            ...QUICK_READ,
           });
           if (!res.empty && res.focusKn) {
             intersectKnowledge(prunedBaseKn.get(pid), maskKeys(res.focusKn.keys), res.focusKn.dom, res.focusKn.ties, res.focusKn.natures);
@@ -3240,6 +3246,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const pre = await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+          ...QUICK_READ,
         }));
         const preOutcome = pre.empty ? 'emptied' : pre.focusKn && spreadsLeft(pre.focusKn) < entry.beforeSp ? 'narrower' : 'as wide';
         count(`closed 2B class prefix reads, ${preOutcome} events`, eventsNow() - preEv);
@@ -3364,7 +3371,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const res = await settleClosedFocus({
           inputLog: c.reread.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: Object.keys(hidden).length ? hidden : null, simCache, disguiseCandidates, deadline,
-          eventDeadline: stage2EventDeadline, maxPasses: 1,
+          eventDeadline: stage2EventDeadline, ...QUICK_READ,
         });
         count('closed classes read again on narrower hidden lists');
         count('closed 2B rereads events', eventsNow() - rrEv);
