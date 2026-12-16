@@ -2464,7 +2464,8 @@ const STAGE2_SCALE = 1;
 const COST = {
   noRebuild: process.env.ENCOREABLE_COST_NOREBUILD === '1',
   wideQuick: process.env.ENCOREABLE_COST_WIDEQUICK === '1',
-  complete: process.env.ENCOREABLE_COST_COMPLETE === '1',
+  complete: process.env.ENCOREABLE_COST_COMPLETE === '1' || process.env.ENCOREABLE_COST_QUICKONLY === '1',
+  quickOnly: process.env.ENCOREABLE_COST_QUICKONLY === '1',
   aScale: Number(process.env.ENCOREABLE_COST_ASCALE || 1),
   bScale: Number(process.env.ENCOREABLE_COST_BSCALE || 1),
 };
@@ -3081,6 +3082,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const prunedBaseHidden = prunedHiddenOf(bestSets);
     let prunedBaseKn = cloneKnowledge(best.knowledge);
     // If Stage 2A pruned any equipment, immediately re-settle on best.built with the smaller hidden set!
+    const rsEv = eventsNow();
     if (refutedCount > 0 && withinStage2()) {
       const reSettled = await settleClosedFocus({
         inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
@@ -3097,6 +3099,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       if (reSettled.orders?.length) best.orders = reSettled.orders;
     }
+    count('closed 2B settle after 2A refuted events', eventsNow() - rsEv);
 
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
@@ -3254,10 +3257,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const patches = diffPatches(candSets);
           const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
           const preEv = eventsNow();
-          const pre = await settleClosedFocus({
+          const pre = await classRead(() => settleClosedFocus({
             inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
             focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline, ...quickOpts,
-          });
+          }));
           count(`closed 2B class quick reads, ${pre.empty ? 'emptied' : 'kept'} events`, eventsNow() - preEv);
           entry.events += eventsNow() - preEv;
           if (pre.empty && withinStage2()) {
@@ -3301,14 +3304,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const q of order) {
         const { pid, entry, surviving, dbg2 } = q;
         const est = fullReads ? fullEvents / fullReads : 200_000;
-        let wide = q.live.length > 0 && !(stage2EventDeadline - eventsNow() >= est * q.live.length);
+        let wide = COST.quickOnly || (q.live.length > 0 && !(stage2EventDeadline - eventsNow() >= est * q.live.length));
         if (wide && q.live.length) count('closed 2B Pokemon left to quick reads, budget');
         for (const c of q.live) {
           let kn = c.quick.focusKn;
           let orders = c.quick.orders;
           if (!wide && withinStage2()) {
             const fEv = eventsNow();
-            const full = await classRead(() => settleClosedFocus({
+            const full = await (async f => f())(() => settleClosedFocus({
               inputLog: c.swapLog, observed: lines, channel, baseKnowledge: new Map([...prunedBaseKn, [pid, clampTo(c.quick.focusKn, prunedBaseKn.get(pid))]]),
               focusId: pid, hidden: c.classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
             }));
