@@ -2694,12 +2694,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // those that acted on it and whose probes could judge them (Tatsugiri's
     // Choice Scarf after Regidrago's). Only a change on one of the two
     // Pokemon the stopping lines name: one on a third (Regieleki's Choice
-    // Scarf, when Basculegion moved after Arcanine) moves neither.
+    // Scarf, when Basculegion moved after Arcanine) moves neither. On any
+    // other stop, a change on a Pokemon the stopping lines name whose probe
+    // the simulator refused a choice of the last rebuild under (Assault Vest
+    // on the Archaludon whose damage the replay shows otherwise, refusing its
+    // Protect) joins them too, after the changes that bore on the stop.
     const named = (s, i) => [baseReach.expected, baseReach.actual].some((line) => {
       const who = String(line || '').split('|')[2];
       return identSide(who) === `p${s + 1}` && identName(who) === (bestSets[s][i].name || bestSets[s][i].species);
     });
-    const ordersOn = (pr, s, i) => orderStop && pr.orderActed && reshapes(pr) && named(s, i);
+    const ordersOn = (pr, s, i) => reshapes(pr) && named(s, i) && (orderStop ? pr.orderActed : pr.refused);
     const ranked = pr => ({
       reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr), gains: reachedFurther(pr.hpReach, baseHp), speedly: orderStop && pr.orderActed,
     });
@@ -2843,11 +2847,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // the changes that acted on that order.
     const further = (x, y) => (reachedFurther(x, y) ? -1 : reachedFurther(y, x) ? 1 : 0);
     const bearing = (x, y) => Number(y.bears) - Number(x.bears);
-    const ordering = (x, y) => Number(Boolean(y.speedly)) - Number(Boolean(x.speedly))
-      || Number(Boolean(x.unjudged)) - Number(Boolean(y.unjudged));
+    const tier = c => (c.speedly ? (c.unjudged ? 1 : 0) : c.unjudged ? 3 : c.bears ? 2 : 4);
     candidates.sort((x, y) => Number(y.gains) - Number(x.gains) || (x.gains
       ? further(x.hpReach, y.hpReach) || bearing(x, y) || further(x.reach, y.reach)
-      : ordering(x, y) || bearing(x, y) || further(x.hpReach, y.hpReach) || further(x.reach, y.reach)));
+      : tier(x) - tier(y) || bearing(x, y) || further(x.hpReach, y.hpReach) || further(x.reach, y.reach)));
     let nextBest = null;
     let nextSets = null;
     const consider = async (guess) => {
