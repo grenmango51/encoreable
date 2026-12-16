@@ -610,6 +610,16 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
   const actedOn = new Set();
   let calledRelevant = false;
   let patchedTeam = null;
+  // Whether the change acted while the simulator worked out an action's
+  // priority or a Pokemon's speed: a change that can reorder what moves first
+  // without changing a line on the last rebuild's spreads (Choice Scarf too
+  // slow there to put Regidrago ahead).
+  let speedDepth = 0;
+  let orderActed = false;
+  const inSpeed = (fn) => function (...args) {
+    speedDepth++;
+    try { return fn.apply(this, args); } finally { speedDepth--; }
+  };
 
   const isOurs = (ef, holder) => Boolean(ef && (
     (ef.id === effectObj.id && (ef.effectType === effectObj.effectType || ef.effectType === 'Condition'))
@@ -653,6 +663,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
               acted = true;
               calledRelevant = true;
               actedOn.add(evName);
+              if (speedDepth) orderActed = true;
               continue;
             }
             const origCb = h.callback;
@@ -671,12 +682,14 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
                 || snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
                 acted = true;
                 actedOn.add(evName);
+                if (speedDepth) orderActed = true;
               }
               return ret;
             };
           }
           return list;
         };
+        battle.getActionSpeed = inSpeed(battle.getActionSpeed);
         const origSingle = battle.singleEvent;
         battle.singleEvent = function (eventid, effect, ...rest) {
           const holder = rest[1]?.volatiles ? rest[1] : rest[0]?.target;
@@ -697,6 +710,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
             || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
             acted = true;
             actedOn.add(eventid);
+            if (speedDepth) orderActed = true;
           }
           return ret;
         };
@@ -705,6 +719,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
         hookedMons = true;
         const battle = stream.battle;
         const sideMons = battle.sides[sideIdx].pokemon;
+        for (const p of battle.sides.flatMap(side => side?.pokemon || [])) p.getActionSpeed = inSpeed(p.getActionSpeed);
         // Hooked before any switch, while the side is still in team order;
         // switches reorder it later.
         const mon = sideMons[monIdx];
@@ -831,7 +846,7 @@ async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, ob
     const base = await diceOf(baseBuilt);
     return dice.some((d, k) => d.mark.at < lo && base[k] !== diePurpose(d));
   };
-  return { acted: acted || calledRelevant, actedOn: replayActedOn ?? [...actedOn].sort().join(','), allyQueries, impossible, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice, shifted };
+  return { acted: acted || calledRelevant, actedOn: replayActedOn ?? [...actedOn].sort().join(','), allyQueries, impossible, orderActed, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice, shifted };
 }
 
 function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
@@ -2187,7 +2202,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // (every item Heatran holds unused) gained nothing there.
     const baseHp = usage && baseReach.expected && baseReach.actual && sameButHp(baseReach.expected, baseReach.actual)
       ? reachOf(best.built.rawLog || [], observed, channel, true) : baseReach;
-    const ranked = pr => ({ reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr), gains: reachedFurther(pr.hpReach, baseHp) });
+    // Where the last rebuild stopped on the order two Pokemon moved in, a
+    // change that acted on that order can let a spread reorder them, which
+    // its probe, on the last rebuild's spreads, need not show.
+    const orderStop = orderOnly(baseReach.expected, baseReach.actual);
+    const ranked = pr => ({
+      reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr), gains: reachedFurther(pr.hpReach, baseHp), speedly: orderStop && pr.orderActed,
+    });
     // A change that acted and first missed only the amount a line shows (a
     // faint included), the order two Pokemon moved in, or the target of a
     // move (Choice Scarf moving Politoed first, after which Dragapult's Curse
@@ -2285,7 +2306,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const group of alike.values()) {
         const [first, ...rest] = group.sort((a, b) => b.weight - a.weight);
         actI.push(first.item);
-        candidates.push({ reach: first.reach, hpReach: first.hpReach, bears: first.bears, gains: first.gains, cand: itemGuess(s, i, { item: first.item }) });
+        candidates.push({ reach: first.reach, hpReach: first.hpReach, bears: first.bears, gains: first.gains, speedly: first.speedly, cand: itemGuess(s, i, { item: first.item }) });
         for (const { item, weight } of rest) {
           reshI.push(item);
           reshaped.push({ weight, echo: true, cand: itemGuess(s, i, { item }) });
@@ -2324,12 +2345,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // that bore on the lines through the stop, by how far they read, and
     // last those that bore on none (every item Heatran holds unused, ahead
     // of which the real Adaptability turned the stopping hit into a
-    // knockout).
+    // knockout). Before both, on a stop in the order two Pokemon moved in,
+    // the changes that acted on that order.
     const further = (x, y) => (reachedFurther(x, y) ? -1 : reachedFurther(y, x) ? 1 : 0);
     const bearing = (x, y) => Number(y.bears) - Number(x.bears);
+    const ordering = (x, y) => Number(Boolean(y.speedly)) - Number(Boolean(x.speedly));
     candidates.sort((x, y) => Number(y.gains) - Number(x.gains) || (x.gains
       ? further(x.hpReach, y.hpReach) || bearing(x, y) || further(x.reach, y.reach)
-      : bearing(x, y) || further(x.hpReach, y.hpReach) || further(x.reach, y.reach)));
+      : ordering(x, y) || bearing(x, y) || further(x.hpReach, y.hpReach) || further(x.reach, y.reach)));
     let nextBest = null;
     let nextSets = null;
     const consider = async (guess) => {
