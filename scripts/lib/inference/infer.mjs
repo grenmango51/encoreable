@@ -1356,6 +1356,8 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   let hpInjected = false;
 
   const cmdRawStart = [];
+  let checkedVis = 0;
+  let ruledOut = false;
   try {
     for (let ci = 0; ci < patchedInput.length; ci++) {
       const line = patchedInput[ci];
@@ -1623,6 +1625,15 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         }
         break;
       }
+      // A run with forced dice that shows otherwise before the candidate
+      // acted is one the replay rules out: it is read no further.
+      if (opts.preForced && !acted && lockAt === Infinity && stream.battle) {
+        const vis = visibleLinesOf(stream.battle.log, channel);
+        for (; checkedVis < vis.length; checkedVis++) {
+          if (vis[checkedVis] !== base.visLines[checkedVis]) { ruledOut = true; break; }
+        }
+        if (ruledOut) break;
+      }
     }
     rawLog = [...(stream.battle?.log || [])];
   } catch {
@@ -1631,6 +1642,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     try { stream.destroy?.(); } catch {}
   }
 
+  if (ruledOut) return { contradicted: false, why: 'pre-dice-ruled-out', firstDiv: 0, actVisMin: Infinity };
   const candVis = visibleLinesOf(rawLog, channel);
   let divIdx = 0;
   while (divIdx < base.visLines.length && divIdx < candVis.length && base.visLines[divIdx] === candVis[divIdx]) divIdx++;
@@ -1647,7 +1659,10 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // on the line path its act, on the choice path its act or lock.
   const actRawLine = actedAt;
   const actRawChoice = actUnplaced ? 0 : choiceActAt === Infinity ? 0 : choiceActAt;
-  const actVisMin = opts.preForced ? visibleLinesOf(rawLog.slice(0, Math.min(actRawLine, actRawChoice)), channel).length : 0;
+  // With no act or lock seen, every line the run shows otherwise came before it.
+  const actSeenAt = actUnplaced ? Infinity : choiceActAt;
+  const actVisMin = !opts.preForced ? 0
+    : actSeenAt === Infinity ? (logChanged ? Infinity : 0) : visibleLinesOf(rawLog.slice(0, actSeenAt), channel).length;
   const baseInfo = {
     acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx,
     diceTrace: dice, actRawLine, actRawChoice, firstDiv: divIdx, actVisMin,
