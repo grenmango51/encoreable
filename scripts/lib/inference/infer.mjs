@@ -2378,7 +2378,7 @@ function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
 
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, simCache, disguiseCandidates, deadline,
-  eventDeadline = Infinity, maxPasses = 2,
+  eventDeadline = Infinity, maxPasses = 2, naturePasses = true,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
   let cutShort = false;
@@ -2402,7 +2402,7 @@ async function settleClosedFocus({
     moved = orderSpeeds(kn, orders) || moved;
     for (const [id, k] of kn) if (!focusId || id === focusId) moved = tighten(k) || moved;
 
-    const targetIds = focusId
+    const targetIds = !naturePasses ? [] : focusId
       ? [focusId].filter(id => basePass.recs.some(r => r.id === id && r.seen && r.needsNaturePass))
       : basePass.recs.filter(r => r.seen && r.needsNaturePass).map(r => r.id);
 
@@ -2453,6 +2453,13 @@ async function settleClosedFocus({
 
 // Every closed Stage 2 budget, times this.
 const STAGE2_SCALE = 1;
+// Scratch switches for measuring Stage 2's cost (never merged).
+const COST = {
+  noRebuild: process.env.ENCOREABLE_COST_NOREBUILD === '1',
+  wideQuick: process.env.ENCOREABLE_COST_WIDEQUICK === '1',
+  aScale: Number(process.env.ENCOREABLE_COST_ASCALE || 1),
+  bScale: Number(process.env.ENCOREABLE_COST_BSCALE || 1),
+};
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
@@ -2976,8 +2983,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
     const stageStartEvents = eventsNow();
     const priorEvents = Math.max(1, stageStartEvents - (options._closedMeterStart || 0));
-    const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
-    const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
+    const stage2aEventCap = COST.aScale * STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
+    const stage2bEventCap = COST.bScale * STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts where Stage 2A's work ends: a refutation that
     // needed many runs leaves the classes their own share.
     let stage2EventDeadline = stageStartEvents + stage2bEventCap;
@@ -2997,7 +3004,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     const { base: refBase, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
       formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap: stage2aEventCap,
-      eventCapMax: STAGE2_SCALE * Math.max(1_000_000, Math.floor(priorEvents * 0.5)),
+      eventCapMax: COST.aScale * STAGE2_SCALE * Math.max(1_000_000, Math.floor(priorEvents * 0.5)),
     });
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
     const stage2bStart = eventsNow();
@@ -3146,7 +3153,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const classReads = partitions.reduce((n, p) => n + (!p.trivial && p.rawClasses.length > 1 && p.rawClasses.length <= MAX_EQUIP_CLASSES ? p.rawClasses.length : 0), 0);
     let classReadsDone = 0;
     let classReadEvents = 0;
-    const stage2bMax = STAGE2_SCALE * Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
+    const stage2bMax = Math.max(stage2bEventCap, COST.bScale * STAGE2_SCALE * Math.floor(priorEvents * 0.5));
     const classRead = async (fn) => {
       const from = eventsNow();
       try { return await fn(); } finally {
@@ -3239,6 +3246,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const pre = await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+          ...(COST.wideQuick && entry.wideSeen ? { maxPasses: 1, naturePasses: false } : {}),
         }));
         const preOutcome = pre.empty ? 'emptied' : pre.focusKn && spreadsLeft(pre.focusKn) < entry.beforeSp ? 'narrower' : 'as wide';
         count(`closed 2B class prefix reads, ${preOutcome} events`, eventsNow() - preEv);
@@ -3301,7 +3309,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     for (const { entry, cls, candSets, classHidden, pre, dbg2 } of pendingRebuilds) {
       const { pid, surviving } = entry;
       // Diverged mid-battle and survived prefix: run compact rebuild with P pinned to this class if budget remains!
-      if (stage2EventDeadline - eventsNow() < 150_000 || Date.now() >= deadline) {
+      if (COST.noRebuild || stage2EventDeadline - eventsNow() < 150_000 || Date.now() >= deadline) {
         dbg2(cls, 'no budget for a rebuild');
         entry.budgetHit = true;
         surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
