@@ -329,6 +329,20 @@ async function runOne({
     const found = sheet ? crossCheckSheet(sheet, packedTeams[i]) : crossCheckLog(observed, `p${i + 1}`, source.formatid, packedTeams[i]);
     for (const p of found) problems.push(`p${i + 1} ${p}`);
   }
+  // An inferred side's fixture team is only the check when it is this game's
+  // team. `--teams` defaults to `alt`, so on someone else's replay it is a
+  // stranger's team that merely shares species, and grading against it would
+  // report real spreads eliminated that were never this game's.
+  if (source.kind === 'replay') {
+    for (const i of [0, 1]) {
+      if (supplied(i) || !packedTeams[i]) continue;
+      const sheet = source.sheets?.[i];
+      const found = sheet ? crossCheckSheet(sheet, packedTeams[i]) : crossCheckLog(observed, `p${i + 1}`, source.formatid, packedTeams[i]);
+      if (!found.length) continue;
+      say(`  p${i + 1}: fixture "${teamsKey}" is not this game's team (${found[0]}), so nothing grades its spreads`);
+      packedTeams[i] = null;
+    }
+  }
   const statedMax = maxHpFromLog(observed);
   if (statedMax.size) {
     const dex = Dex.forFormat(source.formatid);

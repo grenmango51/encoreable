@@ -823,3 +823,112 @@ module.exports.audit = [
       ],
     }),
 ];
+
+// Real Reg M-D games played again as mimic battles (their open sheets, usage spreads, real
+// choices) and cut to the turns their logs prove: the closed oracle's measure of what real
+// teams leave. Each one showed false positives when it was added. Only the closed oracle reads
+// them; player names are the defaults.
+module.exports.closedCorpus = [
+  // Real Reg M-D game 1 (2026-12-13), cut to its first two proved turns. From p2's screen, p1's Heatran keeps range corners its shown damage refutes under an unresolved nature (223 FP at 9ff0301).
+  {
+    id: "closed-corpus-heatran-damage",
+    formatid: "gen9championsvgc2026regmd",
+    usageFormat: "gen9championsvgc2026regmdbo3",
+    seed: "13008,33646,63089,47799",
+    source: "mimic:gen9championsvgc2026regmdbo3-2728112555",
+    preview: ["team 614235", "team 534126"],
+    teams: [
+      [
+        {"name": "Rillaboom", "species": "Rillaboom", "item": "Assault Vest", "ability": "Grassy Surge", "moves": ["Grassy Glide", "Wood Hammer", "High Horsepower", "Fake Out"], "nature": "Jolly", "evs": {"hp": 2, "atk": 32, "def": 0, "spa": 0, "spd": 0, "spe": 32}, "gender": "M", "level": 50},
+        {"name": "Garchomp", "species": "Garchomp", "item": "Garchompite Z", "ability": "Rough Skin", "moves": ["Draco Meteor", "Protect", "Earth Power", "Flamethrower"], "nature": "Timid", "evs": {"hp": 2, "atk": 0, "def": 0, "spa": 32, "spd": 0, "spe": 32}, "gender": "F", "level": 50},
+        {"name": "Latios", "species": "Latios", "item": "Choice Specs", "ability": "Levitate", "moves": ["Flip Turn", "Draco Meteor", "Luster Purge", "Tailwind"], "nature": "Timid", "evs": {"hp": 1, "atk": 11, "def": 22, "spa": 10, "spd": 10, "spe": 12}, "gender": "M", "level": 50},
+        {"name": "Heatran", "species": "Heatran", "item": "Heatranite", "ability": "Flash Fire", "moves": ["Heat Wave", "Earth Power", "Flash Cannon", "Protect"], "nature": "Modest", "evs": {"hp": 1, "atk": 4, "def": 31, "spa": 10, "spd": 19, "spe": 1}, "gender": "F", "level": 50},
+        {"name": "Ninetales", "species": "Ninetales-Alola", "item": "Light Clay", "ability": "Snow Warning", "moves": ["Aurora Veil", "Blizzard", "Moonblast", "Encore"], "nature": "Timid", "evs": {"hp": 3, "atk": 0, "def": 1, "spa": 32, "spd": 1, "spe": 29}, "gender": "M", "level": 50},
+        {"name": "Sneasler", "species": "Sneasler", "item": "Grassy Seed", "ability": "Unburden", "moves": ["Dire Claw", "Close Combat", "Protect", "Rock Slide"], "nature": "Adamant", "evs": {"hp": 20, "atk": 5, "def": 0, "spa": 15, "spd": 3, "spe": 23}, "gender": "F", "level": 50},
+      ],
+      [
+        {"name": "Regieleki", "species": "Regieleki", "item": "Choice Specs", "ability": "Transistor", "moves": ["Thunder Cage", "Volt Switch", "Rising Voltage", "Electroweb"], "nature": "Modest", "evs": {"hp": 9, "atk": 21, "def": 7, "spa": 0, "spd": 7, "spe": 22}, "gender": "N", "level": 50},
+        {"name": "Raichu", "species": "Raichu", "item": "Raichunite X", "ability": "Lightning Rod", "moves": ["Fake Out", "Protect", "Helping Hand", "Drain Punch"], "nature": "Jolly", "evs": {"hp": 2, "atk": 32, "def": 0, "spa": 0, "spd": 0, "spe": 32}, "gender": "F", "level": 50},
+        {"name": "Farigiraf", "species": "Farigiraf", "item": "Sitrus Berry", "ability": "Armor Tail", "moves": ["Psychic", "Helping Hand", "Trick Room", "Protect"], "nature": "Bold", "evs": {"hp": 29, "atk": 0, "def": 20, "spa": 0, "spd": 17, "spe": 0}, "gender": "F", "level": 50},
+        {"name": "Abomasnow", "species": "Abomasnow", "item": "Abomasite", "ability": "Snow Warning", "moves": ["Protect", "Blizzard", "Energy Ball", "Ice Shard"], "nature": "Quiet", "evs": {"hp": 32, "atk": 0, "def": 2, "spa": 32, "spd": 0, "spe": 0}, "gender": "F", "level": 50},
+        {"name": "Heatran", "species": "Heatran", "item": "Shuca Berry", "ability": "Flash Fire", "moves": ["Protect", "Heat Wave", "Flash Cannon", "Earth Power"], "nature": "Modest", "evs": {"hp": 21, "atk": 16, "def": 11, "spa": 15, "spd": 0, "spe": 3}, "gender": "F", "level": 50},
+        {"name": "Primarina", "species": "Primarina", "item": "Leftovers", "ability": "Liquid Voice", "moves": ["Calm Mind", "Protect", "Hyper Voice", "Moonblast"], "nature": "Bold", "evs": {"hp": 10, "atk": 9, "def": 6, "spa": 16, "spd": 0, "spe": 25}, "gender": "F", "level": 50},
+      ],
+    ],
+    turns: [
+      ["move 3, move 2 2", "move 1, move 3"],
+      ["switch 3, move 3 1", "move 4 2, move 1 1"],
+    ],
+    turnCount: 2,
+    drawLimit: 2048,
+  },
+  // Real Reg M-D game 1 (2026-12-13), first turn. From p2's screen, p1's Hydreigon keeps damage corners its hit on p2's Indeedee refutes (201 FP), and Armarouge keeps Psychic Seed, which the Psychic Terrain on the field would have consumed.
+  {
+    id: "closed-corpus-psychic-seed",
+    formatid: "gen9championsvgc2026regmd",
+    usageFormat: "gen9championsvgc2026regmdbo3",
+    seed: "5396,36078,20438,17478",
+    source: "mimic:gen9championsvgc2026regmdbo3-2728138398",
+    preview: ["team 412635", "team 243516"],
+    teams: [
+      [
+        {"name": "Primarina", "species": "Primarina", "item": "Eject Button", "ability": "Liquid Voice", "moves": ["Aqua Jet", "Hyper Voice", "Moonblast", "Protect"], "nature": "Modest", "evs": {"hp": 28, "atk": 0, "def": 1, "spa": 14, "spd": 0, "spe": 23}, "gender": "F", "level": 50},
+        {"name": "Armarouge", "species": "Armarouge", "item": "Weakness Policy", "ability": "Weak Armor", "moves": ["Psychic", "Armor Cannon", "Aura Sphere", "Protect"], "nature": "Modest", "evs": {"hp": 0, "atk": 0, "def": 0, "spa": 32, "spd": 2, "spe": 32}, "gender": "M", "level": 50},
+        {"name": "Indeedee", "species": "Indeedee-F", "item": "Rocky Helmet", "ability": "Psychic Surge", "moves": ["Helping Hand", "Follow Me", "Psychic", "Trick Room"], "nature": "Bold", "evs": {"hp": 32, "atk": 0, "def": 32, "spa": 0, "spd": 2, "spe": 0}, "gender": "F", "level": 50},
+        {"name": "Hydreigon", "species": "Hydreigon", "item": "Sitrus Berry", "ability": "Levitate", "moves": ["Dark Pulse", "Tailwind", "Draco Meteor", "Flamethrower"], "nature": "Calm", "evs": {"hp": 9, "atk": 21, "def": 2, "spa": 5, "spd": 16, "spe": 13}, "gender": "M", "level": 50},
+        {"name": "Gholdengo", "species": "Gholdengo", "item": "Life Orb", "ability": "Good as Gold", "moves": ["Nasty Plot", "Protect", "Make It Rain", "Shadow Ball"], "nature": "Modest", "evs": {"hp": 8, "atk": 16, "def": 8, "spa": 23, "spd": 2, "spe": 9}, "gender": "N", "level": 50},
+        {"name": "Camerupt", "species": "Camerupt", "item": "Cameruptite", "ability": "Magma Armor", "moves": ["Earth Power", "Eruption", "Flamethrower", "Protect"], "nature": "Quiet", "evs": {"hp": 32, "atk": 0, "def": 0, "spa": 32, "spd": 2, "spe": 0}, "gender": "M", "level": 50},
+      ],
+      [
+        {"name": "Metagross", "species": "Metagross", "item": "Metagrossite", "ability": "Clear Body", "moves": ["Psychic Fangs", "Bullet Punch", "Earthquake", "Protect"], "nature": "Adamant", "evs": {"hp": 2, "atk": 5, "def": 5, "spa": 28, "spd": 10, "spe": 16}, "gender": "N", "level": 50},
+        {"name": "Indeedee", "species": "Indeedee-F", "item": "Psychic Seed", "ability": "Psychic Surge", "moves": ["Follow Me", "Heal Pulse", "Trick Room", "Psychic"], "nature": "Relaxed", "evs": {"hp": 32, "atk": 0, "def": 32, "spa": 0, "spd": 2, "spe": 0}, "gender": "F", "level": 50},
+        {"name": "Camerupt", "species": "Camerupt", "item": "Cameruptite", "ability": "Solid Rock", "moves": ["Heat Wave", "Earth Power", "Ancient Power", "Protect"], "nature": "Quiet", "evs": {"hp": 32, "atk": 2, "def": 4, "spa": 11, "spd": 7, "spe": 10}, "gender": "M", "level": 50},
+        {"name": "Glimmora", "species": "Glimmora", "item": "Focus Sash", "ability": "Toxic Debris", "moves": ["Sludge Bomb", "Power Gem", "Earth Power", "Spiky Shield"], "nature": "Modest", "evs": {"hp": 1, "atk": 0, "def": 0, "spa": 32, "spd": 1, "spe": 32}, "gender": "M", "level": 50},
+        {"name": "Slowking", "species": "Slowking", "item": "Life Orb", "ability": "Regenerator", "moves": ["Expanding Force", "Scald", "Fire Blast", "Trick Room"], "nature": "Quiet", "evs": {"hp": 32, "atk": 0, "def": 2, "spa": 32, "spd": 0, "spe": 0}, "gender": "M", "level": 50},
+        {"name": "Latios", "species": "Latios", "item": "Haban Berry", "ability": "Levitate", "moves": ["Tailwind", "Draco Meteor", "Luster Purge", "Protect"], "nature": "Timid", "evs": {"hp": 20, "atk": 2, "def": 4, "spa": 9, "spd": 5, "spe": 26}, "gender": "M", "level": 50},
+      ],
+    ],
+    turns: [
+      ["move 1 1, switch 3", "move 3, move 1 2"],
+    ],
+    turnCount: 1,
+    drawLimit: 2048,
+  },
+  // mimic 2728325494 (2026-12-13), 2 turns. p2a flinches on turns 1 and 2, so the
+  // oracle tries every selection its request offered (looseTurns). On main,
+  // p2@p1/closed keeps 88 corner spreads of Sneasler (p2:5) that -damage refutes
+  // under every selection.
+  {
+    id: "closed-corpus-flinch-damage",
+    formatid: "gen9championsvgc2026regmd",
+    usageFormat: "gen9championsvgc2026regmdbo3",
+    seed: "9190,60944,54757,29373",
+    source: "mimic:gen9championsvgc2026regmdbo3-2728325494",
+    preview: ["team 135426", "team 163425"],
+    teams: [
+      [
+        {"name": "Salamence", "species": "Salamence", "item": "Salamencite", "ability": "Intimidate", "moves": ["Protect", "Tailwind", "Draco Meteor", "Hyper Voice"], "nature": "Modest", "evs": {"hp": 2, "atk": 0, "def": 0, "spa": 32, "spd": 0, "spe": 32}, "gender": "M", "level": 50},
+        {"name": "Incineroar", "species": "Incineroar", "item": "Sitrus Berry", "ability": "Intimidate", "moves": ["Fake Out", "Parting Shot", "Flare Blitz", "Taunt"], "nature": "Careful", "evs": {"hp": 28, "atk": 0, "def": 2, "spa": 0, "spd": 10, "spe": 26}, "gender": "M", "level": 50},
+        {"name": "Rillaboom", "species": "Rillaboom", "item": "Life Orb", "ability": "Grassy Surge", "moves": ["Fake Out", "Grassy Glide", "Wood Hammer", "High Horsepower"], "nature": "Adamant", "evs": {"hp": 32, "atk": 15, "def": 0, "spa": 0, "spd": 19, "spe": 0}, "gender": "F", "level": 50},
+        {"name": "Basculegion", "species": "Basculegion", "item": "Focus Sash", "ability": "Adaptability", "moves": ["Protect", "Aqua Jet", "Last Respects", "Liquidation"], "nature": "Adamant", "evs": {"hp": 4, "atk": 23, "def": 13, "spa": 0, "spd": 0, "spe": 26}, "gender": "M", "level": 50},
+        {"name": "Sneasler", "species": "Sneasler", "item": "White Herb", "ability": "Unburden", "moves": ["Protect", "Fake Out", "Dire Claw", "Close Combat"], "nature": "Jolly", "evs": {"hp": 2, "atk": 32, "def": 0, "spa": 0, "spd": 0, "spe": 32}, "gender": "F", "level": 50},
+        {"name": "Floette", "species": "Floette-Eternal", "item": "Floettite", "ability": "Flower Veil", "moves": ["Moonblast", "Draining Kiss", "Calm Mind", "Protect"], "nature": "Modest", "evs": {"hp": 14, "atk": 0, "def": 14, "spa": 19, "spd": 0, "spe": 19}, "gender": "F", "level": 50},
+      ],
+      [
+        {"name": "Salamence", "species": "Salamence", "item": "Salamencite", "ability": "Intimidate", "moves": ["Hyper Voice", "Tailwind", "Protect", "Draco Meteor"], "nature": "Timid", "evs": {"hp": 7, "atk": 0, "def": 0, "spa": 26, "spd": 1, "spe": 32}, "gender": "F", "level": 50},
+        {"name": "Rillaboom", "species": "Rillaboom", "item": "Assault Vest", "ability": "Grassy Surge", "moves": ["Fake Out", "Grassy Glide", "Wood Hammer", "High Horsepower"], "nature": "Adamant", "evs": {"hp": 32, "atk": 5, "def": 0, "spa": 0, "spd": 21, "spe": 8}, "gender": "M", "level": 50},
+        {"name": "Kingambit", "species": "Kingambit", "item": "Chople Berry", "ability": "Defiant", "moves": ["Kowtow Cleave", "Low Kick", "Protect", "Sucker Punch"], "nature": "Adamant", "evs": {"hp": 0, "atk": 32, "def": 0, "spa": 0, "spd": 2, "spe": 32}, "gender": "F", "level": 50},
+        {"name": "Basculegion", "species": "Basculegion", "item": "Sitrus Berry", "ability": "Adaptability", "moves": ["Last Respects", "Protect", "Aqua Jet", "Wave Crash"], "nature": "Adamant", "evs": {"hp": 21, "atk": 6, "def": 15, "spa": 0, "spd": 14, "spe": 10}, "gender": "M", "level": 50},
+        {"name": "Heatran", "species": "Heatran", "item": "Leftovers", "ability": "Flash Fire", "moves": ["Heat Wave", "Flash Cannon", "Earth Power", "Protect"], "nature": "Modest", "evs": {"hp": 19, "atk": 7, "def": 0, "spa": 14, "spd": 22, "spe": 4}, "gender": "M", "level": 50},
+        {"name": "Sneasler", "species": "Sneasler", "item": "Focus Sash", "ability": "Poison Touch", "moves": ["Poison Jab", "Protect", "Fake Out", "Close Combat"], "nature": "Jolly", "evs": {"hp": 2, "atk": 32, "def": 0, "spa": 0, "spd": 0, "spe": 32}, "gender": "M", "level": 50},
+      ],
+    ],
+    turns: [
+      ["switch 3, move 1 1", "move 4 1 mega, move 3 1"],
+      ["move 2 1, move 4 2", "move 2, switch 3"],
+    ],
+    turnCount: 2,
+    looseTurns: [1, 2],
+    drawLimit: 2048,
+  },
+];

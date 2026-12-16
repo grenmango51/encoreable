@@ -23,7 +23,7 @@ import fs from 'fs';
 
 import { createRequire } from 'module';
 
-import { closedPlayerView } from './inference/usage.mjs';
+import { closedPlayerView, shownAbilities } from './inference/usage.mjs';
 import { unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
@@ -847,7 +847,7 @@ export function illusionSheetsFromLog(lines, formatid) {
     const entries = mons.map((m) => {
       const sp = dex.species.get(m.species.replace(/-\*$/, ''));
       const rawName = m.name || sp.name;
-      const abilities = Object.values(sp.abilities || {}).map(toID);
+      const abilities = shownAbilities(dex, sp.name).map(toID);
       return { mon: m, sp, rawName, abilities, illusion: abilities.includes('illusion') };
     });
     if (entries.filter(e => e.illusion).length !== 1) continue;
@@ -935,7 +935,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   }
   const baseOf = species => toID(dex.species.get(species).baseSpecies || species);
   const byName = new Map();
-  const canHave = (mon, ability) => Object.values(dex.species.get(mon.species).abilities || {})
+  const canHave = (mon, ability) => shownAbilities(dex, mon.species)
     .some(a => toID(a) === toID(ability));
   const tagsOf = line => Object.fromEntries(line.split('|').slice(2)
     .map(f => /^\[([a-z]+)\]\s*(.*)$/.exec(f.trim())).filter(Boolean).map(m => [m[1], m[2]]));
@@ -1117,7 +1117,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const species = key && dex.species.get(shownAs.get(key) || monOf(key)?.species || '');
     if (!species?.exists) return false;
     return [species, dex.species.get(species.baseSpecies)]
-      .some(sp => Object.values(sp.abilities || {}).some(a => toID(a) === toID(ability)));
+      .some(sp => shownAbilities(dex, sp.name).some(a => toID(a) === toID(ability)));
   };
 
   // The `move:` conditions each field slot's Pokemon started, and on whom.
@@ -1367,7 +1367,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const boxes = [];
   for (const mon of mons) {
     const species = dex.species.get(mon.species.replace(/-\*$/, ''));
-    const abilities = Object.values(species.abilities || {});
+    const abilities = shownAbilities(dex, species.name);
     const notes = [];
     let ability = mon.ability;
     const name = mon.name || species.name;

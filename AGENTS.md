@@ -149,19 +149,31 @@ values of that stat some completion reads.
 A team solver (`projectTeamConsistency`) then takes every surviving damage link, Speed rule and
 keyed pair tie of a component together. It removes a value only when arc consistency or an
 exhaustive search proves no consistent team; a capped query proves nothing, and Pokémon with
-unresolved natures stay out of it.
+unresolved natures stay out of it. A capped set of values is asked again in halves. All its work
+is charged, witness sweeps to the search budget and building tuples and tables to a setup budget
+of its own, and the census names the cap that stopped a component.
 
 A pair search also keeps each key group's own pairs of flat values. Where they leave out a pair
 the whole support keeps and the key's room fits, they become a keyed pair tie: a table per key,
 held under `KEYED` in a ties object, so code that copies ties by name drops it and keeps more.
 Scans only those ties need spend work of their own, and stop the ties, not the search.
 
-In closed-sheet player views, after a complete rebuild, each unshown item and ability that bears
-on the replay is played in the rebuild in place of the guess. One that makes a visible line differ
-is ruled out, unless a die, a stat, an unseen move or an HP figure could explain the difference,
-or the line is a choice the replay never showed. Item Clause carries the result to teammates. What
-survives is split into classes of equipment that play alike, each with its own knowledge, clamped
-to the knowledge before the split.
+In closed-sheet player views, after a rebuild (an incomplete one up to the lines it shares with
+the replay), each unshown item and ability that bears on the replay is played in the rebuild in
+place of the guess. One that makes a visible line differ is ruled out, unless a die, a stat, an
+unseen move or an HP figure could explain the difference, or the line is a choice the replay never
+showed. Past HP amounts alone, only a later line its own handler printed counts. After a hidden
+stat was read, only such a line or a refused choice counts, and in a run that also changed another
+value (each of the holder's own abilities is paired with an item, and every combination of the other
+hidden slots that bear is tried) only the candidate's own line or refusal. Item Clause carries the
+result to teammates. What survives is split into classes of equipment that play alike: a value plays as the others only if its runs under each of its holder's abilities reached the replay's end doing nothing, or no run under any of them asked for one of its handlers, and each Pokémon's classes are read in turn with its teammates', the class holding the rebuild's own equipment first. A refutation holds only over the whole teams its runs play, each value on its slot's list and Item Clause passed, with every outcome of each die thrown after the candidate acted or locked a choice, and every mix of outcomes of the dice before it that the replay does not rule out (a line before the act, within the lines the rebuild shares with the replay, that no HP figure, order, hidden stat or later die explains, a move line Showdown amends in place, such as a later `[miss]`, read to where it stops amending it), forced through the interceptor's pins and read back off its trace, the teammate values read on every run the verdict stands on, a run ruled out included, tried too, until no run reads more. Every closed run records what Showdown asks the equipment for with one shared instrumentation. Every class
+is read cheaply first (prefix evidence, nature passes, whether the swapped log replays), and
+rebuilds take what is left. A class of one item keeps it off its teammates' hidden lists (Item
+Clause), so its Speed orders do not union their speeds over it. A class read before a teammate's
+item was ruled out is read again on the narrower lists. Each class keeps its own knowledge and
+orders, clamped to the knowledge before the split. Both stages' budgets grow with the question,
+up to half the events spent before them: Stage 2A a base replay per value to try, each slot its
+share; Stage 2B the classes to read at their average cost so far.
 
 Evidence also reads, through the simulator: switch-in stat comparisons, end-of-turn heals that do
 nothing at full HP, a pinch berry's confusion (which settles the nature, unless hidden equipment on
@@ -180,7 +192,8 @@ aside the pair if either could be a disguise. The HP reader sets aside a diverge
 either log could be showing a disguise.
 
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
-one stat per unresolved Pokémon. Its damage rows keep the union of possible outcomes and cannot
+one stat per unresolved Pokémon. Each nature subpass of that pass, and of the closed focus
+settle, reads so the hits that read a stat of the Pokémon whose nature it fixed. Its damage rows keep the union of possible outcomes and cannot
 prove a die roll. The score census tracks deferred and later-read hits by observed replay line.
 When hidden equipment can change move preparation, this pass replays the move from its start
 under each relevant assignment and unions the damage and HP rows. It reads the first target of

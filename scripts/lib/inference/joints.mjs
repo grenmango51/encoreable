@@ -2597,10 +2597,17 @@ export function projectSharedAttacks(knowledge, joints, orders) {
 
 // ------------------------------------------------------------ exact team consistency
 
-const MAX_TEAM_WORK = 40_000_000;
+const MAX_TEAM_WORK = 160_000_000;
+const MAX_TEAM_SETUP_WORK = 320_000_000;
 const MAX_TEAM_QUERY_WORK = 2_000_000;
+// Tuples and classes each hold a mask over the Pokemon's key groups. Past the first counts, what
+// bounds them is the words those masks take; the work budget bounds the time.
 const MAX_TEAM_TUPLES = 65_536;
 const MAX_TEAM_CLASSES = 8_192;
+const MAX_TEAM_TUPLES_HELD = 1_048_576;
+const MAX_TEAM_TUPLE_WORDS = 16_777_216;
+const MAX_TEAM_CLASSES_HELD = 131_072;
+const MAX_TEAM_CLASS_WORDS = 2_097_152;
 const TEAM_SAT = 1;
 const TEAM_UNSAT = 0;
 const TEAM_CAPPED = -1;
@@ -2670,6 +2677,7 @@ function maskSig(a) {
 export function projectTeamConsistency(knowledge, joints, orders = [], options = {}) {
   const {
     workBudget = MAX_TEAM_WORK,
+    setupBudget = MAX_TEAM_SETUP_WORK,
     queryBudget = MAX_TEAM_QUERY_WORK,
     maxTuples = MAX_TEAM_TUPLES,
     maxClasses = MAX_TEAM_CLASSES,
@@ -2755,13 +2763,16 @@ export function projectTeamConsistency(knowledge, joints, orders = [], options =
   if (!components.length) return moved;
 
   const totalWork = { left: workBudget };
+  // Building a component's tuples, classes and tables has a budget of its own, so the search
+  // keeps all of its budget.
+  const setupWork = { left: setupBudget };
   let totalCuts = 0;
   let cappedAny = false;
 
   for (const comp of components) {
     if (totalWork.left <= 0) { cappedAny = true; break; }
     count('team consistency components');
-    const res = solveTeamComponent(comp, usable, selfLinks, totalWork, {
+    const res = solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, {
       queryBudget, maxTuples, maxClasses, closePairs, measure,
     });
     if (res.capped) cappedAny = true;
@@ -2771,16 +2782,22 @@ export function projectTeamConsistency(knowledge, joints, orders = [], options =
   }
 
   count('team consistency work', workBudget - Math.max(0, totalWork.left));
+  count('team consistency setup work', setupBudget - Math.max(0, setupWork.left));
   if (totalCuts) count('team consistency cuts', totalCuts);
   if (cappedAny) count('team consistency capped');
   return moved;
 }
 
-function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
+function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts) {
   const { ids, compEdges, compSpeeds } = comp;
   const m = ids.length;
   const idxOf = new Map(ids.map((id, i) => [id, i]));
   const report = opts.measure ? { ids, nodes: new Map(), capped: false, witnesses: 0, queries: 0 } : null;
+  const capComponent = (reason) => {
+    count(`team consistency capped: ${reason}`);
+    if (report) { report.capped = true; report.reason = reason; }
+    return { cuts: 0, moved: new Set(), capped: true, report };
+  };
 
   // 1. Determine interface fields for each node.
   const nodes = ids.map((id, i) => {
@@ -2855,9 +2872,12 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     const locals = new Map();
     const fineGroups = new Map();
     const buckets = new Map();
+    // Each key's signatures read every incoming link's rows once.
+    const keyCost = 1 + inLinks.length + ifKeyIdx.length;
     for (let k = kn.keys.indexOf(1); k >= 0; k = kn.keys.indexOf(1, k + 1)) {
       const room = BUDGET - KEY_SUM[k];
       if (room < 0) continue;
+      if ((setupWork.left -= keyCost) < 0) return capComponent('setup work');
       const words = hasKeyTies ? domains.map((w, j) => {
         const tie = flatTies[j >> 1];
         return tie ? (w & tie[2 * k + (j & 1)]) >>> 0 : w;
@@ -2932,9 +2952,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     const flatPos = [ifFlatIdx.indexOf(0), ifFlatIdx.indexOf(1), ifFlatIdx.indexOf(2)];
 
     for (const local of locals) {
-      if ((totalWork.left -= 100) < 0) {
-        if (report) report.capped = true;
-        return { cuts: 0, moved: new Set(), capped: true, report };
+      if ((setupWork.left -= 100) < 0) {
+        return capComponent('setup work');
       }
       const can = new Uint8Array(fTotal);
       const cnt = opts.measure ? new Uint32Array(fTotal) : null;
@@ -3054,15 +3073,26 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       }
     }
 
-    if (groupsByKeyVals.size * aliveFlatTuples.length > opts.maxTuples) {
-      if (report) report.capped = true;
-      return { cuts: 0, moved: new Set(), capped: true, report };
+    const tupleCount = groupsByKeyVals.size * aliveFlatTuples.length;
+    if (tupleCount > opts.maxTuples && (tupleCount > MAX_TEAM_TUPLES_HELD || tupleCount * Wg > MAX_TEAM_TUPLE_WORDS)) {
+      return capComponent('tuples');
     }
+    // Tuples the setup budget cannot build are not begun.
+    let setupCost = 0;
+    for (const { groups: gList } of groupsByKeyVals.values()) {
+      setupCost += Wg * aliveFlatTuples.length;
+      for (const g of gList) setupCost += (g.localIds.length + ownSelf.length) * aliveFlatTuples.length;
+    }
+    if (setupCost > setupWork.left) return capComponent('setup work');
 
     const tuples = [];
     const selfView = ownSelf.length ? new Map() : null;
     for (const [kvSig, { kv, groups: gList }] of groupsByKeyVals) {
+      // A tuple allocates its mask and asks each group's local profiles.
+      let tupleCost = Wg;
+      for (const g of gList) tupleCost += g.localIds.length + ownSelf.length;
       for (const { vals: fv, fIdx } of aliveFlatTuples) {
+        if ((setupWork.left -= tupleCost) < 0) return capComponent('setup work');
         const ownMask = new Uint32Array(Wg);
         let any = false;
         const statVals = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 };
@@ -3122,6 +3152,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       return v;
     };
     const bRowProfiles = new Map();
+    if ((setupWork.left -= bGroups.length * (1 + rawEdge.links.length)) < 0) return capComponent('edge work');
     for (let gi = 0; gi < bGroups.length; gi++) {
       const k = bGroups[gi].rep;
       let rSig = '';
@@ -3151,9 +3182,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
           : edgeAFields.map(f => sv[f]).join(',');
       let uid = projCache.get(pSig);
       if (uid === undefined) {
-        if ((totalWork.left -= bProfs.length) < 0) {
-          if (report) report.capped = true;
-          return { cuts: 0, moved: new Set(), capped: true, report };
+        if ((setupWork.left -= bProfs.length) < 0) {
+          return capComponent('edge work');
         }
         const mask = new Uint32Array(Wb);
         for (let pi = 0; pi < bProfs.length; pi++) {
@@ -3238,6 +3268,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       id: edges.length, a: aNode.i, b: bNode.i, links: rawEdge.links,
       masks, maskOfU, hasCross, crossLinks, aCrossOfU, bCrossOfU, aCrossVals, bCrossVals,
       crossCache: hasCross ? new Map() : null,
+      crossRowCount: crossLinks.reduce((sum, j) => sum + j.crossRows.length, 0),
     };
     edges.push(edge);
   }
@@ -3291,6 +3322,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
 
     const classMap = new Map();
     const classes = [];
+    if ((setupWork.left -= node.tuples.length * (1 + node.outEdges.length + node.inEdges.length)) < 0) {
+      return capComponent('classes');
+    }
     for (let ui = 0; ui < node.tuples.length; ui++) {
       const u = node.tuples[ui];
       const sc = speIdx >= 0 && node.speedNbrs.length ? speClassOfVal[u.statVals.spe] : 0;
@@ -3304,9 +3338,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       }
       let cls = classMap.get(sig);
       if (!cls) {
-        if (classes.length >= opts.maxClasses) {
-          if (report) report.capped = true;
-          return { cuts: 0, moved: new Set(), capped: true, report };
+        if (classes.length >= opts.maxClasses
+          && (classes.length >= MAX_TEAM_CLASSES_HELD || classes.length * node.Wg >= MAX_TEAM_CLASS_WORDS)) {
+          return capComponent('classes');
         }
         cls = {
           id: classes.length,
@@ -3327,6 +3361,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     node.classes = classes;
     node.nC = classes.length;
     node.Wc = (node.nC + 31) >>> 5;
+    let indexCost = node.nC * (node.Wg + 1) + node.nSpeClasses * node.Wc;
+    for (const e of node.outEdges) indexCost += e.masks.length * node.Wc;
+    if ((setupWork.left -= indexCost) < 0) return capComponent('classes');
 
     // Precompute reverse class bitsets per outgoing uid, per cross id, and per speed class.
     node.classOfOutUid = node.outEdges.map((e, ei) => {
@@ -3360,6 +3397,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
 
   // Precompute speed compatibility class bitsets: node.speedCompat[nbrIdx][otherSpeClass] -> Uint32Array(node.Wc)
   for (const node of nodes) {
+    for (const { other } of node.speedNbrs) setupWork.left -= nodes[other].nSpeClasses * node.nSpeClasses * (1 + node.Wc);
+    if (setupWork.left < 0) return capComponent('classes');
     node.speedCompat = node.speedNbrs.map(({ other, table }) => {
       const oNode = nodes[other];
       const byOtherSpe = Array.from({ length: oNode.nSpeClasses }, () => new Uint32Array(node.Wc));
@@ -3374,8 +3413,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     });
   }
 
-  // Lazy cross mask builder: edgeMask(e, cA, cB) -> Uint32Array(Wb)
-  const crossMaskFor = (e, outUid, aCrossId, bCrossId) => {
+  // Lazy cross mask builder: edgeMask(e, cA, cB) -> Uint32Array(Wb), or null when building it
+  // would overrun `budget`: a mask not yet in the cache is charged before it is built.
+  const crossMaskFor = (e, outUid, aCrossId, bCrossId, budget) => {
     const key = `${outUid}|${aCrossId}|${bCrossId}`;
     let mask = e.crossCache.get(key);
     if (mask) return mask;
@@ -3384,6 +3424,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     const bGroups = bNode.groups;
     const aSv = e.aCrossVals[aCrossId];
     const bSv = e.bCrossVals[bCrossId];
+    // Built once per key and cached, but never free: charged to the budget at work first.
+    if ((budget.left -= bGroups.length * (1 + e.crossRowCount)) < 0) return null;
     mask = base.slice();
     for (let gi = 0; gi < bGroups.length; gi++) {
       if (!(mask[gi >>> 5] & (1 << (gi & 31)))) continue;
@@ -3482,7 +3524,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
                 }
               }
               for (const [bCid, om] of ownByBCid) {
-                const cm = crossMaskFor(e, outUid, aCid, bCid);
+                const cm = crossMaskFor(e, outUid, aCid, bCid, budget);
+                if (!cm) return null;
                 for (let gw = 0; gw < bTmp.length; gw++) bTmp[gw] |= cm[gw] & om[gw];
               }
               if ((budget.left -= (ownByBCid.size + 1) * bNode.Wg) < 0) return null;
@@ -3562,7 +3605,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
                   if (!seenA.has(aKey)) {
                     seenA.add(aKey);
                     for (const [bCid, om] of ownByBCid) {
-                      const cm = crossMaskFor(e, outUid, aCid, bCid);
+                      const cm = crossMaskFor(e, outUid, aCid, bCid, budget);
+                      if (!cm) return null;
                       for (let gw = 0; gw < bTmp.length; gw++) bTmp[gw] |= cm[gw] & om[gw];
                     }
                   }
@@ -3648,7 +3692,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
                 for (let bi = 0; bi < bActive.length && !ok; bi++) {
                   const cb = bActive[bi];
                   const clsB = node.classes[cb];
-                  const cm = crossMaskFor(e, outUid, aCid, clsB.inBCross[ei]);
+                  const cm = crossMaskFor(e, outUid, aCid, clsB.inBCross[ei], budget);
+                  if (!cm) return null;
                   for (let gw = 0; gw < gMask.length; gw++) {
                     if (cm[gw] & gMask[gw] & clsB.ownMask[gw]) { ok = true; break; }
                   }
@@ -3687,17 +3732,28 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
   // Initial Bitset GAC.
   const initRes = propagate(rootC, rootG, totalWork);
   if (initRes === null) {
-    if (report) report.capped = true;
-    return { cuts: 0, moved: new Set(), capped: true, report };
+    return capComponent('first propagation');
   }
   if (initRes === false) return { cuts: 0, moved: new Set(), capped: false, report };
 
   // Sweep a valid witness W = [c_0, ..., c_{m-1}] across ALL nodes, proving every
   // single-node variation compatible with all other nodes' fixed classes in W!
+  // Its work is charged to the solver's total, so a witness is never free; a cross mask the total
+  // cannot pay for, once the sweep's work so far is paid, is not built, and what would have needed
+  // it is left unproven: the solver is then capped.
   const sweepWitness = (W) => {
     if (report) report.witnesses++;
+    let cost = 0;
+    const sweepMask = (e, outUid, aCrossId, bCrossId) => {
+      totalWork.left -= cost;
+      cost = 0;
+      const cm = crossMaskFor(e, outUid, aCrossId, bCrossId, totalWork);
+      if (!cm && !capped) { capped = true; count('team consistency capped: sweep'); }
+      return cm;
+    };
     // Precompute for each node i: envNonCross[i] = AND of non-cross incoming edge masks at W.
     const envNonCross = nodes.map((node) => {
+      cost += (1 + node.inEdges.length) * node.Wg;
       const env = rootG[node.i].slice();
       for (const e of node.inEdges) {
         if (e.hasCross) continue;
@@ -3711,6 +3767,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     // Precompute for each edge e: otherEnv(B, \e) = OwnMask[W[B]] & rootG[B] & AND_{e' != e} edgeMask(e', W).
     const otherEnvByEdge = edges.map((e) => {
       const bNode = nodes[e.b];
+      cost += (1 + bNode.inEdges.length) * bNode.Wg;
       const clsB = bNode.classes[W[e.b]];
       const env = clsB.ownMask.slice();
       maskAndInto(env, rootG[e.b]);
@@ -3721,8 +3778,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
         const aEdgeIdx = aNode.outEdges.indexOf(e2);
         const clsA = aNode.classes[W[e2.a]];
         const m2 = e2.hasCross
-          ? crossMaskFor(e2, clsA.outUids[aEdgeIdx], clsA.outACross[aEdgeIdx], clsB.inBCross[ei])
+          ? sweepMask(e2, clsA.outUids[aEdgeIdx], clsA.outACross[aEdgeIdx], clsB.inBCross[ei])
           : e2.masks[clsA.outUids[aEdgeIdx]];
+        if (!m2) { env.fill(0); break; }
         maskAndInto(env, m2);
       }
       return env;
@@ -3732,6 +3790,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       const node = nodes[i];
       // Find all c' in rootC[i] compatible with all speed neighbors and outgoing edges at W.
       const compat = rootC[i].slice();
+      cost += (1 + node.speedNbrs.length) * node.Wc;
       for (let si = 0; si < node.speedNbrs.length; si++) {
         const other = node.speedNbrs[si].other;
         const oSpe = nodes[other].classes[W[other]].speClass;
@@ -3745,12 +3804,14 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
         allowed.fill(0);
         if (!e.hasCross) {
           const byUid = node.classOfOutUid[ei];
+          cost += byUid.length * (node.Wc + nodes[e.b].Wg);
           for (let uid = 0; uid < byUid.length; uid++) {
             if (!maskIntersects(compat, byUid[uid])) continue;
             if (maskIntersects(e.masks[uid], oEnv)) maskOrInto(allowed, byUid[uid]);
           }
         } else {
           const bNode = nodes[e.b];
+          cost += maskPopcount(compat) * bNode.Wg;
           const bEdgeIdx = bNode.inEdges.indexOf(e);
           const bCid = bNode.classes[W[e.b]].inBCross[bEdgeIdx];
           for (let w = 0; w < compat.length; w++) {
@@ -3759,7 +3820,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
               const lsb = word & -word;
               const cid = (w << 5) + (31 - Math.clz32(lsb));
               const cls = node.classes[cid];
-              if (maskIntersects(crossMaskFor(e, cls.outUids[ei], cls.outACross[ei], bCid), oEnv)) {
+              const cm = sweepMask(e, cls.outUids[ei], cls.outACross[ei], bCid);
+              if (cm && maskIntersects(cm, oEnv)) {
                 allowed[w] |= lsb;
               }
               word ^= lsb;
@@ -3773,6 +3835,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       const hasInCross = node.inEdges.some(e => e.hasCross);
       const baseEnv = envNonCross[i];
       const scratch = tmpG[i];
+      cost += maskPopcount(compat) * node.Wg * (3 + (hasInCross ? node.inEdges.length : 0));
       for (let w = 0; w < compat.length; w++) {
         let word = compat[w];
         while (word) {
@@ -3788,8 +3851,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
               const aNode = nodes[e.a];
               const aEdgeIdx = aNode.outEdges.indexOf(e);
               const clsA = aNode.classes[W[e.a]];
-              const cm = crossMaskFor(e, clsA.outUids[aEdgeIdx], clsA.outACross[aEdgeIdx], cls.inBCross[ei]);
-              if (maskAndInto(scratch, cm) < 0) ok = false;
+              const cm = sweepMask(e, clsA.outUids[aEdgeIdx], clsA.outACross[aEdgeIdx], cls.inBCross[ei]);
+              if (!cm || maskAndInto(scratch, cm) < 0) ok = false;
             }
           }
           if (ok) {
@@ -3801,8 +3864,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
         }
       }
     }
+    totalWork.left -= cost;
   };
 
+  let lastWitness = null;
+  const branchCost = 8 + nodes.reduce((sum, n) => sum + n.Wc + n.Wg, 0);
   // Recursive MRV search with bitset forward-checking and coverage-guided value ordering!
   let querySeq = 0;
   const search = (liveC, liveG, budget, seeds, targetNode, targetG) => {
@@ -3883,8 +3949,15 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       if (shift) secondPass.push(...secondPass.splice(0, shift));
     }
     const order = firstPass.length ? firstPass.concat(secondPass) : secondPass;
+    // Away from the pinned Pokemon, try first the class the last witness gave it: the rest of a
+    // team that worked is the likeliest to work again.
+    if (lastWitness && pick !== targetNode) {
+      const at = order.indexOf(lastWitness[pick]);
+      if (at > 0) order.unshift(order.splice(at, 1)[0]);
+    }
     for (let oi = 0; oi < order.length; oi++) {
-      if ((budget.left -= 8) < 0) return TEAM_CAPPED;
+      // A branch copies every node's live masks.
+      if ((budget.left -= branchCost) < 0) return TEAM_CAPPED;
       const cid = order[oi];
       const nextC = liveC.map(a => a.slice());
       const nextG = liveG.map(a => a.slice());
@@ -3898,8 +3971,15 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
   };
 
   let capped = false;
+  let phase = 'first';
+  let phaseFrom = totalWork.left;
+  const phaseWork = (next) => {
+    count(`team consistency work: ${phase}`, Math.max(0, phaseFrom) - Math.max(0, totalWork.left));
+    phase = next;
+    phaseFrom = totalWork.left;
+  };
   const runQuery = (pinNode, pinC, pinG, maxBudget = opts.queryBudget) => {
-    if (totalWork.left <= 0) { capped = true; return TEAM_CAPPED; }
+    if (totalWork.left <= 0) { capped = true; count('team consistency capped: total work'); return TEAM_CAPPED; }
     querySeq++;
     if (report) report.queries++;
     const cap = Math.min(totalWork.left, maxBudget);
@@ -3914,14 +3994,25 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     }
     const ans = search(lc, lg, qBudget, seeds, pinNode, pinG);
     totalWork.left -= cap - Math.max(0, qBudget.left);
-    if (ans === TEAM_CAPPED) { capped = true; return TEAM_CAPPED; }
-    if (ans === TEAM_UNSAT) return TEAM_UNSAT;
+    if (ans === TEAM_CAPPED) {
+      capped = true;
+      count(`team consistency capped: ${cap < maxBudget ? 'total work' : 'query'}`);
+      return TEAM_CAPPED;
+    }
+    if (ans === TEAM_UNSAT) { count('team consistency queries refuted'); return TEAM_UNSAT; }
+    count('team consistency queries satisfied');
     sweepWitness(ans);
+    lastWitness = ans;
     return TEAM_SAT;
   };
 
-  // Seed with first witness.
-  const first = runQuery(-1, null, null);
+  // Seed with first witness. A capped first query proves nothing, so it is asked again with
+  // four times the budget while the total lasts: the component is not given up on one budget.
+  let first = TEAM_CAPPED;
+  for (let budget = opts.queryBudget; first === TEAM_CAPPED && totalWork.left > 0; budget *= 4) {
+    first = runQuery(-1, null, null, budget);
+    if (budget >= totalWork.left) break;
+  }
   if (first === TEAM_UNSAT || first === TEAM_CAPPED) {
     if (report) report.capped = capped;
     return { cuts: 0, moved: new Set(), capped, report };
@@ -3931,62 +4022,109 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
   for (let i = 0; i < m; i++) if (!nodes[i].known) unkIndices.push(i);
   const nUnk = Math.max(1, unkIndices.length);
 
-  // Phase A: Union-mask closure on unproven external classes C_i (2 rounds for fair per-node share).
+  // Halves of a mask, by members.
+  const splitMask = (mask) => {
+    let half = maskPopcount(mask) >> 1;
+    const lo = new Uint32Array(mask.length);
+    const hi = mask.slice();
+    for (let w = 0; w < mask.length && half > 0; w++) {
+      let word = mask[w];
+      while (word && half > 0) {
+        const lsb = word & -word;
+        lo[w] |= lsb;
+        hi[w] = (hi[w] & ~lsb) >>> 0;
+        word ^= lsb;
+        half--;
+      }
+    }
+    return [lo, hi];
+  };
+  // Close one pinned set. `open(set)` trims it in place to what is alive and unproven and says
+  // whether anything is left. A refuted set is removed by `refute`; a satisfied one is asked
+  // again, smaller by what the witness sweep proved (at least the witness's own member); a capped
+  // one, which proves nothing, is split in halves, and a single member that stays capped is left
+  // as it is, and handed to `leftCapped` if given. False when the share or the total ran out, or a
+  // refutation's propagation stopped.
+  const closeSet = (pending, open, ask, refute, outOfShare, leftCapped = null) => {
+    const stack = [pending];
+    while (stack.length) {
+      if (outOfShare() || totalWork.left <= 0) return false;
+      const set = stack.pop();
+      if (!open(set)) continue;
+      const res = ask(set);
+      if (res === TEAM_UNSAT) {
+        if (!refute(set)) return false;
+      } else if (res === TEAM_SAT) {
+        stack.push(set);
+      } else {
+        if (totalWork.left <= 0) return false;
+        if (maskPopcount(set) > 1) {
+          count('team consistency queries split');
+          const [lo, hi] = splitMask(set);
+          stack.push(hi, lo);
+        } else if (leftCapped) {
+          leftCapped(set);
+        }
+      }
+    }
+    return true;
+  };
+  // Round 0 gives every node a fair share at the query budget; round 1 takes what is left and
+  // asks with four times the budget, so a member capped in round 0 is tried once more.
+  const roundQuery = round => (round === 0 ? opts.queryBudget : 4 * opts.queryBudget);
+  const roundShare = round => (round === 0
+    ? Math.max(opts.queryBudget, Math.floor(totalWork.left / (2 * nUnk)))
+    : Infinity);
+
+  phaseWork('A');
+  // Phase A: closure on unproven external classes C_i.
   for (let round = 0; round < 2 && totalWork.left > 0; round++) {
-    const share = round === 0 ? Math.max(opts.queryBudget, Math.floor(totalWork.left / (2 * nUnk))) : Infinity;
     for (const i of unkIndices) {
       if (totalWork.left <= 0) break;
       const startLeft = totalWork.left;
-      for (;;) {
-        if (startLeft - totalWork.left >= share) break;
-        const remC = new Uint32Array(nodes[i].Wc);
+      const share = roundShare(round);
+      const pending = new Uint32Array(nodes[i].Wc).fill(0xFFFFFFFF);
+      closeSet(pending, (set) => {
         let any = false;
-        for (let w = 0; w < remC.length; w++) {
-          remC[w] = (rootC[i][w] & ~provedC[i][w]) >>> 0;
-          if (remC[w]) any = true;
+        for (let w = 0; w < set.length; w++) {
+          set[w] = (set[w] & rootC[i][w] & ~provedC[i][w]) >>> 0;
+          if (set[w]) any = true;
         }
-        if (!any) break;
-        const res = runQuery(i, remC, null);
-        if (res === TEAM_UNSAT) {
-          for (let w = 0; w < remC.length; w++) rootC[i][w] = (rootC[i][w] & ~remC[w]) >>> 0;
-          const pRes = propagate(rootC, rootG, totalWork, [[i, 1, 0]]);
-          if (pRes === null) { capped = true; break; }
-          if (pRes === false) break;
-          break;
-        }
-        if (res === TEAM_CAPPED) break;
-      }
+        return any;
+      }, set => runQuery(i, set, null, roundQuery(round)), (set) => {
+        for (let w = 0; w < set.length; w++) rootC[i][w] = (rootC[i][w] & ~set[w]) >>> 0;
+        const pRes = propagate(rootC, rootG, totalWork, [[i, 1, 0]]);
+        if (pRes === null) capped = true;
+        return pRes === true;
+      }, () => startLeft - totalWork.left >= share);
     }
   }
 
-  // Phase B: Union-mask closure on unproven key groups G_i (2 rounds for fair per-node share).
+  phaseWork('B');
+  // Phase B: closure on unproven key groups G_i.
   for (let round = 0; round < 2 && totalWork.left > 0; round++) {
-    const share = round === 0 ? Math.max(opts.queryBudget, Math.floor(totalWork.left / (2 * nUnk))) : Infinity;
     for (const i of unkIndices) {
       if (totalWork.left <= 0) break;
       const startLeft = totalWork.left;
-      for (;;) {
-        if (startLeft - totalWork.left >= share) break;
-        const remG = new Uint32Array(nodes[i].Wg);
+      const share = roundShare(round);
+      const pending = new Uint32Array(nodes[i].Wg).fill(0xFFFFFFFF);
+      closeSet(pending, (set) => {
         let any = false;
-        for (let w = 0; w < remG.length; w++) {
-          remG[w] = (rootG[i][w] & ~provedG[i][w]) >>> 0;
-          if (remG[w]) any = true;
+        for (let w = 0; w < set.length; w++) {
+          set[w] = (set[w] & rootG[i][w] & ~provedG[i][w]) >>> 0;
+          if (set[w]) any = true;
         }
-        if (!any) break;
-        const res = runQuery(i, null, remG);
-        if (res === TEAM_UNSAT) {
-          for (let w = 0; w < remG.length; w++) rootG[i][w] = (rootG[i][w] & ~remG[w]) >>> 0;
-          const pRes = propagate(rootC, rootG, totalWork, [[i, 0, 1]]);
-          if (pRes === null) { capped = true; break; }
-          if (pRes === false) break;
-          break;
-        }
-        if (res === TEAM_CAPPED) break;
-      }
+        return any;
+      }, set => runQuery(i, null, set, roundQuery(round)), (set) => {
+        for (let w = 0; w < set.length; w++) rootG[i][w] = (rootG[i][w] & ~set[w]) >>> 0;
+        const pRes = propagate(rootC, rootG, totalWork, [[i, 0, 1]]);
+        if (pRes === null) capped = true;
+        return pRes === true;
+      }, () => startLeft - totalWork.left >= share);
     }
   }
 
+  phaseWork('C');
   // Phase C: Union-mask closure on unproven (g, c) pairs (exact key ties & keyed pair ties!).
   // Two rounds: round 1 gives every node a fair work share so no single hard node starves others.
   if (opts.closePairs && totalWork.left > 0) {
@@ -4007,6 +4145,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
         let anyNew = false;
         for (let w = 0; w < mask.length; w++) if (mask[w] & ~done[w]) { anyNew = true; break; }
         if (!anyNew) return;
+        totalWork.left -= cls.tuples.length * mask.length;
         for (let ti = 0; ti < cls.tuples.length; ti++) {
           const u = cls.tuples[ti];
           const f0 = u.fv[0];
@@ -4041,90 +4180,109 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     }
 
     const nextCid = new Int32Array(m);
+    // Classes of each node with a member left capped in round 0: round 1 asks them again wider,
+    // as phases A and B do, where it would otherwise only go on from nextCid.
+    const cappedCids = unkIndices.map(() => new Set());
     for (let round = 0; round < 2 && totalWork.left > 0; round++) {
-      const share = round === 0 ? Math.max(opts.queryBudget, Math.floor(totalWork.left / (2 * nUnk))) : Infinity;
-      for (const i of unkIndices) {
+      for (let ui = 0; ui < unkIndices.length; ui++) {
+        const i = unkIndices[ui];
         if (totalWork.left <= 0) break;
         const st = covState[i];
         if (!st) continue;
         const node = nodes[i];
         const startLeft = totalWork.left;
+        const share = roundShare(round);
+        const outOfShare = () => startLeft - totalWork.left >= share;
         const pinC = new Uint32Array(node.Wc);
-        for (; nextCid[i] < node.nC && totalWork.left > 0; nextCid[i]++) {
-          if (startLeft - totalWork.left >= share) break;
-          const cid = nextCid[i];
-          if (!(rootC[i][cid >>> 5] & (1 << (cid & 31)))) continue;
+        const closeClass = (cid) => {
           const cls = node.classes[cid];
           pinC.fill(0);
           pinC[cid >>> 5] = 1 << (cid & 31);
-          for (;;) {
-            if (startLeft - totalWork.left >= share) break;
-            const remG = new Uint32Array(node.Wg);
+          const open = (set) => {
             let any = false;
-            for (let w = 0; w < remG.length; w++) {
-              remG[w] = (cls.ownMask[w] & rootG[i][w] & ~supG[i][cid][w] & ~deadGC[i][cid][w]) >>> 0;
-              if (remG[w]) any = true;
+            for (let w = 0; w < set.length; w++) {
+              set[w] = (set[w] & cls.ownMask[w] & rootG[i][w] & ~supG[i][cid][w] & ~deadGC[i][cid][w]) >>> 0;
+              if (set[w]) any = true;
             }
-            if (!any) break;
-            if (st.useCovSkip) {
-              const { nf, stride, gCov } = st;
-              const useful = new Uint32Array(node.Wg);
-              let anyUseful = false;
-              for (let ti = 0; ti < cls.tuples.length; ti++) {
-                const u = cls.tuples[ti];
-                const f0 = u.fv[0];
-                const f1 = nf >= 2 ? u.fv[1] : 0;
-                const f2 = nf === 3 ? u.fv[2] : 0;
-                for (let w = 0; w < remG.length; w++) {
-                  let word = (remG[w] & u.ownMask[w] & ~useful[w]) >>> 0;
-                  while (word) {
-                    const lsb = word & -word;
-                    const g = (w << 5) + (31 - Math.clz32(lsb));
-                    const base = g * stride;
-                    let uncovered;
-                    if (nf === 1) {
-                      uncovered = !(gCov[base + (f0 >>> 5)] & (1 << (f0 & 31)));
-                    } else if (nf === 2) {
-                      uncovered = !(gCov[base + 2 * f0 + (f1 >>> 5)] & (1 << (f1 & 31)));
-                    } else {
-                      uncovered = !(gCov[base + 2 * f0 + (f1 >>> 5)] & (1 << (f1 & 31)))
-                        || !(gCov[base + 2 * SPAN + 2 * f0 + (f2 >>> 5)] & (1 << (f2 & 31)))
-                        || !(gCov[base + 4 * SPAN + 2 * f1 + (f2 >>> 5)] & (1 << (f2 & 31)));
-                    }
-                    if (uncovered) {
-                      useful[w] |= lsb;
-                      anyUseful = true;
-                    }
-                    word ^= lsb;
+            if (!any || !st.useCovSkip) return any;
+            // Only groups some tuple of the class leaves uncovered are worth a query.
+            const { nf, stride, gCov } = st;
+            const useful = new Uint32Array(node.Wg);
+            let anyUseful = false;
+            totalWork.left -= cls.tuples.length * node.Wg;
+            for (let ti = 0; ti < cls.tuples.length; ti++) {
+              const u = cls.tuples[ti];
+              const f0 = u.fv[0];
+              const f1 = nf >= 2 ? u.fv[1] : 0;
+              const f2 = nf === 3 ? u.fv[2] : 0;
+              for (let w = 0; w < set.length; w++) {
+                let word = (set[w] & u.ownMask[w] & ~useful[w]) >>> 0;
+                while (word) {
+                  const lsb = word & -word;
+                  const g = (w << 5) + (31 - Math.clz32(lsb));
+                  const base = g * stride;
+                  let uncovered;
+                  if (nf === 1) {
+                    uncovered = !(gCov[base + (f0 >>> 5)] & (1 << (f0 & 31)));
+                  } else if (nf === 2) {
+                    uncovered = !(gCov[base + 2 * f0 + (f1 >>> 5)] & (1 << (f1 & 31)));
+                  } else {
+                    uncovered = !(gCov[base + 2 * f0 + (f1 >>> 5)] & (1 << (f1 & 31)))
+                      || !(gCov[base + 2 * SPAN + 2 * f0 + (f2 >>> 5)] & (1 << (f2 & 31)))
+                      || !(gCov[base + 4 * SPAN + 2 * f1 + (f2 >>> 5)] & (1 << (f2 & 31)));
                   }
+                  if (uncovered) {
+                    useful[w] |= lsb;
+                    anyUseful = true;
+                  }
+                  word ^= lsb;
                 }
               }
-              if (!anyUseful) break;
-              remG.set(useful);
             }
-            const res = runQuery(i, pinC, remG);
-            if (res === TEAM_UNSAT) {
-              maskOrInto(deadGC[i][cid], remG);
-              for (let w = 0; w < remG.length; w++) cls.ownMask[w] = (cls.ownMask[w] & ~remG[w]) >>> 0;
-              rebuildOwnIndex(node);
-              const pRes = propagate(rootC, rootG, totalWork, [[i, 1, 1]]);
-              if (pRes === null) { capped = true; break; }
-              if (pRes === false) break;
-              break;
-            }
-            if (res === TEAM_CAPPED) break;
-            if (st.useCovSkip) {
+            set.set(useful);
+            return anyUseful;
+          };
+          const ask = (set) => {
+            const res = runQuery(i, pinC, set, roundQuery(round));
+            if (res === TEAM_SAT && st.useCovSkip) {
               for (let c2 = 0; c2 < node.nC; c2++) {
                 if (rootC[i][c2 >>> 5] & (1 << (c2 & 31))) st.markCov(c2, supG[i][c2]);
               }
             }
+            return res;
+          };
+          const refute = (set) => {
+            maskOrInto(deadGC[i][cid], set);
+            for (let w = 0; w < set.length; w++) cls.ownMask[w] = (cls.ownMask[w] & ~set[w]) >>> 0;
+            totalWork.left -= node.nC * node.Wg;
+            rebuildOwnIndex(node);
+            const pRes = propagate(rootC, rootG, totalWork, [[i, 1, 1]]);
+            if (pRes === null) capped = true;
+            return pRes === true;
+          };
+          const leftCapped = round === 0 ? () => cappedCids[ui].add(cid) : null;
+          return closeSet(cls.ownMask.slice(), open, ask, refute, outOfShare, leftCapped);
+        };
+        const resumeAt = nextCid[i];
+        for (; nextCid[i] < node.nC && totalWork.left > 0; nextCid[i]++) {
+          if (outOfShare()) break;
+          const cid = nextCid[i];
+          if (!(rootC[i][cid >>> 5] & (1 << (cid & 31)))) continue;
+          if (!closeClass(cid) && outOfShare()) break;
+        }
+        if (round === 1) {
+          for (const cid of cappedCids[ui]) {
+            if (totalWork.left <= 0) break;
+            if (cid >= resumeAt) continue; // closed again above
+            if (!(rootC[i][cid >>> 5] & (1 << (cid & 31)))) continue;
+            closeClass(cid);
           }
-          if (startLeft - totalWork.left >= share) break;
         }
       }
     }
   }
 
+  phaseWork('end');
   // Exact measurement report (if requested for auditing).
   if (opts.measure) {
     report.capped = capped;
@@ -4171,8 +4329,10 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     return { cuts: 0, moved: new Set(), capped, report };
   }
 
-  // 6. Project surviving (bucket, u) support back into each unknown Pokémon's knowledge!
+  // 6. Project surviving (bucket, u) support back into each unknown Pokémon's knowledge! It only
+  // applies what the queries proved, so no budget stops it; its work is counted in the census.
   let totalCuts = 0;
+  let projectionCost = 0;
   const moved = new Set();
   for (let i = 0; i < m; i++) {
     const node = nodes[i];
@@ -4205,11 +4365,13 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       const dBit = 1 << (d & 31);
       if (!(rootG[i][dWord] & dBit)) continue;
       const allowedFIdx = [];
+      projectionCost += node.nC;
       for (let cid = 0; cid < node.nC; cid++) {
         if (!(rootC[i][cid >>> 5] & (1 << (cid & 31)))) continue;
         if (deadGC[i][cid][dWord] & dBit) continue;
         const cls = node.classes[cid];
         if (!(cls.ownMask[dWord] & dBit)) continue;
+        projectionCost += cls.tuples.length;
         for (let ti = 0; ti < cls.tuples.length; ti++) {
           const u = cls.tuples[ti];
           if (u.ownMask[dWord] & dBit) allowedFIdx.push(u.fIdx);
@@ -4255,6 +4417,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
         const room = local.room;
         const fStride1 = nf === 3 ? SPAN : 1;
         const fStride0 = nf === 3 ? SPAN * SPAN : nf === 2 ? SPAN : 1;
+        projectionCost += 1 + atks.length * spas.length * (allowSet && flatPos[2] >= 0 ? SPAN : 1);
 
         for (let ai = 0; ai < atks.length; ai++) {
           const a = atks[ai];
@@ -4301,6 +4464,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
         }
         expandMemo.set(mKey, own);
       }
+      projectionCost += projectionSize + allowed.length;
       for (let k = 0; k < projectionSize; k++) allSupport[k] |= own[k];
       endpointGroups.push({ keys: g.keys, local: g.local, support: own });
     }
@@ -4311,6 +4475,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
     };
     const projWork = { flatPairs: 0, maxFlatPairs: Infinity };
     const projection = projectionOf(endpoint, allSupport, projWork);
+    projectionCost += projWork.flatPairs;
     if (!projection) continue;
     let cut = applyProjection(endpoint, projection, true);
     cut += applyKeyedPairs(endpoint, allSupport);
@@ -4320,6 +4485,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, opts) {
       totalCuts += cut;
     }
   }
+  if (projectionCost) count('team consistency projection work', projectionCost);
   return { cuts: totalCuts, moved, capped, report };
 }
 
