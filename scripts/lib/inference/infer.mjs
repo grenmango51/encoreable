@@ -2690,7 +2690,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const orderStop = orderOnly(baseReach.expected, baseReach.actual);
     // A change its probe cannot judge (Choice Scarf, under which the choice
     // lock refused a move of the last rebuild) but that acted on that order
-    // is ranked with the promising changes, not left to the fallback.
+    // is ranked with the promising changes, not left to the fallback, after
+    // those that acted on it and whose probes could judge them (Tatsugiri's
+    // Choice Scarf after Regidrago's).
     const ordersOn = pr => orderStop && pr.orderActed && reshapes(pr);
     const ranked = pr => ({
       reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr), gains: reachedFurther(pr.hpReach, baseHp), speedly: orderStop && pr.orderActed,
@@ -2724,7 +2726,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
         if (promising(pr) || ordersOn(pr)) {
           actA.push(a);
-          candidates.push({ ...ranked(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
+          candidates.push({ ...ranked(pr), unjudged: !promising(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         } else if (reshapes(pr)) {
           reshA.push(a);
           reshaped.push({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
@@ -2772,7 +2774,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (promising(pr) || ordersOn(pr)) {
           const same = `${pr.actedOn}\n${pr.log}`;
           if (!alike.has(same)) alike.set(same, []);
-          alike.get(same).push({ item, weight, ...ranked(pr) });
+          alike.get(same).push({ item, weight, ...ranked(pr), unjudged: !promising(pr) });
         } else if (reshapes(pr) || unjudged(pr) || (pr.acted && !pr.impossible && await pr.shifted())) {
           reshI.push(item);
           const same = `${pr.actedOn}\n${pr.log}`;
@@ -2792,7 +2794,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const group of alike.values()) {
         const [first, ...rest] = group.sort((a, b) => b.weight - a.weight);
         actI.push(first.item);
-        candidates.push({ reach: first.reach, hpReach: first.hpReach, bears: first.bears, gains: first.gains, speedly: first.speedly, cand: itemGuess(s, i, { item: first.item }) });
+        candidates.push({ reach: first.reach, hpReach: first.hpReach, bears: first.bears, gains: first.gains, speedly: first.speedly, unjudged: first.unjudged, cand: itemGuess(s, i, { item: first.item }) });
         for (const { item, weight } of rest) {
           reshI.push(item);
           reshaped.push({ weight, echo: true, cand: itemGuess(s, i, { item }) });
@@ -2835,7 +2837,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // the changes that acted on that order.
     const further = (x, y) => (reachedFurther(x, y) ? -1 : reachedFurther(y, x) ? 1 : 0);
     const bearing = (x, y) => Number(y.bears) - Number(x.bears);
-    const ordering = (x, y) => Number(Boolean(y.speedly)) - Number(Boolean(x.speedly));
+    const ordering = (x, y) => Number(Boolean(y.speedly)) - Number(Boolean(x.speedly))
+      || Number(Boolean(x.unjudged)) - Number(Boolean(y.unjudged));
     candidates.sort((x, y) => Number(y.gains) - Number(x.gains) || (x.gains
       ? further(x.hpReach, y.hpReach) || bearing(x, y) || further(x.reach, y.reach)
       : ordering(x, y) || bearing(x, y) || further(x.hpReach, y.hpReach) || further(x.reach, y.reach)));
