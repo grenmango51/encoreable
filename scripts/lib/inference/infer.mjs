@@ -2466,6 +2466,8 @@ const COST = {
   wideQuick: process.env.ENCOREABLE_COST_WIDEQUICK === '1',
   complete: process.env.ENCOREABLE_COST_COMPLETE === '1' || process.env.ENCOREABLE_COST_QUICKONLY === '1',
   quickOnly: process.env.ENCOREABLE_COST_QUICKONLY === '1',
+  resettle: process.env.ENCOREABLE_COST_RESETTLE || 'full',
+  reread: process.env.ENCOREABLE_COST_REREAD || 'full',
   aScale: Number(process.env.ENCOREABLE_COST_ASCALE || 1),
   bScale: Number(process.env.ENCOREABLE_COST_BSCALE || 1),
 };
@@ -3083,10 +3085,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     let prunedBaseKn = cloneKnowledge(best.knowledge);
     // If Stage 2A pruned any equipment, immediately re-settle on best.built with the smaller hidden set!
     const rsEv = eventsNow();
-    if (refutedCount > 0 && withinStage2()) {
+    if (refutedCount > 0 && withinStage2() && COST.resettle !== 'none') {
       const reSettled = await settleClosedFocus({
         inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
         focusId: null, hidden: prunedBaseHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+        ...(COST.resettle === 'quick' ? { maxPasses: 1, naturePasses: false } : {}),
       });
       for (const p of best.pokemon) {
         if (p.known) continue;
@@ -3539,6 +3542,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           inputLog: c.reread.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: Object.keys(hidden).length ? hidden : null, simCache, disguiseCandidates, deadline,
           eventDeadline: stage2EventDeadline, maxPasses: 1,
+          ...(COST.reread === 'quick' ? { naturePasses: false } : {}),
         });
         count('closed classes read again on narrower hidden lists');
         count('closed 2B rereads events', eventsNow() - rrEv);
