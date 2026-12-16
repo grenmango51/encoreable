@@ -2698,15 +2698,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // other stop, a change on a Pokemon the stopping lines name whose probe
     // the simulator refused a choice of the last rebuild under (Assault Vest
     // on the Archaludon whose damage the replay shows otherwise, refusing its
-    // Protect) joins them too, after the changes that bore on the stop, if
-    // its probe read the replay unchanged into the stopping turn: one that
-    // first missed an earlier line (Life Orb recoil the replay never shows,
-    // turns before) printed it, or lost the replay there to its refusal.
+    // Protect) joins them too, after the changes that bore on the stop,
+    // unless its probe first missed a line the change printed itself (Life
+    // Orb recoil the replay never shows) or the end of its log, where the
+    // refusal lost the replay.
     const named = (s, i) => [baseReach.expected, baseReach.actual].some((line) => {
       const who = String(line || '').split('|')[2];
       return identSide(who) === `p${s + 1}` && identName(who) === (bestSets[s][i].name || bestSets[s][i].species);
     });
-    const ordersOn = (pr, s, i) => reshapes(pr) && named(s, i) && (orderStop ? pr.orderActed : pr.refused && pr.reach.turn === baseReach.turn);
+    const printed = (line, name) => String(line || '').split('|')
+      .some(part => toID(part.replace(/^\[from\]\s*(item|ability):\s*/, '')) === toID(name));
+    const ordersOn = (pr, s, i, name) => reshapes(pr) && named(s, i) && (orderStop ? pr.orderActed
+      : pr.refused && Boolean(pr.hpReach.actual) && !printed(pr.hpReach.actual, name));
     const ranked = (pr, s, i) => ({
       reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr), gains: reachedFurther(pr.hpReach, baseHp), speedly: orderStop && pr.orderActed,
       named: named(s, i),
@@ -2738,7 +2741,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (toID(a) === toID(bestSets[s][i].ability)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { ability: a }, Boolean(usage));
         if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
-        if (promising(pr) || ordersOn(pr, s, i)) {
+        if (promising(pr) || ordersOn(pr, s, i, a)) {
           actA.push(a);
           candidates.push({ ...ranked(pr, s, i), unjudged: !promising(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         } else if (reshapes(pr)) {
@@ -2785,7 +2788,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item }, Boolean(usage));
         const weight = share(bestSets[s][i], 'item', item);
         if (!pr.acted && !pr.impossible && bestSets[s][i].item && (!inert || weight > inert.weight)) inert = { item, weight };
-        if (promising(pr) || ordersOn(pr, s, i)) {
+        if (promising(pr) || ordersOn(pr, s, i, item)) {
           const same = `${pr.actedOn}\n${pr.log}`;
           if (!alike.has(same)) alike.set(same, []);
           alike.get(same).push({ item, weight, ...ranked(pr, s, i), unjudged: !promising(pr) });
