@@ -83,13 +83,21 @@ function allowsEquipment(format, set, field, id) {
   const { dex, ruleTable } = validator;
   const species = dex.species.get(broughtSpecies(dex, set.species));
   const candidate = { name: species.name, species: species.name, [field]: id };
+  // The forme the value starts the Pokemon as must be allowed too: Battle
+  // Bond starts Greninja as Greninja-Bond, which Reg M-C bans.
+  const startsAllowed = () => {
+    const start = { ...candidate, moves: [] };
+    if (validator.validateForme(start).length) return false;
+    const forme = dex.species.get(start.species);
+    return !validator.checkSpecies(start, forme, forme, {});
+  };
   if (field === 'item') {
     const item = dex.items.get(id);
-    return (!id || item.exists) && !validator.checkItem(candidate, item, {});
+    return (!id || item.exists) && !validator.checkItem(candidate, item, {}) && startsAllowed();
   }
   const ability = dex.abilities.get(id);
   return ability.exists && (!ruleTable.has('obtainableabilities') || shownAbilities(dex, species.name).some(name => toID(name) === id))
-    && !validator.checkAbility(candidate, ability, {});
+    && !validator.checkAbility(candidate, ability, {}) && startsAllowed();
 }
 
 /** Whether the usage prior permits a value. The log and format decide legality. */
