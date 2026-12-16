@@ -1001,6 +1001,95 @@ function effectMatchesLooked(dex, field, val, looked) {
   return checkObj(eff) || checkObj(eff.condition);
 }
 
+/**
+ * What Showdown asks each Pokemon's equipment for, recorded through `sink(pid,
+ * name)`: every handler looked up for it (by event), every singleEvent on it,
+ * `hasItem`/`hasAbility` asks (`#item:<id>`, `#item:*`), groundedness, and a
+ * direct read of its item while a move runs outside handler dispatch. One
+ * instrumentation for every closed run that reads it: install it on the battle
+ * at its start, then hook each Pokemon once the teams are in.
+ */
+function installClosedLookups(battle, sink) {
+  let inMove = 0;
+  let dispatching = 0;
+  const wrapDispatch = fn => function (...args) {
+    dispatching++;
+    try { return fn.apply(this, args); } finally { dispatching--; }
+  };
+  const origUseMove = battle.actions.useMove;
+  battle.actions.useMove = function (...args) {
+    inMove++;
+    try { return origUseMove.apply(this, args); } finally { inMove--; }
+  };
+  const origFind = battle.findPokemonEventHandlers;
+  battle.findPokemonEventHandlers = function (pokemon, callbackName, getKey) {
+    if (pokemon?.side) {
+      const idx = rosterIndexOf(pokemon);
+      if (idx >= 0) {
+        const pid = `${pokemon.side.id}:${idx}`;
+        const ev = String(callbackName || '').startsWith('on') ? callbackName.slice(2) : String(callbackName || '');
+        sink(pid, ev);
+        if (callbackName === 'onSwitchIn') sink(pid, 'Start');
+      }
+    }
+    dispatching++;
+    try { return origFind.call(this, pokemon, callbackName, getKey); } finally { dispatching--; }
+  };
+  battle.getCallback = wrapDispatch(battle.getCallback);
+  const origSingle = battle.singleEvent;
+  battle.singleEvent = function (eventid, effect, ...rest) {
+    const holder = rest[1]?.side ? rest[1] : rest[0]?.target;
+    if (holder?.side) {
+      const idx = rosterIndexOf(holder);
+      if (idx >= 0) sink(`${holder.side.id}:${idx}`, eventid);
+    }
+    return origSingle.call(this, eventid, effect, ...rest);
+  };
+  const hookMon = (mon, pid) => {
+    mon.ignoringItem = wrapDispatch(mon.ignoringItem);
+    const origHasItem = mon.hasItem;
+    mon.hasItem = function (item) {
+      if (Array.isArray(item)) for (const x of item) sink(pid, `#item:${toID(x)}`);
+      else if (item) sink(pid, `#item:${toID(item)}`);
+      else sink(pid, '#item:*');
+      dispatching++;
+      try { return origHasItem.call(this, item); } finally { dispatching--; }
+    };
+    const origHasAbil = mon.hasAbility;
+    mon.hasAbility = function (ability) {
+      if (Array.isArray(ability)) for (const x of ability) sink(pid, `#ability:${toID(x)}`);
+      else if (ability) sink(pid, `#ability:${toID(ability)}`);
+      else sink(pid, '#ability:*');
+      dispatching++;
+      try { return origHasAbil.call(this, ability); } finally { dispatching--; }
+    };
+    const origGrounded = mon.isGrounded;
+    mon.isGrounded = function (neg = false) {
+      sink(pid, '#grounded');
+      dispatching++;
+      try { return origGrounded.call(this, neg); } finally { dispatching--; }
+    };
+    const itemDesc = Object.getOwnPropertyDescriptor(mon, 'item');
+    if (itemDesc && 'value' in itemDesc) {
+      let curItem = itemDesc.value;
+      Object.defineProperty(mon, 'item', {
+        configurable: true, enumerable: itemDesc.enumerable,
+        get() {
+          if (inMove > 0 && dispatching === 0) sink(pid, '#item:*');
+          return curItem;
+        },
+        set(v) { curItem = v; },
+      });
+    }
+  };
+  // A read of the closed run's own, which Showdown did not ask for.
+  const quietly = fn => {
+    dispatching++;
+    try { return fn(); } finally { dispatching--; }
+  };
+  return { hookMon, quietly };
+}
+
 function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
   const rawInput = (Array.isArray(built.inputLog) ? built.inputLog : String(built.inputLog).split('\n'))
     .map(l => String(l).trimEnd()).filter(l => l.startsWith('>'));
@@ -1016,12 +1105,7 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
   let rawLog = [];
   const rosterMons = new Map();
   let hooked = false;
-  let inMove = 0;
-  let dispatching = 0;
-  const wrapDispatch = fn => function (...args) {
-    dispatching++;
-    try { return fn.apply(this, args); } finally { dispatching--; }
-  };
+  let lookups = null;
   const cmdRawStart = [];
   for (let ci = 0; ci < rawInput.length; ci++) {
     const line = rawInput[ci];
@@ -1030,77 +1114,15 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
     if (line.startsWith('>start') && stream.battle) {
       const battle = stream.battle;
       dice = traceDice(battle);
-      const origUseMove = battle.actions.useMove;
-      battle.actions.useMove = function (...args) {
-        inMove++;
-        try { return origUseMove.apply(this, args); } finally { inMove--; }
-      };
-      const origFind = battle.findPokemonEventHandlers;
-      battle.findPokemonEventHandlers = function (pokemon, callbackName, getKey) {
-        if (pokemon?.side) {
-          const idx = rosterIndexOf(pokemon);
-          if (idx >= 0) {
-            const pid = `${pokemon.side.id}:${idx}`;
-            const ev = String(callbackName || '').startsWith('on') ? callbackName.slice(2) : String(callbackName || '');
-            addLooked(pid, ev);
-            if (callbackName === 'onSwitchIn') addLooked(pid, 'Start');
-          }
-        }
-        dispatching++;
-        try { return origFind.call(this, pokemon, callbackName, getKey); } finally { dispatching--; }
-      };
-      battle.getCallback = wrapDispatch(battle.getCallback);
-      const origSingle = battle.singleEvent;
-      battle.singleEvent = function (eventid, effect, ...rest) {
-        const holder = rest[1]?.side ? rest[1] : rest[0]?.target;
-        if (holder?.side) {
-          const idx = rosterIndexOf(holder);
-          if (idx >= 0) addLooked(`${holder.side.id}:${idx}`, eventid);
-        }
-        return origSingle.call(this, eventid, effect, ...rest);
-      };
+      lookups = installClosedLookups(battle, addLooked);
     }
-    if (!hooked && stream.battle?.sides?.every(s => s?.pokemon?.length)) {
+    if (!hooked && lookups && stream.battle?.sides?.every(s => s?.pokemon?.length)) {
       hooked = true;
       for (const side of stream.battle.sides) {
         for (const [idx, mon] of side.pokemon.entries()) {
           const pid = `${side.id}:${idx}`;
           rosterMons.set(pid, mon);
-          mon.ignoringItem = wrapDispatch(mon.ignoringItem);
-          const origHasItem = mon.hasItem;
-          mon.hasItem = function (item) {
-            if (Array.isArray(item)) for (const x of item) addLooked(pid, `#item:${toID(x)}`);
-            else if (item) addLooked(pid, `#item:${toID(item)}`);
-            else addLooked(pid, '#item:*');
-            dispatching++;
-            try { return origHasItem.call(this, item); } finally { dispatching--; }
-          };
-          const origHasAbil = mon.hasAbility;
-          mon.hasAbility = function (ability) {
-            if (Array.isArray(ability)) for (const x of ability) addLooked(pid, `#ability:${toID(x)}`);
-            else if (ability) addLooked(pid, `#ability:${toID(ability)}`);
-            else addLooked(pid, '#ability:*');
-            dispatching++;
-            try { return origHasAbil.call(this, ability); } finally { dispatching--; }
-          };
-          const origGrounded = mon.isGrounded;
-          mon.isGrounded = function (neg = false) {
-            addLooked(pid, '#grounded');
-            dispatching++;
-            try { return origGrounded.call(this, neg); } finally { dispatching--; }
-          };
-          const itemDesc = Object.getOwnPropertyDescriptor(mon, 'item');
-          if (itemDesc && 'value' in itemDesc) {
-            let curItem = itemDesc.value;
-            Object.defineProperty(mon, 'item', {
-              configurable: true, enumerable: itemDesc.enumerable,
-              get() {
-                if (inMove > 0 && dispatching === 0) addLooked(pid, '#item:*');
-                return curItem;
-              },
-              set(v) { curItem = v; },
-            });
-          }
+          lookups.hookMon(mon, pid);
         }
       }
     }
@@ -1230,6 +1252,17 @@ function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = t
   return [...picked.values()];
 }
 
+/** Adds every teammate read of `from` to `into`; whether any was new. */
+function mergeLooked(into, from) {
+  let grew = false;
+  for (const [pid, names] of from || []) {
+    if (!into.has(pid)) into.set(pid, new Set());
+    const set = into.get(pid);
+    for (const name of names) if (!set.has(name)) { set.add(name); grew = true; }
+  }
+  return grew;
+}
+
 // Every outcome a die could have shown besides its own: null when they
 // cannot be listed (a draw of a fraction), none when it had no other. A
 // chance - `random(d) < n` - has one on each side of its threshold.
@@ -1284,10 +1317,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         if (alt.preDiv === 'die') { stack.push({ forced: fd, res: alt, fromSeq: seq + 1 }); continue; }
         if (!alt.contradicted) return unproved(`pre-dice-alt (${diePurpose(d)}@${d.mark.at}=${v}: ${alt.why})`);
         if (top.ours && !alt.ours) return unproved(`pre-dice-alt not the candidate's line (${diePurpose(d)}@${d.mark.at}=${v})`);
-        for (const [pid, names] of alt.otherLooked) {
-          if (!looked.has(pid)) looked.set(pid, new Set());
-          for (const name of names) looked.get(pid).add(name);
-        }
+        mergeLooked(looked, alt.otherLooked);
         stack.push({ forced: fd, res: alt, fromSeq: seq + 1 });
       }
     }
@@ -1370,6 +1400,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   };
   let dice = [];
   let hookedMons = false;
+  let lookups = null;
   let rawLog = [];
   let refusedTurn = -1;
   let refusedMoveDisabled = false;
@@ -1447,18 +1478,11 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
             return origSpread.call(this, amounts, targets, ...rest);
           };
         }
+        // What Showdown asks the equipment for: the baseline's instrumentation.
+        lookups = installClosedLookups(battle, addOtherLooked);
         const origFind = battle.findPokemonEventHandlers;
         battle.findPokemonEventHandlers = function (pokemon, callbackName, getKey) {
           const list = origFind.call(this, pokemon, callbackName, getKey);
-          if (pokemon?.side) {
-            const idx = rosterIndexOf(pokemon);
-            if (idx >= 0) {
-              const pid = `${pokemon.side.id}:${idx}`;
-              const ev = String(callbackName || '').startsWith('on') ? callbackName.slice(2) : String(callbackName || '');
-              addOtherLooked(pid, ev);
-              if (callbackName === 'onSwitchIn') addOtherLooked(pid, 'Start');
-            }
-          }
           if (callbackName === 'onTakeItem' || !effectObj) return list;
           for (const h of list) {
             if (!isOurs(h.effect, h.effectHolder) || h.__closedWrapped) continue;
@@ -1510,10 +1534,6 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           aliveCheckDepth = 0;
           try {
             const holder = rest[1]?.side ? rest[1] : rest[0]?.target;
-            if (holder?.side) {
-              const idx = rosterIndexOf(holder);
-              if (idx >= 0) addOtherLooked(`${holder.side.id}:${idx}`, eventid);
-            }
             const hasHandler = (rest[5] ?? effect?.[`on${eventid}`]) !== undefined;
             if (!effectObj || !hasHandler || !isOurs(effect, holder) || eventid === 'TakeItem') {
               return origSingle.call(this, eventid, effect, ...rest);
@@ -1563,31 +1583,28 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           for (const [mIdx, p] of side.pokemon.entries()) {
             const pid = `${side.id}:${mIdx}`;
             const isTarget = p === capturedMon;
+            lookups.hookMon(p, pid);
             const origHasItem = p.hasItem;
             p.hasItem = function (item) {
               const ids = Array.isArray(item) ? item.map(toID) : (item ? [toID(item)] : []);
-              if (ids.length) for (const id of ids) addOtherLooked(pid, `#item:${id}`);
-              else addOtherLooked(pid, '#item:*');
               if (isTarget && !isAbility && effectObj && ourDepth === 0 && ids.includes(effectObj.id)) markActed(battle);
               return origHasItem.call(this, item);
             };
             const origHasAbil = p.hasAbility;
             p.hasAbility = function (ability) {
               const ids = Array.isArray(ability) ? ability.map(toID) : (ability ? [toID(ability)] : []);
-              if (ids.length) for (const id of ids) addOtherLooked(pid, `#ability:${id}`);
-              else addOtherLooked(pid, '#ability:*');
               if (isTarget && isAbility && effectObj && ids.includes(effectObj.id)) markActed(battle);
               return origHasAbil.call(this, ability);
             };
             const origGrounded = p.isGrounded;
             p.isGrounded = function (neg = false) {
-              addOtherLooked(pid, '#grounded');
               const withVal = origGrounded.call(this, neg);
               if (isTarget && effectObj && !isAbility) {
-                const saved = this.item;
-                this.item = '';
-                const withoutVal = origGrounded.call(this, neg);
-                this.item = saved;
+                const withoutVal = lookups.quietly(() => {
+                  const saved = this.item;
+                  this.item = '';
+                  try { return origGrounded.call(this, neg); } finally { this.item = saved; }
+                });
                 if (withVal !== withoutVal) markActed(battle);
               }
               return withVal;
@@ -1674,6 +1691,20 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     try { stream.destroy?.(); } catch {}
   }
 
+  // The raw log's length at which its visible line `k` is written whole: the
+  // shortest prefix whose own visible line `k` is that line. A prefix cut
+  // inside a split record shows its marker, never the line.
+  const rawAtVisible = (vis, k) => {
+    let lo = 1;
+    let hi = rawLog.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const v = visibleLinesOf(rawLog.slice(0, mid), channel);
+      if (v.length > k && v[k] === vis[k]) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  };
   // A forced die the run never drew at its value is no outcome tried.
   if (forceDice && [...forceDice].some(([k, v]) => k >= dice.length || dice[k].value !== v)) {
     return { contradicted: false, why: 'forced-die-unapplied', otherLooked: new Map(), diceTrace: dice, actRawLine: 0, actRawChoice: 0 };
@@ -1686,12 +1717,11 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   const preDivergence = (vis, k) => {
     const expected = base.visLines[k];
     const actual = vis[k];
-    let divRaw = rawLog.length;
-    for (let r = 1; r <= rawLog.length; r++) {
-      if (visibleLinesOf(rawLog.slice(0, r), channel).length > k) { divRaw = r; break; }
-    }
+    const divRaw = rawAtVisible(vis, k);
     const preDiv = { contradicted: false, firstDiv: k, diceTrace: dice, actRawLine: divRaw, actRawChoice: divRaw, otherLooked: new Map() };
     if (expected === undefined || actual === undefined) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-truncated' };
+    // Past the lines the rebuild shares with the replay, nothing is proved.
+    if (k >= base.trustedLen) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-past-reach' };
     if (sameButHp(expected, actual) || amountOnly(expected, actual)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-hp' };
     const turnIdx = base.lineTurn[Math.min(k, base.lineTurn.length - 1)] ?? 0;
     if (isClosedOrderSwap(expected, actual, base.wantTurns[turnIdx] || [])) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-order' };
@@ -1777,10 +1807,14 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       if (opts.within && !opts.within()) return { ...baseInfo, contradicted: false, why: 'post-dice budget' };
       const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: new Map([...(opts.forceDice || []), ...fd]), sweptDice: post });
       if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
+      mergeLooked(childLooked, alt.otherLooked);
     }
     return undefined;
   };
   let sweptHere = [];
+  // What the teammates were asked for on the runs this one's verdict stands on.
+  const childLooked = new Map();
+  const withChildren = looked => { const out = new Map(); mergeLooked(out, looked); mergeLooked(out, childLooked); return out; };
 
   // Case 1: Refused confirmed observed move choice (Choice lock / Assault Vest / etc.).
   if (refusedMoveDisabled && prefixMatches && candVis.length > base.trustedLen) {
@@ -1796,7 +1830,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     }
     const unresolved = diceVerdict(choiceActAt === Infinity ? 0 : choiceActAt, Infinity);
     if (unresolved) return unresolved;
-    return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, rawLog.length, true), contradicted: true, kind: 'choice', turn: refusedTurn, ours: effectActed || lockActed };
+    return { ...baseInfo, otherLooked: withChildren(scopedOtherLooked(actedEventIdx, rawLog.length, true)), contradicted: true, kind: 'choice', turn: refusedTurn, ours: effectActed || lockActed };
   }
   // A refused choice the replay never showed (a flinch, a stand-in for a
   // choice the log hides) says nothing about the candidate: the real player
@@ -1875,16 +1909,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     return { ...baseInfo, contradicted: false, why: 'x-read-stat-moves-rng' };
   }
 
-  // Locate approximate raw log cutoff for divIdx (binary search).
-  let loRaw = 1;
-  let hiRaw = rawLog.length;
-  while (loRaw < hiRaw) {
-    const mid = (loRaw + hiRaw) >> 1;
-    const v = visibleLinesOf(rawLog.slice(0, mid), channel);
-    if (v.length > divIdx && v[divIdx] === actual) hiRaw = mid;
-    else loRaw = mid + 1;
-  }
-  const divRawAt = loRaw;
+  const divRawAt = rawAtVisible(candVis, divIdx);
   if (pastHp) {
     const ours = ourLines.some(([a, b]) => divRawAt - 1 >= a && divRawAt - 1 < b);
     // The candidate's own HP read stands only where its own HP lines were
@@ -1954,13 +1979,14 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         ...opts, hpInject: inj, ohkoBoost: isOhkoFromFull, sweptDice: opts.sweptDice || sweptHere,
       });
       if (!wRes.contradicted) return { ...baseInfo, contradicted: false, why: 'hp-witness-alt' };
+      mergeLooked(childLooked, wRes.otherLooked);
     }
   }
 
   // Whether the candidate's own handler printed the line that differs: a
   // run that changed other values too refutes only by such a line.
   const ours = ourLines.some(([a, b]) => divRawAt - 1 >= a && divRawAt - 1 < b);
-  return { ...baseInfo, otherLooked: scopedOtherLooked(actedEventIdx, Math.max(0, divRawAt - 1), false), contradicted: true, kind: 'line', divIdx, expected, actual, ours };
+  return { ...baseInfo, otherLooked: withChildren(scopedOtherLooked(actedEventIdx, Math.max(0, divRawAt - 1), false)), contradicted: true, kind: 'line', divIdx, expected, actual, ours };
 }
 
 function refuteClosedEquipment({
@@ -2017,10 +2043,16 @@ function refuteClosedEquipment({
     const teams = bestSets.map(team => team.map(set => ({ ...set })));
     for (const [os, oi, p] of own) Object.assign(teams[os][oi], p);
     teams[s][i][field] = val;
+    // What the teammates were asked for on every run the proof stands on: a
+    // run that asks for more widens the combinations, and they are tried again.
+    const lookedAll = new Map();
+    mergeLooked(lookedAll, r0.otherLooked);
+    const tried = new Set();
+    for (;;) {
     const otherSlots = [];
     for (const { s: os, i: oi } of fielded) {
       const opid = `p${os + 1}:${oi}`;
-      const oLook = r0.otherLooked.get(opid);
+      const oLook = lookedAll.get(opid);
       for (const ofield of ['ability', 'item']) {
         if (os === s && oi === i && (ofield === field || ownFixed)) continue;
         const oList = (ofield === 'item' ? survivingItems : survivingAbilities).get(opid) || [];
@@ -2043,6 +2075,7 @@ function refuteClosedEquipment({
     if (comboCount > 16) return { refuted: false, why: `combos ${comboCount}: ${otherSlots.map(o => `${o.pid}.${o.field}x${o.vals.length}`).join(' ')}` };
     const combos = otherSlots.reduce((acc, sl) => acc.flatMap(c => sl.vals.map(v => [...c, [sl, v]])), [[]]);
     const listOf = (os, oi, f) => (f === 'item' ? survivingItems : survivingAbilities).get(`p${os + 1}:${oi}`);
+    let grew = false;
     for (const combo of combos) {
       if (!within()) return { refuted: false, why: 'combo budget' };
       // The team this assignment plays, whole: every value on its slot's list,
@@ -2078,7 +2111,7 @@ function refuteClosedEquipment({
           if (fixedIdx.has(oi)) continue;
           const set = played[s][oi];
           if (!itemClauseProblems(formatid, [...holders, set])?.length) { holders.push(set); continue; }
-          const oLook = r0.otherLooked.get(`p${s + 1}:${oi}`);
+          const oLook = lookedAll.get(`p${s + 1}:${oi}`);
           const sl = combo.find(([c]) => c.s === s && c.i === oi && c.field === 'item')?.[0];
           const swap = (listOf(s, oi, 'item') || [])
             .filter(v => toID(v) !== toID(set.item || '') && !(v && (sl?.bearing.has(toID(v)) || effectMatchesLooked(dex, 'item', v, oLook))))
@@ -2100,12 +2133,17 @@ function refuteClosedEquipment({
         ...completion,
       ];
       if (!patches.length) continue;
+      const key = JSON.stringify(patches);
+      if (tried.has(key)) continue;
+      tried.add(key);
       // Only the candidate's handlers are guarded: another value's line could
       // hang on a spread or a die, so only the candidate's line counts here.
       const rc = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [...own, ...patches], { within });
       if (!rc.contradicted || !rc.ours) return { refuted: false, why: `combo (${rc.why ?? 'not the candidate\'s line'}): ${JSON.stringify(patches)}` };
+      if (mergeLooked(lookedAll, rc.otherLooked)) grew = true;
     }
-    return { refuted: true };
+    if (!grew) return { refuted: true };
+    }
   };
 
   const testSlotField = (s, i, field) => {
