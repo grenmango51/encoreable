@@ -1415,6 +1415,10 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   let applyForced = null;
   let checkedVis = 0;
   let stoppedAt = -1;
+  // Each move line Showdown stopped editing, with the log's length then; and
+  // whether it took a line out, which moves every later index.
+  const moveLineFinal = new Map();
+  let logSpliced = false;
   try {
     for (let ci = 0; ci < patchedInput.length; ci++) {
       const line = patchedInput[ci];
@@ -1450,6 +1454,21 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           };
           applyForced();
         }
+        // Showdown edits the last move line after writing it (`attrLastMove`,
+        // `retargetLastMove`: a `[miss]` after the accuracy roll) until the
+        // next move line takes its place, and can take an animation line out.
+        let moveLine = battle.lastMoveLine;
+        Object.defineProperty(battle, 'lastMoveLine', {
+          configurable: true, enumerable: true,
+          get() { return moveLine; },
+          set(v) {
+            if (moveLine >= 0 && v !== moveLine) {
+              if (v < 0 || this.log.length <= moveLine) logSpliced = true;
+              else if (!moveLineFinal.has(moveLine)) moveLineFinal.set(moveLine, this.log.length);
+            }
+            moveLine = v;
+          },
+        });
         if (hpInject?.afterHpLine) {
           const origAdd = battle.add;
           battle.add = function (...args) {
@@ -1713,13 +1732,22 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // the replay rules out: 'proved' only when nothing else could show the
   // replay's line there - not an HP figure, an order, a hidden stat read that
   // turn, or a die drawn after the forced ones ('die': its outcomes are tried
-  // in turn) - and 'explainable' otherwise.
+  // in turn), before the line was written or, for a move line Showdown amends
+  // in place, before it stopped amending it - and 'explainable' otherwise.
   const preDivergence = (vis, k) => {
     const expected = base.visLines[k];
     const actual = vis[k];
     const divRaw = rawAtVisible(vis, k);
     const preDiv = { contradicted: false, firstDiv: k, diceTrace: dice, actRawLine: divRaw, actRawChoice: divRaw, otherLooked: new Map() };
     if (expected === undefined || actual === undefined) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-truncated' };
+    // A line taken out moves the indices the dice were marked with.
+    if (logSpliced) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-log-spliced' };
+    // A move line Showdown can still edit depends on every die drawn until it
+    // stops: one it never stopped editing could change on a die not drawn.
+    const lineAt = divRaw - 1;
+    const editable = lineAt === curBattle?.lastMoveLine || moveLineFinal.has(lineAt);
+    if (editable && !moveLineFinal.has(lineAt)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-open-move-line' };
+    const dependsTo = editable ? moveLineFinal.get(lineAt) + 1 : divRaw;
     // Past the lines the rebuild shares with the replay, nothing is proved.
     if (k >= base.trustedLen) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-past-reach' };
     if (sameButHp(expected, actual) || amountOnly(expected, actual)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-hp' };
@@ -1727,9 +1755,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     if (isClosedOrderSwap(expected, actual, base.wantTurns[turnIdx] || [])) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-order' };
     let turnAt = 0;
     for (let r = Math.min(divRaw, rawLog.length) - 1; r >= 0; r--) if (rawLog[r].startsWith('|turn|')) { turnAt = r; break; }
-    if (hiddenStatReads.some(([at, , stat]) => at < divRaw && at >= turnAt && stat !== 'spe')) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-stat' };
+    if (hiddenStatReads.some(([at, , stat]) => at < dependsTo && at >= turnAt && stat !== 'spe')) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-stat' };
     const lastForced = Math.max(...forceDice.keys());
-    const later = dice.filter((d, j) => j > lastForced && d.mark.at < divRaw).map(dieOthers);
+    const later = dice.filter((d, j) => j > lastForced && d.mark.at < dependsTo).map(dieOthers);
     if (later.some(o => o === null)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-fraction' };
     if (later.some(o => o.length)) return { ...preDiv, preDiv: 'die', why: 'pre-dice-later-die' };
     return { ...preDiv, preDiv: 'proved', why: 'pre-dice-ruled-out' };
