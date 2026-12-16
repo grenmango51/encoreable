@@ -3200,7 +3200,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         }
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
         let complete = !patches.length;
-        if (!complete) {
+        // Read with the stage's budget left: a class past it is kept unread.
+        if (!complete && withinStage2()) {
           const extraPatches = patches.filter(([cs, ci]) => cs !== s || ci !== i);
           if (toID(cls.repAbil) !== toID(baseAbil)) extraPatches.push([s, i, { ability: cls.repAbil }]);
           const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'item', cls.repItem, extraPatches);
