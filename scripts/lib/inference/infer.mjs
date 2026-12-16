@@ -2688,6 +2688,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // change that acted on that order can let a spread reorder them, which
     // its probe, on the last rebuild's spreads, need not show.
     const orderStop = orderOnly(baseReach.expected, baseReach.actual);
+    // A change its probe cannot judge (Choice Scarf, under which the choice
+    // lock refused a move of the last rebuild) but that acted on that order
+    // is ranked with the promising changes, not left to the fallback.
+    const ordersOn = pr => orderStop && pr.orderActed && reshapes(pr);
     const ranked = pr => ({
       reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr), gains: reachedFurther(pr.hpReach, baseHp), speedly: orderStop && pr.orderActed,
     });
@@ -2718,7 +2722,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (toID(a) === toID(bestSets[s][i].ability)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { ability: a }, Boolean(usage));
         if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
-        if (promising(pr)) {
+        if (promising(pr) || ordersOn(pr)) {
           actA.push(a);
           candidates.push({ ...ranked(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         } else if (reshapes(pr)) {
@@ -2765,7 +2769,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item }, Boolean(usage));
         const weight = share(bestSets[s][i], 'item', item);
         if (!pr.acted && !pr.impossible && bestSets[s][i].item && (!inert || weight > inert.weight)) inert = { item, weight };
-        if (promising(pr)) {
+        if (promising(pr) || ordersOn(pr)) {
           const same = `${pr.actedOn}\n${pr.log}`;
           if (!alike.has(same)) alike.set(same, []);
           alike.get(same).push({ item, weight, ...ranked(pr) });
