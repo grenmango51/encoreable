@@ -3608,6 +3608,10 @@ async function inferOnce({
   // narrow holds under those sets alone.
   hidden = null,
   focusId = null,
+  // List every line that proves something (`events`), not only what the final
+  // reading adds to the rounds: that reading then starts from nothing, as it
+  // does under `hidden`, at the cost of one more pass. The ranges are the same.
+  sources = false,
 }) {
   if (pin) sets = setsWithPinnedItem(sets, formatid, pin);
   // Restarts and alternate readings return their evidence to this caller.
@@ -6569,7 +6573,9 @@ async function inferOnce({
   // under the sets given only: the final reading starts from nothing, reads
   // under every alternative (`hidden`), and takes no order the rounds read.
   hidden = hiddenFinal;
-  const final = cloneKnowledge(hidden ? blank : knowledge);
+  // With `sources` it starts from nothing too, so that every line that proves
+  // something is recorded, whichever round first read it.
+  const final = cloneKnowledge(hidden || sources ? blank : knowledge);
   watched = final;
   wantJoints = joints === true || joints === 'final';
   const finalCache = new Map();

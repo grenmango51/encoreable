@@ -429,7 +429,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         formatid: source.formatid, sets, known: [supplied(0), supplied(1)], playerNames: source.players,
         observed, channel, sampleSeed, battleDate: source.battleDate, usageFormat: source.usageFormat,
       };
-      inference = await inferSpreads({ ...inferenceSource, maxProbes, threads, deadline: started + INFER_MS });
+      inference = await inferSpreads({ ...inferenceSource, maxProbes, threads, deadline: started + INFER_MS, sources: true });
       built = inference.built;
       packedTeams = (inference.sets || sets).map((team, s) => Teams.pack(team.map((set, i) => ({
         ...set, ...(set.nature ? {} : { nature: inference.picks[s][i]?.nature || 'Serious' }), evs: inference.picks[s][i],
