@@ -2997,7 +2997,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
-    const MAX_EQUIP_CLASSES = 32;
+    const MAX_EQUIP_CLASSES = 48;
     let stage2bChanged = false;
     // Every class of every Pokemon first gets the cheap reads: the prefix
     // evidence and whether the swapped log replays. Rebuilds, which can take
