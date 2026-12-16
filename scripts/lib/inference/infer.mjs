@@ -1244,12 +1244,14 @@ const dieOthers = d => {
 
 /**
  * A candidate's run, its contradiction held over the dice drawn before the
- * candidate first acted: each such die is tried at every outcome, and every
- * mix of them the replay's visible lines allow up to the act (an outcome
- * that shows otherwise before then is one the replay rules out, and is not
- * mixed further). The candidate is refuted only if every run it allows
- * contradicts the replay; past the cap, or on a run read no further, nothing
- * is proved.
+ * candidate first acted (or locked a choice): each such die is tried at every
+ * outcome, and every mix of them. An outcome that shows a line before the act
+ * which nothing else could make the replay's (no HP figure, order, hidden stat
+ * or die) is one the replay rules out, and is not mixed further; one a later
+ * die could still bring back has that die's outcomes tried; any other is
+ * alive. The candidate is refuted only if every live run contradicts the
+ * replay, and the teammate values each read join the ones its proof tries;
+ * past the cap, or on a run read no further, nothing is proved.
  */
 function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
   const top = guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, opts);
@@ -1259,6 +1261,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   const unproved = why => ({ ...top, contradicted: false, why, otherLooked: new Map() });
   const actOf = r => (r.kind === 'choice' ? r.actRawChoice : r.actRawLine);
   let runs = 0;
+  // What the teammates' handlers were asked on every live run: a proof over
+  // their values tries each value one of them reads.
+  const looked = new Map([...top.otherLooked].map(([pid, names]) => [pid, new Set(names)]));
   const stack = [{ forced: new Map(opts.forceDice || []), res: top, fromSeq: 0 }];
   while (stack.length) {
     const { forced, res, fromSeq } = stack.pop();
@@ -1273,16 +1278,22 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         if (opts.within && !opts.within()) return unproved('pre-dice budget');
         const fd = new Map([...forced, [seq, v]]);
         const alt = guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: fd, preForced: true });
-        // The replay shows otherwise before the candidate acted.
-        if (alt.firstDiv < alt.actVisMin) continue;
+        if (alt.preDiv === 'proved') continue;
+        // Shown otherwise before the act, but a later die's outcome could
+        // bring the replay's line back: those outcomes are tried.
+        if (alt.preDiv === 'die') { stack.push({ forced: fd, res: alt, fromSeq: seq + 1 }); continue; }
         if (!alt.contradicted) return unproved(`pre-dice-alt (${diePurpose(d)}@${d.mark.at}=${v}: ${alt.why})`);
         if (top.ours && !alt.ours) return unproved(`pre-dice-alt not the candidate's line (${diePurpose(d)}@${d.mark.at}=${v})`);
+        for (const [pid, names] of alt.otherLooked) {
+          if (!looked.has(pid)) looked.set(pid, new Set());
+          for (const name of names) looked.get(pid).add(name);
+        }
         stack.push({ forced: fd, res: alt, fromSeq: seq + 1 });
       }
     }
   }
   if (runs) count('closed pre-act dice runs', runs);
-  return top;
+  return { ...top, otherLooked: looked };
 }
 
 function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
@@ -1331,7 +1342,11 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   const otherEvents = [];
   const ourLines = [];
   let curBattle = null;
+  // Every name Showdown asked the holder's handlers for, its own field's
+  // reads included.
+  const targetLooked = new Set();
   const addOtherLooked = (pid, name) => {
+    if (pid === targetPid) targetLooked.add(name);
     if (pid === targetPid && ((isAbility && name.startsWith('#ability:')) || (!isAbility && name.startsWith('#item:')))) return;
     otherEvents.push([curBattle?.log?.length ?? 0, pid, name, ourDepth > 0]);
   };
@@ -1366,8 +1381,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   let hpInjected = false;
 
   const cmdRawStart = [];
+  let applyForced = null;
   let checkedVis = 0;
-  let ruledOut = false;
+  let stoppedAt = -1;
   try {
     for (let ci = 0; ci < patchedInput.length; ci++) {
       const line = patchedInput[ci];
@@ -1380,24 +1396,29 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         hpInjected = true;
       }
       stream._write(line);
+      // A pin the input log sets later must not replace a forced die.
+      applyForced?.();
       if (line.startsWith('>start') && stream.battle) {
         const battle = stream.battle;
         curBattle = battle;
         dice = traceDice(battle);
-        const origRandom = battle.prng.random;
-        let drawSeq = 0;
-        battle.prng.random = function (from, to) {
-          const seq = drawSeq++;
+        // The one interceptor traces every draw, across a `>reseed`, which
+        // replaces the generator: a die is forced through its pins, by the
+        // draw's ordinal, and read back off its trace.
+        const rngState = battle.__rng;
+        const pushDie = dice.push;
+        dice.push = function (...rows) {
           if (ourDepth > 0) xDrewRng = true;
-          if (forceDice && forceDice.has(seq)) {
-            const v = forceDice.get(seq);
-            // Keep PRNG trace aligned
-            origRandom.call(this, from, to);
-            if (dice.length) dice[dice.length - 1].value = v;
-            return v;
-          }
-          return origRandom.call(this, from, to);
+          return pushDie.apply(this, rows);
         };
+        if (forceDice) {
+          const firstOrd = rngState.draws - dice.length;
+          applyForced = () => {
+            if (!rngState.pins) rngState.pins = new Map();
+            for (const [k, v] of forceDice) if (k >= dice.length) rngState.pins.set(firstOrd + k, v);
+          };
+          applyForced();
+        }
         if (hpInject?.afterHpLine) {
           const origAdd = battle.add;
           battle.add = function (...args) {
@@ -1636,13 +1657,14 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         break;
       }
       // A run with forced dice that shows otherwise before the candidate
-      // acted is one the replay rules out: it is read no further.
+      // acted is read no further: whether the replay rules it out is read
+      // off that line below.
       if (opts.preForced && !acted && lockAt === Infinity && stream.battle) {
         const vis = visibleLinesOf(stream.battle.log, channel);
         for (; checkedVis < vis.length; checkedVis++) {
-          if (vis[checkedVis] !== base.visLines[checkedVis]) { ruledOut = true; break; }
+          if (vis[checkedVis] !== base.visLines[checkedVis]) { stoppedAt = checkedVis; break; }
         }
-        if (ruledOut) break;
+        if (stoppedAt >= 0) break;
       }
     }
     rawLog = [...(stream.battle?.log || [])];
@@ -1652,7 +1674,37 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     try { stream.destroy?.(); } catch {}
   }
 
-  if (ruledOut) return { contradicted: false, why: 'pre-dice-ruled-out', firstDiv: 0, actVisMin: Infinity };
+  // A forced die the run never drew at its value is no outcome tried.
+  if (forceDice && [...forceDice].some(([k, v]) => k >= dice.length || dice[k].value !== v)) {
+    return { contradicted: false, why: 'forced-die-unapplied', otherLooked: new Map(), diceTrace: dice, actRawLine: 0, actRawChoice: 0 };
+  }
+  // Whether a forced run's line `k`, shown before the candidate acted, is one
+  // the replay rules out: 'proved' only when nothing else could show the
+  // replay's line there - not an HP figure, an order, a hidden stat read that
+  // turn, or a die drawn after the forced ones ('die': its outcomes are tried
+  // in turn) - and 'explainable' otherwise.
+  const preDivergence = (vis, k) => {
+    const expected = base.visLines[k];
+    const actual = vis[k];
+    let divRaw = rawLog.length;
+    for (let r = 1; r <= rawLog.length; r++) {
+      if (visibleLinesOf(rawLog.slice(0, r), channel).length > k) { divRaw = r; break; }
+    }
+    const preDiv = { contradicted: false, firstDiv: k, diceTrace: dice, actRawLine: divRaw, actRawChoice: divRaw, otherLooked: new Map() };
+    if (expected === undefined || actual === undefined) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-truncated' };
+    if (sameButHp(expected, actual) || amountOnly(expected, actual)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-hp' };
+    const turnIdx = base.lineTurn[Math.min(k, base.lineTurn.length - 1)] ?? 0;
+    if (isClosedOrderSwap(expected, actual, base.wantTurns[turnIdx] || [])) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-order' };
+    let turnAt = 0;
+    for (let r = Math.min(divRaw, rawLog.length) - 1; r >= 0; r--) if (rawLog[r].startsWith('|turn|')) { turnAt = r; break; }
+    if (hiddenStatReads.some(([at, , stat]) => at < divRaw && at >= turnAt && stat !== 'spe')) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-stat' };
+    const lastForced = Math.max(...forceDice.keys());
+    const later = dice.filter((d, j) => j > lastForced && d.mark.at < divRaw).map(dieOthers);
+    if (later.some(o => o === null)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-fraction' };
+    if (later.some(o => o.length)) return { ...preDiv, preDiv: 'die', why: 'pre-dice-later-die' };
+    return { ...preDiv, preDiv: 'proved', why: 'pre-dice-ruled-out' };
+  };
+  if (stoppedAt >= 0) return preDivergence(visibleLinesOf(rawLog, channel), stoppedAt);
   const candVis = visibleLinesOf(rawLog, channel);
   let divIdx = 0;
   while (divIdx < base.visLines.length && divIdx < candVis.length && base.visLines[divIdx] === candVis[divIdx]) divIdx++;
@@ -1668,14 +1720,18 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // Where the candidate first acted, for the sweep of the dice before it:
   // on the line path its act, on the choice path its act or lock.
   const actRawLine = actedAt;
-  const actRawChoice = actUnplaced ? 0 : choiceActAt === Infinity ? 0 : choiceActAt;
+  // A lock is an act: the dice before it are swept as the ones before an act,
+  // the ones after it as the ones after, on one boundary.
+  const actRawChoice = choiceActAt === Infinity ? 0 : choiceActAt;
   // With no act or lock seen, every line the run shows otherwise came before it.
-  const actSeenAt = actUnplaced ? Infinity : choiceActAt;
   const actVisMin = !opts.preForced ? 0
-    : actSeenAt === Infinity ? (logChanged ? Infinity : 0) : visibleLinesOf(rawLog.slice(0, actSeenAt), channel).length;
+    : choiceActAt === Infinity ? Infinity : visibleLinesOf(rawLog.slice(0, choiceActAt), channel).length;
+  // A forced run that shows otherwise before the candidate acted: a run cut
+  // short with every line it shows the replay's is read on as any other.
+  if (opts.preForced && divIdx < actVisMin && !prefixMatches) return preDivergence(candVis, divIdx);
   const baseInfo = {
     acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx,
-    diceTrace: dice, actRawLine, actRawChoice, firstDiv: divIdx, actVisMin,
+    diceTrace: dice, actRawLine, actRawChoice, firstDiv: divIdx, actVisMin, targetLooked,
   };
 
   const sameDiePurpose = (a, b) => {
@@ -2074,21 +2130,40 @@ function refuteClosedEquipment({
       || [...r.xReadHp].some(wasDamaged);
     const withinBudget = () => Date.now() < deadline && (eventsNow() - startEv) < eventCap && (eventsNow() - slotEvStart) < slotCap;
 
+    // The rebuild's own value under each of the holder's abilities, a run
+    // each: what its handlers were asked for there, when it reached the end.
+    const holderAbilities = field === 'item'
+      ? [...new Map((survivingAbilities.get(pid) || [bestSets[s][i].ability || '']).map(v => [toID(v), v])).values()]
+      : [null];
+    const baseRuns = new Map();
+    const baseRun = abil => {
+      const key = abil === null ? '' : toID(abil);
+      if (!baseRuns.has(key)) {
+        const own = abil !== null && toID(abil) !== toID(bestSets[s][i].ability || '') ? [[s, i, { ability: abil }]] : [];
+        baseRuns.set(key, withinBudget() ? guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, baseVal, own) : null);
+      }
+      return baseRuns.get(key);
+    };
+    // A value no handler of which Showdown asked for does nothing: under the
+    // rebuild's ability, by the base replay; under another, by that
+    // ability's own run, which must reach the replay's end.
+    const unasked = val => !effectMatchesLooked(dex, field, val, looked) && holderAbilities.every(abil => {
+      if (abil === null || toID(abil) === toID(bestSets[s][i].ability || '')) return true;
+      const rb = baseRun(abil);
+      return Boolean(rb) && !rb.contradicted && rb.divIdx >= base.visLines.length
+        && !effectMatchesLooked(dex, field, val, rb.targetLooked);
+    });
+
     // Whether the rebuild's own value did anything: one that did nothing
     // plays as every other value that does nothing.
     if (baseVal) {
-      if (!effectMatchesLooked(dex, field, baseVal, looked)) {
+      if (unasked(baseVal)) {
         inertSet.add(toID(baseVal));
       } else if (withinBudget()) {
         // Quiet to the replay's end under each of the holder's abilities.
-        const abilities = field === 'item'
-          ? [...new Map((survivingAbilities.get(pid) || [bestSets[s][i].ability || '']).map(v => [toID(v), v])).values()]
-          : [null];
-        const quiet = abilities.every(abil => {
-          if (!withinBudget()) return false;
-          const own = abil !== null && toID(abil) !== toID(bestSets[s][i].ability || '') ? [[s, i, { ability: abil }]] : [];
-          const rb = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, baseVal, own);
-          return !valBears(rb) && rb.divIdx >= base.visLines.length;
+        const quiet = holderAbilities.every(abil => {
+          const rb = baseRun(abil);
+          return Boolean(rb) && !valBears(rb) && rb.divIdx >= base.visLines.length;
         });
         if (quiet) inertSet.add(toID(baseVal));
       }
@@ -2097,7 +2172,7 @@ function refuteClosedEquipment({
     const kept = [];
     for (const val of curList) {
       if (toID(val) === toID(baseVal)) { kept.push(val); continue; }
-      if (val && !effectMatchesLooked(dex, field, val, looked)) {
+      if (val && unasked(val)) {
         inertSet.add(toID(val));
         kept.push(val);
         debug(pid, field, val, 'never looked at');
