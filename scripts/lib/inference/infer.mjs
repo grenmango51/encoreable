@@ -2692,8 +2692,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // lock refused a move of the last rebuild) but that acted on that order
     // is ranked with the promising changes, not left to the fallback, after
     // those that acted on it and whose probes could judge them (Tatsugiri's
-    // Choice Scarf after Regidrago's).
-    const ordersOn = pr => orderStop && pr.orderActed && reshapes(pr);
+    // Choice Scarf after Regidrago's). Only a change on one of the two
+    // Pokemon the stopping lines name: one on a third (Regieleki's Choice
+    // Scarf, when Basculegion moved after Arcanine) moves neither.
+    const named = (s, i) => [baseReach.expected, baseReach.actual].some((line) => {
+      const who = String(line || '').split('|')[2];
+      return identSide(who) === `p${s + 1}` && identName(who) === (bestSets[s][i].name || bestSets[s][i].species);
+    });
+    const ordersOn = (pr, s, i) => orderStop && pr.orderActed && reshapes(pr) && named(s, i);
     const ranked = pr => ({
       reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr), gains: reachedFurther(pr.hpReach, baseHp), speedly: orderStop && pr.orderActed,
     });
@@ -2724,7 +2730,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (toID(a) === toID(bestSets[s][i].ability)) continue;
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { ability: a }, Boolean(usage));
         if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
-        if (promising(pr) || ordersOn(pr)) {
+        if (promising(pr) || ordersOn(pr, s, i)) {
           actA.push(a);
           candidates.push({ ...ranked(pr), unjudged: !promising(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
         } else if (reshapes(pr)) {
@@ -2771,7 +2777,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item }, Boolean(usage));
         const weight = share(bestSets[s][i], 'item', item);
         if (!pr.acted && !pr.impossible && bestSets[s][i].item && (!inert || weight > inert.weight)) inert = { item, weight };
-        if (promising(pr) || ordersOn(pr)) {
+        if (promising(pr) || ordersOn(pr, s, i)) {
           const same = `${pr.actedOn}\n${pr.log}`;
           if (!alike.has(same)) alike.set(same, []);
           alike.get(same).push({ item, weight, ...ranked(pr), unjudged: !promising(pr) });
