@@ -3240,7 +3240,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
         }));
-        count(`closed 2B class prefix reads, ${pre.empty ? 'emptied' : pre.focusKn && spreadsLeft(pre.focusKn) < entry.beforeSp ? 'narrower' : 'as wide'} events`, eventsNow() - preEv);
+        const preOutcome = pre.empty ? 'emptied' : pre.focusKn && spreadsLeft(pre.focusKn) < entry.beforeSp ? 'narrower' : 'as wide';
+        count(`closed 2B class prefix reads, ${preOutcome} events`, eventsNow() - preEv);
+        if (entry.wideSeen) {
+          count(`closed 2B class prefix reads after one as wide, ${preOutcome}`);
+          count(`closed 2B class prefix reads after one as wide, ${preOutcome} events`, eventsNow() - preEv);
+        }
+        if (preOutcome === 'as wide') entry.wideSeen = true;
         entry.events += eventsNow() - preEv;
         if (pre.empty && withinStage2()) {
           count('closed equipment class refuted by prefix evidence');
@@ -3318,7 +3324,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         joints: false,
       }));
       const subKn = subRes.knowledge?.get(pid);
-      count(`closed 2B class rebuilds, ${subKn && isEmptiedKn(subKn) ? 'emptied' : subRes.complete ? 'complete' : 'stopped'} events`, eventsNow() - rbEv);
+      const rbOutcome = subKn && isEmptiedKn(subKn) ? 'emptied' : subRes.complete ? 'complete' : 'stopped';
+      count(`closed 2B class rebuilds, ${rbOutcome}`);
+      count(`closed 2B class rebuilds, ${rbOutcome} events`, eventsNow() - rbEv);
       entry.events += eventsNow() - rbEv;
       const subCapped = subRes.limits?.includes('deadline') || subRes.limits?.includes('eventCap');
       if (subKn && isEmptiedKn(subKn) && !subCapped) {
