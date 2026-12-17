@@ -2460,6 +2460,14 @@ async function settleClosedFocus({
 
 // Every closed Stage 2 budget, times this.
 const STAGE2_SCALE = 1;
+// Stage 2's budgets grow with the question: the events of the inference whose
+// rebuild it reads, times this, whatever the climb spent finding that rebuild.
+const STAGE2_QUESTION = 2;
+const stage2Question = (best) => {
+  const events = Math.max(1, STAGE2_QUESTION * (best?.work?.events || 0));
+  count('closed stage 2 question events', events);
+  return events;
+};
 // A Stage 2B read: one evidence pass, its hits read over the natures left
 // open, none read again a nature at a time. Reading each class so leaves
 // more narrowed for the events than reading fewer classes to the end.
@@ -2526,7 +2534,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const setsSig = candSets => fielded.map(({ s, i }) => `${s}:${i}:${toID(candSets[s][i].ability)}:${toID(candSets[s][i].item)}`).join('|');
   const cache = new Map();
   const runHypothesis = async (candSets, extra = {}) => {
-    const sig = `${setsSig(candSets)}${extra.noRestarts === false ? '|full' : ''}`;
+    const sig = `${setsSig(candSets)}${extra.noRestarts === false ? '|full' : extra.final ? '|final' : ''}`;
     // Unused slots cannot change the playback but can violate Item Clause.
     const key = player && candSets.some(team => itemClauseProblems(formatid, team)?.length) ? `${sig}|item-clause` : sig;
     if (cache.has(key)) return cache.get(key);
@@ -2538,6 +2546,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       hypotheses: false,
       parallel: null,
       noRestarts: extra.noRestarts ?? true,
+      // A guess's final reading is kept only where it rebuilt the log, or is
+      // the one the climb ends on (`final`): a restart joins its reading in.
+      finalIfRebuilt: extra.noRestarts !== false && !extra.final,
       spend: freshSpend,
       hidden: hiddenOf(candSets),
       joints: false,
@@ -2550,6 +2561,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       ruled.get(`${out.side}:${out.index}`)?.add(toID(out.ability));
       res.ruledOutAbility = out;
     }
+    if (extra.noRestarts !== false && !extra.final && !res.built.report.complete) res.finalSkipped = true;
     const diff = res.built.report.diffs[0];
     if (player) options.onProgress?.(`closed equipment result: ${res.complete ? 'rebuilt' : `turn ${diff?.turn ?? '?'} at line ${diff?.index ?? '?'} (${res.stop})`}`);
     cache.set(key, res);
@@ -2952,6 +2964,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const full = await runHypothesis(bestSets, { noRestarts: false });
     if (furtherReach(full, best)) best = full;
   }
+  // The guess the climb ends on without a rebuild is read once more with its
+  // final reading, which the climb spared every guess that did not rebuild.
+  if (best.finalSkipped) {
+    best = await runHypothesis(bestSets, { final: true });
+  }
 
   // The rebuild's evidence was read under the in-cut items and abilities
   // (`hiddenOf`). A Pokemon that took the field could
@@ -2980,7 +2997,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const partial = !exhausted && !best.complete && best.built?.inputLog && player
       && !fielded.some(({ s, i }) => couldDisguise(dex, bestSets[s][i]));
     if (partial && Date.now() < deadline) {
-      const priorEvents = Math.max(1, eventsNow() - (options._closedMeterStart || 0));
+      const priorEvents = stage2Question(best);
       const survivingItems = new Map();
       const survivingAbilities = new Map();
       for (const [s, team] of bestSets.entries()) {
@@ -3011,7 +3028,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   } else {
     // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
     const stageStartEvents = eventsNow();
-    const priorEvents = Math.max(1, stageStartEvents - (options._closedMeterStart || 0));
+    const priorEvents = stage2Question(best);
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts where Stage 2A's work ends: a refutation that
@@ -3631,6 +3648,10 @@ async function inferOnce({
   // narrow holds under those sets alone.
   hidden = null,
   focusId = null,
+  // Read the final reading only if the rounds rebuilt the log: a caller that
+  // keeps nothing but where a rebuild that did not stopped (the closed
+  // climb's guesses) spares the pass.
+  finalIfRebuilt = false,
 }) {
   if (pin) sets = setsWithPinnedItem(sets, formatid, pin);
   // Restarts and alternate readings return their evidence to this caller.
@@ -3719,7 +3740,7 @@ async function inferOnce({
     }
   }
   if (hypotheses && sets.some((team, s) => !known?.[s] && team.some(set => set?.boxes))) {
-    return inferClosed({ ...options, _closedMeterStart: eventsNow() }, { absorb, work, warnings, lost, limits, blank });
+    return inferClosed(options, { absorb, work, warnings, lost, limits, blank });
   }
   const evidencePass = options => readEvidence({ ...options, disguiseCandidates });
   const sameGuess = (a, b) => sameSpread(a, b)
@@ -6596,7 +6617,7 @@ async function inferOnce({
   watched = final;
   wantJoints = joints === true || joints === 'final';
   const finalCache = new Map();
-  const skipFinal = Boolean(focusId && !built.report.complete && overBudget());
+  const skipFinal = !built.report.complete && (finalIfRebuilt || Boolean(focusId && overBudget()));
   const result = skipFinal
     ? { events: [], orders: [], checks: [], cutoff: null, seen: new Set(), passes: 0, joints: [], afterFirst: null }
     : await settle(built.inputLog, final, finalCache, !focusId, false, [], Infinity, 'final');

@@ -173,8 +173,9 @@ settle after Stage 2A refutes something, and a class read again, read the same w
 Clause), so its Speed orders do not union their speeds over it. A class read before a teammate's
 item was ruled out is read again on the narrower lists. Each class keeps its own knowledge and
 orders, clamped to the knowledge before the split. Both stages' budgets grow with the question,
-up to half the events spent before them: Stage 2A a base replay per value to try, each slot its
-share; Stage 2B the classes to read at their average cost so far.
+up to the events of the inference whose rebuild they read, whatever the climb spent finding it:
+Stage 2A a base replay per value to try, each slot its share; Stage 2B the classes to read at their
+average cost so far.
 
 Evidence also reads, through the simulator: switch-in stat comparisons, end-of-turn heals that do
 nothing at full HP, a pinch berry's confusion (which settles the nature, unless hidden equipment on
