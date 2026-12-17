@@ -2460,6 +2460,14 @@ async function settleClosedFocus({
 
 // Every closed Stage 2 budget, times this.
 const STAGE2_SCALE = 1;
+// Stage 2's budgets grow with the question: the events of the inference whose
+// rebuild it reads, times this, whatever the climb spent finding that rebuild.
+const STAGE2_QUESTION = 2;
+const stage2Question = (best) => {
+  const events = Math.max(1, STAGE2_QUESTION * (best?.work?.events || 0));
+  count('closed stage 2 question events', events);
+  return events;
+};
 // A Stage 2B read: one evidence pass, its hits read over the natures left
 // open, none read again a nature at a time. Reading each class so leaves
 // more narrowed for the events than reading fewer classes to the end.
@@ -2980,7 +2988,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const partial = !exhausted && !best.complete && best.built?.inputLog && player
       && !fielded.some(({ s, i }) => couldDisguise(dex, bestSets[s][i]));
     if (partial && Date.now() < deadline) {
-      const priorEvents = Math.max(1, eventsNow() - (options._closedMeterStart || 0));
+      const priorEvents = stage2Question(best);
       const survivingItems = new Map();
       const survivingAbilities = new Map();
       for (const [s, team] of bestSets.entries()) {
@@ -3011,7 +3019,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   } else {
     // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
     const stageStartEvents = eventsNow();
-    const priorEvents = Math.max(1, stageStartEvents - (options._closedMeterStart || 0));
+    const priorEvents = stage2Question(best);
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts where Stage 2A's work ends: a refutation that
@@ -3719,7 +3727,7 @@ async function inferOnce({
     }
   }
   if (hypotheses && sets.some((team, s) => !known?.[s] && team.some(set => set?.boxes))) {
-    return inferClosed({ ...options, _closedMeterStart: eventsNow() }, { absorb, work, warnings, lost, limits, blank });
+    return inferClosed(options, { absorb, work, warnings, lost, limits, blank });
   }
   const evidencePass = options => readEvidence({ ...options, disguiseCandidates });
   const sameGuess = (a, b) => sameSpread(a, b)
