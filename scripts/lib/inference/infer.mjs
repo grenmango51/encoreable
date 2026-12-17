@@ -2465,7 +2465,7 @@ const STAGE2_SCALE = 1;
 const STAGE2_QUESTION = 2;
 const stage2Question = (best) => {
   const events = Math.max(1, STAGE2_QUESTION * (best?.work?.events || 0));
-  count('closed stage 2 question events', events);
+  count('closed stage 2 budget basis', events);
   return events;
 };
 // A Stage 2B read: one evidence pass, its hits read over the natures left
