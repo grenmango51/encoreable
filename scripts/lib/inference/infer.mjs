@@ -37,7 +37,7 @@ import {
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
-import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatGuesses, orderedNatures, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
+import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
 import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
@@ -886,7 +886,7 @@ function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
     const set = teams[s][i];
     if (set.boxes?.[field] !== 'assumed') return [set[field] || ''];
     const legal = field === 'item' ? availableItems(teams[s], s, i)
-      : shownAbilities(dex, set.species);
+      : expandedFormat(formatid) ? formatAbilities(validator, set) : shownAbilities(dex, set.species);
     return legal.filter(value => withinUsageCut(usage, dex, sets[s][i], field, value));
   };
 }

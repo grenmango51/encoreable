@@ -81,6 +81,14 @@ export function formesShownAs(dex, name) {
 export const shownAbilities = (dex, name) => [...new Set(formesShownAs(dex, name)
   .flatMap(sp => Object.values(sp.abilities || {}).filter(Boolean)))];
 
+// Ask only about the ability itself. Checking the guessed item or moves at
+// the same time could exclude a legal ability on a different completion.
+export function formatAbilities(validator, set) {
+  const { dex } = validator;
+  return shownAbilities(dex, set.species).filter(ability =>
+    !validator.checkAbility({ ...set, ability }, dex.abilities.get(ability), {}));
+}
+
 export function closedUsageShares(snapshot, dex, set, field) {
   const bySpecies = field === 'item' ? snapshot?.items : snapshot?.abilities;
   return bySpecies?.[broughtSpecies(dex, set.species)];

@@ -16,7 +16,10 @@ The primary target is `[Gen 9 Champions] VGC 2026 Reg M-D`, doubles: `gen9champi
 `gen9championsvgc2026regmdbo3`, from 2 December 2026. Reg M-C games (`gen9championsvgc2026regmc`)
 stay in the recordings and the corpus; those played before that day ran on the numbers the
 December balance patch changed, which no Showdown mod keeps. Replay analysis also targets Champions BSS Reg M-D
-(`gen9championsbssregmd`) and Champions OU (`gen9championsou`). The replay entry points are in `scripts/lib/formats.mjs`.
+(`gen9championsbssregmd`), Champions OU (`gen9championsou`) and Champions Doubles OU
+(`gen9championsdoublesou`). The replay entry points and the order of starting guesses are in
+`scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
+Champions VGC doubles guesses under the Doubles OU validator.
 Random battles and Gen 9 VGC are out of scope.
 
 ## Every session

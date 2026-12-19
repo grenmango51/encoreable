@@ -10,6 +10,7 @@ export const VGC = /^gen9championsvgc2026regm[a-d](?:bo3)?$/;
 export const REPLAY_FORMATS = {
   gen9championsbssregmd: ['gen9championsbssregmd', 'gen9championsbssregmc'],
   gen9championsou: ['gen9championsou'],
+  gen9championsdoublesou: ['gen9championsdoublesou', 'gen9championsvgc2026regmcbo3'],
 };
 
 export const expandedFormat = id => Object.hasOwn(REPLAY_FORMATS, id);

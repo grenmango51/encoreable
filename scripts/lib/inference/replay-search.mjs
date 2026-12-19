@@ -10,7 +10,7 @@ import { hpRank, reconstruct, splitTurns } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { checkedTeam } from '../replay-teams.mjs';
-import { broughtSpecies, formatGuesses, shownAbilities, usualSpreads } from './usage.mjs';
+import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import { BUDGET, SPAN, STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -213,7 +213,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
       old.checkItem({ ...set, item: item.name }, old.dex.items.get(item.id), {})).map(it => it.name) : [];
     const items = set.boxes?.item === 'assumed'
       ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))] : [];
-    const abilities = set.boxes?.ability === 'assumed' ? shownAbilities(dex, set.species) : [];
+    const abilities = set.boxes?.ability === 'assumed' ? formatAbilities(current, set) : [];
     const guesses = spreads.map(({ evs, nature }) => ({ evs: fullEvs(evs), nature: set.nature || nature || 'Serious' }));
     // Rank further items by what the simulator asked about near the
     // mismatch. An untried item is still in the evidence domain.

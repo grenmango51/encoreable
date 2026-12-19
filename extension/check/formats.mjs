@@ -112,8 +112,9 @@ export async function run({ root, dist, headful }) {
     await page.send('Page.navigate', { url: 'https://play.pokemonshowdown.com/' });
     await page.waitFor('window.app && window.encoreable && app.__encoreableHooked', 45000);
     await declineConsent(page);
-    for (const { id, turn, active } of examples) {
-      if (process.env.ENCOREABLE_EXAMPLE && !id.startsWith(process.env.ENCOREABLE_EXAMPLE)) continue;
+    const selected = examples.filter(({ id }) => !process.env.ENCOREABLE_EXAMPLE || id.startsWith(process.env.ENCOREABLE_EXAMPLE));
+    assert(selected.length, 'no replay matched ENCOREABLE_EXAMPLE');
+    for (const { id, turn, active } of selected) {
       const { log } = JSON.parse(fs.readFileSync(path.join(root, 'recordings/showdown/others-closed', id + '.json')));
       console.log('  rebuilding ' + id);
       const built = await page.evaluate(`(async () => {

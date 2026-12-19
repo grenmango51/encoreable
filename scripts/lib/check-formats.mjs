@@ -8,7 +8,7 @@ import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
-import { closedPlayerView, closedUsageFor, formatGuesses } from './inference/usage.mjs';
+import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses } from './inference/usage.mjs';
 import { alignedTeam, loadSource, setsFromLog, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam } from './replay-teams.mjs';
 import { reconstruct, verifiedReplay } from './reconstruct.mjs';
@@ -34,6 +34,13 @@ assert.equal(ou.ruleTable.evLimit, 66);
 assert.equal(ou.ruleTable.adjustLevel, 50);
 assert(!closedUsageFor(ou.format.id, '2026-12-19'));
 assert.equal(formatGuesses(ou.format.id, '2026-12-19')?.format, ou.format.id);
+
+const doubles = TeamValidator.get('gen9championsdoublesou');
+assert.equal(doubles.format.gameType, 'doubles');
+assert.equal(doubles.ruleTable.pickedTeamSize, null);
+assert.equal(doubles.ruleTable.minTeamSize, 6);
+assert(!closedUsageFor(doubles.format.id, '2026-12-19'));
+assert.deepEqual(formatAbilities(doubles, { species: 'Garchomp' }), ['Rough Skin']);
 
 const bss = loadSource('recordings/showdown/others-closed/gen9championsbssregmd-2731460388.json');
 assert.equal(replayFormatId(bss.replayId), bss.formatid);

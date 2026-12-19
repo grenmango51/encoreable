@@ -1,7 +1,7 @@
 /** Concrete sets for a branch. Guessing and proving are separate: validate
  * each guess in the battle's own format and keep the log's unknowns marked. */
 import { createRequire } from 'module';
-import { broughtSpecies, formatGuesses, shownAbilities } from './inference/usage.mjs';
+import { broughtSpecies, formatAbilities, formatGuesses } from './inference/usage.mjs';
 
 const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -50,10 +50,10 @@ export function guessTeam(formatid, sets, date) {
     const filler = new Set((boxes.standIns || []).map(toID));
     const moves = set.moves.filter(m => !filler.has(toID(m)));
     const couldHold = item => !clause || !clause.call(validator, [...held, { ...set, item }], validator.format, {})?.length;
+    const allowed = formatAbilities(validator, set);
     const abilities = boxes.ability !== 'assumed' ? [set.ability] : unique([
-      ...(prior?.abilities || []).filter(id => shownAbilities(dex, species.name).some(a => toID(a) === id)), set.ability,
-      ...shownAbilities(dex, species.name),
-    ]);
+      ...(prior?.abilities || []), set.ability, ...allowed,
+    ]).filter(id => allowed.some(a => toID(a) === toID(id)));
     const items = boxes.item !== 'assumed' ? [set.item] : unique([
       ...(boxes.assumedItems || []), ...(prior?.items || []), set.item, '',
     ]).filter(couldHold);
