@@ -1863,6 +1863,18 @@ async function checkClosedStage2(dex, formatid) {
     const msCls = rEq.classes.find(c => c.items.some(x => toID(x) === 'miracleseed'));
     assert(msCls && containsSpread(msCls.knowledge, p2[0].evs, p2[0].nature));
   }
+  // The guessed ability reads source HP. The actual one need not. Across
+  // all possible natures, an inert item cannot produce this damage.
+  {
+    const { teams, turns, formatid } = falseFixtures.closed.find(f => f.id === 'closed-incut-correlated-equipment');
+    const { inf } = await playClosed(teams, turns, formatid);
+    const real = teams[1][0];
+    const eq = inf.equipment.get('p2:0');
+    assert(inf.complete);
+    assert(!eq.items.some(item => toID(item) === 'assaultvest'));
+    assert(eq.classes.some(c => c.items.includes(real.item) && c.abilities.includes(real.ability)
+      && containsSpread(c.knowledge, real.evs, real.nature)));
+  }
   console.log('PASS: closed Stage 2 refutes Choice/Intimidate/Flame Orb, propagates Item Clause, partitions items, and keeps Sitrus at 50/100g.');
 }
 
