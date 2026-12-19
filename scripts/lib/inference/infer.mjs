@@ -4241,19 +4241,20 @@ async function inferOnce({
   // and a bigger one is only spent on a guess the evidence has no quarrel with.
   // The last resort samples differently: the search's own uniform choices can
   // corner it where a different draw of them would not.
+  const lastProbes = openSheet ? Math.min(maxProbes, 224 * S) : maxProbes;
   const budgets = [
     { maxProbes: Math.min(maxProbes, (openSheet ? 24 : 150) * S), maxBacktracks: 0 },
-    { maxProbes: Math.min(maxProbes, (openSheet ? 128 : 600) * S), maxBacktracks: 2 * S },
-    { maxProbes, maxBacktracks: 6 * S },
-    { maxProbes, maxBacktracks: 6 * S, resample: 1 },
+    { maxProbes: Math.min(maxProbes, (openSheet ? 64 : 600) * S), maxBacktracks: 2 * S },
+    { maxProbes: lastProbes, maxBacktracks: 6 * S },
+    { maxProbes: lastProbes, maxBacktracks: 6 * S, resample: 1 },
   ];
   // A turn's hidden choice number must have the same meaning on every
   // round. Limit how many we walk independently of the decoding radix.
   const searchAt = (budget) => {
     if (!openSheet) return searchLimits;
     if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 12 * S, maxDieBacktracks: 0 };
-    if (budget === budgets[1]) return { ...searchLimits, variantBudget: 48 * S, maxDieBacktracks: S };
-    return searchLimits;
+    if (budget === budgets[1]) return { ...searchLimits, variantBudget: 36 * S, maxDieBacktracks: S, redrawBudget: 32 * S };
+    return { ...searchLimits, variantBudget: 96 * S, redrawBudget: 128 * S };
   };
 
   // What the fallback found: each line no evidence hook reads, and each stat
@@ -5997,7 +5998,8 @@ async function inferOnce({
       // picker or fallback spends a round changing spreads to fit it.
       if (diff && sameButHp(diff.expected, diff.actual) && (!reached || past(reachOf(first), reached))) return first;
       if (!first.report.limits.some(l => ['probes', 'variants', 'dieBacktracks', 'redrawProbes'].includes(l))) return first;
-      const tried = await rebuildWith({ ...budget, maxProbes: Math.min(maxProbes, (lvl ? 600 : 150) * S) }, searchLimits);
+      const tried = await rebuildWith({ ...budget, maxProbes: Math.min(maxProbes, (lvl ? 192 : 96) * S) },
+        { ...searchLimits, redrawBudget: (lvl ? 96 : 32) * S });
       count('rounds retried for an unresolved choice or die');
       return past(reachOf(first), reachOf(tried)) ? first : tried;
     };

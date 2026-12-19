@@ -4233,7 +4233,8 @@ function exactHp(rawLog, who) {
  * later turn inherits, and it is the same uniform draw over the same consistent
  * set that the forward pass makes.
  */
-async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict = false, failing = null, tried = null, alternatives = []) {
+async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict = false, failing = null, tried = null, alternatives = [], spend = () => true) {
+  if (!spend(1)) return false;
   const run = await runTo(common, subs, t, t);
   if (scoreOf(run, t)[0] !== Infinity) return false;
   const was = who ? exactHp(run.rawLog, who) : null;
@@ -4246,7 +4247,7 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
   ask.ahead(draws.flatMap(draw => candidates(draw, run.steer).map(v => ({ ...subs, [draw.i]: v }))).slice(0, budget));
   for (const draw of draws) {
     for (const v of candidates(draw, run.steer)) {
-      if (probes >= budget) { common.limits.add('redrawProbes'); break; }
+      if (probes >= budget || !spend(1)) { common.limits.add('redrawProbes'); break; }
       const probe = await ask.get({ ...subs, [draw.i]: v });
       probes++;
       if (scoreOf(probe, t)[0] !== Infinity) continue;
@@ -4265,7 +4266,7 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
   // ones that bring the failing turn closer to the observation - or leave a
   // Substitute that fails on a later hit closer to holding or breaking there -
   // are the ones worth a backtrack.
-  if (!moving.length && failing !== null && failing > t && options.length) {
+  if (!moving.length && failing !== null && failing > t && options.length && spend(1)) {
     const beforeRun = await runTo(common, { ...subs, ...tried }, failing);
     const before = scoreOf(beforeRun, failing);
     const subLine = l => /^\|(-end|-activate)\|(p[1-4])[a-d]?: ([^|]+)\|(?:move: )?Substitute(\||$)/.exec(String(l || ''));
@@ -4280,6 +4281,7 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
     const wasSub = subKey ? run.subHps?.[subKey] : undefined;
     const subBetter = [];
     for (const option of options) {
+      if (!spend(failing - t + 1)) break;
       const afterRun = await runTo(common, { ...subs, ...tried, [option.i]: option.value }, failing);
       const after = scoreOf(afterRun, failing);
       if (after[0] > before[0] || (after[0] === before[0] && after[1] > before[1])) {
@@ -4302,10 +4304,11 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
     for (const alt of alternatives) {
       if (moving.length || probes >= budget) break;
       if (alt === keep) continue;
+      if (!spend(1)) break;
       common.variants[failing] = alt;
       const was = scoreOf(await runTo(common, subs, failing), failing);
       for (const option of options) {
-        if (probes >= budget) { common.limits.add('redrawProbes'); break; }
+        if (probes >= budget || !spend(failing - t + 1)) { common.limits.add('redrawProbes'); break; }
         probes++;
         const after = scoreOf(await runTo(common, { ...subs, [option.i]: option.value }, failing), failing);
         if (after[0] > was[0] || (after[0] === was[0] && after[1] > was[1])) moving.push(option);
@@ -4401,6 +4404,7 @@ async function reconstructOnce({
   maxProbes = 4000,
   maxVariants = MAX_VARIANTS,
   variantBudget = maxVariants,
+  redrawBudget = Infinity,
   maxBacktracks = 6,
   maxDieBacktracks = DIE_BACKTRACKS,
   exact = null,
@@ -4490,6 +4494,16 @@ async function reconstructOnce({
   // A backtrack to a die proved to bring the failing turn closer costs a few
   // probes, not a guess, so it has a budget of its own.
   let dieBacktracks = 0;
+  // Changing an earlier die can replay every turn between it and the
+  // failure, under every face and again under every invisible choice.
+  // Charge that distance across all the scans of this rebuild.
+  let redrawsLeft = redrawBudget;
+  const spendRedraw = cost => {
+    if (redrawsLeft >= cost) { redrawsLeft -= cost; return true; }
+    redrawsLeft = 0;
+    common.limits.add('redrawProbes');
+    return false;
+  };
   let forcedDraws = 0;
 
   // Every variant walked on a turn: up to `variantBudget`, and when unseen
@@ -5251,6 +5265,7 @@ async function reconstructOnce({
     const outcomes = [...new Map((variantsAt.get(t) || []).map(w => [JSON.stringify(w.score), w.variant])).values()].slice(0, MAX_OUTCOMES);
     let moved = false;
     while (back >= 0 && !moved) {
+      if (!redrawsLeft) { common.limits.add('redrawProbes'); break; }
       // The later turns keep the dice they settled while a die is judged, so
       // the failing turn gets as far as the line in question: an HP backtrack
       // settles them again afterwards, for the HP it moved, but judges a die
@@ -5260,8 +5275,8 @@ async function reconstructOnce({
       if (hpFigure) forget(back + 1);
       const redrawFrom = eventsNow();
       moved = hpFigure
-        ? await redrawTurn(back, common, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later)
-        : await redrawTurn(back, common, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes);
+        ? await redrawTurn(back, common, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later, [], spendRedraw)
+        : await redrawTurn(back, common, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes, spendRedraw);
       const kind = hpFigure ? 'redraw scans for HP' : 'redraw scans for other lines';
       count(kind);
       count(`${kind} events`, eventsNow() - redrawFrom);
