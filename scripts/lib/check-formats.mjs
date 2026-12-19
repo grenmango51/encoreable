@@ -218,6 +218,29 @@ assert(retried.built.report.complete, JSON.stringify(retried.built.report.diffs)
 assert.notEqual(toID(retried.sets[0][1].item), 'assaultvest');
 console.log('PASS: Gen 9 Doubles OU with two Pokémon per team, both second slots Terastallizing and explicit targets.');
 
+// Changing either lead in isolation still prints an extra announcement
+// at the very same position. Both hidden abilities have to change.
+{
+  const quiet = checkedTeam(svDoubles, [
+    { species: 'Indeedee-F', ability: 'Synchronize', gender: 'F' },
+    { species: 'Torkoal', ability: 'White Smoke', gender: 'M' },
+  ].map(set => ({ ...set, moves: ['Protect'], evs: { hp: 252 }, nature: 'Serious' })), 'p1');
+  const battle = new Battle({ formatid: svDoubles, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(quiet) }, p2: { name: 'B', team: pair } });
+  battle.makeChoices('team 12', 'team 12');
+  battle.makeChoices('move 1, move 1', 'move 1 +1, move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const loud = quiet.map((set, i) => Object.defineProperty({ ...set, ability: i ? 'Drought' : 'Psychic Surge' },
+    'boxes', { value: { ability: 'assumed' } }));
+  const trial = await searchReplay({
+    formatid: svDoubles, known: [false, true], observed, channel: 0,
+    sets: [loud, Teams.unpack(pair)], playerNames: ['A', 'B'], maxTrials: 6,
+  });
+  assert(trial.built.report.complete, JSON.stringify(trial.built.report.diffs));
+  assert(trial.sets[0].every((set, i) => set.ability !== loud[i].ability));
+}
+
 // Exact HP and the order of two known moves constrain EV/IV pairs.
 // The real investments must remain among them, including after saving.
 const runner = { name: 'Gholdengo', species: 'Gholdengo', ability: 'Good as Gold', item: 'Leftovers',

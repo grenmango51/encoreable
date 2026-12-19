@@ -496,7 +496,11 @@ export async function searchReplay(options) {
     // trying equipment that could also disturb the following request.
     const tryOrder = async base => {
       const d = base.built.report.diffs[0];
-      const lines = [d.expected, d.actual].map(line => String(line).split('|'));
+      const lines = [d.expected, d.actual].map(line => {
+        const parts = String(line).split('|');
+        if (!/^p[12][a-d]: /.test(parts[2])) parts[2] = tagsOf(String(line)).of;
+        return parts;
+      });
       const actions = lines.every(p => p[1] === 'move' || p[1] === 'cant');
       if (!actions && !(lines[0][1] === lines[1][1] && lines[0][1]?.startsWith('-'))) return false;
       if (!lines.every(p => /^p[12][a-d]: /.test(p[2])) || lines[0][2] === lines[1][2]) return false;
@@ -544,8 +548,40 @@ export async function searchReplay(options) {
       }
       return false;
     };
+    // Several lead effects may be absent from the log. Removing only
+    // the first can expose a different holder's announcement on exactly
+    // the same line. Follow that line while it names a new hidden slot.
+    let announcements = 0;
+    const tryAnnouncement = async (base, changed = new Set()) => {
+      const d = base.built.report.diffs[0];
+      const actual = d.actual || '';
+      const [, kind, who, name] = actual.split('|');
+      const tags = tagsOf(actual);
+      const ability = kind === '-ability' ? name : /^ability: (.+)$/.exec(tags.from)?.[1];
+      const item = ['-item', '-enditem'].includes(kind) ? name : /^item: (.+)$/.exec(tags.from)?.[1];
+      if (!ability && !item) return false;
+      const holder = ability && kind !== '-ability' ? tags.of || who : who;
+      const slot = slots.find(x => x.side === holder?.slice(0, 2) && x.name === holder.slice(5));
+      if (!slot || changed.has(slot)) return false;
+      const field = ability ? 'ability' : 'item';
+      const current = base.sets[slot.s][slot.i];
+      if (toID(current[field]) !== toID(ability || item)) return false;
+      for (const value of ability ? slot.abilities : ['', ...slot.items]) {
+        if (toID(value) === toID(current[field])) continue;
+        if (announcements >= 16 || done()) return false;
+        const trial = await test(replace(base.sets, slot, { [field]: value }), base);
+        if (!trial) continue;
+        announcements++;
+        if (better(trial.score, next.score)) { next = trial; return true; }
+        const other = trial.built.report.diffs[0];
+        if (other.turn === diff.turn && other.index === diff.index && other.actual !== actual &&
+            await tryAnnouncement(trial, new Set([...changed, slot]))) return true;
+      }
+      return false;
+    };
     experiments: {
       if (await tryOrder(best)) break experiments;
+      if (await tryAnnouncement(best)) break experiments;
       if (best.score[2] >= -2 && best.score[2] < 0) {
         const [, kind, who] = diff.expected.split('|');
         const slot = relevant.find(x => x.side === who.slice(0, 2) && x.name === who.slice(5));
