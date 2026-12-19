@@ -2234,8 +2234,54 @@ function couplesFocalFields({ outgoing, incoming, rules, through }) {
   return reads.size > 1;
 }
 
+const starCounters = ['keys', 'classes', 'flat', 'speed tests', 'profiles'];
+
+// Two sweeps can visit the same expensive star after an unrelated pair
+// changed. Remember only a completed star that cut nothing. A later
+// evidence pass can replace the damage rows and orders, so compare those
+// too, including the actual Speed tables through third parties.
+function sameStarEndpoint(kn, saved) {
+  const same = (a, b) => {
+    if (a === b) return true;
+    if (!b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  };
+  if (!saved || kn.spent !== saved.spent || kn.known !== saved.known || kn.nature !== saved.nature || !same(kn.keys, saved.keys)
+    || !FLAT.every(s => same(kn.dom[s], saved.dom[s]))) return false;
+  const a = kn.ties || {}, b = saved.ties || {};
+  if (Object.keys(a).length !== Object.keys(b).length || !Object.keys(a).every(s => same(a[s], b[s]))) return false;
+  const x = a[KEYED] || {}, y = b[KEYED] || {};
+  // Keyed tables are immutable. A tighter row gets a new index.
+  return Object.keys(x).length === Object.keys(y).length && Object.keys(x).every(s =>
+    y[s] && same(x[s].tables, y[s].tables) && same(x[s].at, y[s].at));
+}
+
+function sameStarLinks(links, previous) {
+  const sameRows = (a, b) => {
+    if (a.size !== b.size) return false;
+    for (const [k, row] of a) {
+      const old = b.get(k);
+      if (row === old) continue;
+      if (typeof row === 'number' || !old || row.length !== old.length) return false;
+      for (let i = 0; i < row.length; i++) if (row[i] !== old[i]) return false;
+    }
+    return true;
+  };
+  return links.length === previous.length && links.every((link, i) => {
+    const old = previous[i];
+    if (old === link) return true;
+    if (link.stat !== old.stat || link.crossRows || old.crossRows || !sameRows(link.byKey, old.byKey)
+      || link.minimumTotals?.length !== old.minimumTotals?.length || link.pairRows?.length !== old.pairRows?.length) return false;
+    if (link.minimumTotals?.some(([stat, rows], j) =>
+      stat !== old.minimumTotals[j][0] || !sameRows(rows, old.minimumTotals[j][1]))) return false;
+    return !link.pairRows?.some(({ a, b, byKey }, j) =>
+      a !== old.pairRows[j].a || b !== old.pairRows[j].b || !sameRows(byKey, old.pairRows[j].byKey));
+  });
+}
+
 /** Project each star of paired damage links and speed rules onto its endpoints. */
-function applyStars(neighbors, throughFor) {
+function applyStars(neighbors, throughFor, idle) {
   const work = {
     star: true, keys: MAX_STAR_KEYS, classes: MAX_STAR_CLASSES, flat: MAX_STAR_FLAT_WORK,
     'speed tests': MAX_STAR_SPEED_TESTS, profiles: MAX_STAR_PROFILES,
@@ -2258,7 +2304,29 @@ function applyStars(neighbors, throughFor) {
     count('joint stars tried');
     work.planes = MAX_STAR_PLANES;
     work.capped = null;
-    removed += applyStar(kn, coupling, work, proofs);
+    const key = 'star|' + coupling[0].from + '|' + coupling.map(arm => arm.to).join('|');
+    const saved = idle.get(key);
+    const speeds = coupling.map(arm => [arm.through ?? '', ...arm.rules.map(rule =>
+      `${+rule.forward}:${+!!rule.strict}:${rule.f}:${rule.s}`)].join(';')).join('|');
+    if (saved && speeds === saved.speeds && starCounters.every(k => work[k] >= saved.cost[k])
+      && sameStarEndpoint(kn, saved.endpoints.get(coupling[0].from))
+      && coupling.every((arm, i) => sameStarEndpoint(arm.partner, saved.endpoints.get(arm.to))
+        && sameStarLinks(arm.incoming, saved.links[i].incoming) && sameStarLinks(arm.outgoing, saved.links[i].outgoing))) {
+      // Preserve the work available to later stars, including cutoffs.
+      for (const k of starCounters) work[k] -= saved.cost[k];
+      count('joint stars unchanged');
+      count('joint star flat work reused', saved.cost.flat);
+      continue;
+    }
+    const before = { ...work };
+    const cut = applyStar(kn, coupling, work, proofs);
+    removed += cut;
+    if (!cut && !work.capped && before.flat - work.flat >= 100_000) {
+      const endpoints = new Map([[coupling[0].from, kn], ...coupling.map(arm => [arm.to, arm.partner])]);
+      const cost = Object.fromEntries(starCounters.map(k => [k, before[k] - work[k]]));
+      const links = coupling.map(({ incoming, outgoing }) => ({ incoming, outgoing }));
+      idle.set(key, { endpoints: cloneKnowledge(endpoints), links, speeds, cost });
+    } else idle.delete(key);
     if (work.capped) {
       count('joint stars capped');
       count(`joint stars capped (${work.capped})`);
@@ -2304,7 +2372,7 @@ function stateOf(kn) {
  * `idle` carries, between calls over the same links and orders, the state in
  * which each pair last removed nothing.
  */
-export function applyJoints(knowledge, index, orders = [], idle = new Map()) {
+export function applyJoints(knowledge, index, orders = [], idle = new Map(), stars = idle) {
   if (!index.length) return 0;
   // A known Pokemon is one spread, but a link to it can read two fields of
   // its partner together (a hit whose power reads the attacker's HP). It
@@ -2432,7 +2500,7 @@ export function applyJoints(knowledge, index, orders = [], idle = new Map()) {
     if (exact && pairs.length === 1 && pairs[0].ab.length + pairs[0].ba.length === index.length) break;
   }
   // Pair propagation may have narrowed the Speed domains of the witnesses.
-  return removed + applyStars(neighbors, sharedSpeedNeighbors(knowledge, orderNeighbors));
+  return removed + applyStars(neighbors, sharedSpeedNeighbors(knowledge, orderNeighbors), stars);
 }
 
 // Two defenders of the same attacker must admit the same value of its stat.

@@ -3624,7 +3624,7 @@ function onlyLiveNature(kn) {
 const jointSlice = kn => kn && !kn.known ? (kn.natures ? onlyLiveNature(kn) : kn) : null;
 const jointKey = j => `${j.attacker}|${j.stat}|${j.defender}`;
 
-function settleJointSupport(knowledge, joints, orders) {
+function settleJointSupport(knowledge, joints, orders, stars = new Map()) {
   const index = indexJoints(joints);
   const hasNatures = index.length > 0 && [...knowledge.values()].some(kn => kn.natures);
   let moved = false;
@@ -3632,7 +3632,7 @@ function settleJointSupport(knowledge, joints, orders) {
   for (let n = 0; n < 8; n++) {
     const slices = hasNatures ? new Map([...knowledge].map(([id, kn]) => [id, kn.natures ? onlyLiveNature(kn) : kn])
       .filter(([, slice]) => slice)) : knowledge;
-    const cut = index.length && applyJoints(slices, index, orders, idle);
+    const cut = index.length && applyJoints(slices, index, orders, idle, stars);
     if (cut && hasNatures) {
       for (const id of slices.keys()) syncKnowledge(knowledge.get(id));
     }
@@ -7036,7 +7036,8 @@ async function inferOnce({
   // partner that cut removed is gone, and a speed or budget cut that follows
   // can remove the next one, until none of the three still moves.
   let finalJoints = result.joints || [];
-  const jointCut = wantJoints && finalJoints.length && settleJointSupport(final, finalJoints, finalOrders);
+  const stars = new Map();
+  const jointCut = wantJoints && finalJoints.length && settleJointSupport(final, finalJoints, finalOrders, stars);
   if (jointCut && ![...final.values()].some(kn => !kn.known && kn.natures)) {
     for (let n = 0; n < 2; n++) {
       const pass = await evidencePass({
@@ -7052,7 +7053,7 @@ async function inferOnce({
       for (const o of pass.orders) finalOrderMap.set(orderKey(o), o);
       finalOrders = [...finalOrderMap.values()];
       finalJoints = pass.readJoints?.() ?? finalJoints;
-      if (!settleJointSupport(final, finalJoints, finalOrders) && !moved) break;
+      if (!settleJointSupport(final, finalJoints, finalOrders, stars) && !moved) break;
     }
   }
 
