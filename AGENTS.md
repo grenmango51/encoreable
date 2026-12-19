@@ -252,8 +252,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   When Showdown changes a maximum during play, the Stat Point reading stops at the change.
   Later displays cannot be checked against the initial HP table.
 - **EVs and IVs:** `scripts/lib/inference/evs.mjs` keeps IVs per EV investment and projects
-  Showdown HP displays and the shared Speed reader's orders over them. It counts EV vectors
-  under the format's total EV limit. Ranges can include combinations without a witness.
+  Showdown HP displays and the shared Speed reader's orders over them. EV counts,
+  ranges and linked sliders require a common nature under the format's total EV
+  limit. A vector counts once across all natures. Ranges can include combinations
+  without a whole-battle witness.
   The EV reader uses the shared simulator damage rows for direct nonlethal hits that
   read at most one unresolved stored stat per participant. Pair the rolls for every
   combination with all HP losses the two displays allow. A changed form,

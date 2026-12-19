@@ -8,7 +8,7 @@ import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
-import { acceptsEVs, evValues, moveEV } from './inference/evs.mjs';
+import { acceptsEVs, evKnowledge, evReach, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, crossCheckLog, formatFromTier, loadSource, setsFromLog, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
@@ -223,6 +223,33 @@ const values = evValues(effort.knowledge);
 const adjusted = moveEV(effort.knowledge, values, trained.picks[0][0], 'hp', effort.stats.hp.max);
 assert(acceptsEVs(effort.knowledge, adjusted.spread));
 console.log('PASS: Showdown HP and Speed projections, serialized EV/IV pairs and linked EV sliders.');
+
+// On this small domain, choosing a second investment under a different
+// nature would fit the budget but cannot describe one Pokémon. Two
+// natures agree on a whole row and must not double-count the vectors.
+const correlated = evKnowledge({ cap: 2, ivCap: 1, budget: 3 });
+for (const stat of ['atk', 'spe']) {
+  const low = [3, 0, 0], high = [0, 0, 3];
+  correlated.pairs[stat] = [3, 0, 3];
+  correlated.conditional[stat] = [
+    { natures: ['Timid', 'Hasty'], pairs: stat === 'atk' ? low : high },
+    { natures: ['Adamant'], pairs: stat === 'atk' ? high : low },
+    { natures: ['Quiet'], pairs: high },
+  ];
+}
+const domain = evSummary(correlated);
+assert.equal(domain.spreads, 10);
+assert.deepEqual(domain.natures, ['Timid', 'Hasty', 'Adamant']);
+assert.equal(domain.stats.hp.max, 1);
+assert(!acceptsEVs(correlated, { atk: 0, spe: 0 }));
+const timid = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 2 };
+const either = evValues(correlated);
+assert.deepEqual(either.atk, [0, 2]);
+assert.deepEqual(evReach(correlated, either, timid).atk, [0]);
+const shifted = moveEV(correlated, either, timid, 'atk', 2);
+assert.equal(shifted.spread.spe, 0);
+assert(acceptsEVs(correlated, shifted.spread, 'Adamant'));
+console.log('PASS: a common nature and EV budget govern counts, marginal ranges and slider moves.');
 
 // Damage on a player's screen gives a range of possible stored stats.
 // The same public hit must not be used as if a hidden item were known.

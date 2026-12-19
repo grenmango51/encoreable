@@ -646,6 +646,11 @@ function evidenceText(teams, inference, read, training) {
     const item = known ? known.item : inferred ? null : set.item;
     const ability = known ? known.ability : inferred ? null : set.ability;
     const nature = known ? known.nature : inferred ? null : set.nature;
+    const natures = training.evs && p?.natures?.length < Dex.natures.all().length ? p.natures : null;
+    const possible = natures?.length > 6 ? `${natures.length} candidates` : natures?.join(' / ');
+    const natureLine = nature ? `${named('natures', nature)} Nature`
+      : natures?.length === 1 ? `${natures[0]} Nature (inferred)`
+      : possible ? `Unknown Nature (${possible})` : 'Unknown Nature';
     const moves = known ? known.moves : inferred ? [] : set.moves;
     const show = (table, field, choices) => {
       if (field != null) return named(table, field) || 'None';
@@ -660,7 +665,7 @@ function evidenceText(teams, inference, read, training) {
       ...(training.tera ? [`Tera Type: ${show('types', inferred ? known?.teraType : set.teraType, p?.teraTypes)}`] : []),
       `${training.evs ? 'EVs' : 'Stat Points'}: ${STAT_IDS.map((s, i) => `${stat(s)} ${STAT_LABELS[i]}`).join(' / ')}`,
       ...(training.evs ? [`IVs: ${STAT_IDS.map((s, i) => `${stat(s, true)} ${STAT_LABELS[i]}`).join(' / ')}`] : []),
-      `${named('natures', nature) || 'Unknown'} Nature`, ...Array.from({ length: 4 }, (_, j) => `- ${named('moves', moves?.[j]) || 'Unknown'}`),
+      natureLine, ...Array.from({ length: 4 }, (_, j) => `- ${named('moves', moves?.[j]) || 'Unknown'}`),
     ].join('\n');
   }).join('\n\n'));
 }

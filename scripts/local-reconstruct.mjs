@@ -248,6 +248,9 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
     if (kn?.kind === 'evs') {
       const p = inference.pokemon.find(p => p.id === `${side}:${j}`);
       row(name(), 'nature', boxes.nature, p.used.nature || set.nature || 'unknown', '');
+      if (p.natures?.length < dex.natures.all().length) {
+        row(name(), 'nature', 'possible', p.natures.length > 6 ? `${p.natures.length} candidates` : p.natures.join(' / '), '');
+      }
       if (p.teraTypes?.length) row(name(), 'Tera', boxes.teraType, branch.teraType || 'unknown', '');
     } else if (kn?.natures) {
       const alive = [...kn.natures]
@@ -270,7 +273,7 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
         continue;
       }
       if (boxes.assumedMoves?.includes(move)) {
-        row(name(), 'move', 'assumed', move, 'used under a switch-in that could have been an Illusion');
+        row(name(), 'move', 'assumed', move, 'the log suggests this choice but does not confirm the starting move slot');
         continue;
       }
       const printed = boxes.shownMoves?.find(m => moveId(m) === moveId(move)) || move;

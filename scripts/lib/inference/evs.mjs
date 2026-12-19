@@ -14,7 +14,7 @@ import { createRequire } from 'module';
 const { TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 const allIVs = 0xffffffff;
 const sequence = n => Array.from({ length: n }, (_, i) => i);
-const statsWith = fn => Object.fromEntries(STAT_IDS.map(s => [s, fn(s)]));
+const statsWith = fn => Object.fromEntries(STAT_IDS.map((s, i) => [s, fn(s, i)]));
 const bounds = values => values.length ? { min: values[0], max: values.at(-1), count: values.length } : null;
 const bit = iv => (1 << iv) >>> 0;
 const valid = (x, max) => Number.isInteger(x) && x >= 0 && x <= max;
@@ -40,69 +40,143 @@ export function intersectEVs(kn, other) {
   }
 }
 
+// A Pokémon has one nature for all six stats. Group natures only while
+// they have exactly the same retained IV masks at every EV investment.
+function profilesOf(kn) {
+  const groups = Object.values(kn.conditional)[0];
+  const profiles = new Map();
+  for (const name of groups?.flatMap(g => g.natures) || [null]) {
+    const indices = STAT_IDS.map(s => kn.conditional[s]?.findIndex(g => g.natures.includes(name)) ?? -1);
+    const key = indices.join();
+    if (!profiles.has(key)) {
+      const row = statsWith((s, i) => kn.conditional[s]?.[indices[i]]?.pairs || kn.pairs[s]);
+      const min = statsWith(s => row[s]?.findIndex(Boolean) ?? 0);
+      const cost = STAT_IDS.reduce((sum, s) => sum + (min[s] < 0 ? Infinity : min[s]), 0);
+      profiles.set(key, { names: [], row, min, cost });
+    }
+    profiles.get(key).names.push(name);
+  }
+  return [...profiles.values()].filter(p => p.cost <= kn.budget);
+}
+
 export function acceptsEVs(kn, evs, nature = null, ivs = null) {
   if (!evs || STAT_IDS.reduce((sum, s) => sum + (evs[s] ?? 0), 0) > kn.budget) return false;
-  return STAT_IDS.every(stat => {
-    const ev = evs[stat] ?? 0;
-    if (!valid(ev, kn.cap)) return false;
-    const conditional = nature && kn.conditional[stat]?.find(g => g.natures.includes(nature));
-    const ivMask = (conditional?.pairs || kn.pairs[stat])?.[ev] ?? allIVs;
-    if (!ivs) return !!ivMask;
-    const iv = ivs[stat] ?? kn.ivCap;
-    return valid(iv, kn.ivCap) && !!(ivMask & bit(iv));
+  return profilesOf(kn).some(({ names, row }) => {
+    if (nature && names[0] && !names.includes(nature)) return false;
+    return STAT_IDS.every(stat => {
+      const ev = evs[stat] ?? 0;
+      if (!valid(ev, kn.cap)) return false;
+      const ivMask = row[stat]?.[ev] ?? allIVs;
+      if (!ivs) return !!ivMask;
+      const iv = ivs[stat] ?? kn.ivCap;
+      return valid(iv, kn.ivCap) && !!(ivMask & bit(iv));
+    });
   });
 }
 
-/** Marginal EV domains, respecting the minimum cost of the other five. */
+// For each value, the bit set names the profiles that can still afford
+// it when the other five stats take their least expensive allowed EVs.
+function evDomains(kn) {
+  const profiles = profilesOf(kn);
+  const masks = statsWith(() => new Uint32Array(kn.cap + 1));
+  const ivs = statsWith(() => 0);
+  for (const [i, { row, min, cost }] of profiles.entries()) {
+    for (const s of STAT_IDS) {
+      const last = Math.min(kn.cap, kn.budget - cost + min[s]);
+      for (let ev = min[s]; ev <= last; ev++) {
+        const kept = row[s]?.[ev] ?? allIVs;
+        if (!kept) continue;
+        masks[s][ev] |= bit(i);
+        ivs[s] |= kept;
+      }
+    }
+  }
+  const values = statsWith(s => sequence(kn.cap + 1).filter(v => masks[s][v]));
+  return { profiles, masks, ivs, values };
+}
+
 export function evValues(kn) {
-  const values = statsWith(s => sequence(kn.cap + 1).filter(v => !kn.pairs[s] || kn.pairs[s][v]));
-  const least = STAT_IDS.reduce((sum, s) => sum + (values[s][0] ?? Infinity), 0);
-  return statsWith(s => values[s].filter(v => least - values[s][0] + v <= kn.budget));
+  return evDomains(kn).values;
 }
 
 export function evReach(kn, values, current) {
+  const { masks, profiles } = evDomains(kn);
   const spent = STAT_IDS.reduce((sum, s) => sum + current[s], 0);
-  return statsWith(s => values[s].filter(v => spent - current[s] + v <= kn.budget));
+  return statsWith(s => {
+    const compatible = STAT_IDS.reduce((mask, t) => t === s ? mask : mask & masks[t][current[t]], bit(profiles.length) - 1);
+    return values[s].filter(v => spent - current[s] + v <= kn.budget && (compatible & masks[s][v]));
+  });
 }
 
-/** Move a slider, paying for the new investment from the other sliders.
- * Greedy reduction reaches the minimum cost if that much is needed. */
+/** Move a slider. Keep the closest compatible investments under one
+ * nature, then pay any budget excess from the other sliders. */
 export function moveEV(kn, values, current, stat, value) {
   if (!values[stat]?.includes(value)) return null;
-  const spread = { ...current, [stat]: value };
-  let excess = STAT_IDS.reduce((sum, s) => sum + spread[s], -kn.budget);
-  for (const other of STAT_IDS.filter(s => s !== stat).sort((a, b) => spread[b] - spread[a])) {
-    if (excess <= 0) break;
-    const next = values[other].findLast(x => x <= spread[other] - excess) ?? values[other][0];
-    excess -= spread[other] - next;
-    spread[other] = next;
+  const { profiles, masks } = evDomains(kn);
+  let best = null, distance = Infinity;
+  for (const [i] of profiles.entries()) {
+    if (!(masks[stat][value] & bit(i))) continue;
+    const allowed = statsWith(s => values[s].filter(v => masks[s][v] & bit(i)));
+    const spread = statsWith(s => s === stat ? value : allowed[s].reduce((a, b) =>
+      Math.abs(b - current[s]) < Math.abs(a - current[s]) ? b : a));
+    let excess = STAT_IDS.reduce((sum, s) => sum + spread[s], -kn.budget);
+    for (const other of STAT_IDS.filter(s => s !== stat).sort((a, b) => spread[b] - spread[a])) {
+      if (excess <= 0) break;
+      const next = allowed[other].findLast(x => x <= spread[other] - excess) ?? allowed[other][0];
+      excess -= spread[other] - next;
+      spread[other] = next;
+    }
+    const change = STAT_IDS.reduce((sum, s) => sum + Math.abs(spread[s] - current[s]), 0);
+    if (excess <= 0 && change < distance) { best = spread; distance = change; }
   }
-  return acceptsEVs(kn, spread) ? { spread, reach: evReach(kn, values, spread) } : null;
+  return best && { spread: best, reach: evReach(kn, values, best) };
 }
 
-// Count EV vectors, not IVs or natures. This is the size of the retained
-// projection. A vector remaining here need not have a whole-team witness.
-function evCount(kn, values) {
-  let counts = new Float64Array(kn.budget + 1);
-  counts[0] = 1;
-  for (const stat of STAT_IDS) {
-    const next = new Float64Array(counts.length);
-    for (const ev of values[stat]) {
-      for (let sum = ev; sum < next.length; sum++) next[sum] += counts[sum - ev];
+// Count each EV vector once, even if several natures and IVs permit it.
+// A state is its remaining set of compatible profiles and total cost.
+// Consecutive investments with the same mask add one sliding window.
+function evCount(kn, { profiles, masks }) {
+  const empty = () => new Float64Array(kn.budget + 1);
+  const start = empty();
+  start[0] = 1;
+  let counts = new Map([[bit(profiles.length) - 1, start]]);
+  for (const s of STAT_IDS) {
+    const next = new Map();
+    for (let first = 0, end; first <= kn.cap; first = end) {
+      const mask = masks[s][first];
+      end = first + 1;
+      while (end <= kn.cap && masks[s][end] === mask) end++;
+      if (!mask) continue;
+      for (const [before, ways] of counts) {
+        const after = before & mask;
+        if (!after) continue;
+        if (!next.has(after)) next.set(after, empty());
+        const out = next.get(after);
+        let sum = 0;
+        for (let cost = first; cost <= kn.budget; cost++) {
+          sum += ways[cost - first];
+          if (cost >= end) sum -= ways[cost - end];
+          out[cost] += sum;
+        }
+      }
     }
     counts = next;
   }
-  return counts.reduce((x, y) => x + y, 0);
+  let total = 0;
+  for (const ways of counts.values()) for (const count of ways) total += count;
+  return total;
 }
 
 export function evSummary(kn) {
-  const values = evValues(kn);
-  const ivs = statsWith(s => {
-    const kept = values[s].reduce((mask, ev) => mask | (kn.pairs[s]?.[ev] ?? allIVs), 0);
-    return bounds(sequence(kn.ivCap + 1).filter(iv => kept & bit(iv)));
-  });
-  return { stats: statsWith(s => bounds(values[s])), ivs, spreads: evCount(kn, values) };
+  const domains = evDomains(kn);
+  const ivs = statsWith(s => bounds(sequence(kn.ivCap + 1).filter(iv => domains.ivs[s] & bit(iv))));
+  const natures = domains.profiles.flatMap(p => p.names).filter(Boolean);
+  return {
+    stats: statsWith(s => bounds(domains.values[s])), ivs, spreads: evCount(kn, domains),
+    ...(natures.length && { natures }),
+  };
 }
+
 
 function cut(rec, before) {
   const after = evSummary(rec.kn);
