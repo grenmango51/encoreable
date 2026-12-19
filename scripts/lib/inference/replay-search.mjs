@@ -369,19 +369,22 @@ export async function searchReplay(options) {
     }
     return valid.get(key);
   };
-  const test = async (sets, base, full = false) => {
+  const test = async (sets, base, retry) => {
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`));
       return;
     }
     const key = packedTeams.join('\n');
-    if (!full && tried.has(key)) return;
+    if (!retry && tried.has(key)) return;
     tried.add(key);
     const built = await reconstruct({
       formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, threads: 1,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
-      ...(full ? { maxProbes } : {
+      ...(retry === 'full' ? { maxProbes } : retry === 'redraw' ? {
+        maxProbes: Math.min(96, maxProbes), maxBacktracks: 3, maxDieBacktracks: 1,
+        maxVariants: 8, stopAtMismatch: true, fixedReadings: true,
+      } : {
         maxProbes: Math.min(32, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
         maxVariants: 4, stopAtMismatch: true, fixedReadings: true,
       }),
@@ -407,10 +410,20 @@ export async function searchReplay(options) {
     return next;
   };
   let best = await test(teams);
+  const redrawn = new Set();
   while (!best.built.report.complete && !done()) {
     const diff = best.built.report.diffs[0];
     const relevant = focus(diff, turns, slots);
     onProgress(`trial ${work.rebuilds}: turn ${diff.turn}, line ${diff.index}: ${diff.expected} / ${diff.actual}`);
+    // Several rolls on an earlier turn may have printed the same HP.
+    // Give the simulator a chance to change that earlier roll before
+    // moving a team that already replayed the whole prefix.
+    const position = `${diff.turn}|${diff.index}`;
+    if (diff.turn > 1 && Number.isFinite(best.score[2]) && !redrawn.has(position)) {
+      redrawn.add(position);
+      const replayed = await test(best.sets, best, 'redraw');
+      if (better(replayed.score, best.score)) { best = replayed; continue; }
+    }
     let next = best;
     const retreats = [];
     const tryChange = async (slot, patch, base = best, other = null) => {
@@ -523,7 +536,7 @@ export async function searchReplay(options) {
       }
     }
     if (next === best && !done()) {
-      const full = await test(best.sets, best, true);
+      const full = await test(best.sets, best, 'full');
       if (better(full.score, best.score)) next = full;
     }
     if (next === best) break;

@@ -5250,6 +5250,13 @@ async function reconstructOnce({
     const line = onAttacker ? `|-damage|${attacker}|` : run.diffs[0]?.expected;
     const stuck = identName(String(line || '').split('|')[2]);
     const hpFigure = /^\|-(damage|heal|sethp)\|/.test(String(line || ''));
+    // A short whole-team trial never uses a redraw beyond its budget.
+    // Do not play all the earlier turns to find a die we cannot take.
+    if (stopAtMismatch && (hpFigure ? backtracks >= maxBacktracks : dieBacktracks >= maxDieBacktracks)) {
+      stop = hpFigure ? 'backtracks' : 'dieBacktracks';
+      common.limits.add(stop);
+      break;
+    }
     let back = t - 1;
     if (hpFigure) {
       const turns = blameTurns(segments, t, line);
