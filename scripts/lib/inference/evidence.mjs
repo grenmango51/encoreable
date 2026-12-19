@@ -7734,6 +7734,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let decFirstRs = new Uint8Array(decCap);
       let natureOutcomesDecoded = 0;
       let natureHpEntries = 0;
+      // Within a target/defence class the simulator rows are the same.
+      // If every outcome followed the ordinary integer path below (no
+      // Damage event), all that changes above the largest amount is the
+      // starting HP. Keep the order, tags, chosen faces and duplicates of
+      // that path. Never extrapolate across its lethal boundary.
+      const translations = !modified && !hit.natureUnion ? new Map() : null;
       for (const [g, [hp, d, h]] of groupsOf(T, hit.def)) {
         const mcKey = `${mcPrefix}|${g}`;
         const hitCached = !hit.natureUnion && cache.get(mcKey);
@@ -7746,6 +7752,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const M = maxHp(T, hp);
         const tIdx = tIdxOf(hp, h);
         const dIdx = dIdxOf[d];
+        const group = tIdx * nDC + dIdx;
+        const source = tIdx >= 0 && dIdx >= 0 && translations?.get(group);
+        let translated = null;
+        if (source && h > source.max) {
+          const delta = h - source.h;
+          if (!delta) translated = source.entry;
+          else {
+            const { pairs: from, rs, fatal } = source.entry;
+            const shifted = new Int32Array(from.length);
+            for (let j = 0; j < from.length; j++) shifted[j] = from[j] + delta;
+            translated = { pairs: shifted, rs, fatal };
+          }
+          count('damage tables shifted within a class');
+          if (!VERIFY_ROWS) {
+            if (!hiddenTaint) cache.set(mcKey, translated);
+            table.set(g, translated.pairs);
+            rolls.set(g, translated.rs);
+            lethal.set(g, translated.fatal);
+            continue;
+          }
+        }
+        let max = -1;
         let n = 0;
         let anyFatal = false;
         if (tIdx >= 0 && dIdx >= 0) {
@@ -7807,7 +7835,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   if (!modified && typeof val === 'number' && val >= 0 && val < h && (val | 0) === val) {
                     oLeft = h - val;
                     oFatal = 0;
+                    if (val > max) max = val;
                   } else {
+                    max = Infinity;
                     const o = outcome(val);
                     if (o.left === null) continue;
                     oLeft = o.left;
@@ -7875,6 +7905,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         }
         const entry = { pairs: pairs.slice(0, n), rs: rs.slice(0, n), fatal: anyFatal ? fatal.slice(0, n) : zeroBytes(n) };
+        if (translated && (!sameRow(entry.pairs, translated.pairs) || !sameRow(entry.rs, translated.rs) || !sameRow(entry.fatal, translated.fatal))) {
+          throw new Error(`a shifted damage table differs from the original on hit ${hit.ord}`);
+        }
+        if (translations && !source && n && Number.isFinite(max)) translations.set(group, { h, max, entry });
         if (hit.natureUnion) natureHpEntries += n;
         else if (!hiddenTaint) cache.set(mcKey, entry);
         table.set(g, entry.pairs);
