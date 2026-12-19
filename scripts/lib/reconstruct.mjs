@@ -4436,6 +4436,7 @@ async function reconstructOnce({
   redrawBudget = Infinity,
   directed = false,
   samplePriorities = false,
+  preferredChoice = null,
   maxBacktracks = 6,
   maxDieBacktracks = DIE_BACKTRACKS,
   exact = null,
@@ -4816,6 +4817,13 @@ async function reconstructOnce({
     const hpMismatch = diff => /^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || ''))
       || (openSheet && diff && sameButHp(diff.expected, diff.actual));
     const firstTry = maxBacktracks === 0 && (!hasHidden || variantBudget < maxVariants) && hpMismatch(run.diffs[0]);
+    // On a partially matched turn a previous round may already have
+    // found a hidden move (e.g. one the simulator later refused). Try it
+    // first when it ties the default. The ordinary proof and pin checks
+    // above never rely on a choice from an unverified turn.
+    const preferred = hasHidden && preferredChoice?.turn === t && preferredChoice.variant < allVariants
+      ? preferredChoice.variant : entering;
+    if (preferred !== entering && !turnVariants.includes(preferred)) turnVariants.unshift(preferred);
     if (firstTry && turnVariants.length > 1) count('turns searched as first played, their other choices left');
     const seenInitial = [];
     if (slotDigits && enteringPinsEmpty) {
@@ -4828,7 +4836,7 @@ async function reconstructOnce({
         });
       }
     }
-    for (const v of firstTry ? [] : turnVariants) {
+    for (const v of firstTry ? [preferred] : turnVariants) {
       if (solved) break;
       if (v === entering) continue;
       const spec = specOf(v);
@@ -4874,7 +4882,7 @@ async function reconstructOnce({
       }
     }
     ranked.sort((a, b) => (outranks(b.score, a.score) ? 1 : outranks(a.score, b.score) ? -1
-      : (a.v === entering ? -1 : b.v === entering ? 1 : a.v - b.v)));
+      : (a.v === preferred ? -1 : b.v === preferred ? 1 : a.v === entering ? -1 : b.v === entering ? 1 : a.v - b.v)));
 
     let hitProbes = false;
     const searchedVariants = new Set();

@@ -4349,6 +4349,11 @@ async function inferOnce({
   // The last resort samples differently: the search's own uniform choices can
   // corner it where a different draw of them would not.
   const playerSheet = openSheet && guessed.length === 1;
+  const preferredChoice = b => {
+    const turn = b?.report.diffs[0]?.turn;
+    const variant = b?.pins.variants[turn];
+    return openSheet && variant && b.report.hidden?.includes(turn) ? { turn, variant } : null;
+  };
   const lastProbes = openSheet ? Math.min(maxProbes, (playerSheet ? 384 : 96) * S) : maxProbes;
   const budgets = [
     { maxProbes: Math.min(maxProbes, (playerSheet ? 24 : openSheet ? 12 : 150) * S), maxBacktracks: 0 },
@@ -4701,6 +4706,7 @@ async function inferOnce({
       spend.rebuilds--;
       const request = {
         packedTeams: packOf(chosen), throughTurn: upToTurn, forced: built.forced,
+        preferredChoice: preferredChoice(built),
         seed: roundSeed, pins: given, sampleSeed: roundSample + rs,
         maxProbes: budget.maxProbes, maxBacktracks: budget.maxBacktracks, ...searchAt(budget),
       };
@@ -6142,8 +6148,9 @@ async function inferOnce({
     const validPins = !resample && pins && (!pins.seed || pins.seed === roundSeed) ? pins : null;
     const roundExact = validPins ? exact : null;
     const forcedNow = built?.forced ?? forced;
-    const rebuildWith = async (budget, limits) => counted(await reconstruct({
+    const rebuildWith = async (budget, limits, prefer = built) => counted(await reconstruct({
       formatid, packedTeams, playerNames, observed, channel, exact: roundExact, forced: forcedNow,
+      preferredChoice: preferredChoice(prefer),
       seed: roundSeed,
       pins: validPins,
       sampleSeed: roundSample,
@@ -6166,7 +6173,7 @@ async function inferOnce({
       if (diff && sameButHp(diff.expected, diff.actual) && (!reached || past(reachOf(first), reached))) return first;
       if (!first.report.limits.some(l => ['probes', 'variants', 'dieBacktracks', 'redrawProbes'].includes(l))) return first;
       const tried = await rebuildWith({ ...budget, maxProbes: Math.min(maxProbes, (lvl ? 256 : 150) * S) },
-        { ...searchLimits, redrawBudget: 48 * S });
+        { ...searchLimits, redrawBudget: 48 * S }, first);
       count('rounds retried for an unresolved choice or die');
       return past(reachOf(first), reachOf(tried)) ? first : tried;
     };
