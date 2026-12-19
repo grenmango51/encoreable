@@ -2100,6 +2100,10 @@ async function checkFront3EvidenceHooks(dex, formatid) {
 checkReseatingMoves('', runtimeDex);
 checkReseatingMoves(path.join('mods', format.mod), championsDex);
 console.log('PASS: loopback configuration and format verification successful.');
+// The CLI regression injects a late load in this setup replay. Let that
+// subprocess fail here before it repeats the inference checks.
+checkOracleNodeLimit();
+console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
 checkStarCutoffs();
 checkKeyedPairTies();
 checkTeamConsistency();
@@ -2121,8 +2125,6 @@ checkOracleCheckpointKey();
 console.log('PASS: oracle checkpoint keys depend on snapshot values and preserve distinct states.');
 checkOracleRestore();
 console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
-checkOracleNodeLimit();
-console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
 checkOracleLateLoadRejection();
 console.log('PASS: late loads invalidate rejected preview pairs and unfinished exclusions.');
 checkOracleChoiceOrder();
