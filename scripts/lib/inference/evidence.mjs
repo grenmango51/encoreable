@@ -948,6 +948,36 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
     const result = [];
     if (!pre || !after?.get || !exactHpChange(change) || !(change.same || change.table)) return result;
     const groups = change.allow ? null : [];
+    // A window needs just the reachable exit HP, not each way to get
+    // there. Every filter in visitRow uses the row, the maximum HP (part
+    // of gk) and the set of exits, never the following hit's stat mask.
+    // Many different continuations can therefore use one filtered row.
+    const exits = new Map();
+    const simple = !step.survived && !step.tags && !step.source && !change.dealtOk
+      && !change.dealtByHp && !(change.dealtOf && change.victim?.dealtOk);
+    const permitted = simple && step.values ? maskOf(step.values) : ALL_VALUES;
+    const lo = low(permitted);
+    const hi = permitted >= WORD ? 1 : 0;
+    const exitsOf = (k, gk, h, next, later, allow) => {
+      const g = gk * HP_BITS + h;
+      const old = exits.get(g);
+      if (old && sameHps(old.next, next)) return old.out;
+      let out;
+      if (simple) {
+        const { h2s, vLo, vHi } = decodeRowCached(change.table.get(g));
+        out = [];
+        for (let j = 0; j < h2s.length; j++) {
+          const x = h2s[j];
+          if (((vLo[j] & lo) | (vHi[j] & hi)) && (!allow || (x >= allow[0] && x <= allow[1])) && later.has(x)) out.push(x);
+        }
+      } else {
+        const seen = new Set();
+        visitRow(step, k, gk, h, later, allow, x => seen.add(x));
+        out = [...seen];
+      }
+      exits.set(g, { next, out });
+      return out;
+    };
     for (const [k, hs] of pre) {
       const continuation = starts[k];
       if (!continuation || !rec.chain.has(k) || !dimAllowed(change, k)) continue;
@@ -976,11 +1006,19 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
         }
         let mask = 0;
         let unknown = false;
-        visitRow(step, k, gk, h, later, allow, h2 => {
+        const reachable = exitsOf(k, gk, h, next, later, allow);
+        if (VERIFY_ROWS) {
+          const raw = new Set();
+          visitRow(step, k, gk, h, later, allow, x => raw.add(x));
+          if (raw.size !== reachable.length || !reachable.every(x => raw.has(x))) {
+            throw new Error(`HP window exits differ for ${rec.id}, history entry ${i}, key ${k}`);
+          }
+        }
+        for (const h2 of reachable) {
           const support = continuation.get(h2);
-          if (support === undefined) unknown = true;
-          else mask = maskOr(mask, support);
-        });
+          if (support === undefined) { unknown = true; break; }
+          mask = maskOr(mask, support);
+        }
         if (!unknown) composed.set(h, mask);
       }
       if (reuse && !sameMaskMap(composed, cached.composed)) {
