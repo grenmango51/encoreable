@@ -5219,6 +5219,36 @@ async function inferOnce({
       const values = valuesOfKnowledge(kn).values;
       return { ...u, stat, alive: aliveOf(values[stat]), now: start[u.s][u.i][stat] };
     })();
+    // A previous sort may have tied one of the proposed speeds to another
+    // Pokemon, even one no longer on the field. Propagate through those
+    // orders before paying to rebuild a guess that breaks an earlier turn.
+    // Work on fresh Speed domains. Only the simulator judges the new guess.
+    const accompany = (moves) => {
+      if (!openSheet || !orders.size) return moves;
+      const fixed = new Map(moves.map(d => [d.id, d.value]));
+      const rules = [...orders.values()];
+      const domains = new Map();
+      for (const [id, kn] of knowledge) {
+        const value = fixed.get(id) ?? (kn.known ? evOf(start, id)?.spe : null);
+        const spe = value == null ? kn.dom.spe.slice() : new Uint8Array(SPAN);
+        if (value != null) spe[value] = 1;
+        domains.set(id, { dom: { spe } });
+      }
+      const out = moves.slice();
+      for (;;) {
+        orderSpeeds(domains, rules);
+        const other = unknown.find(u => !domains.get(u.id).dom.spe[start[u.s][u.i].spe] && !fixed.has(u.id));
+        if (!other) return out;
+        const mask = domains.get(other.id).dom.spe;
+        const d = dimOf(other, 'spe');
+        const value = d.alive.filter(v => mask[v]).sort((a, b) => Math.abs(a - d.now) - Math.abs(b - d.now))[0];
+        if (value === undefined) return moves;
+        fixed.set(other.id, value);
+        mask.fill(0);
+        mask[value] = 1;
+        out.push({ ...d, value });
+      }
+    };
     const escort = async (moves, got, prevStop = base.report.diffs[0]) => {
       const stop = got.b?.report.diffs[0];
       const earlier = stop && prevStop && further([prevStop.turn, prevStop.index], [stop.turn, stop.index]);
@@ -5351,7 +5381,7 @@ async function inferOnce({
           ties.sort(rankPair);
           if (strict.length && !found && !ahead && affordable()) {
             const { va, vb } = strict[0];
-            const changes = [{ ...da, value: va }, { ...db, value: vb }];
+            const changes = accompany([{ ...da, value: va }, { ...db, value: vb }]);
             const got = await probe(changes);
             if (got?.b) judge(changes, got);
             if (got?.b && !found && !ahead && sideOf(got) === 'early') await escort(changes, got);
@@ -5361,7 +5391,7 @@ async function inferOnce({
             if (seenSpeeds.has(speed)) continue;
             seenSpeeds.add(speed);
             if (seenSpeeds.size > 3 || found || ahead || !affordable()) break;
-            const changes = [{ ...da, value: va }, { ...db, value: vb }];
+            const changes = accompany([{ ...da, value: va }, { ...db, value: vb }]);
             const got = await probe(changes, knowledge, { tie: true });
             if (got?.b && !got.cached) judge(changes, got);
           }
@@ -5409,9 +5439,9 @@ async function inferOnce({
           candidates.sort((x, y) => (x.nature !== null) - (y.nature !== null) || x.col - y.col || x.dist - y.dist || x.rank - y.rank);
           for (const [cand, isTie] of [[candidates.find(x => x.diff > 0), false], [candidates.find(x => x.diff === 0), true]]) {
             if (!cand || found || ahead || !affordable()) continue;
-            const changes = [{ ...d, value: cand.v, ...(cand.nature ? { nature: cand.nature } : {}) }];
+            const changes = accompany([{ ...d, value: cand.v, ...(cand.nature ? { nature: cand.nature } : {}) }]);
             const got = await probe(changes, knowledge, { tie: isTie });
-            if (got?.b && !got.cached) judge(changes, got, cand.nature ? null : d);
+            if (got?.b && !got.cached) judge(changes, got, cand.nature || changes.length > 1 ? null : d);
           }
         }
       }
