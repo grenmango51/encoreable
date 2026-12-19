@@ -3782,6 +3782,7 @@ async function inferOnce({
   // Closed-sheet searches spend a simulator-event allowance on equipment.
   // Keep their search and event accounting independent of open-sheet probes.
   const openSheet = !hiddenFinal && sets.every(team => team.every(set => set.nature && !set.boxes));
+  let partyHint = partyLookahead;
   const searchLimits = { maxVariants: MAX_VARIANTS * S, maxDieBacktracks: DIE_BACKTRACKS * S, fixedReadings, guessed, openSheet };
   const dex = Dex.forFormat(formatid);
   // `passes`: every evidence pass, the settles' and the guess picker's - the
@@ -3978,7 +3979,7 @@ async function inferOnce({
         // tables before running another simulation.
         readJoints = null;
         const before = watch ? cloneKnowledge(knowledge) : null;
-        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient, fixedParty: lenient && partyLookahead, joints: wantJoints ? 'deferred' : false, hidden });
+        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient, fixedParty: lenient && partyHint, joints: wantJoints ? 'deferred' : false, hidden });
         if (pass.readJoints) {
           readJoints = pass.readJoints;
           delete pass.readJoints;
@@ -6247,7 +6248,7 @@ async function inferOnce({
     // of the evidence passes, with no spread changed and the same rounds in
     // all but 11 of 392.
     const loneIn = (id, map) => {
-      if (partyLookahead && steered) return false;
+      if (partyHint && steered) return false;
       const open = o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1;
       if ((partners?.get(id) || []).some(open)) return false;
       if (oneSide) return true;
@@ -6274,6 +6275,10 @@ async function inferOnce({
     // stands on HP the real battle did not, so it only steers the guess: what
     // is still possible is never narrowed by it, and the guess is still proved
     // on the verified turns alone.
+    // The party the rebuild chose can guide guesses immediately. A
+    // verified pass still has to allow every possible party and order.
+    if (openSheet && readsAhead && !oneSide && start === 'default' && !wide && !widest &&
+        built.partyReads?.includes(diff?.turn)) partyHint = true;
     const hint = await lookahead(diff);
     for (const [id, coords] of [...held]) {
       const kn = knowledge.get(id);
@@ -6309,7 +6314,7 @@ async function inferOnce({
     const tryBudget = Math.max(32, (repeat ? 4 : 16) * order.length) * S * W;
     let tries = tryBudget;
     let checks = 128 * S * W;
-    const hintCounts = partyLookahead && hint
+    const hintCounts = partyHint && hint
       ? new Map(baseOrder.map(([s, i]) => [`${s}:${i}`, spreadsLeft(hint.get(`p${s + 1}:${i}`))]))
       : null;
     if (hintCounts) {
@@ -6344,7 +6349,7 @@ async function inferOnce({
     // The projected ranges of a lookahead lose how the candidates depend on
     // one another. Read the same scaffold after pinning a guess, with its own
     // cache: neither these cuts nor its party choice are evidence.
-    const aheadCache = partyLookahead && hint ? new Map() : null;
+    const aheadCache = partyHint && hint ? passCache(built.ahead || built) : null;
     const settlePicker = (cond, beforeTurn, who, onePass = false) => (
       aheadCache && steered && beforeTurn === Infinity
         ? settle(built.ahead?.inputLog || built.inputLog, cond, aheadCache, false, false, keep, Infinity, who, true, true)
@@ -6584,7 +6589,7 @@ async function inferOnce({
       // put the most constrained Pokemon first and let its hits steer
       // the rest. No pin survives a change of order.
       const cond = within(beforeTurn);
-      if (openSheet && !oneSide && !partyLookahead && !wide && !widest && seq.length >= 3) {
+      if (openSheet && !oneSide && !partyHint && !wide && !widest && seq.length >= 3) {
         reserve = Math.max(0, tries - Math.max(12, 2 * seq.length));
       }
       let found = await choose(0, cond, beforeTurn, preferPrev);
@@ -6629,7 +6634,7 @@ async function inferOnce({
     // once, and the leaf must pass the same exact evidence check. If the
     // choices did depend on one another, start the ordinary picker afresh.
     let proof = null;
-    if (openSheet && !oneSide && !partyLookahead && seq.length >= 3) {
+    if (openSheet && !oneSide && !partyHint && seq.length >= 3) {
       batch = true;
       proof = await choose(0, within());
       batch = false;
@@ -6782,7 +6787,7 @@ async function inferOnce({
     // Retry from the party-dependent prefix. If the next mismatch is visibly
     // different (such as an effect out of order), start with the whole guess
     // that reached it. Replacing stats can lose the earlier hits it matched.
-    const partyPrefix = partyLookahead && built.partyReads?.some(turn => turn < failTurn);
+    const partyPrefix = partyHint && built.partyReads?.some(turn => turn < failTurn);
     const newWitness = openSheet && advanced && !unchanged && exact?.has(failTurn) && !visited.has(signature(next));
     if (unchanged || again || (read < 2 && !newWitness) || partyPrefix) {
       const rawStart = picks.map((team, s) => team.map((e, i) => (containsSpread(knowledge.get(`p${s + 1}:${i}`), e, e.nature) ? e : next[s][i])));
@@ -7032,8 +7037,8 @@ async function inferOnce({
   // removed was removed by evidence, so each Pokemon keeps only what all
   // left, and the rebuild is the one that reproduced the log, if one did:
   // never worse than the first search alone. With both sides guessed, one
-  // that gave up from all three starts once more reading on past the HP
-  // figures its rounds stop on (`ahead`). One that gave up from all of them
+  // that gave up from all three tries the opposite HP lookahead setting
+  // (`ahead`). One that gave up from all of them
   // runs them all once more with every limit `WIDE` times wider (`widest`),
   // as `--budget` widens them, and no wider after that: a battle any earlier
   // start rebuilds never gets there.

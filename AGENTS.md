@@ -225,9 +225,9 @@ plays from a turn's snapshot. `npm run score -- --tier full
 also carries the three evidence and choice checks through the queue. A forward pass over
 narrowed HP histories keeps the groups whose keys read the same rows all the way through.
 
-If the default open-sheet search's final rebuild stops on a turn that read the hidden party,
-and no earlier retry reproduces the log, another retry conditions HP lookahead on the chosen
-party. It uses that reading only to pick guesses.
+When an open-sheet spectator rebuild stops on a turn that read the hidden party, the
+default search conditions HP lookahead on the chosen party. Both views can retry from the
+start that way. This reading only guides guesses. Evidence allows every possible party.
 
 A new file goes in the row it fits. If it fits none, ask the owner first, naming the file. `.mjs`
 is a Node module. `.js` under `scripts/client/` and `extension/src/` is browser code; `.js` under
