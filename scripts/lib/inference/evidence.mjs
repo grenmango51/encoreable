@@ -4331,8 +4331,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!kn) continue;
       const byForme = new Map();
       const bySet = new WeakMap();
-      // Max HP is set once, from the species the Pokemon entered the battle as:
-      // a Mega Evolution or a Transform changes every other stat, never HP.
+      // The HP history below is indexed by the initial maximum. Some
+      // permanent changes can replace it. Later displays then need a new
+      // history, and cannot be tested against the old table.
       const hpSpecies = pokemon.species;
       const onlyNat = !kn.nature ? onlyLiveNatureName(kn) : null;
       const candidateNature = kn.nature || onlyNat || pokemon.set.nature;
@@ -4402,6 +4403,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         note(`${pokemon.species.name}'s max HP`, 'is not the one its Stat Points give, so HP lines say nothing about them');
       }
       if (!readTraining) rec.hpTable = Int32Array.from({ length: SPAN }, (_, v) => rec.fixedHp ?? rec.stat('hp', v));
+      if (!readTraining && pokemon.updateMaxHp) {
+        const update = pokemon.updateMaxHp;
+        override(pokemon, 'updateMaxHp', function (...args) {
+          const before = this.baseMaxhp;
+          const result = update.apply(this, args);
+          if (!state.dry && !state.ended && before !== this.baseMaxhp) {
+            noTrace();
+            state.coupled = Math.min(state.coupled, battle.turn);
+            state.ended = true;
+            note(`${pokemon.name}'s maximum HP`, 'changed during the battle. Later observations were left out of the Stat Point ranges.');
+          }
+          return result;
+        });
+      }
 
       // A stat the simulator writes outside `setSpecies` - Power Split, Guard
       // Split, Power Trick, Speed Swap, Transform - is no longer the one this

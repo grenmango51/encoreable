@@ -245,6 +245,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   32 per stat, 66 in all, every IV 31. Every move's base PP is capped at 20. A VGC team still needs
   six Pokémon. Champions National Dex uses Level Clause Mod and the full National Dex
   move pool. Its teams can be of different sizes. Ask the simulator for HP at each investment.
+  When Showdown changes a maximum during play, the Stat Point reading stops at the change.
+  Later displays cannot be checked against the initial HP table.
 - **EVs and IVs:** `scripts/lib/inference/evs.mjs` keeps IVs per EV investment and projects
   Showdown HP displays and the shared Speed reader's orders over them. It counts EV vectors
   under the format's total EV limit. Ranges can include combinations without a witness.

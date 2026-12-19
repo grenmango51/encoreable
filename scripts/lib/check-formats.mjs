@@ -194,27 +194,30 @@ async function checkReplay(example) {
       return team;
     });
     console.log(`PASS: ${id} reconstructed with both teams hidden, ${replay.battle.turn} turns, legal teams, turn ${turn} cut.`);
-    if (process.argv.includes('--players')) {
-      for (const channel of [1, 2]) {
-        const observed = views[channel];
-        const sets = read(observed, channel);
-        const known = [channel === 1, channel === 2];
-        sets[channel - 1] = truth[channel - 1];
-        const inputs = { ...options, observed, sets, known, channel };
-        const result = await inferSpreads(inputs);
-        const saved = inferenceRecord(result, [sides[2 - channel]], null, inputs);
-        for (const p of result.pokemon) {
-          if (p.known) continue;
-          const i = Number(p.id.split(':')[1]);
-          const planted = truth[2 - channel][i];
-          const stored = saved.pokemon.find(o => o.id === p.id);
-          assert(p.contains(planted.evs, planted.nature, planted.ivs), `${id} p${channel} lost ${p.id}'s spread`);
-          for (const [field, values] of [['item', stored.items], ['ability', stored.abilities]]) {
-            if (values) assert(values.map(toID).includes(toID(planted[field])), `${id} p${channel} lost ${p.id}'s ${field}`);
-          }
+    // On the second player's screen a forme change updates a known maximum
+    // mid-turn. Testing a later hit against the old HP table used to empty
+    // the attacker's entire domain. Exercise that view even on a quick run.
+    const viewsToCheck = process.argv.includes('--players') ? [1, 2] : example.playerChecks || [];
+    for (const channel of viewsToCheck) {
+      const observed = views[channel];
+      const sets = read(observed, channel);
+      const known = [channel === 1, channel === 2];
+      sets[channel - 1] = truth[channel - 1];
+      const inputs = { ...options, observed, sets, known, channel };
+      const result = await inferSpreads(inputs);
+      const saved = inferenceRecord(result, [sides[2 - channel]], null, inputs);
+      for (const p of result.pokemon) {
+        if (p.known) continue;
+        const i = Number(p.id.split(':')[1]);
+        const planted = truth[2 - channel][i];
+        const stored = saved.pokemon.find(o => o.id === p.id);
+        assert(p.contains(planted.evs, planted.nature, planted.ivs), `${id} p${channel} lost ${p.id}'s spread`);
+        for (const [field, values] of [['item', stored.items], ['ability', stored.abilities]]) {
+          if (values) assert(values.map(toID).includes(toID(planted[field])), `${id} p${channel} lost ${p.id}'s ${field}`);
         }
-        console.log(`PASS: ${id} as p${channel}, planted sets retained (${result.complete ? 'full' : 'partial'} replay).`);
       }
+      assert(!result.warnings?.some(w => String(w).includes('witness')), JSON.stringify(result.warnings));
+      console.log(`PASS: ${id} as p${channel}, planted sets retained (${result.complete ? 'full' : 'partial'} replay).`);
     }
   } finally { replay.destroy(); await drain; }
 }
