@@ -82,6 +82,8 @@
  * event it dispatched for the inference), which are the same on every machine,
  * and CPU and wall seconds, which are not and decide nothing. The events are
  * the cost: a probe or a pass can grow a hundredfold inside and count one.
+ * `inferenceMs` times only inferSpreads, excluding battle generation, loading
+ * the usage snapshot, checking the answer and any range certification.
  *
  * The baseline, `scripts/fixtures/score-baseline.json`, holds each case's
  * result, spreads and events as of the last accepted run. A run fails when any
@@ -328,12 +330,14 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const usage = usageSpreads()?.spreads || null;
     const dex = Dex.forFormat(formatid);
     const natures = closed ? candidateNatures(dex) : null;
+    const inferenceStart = performance.now();
     const inf = await inferSpreads({
       formatid, sets, known, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel,
       sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel, battleDate, usageFormat,
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
       ...(trace ? { onProgress: m => process.stderr.write(`[${id} ${view}] ${m}\n`) } : {}),
     });
+    base.inferenceMs = Math.round(performance.now() - inferenceStart);
     // A cause with this battle's names taken out, so that cases with one cause
     // count together: every Pokemon is X, and every move, item and ability
     // either sheet has is named by its kind.
@@ -1850,6 +1854,19 @@ function printGrade(records, tier) {
   console.log('per case, median/p95/p99/max      probes                     passes                 rounds                    events           seconds');
   for (const [name, g] of rows) {
     console.log(`${name.padEnd(16)} ${four(g.perCase.probes).padStart(28)} ${four(g.perCase.passes).padStart(22)} ${four(g.perCase.rounds).padStart(18)} ${fourM(g.perCase.events).padStart(25)}   ${four(g.seconds)}`);
+  }
+  if (records.some(r => Number.isFinite(r.inferenceMs))) {
+    console.log('\ninference only    timed   seconds median/p95/p99/max    >60s  >180s  >300s   slowest battle');
+    for (const view of views) {
+      const timed = records.filter(r => r.view === view && Number.isFinite(r.inferenceMs));
+      if (!timed.length) continue;
+      const ms = timed.map(r => r.inferenceMs);
+      const slowest = timed.reduce((a, b) => a.inferenceMs >= b.inferenceMs ? a : b);
+      const times = [median(ms), quantile(ms, 0.95), quantile(ms, 0.99), slowest.inferenceMs]
+        .map(n => (n / 1000).toFixed(2)).join('/');
+      const over = [60, 180, 300].map(s => String(ms.filter(n => n > s * 1000).length).padStart(6));
+      console.log(`${view.padEnd(16)} ${String(timed.length).padStart(6)} ${times.padStart(29)} ${over.join(' ')}   ${slowest.id}`);
+    }
   }
   const wide = views.filter(v => { const g = grade(records.filter(r => r.view === v)); return !g.removed && !g.results.CRASH; });
   console.log('');

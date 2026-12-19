@@ -90,6 +90,8 @@ next ones; Gen 9 VGC is not planned).
   another battle. `--accept` refuses crashes, missing shares and uncommitted checkouts. Time is
   what costs, and events are time counted alike on every machine: a probe or a pass can grow a
   hundredfold inside and still count one, so never trade events for fewer probes unmeasured.
+  Score also times inference alone (`inferenceMs`) and reports each view's tail and counts
+  over 60, 180 and 300 seconds. These measurements do not affect the grade.
   When a full run improves on it, or is worse on purpose (a soundness fix keeps more spreads),
   accept it (`npm run score -- --tier full --accept`, or `--merge` the saved run with `--accept`) in
   the same commit, so the diff shows what moved. After a batch of such changes, run the full
