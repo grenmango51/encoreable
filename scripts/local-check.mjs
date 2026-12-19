@@ -888,6 +888,23 @@ function checkStarCutoffs() {
   ]), [{ fast: b, slow: a, tf: speeds, ts: speeds, strict: true }]);
   assert.deepEqual(aliveOf(B.keys), [narrow, wide]);
   assert.deepEqual([aliveOf(A.dom.atk), aliveOf(A.dom.spe), aliveOf(B.dom.spe)], [[0], [0, 1, 2, 3], [1, 2, 3, 4]]);
+  // Exercise both directions of the relation, including the separate
+  // word for value 32. The two rows differ only outside the live domain.
+  for (const [fast, slow] of [[a, b], [b, a]]) {
+    const keys = [keyOf(1, 0, 0), keyOf(0, 1, 0)];
+    const first = make(keys, SPAN), second = make(keys, SPAN);
+    for (const kn of [first, second]) {
+      kn.dom.atk[1] = 0;
+      kn.dom.spe.fill(0, 0, 31);
+    }
+    const pair = new Map([[a, first], [b, second]]);
+    applyJoints(pair, indexJoints([
+      { attacker: a, defender: b, stat: 'atk', rows: [[keys[0], 1, 0], [keys[1], 3, 1]] },
+    ]), [{ fast, slow, tf: speeds, ts: speeds, strict: true }]);
+    assert.deepEqual(aliveOf(pair.get(fast).dom.spe), [32]);
+    assert.deepEqual(aliveOf(pair.get(slow).dom.spe), [31]);
+    for (const kn of pair.values()) assert.deepEqual(aliveOf(kn.keys), keys.slice().sort((x, y) => x - y));
+  }
   console.log('PASS: a pair search keeps exactly the classes and Speeds some partner profile allows.');
 }
 

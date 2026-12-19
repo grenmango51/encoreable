@@ -1265,91 +1265,98 @@ function applyProjection({ kn, groups }, { support, keyTies, pairTies }, interse
 // matches the class-pair search would keep. Cross rows read both classes'
 // keys and stay with that search.
 function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
-  const a = groupKeys(A, ba, ab, usesSpeed, Infinity);
-  const b = groupKeys(B, ab, ba, usesSpeed, Infinity);
+  // Row masks are intersected with these same domains in flatChoices.
+  // Merge profiles differing only on values their partner has lost.
+  const a = groupKeys(A, ba, ab, usesSpeed, Infinity, null, null, false, flatDomainsOf(B));
+  const b = groupKeys(B, ab, ba, usesSpeed, Infinity, null, null, false, flatDomainsOf(A));
   const speeds = compatibleSpeeds(rules, A, B, through);
   const work = {
-    profiles: 0, flatPairs: 0, steps: MAX_PROFILE_STEPS,
+    profiles: 0, flatPairs: 0,
     maxProfiles: MAX_PROFILE_FLAT_PROFILES, maxFlatPairs: MAX_PROFILE_FLAT_PAIRS,
   };
   const sideOf = endpoint => {
-    const profiles = new Set();
+    const profiles = [];
     const types = new Map();
     for (const group of endpoint.groups) {
-      profiles.add(group.rows);
+      // readRows assigns dense ids in first-use order.
+      profiles[group.rows.id] = group.rows;
       let key = group.local.id;
       for (const i of endpoint.keyed) key = key * SPAN + keyFields[i][group.keys[0]];
       let type = types.get(key);
-      if (!type) types.set(key, type = { first: group, fits: new Map(), groups: [] });
+      if (!type) types.set(key, type = { first: group, fits: [], groups: [] });
       type.groups.push(group);
       group.type = type;
     }
-    return { endpoint, profiles: [...profiles], types: [...types.values()] };
+    return { endpoint, profiles, types: [...types.values()] };
   };
   const sides = [sideOf(a), sideOf(b)];
-  // A class type's fit under one of the partner's profiles: null when that
-  // profile leaves it nothing, undefined when the work ran out.
-  const fitOf = (side, type, rows) => {
-    let fit = type.fits.get(rows);
-    if (fit !== undefined) return fit;
-    fit = keyedAllow(side.endpoint, type.first, rows) ? feasibleFlat(side.endpoint, type.first.local, rows.flat, work) : null;
-    if (fit !== undefined) type.fits.set(rows, fit);
-    return fit;
-  };
-  // offers[s]: partner profile -> own profile -> the Speeds side s's classes
-  // with that profile can take against that partner profile.
-  const offers = sides.map((side, s) => {
-    const partner = sides[1 - s];
-    const byPartner = new Map();
-    for (const rows of partner.profiles) {
-      const mine = new Map();
+  // Each type and each of its groups is visited once per partner profile
+  // to make the offer, each group once more to read it. Check the same
+  // limit before allocating either table.
+  let steps = 0;
+  for (const [s, side] of sides.entries()) {
+    steps += (side.types.length + 2 * side.endpoint.groups.length) * sides[1 - s].profiles.length;
+  }
+  if (steps > MAX_PROFILE_STEPS) return null;
+  // offers[s][partner profile] holds the union of possible Speeds
+  // for each profile on side s. Many key groups use the same union.
+  const offers = [];
+  for (const [s, side] of sides.entries()) {
+    const byPartner = [];
+    for (const rows of sides[1 - s].profiles) {
+      const mine = new Uint32Array(2 * side.profiles.length);
       for (const type of side.types) {
-        if ((work.steps -= 1 + type.groups.length) < 0) return null;
-        const fit = fitOf(side, type, rows);
+        const fit = keyedAllow(side.endpoint, type.first, rows)
+          ? feasibleFlat(side.endpoint, type.first.local, rows.flat, work) : null;
         if (fit === undefined) return null;
+        type.fits.push(fit);
         if (!fit) continue;
         for (const group of type.groups) {
-          const words = mine.get(group.rows);
-          if (words) { words[0] |= fit.lo; words[1] |= fit.hi; } else mine.set(group.rows, [fit.lo, fit.hi]);
+          const at = 2 * group.rows.id;
+          mine[at] |= fit.lo;
+          mine[at + 1] |= fit.hi;
         }
       }
-      byPartner.set(rows, mine);
+      // Convert each offer to the partner values it supports, just
+      // once per pair of profiles. The relation is indexed A -> B.
+      if (speeds) {
+        for (let i = 0; i < mine.length; i += 2) {
+          const lo = mine[i], hi = mine[i + 1];
+          if (!(lo | hi)) continue;
+          let reachLo = 0, reachHi = 0;
+          if (s === 0) {
+            for (let w = lo; w; w &= w - 1) {
+              const v = 31 - Math.clz32(w & -w);
+              reachLo |= speeds[2 * v];
+              reachHi |= speeds[2 * v + 1];
+            }
+            if (hi) { reachLo |= speeds[64]; reachHi |= speeds[65]; }
+          } else {
+            for (let v = 0; v < 32; v++) {
+              if ((speeds[2 * v] & lo) | (speeds[2 * v + 1] & hi)) reachLo |= 1 << v;
+            }
+            if ((speeds[64] & lo) | (speeds[65] & hi)) reachHi = 1;
+          }
+          mine[i] = reachLo;
+          mine[i + 1] = reachHi;
+        }
+      }
+      byPartner.push(mine);
     }
-    return byPartner;
-  });
-  if (!offers[0] || !offers[1]) return null;
+    offers.push(byPartner);
+  }
   for (const [s, side] of sides.entries()) {
-    const partner = sides[1 - s];
-    const offered = offers[1 - s];
     for (const group of side.endpoint.groups) {
-      if ((work.steps -= partner.profiles.length) < 0) return null;
-      for (const rows of partner.profiles) {
-        const theirs = offered.get(group.rows).get(rows);
-        if (!theirs) continue;
-        const fit = fitOf(side, group.type, rows);
-        if (fit === undefined) return null;
+      const theirs = offers[1 - s][group.rows.id];
+      const fits = group.type.fits;
+      for (let i = 0; i < fits.length; i++) {
+        const fit = fits[i];
         if (!fit) continue;
         let lo = fit.lo, hi = fit.hi;
-        if (speeds && s === 0) {
-          lo = 0;
-          hi = 0;
-          const t0 = theirs[0], t1 = theirs[1];
-          for (let w = fit.lo; w; w &= w - 1) {
-            const v = 31 - Math.clz32(w & -w);
-            if ((speeds[2 * v] & t0) | (speeds[2 * v + 1] & t1)) lo |= 1 << v;
-          }
-          if (fit.hi && ((speeds[64] & t0) | (speeds[65] & t1))) hi = 1;
-        } else if (speeds) {
-          let reachLo = 0, reachHi = 0;
-          for (let w = theirs[0]; w; w &= w - 1) {
-            const v = 31 - Math.clz32(w & -w);
-            reachLo |= speeds[2 * v];
-            reachHi |= speeds[2 * v + 1];
-          }
-          if (theirs[1]) { reachLo |= speeds[64]; reachHi |= speeds[65]; }
-          lo &= reachLo;
-          hi &= reachHi;
-        }
+        if (speeds) {
+          lo &= theirs[2 * i];
+          hi &= theirs[2 * i + 1];
+        } else if (!(theirs[2 * i] | theirs[2 * i + 1])) continue;
         if (lo | hi) addMatch(group.matches, fit, lo, hi);
       }
     }
