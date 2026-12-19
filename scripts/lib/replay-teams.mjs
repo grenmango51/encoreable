@@ -159,7 +159,10 @@ export function guessTeam(formatid, sets, date, { trial = false } = {}) {
     const { boxes } = set;
     const tera = set.teraType || species.requiredTeraType || (!ruleTable.has('terastalclause') && prior?.tera?.[0]);
     const teraType = tera && dex.types.get(tera);
-    const filler = new Set((boxes.standIns || []).map(toID));
+    // An unsettled entrance puts the observed move on both possible
+    // owners. Offer it to each validator, never require both to learn it.
+    const possible = boxes.assumedMoves || [];
+    const filler = new Set([...(boxes.standIns || []), ...possible].map(toID));
     const moves = set.moves.filter(m => !filler.has(toID(m))).map(name => {
       const move = dex.moves.get(name);
       // Some distinct Showdown moves share one public ID. A typed
@@ -178,7 +181,7 @@ export function guessTeam(formatid, sets, date, { trial = false } = {}) {
     const items = boxes.item !== 'assumed' ? [set.item] : unique([
       ...zOptions.map(o => o.item), ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',
     ]).filter(couldHold);
-    const guesses = unique([...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
+    const guesses = unique([...possible, ...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
       ...(replayMovePool(dex, formatid, species.id) || [])].filter(Boolean))
       .map(m => dex.moves.get(m)).filter(m => m.exists && !moves.some(shown => dex.moves.get(shown).id === m.id));
     // The test spread is incidental. Stat inference supplies the witness's
@@ -206,7 +209,7 @@ export function guessTeam(formatid, sets, date, { trial = false } = {}) {
         if (!candidate.moves.length) continue;
         if (boxes.item === 'assumed') held.push(candidate);
         Object.defineProperty(candidate, 'boxes', {
-          value: { ...boxes, standIns: candidate.moves.slice(moves.length) },
+          value: { ...boxes, standIns: candidate.moves.slice(moves.length).filter(m => !possible.includes(m)) },
         });
         return candidate;
       }

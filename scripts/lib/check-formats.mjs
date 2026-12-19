@@ -43,6 +43,24 @@ assert.equal(doubles.ruleTable.minTeamSize, 6);
 assert(!closedUsageFor(doubles.format.id, '2026-12-19'));
 assert.deepEqual(formatAbilities(doubles, { species: 'Garchomp' }), ['Rough Skin']);
 
+// Two unsettled entrances can attribute the same nickname's actions
+// to different owners. Build one legal team without treating every
+// possible move as compulsory, or reporting a guessed owner as certain.
+const disguised = loadSource('recordings/showdown/others-closed/gen9championsdoublesou-2731329420.json');
+const uncertain = setsFromLog(disguised.lines, 'p2', disguised.formatid, { standIn: true });
+const asPlayed = checkedTeam(disguised.formatid, uncertain.sets.map(set => ({
+  ...set, nature: 'Serious', evs: { hp: 1 },
+})), 'p2');
+const partner = setsFromLog(disguised.lines, 'p1', disguised.formatid, { standIn: true });
+const observedSets = teamEvidence(disguised, [Teams.pack(partner.sets), Teams.pack(asPlayed)], [false, false], 0)[1];
+const ambiguous = uncertain.sets.filter(s => s.boxes?.assumedMoves?.length);
+assert(ambiguous.length > 1);
+for (const set of ambiguous) {
+  const entry = observedSets.find(p => p.species === set.species);
+  assert(set.boxes.assumedMoves.some(m => !set.moves.includes(m)));
+  assert(set.boxes.assumedMoves.every(m => !entry.moves.includes(m)));
+}
+
 const national = TeamValidator.get('gen9championsnationaldex');
 assert(national.ruleTable.has('levelclausemod'));
 assert(national.ruleTable.has('natdexmod'));

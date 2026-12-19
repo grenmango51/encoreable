@@ -77,7 +77,9 @@ Random battles and Gen 9 VGC are out of scope.
   equipment. Synthetic graded battles use fixed dates. In those player views a proved empty
   starting slot is revealed equipment. Items seen under unresolved Illusion, including an
   empty slot, remain candidates for each possible origin until the log settles it. An
-  unresolved item change carries through switches. Illusion in preview allows a complete
+  unresolved item change carries through switches. For the additional formats, a move shown
+  under an unsettled disguise is offered to both candidate sets where legal. It cannot
+  be required on both. Illusion in preview allows a complete
   closed player reading only if every entrance is settled as shown, with the simulator's
   full move pools for all possible formes and no forced disguise. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
