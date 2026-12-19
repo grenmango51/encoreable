@@ -53,7 +53,7 @@ const CSS = `
 .enc-team-dialog .enc-pair label { font-size:11px; color:#465e77 }
 .enc-team-dialog details { margin-top:8px }
 .enc-team-dialog summary { cursor:pointer; color:#255c91; font-weight:bold; font-size:12px }
-.enc-team-dialog .enc-evidence { margin:9px 0 0; border-top:1px solid #dae2ec; padding-top:7px; font-size:11px; max-height:128px; overflow:auto; line-height:1.55; overflow-wrap:anywhere }
+.enc-team-dialog .enc-evidence { margin:9px 0 0; border-top:1px solid #dae2ec; padding-top:7px; font-size:11px; max-height:178px; overflow:auto; line-height:1.55; overflow-wrap:anywhere }
 .enc-team-dialog .enc-evidence div+div { margin-top:4px }
 .enc-team-dialog .enc-status { padding:8px 12px; color:#234766; font-size:12px; overflow-wrap:anywhere; background:#f6f9fc; border-bottom:1px solid #c1ccda; max-height:18dvh; overflow:auto; flex:none }
 .enc-team-dialog .enc-status[data-state=rewind],.enc-team-dialog .enc-status[data-state=error] { color:#993c0a; background:#fff0e5 }
@@ -210,8 +210,8 @@ export function installTeamEditor({ call, analyst, apply }) {
           for (let i = 0; i < SPAN; i++) if (!entry.values[stat].includes(i)) values[i] = 'excluded';
         }
         if (verified?.state === 'fit') values[value] = 'fit';
-        if (verified?.state === 'rewind' && locks[id]?.includes(stat)) values[value] = 'rewind';
-        if (proposal && selected === id && locks[id]?.includes(stat)) values[value] = 'linked';
+        if (verified?.causes?.includes(id + stat)) values[value] = 'rewind';
+        if (proposal && selected === id && locks[id]?.length === 1 && locks[id][0] === stat) values[value] = 'linked';
         slider.style.setProperty('--track', track(values));
         slider.dataset.state = values[value] || 'pending';
         slider.style.setProperty('--thumb', values[value] ? colors[values[value]] : 'linear-gradient(white,#c8d6e5)');
@@ -397,7 +397,7 @@ export function installTeamEditor({ call, analyst, apply }) {
       clearTimeout(scanTimer);
       const v = version;
       scanTimer = setTimeout(async () => {
-        if (running || scans.has(id + stat) || !verified) return;
+        if (running || scans.has(id + stat) || verified?.state !== 'fit') return;
         running = true;
         try {
           const states = await run('draftScan', context, teams, id, stat);

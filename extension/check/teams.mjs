@@ -142,12 +142,28 @@ export async function run({ root, dist, headful }) {
       await call('choose',key,'p1','move protect, move protect');
       let stale=false;
       try { await call('applyDraft',key,token,fit); } catch { stale=true; }
-      return {turn,fit,rewind,alternative:advanced.turn,stale};
+      const other = await call('branch',origin,1,{seed:'sodium,183fe85d4e7dd62f7e57a94601229f6d'});
+      await call('rngCommand',other.key,'force maxdmg any',['local-p1','local-p2']);
+      await call('choose',other.key,'p1','move heatwave mega, move earthquake');
+      await call('choose',other.key,'p2','move protect, move hypervoice');
+      await call('choose',other.key,'p2','pass, switch 3');
+      const battle = await call('draftModel',other.key);
+      const change = async (stat,nature) => {
+        const sets = structuredClone(battle.teams);
+        sets[0][5].evs[stat]=0;
+        sets[0][5].nature=nature;
+        return call('draftCheck',{origin,start:1,token:battle.token},sets);
+      };
+      const ko = await change('atk','Modest');
+      const order = await change('spe','Brave');
+      return {turn,fit,rewind,ko,order,alternative:advanced.turn,stale};
     })()`);
     check(fork.turn === 2 && fork.fit.state === 'fit' && fork.fit.turn === 2 &&
       fork.fit.inputLog.includes('>rng force') && fork.fit.inputLog.includes('>reseed'), 'verified draft retains played choices, reseed and RNG force rules');
     check(fork.fit.hp?.turn === 1 && fork.fit.hp.expected !== fork.fit.hp.actual, 'numerical HP differences carry forward without a rewind');
-    check(fork.rewind.state === 'rewind' && fork.rewind.turn === 1 && fork.alternative === 2, 'a refused continuation choice returns to the affected turn with another choice playable');
+    check(fork.rewind.state === 'rewind' && fork.rewind.turn === 1 && !fork.rewind.causes.length && fork.alternative === 2, 'a refused continuation choice returns to the affected turn with another choice playable');
+    check(fork.ko.turn === 1 && fork.ko.state === 'rewind' && fork.ko.message.includes('0 fnt'), 'a lost KO is shown before the later refused replacement');
+    check(fork.order.turn === 1 && fork.order.state === 'rewind' && fork.order.message.includes('|move|'), 'a changed action order returns to the first changed turn');
     check(fork.stale, 'a pending choice invalidates the Apply token even before the input log changes');
     check(leaks.length === 0, 'team editing sends no analysis-room messages to Showdown');
     page.close();

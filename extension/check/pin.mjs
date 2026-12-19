@@ -23,7 +23,7 @@ const checkMon = (species, ability, item = '') => ({
 });
 const checkTeams = () => [Teams.import(TEAM_SETS.alt.p1), Teams.import(TEAM_SETS.alt.p2)];
 
-async function previewBattle(formatid, teams, orders) {
+async function previewBattle(formatid, teams, orders, keepPlayerMetadata = false) {
   const packed = teams.map(team => {
     assert.equal(TeamValidator.get(formatid).validateTeam(team), null);
     return Teams.pack(team);
@@ -38,7 +38,7 @@ async function previewBattle(formatid, teams, orders) {
   assert(stream.battle.ended);
   const views = extractChannelMessages(stream.battle.log.join('\n'), [0, 1]);
   stream.destroy();
-  return [battleLines(views[0]), battleLines(views[1])];
+  return [0, 1].map(channel => battleLines(views[channel], { keepPlayerMetadata }));
 }
 
 async function checkLegacyCertification(result, options) {
@@ -262,13 +262,13 @@ export async function run({ root, dist, headful, screenshotDir }) {
     console.log('  [PASS] the editor labels incomplete analysis without excluding the real spread');
     await click(page, '.enc-team-dialog [data-action=cancel]');
     const closedTeams = checkTeams();
-    const [spectator, player] = await previewBattle('gen9championsvgc2026regmd', closedTeams, ['1234', '1234']);
+    const [spectator, player] = await previewBattle('gen9championsvgc2026regmd', closedTeams, ['1234', '1234'], true);
     for (const [view, log] of [['player', player], ['spectator', spectator]]) {
       const options = { source: { name: 'Closed ' + view, log: log.join('\n') }, threads: 1,
         teams: [view === 'player' ? { packed: Teams.pack(closedTeams[0]) } : null, null],
         infer: view === 'player' ? 'p2' : 'both' };
       const rebuilt = await page.evaluate(`encoreable.call('reconstructReplay', ${JSON.stringify(options)})`);
-      assert(rebuilt.ok);
+      assert(rebuilt.ok, JSON.stringify(rebuilt.report));
       const closed = rebuilt.recording;
       const opened = await page.evaluate(`encoreable.openBranch(${JSON.stringify({
         inputLog: closed.inputLog.join('\n'), turn: 1, inference: closed.inference, teamEvidence: closed.teamEvidence,

@@ -1034,7 +1034,9 @@ async function continuation(ctx, s) {
         const earlier = historyLines(extractChannelMessages(s.battle.log.slice(rawOffset, rawOffset + trace[mismatch].at).join('\n'), [-1])[-1]);
         if (!diff || diff.index >= earlier.length) return uncertain();
       }
-      const reason = refused ? 'Choice unavailable · ' + refused.slice(1) :
+      // A refused replacement can be the consequence of an earlier KO or
+      // action-order change. Show the first changed event in that case.
+      const reason = refused && (!diff || !actual[diff.index]) ? 'Choice unavailable · ' + refused.slice(1) :
         (log[diff.index] || 'End of turn') + ' → ' + (actual[diff.index] || 'End of turn');
       return { ...before, state: 'rewind', message: reason };
     }
@@ -1075,7 +1077,27 @@ async function verify(ctx, teams, search = true) {
 }
 
 export async function draftCheck(context, teams, search = true) {
-  return verify(await reference(context), teams, search);
+  const ctx = await reference(context);
+  const result = await verify(ctx, teams, search);
+  if (result.state !== 'rewind') return result;
+  // Attribute a rewind to a particular slider only if undoing just that
+  // point change replays to the current turn. Otherwise show a draft-level
+  // conflict and keep the individual thumbs neutral.
+  const causes = [];
+  for (const [s, team] of teams.entries()) {
+    const line = inputLogLines(context.token).find(l => l.startsWith('>player ' + SIDES[s] + ' '));
+    const original = Teams.unpack(JSON.parse(line.slice(line.indexOf('{'))).team);
+    for (const [i, set] of team.entries()) for (const stat of STAT_IDS) {
+      const was = original[i].evs?.[stat] || 0;
+      if (was === set.evs[stat]) continue;
+      const next = structuredClone(teams);
+      next[s][i].evs[stat] = was;
+      if (legalSpread(next[s][i].evs) && (await verify(ctx, next, false)).state === 'fit') {
+        causes.push(slotId(s, i) + stat);
+      }
+    }
+  }
+  return { ...result, causes };
 }
 
 export async function draftScan(context, teams, id, stat) {
@@ -1191,7 +1213,7 @@ export async function draftSuggest(context, teams, id, locks, autocomplete = fal
     }));
     const values = valuesOfKnowledge(kn).values;
     for (const stat of STAT_IDS) if (!values[stat][set.evs[stat]] && !stats.includes(stat)) stats.push(stat);
-    const evidence = pinned.events.filter(e => e.cuts.some(c => c.id === pid &&
+    const evidence = pinned.events.filter(e => e.who?.some(w => w.id === id) && e.cuts.some(c => c.id === pid &&
       c.narrowed.some(stat => stats.includes(stat)))).map(e => ({ turn: e.turn, what: e.what }));
     return { id: pid, stats, evidence };
   });
