@@ -192,6 +192,31 @@ export async function run({ root, dist, headful, screenshotDir }) {
     const { recording: rec } = browser;
     assert.deepEqual(rec.inference.source.observed, battleLines(observed));
     console.log('  [PASS] the saved inference input omits chat, room links, notifications, and pending choices');
+    // Equal stat constraints can share a projection, but the second
+    // nature must still be found when checking the actual team.
+    const duplicate = await page.evaluate(`(async () => {
+      const b = await encoreable.call('branch', ${JSON.stringify(rec.inputLog)}, 3);
+      const inf = ${JSON.stringify(rec.inference)};
+      const sample = async () => {
+        const panel = await encoreable.call('spreadPanel', b.key, inf);
+        const mon = panel.pokemon.find(p => p.id === inf.pokemon[0].id);
+        await encoreable.call('spreadPanelClose', panel.handle);
+        return { nature: mon.nature, usedFits: mon.usedFits, typical: mon.typical, reach: mon.reach };
+      };
+      const first = await sample();
+      const other = first.nature === 'Bold' ? 'Calm' : 'Bold';
+      const k = inf.pokemon[0].knowledge;
+      inf.pokemon[0].knowledge = { ...k, natures: { [other]: k, [first.nature]: k } };
+      const both = await sample();
+      delete inf.pokemon[0].knowledge.natures[first.nature];
+      const single = await sample();
+      await encoreable.call('close', b.key);
+      return { first, both, single };
+    })()`);
+    assert(duplicate.first.usedFits);
+    assert.deepEqual(duplicate.both, duplicate.first);
+    assert.deepEqual(duplicate.single, { ...duplicate.first, usedFits: false });
+    console.log('  [PASS] identical nature projections keep their names for checking the played set');
     const original = new Map(rec.inference.pokemon.map(p => [p.id, p.knowledge]));
     const expected = [...node.knowledge].filter(([id]) => id !== pin.id).map(([id, kn]) => {
       if (original.has(id)) {

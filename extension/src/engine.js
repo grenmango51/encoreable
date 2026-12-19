@@ -531,6 +531,22 @@ export function combineSet(game, others) {
 const panels = new Map();
 let nextPanel = 0;
 
+// An unnamed stat edit sees only the union of possible spreads. Many
+// natures have identical packed constraints. Keep the first of each
+// group for the picker's tie order, and all names for named checks.
+function panelChoices(kn, packed) {
+  if (!kn.natures) return kn;
+  const seen = new Set();
+  const natures = new Map();
+  for (const [name, sub] of kn.natures) {
+    const key = JSON.stringify(packed.natures[name]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    natures.set(name, sub);
+  }
+  return natures.size === 1 ? natures.values().next().value : { ...kn, natures };
+}
+
 // The editor and sliders ask for the same projection in separate worker
 // messages. Keep one immutable reading per slot until this session closes.
 function panelData(current, p) {
@@ -538,8 +554,9 @@ function panelData(current, p) {
   const packed = JSON.stringify(p.knowledge);
   const old = cache.get(p.id);
   if (old?.packed === packed) return old;
-  const kn = unpackKnowledge(p.knowledge);
-  const data = { packed, kn, all: valuesOfKnowledge(kn) };
+  const named = unpackKnowledge(p.knowledge);
+  const kn = panelChoices(named, p.knowledge);
+  const data = { packed, kn, named, all: valuesOfKnowledge(kn) };
   cache.set(p.id, data);
   return data;
 }
@@ -578,14 +595,14 @@ export function spreadPanel(key, inference) {
       const entry = { id, side: `p${s + 1}`, name: set.name || species.name, species: species.name, nature: nature.name, stats, used };
       const p = byId.get(id);
       if (p?.knowledge) {
-        const { kn, all } = panelData(current, p);
+        const { kn, named, all } = panelData(current, p);
         const values = Object.fromEntries(Object.entries(all.values)
           .map(([s, mask]) => [s, [...mask.keys()].filter(v => mask[v])]));
-        panels.set(`${handle}|${id}`, { kn, values });
+        panels.set(`${handle}|${id}`, { kn, named, values });
         const spread = typicalSpread(kn, species.baseStats, nature, all.values) || used;
         Object.assign(entry, {
           inferred: true, spreads: p.spreads, ranges: rangesOfValues(all.values), grids: all.grids,
-          values, typical: spread, spread, reach: spreadReachable(kn, values, spread), usedFits: containsSpread(kn, used, nature.name),
+          values, typical: spread, spread, reach: spreadReachable(kn, values, spread), usedFits: containsSpread(named, used, nature.name),
         });
       } else if (inferredSides.has(entry.side)) {
         // A recording made before what survives was kept with it.
@@ -608,7 +625,8 @@ export function spreadMove(handle, id, stat, value, current) {
   const panel = panels.get(`${handle}|${id}`);
   if (!panel) throw new Error(`no Stat Point panel for ${id}`);
   const wanted = { ...current, [stat]: Number(value) };
-  const found = containsSpread(panel.kn, wanted) ? wanted : spreadAt(panel.kn, stat, Number(value), current, panel.values);
+  const kn = current.nature ? panel.named : panel.kn;
+  const found = containsSpread(kn, wanted) ? wanted : spreadAt(kn, stat, Number(value), current, panel.values);
   if (!found) return null;
   const spread = Object.fromEntries(STAT_IDS.map(s => [s, found[s]]));
   return { spread, reach: spreadReachable(panel.kn, panel.values, spread) };
