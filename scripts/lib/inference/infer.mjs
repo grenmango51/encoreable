@@ -1377,7 +1377,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   const effectObj = val ? (isAbility ? dex.abilities.get(val) : dex.items.get(val)) : null;
   const patchedInput = patchInputLogTeams(base.rawInput, formatid, [[targetSide, targetIdx, { [field]: val }], ...extraPatches]);
 
-  const isOurs = (ef, holder) => Boolean(capturedMon && holder === capturedMon && effectObj && ef && (
+  // Guard shared effects conservatively, but credit a visible line or
+  // lock only to the actual holder, even in a mirror match.
+  const isOurs = (ef, holder) => Boolean(effectObj && ef && (
     (ef.id === effectObj.id && (ef.effectType === effectObj.effectType || ef.effectType === 'Condition'))
     || holder?.volatiles?.[ef.id]?.sourceEffect?.id === effectObj.id
   ));
@@ -1389,6 +1391,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // disabled a move (a choice lock): it prints nothing and plays alike
   // until a choice is refused, which it then explains.
   let lockActed = false;
+  let holderActed = false;
   let lockAt = Infinity;
   let actedAt = Infinity;
   let actedEventIdx = Infinity;
@@ -1568,7 +1571,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
               ourDepth++;
               let ret;
               try { ret = origCb.apply(this, callArgs); } finally { ourDepth--; }
-              if (battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
+              if (capturedMon && h.effectHolder === capturedMon && battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
               const readMovesAfter = xReadUnknownMoves;
               const monChanged = monSnaps.some((s, idx) => s !== null && snapMon(callArgs[idx]) !== s);
               xReadUnknownMoves = readMovesAfter;
@@ -1577,8 +1580,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
                 || (trapBefore !== null && `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` !== trapBefore)
                 || snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
                 markActed(battle, logBefore, evBefore);
+                if (capturedMon && h.effectHolder === capturedMon) holderActed = true;
               }
-              if (monChanged) { lockActed = true; lockAt = Math.min(lockAt, logBefore); }
+              if (monChanged && capturedMon && h.effectHolder === capturedMon) { lockActed = true; lockAt = Math.min(lockAt, logBefore); }
               return ret;
             };
           }
@@ -1616,15 +1620,16 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
             ourDepth++;
             let ret;
             try { ret = origSingle.call(this, eventid, effect, ...rest); } finally { ourDepth--; }
-            if (battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
+            if (capturedMon && holder === capturedMon && battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
             const readMovesAfter = xReadUnknownMoves;
             const monChanged = monBefore !== null && snapMon(rest[1]) !== monBefore;
             xReadUnknownMoves = readMovesAfter;
             if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore || ret !== expectedRet
               || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
               markActed(battle, logBefore, evBefore);
+              if (capturedMon && holder === capturedMon) holderActed = true;
             }
-            if (monChanged) { lockActed = true; lockAt = Math.min(lockAt, logBefore); }
+            if (monChanged && capturedMon && holder === capturedMon) { lockActed = true; lockAt = Math.min(lockAt, logBefore); }
             return ret;
           } finally {
             aliveCheckDepth = savedAlive;
@@ -1940,7 +1945,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     }
     const unresolved = diceVerdict(choiceActAt === Infinity ? 0 : choiceActAt, Infinity);
     if (unresolved) return unresolved;
-    return { ...baseInfo, otherLooked: withChildren(scopedOtherLooked(actedEventIdx, rawLog.length, true)), contradicted: true, kind: 'choice', turn: refusedTurn, ours: childrenOurs && (effectActed || lockActed) };
+    return { ...baseInfo, otherLooked: withChildren(scopedOtherLooked(actedEventIdx, rawLog.length, true)), contradicted: true, kind: 'choice', turn: refusedTurn, ours: childrenOurs && (holderActed || lockActed) };
   }
   // A refused choice the replay never showed (a flinch, a stand-in for a
   // choice the log hides) says nothing about the candidate: the real player
