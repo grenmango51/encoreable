@@ -131,10 +131,12 @@ function moveVariants(dex, set, prior) {
 }
 
 /** Move investment into one stat without assuming every point was spent. */
-function invest(evs, stat, value, budget) {
+function invest(evs, stat, value, budget, first) {
   const next = { ...evs, [stat]: value };
   let excess = STAT_IDS.reduce((sum, s) => sum + next[s], -budget);
-  for (const s of STAT_IDS.filter(s => s !== stat).sort((a, b) => next[b] - next[a])) {
+  const donors = STAT_IDS.filter(s => s !== stat).sort((a, b) =>
+    Number(b === first) - Number(a === first) || next[b] - next[a]);
+  for (const s of donors) {
     if (excess <= 0) break;
     const take = Math.min(excess, next[s]);
     next[s] -= take;
@@ -499,9 +501,21 @@ export async function searchReplay(options) {
       const actors = lines.map(p => slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5)));
       const edits = actors.map(slot => slot ? extremes(slot, base.sets[slot.s][slot.i], 'spe', validator.dex,
         options.sets[slot.s][slot.i].nature, training) : []);
+      const fast = [];
       for (const [i, slot] of actors.entries()) {
         if (!slot || slot.pinned) continue;
         for (const patch of [...slot.guesses, ...edits[i]]) if (await tryChange(slot, patch, base)) return true;
+        // Moving points out of HP may undo an earlier hit. Give each
+        // other investment a chance to pay for the same Speed.
+        const { evs } = base.sets[slot.s][slot.i];
+        fast[i] = [edits[i][0]];
+        for (const donor of STAT_IDS.filter(s => s !== 'spe' && evs[s])) {
+          const paid = invest(evs, 'spe', training.cap, training.budget, donor);
+          if (fast[i].some(p => STAT_IDS.every(s => p.evs[s] === paid[s]))) continue;
+          const patch = { ...edits[i][0], evs: paid };
+          fast[i].push(patch);
+          if (await tryChange(slot, patch, base)) return true;
+        }
       }
       if (edits.every(list => list.length)) {
         for (const i of [0, 1]) {
@@ -511,6 +525,18 @@ export async function searchReplay(options) {
             // leaving both sets' original IVs to the validator.
             const keep = ({ evs, nature }) => ({ evs, nature });
             if (await tryChange(actors[0], keep(edits[0][i]), base, { slot: actors[1], patch: keep(edits[1][1 - i]) })) return true;
+          }
+        }
+        // Both extreme orders can conflict with the entrance order of
+        // a third Pokémon. Try a middle investment on the other actor.
+        for (const i of [0, 1]) {
+          const slot = actors[1 - i];
+          const { evs } = base.sets[slot.s][slot.i];
+          for (const value of [training.cap >> 1, training.cap >> 2, training.cap - (training.cap >> 2)]) {
+            const patch = { evs: invest(evs, 'spe', value, training.budget) };
+            for (const high of fast[i]) {
+              if (await tryChange(actors[i], high, base, { slot, patch })) return true;
+            }
           }
         }
       }
