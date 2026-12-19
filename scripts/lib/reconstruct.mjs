@@ -4495,11 +4495,11 @@ async function reconstructOnce({
   // Every variant walked on a turn: up to `variantBudget`, and when unseen
   // choices fill the low digits (`radices`), each visible target choice at
   // `low = 0` (`h * unseen`) too, so unseen moves never starve a target.
-  const variantList = (all, unseen) => {
-    const w = Math.min(all, variantBudget);
+  const variantList = (all, unseen, cap = variantBudget) => {
+    const w = Math.min(all, cap);
     const out = [...Array(w).keys()];
     if (unseen > 1) {
-      for (let v = unseen; v < all && out.length < w + variantBudget; v += unseen) {
+      for (let v = unseen; v < all && out.length < w + cap; v += unseen) {
         if (v >= w) out.push(v);
       }
     }
@@ -4521,17 +4521,36 @@ async function reconstructOnce({
       const hasDownstreamPins = Object.keys(subs).some(i => subTurn[i] >= t) || variants.slice(t + 1).some(Boolean);
       if (!hasDownstreamPins && !pins.proof) break;
       const keep = variants[t] || 0;
-      const tVariants = variantList(run.widths?.[t] || 1, common.radices[t] || 0);
+      // Check the whole ordinary choice walk before judging a proof, even
+      // in a cheap round. Reuse a failure only where the changed targets
+      // went unread up to that failure, with these same pins.
+      const unseen = common.radices[t] || 0;
+      const tVariants = variantList(run.widths?.[t] || 1, unseen, pins.proof ? maxVariants : variantBudget);
+      const digits = run.slotDigits?.[t];
+      const failed = [];
+      const remember = (v, r) => {
+        const mask = computeReadMask(common, r, t, digits);
+        if (mask >= 0) failed.push({ mask, spec: variantSpec(digits, unseen, v) });
+      };
+      remember(keep, run);
       let advanced = false;
       for (const v of tVariants) {
         if (advanced || Date.now() >= deadline) break;
         if (v === keep) continue;
+        const spec = failed.length && variantSpec(digits, unseen, v);
+        const hit = spec && failed.some(e => sameUnderMask(e.spec, spec, e.mask));
+        if (hit && !VERIFY_TARGETS) {
+          count('pin recovery plays skipped, unread target');
+          continue;
+        }
         variants[t] = v;
         const from = eventsNow();
         const probe = await runTo(common, subs, t);
         count('pin recovery plays');
         count('pin recovery plays events', eventsNow() - from);
         advanced = probe.badTurn === null || probe.badTurn > t;
+        if (hit && advanced) throw new Error(`VERIFY_TARGETS pin recovery mismatch on turn ${t} v=${v}`);
+        if (!hit && !advanced) remember(v, probe);
       }
       if (!advanced) {
         variants[t] = keep;

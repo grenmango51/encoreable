@@ -4301,12 +4301,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   };
   const MAX_SIM_SIGS = 2048;
   const MAX_SIM_CACHE = 131072;
+  // Both caches only append and evict from the front. A live iterator
+  // follows the appends and never reaches the end (we evict only at
+  // capacity). Starting at the front each time scans all the deleted keys.
+  const evictOldest = table => {
+    const keys = table.__oldest ||= table.keys();
+    table.delete(keys.next().value);
+  };
   const internHitSig = (sig) => {
     if (simCache === cache) return sig;
     const ids = (simCache.__sigIds ||= new Map());
     let id = ids.get(sig);
     if (id === undefined) {
-      if (ids.size >= MAX_SIM_SIGS) ids.delete(ids.keys().next().value);
+      if (ids.size >= MAX_SIM_SIGS) evictOldest(ids);
       id = (simCache.__nextSigId = (simCache.__nextSigId || 0) + 1);
       ids.set(sig, id);
     }
@@ -4318,7 +4325,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (value !== undefined) return value;
     value = make();
     if (simCache !== cache && simCache.size >= MAX_SIM_CACHE) {
-      simCache.delete(simCache.keys().next().value);
+      evictOldest(simCache);
     }
     if (!hiddenTaint) simCache.set(key, value);
     return value;
