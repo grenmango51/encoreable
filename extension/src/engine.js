@@ -985,15 +985,31 @@ async function reference(context) {
   } finally { s.stream.destroy(); }
 }
 
+// A spread proof is conditional on the supplied team and published sheets.
+// Hypothetical edits to them must earn a fresh replay, even when changing
+// a teammate could make a previously excluded spread work.
+function originalBounds(ctx, teams) {
+  const source = ctx.inference?.source;
+  return !!source && ctx.inference.complete && teams.every((team, s) => team.every((set, i) => {
+    const ref = source.sets[s][i];
+    if (ref.boxes) return true;
+    return ['item', 'ability'].every(k => Dex.toID(set[k]) === Dex.toID(ref[k])) &&
+      (!ref.nature || canonicalNatureName(set.nature) === canonicalNatureName(ref.nature)) &&
+      (!source.known[s] || sameSpread(fullEvs(ref.evs), set.evs)) &&
+      set.moves.map(Dex.toID).sort().join() === ref.moves.map(Dex.toID).sort().join();
+  }));
+}
+
 function evidenceConflict(ctx, teams) {
   const cut = ctx.inference?.equipmentCut;
+  const useBounds = originalBounds(ctx, teams);
   for (const [s, team] of teams.entries()) for (const [i, set] of team.entries()) {
     const allowed = cut?.teams[s]?.[i];
     if (allowed && (!allowed.items.includes(Dex.toID(set.item)) || !allowed.abilities.includes(Dex.toID(set.ability)))) {
       return pending(set.species + ' is outside the saved equipment pool.');
     }
     const kn = ctx.knowledge.get(slotId(s, i));
-    if (kn && !containsSpread(kn, set.evs, set.nature)) {
+    if (useBounds && kn && !containsSpread(kn, set.evs, set.nature)) {
       return { state: 'excluded', id: slotId(s, i), message: set.species + ' · original evidence excludes this combination.' };
     }
   }
@@ -1079,6 +1095,7 @@ async function verify(ctx, teams, search = true) {
 export async function draftCheck(context, teams, search = true) {
   const ctx = await reference(context);
   const result = await verify(ctx, teams, search);
+  result.originalBounds = originalBounds(ctx, teams);
   if (result.state !== 'rewind') return result;
   // Attribute a rewind to a particular slider only if undoing just that
   // point change replays to the current turn. Otherwise show a draft-level
@@ -1109,11 +1126,9 @@ export async function draftScan(context, teams, id, stat) {
   for (let value = 0; value < SPAN; value++) {
     set.evs[stat] = value;
     if (!legalSpread(set.evs)) continue;
-    const conflict = evidenceConflict(ctx, teams);
-    if (conflict) {
-      if (conflict.id === id) states[value] = conflict.state;
-      continue;
-    }
+    // A combination rejected with the other five points held fixed is
+    // not proof that this slider value is impossible across all spreads.
+    if (evidenceConflict(ctx, teams)) continue;
     const result = await verify(ctx, teams, false);
     if (result.state === 'fit' || result.state === 'rewind') states[value] = result.state;
     if (result.state === 'rewind' && !turns.has(result.turn)) {
@@ -1153,11 +1168,14 @@ export async function draftSuggest(context, teams, id, locks, autocomplete = fal
     const next = structuredClone(teams);
     for (const [pid, evs] of changes) slot(next, pid).evs = fullEvs(evs);
     const result = await verify(ctx, next, search);
-    if (result.state === 'fit' || (autocomplete && result.state === 'rewind')) return { teams: next, result };
+    if (result.state === 'fit' || (autocomplete && result.state === 'rewind')) {
+      result.originalBounds = originalBounds(ctx, next);
+      return { teams: next, result };
+    }
   };
   const current = slot(teams, id);
   if (autocomplete) {
-    for (const [i, evs] of options(id, ctx.knowledge.get(id)).entries()) {
+    for (const [i, evs] of options(id, originalBounds(ctx, teams) && ctx.knowledge.get(id)).entries()) {
       if (sameSpread(current.evs, evs)) continue;
       const proposal = await propose([[id, evs]], i < 2);
       if (proposal) return { proposal };
@@ -1166,12 +1184,7 @@ export async function draftSuggest(context, teams, id, locks, autocomplete = fal
   if (!source || !inference.complete || !ctx.knowledge.has(id)) return {};
   // The condition must describe this exact hypothesis. Do not infer a
   // conflict about an edited item or ability from the original equipment.
-  if (teams.some((team, s) => team.some((set, i) => {
-    const ref = source.sets[s][i];
-    return ref.boxes || ['item', 'ability'].some(k => Dex.toID(set[k]) !== Dex.toID(ref[k])) ||
-      (ref.nature && canonicalNatureName(set.nature) !== canonicalNatureName(ref.nature)) ||
-      set.moves.map(Dex.toID).sort().join() !== ref.moves.map(Dex.toID).sort().join();
-  }))) return {};
+  if (!originalBounds(ctx, teams) || source.sets.some(team => team.some(set => set.boxes))) return {};
   const pinned = await inferSpreads({ ...source, usage: usage.spreads, threads: 1, maxProbes: 600,
     pin: { id, evs: { ...current.evs, nature: current.nature } }, sources: true });
   if (!pinned.complete || !sameSpread(slot(pinned.picks, id), current.evs)) return {};

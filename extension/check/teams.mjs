@@ -132,7 +132,11 @@ export async function run({ root, dist, headful }) {
       await call('choose',key,'p2','move protect, move hypervoice');
       const {teams,token,turn} = await call('draftModel',key);
       const context = {origin,start:1,token};
+      const source = {sets:structuredClone(teams),known:[true,true]};
+      const supplied = {start:1,token,inference:{complete:true,source}};
+      const before = await call('draftCheck',supplied,teams,false);
       teams[0][0].evs.hp--;
+      const after = await call('draftCheck',supplied,teams,false);
       const fit = await call('draftCheck',context,teams);
       teams[0][0].moves[1]='Air Slash';
       const rewind = await call('draftCheck',context,teams);
@@ -156,11 +160,13 @@ export async function run({ root, dist, headful }) {
       };
       const ko = await change('atk','Modest');
       const order = await change('spe','Brave');
-      return {turn,fit,rewind,ko,order,alternative:advanced.turn,stale};
+      return {turn,fit,rewind,ko,order,alternative:advanced.turn,stale,
+        scopes:before.originalBounds && !after.originalBounds && after.state === 'fit'};
     })()`);
     check(fork.turn === 2 && fork.fit.state === 'fit' && fork.fit.turn === 2 &&
       fork.fit.inputLog.includes('>rng force') && fork.fit.inputLog.includes('>reseed'), 'verified draft retains played choices, reseed and RNG force rules');
     check(fork.fit.hp?.turn === 1 && fork.fit.hp.expected !== fork.fit.hp.actual, 'numerical HP differences carry forward without a rewind');
+    check(fork.scopes, 'changing a supplied set puts its conditional stat proofs aside and verifies the new battle');
     check(fork.rewind.state === 'rewind' && fork.rewind.turn === 1 && !fork.rewind.causes.length && fork.alternative === 2, 'a refused continuation choice returns to the affected turn with another choice playable');
     check(fork.ko.turn === 1 && fork.ko.state === 'rewind' && fork.ko.message.includes('0 fnt'), 'a lost KO is shown before the later refused replacement');
     check(fork.order.turn === 1 && fork.order.state === 'rewind' && fork.order.message.includes('|move|'), 'a changed action order returns to the first changed turn');

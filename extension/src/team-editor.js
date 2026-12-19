@@ -139,7 +139,7 @@ export function installTeamEditor({ call, analyst, apply }) {
     let selected = primary;
     let version = 0;
     let lastStat = 'hp';
-    let timer, scanTimer, running, worker, verified, proposal, impact, busy = false;
+    let timer, scanTimer, running, worker, verified, proposal, impact, useBounds, busy = false;
     const locks = {}, edges = new Map(), scans = new Map();
     const dialog = active = document.createElement('dialog');
     dialog.className = 'enc-team-dialog';
@@ -206,7 +206,7 @@ export function installTeamEditor({ call, analyst, apply }) {
         num.max = Math.min(32, value + remaining(set));
         const values = [...(scans.get(id + stat)?.states || [])];
         const entry = b.panel?.pokemon.find(p => p.id === id);
-        if (b.inference?.complete && entry?.values) {
+        if (useBounds && entry?.values) {
           for (let i = 0; i < SPAN; i++) if (!entry.values[stat].includes(i)) values[i] = 'excluded';
         }
         if (verified?.state === 'fit') values[value] = 'fit';
@@ -311,17 +311,22 @@ export function installTeamEditor({ call, analyst, apply }) {
       clearTimeout(scanTimer);
       if (running) { worker?.stop(); worker = null; running = false; }
       verified = proposal = impact = null;
+      useBounds = false;
       scans.clear();
     }
     const run = (...args) => (worker ||= analyst()).run(...args);
     function report(result) {
+      useBounds = result.originalBounds;
       verified = ['fit', 'rewind'].includes(result.state) ? result : null;
       impact = result.state === 'rewind' ? 'Turn ' + result.turn + ' · ' + result.message :
         result.hp ? 'Turn ' + result.hp.turn + ' · ' + result.hp.expected + ' → ' + result.hp.actual : null;
-      status(result.state === 'fit' ? 'Verified through turn ' + result.turn + (impact ? ' · HP changes carry forward.' : ' · Original branch kept.') :
+      const changedSheet = b.inference?.complete && !useBounds;
+      status(result.state === 'fit' ? (changedSheet ? 'Changed team · original ranges set aside. ' : '') +
+        'Verified through turn ' + result.turn + (impact ? ' · HP changes carry forward.' : ' · Original branch kept.') :
         result.state === 'rewind' ? 'Return to turn ' + result.turn + ' · ' + result.message : result.message, result.state);
       summary();
       for (const node of dialog.querySelectorAll('article')) {
+        if (verified) for (const row of node.querySelectorAll('.related')) row.classList.remove('related');
         paint(node.dataset.card);
         evidence(node.dataset.card, node.dataset.last || 'hp');
       }
