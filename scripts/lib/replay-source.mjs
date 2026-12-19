@@ -24,7 +24,7 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { guessTeam, replayMovePool, teamInLogOrder, trainingFor } from './replay-teams.mjs';
+import { guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -1171,6 +1171,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   let transit = null;
   const eating = new Map();
   const ateOwn = new Set();
+  const powering = new Set();
 
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
@@ -1213,9 +1214,23 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       const mon = monOf(sKey);
       if (mon) mon.teraType = p[3];
     }
+    if (kind === '-zpower' && sKey) powering.add(sKey);
     if (kind === 'move') {
       lastMover = sKey;
-      if (!from || from === 'lockedmove') addMove(movesetOf(sKey), p[3]);
+      if (powering.delete(sKey)) {
+        const ms = movesetOf(sKey);
+        const mon = ms?.origin && monOf(ms.origin);
+        if (mon && !ms.ambiguous && ms.origin === sKey) {
+          const options = zMoveOptions(formatid, mon.species, p[3]);
+          const items = new Set(options.map(o => o.item));
+          const moves = new Set(options.map(o => o.move));
+          if (items.size === 1) nameItem(holding(sKey), options[0].item);
+          if (moves.size === 1) addMove(ms, options[0].move);
+          if (options.length) mon.zOptions = options;
+        }
+        // A status Z-Move also names the underlying move in the log.
+        if (tags.anim) addMove(ms, tags.anim);
+      } else if (!from || from === 'lockedmove') addMove(movesetOf(sKey), p[3]);
       // A move another one called from its user's own slots (Sleep Talk's).
       else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
         addMove(movesetOf(sKey), p[3]);
@@ -1437,6 +1452,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       ability: ability ? 'read' : abilities.length === 1 ? 'only' : 'assumed',
       nature: 'unknown',
       teraType: mon.teraType ? 'read' : 'assumed',
+      ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),

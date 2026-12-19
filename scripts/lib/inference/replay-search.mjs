@@ -79,8 +79,24 @@ function focus(diff, turns, slots) {
 
 function withBoxes(set, patch) {
   const next = { ...set, ...patch };
-  if (set.boxes) Object.defineProperty(next, 'boxes', { value: set.boxes });
+  if (set.boxes) {
+    const boxes = patch.moves ? { ...set.boxes, standIns: patch.moves.filter((m, j) =>
+      m !== set.moves[j] || set.boxes.standIns?.includes(m)) } : set.boxes;
+    Object.defineProperty(next, 'boxes', { value: boxes });
+  }
   return next;
+}
+
+function* alternateBases(set) {
+  const { zOptions, standIns } = set.boxes || {};
+  if (!zOptions?.length || !standIns?.length) return;
+  const bases = zOptions.filter(o => toID(o.item) === toID(set.item)).map(o => o.move);
+  const j = set.moves.findIndex(m => standIns.includes(m) && bases.includes(m));
+  const at = j >= 0 ? j : set.moves.findIndex(m => standIns.includes(m));
+  if (at < 0) return;
+  for (const move of bases) {
+    if (!set.moves.includes(move)) yield { moves: set.moves.with(at, move) };
+  }
 }
 
 /** Move investment into one stat without assuming every point was spent. */
@@ -318,6 +334,9 @@ export async function searchReplay(options) {
       return next.score[0] > best.score[0] || next.score[1] > best.score[1];
     };
     experiments: {
+      for (const slot of relevant) {
+        for (const patch of alternateBases(best.sets[slot.s][slot.i])) if (await tryChange(slot, patch)) break experiments;
+      }
       for (const slot of relevant) {
         for (const item of slot.items) if (await tryChange(slot, { item })) break experiments;
         for (const ability of slot.abilities) if (await tryChange(slot, { ability })) break experiments;

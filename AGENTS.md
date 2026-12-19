@@ -18,7 +18,7 @@ stay in the recordings and the corpus; those played before that day ran on the n
 December balance patch changed, which no Showdown mod keeps. Replay analysis also targets Champions BSS Reg M-D
 (`gen9championsbssregmd`), Champions OU (`gen9championsou`), Champions Doubles OU
 (`gen9championsdoublesou`), Champions National Dex (`gen9championsnationaldex`) and
-Scarlet/Violet OU (`gen9ou`).
+Scarlet/Violet OU (`gen9ou`) and Gen 9 National Dex (`gen9nationaldex`).
 The replay entry points and the order of starting guesses are in
 `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
@@ -252,7 +252,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   under the format's total EV limit. Ranges can include combinations without a witness.
   The replay search uses damage to find a branch. The EV reader sets damage rolls aside.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
-  protocol. Turn boundaries cannot be found by counting lines, so replay one line at a time.
+  protocol. A Z-Move's displayed name can match multiple base moves. Check Showdown's
+  `canZMove` options and keep unobserved bases as guesses. Turn boundaries cannot be
+  found by counting lines, so replay one line at a time.
   A partial saved rebuild opens only through the last turn opening verified by a fresh replay
   of its input log on the original channel.
 - **Never send `/choose default`:** it records a move without its target, and the input log

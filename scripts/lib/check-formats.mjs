@@ -160,6 +160,37 @@ const adjusted = moveEV(effort.knowledge, values, trained.picks[0][0], 'hp', eff
 assert(acceptsEVs(effort.knowledge, adjusted.spread));
 console.log('PASS: Showdown HP and Speed projections, serialized EV/IV pairs and linked EV sliders.');
 
+// Two slots offer the same public Z-Move. Only the second produces this
+// damage. The status request names the base move, the attack does not.
+const nd = 'gen9nationaldex';
+assert(replayFormat(nd));
+assert(TeamValidator.get(nd).ruleTable.has('terastalclause'));
+const zTeams = [['Dragonium Z', ['Draco Meteor', 'Dragon Claw']], ['Normalium Z', ['Swords Dance']]]
+  .map(([item, moves], i) => Teams.pack(checkedTeam(nd, [{
+    species: i ? 'Gliscor' : 'Garchomp', ability: i ? 'Hyper Cutter' : 'Rough Skin', item, moves,
+    evs: { hp: 252 }, nature: 'Serious', gender: 'F',
+  }], sides[i])));
+const zBattle = new Battle({
+  formatid: nd, seed: '123,0,1,77',
+  p1: { name: 'A', team: zTeams[0] }, p2: { name: 'B', team: zTeams[1] },
+});
+zBattle.makeChoices('team 1', 'team 1');
+zBattle.makeChoices('move 2 zmove', 'move 1 zmove');
+const zLog = extractChannelMessages(zBattle.log.join('\n'), [0])[0];
+zBattle.destroy();
+const [attacker, dancer] = sides.map(side => setsFromLog(zLog, side, nd).sets[0]);
+assert.equal(attacker.item, 'Dragonium Z');
+assert.deepEqual(attacker.moves, []);
+assert(attacker.boxes.zOptions.some(o => o.move === 'Dragon Claw'));
+assert.equal(dancer.item, 'Normalium Z');
+assert.deepEqual(dancer.moves, ['Swords Dance']);
+const zBuilt = await reconstruct({
+  formatid: nd, playerNames: ['A', 'B'], packedTeams: zTeams, observed: zLog, channel: 0, threads: 1,
+});
+assert(zBuilt.report.complete, JSON.stringify(zBuilt.report.diffs));
+assert(zBuilt.inputLog.includes('>p1 move dragonclaw zmove'));
+console.log('PASS: National Dex damaging and status Z-Moves, ambiguous base moves and legal requests.');
+
 // Public replays, no fixture teams, seed or choices. A fresh stream has
 // to agree on the original channel at the requested turn and at the end.
 async function checkReplay(example) {

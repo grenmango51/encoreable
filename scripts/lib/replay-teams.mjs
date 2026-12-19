@@ -12,7 +12,8 @@ export function trainingFor(formatid) {
   const dex = Dex.forFormat(formatid);
   const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   const evs = !dex.currentMod.startsWith('champions');
-  return { evs, cap: evs ? 255 : SPAN - 1, budget: rules.evLimit, ivCap: 31 };
+  const tera = evs && dex.gen === 9 && !rules.has('terastalclause');
+  return { evs, cap: evs ? 255 : SPAN - 1, budget: rules.evLimit, ivCap: 31, tera };
 }
 
 // A mod can host both ladders. In particular Champions species that do
@@ -20,6 +21,35 @@ export function trainingFor(formatid) {
 export function replayMovePool(dex, formatid, speciesid) {
   const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   return dex.species.getMovePool(speciesid, rules.has('natdexmod'));
+}
+
+// The public name of an attacking Z-Move usually hides its base move.
+// Ask the request generator about every slot together. The probe itself
+// is never played. The ordinary set and team checks apply to its answers.
+export function zMoveOptions(formatid, species, shown) {
+  const { dex } = TeamValidator.get(formatid);
+  const moves = [...replayMovePool(dex, formatid, dex.species.get(species).id)];
+  if (!moves.length) return [];
+  const battle = new Battle({ formatid, p1: { name: 'probe', team: Teams.pack([{ species, moves: moves.slice(0, 1) }]) } });
+  try {
+    const mon = battle.p1.pokemon[0];
+    // The team reader caps even unvalidated movesets. Present the request
+    // probe with one enabled slot per move in the full pool instead.
+    mon.moveSlots = moves.map(m => ({ move: dex.moves.get(m).name, pp: 1, disabled: false }));
+    const options = [];
+    for (const item of dex.items.all()) {
+      if (!item.zMove) continue;
+      mon.item = item.id;
+      const offered = battle.actions.canZMove(mon);
+      if (!offered) continue;
+      for (const [i, choice] of offered.entries()) {
+        if (choice && toID(choice.move) === toID(shown)) {
+          options.push({ item: item.name, move: mon.moveSlots[i].move });
+        }
+      }
+    }
+    return options;
+  } finally { battle.destroy(); }
 }
 
 // Level Clause Mod and fixed-HP species make a printed maximum unsafe to
@@ -79,7 +109,7 @@ export function guessTeam(formatid, sets, date) {
     const species = dex.species.get(set.species);
     const prior = usage?.sets[broughtSpecies(dex, species.name)];
     const { boxes } = set;
-    const tera = set.teraType || species.requiredTeraType || prior?.tera?.[0];
+    const tera = set.teraType || species.requiredTeraType || (!ruleTable.has('terastalclause') && prior?.tera?.[0]);
     const teraType = tera && dex.types.get(tera);
     const filler = new Set((boxes.standIns || []).map(toID));
     const moves = set.moves.filter(m => !filler.has(toID(m)));
@@ -89,8 +119,9 @@ export function guessTeam(formatid, sets, date) {
     const abilities = boxes.ability !== 'assumed' ? [set.ability] : unique([
       ...(prior?.abilities || []), set.ability, ...allowed,
     ]).filter(id => allowed.some(a => toID(a) === toID(id)));
+    const zOptions = boxes.zOptions || [];
     const items = boxes.item !== 'assumed' ? [set.item] : unique([
-      ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',
+      ...zOptions.map(o => o.item), ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',
     ]).filter(couldHold);
     const guesses = unique([...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
       ...(replayMovePool(dex, formatid, species.id) || [])].filter(Boolean))
@@ -108,8 +139,15 @@ export function guessTeam(formatid, sets, date) {
           ...(teraType?.exists ? { teraType: teraType.name } : {}),
         };
         if (moves.length && !legal(candidate, moves)) continue;
+        const bases = zOptions.filter(o => toID(o.item) === toID(item)).map(o => toID(o.move));
+        if (bases.length && !moves.some(m => bases.includes(toID(m)))) {
+          const base = guesses.find(m => bases.includes(m.id) && legal(candidate, [...moves, m.name]));
+          if (!base) continue;
+          candidate.moves.push(base.name);
+        }
         for (const move of guesses) {
           if (candidate.moves.length >= ruleTable.maxMoveCount) break;
+          if (candidate.moves.includes(move.name)) continue;
           if (legal(candidate, [...candidate.moves, move.name])) candidate.moves.push(move.name);
         }
         if (!candidate.moves.length) continue;

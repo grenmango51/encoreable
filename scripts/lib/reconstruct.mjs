@@ -150,6 +150,7 @@ function planSegment(segment, dex) {
   // lockedmove` release, which carries out a choice stored earlier, and a
   // charging move, whose target its release turn still names.
   const encored = new Set();
+  const powering = new Set();
   // Revival Blessing asks its user's player which fainted Pokemon to bring
   // back, as a switch request for the user's slot; the heal line names the one
   // chosen. One revived into an empty active slot is switched in at once by
@@ -187,6 +188,7 @@ function planSegment(segment, dex) {
       continue;
     }
 
+    if (kind === '-zpower') powering.add(parts[2]);
     if (kind === '-terastallize') {
       const side = identSide(parts[2]);
       const original = startOf[side]?.[identSlot(parts[2])];
@@ -265,6 +267,7 @@ function planSegment(segment, dex) {
       }
       plan.actions[side][slot] = {
         moveid,
+        zMove: powering.delete(parts[2]),
         target,
         needsTarget: CHOOSABLE_TARGETS.has(dex.moves.get(moveid).target),
         encored: isEncored,
@@ -1110,7 +1113,8 @@ function choiceFor(side, plan, state, notes) {
     }
 
     const action = plan.actions[sideId][i];
-    const transform = plan.teras.has(`${sideId}:${i}`) && slot.canTerastallize ? ' terastallize'
+    const transform = action?.zMove ? ' zmove'
+      : plan.teras.has(`${sideId}:${i}`) && slot.canTerastallize ? ' terastallize'
       : plan.megas.has(`${sideId}${'abc'[i]}`) && slot.canMegaEvo ? ' mega' : '';
 
     if (!action || action.encored) {
@@ -1168,7 +1172,12 @@ function choiceFor(side, plan, state, notes) {
       return picked.str;
     }
 
-    const at = slot.moves.findIndex(m => m.id === action.moveid);
+    const offered = action.zMove ? slot.canZMove || [] : slot.moves;
+    const matches = [];
+    for (const [j, m] of offered.entries()) {
+      if (m && (action.zMove ? toID(m.move) : m.id) === action.moveid) matches.push(j);
+    }
+    const at = matches.length > 1 ? matches[state.nextVariantDigit(matches.length, false)] : matches[0] ?? -1;
     // Imprison disables a foe's moves without telling its player: the request
     // still offers them, and choosing one makes the Pokemon Struggle.
     // The choice is read before it is turned into Struggle, so a move that
@@ -1181,7 +1190,7 @@ function choiceFor(side, plan, state, notes) {
       return `move 1${targetOptions(side, i, slot.moves[0]?.target)[0]}${transform}`;
     }
 
-    const moveTarget = slot.moves[at].target;
+    const moveTarget = offered[at].target;
     let suffix = '';
     if (moveTarget && CHOOSABLE_TARGETS.has(moveTarget)) {
       // `|move|…|Shadow Ball|p2: Glalie|[notarget]` names a *side*, not a slot -

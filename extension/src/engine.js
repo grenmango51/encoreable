@@ -392,7 +392,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], e
       .map((packed, i) => alignedTeam(source, packed, i, supplied(i)));
     for (const i of [0, 1]) {
       if (supplied(i) && !packedTeams[i]) {
-        throw new Error(`no team for p${i + 1} (${source.players[i]}) - supply its team, or infer its Stat Points`);
+        throw new Error(`No team for p${i + 1} (${source.players[i]}). Supply its team or infer its sets.`);
       }
     }
 
@@ -654,7 +654,7 @@ function evidenceText(teams, inference, read, training) {
     return [
       `${name} @ ${show('items', item, p?.items)}`,
       `Ability: ${show('abilities', ability, p?.abilities)}`, ...(set.shiny ? ['Shiny: Yes'] : []),
-      ...(set.teraType || p?.teraTypes ? [`Tera Type: ${show('types', inferred ? known?.teraType : set.teraType, p?.teraTypes)}`] : []),
+      ...(training.tera ? [`Tera Type: ${show('types', inferred ? known?.teraType : set.teraType, p?.teraTypes)}`] : []),
       `${training.evs ? 'EVs' : 'Stat Points'}: ${STAT_IDS.map((s, i) => `${stat(s)} ${STAT_LABELS[i]}`).join(' / ')}`,
       ...(training.evs ? [`IVs: ${STAT_IDS.map((s, i) => `${stat(s, true)} ${STAT_LABELS[i]}`).join(' / ')}`] : []),
       `${named('natures', nature) || 'Unknown'} Nature`, ...Array.from({ length: 4 }, (_, j) => `- ${named('moves', moves?.[j]) || 'Unknown'}`),

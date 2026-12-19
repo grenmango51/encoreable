@@ -147,7 +147,7 @@ function summaryBlock(b, side) {
   const inferred = (b.panel?.pokemon || []).filter(p => p.inferred);
   const cell = 'white-space:nowrap;padding:0 3px;text-align:right';
   let html = `<div class="infobox sp-summary"><strong>${inf.training?.evs ? 'EVs' : 'Stat Points'} ${readFrom(inf)} allow${inf.combined ? '' : 's'}</strong>`;
-  if (inf.training?.evs) html += '<div><small>IVs and Tera types are in Replay evidence. Ranges can include unverified combinations.</small></div>';
+  if (inf.training?.evs) html += `<div><small>See Replay evidence for IVs${inf.training.tera ? ' and Tera types' : ''}. Ranges can include unverified combinations.</small></div>`;
   for (const own of [false, true]) {
     const team = inferred.filter(p => (p.side === side) === own);
     if (!team.length) continue;
@@ -173,7 +173,7 @@ function summaryBlock(b, side) {
   const checks = [...new Set((inf.checks || []).map(c =>
     `${seenAt(c)} · ${described(c, side)} — ${c.reason}`))];
   if (checks.length) {
-    html += `<details><summary>${checks.length} observations left out of the ranges</summary>`;
+    html += `<details><summary>${checks.length} observation${checks.length === 1 ? '' : 's'} left out of the ranges</summary>`;
     for (const check of checks) html += `<div><small>${escapeHtml(check)}</small></div>`;
     html += '</details>';
   }
