@@ -20,7 +20,7 @@ export const readGame = id => transaction('readonly', store => store.get(id));
 export function saveGame(game) {
   // Avoid a silent overwrite if two Showdown tabs have the same replay open.
   const snapshot = structuredClone(game);
-  game.revision = snapshot.revision = (game.revision || 0) + 1;
+  snapshot.revision = (game.revision || 0) + 1;
   return transaction('readwrite', store => {
     const request = store.get(snapshot.id);
     request.onsuccess = () => {
@@ -28,7 +28,7 @@ export function saveGame(game) {
       store.put(snapshot, snapshot.id);
     };
     return request;
-  });
+  }).then(() => { game.revision = snapshot.revision; });
 }
 
 export const current = game => game.lines.find(line => line.id === game.active);
@@ -39,7 +39,7 @@ export function addLine(game, turn, copy = null) {
     id, name: 'Branch ' + id, undo: [], redo: [], parent: copy?.id, fork: turn, entry: copy?.entry ?? turn,
     state: copy ? structuredClone(copy.state) : {
       generation: game.latest, turn, start: turn, locks: {}, original: true,
-      last: game.bases[game.latest].last,
+      last: game.bases[game.latest].last, finished:game.bases[game.latest].finished,
     },
   };
   game.lines.push(line);
@@ -76,6 +76,8 @@ const style = `
 .enc-tree section button:not(:first-child)::before {content:'';position:absolute;bottom:100%;height:15px;left:50%;border-left:1px solid #9cadc1}
 .enc-tree section button.enc-origin::before {border-left:3px double #8998a7}
 .enc-tree section button.enc-join::after {content:'';position:absolute;right:100%;top:50%;width:var(--gap);border-top:1px solid #9cadc1;pointer-events:none;z-index:-1}
+.enc-tree section button.enc-reversed::after {right:auto;left:100%}
+.enc-tree section button.enc-start {box-shadow:0 0 0 2px #f4f6f9,0 0 0 3px #8e9da9}
 .enc-tree section button:first-child {position:sticky;top:40px;z-index:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:104px;border:none;background:#f4f6f9;font-weight:bold}
 .enc-tree section button:hover {background:#dce9f7}
 .enc-tree section button[aria-current=true] {background:#355d85;color:white}
@@ -125,7 +127,7 @@ export function mountTree(room, b, run) {
     who.textContent = b.actor ? b.players[+b.actor[1]-1] : '';
     toggle.setAttribute('aria-pressed', !!b.tree);
     if (!b.tree) return;
-    panel.style.top = bar.offsetHeight + "px";
+    panel.style.top = bar.offsetHeight + 'px';
     const game = b.game, active = current(game);
     panel.innerHTML = '<header><input class="textbox" aria-label="Branch name" maxlength="32"></header><main></main>';
     const header = panel.firstChild, main = panel.lastChild;
@@ -153,16 +155,18 @@ export function mountTree(room, b, run) {
       const state = line.state;
       const title = control(col,'select','',line.name,()=>run('jump',line.id));
       title.setAttribute('aria-pressed', line === active);
-      if (state.original) title.insertAdjacentHTML('afterbegin','<i class="fa fa-film"></i> ');
+      if (state.original && !game.lines.slice(0,index).some(l => l.state.original && l.state.generation === state.generation)) title.insertAdjacentHTML('afterbegin','<i class="fa fa-film"></i> ');
       for (let turn = 1; turn <= state.last; turn++) {
         const node = control(col,'turn','',String(turn),()=>run('jump',line.id,turn));
         node.title = 'Turn ' + turn;
         node.setAttribute('aria-current', line === active && turn === state.turn && !state.ended);
         if (state.original || turn <= state.start) node.classList.add('enc-origin');
+        if (turn === line.fork) node.classList.add('enc-start');
         const parent = game.lines.findIndex(l => l.id === line.parent);
-        if (turn === line.fork && parent >= 0 && parent < index && game.lines[parent].state.last >= turn) {
+        if (turn === line.fork && parent >= 0 && parent !== index && game.lines[parent].state.last >= turn) {
           node.classList.add('enc-join');
-          node.style.setProperty('--gap', (index-parent)*108-45+'px');
+          if (parent > index) node.classList.add('enc-reversed');
+          node.style.setProperty('--gap', Math.abs(index-parent)*108-45+'px');
         }
       }
       if (state.finished) {

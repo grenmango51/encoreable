@@ -82,6 +82,8 @@ export async function run({ root, dist, headful }) {
     check(await set(slider('atk'), 10) === '0', 'a full budget refuses increases');
     await set(slider('hp'), 23);
     check(await set(slider('atk'), 10) === '1' && await page.evaluate(`document.querySelector('.totalev').textContent === '0'`), 'reducing first frees only the released points');
+    await click(page,'[data-key=all]');
+    check(await page.evaluate(`document.querySelectorAll('.enc-locks [aria-pressed=true]').length === 6`),'whole-spread lock includes every stat');
     await action('reset');
     await action('io');
     const text = await page.waitFor(`document.querySelector('.enc-io textarea').value`);
@@ -110,10 +112,10 @@ export async function run({ root, dist, headful }) {
     };
     check(edited.lines.length === 1, 'Apply did not clone a branch');
     await history('z');
-    await page.waitFor(`encoreable.exportLog(${edited.n}).then(l=>l.inputLog.some(line=>line.includes('spiritbreak')))`);
+    await page.waitFor(`encoreable.exportLog(${edited.n}).then(l=>JSON.stringify(l.inputLog)===${JSON.stringify(JSON.stringify(original.inputLog))})`);
     check(JSON.stringify((await page.evaluate(`encoreable.exportLog(${source.n})`)).inputLog) === JSON.stringify(original.inputLog), 'undo restores the exact original');
     await history('y');
-    await page.waitFor(`encoreable.exportLog(${edited.n}).then(l=>l.inputLog.some(line=>line.includes('playrough')))`);
+    await page.waitFor(`encoreable.exportLog(${edited.n}).then(l=>JSON.stringify(l.inputLog)===${JSON.stringify(JSON.stringify(played.inputLog))})`);
     check(JSON.stringify((await page.evaluate(`encoreable.exportLog(${source.n})`)).inputLog) === JSON.stringify(played.inputLog), 'redo restores the edited battle exactly');
     // A branch must replay from its own input log, with no hidden state patch.
     const stream = new BattleStream({ keepAlive: true });
@@ -132,6 +134,33 @@ export async function run({ root, dist, headful }) {
     await click(page, '.enc-team-dialog [data-id="p1:1"]');
     check(await page.evaluate(`document.querySelector('[data-field=move0]').value === 'Play Rough'`), 'edited move survives reload');
     check(await page.evaluate(`document.querySelector('.enc-team-dialog pre').textContent.includes('Spirit Break')`), 'original evidence survives separately');
+    check(await page.evaluate(`document.querySelector('[data-key=atk]').getAttribute('aria-pressed') === 'true' &&
+      document.querySelector('[data-key=def]').getAttribute('aria-pressed') === 'true'`), 'manual stat locks survive Apply and page reload');
+    await action('cancel');
+    const op = key => click(page, '[data-op=' + key + ']');
+    const tree = () => page.evaluate('encoreable.branches()[0]');
+    await op('copy');
+    await page.waitFor('encoreable.branches()[0].active===2 && document.querySelector(".enc-team-toolbar")');
+    await op('tree');
+    await page.waitFor('document.querySelector(".enc-tree:not([hidden]) section:nth-child(2)")');
+    const jump = async turn => {
+      await click(page, '.enc-tree section:nth-child(2) button[title="Turn ' + turn + '"]');
+      await page.waitFor('app.curRoom.battle.turn === ' + turn + ' && app.curRoom.battle.atQueueEnd');
+    };
+    await jump(2);
+    const cursor = await tree();
+    check(cursor.turn === 2 && cursor.lines[1].last === 4 && cursor.lines[0].turn === 4, 'browsing a copy keeps both futures and independent cursors');
+    await jump(4);
+    await history('z');
+    await page.evaluate('new Promise(resolve => setTimeout(resolve,300))');
+    check(JSON.stringify((await page.evaluate(`encoreable.exportLog(${edited.n})`)).inputLog) === JSON.stringify(played.inputLog),
+      'copy preserves the edited input log without inheriting undo history');
+    await op('delete');
+    await page.waitFor('encoreable.branches()[0].lines.length===1 && document.querySelector("[data-op=restore]")');
+    await op('restore');
+    await page.waitFor('encoreable.branches()[0].lines.length===2 && document.querySelectorAll(".enc-tree section").length===2');
+    check((await tree()).active === 2 && (await tree()).rooms.length === 1,'restore brings the deleted line back in the same room');
+    await op('tree');
     const fork = await page.evaluate(`(async () => {
       const call = encoreable.call;
       const origin = ${JSON.stringify(recording.inputLog.join('\n'))};

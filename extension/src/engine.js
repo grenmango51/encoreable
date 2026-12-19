@@ -246,8 +246,9 @@ function workspaceView(key, from = 0) {
 
 async function workspacePlay(key, command, side, arg) {
   const s = session(key);
-  const from = s.log.length, turn = s.battle.turn;
+  const turn = s.battle.turn;
   if (command === 'choose' && atDecision(s)) await s.write('>reseed ' + freshSeed());
+  const from = s.log.length;
   const result = await ({ choose, undo, forfeit })[command](key, side, arg);
   if (s.battle.turn !== turn && rng.snapshot(s.battle).rules.length) {
     rng.clear(s.battle, 'all', '>rng clear all');
@@ -1196,9 +1197,88 @@ export async function applyDraft(key, token, result) {
   return opened;
 }
 
+// Autocomplete ranks suggestions, never exclusions. Keep manual locks at the
+// simulator's displayed value even when an unknown nature can change.
+async function completeSet(ctx, teams, id, locks, table, revealed) {
+  const set = slot(teams,id);
+  const dex = Dex.forFormat(ctx.formatid);
+  const kn = originalBounds(ctx,teams) && ctx.knowledge.get(id);
+  const keys = locks[id] || [];
+  const hidden = revealed && revealed.nature == null && table;
+  const rows = usualSpreads(usage.spreads,dex,hidden ? { ...set,nature:null } : set);
+  const byBudget = (a,b) => Number(legalSpread(b.evs,true)) - Number(legalSpread(a.evs,true));
+  const options = [], blocked = [];
+  for (const row of rows.sort(byBudget)) {
+    const nature = row.nature || set.nature;
+    if (sameSpread(set.evs,row.evs) && nature === set.nature) continue;
+    if (!legalSpread(row.evs) || (kn && !containsSpread(kn,row.evs,nature))) continue;
+    const conflicts = keys.filter(k => {
+      if (k === 'nature') return nature !== set.nature;
+      if (!STAT_IDS.includes(k)) return false;
+      if (!table) return set.evs[k] !== row.evs[k];
+      return table[set.nature][k][set.evs[k]] !== table[nature][k][row.evs[k]];
+    });
+    const candidate = { change:{ evs:row.evs,nature }, conflict:conflicts[0] };
+    if (!conflicts.length) options.push(candidate);
+    else if (conflicts.length === 1) blocked.push(candidate);
+  }
+  // With uncommon locks, try spending the remaining points in usage order
+  // on a free stat. Never reduce another field to make an increase fit.
+  const remaining = BUDGET - STAT_IDS.reduce((sum,k) => sum + set.evs[k],0);
+  if (remaining > 0) {
+    const free = STAT_IDS.filter(k => !keys.includes(k));
+    for (const first of free) {
+      let left = remaining;
+      const evs = { ...set.evs };
+      for (const k of [first,...free.filter(k => k !== first)]) {
+        const add = Math.min(SPAN-1-evs[k],left);
+        evs[k] += add;
+        left -= add;
+      }
+      if (!left && (!kn || containsSpread(kn,evs,set.nature))) options.push({ change:{evs} });
+    }
+  }
+  const equipment = ctx.inference?.equipmentCut?.teams[+id[1]-1]?.[+id.slice(3)];
+  const alternatives = [];
+  for (const [k,pool,lookup] of [['item',equipment?.items,dex.items],['ability',equipment?.abilities,dex.abilities]]) {
+    if (!revealed || revealed[k] != null || !pool) continue;
+    for (const v of pool) {
+      if (Dex.toID(set[k]) === v) continue;
+      const candidate = { change:{ [k]:lookup.get(v).name || '' }, conflict:keys.includes(k) ? k : undefined };
+      (candidate.conflict ? blocked : alternatives).push(candidate);
+    }
+  }
+  const original = ctx.inference?.source?.sets[+id[1]-1]?.[+id.slice(3)];
+  const unseen = [...(original?.boxes?.standIns || []), ...(original?.boxes?.assumedMoves || [])];
+  for (const move of unseen) {
+    if (set.moves.some(m => Dex.toID(m) === Dex.toID(move))) continue;
+    for (let i=0; i<Math.min(4,set.moves.length+1); i++) {
+      if (!revealed || revealed.moves.some(m => Dex.toID(m) === Dex.toID(set.moves[i]))) continue;
+      const moves = [...set.moves];
+      moves[i] = dex.moves.get(move).name;
+      const key = 'move' + i;
+      const candidate = { change:{moves}, conflict:keys.includes(key) ? key : undefined };
+      (candidate.conflict ? blocked : alternatives).push(candidate);
+    }
+  }
+  const trials = [...options.slice(0,10), ...alternatives.slice(0,8), ...blocked.slice(0,6)];
+  for (const [i,{change,conflict}] of trials.entries()) {
+    const next = structuredClone(teams);
+    Object.assign(slot(next,id),change);
+    // A speculative item or move can fail the format validator.
+    try { packDraft(next,ctx.formatid); } catch { continue; }
+    const result = await verify(ctx,next,i < 2);
+    if (!['fit','rewind'].includes(result.state)) continue;
+    result.originalBounds = originalBounds(ctx,next);
+    const proposal = { teams:next,result };
+    return conflict ? { blocked:{ id,key:conflict,proposal } } : { proposal };
+  }
+  return {};
+}
+
 // A failed replay is never a conflict. For a linked explanation require both
 // an exclusion under a completed pin and a verified whole-team replacement.
-export async function draftSuggest(context, teams, id, locks, autocomplete = false) {
+export async function draftSuggest(context, teams, id, locks, autocomplete = false, table, revealed) {
   const ctx = await reference(context);
   const { inference } = ctx;
   const source = inference?.source;
@@ -1207,7 +1287,7 @@ export async function draftSuggest(context, teams, id, locks, autocomplete = fal
   const options = (pid, kn) => {
     const set = slot(teams, pid);
     return usualSpreads(usage.spreads, dex, set).filter(({ evs }) => fits(pid, evs) &&
-      (!kn || containsSpread(kn, evs, set.nature))).sort((a,b) => Number(Object.values(b.evs).reduce((n,v) => n+v,0) === 66) - Number(Object.values(a.evs).reduce((n,v) => n+v,0) === 66)).slice(0, 10).map(row => row.evs);
+      (!kn || containsSpread(kn, evs, set.nature))).sort((a,b) => Number(legalSpread(b.evs,true)) - Number(legalSpread(a.evs,true))).slice(0, 10).map(row => row.evs);
   };
   const propose = async (changes, search) => {
     const next = structuredClone(teams);
@@ -1220,11 +1300,8 @@ export async function draftSuggest(context, teams, id, locks, autocomplete = fal
   };
   const current = slot(teams, id);
   if (autocomplete) {
-    for (const [i, evs] of options(id, originalBounds(ctx, teams) && ctx.knowledge.get(id)).entries()) {
-      if (sameSpread(current.evs, evs)) continue;
-      const proposal = await propose([[id, evs]], i < 2);
-      if (proposal) return { proposal };
-    }
+    const found = await completeSet(ctx, teams, id, locks, table, revealed);
+    if (found.proposal || found.blocked) return found;
   }
   if (!source || !inference.complete || !ctx.knowledge.has(id)) return {};
   // The condition must describe this exact hypothesis. Do not infer a

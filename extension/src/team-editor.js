@@ -41,6 +41,7 @@ const CSS = `
 
 .enc-team-dialog .enc-lock { color:#778594; border:0; background:none; padding:0 6px; font-size:14px }
 .enc-team-dialog .enc-lock[aria-pressed=true] { color:#174f89 }
+.enc-team-dialog .enc-lock[data-blocked] { background:#ffdf91; color:#754700; border-radius:4px }
 .enc-team-dialog .enc-lock:hover { color:black }
 .enc-team-dialog .statform { width:100%; min-width:0; padding:0; margin:0 }
 .enc-team-dialog .statform .enc-locks { width:25px; float:left }
@@ -52,7 +53,8 @@ const CSS = `
 .enc-team-dialog .statform .evslider[data-state=rewind] { accent-color:#df631e }
 .enc-team-dialog .statform * { box-sizing:content-box }
 .enc-team-dialog .statform select:disabled { opacity:1; color:#444 }
-.enc-team-dialog input[data-field] { width:100%; padding:4px; font-size:13px }
+.enc-field {display:flex;align-items:center;min-width:0}
+.enc-team-dialog input[data-field] { min-width:0; width:100%; padding:4px; font-size:13px }
 .enc-team-dialog .enc-evidence:empty,.enc-status:empty,.enc-review:empty {display:none}
 .enc-team-dialog article:not(:has([data-stat]:is(:hover,:focus-within))) .enc-evidence { display:none }
 .enc-team-dialog .enc-evidence {position:absolute;bottom:0;left:0;right:0;background:#fff;z-index:6;padding:10px;box-shadow:0 -1px 5px #0002;pointer-events:none}
@@ -152,7 +154,7 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
     let selected = primary;
     let version = 0;
     let lastStat = 'hp';
-    let timer, scanTimer, running, worker, verified, proposal, impact, useBounds, busy = false;
+    let timer, scanTimer, running, worker, verified, proposal, impact, useBounds, blocked, busy = false;
     const locks = structuredClone(b.locks || {}), edges = new Map(), scans = new Map();
     const dialog = active = document.createElement('dialog');
     dialog.className = 'enc-team-dialog';
@@ -228,7 +230,7 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
         }
         if (verified?.state === 'fit') values[value] = 'fit';
         if (verified?.causes?.includes(id + stat)) values[value] = 'rewind';
-        if (proposal && selected === id && locks[id]?.length === 1 && locks[id][0] === stat) values[value] = 'linked';
+        if (proposal && selected === id && lastStat === stat) values[value] = 'linked';
         slider.style.setProperty('--track', track(values));
         slider.dataset.state = values[value] || 'pending';
         slider.setAttribute('aria-valuetext', value + ' · ' + slider.dataset.state);
@@ -242,9 +244,9 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
       const known = b.teamEvidence?.[+id[1]-1]?.[+id.slice(3)];
       const original = b.evidence?.[+id[1] - 1]?.split('\n\n')[+id.slice(3)];
       const fixed = (key, value) => !!known && (key.startsWith('move') ?
-        !!value && known.moves?.some(m => Dex.toID(m) === Dex.toID(value)) : known[key] != null);
-      const field = (key, value, name) => '<input class="textbox" data-field="' + key + '" aria-label="' + name +
-        '" placeholder="' + name + '" value="' + esc(value) + '" ' + (fixed(key, value) ? 'readonly' : '') + '>';
+        !!value && known.moves?.some(m => toID(m) === toID(value)) : known[key] != null);
+      const field = (key, value, name) => '<span class="enc-field"><input class="textbox" data-field="' + key + '" aria-label="' + name +
+        '" placeholder="' + name + '" value="' + esc(value) + '" ' + (fixed(key, value) ? 'readonly' : '') + '>' + (fixed(key,value) ? '' : lock(key)) + '</span>';
       const lock = key => '<button class="enc-lock" data-action="lock" data-key="' + key +
         '" aria-label="Lock ' + (labels[key] || (key === 'all' ? 'spread' : 'nature')) + '"></button>';
       const node = document.createElement('article');
@@ -333,7 +335,11 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
       clearTimeout(timer);
       clearTimeout(scanTimer);
       if (running) { worker?.stop(); worker = null; running = false; }
-      verified = proposal = impact = null;
+      for (const el of dialog.querySelectorAll('[data-blocked]')) {
+        delete el.dataset.blocked;
+        el.removeAttribute('title');
+      }
+      blocked = verified = proposal = impact = null;
       useBounds = false;
       scans.clear();
     }
@@ -364,8 +370,25 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
           if (verified || result.state === 'excluded' || !b.inference?.complete || !b.inference.source || !locks[id]?.length) return;
           status('…');
         }
-        const found = await run('draftSuggest', context, teams, id, locks, auto);
+        const found = await run('draftSuggest', context, teams, id, locks, auto,
+          get(model.tables,id), b.teamEvidence?.[+id[1]-1]?.[+id.slice(3)]);
         if (v !== version) return;
+        if (found.blocked) {
+          blocked = found.blocked;
+          const el = card(blocked.id)?.querySelector('[data-key="' + blocked.key + '"]');
+          if (el) {
+            el.dataset.blocked = '';
+            const other = get(blocked.proposal.teams,blocked.id);
+            const now = get(teams,blocked.id);
+            const stat = blocked.key;
+            const actual = set => get(model.tables,blocked.id)[set.nature][stat]?.[set.evs[stat]];
+            el.title = diff(blocked.proposal.teams,teams).map(c => c.text).join('\n') +
+              (STATS.includes(stat) ? '\n' + labels[stat] + ' ' + actual(now) + ' → ' + actual(other) : '');
+          }
+          status('');
+          summary();
+          return;
+        }
         if (!found.proposal) {
           if (auto) status('No verified spread');
           else report(result);
@@ -394,7 +417,6 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
       const modified = changes();
       if (stat) {
         lastStat = stat;
-
         locks[id] = [...new Set([...(locks[id] || []), stat])];
       }
       if (!modified.length || primary === id) edges.clear();
@@ -493,7 +515,12 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
           const on = keys.every(k => target.has(k));
           for (const k of keys) on ? target.delete(k) : target.add(k);
           if (target.size) locks[id] = [...target]; else delete locks[id];
-          changed(id);
+          if (el.hasAttribute('data-blocked') && blocked) {
+            const next = blocked.proposal;
+            cancelJobs();
+            teams = next.teams;
+            edges.clear(); render(); report(next.result);
+          } else changed(id);
         } else if (el.dataset.id) {
           lastStat = 'hp';
           primary = selected = el.dataset.id;
@@ -512,6 +539,7 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
         } else if (action === 'auto') {
           io.hidden = true;
           const found = proposal;
+          const before = verified;
           cancelJobs(); summary();
           const previous = version;
           if (found) {
@@ -521,6 +549,7 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
           } else {
 
             await check(version, true);
+            if (version === previous && blocked && before) report(before);
             if (version === previous && !verified && !running && $('.enc-status').textContent.startsWith('No verified')) {
               const message = $('.enc-status').textContent;
               await check(version, false);
@@ -551,7 +580,7 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
             if (!known) continue;
             const prev = model.teams[i][j];
             if (['nature','item','ability'].some(k => known[k] != null && set[k] !== prev[k]) ||
-                known.moves.some(m => !set.moves.some(v => Dex.toID(v) === Dex.toID(m)))) throw new Error('Revealed set changed');
+                known.moves.some(m => !set.moves.some(v => toID(v) === toID(m)))) throw new Error('Revealed set changed');
           }
           teams[i] = team;
           team.forEach((set, j) => { locks[primary.slice(0, 3) + j] = STATS.slice(); });
@@ -580,8 +609,14 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
       dialog.querySelector('header').append(partial);
     }
     document.body.append(dialog);
-    render();
-    dialog.showModal();
+    try {
+      render();
+      dialog.showModal();
+    } catch (error) {
+      dialog.remove();
+      active = null;
+      throw error;
+    }
     button('cancel').focus();
 
     check(version, false);

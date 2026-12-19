@@ -13,7 +13,7 @@ import { installTeamEditor } from './team-editor.js';
   const COUNTER = 'encoreable:next';
   const SIDES = ['p1', 'p2'];
 
-  const branches = new Map();   // n -> { n, key, formatid, players, source, start, inference, panel, closed: Set }
+  const branches = new Map(); // room number to the live workspace
   const pending = new Map();
   let nextCall = 0;
   let workerReady = null;
@@ -165,6 +165,20 @@ import { installTeamEditor } from './team-editor.js';
         depth--;
       }
     }
+    // Keep the targets in the same rows and left/right order as the camera.
+    // Reorder only the native buttons. Their actor-relative values stay intact.
+    const nativeMoves = room.updateMoveControls;
+    room.updateMoveControls = function (...args) {
+      const result = nativeMoves.apply(this,args);
+      if (args[0] === 'movetarget' && battle.nearSide.isFar) {
+        const rows = [...room.el.querySelectorAll('.battle-controls .switchmenu')];
+        if (rows.length === 2) {
+          for (const row of rows) for (const button of [...row.querySelectorAll('button')]) row.prepend(button);
+          rows[0].before(rows[1]);
+        }
+      }
+      return result;
+    };
     room.encoreableControls = project;
     for (const method of ['updateControlsForPlayer','chooseMove','chooseMoveTarget','chooseSwitch','chooseSwitchTarget',
       'endChoice','endTurn','clearChoice','updateMoveControls','updateSwitchControls','updateWaitControls','chooseDisabled']) {
@@ -179,6 +193,16 @@ import { installTeamEditor } from './team-editor.js';
     };
     tips.showPokemonTooltip = function(mon, data, ...rest) {
       if (mon && !data) data = b.rosters?.[mon.side.sideid]?.find(p => p.ident === mon.ident);
+      if (mon && data?.moves && rest[0]) {
+        // Keep native active modifiers and PP, adding unplayed moves to
+        // a temporary view only. Never mutate the client's observation.
+        const moveTrack = mon.moveTrack.slice();
+        for (const id of data.moves) {
+          const name = battle.dex.moves.get(id).name;
+          if (!moveTrack.some(row => row[0] === name)) moveTrack.push([name,0]);
+        }
+        mon = Object.assign(Object.create(mon), { moveTrack });
+      }
       return pokemon.call(this, mon, data, ...rest);
     };
   }
@@ -204,7 +228,7 @@ import { installTeamEditor } from './team-editor.js';
       deliver(room.id, [state.requests[+b.actor[1]-1]]);
       // Keep Showdown's own Cancel for the submitted first side until
       // both decisions have gone through the simulator.
-      if (cancel && b.actor === 'p2' && !state.lines.length) room.$controls.find('.whatdo').prepend(cancel);
+      if (cancel && b.actor === 'p2' && b.pending && !state.lines.some(Boolean)) room.$controls.find('.whatdo').prepend(cancel);
     }
     else room.request = null;
     b.refresh?.();
@@ -238,7 +262,8 @@ import { installTeamEditor } from './team-editor.js';
     const line = current(b.game), state = line.state;
     const base = b.game.bases[state.generation];
     if (!opened) {
-      if (state.position) opened = await call('open', state.position);
+      if (state.ended && state.original) opened = await call('open',base.origin);
+      else if (state.position) opened = await call('open', state.position);
       else opened = await call('branch', state.log || base.origin, state.turn, { source: state.original ? base.inference?.source : null });
     }
     const live = await call('workspaceView', opened.key);
@@ -327,7 +352,7 @@ import { installTeamEditor } from './team-editor.js';
   }
 
   window.addEventListener('keydown', event => {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.target.closest('input,textarea,select,[contenteditable]') ||
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.target.closest?.('input,textarea,select,[contenteditable]') ||
         document.querySelector('dialog[open],.ps-popup')) return;
     const room = app.curRoom;
     const match = room && FAKE_ROOM.exec(room.id);
@@ -363,17 +388,19 @@ import { installTeamEditor } from './team-editor.js';
     gameId = crypto.randomUUID(), last, replay, previous, resume = false }) {
     if (!window.app || !app.receive) throw new Error('Showdown is still loading');
     await worker();
-    if (!last) last = (await call('resim',String(inputLog))).turns;
+    const full = !last && await call('resim',String(inputLog));
+    if (full) last = full.turns;
+    const finished = full ? full.ended : inference?.complete !== false;
     const game = previous ? structuredClone(previous.game) : { id:gameId, bases:[], lines:[], serial:0, replay };
     game.latest = game.bases.length;
-    game.bases.push({ origin:String(inputLog), source, inference, teamEvidence, evidence, last:last || Number(turn), engine });
+    game.bases.push({ origin:String(inputLog), source, inference, teamEvidence, evidence, last:last || Number(turn), finished, engine });
     return enter(game,Number(turn),resume && game.lines.length,previous);
   }
 
   const restoring = new Map();
   async function ensure(n) {
-    if (branches.has(n)) return branches.get(n);
     if (restoring.has(n)) return restoring.get(n);
+    if (branches.has(n)) return branches.get(n);
     const id = store.get(STORE + n);
     if (typeof id !== 'string') return null;
     const job = (async () => {
@@ -406,7 +433,7 @@ import { installTeamEditor } from './team-editor.js';
     }),
   });
 
-  async function addressed(b, side, text) {
+  async function addressed(b, text) {
     const id = roomId(b);
     const [cmd,...args] = text.startsWith('/') ? text.slice(1).split(' ') : [null];
     const arg = args.join(' ');
@@ -433,11 +460,12 @@ import { installTeamEditor } from './team-editor.js';
     const result = await call('workspacePlay', b.key,cmd,actor,arg);
     if (result.errors.length) {
       deliver(id,result.errors);
+      promptActor(b,result);
       return;
     }
     b.pending = !result.ended && result.turn === current(b.game).state.turn && cmd !== 'undo';
     b.lastActor = actor;
-    deliver(id,result.lines);
+    if (result.lines.some(Boolean)) deliver(id,result.lines);
     promptActor(b,result);
     const line = current(b.game);
     if (result.turn !== line.state.turn || result.ended) {
@@ -457,21 +485,20 @@ import { installTeamEditor } from './team-editor.js';
 
   async function handle(text, room, match) {
     const n = Number(match[1]);
-    const side = match[2];
     const addressedHere = typeof room === 'string' && FAKE_ROOM.test(room);
     const raw = room === true ? text.replace(/^\|/, '') : text;
 
     if (addressedHere) {
       const b = await ensure(n);
       if (!b) return deliver(match[0], ['|noinit|nonexistent|This Encoreable branch is gone - it lived in a tab that was closed.']);
-      return queue(b,() => addressed(b, side, raw));
+      return queue(b,() => addressed(b, raw));
     }
 
     // Global commands that name a fake room.
     const [cmd] = raw.replace(/^\/noreply /, '/').split(' ');
     if (cmd === '/leave' || cmd === '/part') {
       const b = branches.get(n);
-      if (b) await closed(b, side);
+      if (b) await closed(b);
       return;
     }
     if (cmd === '/join' || cmd === '/j') {
@@ -516,8 +543,13 @@ import { installTeamEditor } from './team-editor.js';
     bannerEl.dataset.kind = error ? 'error' : done ? 'done' : 'working';
     bannerEl.style.background = error ? '#fbe3e4' : done ? '#e2f5e3' : '#e8f0fb';
     bannerEl.style.color = error ? '#8a1f11' : '#123';
-    bannerEl.firstChild.textContent = `Encoreable: ${text}`;
-    if (done) setTimeout(() => { if (bannerEl && bannerEl.firstChild.textContent === `Encoreable: ${text}`) banner(null); }, 6000);
+    bannerEl.firstChild.textContent = text;
+    if (!error && !done && !text.startsWith('Verified')) {
+      const meter = document.createElement('progress');
+      meter.style.cssText = 'display:block;width:180px;height:7px;margin:3px 0';
+      bannerEl.firstChild.append(meter);
+    }
+    if (done) setTimeout(() => { if (bannerEl && bannerEl.firstChild.textContent === text) banner(null); }, 6000);
   }
 
   // ---------------------------------------------------- ways in: opening
@@ -626,13 +658,23 @@ import { installTeamEditor } from './team-editor.js';
     const gameId = 'reconstructed-' + id;
     if (!previous) {
       const game = await readGame(gameId);
-      if (game) return enter(game, Math.min(turn,game.bases[game.latest].last), resume);
+      if (game) {
+        const base = game.bases[game.latest];
+        if (base.inference?.complete === false) banner('Verified through turn ' + base.last);
+        return enter(game, Math.min(turn,base.last), resume);
+      }
     }
     banner('Loading…');
     const res = await fetch('https://replay.pokemonshowdown.com/' + encodeURIComponent(id) + '.json');
     if (!res.ok) throw new Error('Replay unavailable (' + res.status + ')');
     const replay = await res.json();
     const date = Number(/^\|t:\|(\d+)/m.exec(replay.log)?.[1] || replay.uploadtime) * 1000;
+    if (window.Storage?.whenTeamsLoaded && !Storage.whenTeamsLoaded.isLoaded) {
+      await new Promise(resolve => {
+        Storage.whenTeamsLoaded(resolve);
+        setTimeout(resolve,3000);
+      });
+    }
     const matches = ownTeams(replay.log,date);
     let built;
     for (const mine of [...matches,null]) {
@@ -680,7 +722,7 @@ import { installTeamEditor } from './team-editor.js';
     if (request.recording) {
       const gameId = recordingId(request.recording.name);
       const game = await readGame(gameId);
-      if (game) return enter(game,Number(request.turn),request.resume);
+      if (game) return enter(game,Math.min(Number(request.turn),game.bases[game.latest].last),request.resume);
       const data = JSON.parse(request.recording.text);
       const inputLog = Array.isArray(data.inputLog) ? data.inputLog.join('\n') : String(data.inputLog);
       const set = await withSet(request.recording.name, data);
