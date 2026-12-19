@@ -608,7 +608,7 @@ export function spreadMove(handle, id, stat, value, current) {
   const panel = panels.get(`${handle}|${id}`);
   if (!panel) throw new Error(`no Stat Point panel for ${id}`);
   const wanted = { ...current, [stat]: Number(value) };
-  const found = containsSpread(panel.kn, wanted) ? wanted : spreadAt(panel.kn, stat, Number(value), current);
+  const found = containsSpread(panel.kn, wanted) ? wanted : spreadAt(panel.kn, stat, Number(value), current, panel.values);
   if (!found) return null;
   const spread = Object.fromEntries(STAT_IDS.map(s => [s, found[s]]));
   return { spread, reach: spreadReachable(panel.kn, panel.values, spread) };

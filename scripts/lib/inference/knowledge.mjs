@@ -1652,26 +1652,55 @@ export function restrictKnowledge(kn, stat, value) {
   return at;
 }
 
+// A slider already has the lowest surviving value of every stat. Ignore
+// holes and ties for a moment. When over budget by n, at least n points
+// must move. Spend those moves in increasing statWeights order. If this
+// unique minimum survives the actual constraints, no search can beat it.
+function refundPoints(kn, stat, wanted, values) {
+  let left = STAT_IDS.reduce((sum, s) => sum + wanted[s], 0) - BUDGET;
+  if (left <= 0) return null;
+  const e = { ...wanted };
+  const floor = s => values?.[s][0] ?? 0;
+  const donors = stats => stats.filter(s => s !== stat && e[s] > floor(s));
+  const take = s => {
+    const n = Math.min(e[s] - floor(s), left);
+    left -= n;
+    e[s] -= n;
+  };
+  // Both attacks are cheaper than every other stat. Their relative
+  // weights depend on the restricted domains, so leave a choice to search.
+  const attacks = donors(['atk', 'spa']);
+  if (attacks.length > 1) return null;
+  if (attacks.length) take(attacks[0]);
+  if (left) {
+    if (!values || kn.spent) return null;
+    const defences = donors(['def', 'spd']);
+    if (defences.length > 1) return null;
+    for (const s of [...donors(['spe']), ...defences, ...donors(['hp'])]) take(s);
+    if (left) return null;
+    // HP always costs the most. Speed beats a defence only when that
+    // defence has a lower bound somewhere after the slider restriction.
+    // Exhibit a surviving key at this HP and a missing key at zero.
+    // Restriction cannot add the missing key, hence a gap must remain.
+    if (e.spe !== wanted.spe && defences.length) {
+      const hp = stat === 'hp' ? e.hp : floor('hp');
+      const zero = defences[0] === 'def' ? keyOf(hp, 0, e.spd) : keyOf(hp, e.def, 0);
+      if (kn.keys[zero] || !containsSpread(kn, { ...e, hp })) return null;
+    }
+  }
+  return containsSpread(kn, e) ? fullEvs(e) : null;
+}
+
 /**
  * A surviving spread with `stat` at `value`, the rest as near `prev` as the
- * knowledge allows - or null when none survives there.
+ * knowledge allows - or null when none survives there. Optional `values`
+ * are the panel's sorted lists from this same knowledge.
  */
-export function spreadAt(kn, stat, value, prev) {
+export function spreadAt(kn, stat, value, prev, values = null) {
   const wanted = { ...prev, [stat]: value };
-  // When the budget overflows by n, at least n points must move. Both
-  // attacks cost less per point than any other stat (statWeights). If
-  // only one can give points back and that alone works, the optimum is
-  // unique, even with holes and ties. Nature selection has its own costs.
   if (!kn.natures && legalSpread(prev)) {
-    const excess = STAT_IDS.reduce((sum, s) => sum + wanted[s], 0) - BUDGET;
-    if (excess > 0) {
-      const donors = ['atk', 'spa'].filter(s => s !== stat && wanted[s] > 0);
-      if (donors.length === 1 && wanted[donors[0]] >= excess) {
-        const donor = donors[0];
-        const candidate = { ...wanted, [donor]: wanted[donor] - excess };
-        if (containsSpread(kn, candidate)) return fullEvs(candidate);
-      }
-    }
+    const candidate = refundPoints(kn, stat, wanted, values);
+    if (candidate) return candidate;
   }
   return closestSpread(restrictKnowledge(kn, stat, value), wanted);
 }

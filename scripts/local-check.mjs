@@ -80,6 +80,20 @@ for (const spent of [false, true]) {
   kn.keys.fill(0);
   assert.equal(typicalSpread(kn, stats), null);
 }
+// A defence without a floor costs less than Speed. A gap at a different
+// HP reverses that order, even when both stats can pay for this edit.
+for (const gap of [false, true]) {
+  const kn = freshKnowledge({}, false);
+  if (gap) for (let def = 0; def < SPAN; def++) kn.keys[keyOf(0, def, 0)] = 0;
+  const old = { hp: 15, atk: 0, def: 0, spa: 0, spd: 25, spe: 2 };
+  const { values } = valuesOfKnowledge(kn);
+  const lists = Object.fromEntries(STAT_IDS.map(s => [s, aliveOf(values[s])]));
+  for (const stat of ['def', 'atk', 'spa']) {
+    const expected = closestSpread(restrictKnowledge(kn, stat, 32), { ...old, [stat]: 32 });
+    assert.equal(expected.spe, gap ? 0 : 2);
+    assert.deepEqual(spreadAt(kn, stat, 32, old, lists), expected);
+  }
+}
 const { BATTLES, gradeBattleDate } = require('./fixtures/benchmark.js');
 const itemGains = require('./fixtures/item-gains.js');
 const falseFixtures = require('./fixtures/false.js');
