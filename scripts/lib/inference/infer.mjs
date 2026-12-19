@@ -4357,7 +4357,7 @@ async function inferOnce({
   };
   const lastProbes = openSheet ? Math.min(maxProbes, (playerSheet ? 384 : 96) * S) : maxProbes;
   const budgets = [
-    { maxProbes: Math.min(maxProbes, (playerSheet ? 24 : openSheet ? 12 : 150) * S), maxBacktracks: 0 },
+    { maxProbes: Math.min(maxProbes, (playerSheet ? 10 : openSheet ? 8 : 150) * S), maxBacktracks: 0 },
     { maxProbes: Math.min(maxProbes, (playerSheet ? 128 : openSheet ? 32 : 600) * S), maxBacktracks: 2 * S },
     { maxProbes: lastProbes, maxBacktracks: 6 * S },
     { maxProbes: lastProbes, maxBacktracks: 6 * S, resample: 1 },
@@ -4367,7 +4367,7 @@ async function inferOnce({
   const searchAt = (budget) => {
     if (!openSheet) return searchLimits;
     if (playerSheet) {
-      if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 12 * S, maxDieBacktracks: 0, samplePriorities: true };
+      if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 12 * S, maxDieBacktracks: 0, directed: true, samplePriorities: true };
       if (budget === budgets[1]) return { ...searchLimits, variantBudget: 48 * S, maxDieBacktracks: S, redrawBudget: 32 * S, samplePriorities: true };
       return { ...searchLimits, variantBudget: 128 * S, redrawBudget: 96 * S };
     }
