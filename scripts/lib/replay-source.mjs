@@ -23,8 +23,8 @@ import fs from 'fs';
 
 import { createRequire } from 'module';
 
-import { closedPlayerView, shownAbilities } from './inference/usage.mjs';
-import { unmaskIllusion, unsettledStays } from './protocol.mjs';
+import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
+import { illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, Dex, Teams, toID } = require('pokemon-showdown');
@@ -816,11 +816,12 @@ function standInMoves(dex, species, count, formatid, shown = [], refusedBy = [])
  * has a single Pokemon capable of `Illusion`, with the
  * simulator's level-matched `[minHp, maxHp]` span for each previewed species.
  */
-export function illusionSheetsFromLog(lines, formatid) {
+export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
   const dex = Dex.forFormat(formatid);
   const baseOf = s => toID(dex.species.get(s).baseSpecies || s);
   const out = {};
   for (const side of ['p1', 'p2']) {
+    if (poolSide && side !== poolSide) continue;
     const mons = [];
     for (const line of lines) {
       const p = String(line).split('|');
@@ -851,6 +852,23 @@ export function illusionSheetsFromLog(lines, formatid) {
       return { mon: m, sp, rawName, abilities, illusion: abilities.includes('illusion') };
     });
     if (entries.filter(e => e.illusion).length !== 1) continue;
+    if (poolSide) {
+      // A preview wildcard can hide the Illusion user's forme. Give it
+      // the union of the whole family's move pools, never guessed moves.
+      for (const e of entries) {
+        const base = dex.species.get(e.sp.baseSpecies);
+        const forms = e.illusion ? [base, ...(base.otherFormes || []).map(f => dex.species.get(f))]
+          : formesShownAs(dex, e.sp.name);
+        e.moves = new Set();
+        for (const form of forms) {
+          if (!form.exists) return {};
+          const moves = dex.species.getMovePool(form.id);
+          if (!moves?.size) return {};
+          for (const move of moves) e.moves.add(move);
+        }
+        if (!e.moves.size) return {};
+      }
+    }
     const dummy = Teams.pack([{ name: 'Snorlax', species: 'Snorlax', ability: 'Immunity', moves: ['Splash'], level: 50 }]);
     const makeBattle = hpEv => new Battle({
       formatid,
@@ -871,7 +889,7 @@ export function illusionSheetsFromLog(lines, formatid) {
       exact,
       members: entries.map((e, i) => ({
         name: b0.sides[0].pokemon[i].name,
-        moves: new Set(),
+        moves: e.moves || new Set(),
         abilities: new Set(e.abilities),
         canMega: items.some(it => !!it?.megaStone?.[e.sp.baseSpecies]),
         maxhp: b0.sides[0].pokemon[i].maxhp,
@@ -881,6 +899,19 @@ export function illusionSheetsFromLog(lines, formatid) {
     };
   }
   return out;
+}
+
+// A closed player view can use its ordinary evidence when the potential
+// disguise stayed in preview. Every entry must be accounted for as the
+// Pokémon actually shown. A missing name or a replacement leaves us out.
+export function previewDisguiseRuledOut(lines, formatid, side, index) {
+  const sheets = illusionSheetsFromLog(lines, formatid, side);
+  const members = sheets[side]?.members;
+  if (!members?.[index]?.illusion || new Set(members.map(m => m.name)).size !== members.length) return false;
+  if (lines.some(l => l.startsWith(`|replace|${side}`) || l.startsWith(`|swap|${side}`))) return false;
+  const entries = lines.filter(l => l.startsWith(`|switch|${side}`) || l.startsWith(`|drag|${side}`));
+  if (!entries.length || illusionStays(lines, sheets).length !== entries.length) return false;
+  return !unmaskIllusion(lines, sheets).disguises[side].length && !unsettledStays(lines, sheets).length;
 }
 
 /**

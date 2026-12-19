@@ -69,7 +69,9 @@ next ones; Gen 9 VGC is not planned).
   equipment. Synthetic graded battles use fixed dates. In those player views a proved empty
   starting slot is revealed equipment. Items seen under unresolved Illusion, including an
   empty slot, remain candidates for each possible origin until the log settles it. An
-  unresolved item change carries through switches. A complete
+  unresolved item change carries through switches. Illusion in preview allows a complete
+  closed player reading only if every entrance is settled as shown, with the simulator's
+  full move pools for all possible formes and no forced disguise. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
   pass Showdown's Item Clause.
   The final reading unions each hit's damage and each speed across the candidates. An unresolved
@@ -167,9 +169,15 @@ unseen move or an HP figure could explain the difference, or the line is a choic
 showed. Past HP amounts alone, only a later line its own handler printed counts. After a hidden
 stat was read, only such a line or a refused choice counts, and in a run that also changed another
 value (each of the holder's own abilities is paired with an item, and every combination of the other
-hidden slots that bear is tried) only the candidate's own line or refusal. Item Clause carries the
-result to teammates. What survives is split into classes of equipment that play alike: a value plays as the others only if its runs under each of its holder's abilities reached the replay's end doing nothing, or no run under any of them asked for one of its handlers, and each Pokémon's classes are read in turn with its teammates', the class holding the rebuild's own equipment first. A refutation holds only over the whole teams its runs play, each value on its slot's list and Item Clause passed, with every outcome of each die thrown after the candidate acted or locked a choice, and every mix of outcomes of the dice before it that the replay does not rule out (a line before the act, within the lines the rebuild shares with the replay, that no HP figure, order, hidden stat or later die explains, a move line Showdown amends in place, such as a later `[miss]`, read to where it stops amending it), forced through the interceptor's pins and read back off its trace, the teammate values read on every run the verdict stands on, a run ruled out included, tried too, until no run reads more. Every closed run records what Showdown asks the equipment for with one shared instrumentation. Every class
-is read once, cheaply (one evidence pass, its hits over the natures left open, and whether the
+hidden slots that bear is tried) only the guarded holder's own line or refusal on every live branch.
+If another changed value announces itself first, its own guarded replay of the same
+assignment can prove that line. A forced shuffle of lead effects must account for the
+entire observed opening, including duplicate lines. Only the first extra announcement
+can refute the assignment, and the guarded holder must have printed it.
+When Showdown replaces the whole move request, a disabled slot must name the effect
+that disabled the observed choice. Item Clause carries the result to teammates. What survives is split into classes of equipment that play alike: a value plays as the others only if its runs under each of its holder's abilities reached the replay's end doing nothing, or no run under any of them asked for one of its handlers, and each Pokémon's classes are read in turn with its teammates', the class holding the rebuild's own equipment first. A refutation holds only over the whole teams its runs play, each value on its slot's list and Item Clause passed, with every outcome of each die thrown after the candidate acted or locked a choice, and every mix of outcomes of the dice before it that the replay does not rule out (a line before the act, within the lines the rebuild shares with the replay, that no HP figure, order, hidden stat or later die explains, a move line Showdown amends in place, such as a later `[miss]`, read to where it stops amending it), forced through the interceptor's pins and read back off its trace, the teammate values read on every run the verdict stands on, a run ruled out included, tried too, until no run reads more. Every closed run records what Showdown asks the equipment for with one shared instrumentation. Over the class limit, read the groups Stage 2A covered and the empty slot
+as space allows. The remaining pairs stay wide, grouped by ability.
+Each class that fits is read once, cheaply (one evidence pass, its hits over the natures left open, and whether the
 swapped log replays), and never rebuilt: one that shows otherwise keeps what its read left. The
 settle after Stage 2A refutes something, and a class read again, read the same way. A class of one item keeps it off its teammates' hidden lists (Item
 Clause), so its Speed orders do not union their speeds over it. A class read before a teammate's
@@ -198,7 +206,9 @@ either log could be showing a disguise.
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. A source HP read confined to base power or attack
 can use the same pass when the row budget covers every source state and the HP
-probe has no other equipment assignments to cover. Each nature subpass of that pass, and of the closed focus
+probe has no other equipment assignments to cover. With a base power callback,
+only the source's HP may be read, and only at base power.
+Each nature subpass of that pass, and of the closed focus
 settle, reads so the hits that read a stat of the Pokémon whose nature it fixed. Its damage rows keep the union of possible outcomes and cannot
 prove a die roll. The score census tracks deferred and later-read hits by observed replay line.
 When hidden equipment can change move preparation, this pass replays the move from its start
