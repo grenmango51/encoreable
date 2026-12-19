@@ -1468,6 +1468,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       ability: ability ? 'read' : abilities.length === 1 ? 'only' : 'assumed',
       nature: 'unknown',
       teraType: mon.teraType ? 'read' : 'assumed',
+      ...(expandedFormat(formatid) && { shownMoves: mon.moves.slice() }),
       ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),

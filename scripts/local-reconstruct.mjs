@@ -2,9 +2,10 @@
  * Reconstruct - turn a replay into a branchable battle.
  * --p1 <export.txt> and/or --p2 <export.txt> supply teams in Showdown
  * export format for the named sides. The other side is inferred by default.
+ * Additional ladder formats infer both sides when no teams are supplied.
  *
  * A replay carries no input log: no seed, no choices, and the opponent's HP only
- * as a Champions percentage. This rebuilds the input log anyway, and writes a
+ * as a public display. This rebuilds the input log anyway, and writes a
  * `.log.json` that every other command in this project already understands - so
  * `npm run replay`, `npm run live` and "Play from here" work on someone else's
  * ladder game with no changes at all.
@@ -17,7 +18,7 @@
  *   s3  the same, observed as p1's view (opponent as %)     -> + exact HP
  *   s4  a saved replay: .html, or a replay link's .json      -> everything
  *
- * `--infer p1|p2|both` withholds one more thing: that side's Stat Points. They
+ * `--infer p1|p2|both` withholds one more thing: that side's spreads. They
  * are inferred from the replay instead of read from a
  * fixture - `p2` is "I know my team, not theirs", `both` knows neither. On a
  * recording the real spreads stay available as the check; on a replay, the
@@ -26,7 +27,7 @@
  * `--certify` then rebuilds the replay once per end of each inferred range,
  * with a spread at that end: a rebuild that reproduces the log proves the end
  * possible, and the range prints `?` beside an end it could not prove.
- * `--outside` with it also rebuilds one Stat Point beyond each end, which no
+ * `--outside` with it also rebuilds one Stat Point or EV beyond each end, which no
  * rebuild should reproduce: one that does is a spread removed wrongly.
  *
  * A game of a best-of set is written with the set it belongs to (`bestOf`).
@@ -261,9 +262,10 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
         verdict('nature', natureOf(set.nature), real ? natureOf(real.nature) : null, !real || natureOf(set.nature) === natureOf(real.nature)));
     }
     const realMoves = (real?.moves || []).map(m => dex.moves.get(m).name);
-    const assumedMoves = new Set([...(boxes.standIns || []), ...(boxes.assumedMoves || [])].filter(Boolean));
-    for (const move of set.moves) {
-      if (boxes.standIns?.includes(move)) {
+    const assumedMoves = new Set([...(branch.boxes?.standIns || boxes.standIns || []), ...(boxes.assumedMoves || [])]);
+    const moveId = m => dex.moves.get(m).id || toID(m);
+    for (const move of branch.moves) {
+      if ((branch.boxes || boxes).standIns?.includes(move)) {
         row(name(), 'move', 'assumed', move, 'fills a slot the log left empty');
         continue;
       }
@@ -271,13 +273,15 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
         row(name(), 'move', 'assumed', move, 'used under a switch-in that could have been an Illusion');
         continue;
       }
-      const has = realMoves.some(m => toID(m) === toID(move));
-      row(name(), 'move', 'read', move, real ? (has ? 'truth has it' : verdict('move', move, realMoves.join(', '), false)) : '');
+      const printed = boxes.shownMoves?.find(m => moveId(m) === moveId(move)) || move;
+      const has = realMoves.some(m => moveId(m) === moveId(printed));
+      row(name(), 'move', 'read', printed, real ? (has ? 'truth has it' : verdict('move', printed, realMoves.join(', '), false)) : '');
+      if (toID(printed) !== toID(move)) row(name(), 'variant', 'assumed', move, 'the log only names the shared move');
     }
     const finalSet = branch;
     const missing = real && gradeLog ? chosenMovesMissing(gradeLog, side, real, finalSet, dex, set) : [];
     for (const move of missing) row(name(), 'move', 'missing', move, verdict('move', 'not read', move, false));
-    const unseen = realMoves.filter(m => !missing.includes(m) && !set.moves.some(s => !assumedMoves.has(s) && toID(s) === toID(m)));
+    const unseen = realMoves.filter(m => !missing.includes(m) && !branch.moves.some(s => !assumedMoves.has(s) && moveId(s) === moveId(m)));
     if (real && unseen.length) row(name(), 'move', 'unseen', '', `truth ${unseen.join(', ')}`);
   }
   return { lines, wrong };
@@ -288,10 +292,9 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
 
 async function runOne({
   file, rung: requestedRung, teamsKey, teamSet, sampleSeed, maxProbes, threads, write, outDir, infer, allSpent, showEvents, certify, outside,
-  closed = false, withFiles = [], imports = null,
+  closed = false, withFiles = [], imports = null, source = loadSource(file),
 }) {
   let rung = requestedRung;
-  const source = loadSource(file);
   const label = path.basename(file);
   const inferred = infer === 'both' ? ['p1', 'p2'] : infer ? [infer] : [];
   const supplied = i => !inferred.includes(`p${i + 1}`);
@@ -331,7 +334,7 @@ async function runOne({
     const exactSides = new Set([...maxHpFromLog(observed).keys()].map(key => key.slice(0, 2)));
     channel = !exactSides.size ? 0 : exactSides.size === 1 && exactSides.has('p2') ? 2 : 1;
     const set = imports || teamSet || TEAM_SETS[teamsKey];
-    if (!set && inferred.length < 2) {
+    if (!set && teamsKey && inferred.length < 2) {
       throw new Error(`no fixture team set "${teamsKey}" - have ${Object.keys(TEAM_SETS).join(', ')}`);
     }
     // A fixture's own team can sit on either side of someone else's replay.
@@ -528,6 +531,7 @@ async function runOne({
   // many, above.
   if (inference && showEvents) {
     for (const w of inferenceWarnings) {
+      if (typeof w === 'string') { say(`     warning: ${w}`); continue; }
       say(`     warning: round ${w.round}, turn ${w.turn} was proved and fails again on its own dice - observed ${w.expected ?? '(nothing)'}, ` +
           `rebuilt ${w.actual ?? '(nothing)'}${w.pokemon.length ? ` (${w.pokemon.join(', ')})` : ''}`);
     }
@@ -849,7 +853,6 @@ function closedSummary(results) {
 
 async function main() {
   const rung = (opt('--rung', 's1') || 's1').toLowerCase();
-  const teamsKey = opt('--teams', 'alt');
   const sampleSeed = Number(opt('--sample', '1'));
   const maxProbes = Number(opt('--max-probes', '4000'));
   const threads = opt('--threads') ? Number(opt('--threads')) : undefined;
@@ -867,7 +870,11 @@ async function main() {
     if (!imports[side]) throw new Error(`--${side} supplied an empty file.`);
   }
   const importing = Object.keys(imports).length;
-  const infer = opt('--infer')?.toLowerCase() || (importing === 1 ? imports.p1 ? 'p2' : 'p1' : null);
+  const single = opt('--from') && !flag('--all') && !flag('--saved')
+    ? loadSource(path.resolve(ROOT, opt('--from'))) : undefined;
+  const ladder = single?.kind === 'replay' && expandedFormat(single.formatid) && !flag('--teams');
+  const teamsKey = ladder ? null : opt('--teams', 'alt');
+  const infer = opt('--infer')?.toLowerCase() || (importing === 1 ? imports.p1 ? 'p2' : 'p1' : !importing && ladder ? 'both' : null);
   if (infer && !['p1', 'p2', 'both'].includes(infer)) throw new Error('--infer takes p1, p2 or both');
   const sheets = (opt('--sheets', 'open') || 'open').toLowerCase();
   if (!['open', 'closed'].includes(sheets)) throw new Error('--sheets takes open or closed');
@@ -894,7 +901,7 @@ async function main() {
   // being what it is. Naming it here keeps the header from claiming otherwise.
   const heading = files.every(f => /\.html$/i.test(f) || (/\.json$/i.test(f) && !/\.log\.json$/i.test(f))) ? 's4' : rung;
   const inferredHeading = saved ? ', your side known and the other side\'s Stat Points inferred' :
-    infer ? `, Stat Points of ${infer === 'both' ? 'both sides' : infer} inferred` : '';
+    infer ? `, spreads of ${infer === 'both' ? 'both sides' : infer} inferred` : '';
   say(`reconstruct: rung ${heading}${inferredHeading}` +
     `${(infer || saved) && flag('--all-spent') ? ', every point assumed spent' : ''}` +
     `${closed ? ', the inferred side read off the log as if it published no team sheet' : ''}, ` +
@@ -906,7 +913,7 @@ async function main() {
     if (job) say(`## ${job.label}  (${job.teamsKey} is p${job.infer === 'p1' ? 2 : 1}, ${job.infer} inferred)`);
     try {
       results.push(await runOne({
-        file, rung, teamsKey: job?.teamsKey || teamsKey, teamSet: job?.teamSet, imports: importing ? imports : null, sampleSeed, maxProbes, threads,
+        file, source: single, rung, teamsKey: job?.teamsKey || teamsKey, teamSet: job?.teamSet, imports: importing ? imports : null, sampleSeed, maxProbes, threads,
         write: write && !many,
         outDir,
         infer: job?.infer || infer,
