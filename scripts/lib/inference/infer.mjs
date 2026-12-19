@@ -4596,12 +4596,12 @@ async function inferOnce({
   // both a spread and the rolls that went with it. Pin one side at a
   // time on a private copy, so the second side sees the first side's
   // damage rows. Never learn an order, a spread or an exact turn here.
-  const followHint = async read => {
-    if (!read.hpOnly || !read.guideGuess) return null;
+  const followHint = read => {
+    if (!read.hpOnly || !read.guideGuess) { count('lookaheads without a usable trace'); return null; }
     const cond = cloneKnowledge(knowledge);
     const trial = picks.map(team => team.slice());
     const rules = [...orders.values(), ...read.orders, ...read.scaffoldOrders];
-    const narrow = recs => {
+    const narrow = (cond, recs) => {
       for (const r of recs) intersectKnowledge(cond.get(r.id), r.keys, r.flat, r.ties);
       orderSpeeds(cond, rules);
       for (const kn of cond.values()) {
@@ -4611,26 +4611,39 @@ async function inferOnce({
       }
       return true;
     };
-    if (!narrow(read.recs)) return null;
-    for (const [s, team] of trial.entries()) {
-      if (known[s]) continue;
-      if (s && !known[0]) {
-        const recs = read.guideGuess(cond, false);
-        if (!recs || !narrow(recs)) return null;
-      }
+    if (!narrow(cond, read.recs)) { count('lookaheads empty before choosing a side'); return null; }
+    const choose = (cond, s) => {
+      const team = trial[s];
       for (const i of team.keys()) {
         const kn = cond.get(`p${s + 1}:${i}`);
         const prev = picks[s][i];
         const chosen = containsSpread(kn, prev) ? prev : closestSpread(kn, aimFor(kn, prev));
-        if (!chosen) return null;
+        if (!chosen) return false;
         team[i] = chosen;
         pinKnowledge(kn, chosen);
-        if (orderSpeeds(cond, rules) && !narrow([])) return null;
+        if (orderSpeeds(cond, rules) && !narrow(cond, [])) return false;
       }
+      return true;
+    };
+    const trySide = (work, first) => {
+      if (!choose(work, first)) return null;
+      if (!known[1 - first]) {
+        const recs = read.guideGuess(work, false);
+        if (!recs || !narrow(work, recs)) { count('lookaheads empty after choosing a side'); return null; }
+        if (!choose(work, 1 - first)) return null;
+      }
+      if (!ordersAllow(trial, rules)) return null;
+      return read.guideGuess(work, true);
+    };
+    // Pinning the wrong side first can leave its opponent no common
+    // spread across multiple hits. Reverse the conditioning before
+    // going back to the full guess picker.
+    let rolls = trySide(oneSide ? cond : cloneKnowledge(cond), known[0] ? 1 : 0);
+    if (!rolls && !oneSide && !overBudget()) {
+      rolls = trySide(cond, 1);
+      if (rolls) count('lookaheads recovered by choosing the other side first');
     }
-    if (!ordersAllow(trial, rules)) return null;
-    const rolls = read.guideGuess(cond, true);
-    if (!rolls) return null;
+    if (!rolls) { count('lookaheads without matching rolls'); return null; }
     const hints = built.ahead.hints;
     const given = prefixPins(hints, read.reach ?? Infinity);
     for (const [i, r] of rolls) {
@@ -6273,14 +6286,14 @@ async function inferOnce({
         const diff = built.report.diffs[0];
         const ahead = built.ahead;
         if (!ahead?.hints || !diff || !sameButHp(diff.expected, diff.actual) ||
-            ahead.through <= diff.turn || built.partyReads?.includes(diff.turn)) break;
+            ahead.through < diff.turn || built.partyReads?.includes(diff.turn)) break;
         work.passes++;
         const cond = cloneKnowledge(knowledge);
         preparedHint = await evidencePass({
           inputLog: ahead.inputLog, observed: lines, channel, knowledge: cond, cache: passCache(ahead),
           simCache, lenient: true, guide: true,
         });
-        const hint = await followHint(preparedHint);
+        const hint = followHint(preparedHint);
         if (!hint || overBudget()) { count('lookaheads without a joint guess'); break; }
         const attempt = counted(await reconstruct({
           formatid, packedTeams: packOf(hint.trial), playerNames, observed, channel, forced: forcedNow,
