@@ -5998,8 +5998,8 @@ async function inferOnce({
       // picker or fallback spends a round changing spreads to fit it.
       if (diff && sameButHp(diff.expected, diff.actual) && (!reached || past(reachOf(first), reached))) return first;
       if (!first.report.limits.some(l => ['probes', 'variants', 'dieBacktracks', 'redrawProbes'].includes(l))) return first;
-      const tried = await rebuildWith({ ...budget, maxProbes: Math.min(maxProbes, (lvl ? 72 : 40) * S) },
-        { ...searchLimits, variantBudget: (lvl ? 40 : 24) * S, redrawBudget: (lvl ? 32 : 12) * S });
+      const tried = await rebuildWith({ ...budget, maxProbes: Math.min(maxProbes, (lvl ? 256 : 150) * S) },
+        { ...searchLimits, redrawBudget: 48 * S });
       count('rounds retried for an unresolved choice or die');
       return past(reachOf(first), reachOf(tried)) ? first : tried;
     };
@@ -6536,7 +6536,8 @@ async function inferOnce({
     // different (such as an effect out of order), start with the whole guess
     // that reached it. Replacing stats can lose the earlier hits it matched.
     const partyPrefix = partyLookahead && built.partyReads?.some(turn => turn < failTurn);
-    if (unchanged || again || read < 2 || partyPrefix) {
+    const newWitness = openSheet && advanced && !unchanged && exact?.has(failTurn) && !visited.has(signature(next));
+    if (unchanged || again || (read < 2 && !newWitness) || partyPrefix) {
       const rawStart = picks.map((team, s) => team.map((e, i) => (containsSpread(knowledge.get(`p${s + 1}:${i}`), e, e.nature) ? e : next[s][i])));
       const start = partyPrefix && !hpTokenOf(diff?.expected)
         ? picks : !ordersAllow(rawStart) && ordersAllow(next) ? next : rawStart;
@@ -6595,7 +6596,7 @@ async function inferOnce({
     const revisited = !unchanged && visited.has(signature(next));
     if (unchanged || (revisited && sameMark)) {
       if (++level >= budgets.length) { stop = 'searches'; break; }
-    } else if (again || read < 2) {
+    } else if (again || (read < 2 && !newWitness)) {
       level = Math.min(level + 1, budgets.length - 1);
     } else {
       level = floor;
