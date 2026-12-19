@@ -241,20 +241,19 @@ function* neighbours(set, stat, dex, fixedNature, training) {
   for (const n of list.sort((a, b) => cost(a) - cost(b))) yield { nature: n.name };
 }
 
-// Changing just investment or just nature may leave two actors in the
-// same order. Try the ends of both input domains together, in both
-// directions. No priority or Speed comparison is inferred here.
-function speedTrials(slot, set, dex, fixedNature, training) {
+// Moving investment and nature together reaches stat values that neither
+// edit can reach alone. Let the simulator decide the order or hit.
+function extremes(slot, set, stat, dex, fixedNature, training) {
   if (!slot || slot.pinned) return [];
   const current = dex.natures.get(set.nature);
   return [true, false].map(high => {
     const [sign, other] = high ? ['plus', 'minus'] : ['minus', 'plus'];
-    const choices = dex.natures.all().filter(n => n[sign] === 'spe');
+    const choices = dex.natures.all().filter(n => n[sign] === stat);
     const match = choices.find(n => n[other] === current[other]) || choices[0];
     return {
       nature: fixedNature || match?.name || set.nature,
-      evs: invest(set.evs, 'spe', high ? training.cap : 0, training.budget),
-      ...(training.evs && { ivs: { ...set.ivs, spe: high ? training.ivCap : 0 } }),
+      evs: invest(set.evs, stat, high ? training.cap : 0, training.budget),
+      ...(training.evs && { ivs: { ...set.ivs, [stat]: high ? training.ivCap : 0 } }),
     };
   });
 }
@@ -466,7 +465,7 @@ export async function searchReplay(options) {
       if (!actions && !(lines[0][1] === lines[1][1] && lines[0][1]?.startsWith('-'))) return false;
       if (!lines.every(p => /^p[12][a-d]: /.test(p[2])) || lines[0][2] === lines[1][2]) return false;
       const actors = lines.map(p => slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5)));
-      const edits = actors.map(slot => slot ? speedTrials(slot, base.sets[slot.s][slot.i], validator.dex,
+      const edits = actors.map(slot => slot ? extremes(slot, base.sets[slot.s][slot.i], 'spe', validator.dex,
         options.sets[slot.s][slot.i].nature, training) : []);
       for (const [i, slot] of actors.entries()) {
         if (!slot || slot.pinned) continue;
@@ -475,6 +474,12 @@ export async function searchReplay(options) {
       if (edits.every(list => list.length)) {
         for (const i of [0, 1]) {
           if (await tryChange(actors[0], edits[0][i], base, { slot: actors[1], patch: edits[1][1 - i] })) return true;
+          if (training.evs) {
+            // Some move variants constrain IVs. Also try this order
+            // leaving both sets' original IVs to the validator.
+            const keep = ({ evs, nature }) => ({ evs, nature });
+            if (await tryChange(actors[0], keep(edits[0][i]), base, { slot: actors[1], patch: keep(edits[1][1 - i]) })) return true;
+          }
         }
       }
       return false;
@@ -492,7 +497,23 @@ export async function searchReplay(options) {
         if (better(free.score, next.score)) { next = free; break experiments; }
         if (await tryOrder(free)) break experiments;
         if (!Number.isFinite(free.score[2])) continue;
-        const { hints } = await statHints(free, slots, channel);
+        const { hints, equipment } = await statHints(free, slots, channel);
+        const earlier = hints.find(h => h.slot === refused && h.stat !== 'hp');
+        if (earlier) {
+          // Use the simulator's equipment questions from the earlier
+          // hit. At the refused request the hit never got to run.
+          const set = free.sets[refused.s][refused.i];
+          const stat = earlier.stat;
+          const fixed = options.sets[refused.s][refused.i].nature;
+          const ends = extremes(refused, set, stat, validator.dex, fixed, training);
+          const items = new Set(['', ...refused.items, ...refused.extraItems(equipment.get(id)).slice(0, 20)]);
+          for (const item of items) {
+            if (item === best.sets[refused.s][refused.i].item) continue;
+            for (const spread of ends) {
+              if (await tryChange(refused, { item, ...spread }, free)) break experiments;
+            }
+          }
+        }
         const first = work.rebuilds;
         for (const { slot, stat } of hints.sort((a, b) => Number(a.stat === 'hp') - Number(b.stat === 'hp'))) {
           const set = free.sets[slot.s][slot.i];
@@ -536,7 +557,9 @@ export async function searchReplay(options) {
       }
       for (const { slot, stat } of hints) {
         const current = best.sets[slot.s][slot.i];
-        for (const patch of neighbours(current, stat, validator.dex, options.sets[slot.s][slot.i].nature, training)) {
+        const fixed = options.sets[slot.s][slot.i].nature;
+        const ends = stat === 'hp' ? [] : extremes(slot, current, stat, validator.dex, fixed, training);
+        for (const patch of [...neighbours(current, stat, validator.dex, fixed, training), ...ends]) {
           if (await tryChange(slot, patch)) break experiments;
         }
       }
