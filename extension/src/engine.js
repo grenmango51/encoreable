@@ -24,7 +24,7 @@ import {
   spreadAt, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
 import { suppliedHp, trainingFor } from '../../scripts/lib/replay-teams.mjs';
-import { acceptsEVs, evKnowledge, evReach, evSummary, evValues, intersectEVs, moveEV } from '../../scripts/lib/inference/evs.mjs';
+import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, intersectEVs, moveEV } from '../../scripts/lib/inference/evs.mjs';
 import {
   alignedTeam, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
   playerOptionsFromInputLog, teamEvidence, teamsForSides, withLogIdentity,
@@ -776,8 +776,10 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
   }
 
   const started = Date.now();
+  const pin = { id, evs };
+  if (training.evs && text === undefined) pin.seeds = evSeeds(entry.knowledge, evs, entry.used.nature, entry.usedIVs);
   const result = await inferSpreads({
-    ...source, sets, pin: { id, evs }, threads, maxProbes, deadline: started + INFER_MS,
+    ...source, sets, pin, threads, maxProbes, deadline: started + INFER_MS,
   });
   if (!result.complete) {
     if (result.stop === 'impossible' && result.pokemon.some(p => !p.spreads)) {

@@ -74,6 +74,23 @@ export function acceptsEVs(kn, evs, nature = null, ivs = null) {
   });
 }
 
+// Seeds for a spread-only pin. Keep the replay witness's IVs and nature
+// where possible. If a slider has moved, choose an allowed IV at the
+// new investment for each stat, all under the same nature.
+export function evSeeds(kn, evs, preferred, ivs) {
+  const seeds = [];
+  for (const { names, row } of profilesOf(kn)) {
+    const nature = names.includes(preferred) ? preferred : names[0] || preferred;
+    const values = statsWith(s => {
+      const mask = row[s]?.[evs[s] ?? 0] ?? allIVs;
+      const old = ivs?.[s] ?? kn.ivCap;
+      return mask & bit(old) ? old : 31 - Math.clz32(mask);
+    });
+    if (STAT_IDS.every(s => values[s] >= 0)) seeds.push({ nature, ivs: values });
+  }
+  return seeds.sort((a, b) => Number(b.nature === preferred) - Number(a.nature === preferred));
+}
+
 // For each value, the bit set names the profiles that can still afford
 // it when the other five stats take their least expensive allowed EVs.
 function evDomains(kn) {
@@ -127,7 +144,14 @@ export function moveEV(kn, values, current, stat, value) {
       spread[other] = next;
     }
     const change = STAT_IDS.reduce((sum, s) => sum + Math.abs(spread[s] - current[s]), 0);
-    if (excess <= 0 && change < distance) { best = spread; distance = change; }
+    if (excess <= 0 && change < distance) {
+      if (current.nature) {
+        const { names } = profiles[i];
+        spread.nature = names.includes(current.nature) ? current.nature : names[0] || current.nature;
+      }
+      best = spread;
+      distance = change;
+    }
   }
   return best && { spread: best, reach: evReach(kn, values, best) };
 }
@@ -549,9 +573,9 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   if (skipped > 0) {
     uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' was' : 'es were'} left out of the damage calculation. Only direct hits with at most one unresolved stat per participant and complete simulator rows qualify.`);
   }
-  const pokemon = units.map(({ s, i, id, side, name, set, kn }) => ({
+  const pokemon = units.map(({ s, i, id, side, name, set, kn, used }) => ({
     id, side, name, known: kn.known, species: set.boxes?.species === 'assumed' ? null : set.species,
-    seen: kn.known || seen.has(id), used: picks[s][i],
+    seen: kn.known || seen.has(id), used: picks[s][i], usedIVs: used.ivs,
     from, ...evSummary(kn), teraTypes: possibleTeraTypes(validator, set),
     contains: (evs, nature, ivs) => acceptsEVs(kn, evs, nature, ivs),
   }));

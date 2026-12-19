@@ -312,11 +312,18 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
     const side = `p${s + 1}`;
     const name = set.name || set.species;
     const pinned = pin?.id === `${side}:${i}`;
+    // A whole set was supplied for this slot. Even moves with multiple
+    // variants sharing their public ID must stay exactly as supplied.
+    if (pinned && !set.boxes) return withBoxes(set, { evs: pin.evs });
     const prior = usage?.sets[broughtSpecies(dex, set.species)];
     const species = dex.species.get(set.species);
     const max = maxima.get(`${side} ${name}`);
     const usual = usualSpreads(usage?.spreads, dex, set);
-    const spreads = pinned ? [{ evs: pin.evs }] : [...usual, {
+    const spreads = pinned ? [
+      ...(pin.seeds || []).map(seed => ({ ...seed, evs: pin.evs })),
+      ...[...new Set([...usual.map(u => u.nature), ...dex.natures.all().map(n => n.name)])]
+        .map(nature => ({ evs: pin.evs, nature })),
+    ] : [...usual, {
       evs: defaultSpread(dex, set, undefined, training.evs ? 252 : training.cap, training.budget),
     }];
     if (max && !pinned) {
@@ -332,7 +339,12 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
     const items = set.boxes?.item === 'assumed'
       ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))] : [];
     const abilities = set.boxes?.ability === 'assumed' ? formatAbilities(current, set) : [];
-    const guesses = spreads.map(({ evs, nature }) => ({ evs: fullEvs(evs), nature: set.nature || nature || 'Serious' }));
+    const guesses = spreads.map(({ evs, nature, ivs }) => ({
+      evs: fullEvs(evs), nature: set.nature || nature || 'Serious', ...(ivs && { ivs }),
+    }));
+    // Typed moves and event sets may require particular IVs. Let the
+    // validator fill them if the first proposed IVs conflict.
+    while (pinned && guesses.length > 1 && !legalSet(current, { ...set, ...guesses[0] })) guesses.shift();
     if (training.evs && !pinned) legalStart(current, set, guesses, training);
     // Rank further items by what the simulator asked about near the
     // mismatch. An untried item is still in the evidence domain.

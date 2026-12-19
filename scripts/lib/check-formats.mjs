@@ -8,7 +8,7 @@ import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
-import { acceptsEVs, evKnowledge, evReach, evSummary, evValues, moveEV } from './inference/evs.mjs';
+import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, crossCheckLog, formatFromTier, loadSource, setsFromLog, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
@@ -249,6 +249,10 @@ assert.deepEqual(evReach(correlated, either, timid).atk, [0]);
 const shifted = moveEV(correlated, either, timid, 'atk', 2);
 assert.equal(shifted.spread.spe, 0);
 assert(acceptsEVs(correlated, shifted.spread, 'Adamant'));
+const seeds = evSeeds(correlated, shifted.spread, 'Timid', { atk: 0 });
+assert.deepEqual(seeds.map(s => s.nature), ['Adamant']);
+assert.equal(seeds[0].ivs.atk, 0);
+assert(acceptsEVs(correlated, shifted.spread, seeds[0].nature, seeds[0].ivs));
 console.log('PASS: a common nature and EV budget govern counts, marginal ranges and slider moves.');
 
 // Damage on a player's screen gives a range of possible stored stats.
@@ -390,6 +394,16 @@ const advBuilt = await reconstruct({
 });
 assert(advBuilt.report.complete, JSON.stringify(advBuilt.report.diffs));
 assert(!advBuilt.inputLog.some(line => /^>p[12] team /.test(line)));
+// The log permits trying another typed move. A full-set pin does not.
+const changedType = checkedTeam(adv, [{ ...Teams.unpack(advTeams[0])[0], ivs: undefined, hpType: undefined,
+  moves: ['Hidden Power Grass'] }], 'p1');
+const fixedType = await searchReplay({
+  formatid: adv, playerNames: ['A', 'B'], observed: publicAdv, channel: 0, known: [false, true],
+  sets: [changedType, Teams.unpack(advTeams[1])], pin: { id: 'p1:0', evs: changedType[0].evs },
+  maxTrials: 8, maxProbes: 4,
+});
+assert(!fixedType.built.report.complete);
+assert.deepEqual(fixedType.sets[0][0].moves, changedType[0].moves);
 console.log('PASS: Gen 3 immediate leads, unrevealed bench and typed moves matched to imports.');
 
 // Rated metadata is absent from the simulator. The guarded candidates
