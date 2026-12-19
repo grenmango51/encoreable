@@ -221,13 +221,15 @@ export async function open(inputLog) {
 }
 
 /** Cuts a recorded input log at the start of `turn`, reseeds the rest, and opens it. */
-export async function branch(inputLog, turn, { seed = true } = {}) {
+export async function branch(inputLog, turn, { seed = true, source = null } = {}) {
+  const projection = await playableClosed(inputLog, source);
+  inputLog = projection.inputLog;
   const cut = await truncateAtTurn(inputLog, Number(turn), { reseed: seed });
   if (cut.ended) throw new Error(`the battle ended before turn ${turn} (it lasted ${cut.turn} turns)`);
   if (!cut.awaitingChoice) throw new Error(`turn ${turn} does not start with both sides choosing a move`);
   if (cut.errors.length) throw new Error(`the recording does not replay cleanly: ${cut.errors[0]}`);
   const result = await open(cut.inputLog);
-  return { ...result, from: { turn: cut.turn, seed: cut.seed, kept: cut.kept } };
+  return { ...result, placeholders: projection.placeholders, from: { turn: cut.turn, seed: cut.seed, kept: cut.kept } };
 }
 
 export async function choose(key, side, data) {
@@ -880,6 +882,42 @@ function packDraft(teams, formatid) {
   });
 }
 
+// A no-sheet search carries extra possible moves for invisible choices.
+// Project them once for play, keeping shown and actually submitted moves.
+// The inference record itself must keep every original assumption.
+async function playableClosed(inputLog, source) {
+  if (!source?.sets.some(team => team.some(set => set.boxes))) return { inputLog };
+  const lines = inputLogLines(inputLog);
+  const teams = SIDES.map((side, s) => {
+    const player = lines.find(line => line.startsWith('>player ' + side + ' '));
+    const team = Teams.unpack(JSON.parse(player.slice(player.indexOf('{'))).team);
+    const chosen = new Set(lines.filter(line => line.startsWith('>' + side + ' '))
+      .flatMap(line => [...line.matchAll(/\bmove ([a-z0-9]+)/g)].map(m => m[1])));
+    return team.map((set, i) => {
+      const boxes = source.sets[s][i].boxes;
+      if (!boxes) return set;
+      const extras = new Set((boxes.standIns || []).map(Dex.toID));
+      const keep = set.moves.filter(m => !extras.has(Dex.toID(m)));
+      const spare = set.moves.filter(m => extras.has(Dex.toID(m)));
+      spare.sort((a, b) => Number(chosen.has(Dex.toID(b))) - Number(chosen.has(Dex.toID(a))));
+      return { ...set, evs: fullEvs(set.evs), moves: [...keep, ...spare.slice(0, Math.max(0, 4 - keep.length))], dynamaxLevel: undefined };
+    });
+  });
+  const a = new Session(), b = new Session();
+  try {
+    const packed = packDraft(teams, source.formatid);
+    const projected = lines.map(line => replaceTeams(line, packed));
+    if (await playLines(a, lines) && await playLines(b, projected) &&
+        !firstDivergence(visible(a, -1), visible(b, -1))) {
+      return { inputLog: projected.join('\n'), placeholders: 'Unshown fields are guesses' };
+    }
+  } catch {
+    // An assumption the validator rejects is still a possible search input.
+    // The editor will expose the actual errors and refuse an illegal Apply.
+  } finally { a.stream.destroy(); b.stream.destroy(); }
+  return { inputLog, placeholders: 'Search placeholders · check sets before play' };
+}
+
 function replaceTeams(line, packed) {
   const m = /^>player (p[12]) (.*)$/.exec(line);
   if (!m) return line;
@@ -899,7 +937,18 @@ async function playLines(s, lines, until = Infinity) {
 
 // Ignore only numerical condition tokens. A faint, status, action order,
 // trigger or even an unrecognised line stays observable on the continuation.
-const gameplay = line => line.replace(/\|\d+\/\d+(?= |\||$)/g, '|#');
+const gameplay = line => line.replace(/(\|p[12][a-d]: [^|]+(?:\|[^|]*)?\|)\d+\/\d+(?= |\||$)/g, '$1#');
+// Mark where dice were thrown relative to public output. A later draw may
+// differ because of a faint, but a prior unexplained mismatch is ambiguous.
+function watchDice(s) {
+  const trace = rng.traceOn(s.battle);
+  const offset = s.battle.log.length;
+  trace.push = function (draw) {
+    draw.at = s.battle.log.length - offset;
+    return Array.prototype.push.call(this, draw);
+  };
+  return trace;
+}
 const shiftedPin = (line, delta) => line.startsWith('>rng at ') ?
   line.replace(/ (\d+)=/g, (_, i) => ' ' + (+i + delta) + '=') : line;
 
@@ -915,7 +964,7 @@ async function reference(context) {
       const t = s.battle?.turn;
       if (t >= start) {
         draws ??= rng.snapshot(s.battle).draws;
-        if (groups.at(-1)?.turn !== t) groups.push({ turn: t, commands: [], offset: s.log.length, trace: rng.traceOn(s.battle) });
+        if (groups.at(-1)?.turn !== t) groups.push({ turn: t, commands: [], offset: s.log.length, trace: watchDice(s) });
         groups.at(-1).commands.push(line);
       }
       if (!await playLines(s, [line])) throw new Error('Could not replay the current branch.');
@@ -958,8 +1007,9 @@ async function continuation(ctx, s) {
   for (const group of ctx.groups) {
     const { turn, commands, log } = group;
     if (s.battle.turn !== turn || !atDecision(s)) return uncertain();
-    const trace = rng.traceOn(s.battle);
+    const trace = watchDice(s);
     const offset = s.log.length;
+    const rawOffset = s.battle.log.length;
     let before;
     let refused = '';
     for (const line of commands) {
@@ -980,6 +1030,10 @@ async function continuation(ctx, s) {
     });
     if (refused || diff) {
       if (!before) return uncertain();
+      if (mismatch >= 0) {
+        const earlier = historyLines(extractChannelMessages(s.battle.log.slice(rawOffset, rawOffset + trace[mismatch].at).join('\n'), [-1])[-1]);
+        if (!diff || diff.index >= earlier.length) return uncertain();
+      }
       const reason = refused ? 'Choice unavailable · ' + refused.slice(1) :
         (log[diff.index] || 'End of turn') + ' → ' + (actual[diff.index] || 'End of turn');
       return { ...before, state: 'rewind', message: reason };
@@ -1084,6 +1138,14 @@ export async function draftSuggest(context, teams, id, locks, autocomplete = fal
     }
   }
   if (!source || !inference.complete || !ctx.knowledge.has(id)) return {};
+  // The condition must describe this exact hypothesis. Do not infer a
+  // conflict about an edited item or ability from the original equipment.
+  if (teams.some((team, s) => team.some((set, i) => {
+    const ref = source.sets[s][i];
+    return ref.boxes || ['item', 'ability'].some(k => Dex.toID(set[k]) !== Dex.toID(ref[k])) ||
+      (ref.nature && canonicalNatureName(set.nature) !== canonicalNatureName(ref.nature)) ||
+      set.moves.map(Dex.toID).sort().join() !== ref.moves.map(Dex.toID).sort().join();
+  }))) return {};
   const pinned = await inferSpreads({ ...source, usage: usage.spreads, threads: 1, maxProbes: 600,
     pin: { id, evs: { ...current.evs, nature: current.nature } }, sources: true });
   if (!pinned.complete) return {};

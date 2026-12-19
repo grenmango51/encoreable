@@ -45,7 +45,7 @@ const CSS = `
 .enc-team-dialog .enc-row output { text-align:right; font-weight:bold }
 .enc-team-dialog input[type=range] { width:100%; min-width:0; margin:0; appearance:none; cursor:pointer; background:transparent; height:22px }
 .enc-team-dialog input[type=range]::-webkit-slider-runnable-track { height:8px; border-radius:4px; background:var(--track,#dce6f2); box-shadow:inset 0 0 0 1px #0002 }
-.enc-team-dialog input[type=range]::-webkit-slider-thumb { appearance:none; width:13px; height:18px; margin-top:-5px; border:1px solid #5b6d84; border-radius:4px; background:linear-gradient(white,#c8d6e5); box-shadow:0 1px 2px #0003 }
+.enc-team-dialog input[type=range]::-webkit-slider-thumb { appearance:none; width:13px; height:18px; margin-top:-5px; border:1px solid #5b6d84; border-radius:4px; background:var(--thumb,linear-gradient(white,#c8d6e5)); box-shadow:0 1px 2px #0003 }
 .enc-team-dialog input:not([type=range]),.enc-team-dialog select,.enc-team-dialog textarea { min-width:0; font:inherit; font-size:12px; color:#203650; border:1px solid #abbccc; border-radius:4px; padding:4px; background:#fff; width:100% }
 .enc-team-dialog input[type=number] { text-align:center; appearance:textfield }
 .enc-team-dialog input::-webkit-inner-spin-button { appearance:none }
@@ -114,6 +114,7 @@ export function installTeamEditor({ call, analyst, apply }) {
     const bar = document.createElement('div');
     bar.className = 'enc-team-toolbar';
     bar.innerHTML = '<button class="button">Edit teams</button><small>Branch ' + b.n + ' · from turn ' + b.start + '</small>';
+    if (b.placeholders) bar.querySelector('small').textContent += ' · ' + b.placeholders;
     bar.querySelector('button').onclick = () => open(b, room.id.slice(-2)).catch(err => {
       bar.querySelector('small').textContent = formatError(err);
     });
@@ -130,6 +131,7 @@ export function installTeamEditor({ call, analyst, apply }) {
     let primary = side + ':0';
     let selected = primary;
     let version = 0;
+    let lastStat = 'hp';
     let timer, scanTimer, running, worker, verified, proposal, impact, busy = false;
     const locks = {}, edges = new Map(), scans = new Map();
     const dialog = active = document.createElement('dialog');
@@ -194,10 +196,13 @@ export function installTeamEditor({ call, analyst, apply }) {
         if (b.inference?.complete && entry?.values) {
           for (let i = 0; i < SPAN; i++) if (!entry.values[stat].includes(i)) values[i] = 'excluded';
         }
-        if (verified) values[value] = verified.state;
+        if (verified?.state === 'fit') values[value] = 'fit';
+        if (verified?.state === 'rewind' && locks[id]?.includes(stat)) values[value] = 'rewind';
         if (proposal && selected === id && locks[id]?.includes(stat)) values[value] = 'linked';
         slider.style.setProperty('--track', track(values));
         slider.dataset.state = values[value] || 'pending';
+        slider.style.setProperty('--thumb', values[value] ? colors[values[value]] : 'linear-gradient(white,#c8d6e5)');
+        slider.setAttribute('aria-valuetext', value + ' · ' + slider.dataset.state);
         row.querySelector('output').textContent = get(model.tables, id)[set.nature]?.[stat][value] ?? '?';
         const label = row.querySelector('strong');
         label.textContent = labels[stat] + (nature?.plus === stat ? '+' : nature?.minus === stat ? '−' : '');
@@ -208,15 +213,17 @@ export function installTeamEditor({ call, analyst, apply }) {
     function makeCard(id, highlighted = []) {
       const set = get(teams, id);
       const original = b.evidence?.[+id[1] - 1]?.split('\n\n')[+id.slice(3)];
+      const boxes = get(b.inference?.source?.sets || model.teams, id)?.boxes;
       const field = (key, label, value) => '<label>' + label + '<input data-field="' + key + '" value="' + esc(value) + '" spellcheck="false"></label>';
       const node = document.createElement('article');
       node.dataset.card = id;
       node.innerHTML = `
         <div class="enc-head"><i></i><strong>${esc(set.species)}</strong><small>${id.slice(0, 2).toUpperCase()} · IVs 31</small><b></b></div>
         <div class="enc-pair">
-          ${field('item', 'Item', set.item)}${field('ability', 'Ability', set.ability)}
+          ${field('item', boxes?.item === 'assumed' ? 'Item · guess' : 'Item', set.item)}${field('ability', boxes?.ability === 'assumed' ? 'Ability · guess' : 'Ability', set.ability)}
         </div>
-        <details class="enc-moves" ${set.moves.length > 4 ? 'open' : ''}><summary>Moves · ${set.moves.length}</summary>
+        ${boxes ? '<small>Closed sheet · check guesses against the original set below.</small>' : ''}
+        <details class="enc-moves"  ${set.moves.length > 4 ? 'open' : ''}><summary>Moves · ${set.moves.length}</summary>
           <div class="enc-pair">${Array.from({ length: Math.max(4, set.moves.length) }, (_, i) => field('move' + i, 'Move ' + (i + 1), set.moves[i])).join('')}</div>
         </details>
         <div class="enc-pair"><label>Nature<select data-field="nature">${model.natures.map(n =>
@@ -254,7 +261,7 @@ export function installTeamEditor({ call, analyst, apply }) {
       chain.replaceChildren();
       let column = [{ id: primary }];
       const seen = new Set();
-      let width = 193;
+      let width = 210;
       while (column.length) {
         const col = document.createElement('div');
         col.className = 'enc-column';
@@ -273,7 +280,9 @@ export function installTeamEditor({ call, analyst, apply }) {
       dialog.style.width = width + 'px';
       for (const id of seen) {
         paint(id);
-        evidence(id, 'hp');
+        const stat = id === selected ? lastStat : card(id).querySelector('.related')?.dataset.stat || 'hp';
+        card(id).dataset.last = stat;
+        evidence(id, stat);
       }
       summary();
     }
@@ -326,6 +335,9 @@ export function installTeamEditor({ call, analyst, apply }) {
         } else {
           proposal = found.proposal;
           edges.set(id, found.links);
+          for (const link of found.links) if (card(link.id)) {
+            for (const stat of link.stats) card(link.id).querySelector('[data-stat=' + stat + ']').classList.add('related');
+          }
           render();
           status('Linked change needed · edit the highlighted combinations or use Autocomplete to review a verified draft.', 'linked');
         }
@@ -338,6 +350,7 @@ export function installTeamEditor({ call, analyst, apply }) {
       cancelJobs();
       const modified = changes();
       if (stat) {
+        lastStat = stat;
         const set = get(teams, id), old = get(model.teams, id);
         locks[id] = [...new Set([...(locks[id] || []), stat])].filter(s => set.evs[s] !== old.evs[s]);
       }
@@ -348,7 +361,8 @@ export function installTeamEditor({ call, analyst, apply }) {
       if (here) {
         let col = here.parentElement.nextElementSibling;
         while (col) { const next = col.nextElementSibling; col.remove(); col = next; }
-        if (primary === id) dialog.style.width = '655px';
+        if (!modified.length && primary !== id) render();
+        if (primary === id) dialog.style.width = '672px';
       }
       for (const node of dialog.querySelectorAll('article')) {
         paint(node.dataset.card);
@@ -413,6 +427,7 @@ export function installTeamEditor({ call, analyst, apply }) {
       const io = $('.enc-io');
       try {
         if (el.dataset.id) {
+          lastStat = 'hp';
           primary = selected = el.dataset.id;
           io.hidden = true;
           edges.clear();
@@ -420,6 +435,7 @@ export function installTeamEditor({ call, analyst, apply }) {
           changed(primary);
         } else if (action === 'cancel') dialog.close();
         else if (action === 'reset') {
+          lastStat = 'hp';
           teams = structuredClone(model.teams);
           for (const k in locks) delete locks[k];
           edges.clear();
@@ -453,8 +469,10 @@ export function installTeamEditor({ call, analyst, apply }) {
           await navigator.clipboard.writeText(io.querySelector('textarea').value);
           io.querySelector('small').textContent = 'Copied.';
         } else if (action === 'import') {
+          const startedAt = version;
           const i = +primary[1] - 1;
           const team = await call('draftImport', io.querySelector('textarea').value, model.teams[i], primary.slice(0, 2));
+          if (startedAt !== version) return;
           teams[i] = team;
           team.forEach((set, j) => { locks[primary.slice(0, 3) + j] = STATS.slice(); });
           io.hidden = true; edges.clear(); render(); changed(primary);

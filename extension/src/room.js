@@ -180,7 +180,7 @@ import { installTeamEditor } from './team-editor.js';
   function persist(b, summary) {
     store.set(STORE + b.n, {
       n: b.n, formatid: b.formatid, players: b.players, source: b.source, start: b.start, inference: b.inference,
-      inputLog: summary.inputLog, evidence: b.evidence, origin: b.origin,
+      inputLog: summary.inputLog, evidence: b.evidence, origin: b.origin, placeholders: b.placeholders,
     });
   }
 
@@ -215,14 +215,14 @@ import { installTeamEditor } from './team-editor.js';
    */
   async function openBranch({ inputLog, turn, source = '', inference = null, evidence = null, teamEvidence = null }) {
     if (!window.app || !app.receive) throw new Error('the Showdown client is not loaded yet');
-    const opened = await call('branch', String(inputLog), Number(turn));
+    const opened = await call('branch', String(inputLog), Number(turn), { source: inference?.source });
     return registerBranch(opened, { source, inference, evidence, teamEvidence, origin: inputLog });
   }
 
   async function registerBranch(opened, { source = '', inference = null, evidence = null, teamEvidence = null, origin, start = opened.turn, focusSide = 'p1' } = {}) {
     const b = {
       n: allocate(), key: opened.key, formatid: opened.formatid, players: opened.players, source,
-      start, origin, inference, closed: new Set(),
+      start, origin, inference, placeholders: opened.placeholders, closed: new Set(),
     };
     b.evidence = evidence || (await call('teamEditor', b.key, inference, null, teamEvidence)).evidence;
     branches.set(b.n, b);
@@ -241,7 +241,7 @@ import { installTeamEditor } from './team-editor.js';
     const opened = await call('open', saved.inputLog);
     const b = {
       n, key: opened.key, formatid: saved.formatid, players: saved.players, source: saved.source,
-      start: saved.start, origin: saved.origin, inference: saved.inference || null, evidence: saved.evidence || null, closed: new Set(SIDES),
+      start: saved.start, origin: saved.origin, placeholders: saved.placeholders, inference: saved.inference || null, evidence: saved.evidence || null, closed: new Set(SIDES),
     };
     branches.set(n, b);
     await withPanel(b);
