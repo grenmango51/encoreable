@@ -8,6 +8,7 @@ import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
 import { hpRank, reconstruct, splitTurns } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
+import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { checkedTeam } from '../replay-teams.mjs';
 import { broughtSpecies, formatGuesses, shownAbilities, usualSpreads } from './usage.mjs';
 import { BUDGET, SPAN, STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
@@ -48,6 +49,20 @@ function focus(diff, turns, slots) {
   };
   read(diff.expected);
   read(diff.actual);
+  // Effects that end without naming a holder can refer to an earlier
+  // announcement. Try those participants as well as the current pair.
+  if (!found.size) {
+    const labels = [diff.expected, diff.actual].map(l => l?.split('|')[2]).filter(Boolean);
+    const earlier = turns.slice(0, diff.turn).flat().reverse();
+    for (const label of labels) {
+      const first = earlier.findIndex(line => line.includes(label));
+      if (first < 0) continue;
+      for (const line of earlier.slice(first, first + 8)) {
+        read(line);
+        if (found.size || line.startsWith('|turn|')) break;
+      }
+    }
+  }
   const recent = (turns[diff.turn] || []).slice(0, diff.index < 0 ? diff.prefix : diff.index).reverse();
   for (const line of recent) {
     read(line);
@@ -88,6 +103,8 @@ async function statHints(trial, slots, channel) {
   const d = trial.built.report.diffs[0];
   const hp = hpRank(String(d.expected || '').split('|')[3]?.split(' ')[0], false);
   const hits = [];
+  const queries = [];
+  let lookups;
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   let hooked = false;
@@ -95,13 +112,18 @@ async function statHints(trial, slots, channel) {
     for (const command of trial.built.inputLog) {
       await stream.write(command);
       const b = stream.battle;
+      if (!lookups && b) lookups = installClosedLookups(b, (pid, event) => {
+        if (b.turn === d.turn) queries.push({ pid, event, at: b.log.length });
+      });
       if (!b?.p2?.team) continue;
       if (b.turn > d.turn) break;
       if (hooked) continue;
       hooked = true;
       for (const slot of slots) {
         const mon = b.sides[slot.s].pokemon.find(p => p.set === b.sides[slot.s].team[slot.i]);
-        if (!mon || slot.pinned) continue;
+        if (!mon) continue;
+        lookups.hookMon(mon, `${slot.side}:${slot.i}`);
+        if (slot.pinned) continue;
         for (const method of ['calculateStat', 'getStat']) {
           const base = mon[method];
           mon[method] = function (stat, ...args) {
@@ -115,6 +137,18 @@ async function statHints(trial, slots, channel) {
     const start = log.indexOf(`|turn|${d.turn}`) + 1;
     const end = d.index < 0 ? d.prefix ?? 0 : d.index;
     const before = new Map();
+    const seenBefore = at => {
+      if (!before.has(at)) before.set(at, battleLines(extractChannelMessages(log.slice(start, at).join('\n'), [channel])[channel]).length);
+      return before.get(at);
+    };
+    const equipment = new Map();
+    for (const { pid, event, at } of queries) {
+      if (at < start || seenBefore(at) > end || event === '#grounded' || event === '#item:*') continue;
+      if (!equipment.has(pid)) equipment.set(pid, new Map());
+      const byLine = equipment.get(pid);
+      if (!byLine.has(at)) byLine.set(at, new Set());
+      byLine.get(at).add(event);
+    }
     const hints = [];
     if (hp) {
       const who = d.expected.split('|')[2];
@@ -123,11 +157,10 @@ async function statHints(trial, slots, channel) {
     }
     for (const { slot, stat, at, calculation } of hits.reverse()) {
       if (at < start || (hp && !calculation)) continue;
-      if (!before.has(at)) before.set(at, battleLines(extractChannelMessages(log.slice(start, at).join('\n'), [channel])[channel]).length);
-      if (before.get(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
+      if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    return hints;
+    return { hints, equipment };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -153,6 +186,10 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
   const current = TeamValidator.get(formatid);
   const old = usage && usage.format !== formatid ? TeamValidator.get(usage.format) : null;
   const slots = [];
+  const popular = new Map();
+  for (const row of Object.values(usage?.sets || {})) {
+    for (const item of row.items) popular.set(item, (popular.get(item) || 0) + 1);
+  }
   const teams = sets.map((team, s) => team.map((set, i) => {
     if (known[s]) return set;
     const side = `p${s + 1}`;
@@ -178,7 +215,20 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
       ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))] : [];
     const abilities = set.boxes?.ability === 'assumed' ? shownAbilities(dex, set.species) : [];
     const guesses = spreads.map(({ evs, nature }) => ({ evs: fullEvs(evs), nature: set.nature || nature || 'Serious' }));
-    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max });
+    // Rank further items by what the simulator asked about near the
+    // mismatch. An untried item is still in the evidence domain.
+    const extraItems = queries => {
+      if (!queries || !items.length) return [];
+      const recent = [...queries.values()].reverse();
+      return dex.items.all().filter(item => item.exists && !items.includes(item.name)
+        && (!item.megaStone || item.megaStone[species.baseSpecies])
+        && !current.checkItem({ ...set, item: item.name }, item, {}))
+        .map(item => ({ item, rank: recent.findIndex(events => effectMatchesLooked(dex, 'item', item.id, events)) }))
+        .filter(x => x.rank !== -1)
+        .sort((a, b) => a.rank - b.rank || (popular.get(b.item.id) || 0) - (popular.get(a.item.id) || 0))
+        .map(x => x.item.name);
+    };
+    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems });
     return withBoxes(set, guesses[0]);
   }));
   model.destroy();
@@ -267,7 +317,13 @@ export async function searchReplay(options) {
       for (const slot of relevant) {
         for (const spread of slot.guesses) if (await tryChange(slot, spread)) break experiments;
       }
-      const hints = await statHints(best, slots, channel);
+      const { hints, equipment } = await statHints(best, slots, channel);
+      const extras = new Map(relevant.map(slot => [slot, slot.extraItems(equipment.get(`${slot.side}:${slot.i}`))]));
+      for (let i = 0; i < 16; i++) {
+        for (const [slot, list] of extras) {
+          if (list[i] && await tryChange(slot, { item: list[i] })) break experiments;
+        }
+      }
       for (const { slot, stat } of hints) {
         const current = best.sets[slot.s][slot.i];
         for (const patch of neighbours(current, stat, validator.dex, options.sets[slot.s][slot.i].nature)) {
@@ -278,6 +334,10 @@ export async function searchReplay(options) {
         for (const item of slot.items) {
           for (const spread of slot.guesses.slice(0, 3)) if (await tryChange(slot, { item, ...spread })) break experiments;
         }
+      }
+      if (next !== best) break experiments;
+      for (const [slot, list] of extras) {
+        for (const item of list.slice(16)) if (await tryChange(slot, { item })) break experiments;
       }
       // A promising change can break an earlier hit. Give that earlier
       // pair a chance to move together before abandoning the change.
@@ -291,7 +351,7 @@ export async function searchReplay(options) {
           if (seen.has(key)) continue;
           seen.add(key);
           retries++;
-          const prev = await statHints(trial, slots, channel);
+          const { hints: prev } = await statHints(trial, slots, channel);
           for (const { slot, stat } of prev.sort((a, b) => Number(a.slot === changed) - Number(b.slot === changed))) {
             const current = trial.sets[slot.s][slot.i];
             for (const patch of [...slot.guesses.slice(0, 3), ...neighbours(current, stat, validator.dex, options.sets[slot.s][slot.i].nature)]) {
