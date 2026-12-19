@@ -5237,7 +5237,11 @@ async function reconstructOnce({
         if (actParts[1] === 'move' && expParts[2] && actParts[2] !== expParts[2]) {
           const sk = slotKeyOf(firstStopDiff.actual);
           if (sk && basePrio.has(sk)) prioDir.set(sk, -1);
-        } else if (expParts[1] === 'cant' && actParts[1] === 'move' && actParts[2] !== expParts[2]) {
+        }
+        // The expected actor's refused choice is hidden even when the
+        // move we got belongs to a visible slot. A choice that moved it
+        // *too* early on the initial dice may match after settling a tie.
+        if (openSheet && expParts[1] === 'cant' && actParts[1] === 'move' && actParts[2] !== expParts[2]) {
           const sk = slotKeyOf(firstStopDiff.expected);
           if (sk && basePrio.has(sk)) prioDir.set(sk, 1);
         }
