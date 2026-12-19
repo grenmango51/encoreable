@@ -533,7 +533,11 @@ export async function searchReplay(options) {
       for (const id of diff.refused || []) {
         const refused = relevant.find(slot => `${slot.side}:${slot.i}` === id);
         if (!refused?.items.length || !best.sets[refused.s][refused.i].item) continue;
-        const free = await test(replace(best.sets, refused, { item: '' }), best);
+        // The empty slot may already have failed before we reached the
+        // refusal. We need that trial's earlier mismatch and its reads,
+        // even if the same team has been tested with other pins.
+        if (done()) break experiments;
+        const free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
         if (!free) continue;
         if (better(free.score, next.score)) { next = free; break experiments; }
         if (await tryOrder(free)) break experiments;
