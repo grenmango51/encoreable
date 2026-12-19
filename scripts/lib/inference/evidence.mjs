@@ -31,7 +31,7 @@
 
 import { createRequire } from 'module';
 
-import { battleLines, firstDivergence } from '../protocol.mjs';
+import { battleLines, firstDivergence, maskTimestamps } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
   HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, couldDisguise, hpRank, identName, identSide, override, restoreItems as restoreItemsAsTaken,
@@ -4026,7 +4026,19 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
     .map(l => String(l).trimEnd())
     .filter(l => l.startsWith('>'));
   let pre = cache.get('raw');
-  if (!pre) { pre = await replayRaw(lines); cache.set('raw', pre); }
+  if (!pre) {
+    const scaffold = cache.get('scaffold');
+    if (scaffold?.inputLog === inputLog && scaffold?.rawLog) {
+      pre = scaffold.rawLog;
+      count('raw logs reused from a rebuild');
+      if (verifyTrace()) {
+        const replayed = await replayRaw(lines);
+        const drift = firstDivergence(maskTimestamps(pre), maskTimestamps(replayed));
+        if (drift) throw new Error(`VERIFY_TRACE rebuild drift at raw line ${drift.index}: ${drift.expected} -> ${drift.actual}`);
+      }
+    } else pre = await replayRaw(lines);
+    cache.set('raw', pre);
+  }
   const view = channelView(pre, channel);
   const hitKeys = !lenient && !exact && [...knowledge.values()].some(kn => kn.natures || kn.nature) ? new Map() : null;
   const prefix = verifiedPrefix(view, observed, beforeTurn, lenient, hitKeys);

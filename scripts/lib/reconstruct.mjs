@@ -5424,7 +5424,7 @@ async function reconstructOnce({
       if (!got.solved) break;
       read = await playThrough({ ...common, why: 'reading on past HP figures', subs });
     }
-    readOn = { inputLog: read.inputLog, through: read.badTurn ?? segments.length };
+    readOn = { inputLog: read.inputLog, rawLog: read.rawLog, through: read.badTurn ?? segments.length };
     count('lookahead turns rebuilt past the stop', readOn.through - common.lenientFrom);
     count('lookahead rebuild events', eventsNow() - from);
     common.lenientFrom = Infinity;

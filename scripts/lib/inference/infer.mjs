@@ -4449,12 +4449,15 @@ async function inferOnce({
   const oneSide = sets.filter((_, s) => !known[s]).length === 1;
   const readsAhead = oneSide || partyLookahead ||
     (openSheet && start === 'default' && !wide && !widest ? !readAhead : readAhead);
+  // The rebuild that wrote this recipe already produced its raw lines.
+  // Never reuse them under another recipe, including a different guess.
+  const passCache = b => openSheet && b?.rawLog ? new Map([['scaffold', b]]) : new Map();
   const lookahead = async (diff) => {
     const log = built?.ahead?.inputLog || built?.inputLog;
     if (!readsAhead || !/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
     const ahead = cloneKnowledge(knowledge);
     // One pass: the guess it steers is proved on the verified turns anyway.
-    const read = await settle(log, ahead, new Map(), false, false, [], Infinity, 'lookahead', true, true);
+    const read = await settle(log, ahead, passCache(built.ahead || built), false, false, [], Infinity, 'lookahead', true, true);
     const unknown = [...ahead].filter(([, kn]) => !kn.known);
     if (!read.hpOnly) { count('lookaheads that read no further'); return null; }
     count('lookahead turns read past the stop', (read.reach ?? splitTurns(lines).length) - (diff.turn ?? 0));
@@ -6059,7 +6062,7 @@ async function inferOnce({
     if (built.report.complete) break;
     if (overBudget()) { stop = Date.now() >= deadline ? 'deadline' : 'eventCap'; break; }
 
-    const cache = new Map();
+    const cache = passCache(built);
     const evidenceStart = Date.now();
     const passesBefore = work.passes;
     evidenceTurn = Math.max(evidenceTurn, diff?.turn ?? 0);
@@ -6600,7 +6603,7 @@ async function inferOnce({
           ? (found.built.report.complete ? Math.max(failTurn, 1) + 1 : found.built.report.diffs[0]?.turn ?? failTurn)
           : 0;
         if (found.built && foundBeforeTurn >= 1 && ordersAllow(found.picks)) {
-          const cert = await certifyPrefix(found.built, found.picks, [], foundBeforeTurn, new Map(), found.picks);
+          const cert = await certifyPrefix(found.built, found.picks, [], foundBeforeTurn, passCache(found.built), found.picks);
           exact = cert.exact;
           if (cert.exact && found.pins) {
             const samePrefix = Object.entries(cert.pins.subs).every(([k, v]) => found.pins.subs[k] === v)
@@ -6717,7 +6720,7 @@ async function inferOnce({
   const final = cloneKnowledge(hidden ? blank : knowledge);
   watched = final;
   wantJoints = joints === true || joints === 'final';
-  const finalCache = new Map();
+  const finalCache = passCache(built);
   const skipFinal = !built.report.complete && (finalIfRebuilt || Boolean(focusId && overBudget()));
   const result = skipFinal
     ? { events: [], orders: [], checks: [], cutoff: null, seen: new Set(), passes: 0, joints: [], afterFirst: null }
