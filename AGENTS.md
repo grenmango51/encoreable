@@ -194,7 +194,9 @@ aside the pair if either could be a disguise. The HP reader sets aside a diverge
 either log could be showing a disguise.
 
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
-one stat per unresolved Pokémon. Each nature subpass of that pass, and of the closed focus
+one stat per unresolved Pokémon. A source HP read confined to base power or attack
+can use the same pass when the row budget covers every source state and the HP
+probe has no other equipment assignments to cover. Each nature subpass of that pass, and of the closed focus
 settle, reads so the hits that read a stat of the Pokémon whose nature it fixed. Its damage rows keep the union of possible outcomes and cannot
 prove a die roll. The score census tracks deferred and later-read hits by observed replay line.
 When hidden equipment can change move preparation, this pass replays the move from its start

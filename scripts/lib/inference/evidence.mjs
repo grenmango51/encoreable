@@ -5996,11 +5996,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const statIn = stages => stages.some(st => statStages.a.has(st) || statStages.d.has(st) || statStages.x.has(st));
       const usesModify = allEnteredMod;
+      const sHasAtk = sStages.has('atk');
+      const sPurePre = usesModify
+        && [...sStages].every(st => st === 'bp' || st === 'atk')
+        && (!sStages.has('bp') || (!tStages.has('bp') && !statStages.a.has('bp') && !statStages.d.has('bp')))
+        && (!sHasAtk || (!tStages.has('atk') && !statStages.a.has('atk') && !statStages.d.has('atk')))
+        && !statIn(['pre', 'def', 'mod', 'other']);
       // One stat per unresolved Pokemon. A pair of independently chosen
       // natures with two stats from the same Pokemon would lose that link.
-      // Keep state-dependent or otherwise more complicated rows deferred.
+      // Source HP may enter through the existing base power and attack
+      // probes, which group states independently of the stat axes.
       let natureUnion = false;
-      if (natureHits && unresolvedNature.size && !missingDep && !blockedBySub && !extraVars.length && !back.size && !targetHp && !sourceHp
+      if (natureHits && unresolvedNature.size && !missingDep && !blockedBySub && !extraVars.length && !back.size && !targetHp
+        && (!sourceHp || sPurePre)
         && !hit.onReal && !dryExtraDraw && usesModify
         && !clone.basePowerCallback && !statIn(['pre', 'bp', 'atk', 'def', 'mod', 'other'])
         && readList.every(r => r.ds.length === 1)) {
@@ -6009,12 +6017,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           && (!natureFocus || [...vars.values()].some(x => x.owner === natureFocus));
       }
       const supported = supportedShape && (!unresolvedNature.size || natureUnion);
-      const sHasAtk = sStages.has('atk');
-      const sPurePre = usesModify
-        && [...sStages].every(st => st === 'bp' || st === 'atk')
-        && (!sStages.has('bp') || (!tStages.has('bp') && !statStages.a.has('bp') && !statStages.d.has('bp')))
-        && (!sHasAtk || (!tStages.has('atk') && !statStages.a.has('atk') && !statStages.d.has('atk')))
-        && !statIn(['pre', 'def', 'mod', 'other']);
       const modReadsSourceOrStat = sStages.has('mod') || statIn(['mod']);
       const tOnlyMod = usesModify && !modReadsSourceOrStat && [...tStages].every(st => st === 'mod')
         && !statIn(['pre', 'bp', 'atk', 'def', 'other']);
@@ -6171,6 +6173,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hit.supported = false;
         count('hits an unshown item or ability reads more of');
         note(what, 'an item or ability the log never showed could have read an HP or a stat the rebuild did not, so it was not used');
+        return hit;
+      }
+      // A shared HP class must hold under every assignment. The source
+      // probe below sees just the current equipment.
+      if (alts && hit.natureUnion && hit.sourceHp) {
+        hit.supported = false;
+        deferNature();
         return hit;
       }
       hit.alts = alts;
@@ -6597,7 +6606,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const { groups: uAs, idxOf: aIdxOf, variants: aVariants } = axisClasses(hit.aVals, aReaders);
       const { groups: uDs, idxOf: dIdxOf, variants: dVariants } = axisClasses(dVals, dReaders);
-      if (hit.natureUnion && aVariants * dVariants * (hit.alts?.length || prepared?.assignments || 1) > 8192) {
+      if (hit.natureUnion && aVariants * dVariants * hit.sStates.length * (hit.alts?.length || prepared?.assignments || 1) > 8192) {
         hit.supported = false;
         deferNature();
         count('damage readings over the nature row budget');
@@ -6661,6 +6670,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const pairPost = canSharePost || (!referenceRows && hit.pairShares);
       const slots = nTC * nSC * nAC * nDC;
       count('class row slots', slots);
+      const unionRow = (uA, uD, read) => {
+        const amounts = new Set();
+        for (const a of uA.variants || [uA]) {
+          for (const d of uD.variants || [uD]) {
+            for (const damage of read(a, d)) amounts.add(damage);
+          }
+        }
+        return [...amounts];
+      };
       let natureRowVisits = 0;
       count(`modifiers memoised ${pureSourcePost ? 'across source states' : pairPost ? 'per HP class pair' : 'per row'} (slots)`, slots);
       if (hit.targetHp) {
@@ -6977,14 +6995,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   classRows[idx] = rowFor(uA, uD);
                   continue;
                 }
-                const amounts = new Set();
-                for (const a of uA.variants || [uA]) {
-                  for (const d of uD.variants || [uD]) {
-                    natureRowVisits++;
-                    for (const damage of rowFor(a, d)) amounts.add(damage);
-                  }
-                }
-                classRows[idx] = [...amounts];
+                natureRowVisits += (uA.variants?.length || 1) * (uD.variants?.length || 1);
+                classRows[idx] = unionRow(uA, uD, rowFor);
               }
             }
           } finally {
@@ -7009,7 +7021,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const s = hit.sStates[sx];
             const uS = { s, xVec: xReaders.map(r => r.dep.at(s ? s[r.col] : ownValue(r.dep))) };
             for (const [ai, di] of [[0, 0], [nAC - 1, nDC - 1]]) {
-              const full = dryRow(hit, rowPatches(tState, uS, uAs[ai], uDs[di]), new Map());
+              const read = (a, d) => dryRow(hit, rowPatches(tState, uS, a, d), new Map());
+              const full = hit.natureUnion ? unionRow(uAs[ai], uDs[di], read) : read(uAs[ai], uDs[di]);
               const merged = classRows[((ti * nSC + si) * nAC + ai) * nDC + di];
               if (full.length !== merged.length || full.some((v, i) => v !== merged[i])) {
                 throw new Error(`a merged HP state's damage row differs from its own: ${what}, ${merged.join(',')} against ${full.join(',')}`);
