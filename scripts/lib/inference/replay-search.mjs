@@ -6,7 +6,7 @@
  */
 import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
-import { HP_FIELD, hpRank, reconstruct, splitTurns } from '../reconstruct.mjs';
+import { HP_FIELD, hpRank, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { checkedTeam, hpGuess, legalSet, trainingFor } from '../replay-teams.mjs';
@@ -347,9 +347,10 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
     if (training.evs && !pinned) legalStart(current, set, guesses, training);
     // Rank further items by what the simulator asked about near the
     // mismatch. An untried item is still in the evidence domain.
-    const extraItems = queries => {
+    const extraItems = (queries, like = null) => {
       if (!queries || !items.length) return [];
-      const recent = [...queries.values()].reverse();
+      const recent = [...queries.values()].reverse().map(events => !like ? events :
+        new Set([...events].filter(event => effectMatchesLooked(dex, 'item', like, new Set([event])))));
       return dex.items.all().filter(item => item.exists && !items.includes(item.name)
         && (!item.megaStone || item.megaStone[species.baseSpecies])
         && !current.checkItem({ ...set, item: item.name }, item, {}))
@@ -506,9 +507,12 @@ export async function searchReplay(options) {
           const stat = earlier.stat;
           const fixed = options.sets[refused.s][refused.i].nature;
           const ends = extremes(refused, set, stat, validator.dex, fixed, training);
-          const items = new Set(['', ...refused.items, ...refused.extraItems(equipment.get(id)).slice(0, 20)]);
+          const reads = equipment.get(id);
+          const previous = best.sets[refused.s][refused.i].item;
+          const items = new Set(['', ...refused.items, ...refused.extraItems(reads, previous).slice(0, 8),
+            ...refused.extraItems(reads).slice(0, 20)]);
           for (const item of items) {
-            if (item === best.sets[refused.s][refused.i].item) continue;
+            if (item === previous) continue;
             for (const spread of ends) {
               if (await tryChange(refused, { item, ...spread }, free)) break experiments;
             }
@@ -541,6 +545,22 @@ export async function searchReplay(options) {
         for (const spread of slot.guesses) if (await tryChange(slot, spread)) break experiments;
       }
       const { hints, equipment, questions } = await statHints(best, slots, channel);
+      // An item that matched an earlier hit can announce itself on the
+      // very next line. Try other items with the same callbacks actually
+      // consulted by Showdown before exploring unrelated holders.
+      const actual = String(diff.actual || '');
+      const [, kind, who, name] = actual.split('|');
+      const announced = ['-item', '-enditem'].includes(kind) ? name : /^item: (.+)$/.exec(tagsOf(actual).from)?.[1];
+      if (announced) {
+        const holder = relevant.find(slot => slot.side === who?.slice(0, 2) && slot.name === who.slice(5) &&
+          toID(best.sets[slot.s][slot.i].item) === toID(announced));
+        if (holder) {
+          const reads = equipment.get(`${holder.side}:${holder.i}`);
+          for (const item of holder.extraItems(reads, announced).slice(0, 16)) {
+            if (await tryChange(holder, { item })) break experiments;
+          }
+        }
+      }
       if (!/p[12][a-d]: /.test([diff.expected, diff.actual].join(' '))) {
         for (const slot of slots) {
           if (!slot.items.length) continue;
