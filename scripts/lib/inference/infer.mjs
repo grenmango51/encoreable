@@ -30,7 +30,7 @@ import {
   ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
   identName, identSide, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises,
 } from '../reconstruct.mjs';
-import { sameSheet, setsFromLog } from '../replay-source.mjs';
+import { previewDisguiseRuledOut, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
   BUDGET, FLAT, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
@@ -3049,7 +3049,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   // nature. A rebuild that did not reproduce the log, with readings left
   // untried, narrows nothing either. A cross-Pokemon link was read under the
   // rebuild's own sets only, and is never handed on.
-  const settled = !exhausted && best.complete && !fielded.some(({ s, i }) => couldDisguise(dex, bestSets[s][i]));
+  const disguises = fielded.filter(({ s, i }) => couldDisguise(dex, bestSets[s][i]));
+  const settled = !exhausted && best.complete && (!disguises.length
+    || (player && disguises.length === 1 && !best.built.forced?.length
+      && previewDisguiseRuledOut(lines, formatid, `p${disguises[0].s + 1}`, disguises[0].i)));
   if (!best.complete) limits.add('searches');
   options.onProgress?.(`closed sheet: ${best.complete ? 'rebuilt' : 'not rebuilt'}, ${settled ? 'narrowed under every hidden item and ability' : 'every spread kept'}`);
   let equipment = null;
@@ -3066,8 +3069,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // A rebuild that stopped short still plays the replay's own lines up to
     // where it stopped. An item or ability refuted inside them is refuted:
     // the proof reads no line past them. Spreads stay as they are.
-    const partial = !exhausted && !best.complete && best.built?.inputLog && player
-      && !fielded.some(({ s, i }) => couldDisguise(dex, bestSets[s][i]));
+    const partial = !exhausted && !best.complete && best.built?.inputLog && player && !disguises.length;
     if (partial && Date.now() < deadline) {
       const priorEvents = stage2Question(best);
       const survivingItems = new Map();

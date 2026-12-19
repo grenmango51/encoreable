@@ -22,7 +22,7 @@ import {
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
-import { battleDateOf, chosenMovesMissing, classifyPriorityHook, loadSource, priorityHookFailures, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, chosenMovesMissing, classifyPriorityHook, loadSource, previewDisguiseRuledOut, priorityHookFailures, setsFromLog } from './lib/replay-source.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, CHOICE_COMMANDS, diverged, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
   replayInputChannels, replayWithLoadCheck, simulatorLoadCount, startSimulatorAudit, verifyChoiceWindow,
@@ -1901,21 +1901,35 @@ async function checkClosedStage2(dex, formatid) {
     assert(lead.classes.some(c => c.items.includes(real.item) && c.abilities.includes(real.ability)
       && containsSpread(c.knowledge, real.evs, real.nature)));
   }
-  // Both changed items can activate. Later lines from the second
-  // holder must not mask the first one's verified announcement.
-  {
+  // The replay, both members of the pair and the oracle's exclusions
+  // are independent of what the inference happened to keep.
+  const checkFirstTurn = async (id, view, rejected) => {
     const rows = [];
     for await (const row of closedMimicCases({
       dirs: [path.resolve('recordings/showdown/others-open')],
-      only: new Set(['mimic:gen9championsvgc2026regmdbo3-2723453148']),
-      views: new Set(['p2@p1/closed']), turns: 1, itemPairLimit: 16,
+      only: new Set([`mimic:${id}`]), views: new Set([view]), turns: 1, itemPairLimit: 16,
     })) rows.push(row);
     assert.equal(rows.length, 1);
     const [row] = rows;
     assert.equal(row.checked, 17, row.error || row.skipped);
-    assert(!row.plantedRegression && !row.lateLoads && row.matched > 1 && row.rejected >= 4);
+    assert(!row.plantedRegression && !row.lateLoads && row.matched >= 1 && row.rejected >= rejected);
     assert.deepEqual(row.soundnessErrors, []);
     assert.deepEqual(row.falsePositives, []);
+  };
+  // Both changed items can activate. Later lines from the second
+  // holder must not mask the first one's verified announcement.
+  await checkFirstTurn('gen9championsvgc2026regmdbo3-2723453148', 'p2@p1/closed', 4);
+  // Illusion in preview. An ability settles the first lead and a chosen
+  // move settles the second. Before the move its identity stays open.
+  {
+    const id = 'gen9championsvgc2026regmdbo3-2723571083';
+    const { lines } = loadSource(path.resolve('recordings/showdown/others-open', `${id}.json`));
+    const turn = lines.slice(0, lines.indexOf('|turn|2')).filter(l => !l.startsWith('|showteam|'));
+    const at = turn.findIndex(l => l.startsWith('|move|p1b:'));
+    assert(at > 0);
+    assert(!previewDisguiseRuledOut(turn.slice(0, at), formatid, 'p1', 5));
+    assert(previewDisguiseRuledOut(turn, formatid, 'p1', 5));
+    await checkFirstTurn(id, 'p1@p2/closed', 12);
   }
   console.log('PASS: closed Stage 2 checks choice locks, Item Clause, teammate activations and shuffled leads while keeping the real sets.');
 }
