@@ -5263,7 +5263,21 @@ async function inferOnce({
       const earlier = stop && prevStop && further([prevStop.turn, prevStop.index], [stop.turn, stop.index]);
       const swapped = stop && prevStop && stop.turn === prevStop.turn && stop.index === prevStop.index && who(stop.actual) !== who(prevStop.actual);
       if (moves.length >= 4 || moves.some(c => c.stat !== 'spe') || (!earlier && !swapped) || !isOrder(stop.actual, stop.expected)) return;
-      for (const id of namedIn(`|${who(stop.expected)}|${who(stop.actual)}`)) {
+      const actors = namedIn(`|${who(stop.expected)}|${who(stop.actual)}`);
+      // The failing order can be a consequence of an earlier tie. Moving
+      // just one participant changes the earlier turn instead. Try both
+      // ends together, letting the simulator check both orders.
+      if (openSheet && earlier && actors.size === 2 && moves.some(c => actors.has(c.id))) {
+        const pair = [...actors].map(id => dimOf(unknown.find(u => u.id === id), 'spe'));
+        for (const end of [0, -1]) {
+          if (found || ahead || !affordable()) return;
+          const changes = pair.map(d => ({ ...d, value: d.alive.at(end) }));
+          if (changes.some(c => c.value === undefined)) continue;
+          const trial = await probe(changes);
+          if (trial?.b) judge(changes, trial);
+        }
+      }
+      for (const id of actors) {
         if (moves.some(c => c.id === id)) continue;
         const u = unknown.find(x => x.id === id);
         if (!u) continue;
