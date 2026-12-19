@@ -930,8 +930,9 @@ function isClosedOrderSwap(expected, actual, wantTurn) {
 
 // On a forced shuffle the leads can announce the same effects in a
 // different order. Only read an extra activation printed by the candidate.
-// Require a complete opening on both sides and account for every other
-// line exactly, including duplicates. The shuffle itself proves nothing.
+// Require every observed announcement, including duplicates, in the
+// complete opening. Only the first new line can refute the assignment.
+// Another handler can print more after it without changing that proof.
 function openingActivation(base, vis, from, act, emitted) {
   const opening = base.wantTurns[0];
   const end = vis.indexOf('|turn|1');
@@ -946,8 +947,11 @@ function openingActivation(base, vis, from, act, emitted) {
     if (index >= 0) {
       left.splice(index, 1);
     } else {
-      if (k < act || !line.startsWith('|-') || opening.includes(line) || !emitted(k)) return -1;
-      if (extra < 0) extra = k;
+      if (!line.startsWith('|-') || opening.includes(line)) return -1;
+      if (extra < 0) {
+        if (k < act || !emitted(k)) return -1;
+        extra = k;
+      }
     }
   }
   return left.length ? -1 : extra;

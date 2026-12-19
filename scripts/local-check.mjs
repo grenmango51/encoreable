@@ -8,7 +8,7 @@ import { fileURLToPath } from 'url';
 import {
   CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkClosedItemPairs, checkCorpusChoiceProofs, checkOracleCheckpointKey, checkOracleChoiceOrder, checkOracleDecisionOrder, checkOracleNodeLimit,
   checkOracleLateLoadRejection, checkOracleReferenceText, checkOracleRestore,
-  replayOracle, summarizeChoiceVerification,
+  closedMimicCases, replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
@@ -1900,6 +1900,22 @@ async function checkClosedStage2(dex, formatid) {
     const real = f.teams[0][0];
     assert(lead.classes.some(c => c.items.includes(real.item) && c.abilities.includes(real.ability)
       && containsSpread(c.knowledge, real.evs, real.nature)));
+  }
+  // Both changed items can activate. Later lines from the second
+  // holder must not mask the first one's verified announcement.
+  {
+    const rows = [];
+    for await (const row of closedMimicCases({
+      dirs: [path.resolve('recordings/showdown/others-open')],
+      only: new Set(['mimic:gen9championsvgc2026regmdbo3-2723453148']),
+      views: new Set(['p2@p1/closed']), turns: 1, itemPairLimit: 16,
+    })) rows.push(row);
+    assert.equal(rows.length, 1);
+    const [row] = rows;
+    assert.equal(row.checked, 17, row.error || row.skipped);
+    assert(!row.plantedRegression && !row.lateLoads && row.matched > 1 && row.rejected >= 4);
+    assert.deepEqual(row.soundnessErrors, []);
+    assert.deepEqual(row.falsePositives, []);
   }
   console.log('PASS: closed Stage 2 checks choice locks, Item Clause, teammate activations and shuffled leads while keeping the real sets.');
 }
