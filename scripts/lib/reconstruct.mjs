@@ -101,6 +101,23 @@ export function splitTurns(lines) {
   return segments;
 }
 
+/** Last turn opening reproduced in a fresh simulation of the actual
+ * commands. A difference within turn N still permits a branch at its start. */
+export function verifiedReplay(observed, replayed) {
+  function hard(log) {
+    const lines = battleLines(log);
+    const start = lines.findIndex(line => line.startsWith('|turn|'));
+    return lines.filter((line, i) => (start >= 0 && i >= start) || !SOFT_PRETURN.has(line.split('|')[1]));
+  }
+  const want = hard(observed), got = hard(replayed);
+  let i = 0, opening = 0;
+  while (i < want.length && got[i] === want[i]) {
+    const m = /^\|turn\|(\d+)$/.exec(want[i++]);
+    if (m) opening = Number(m[1]);
+  }
+  return { opening, match: i === want.length && i === got.length };
+}
+
 /**
  * What the players did in one turn, as far as a replay can show it.
  *

@@ -17,7 +17,7 @@ import { simRequire, SIM_ENTRY, RNG_COMMAND } from './cjs.js';
 import fs from './node/fs.js';
 import { truncateAtTurn, inputLogLines } from '../../scripts/lib/truncate.mjs';
 import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
-import { reconstruct, unpackTeams } from '../../scripts/lib/reconstruct.mjs';
+import { reconstruct, unpackTeams, verifiedReplay } from '../../scripts/lib/reconstruct.mjs';
 import { combineGames, inferSpreads, inferenceRecord, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
 import {
   BUDGET, SPAN, STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
@@ -26,7 +26,7 @@ import {
 import { suppliedHp } from '../../scripts/lib/replay-teams.mjs';
 import {
   alignedTeam, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
-  teamsForSides, withLogIdentity,
+  playerOptionsFromInputLog, teamEvidence, teamsForSides, withLogIdentity,
 } from '../../scripts/lib/replay-source.mjs';
 
 const { BattleStream, Dex, Teams, TeamValidator, extractChannelMessages } = simRequire(SIM_ENTRY);
@@ -222,6 +222,7 @@ export async function open(inputLog) {
 /** Cuts a recorded input log at the start of `turn`, reseeds the rest, and opens it. */
 export async function branch(inputLog, turn, { seed = true } = {}) {
   const cut = await truncateAtTurn(inputLog, Number(turn), { reseed: seed });
+  if (cut.turn !== Number(turn)) throw new Error(`the recording does not reach turn ${turn}`);
   if (cut.ended) throw new Error(`the battle ended before turn ${turn} (it lasted ${cut.turn} turns)`);
   if (!cut.awaitingChoice) throw new Error(`turn ${turn} does not start with both sides choosing a move`);
   if (cut.errors.length) throw new Error(`the recording does not replay cleanly: ${cut.errors[0]}`);
@@ -341,10 +342,10 @@ async function resimulateViews(inputLog) {
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   for (const line of inputLogLines(inputLog)) await stream.write(line);
   const battle = stream.battle;
-  const channels = extractChannelMessages([...battle.log].join('\n'), [-1, 1, 2]);
+  const channels = extractChannelMessages([...battle.log].join('\n'), [-1, 0, 1, 2]);
   stream.destroy?.();
   await Promise.race([drain, Promise.resolve()]);
-  return { omniscient: channels[-1], p1: channels[1], p2: channels[2], turns: battle.turn };
+  return { channels, omniscient: channels[-1], p1: channels[1], p2: channels[2], turns: battle.turn };
 }
 
 const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -431,9 +432,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
       };
       inference = await inferSpreads({ ...inferenceSource, maxProbes, threads, deadline: started + INFER_MS });
       built = inference.built;
-      packedTeams = (inference.sets || sets).map((team, s) => Teams.pack(team.map((set, i) => ({
-        ...set, ...(set.nature ? {} : { nature: inference.picks[s][i]?.nature || 'Serious' }), evs: inference.picks[s][i],
-      }))));
+      packedTeams = playerOptionsFromInputLog(built.inputLog).map(p => p.team);
     } else {
       built = await reconstruct({
         formatid: source.formatid, packedTeams, playerNames: source.players, observed, channel,
@@ -445,25 +444,17 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
     const replayed = await resimulateViews(built.inputLog);
     const selfConsistent = battleLines(replayed.omniscient).join('\n') === battleLines(built.log).join('\n');
     const r = built.report;
-    const complete = inference?.complete ?? r.complete;
+    const proof = verifiedReplay(observed, replayed.channels[channel]);
+    const complete = (inference?.complete ?? r.complete) && proof.match && selfConsistent;
+    if (!selfConsistent) throw new Error('The reconstructed choices did not replay consistently.');
+    if (inference) inference.complete = complete;
     const [p1team, p2team] = unpackTeams(packedTeams);
-    const teamEvidence = packedTeams.map((packed, i) => {
-      if (supplied(i)) return Teams.unpack(packed);
-      if (source.sheets?.[i]) return setsFromSheet(source.sheets[i]);
-      const read = setsFromLog(observed, `p${i + 1}`, source.formatid, { channel });
-      return read.sets.map((set, j) => ({
-        ...set, nature: null,
-        moves: set.moves.filter(m => !read.boxes[j].assumedMoves?.includes(m)),
-        item: read.boxes[j].item === 'assumed' ? null : set.item,
-        ability: read.boxes[j].ability === 'assumed' ? null : set.ability,
-      }));
-    });
     return {
       ok: complete && selfConsistent,
       selfConsistent,
       seconds,
       report: {
-        complete, turns: r.turns, verifiedThroughTurn: r.verifiedThroughTurn, winner: r.winner,
+        complete, turns: r.turns, verifiedThroughTurn: r.verifiedThroughTurn, verifiedOpening: proof.opening, winner: r.winner,
         forcedDraws: r.forcedDraws, drawsSeen: r.drawsSeen, variantsUsed: r.variantsUsed, backtracks: r.backtracks,
         notes: r.notes, diffs: r.diffs.slice(0, 3),
       },
@@ -472,7 +463,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         reconstructed: true,
         reconstructedFrom: input.name || name,
         rung: 's4',
-        verifiedThroughTurn: r.verifiedThroughTurn,
+        verifiedThroughTurn: r.verifiedThroughTurn, verifiedOpening: proof.opening,
         complete,
         sampleSeed,
         winner: r.winner,
@@ -484,7 +475,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         p1team,
         p2team,
         inference: inference ? inferenceRecord(inference, inferred, null, inferenceSource) : undefined,
-        teamEvidence,
+        teamEvidence: teamEvidence(source, packedTeams, [supplied(0), supplied(1)], channel),
         inputLog: built.inputLog,
         log: built.log,
         format: source.formatid,

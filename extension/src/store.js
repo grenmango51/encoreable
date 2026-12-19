@@ -53,6 +53,7 @@ export function describe(text) {
     reconstructed: !!data.reconstructed,
     complete: data.complete ?? null,
     verifiedThroughTurn: data.verifiedThroughTurn ?? null,
+    verifiedOpening: data.verifiedOpening ?? null,
     set: data.bestOf?.set || null,
     game: data.bestOf?.game ?? null,
   };

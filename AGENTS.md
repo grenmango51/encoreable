@@ -234,6 +234,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   six Pokémon.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
   protocol. Turn boundaries cannot be found by counting lines, so replay one line at a time.
+  A partial saved rebuild opens only through the last turn opening verified by a fresh replay
+  of its input log on the original channel.
 - **Never send `/choose default`:** it records a move without its target, and the input log
   cannot be replayed. A hidden disable can force Struggle, recorded as `move struggle`, which no
   request offered.

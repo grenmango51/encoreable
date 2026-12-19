@@ -82,11 +82,11 @@ import { certifyRanges, combineGames, inferSpreads, inferenceRecord } from './li
 import { containsSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
 import { closedPlayerView, closedUsageFor, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
-import { reconstruct, unpackTeams } from './lib/reconstruct.mjs';
+import { reconstruct, unpackTeams, verifiedReplay } from './lib/reconstruct.mjs';
 import { suppliedHp } from './lib/replay-teams.mjs';
 import {
   alignedTeam, bestOfFromLog, chosenMovesMissing, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
-  teamsForSides, unreplayableChoices, withLogIdentity,
+  playerOptionsFromInputLog, teamEvidence, teamsForSides, unreplayableChoices, withLogIdentity,
 } from './lib/replay-source.mjs';
 
 const require = createRequire(import.meta.url);
@@ -140,10 +140,10 @@ async function resimulate(inputLog) {
   for (const line of lines) await stream.write(line);
   const battle = stream.battle;
   const raw = [...battle.log];
-  const channels = extractChannelMessages(raw.join('\n'), [-1, 1, 2]);
+  const channels = extractChannelMessages(raw.join('\n'), [-1, 0, 1, 2]);
   stream.destroy?.();
   await Promise.race([drain, Promise.resolve()]);
-  return { omniscient: channels[-1], p1: channels[1], p2: channels[2], turns: battle.turn };
+  return { channels, omniscient: channels[-1], p1: channels[1], p2: channels[2], turns: battle.turn };
 }
 
 // ------------------------------------------------------------------- metrics
@@ -448,9 +448,7 @@ async function runOne({
     }
     inferSets = inference.sets || sets;
     built = inference.built;
-    packedTeams = inferSets.map((team, s) => Teams.pack(team.map((set, i) => ({
-      ...set, ...(set.nature ? {} : { nature: inference.picks[s][i]?.nature || 'Serious' }), evs: inference.picks[s][i],
-    }))));
+    packedTeams = playerOptionsFromInputLog(built.inputLog).map(p => p.team);
   } else {
     built = await reconstruct({
       formatid: source.formatid,
@@ -476,8 +474,10 @@ async function runOne({
   const accuracy = truth ? hpAccuracy(truth, built.log, 'p2') : null;
 
   const r = built.report;
-  const complete = inference?.complete ?? r.complete;
-  const verdict = complete ? 'MATCH' : `PARTIAL (verified through turn ${r.verifiedThroughTurn})`;
+  const proof = verifiedReplay(observed, replayed.channels[channel]);
+  const complete = (inference?.complete ?? r.complete) && proof.match && selfConsistent;
+  if (inference) inference.complete = complete;
+  const verdict = complete ? 'MATCH' : `PARTIAL (last verified turn opening ${proof.opening || 'none'})`;
   say(`  ${rung.toUpperCase()} ${label}`);
   say(`     ${verdict}  ${r.turns} turns  ${seconds}s  ` +
       `forced ${r.forcedDraws}/${r.drawsSeen} draws  variants ${r.variantsUsed}  backtracks ${r.backtracks}`);
@@ -644,6 +644,7 @@ async function runOne({
       reconstructedFrom: toPosix(ROOT, file),
       rung,
       verifiedThroughTurn: r.verifiedThroughTurn,
+      verifiedOpening: selfConsistent ? proof.opening : 0,
       complete,
       sampleSeed,
       winner: r.winner,
@@ -654,6 +655,8 @@ async function runOne({
       bestOf: bestOf || undefined,
       p1team: unpackTeams(packedTeams)[0],
       p2team: unpackTeams(packedTeams)[1],
+      teamEvidence: inference && source.kind === 'replay'
+        ? teamEvidence(source, packedTeams, [supplied(0), supplied(1)], channel) : undefined,
       inference: inference ? inferenceRecord(inference, inferred, certified, inferenceSource) : undefined,
       inputLog: built.inputLog,
       log: built.log,

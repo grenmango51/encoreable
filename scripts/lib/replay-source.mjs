@@ -248,7 +248,7 @@ export function maxHpFromLog(lines) {
  * first sets the team, and a later one updates only the avatar when a browser
  * window takes the slot. Only the line that carries the team is the team.
  */
-function playerOptionsFromInputLog(lines) {
+export function playerOptionsFromInputLog(lines) {
   const bySlot = [];
   for (const line of lines) {
     const m = /^>player (p[12]) /.exec(line);
@@ -1570,11 +1570,22 @@ export function crossCheckLog(lines, side, formatid, packedTeam) {
   return problems;
 }
 
-/**
- * Which supplied team belongs to which side, read off the species each side
- * previewed: a player's own team can sit on either side of someone else's
- * replay.
- */
+/** Keep a concrete imported team, a published sheet or only the fields
+ * attributed by the replay, separately from any playable completion. */
+export function teamEvidence(source, teams, known, channel) {
+  return teams.map((packed, i) => {
+    if (known[i]) return Teams.unpack(packed);
+    if (source.sheets?.[i]) return setsFromSheet(source.sheets[i]);
+    const read = setsFromLog(source.lines, `p${i + 1}`, source.formatid, { channel });
+    return read.sets.map((set, j) => ({
+      ...set, nature: null, evs: null, ivs: null,
+      moves: set.moves.filter(m => !read.boxes[j].assumedMoves?.includes(m)),
+      item: read.boxes[j].item === 'assumed' ? null : set.item,
+      ability: read.boxes[j].ability === 'assumed' ? null : set.ability,
+    }));
+  });
+}
+
 export function alignedTeam(source, packed, i, supplied = true) {
   if (!packed) return null;
   if (!expandedFormat(source.formatid)) return alignSpeciesToSheet(packed, source.sheets?.[i]);
@@ -1583,6 +1594,11 @@ export function alignedTeam(source, packed, i, supplied = true) {
   return teamInLogOrder(source.formatid, packed, setsFromLog(source.lines, side, source.formatid).sets, side);
 }
 
+/**
+ * Which supplied team belongs to which side, read off the species each side
+ * previewed: a player's own team can sit on either side of someone else's
+ * replay.
+ */
 export function teamsForSides(lines, teams) {
   const previewed = ['p1', 'p2'].map(side => lines
     .filter(l => l.startsWith(`|poke|${side}|`))

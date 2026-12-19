@@ -2137,10 +2137,10 @@ function refuteClosedEquipment({
   }
   const totalRuns = [...runsFor.values()].reduce((a, b) => a + b, 0);
   eventCap = Math.max(eventCap, Math.min(eventCapMax, Math.ceil(runCost * totalRuns * 1.25)));
-  if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+  if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
     process.stderr.write(`[closed 2A] budget ${eventCap} (a run ${runCost}, ${totalRuns} runs, at most ${eventCapMax})\n`);
   }
-  if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+  if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
     process.stderr.write(`[closed 2A] base replay shares ${base.trustedLen} of ${base.visLines.length} lines with the replay\n`);
   }
   const unprobedItems = new Map();
@@ -2153,7 +2153,7 @@ function refuteClosedEquipment({
     s.add(`${itemId}|${abilId}`);
   };
   let refutedCount = 0;
-  const debug = process.env.ENCOREABLE_CLOSED_DEBUG
+  const debug = globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG
     ? (pid, field, val, why) => process.stderr.write(`[closed 2A] ${pid} ${field} ${val || '(none)'}: ${why}\n`) : () => {};
 
   // Whether a contradiction `r0`, read with the candidate `val` (and the
@@ -3058,7 +3058,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   }
   // The guess the climb ends on without a rebuild is read once more with its
   // final reading, which the climb spared every guess that did not rebuild.
-  if (best.finalSkipped) {
+  if (!playback && best.finalSkipped) {
     best = await runHypothesis(bestSets, { final: true });
   }
 
@@ -3329,7 +3329,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         continue;
       }
 
-      if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+      if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
         process.stderr.write(`[closed 2B] ${pid} items ${items.length} (inert ${inertItems.length}) abilities ${abilities.length} (inert ${inertAbils.length}): ${rawClasses.length} classes, stage events left ${stage2EventDeadline - eventsNow()}\n`);
       }
       if (rawClasses.length <= 1 || !withinStage2()) {
@@ -3373,7 +3373,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const entry = { pid, items, abilities, beforeSp: spreadsLeft(prunedBaseKn.get(pid)), surviving: [], budgetHit: false, events: 0 };
       splitPokemon.push(entry);
       const { surviving } = entry;
-      const dbg2 = (cls, why) => process.env.ENCOREABLE_CLOSED_DEBUG
+      const dbg2 = (cls, why) => globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG
         && process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
       queued.push({ s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes: rawClasses });
     }
@@ -3580,7 +3580,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     refBase.close();
     count('closed stage 2B events', eventsNow() - stage2bStart);
-    if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+    if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
       const { counts } = takeCensus();
       process.stderr.write(`[closed census] ${JSON.stringify(Object.fromEntries(Object.entries(counts).filter(([k]) => !k.endsWith(' events'))))}\n`);
     }
@@ -6056,6 +6056,7 @@ async function inferOnce({
   };
   if (playback) {
     Object.assign(work, playback.work);
+    rounds = work.rounds = 1;
     for (const limit of built.cost.limits) limits.add(limit);
     if (!built.report.complete) stop = playback.capped ? 'trialTeams' : 'searches';
   }

@@ -47,17 +47,18 @@ async function render() {
   for (const r of list) {
     const tr = document.createElement('tr');
     tr.dataset.id = r.id;
+    const reach = r.verifiedOpening ?? (r.complete === false ? r.verifiedThroughTurn : r.turns);
     const kind = document.createElement('span');
     kind.className = 'tag';
     kind.textContent = r.reconstructed
-      ? (r.complete ? 'rebuilt from a replay' : `rebuilt, verified to turn ${r.verifiedThroughTurn}`)
+      ? (r.complete ? 'rebuilt from a replay' : reach ? `verified to the start of turn ${reach}` : 'no verified opening')
       : 'recorded';
 
     const turn = document.createElement('input');
     turn.type = 'number';
     turn.min = '1';
     turn.value = '1';
-    if (r.turns) turn.max = String(r.turns);
+    if (reach) turn.max = String(reach);
     turn.setAttribute('aria-label', `Turn to open ${r.name} at`);
 
     const actions = document.createElement('div');
@@ -66,6 +67,7 @@ async function render() {
       turn,
       button('Open', async () => {
         try {
+          if (!turn.reportValidity()) return;
           const reply = await chrome.runtime.sendMessage({ op: 'open', recordingId: r.id, turn: Number(turn.value) || 1 });
           if (!reply || !reply.ok) throw new Error(reply ? reply.error : 'no answer from the extension');
           say(`Opened ${r.name} at turn ${turn.value} in a new tab.`, 'ok');
@@ -83,6 +85,10 @@ async function render() {
       }, 'danger'),
     );
 
+    if (r.reconstructed && !reach) {
+      turn.disabled = true;
+      actions.querySelector('.primary').disabled = true;
+    }
     tr.append(
       cell(r.name, 'name'),
       cell(r.players.filter(Boolean).join(' vs. ')),

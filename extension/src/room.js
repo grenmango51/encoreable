@@ -485,14 +485,15 @@ import { installTeamEditor } from './team-editor.js';
     const rec = built.recording;
     const name = `reconstructed-${id}`;
     await saveRecording(name, rec, `replay.pokemonshowdown.com/${id}`).catch(err => log('could not save', err));
-    const reach = rec.complete ? rec.turns : rec.verifiedThroughTurn;
+    const reach = rec.verifiedOpening ?? (rec.complete ? rec.turns : rec.verifiedThroughTurn);
     if (turn > reach) {
-      throw new Error(`${id} was rebuilt only through turn ${reach} of ${rec.turns}, so it cannot be branched at turn ${turn}. ` +
-        `It is saved as "${name}"; open it at turn ${reach} or earlier from the Encoreable recordings page.`);
+      throw new Error(reach
+        ? `${id} matched up to the start of turn ${reach} of ${rec.turns}. Open "${name}" at turn ${reach} or earlier from Recordings.`
+        : `${id} did not match the opening position. No turn could be verified.`);
     }
     const set = await withSet(name, rec);
     const opened = await openBranch({ inputLog: rec.inputLog.join('\n'), turn, source: `replay ${id}`, inference: set.inference, teamEvidence: rec.teamEvidence, setup: true });
-    banner([`${id}: rebuilt (${rec.complete ? 'matches the replay line for line' : `verified through turn ${reach}`}) and branched at turn ${opened.turn}.`,
+    banner([`${id}: rebuilt (${rec.complete ? 'matches the replay line for line' : `verified to the start of turn ${reach}`}) and branched at turn ${opened.turn}.`,
       ...set.said].join(' '), { done: true });
     return opened;
   }
@@ -511,6 +512,10 @@ import { installTeamEditor } from './team-editor.js';
     if (request.recording) {
       banner(`opening ${request.recording.name} at turn ${request.turn}...`);
       const data = JSON.parse(request.recording.text);
+      const reach = data.verifiedOpening ?? (data.complete === false ? data.verifiedThroughTurn : data.turns);
+      if (data.reconstructed && request.turn > reach) throw new Error(reach
+        ? `This replay matched up to the start of turn ${reach}. Choose that turn or earlier.`
+        : 'No playable turn was verified for this replay.');
       const inputLog = Array.isArray(data.inputLog) ? data.inputLog.join('\n') : String(data.inputLog);
       const set = await withSet(request.recording.name, data);
       const opened = await openBranch({ inputLog, turn: request.turn, source: request.recording.name, inference: set.inference, teamEvidence: data.teamEvidence, setup: true });

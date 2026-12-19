@@ -7,7 +7,7 @@ import { searchReplay } from './inference/replay-search.mjs';
 import { closedPlayerView, closedUsageFor, formatGuesses } from './inference/usage.mjs';
 import { alignedTeam, loadSource, setsFromLog, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam } from './replay-teams.mjs';
-import { reconstruct } from './reconstruct.mjs';
+import { reconstruct, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, parseSpec, snapshot } from './rng-control.mjs';
 import { battleLines } from './protocol.mjs';
@@ -60,6 +60,9 @@ const built = await reconstruct({
   formatid: bss.formatid, playerNames: bss.players, packedTeams, observed, channel: 0, threads: 1,
 });
 assert(built.report.complete, JSON.stringify(built.report.diffs));
+assert.deepEqual(verifiedReplay(observed, observed), { match: true, opening: 2 });
+assert.deepEqual(verifiedReplay([...observed, '|move|additional'], observed), { match: false, opening: 2 });
+assert.deepEqual(verifiedReplay(['|switch|earlier', ...observed], observed), { match: false, opening: 0 });
 const prefix = await truncateAtTurn(built.inputLog, 2, { reseed: '2,3,4,5' });
 assert(prefix.awaitingChoice && prefix.turn === 2);
 const stream = new BattleStream({ keepAlive: true });
