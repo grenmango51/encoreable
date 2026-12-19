@@ -73,8 +73,8 @@ const CSS = `
   .enc-team-dialog .enc-chain:has(.enc-column:only-child) { width:100% }
   .enc-team-dialog .enc-column:only-child { width:100%; min-width:0 }
   .enc-team-dialog .enc-column:only-child article { width:100% }
-  .enc-team-dialog [data-action=io] { font-size:0 !important }
-  .enc-team-dialog [data-action=io]::after { content:'Team text'; font-size:11px }
+  .enc-team-dialog header [data-action=io] { font-size:0 !important }
+  .enc-team-dialog header [data-action=io]::after { content:'Team text'; font-size:11px }
   .enc-team-dialog header span[style] { display:none }
   .enc-team-dialog .enc-legend { font-size:10px }
   .enc-team-dialog article { width:calc(100vw - 37px); padding:8px }
@@ -179,7 +179,7 @@ export function installTeamEditor({ call, analyst, apply }) {
       const dest = card(id)?.querySelector('.enc-evidence');
       if (!dest) return;
       const lines = statSources(b, side, id, stat);
-      const link = [...edges.values()].flat().find(l => l.id === id && l.stats.includes(stat));
+      const link = edges.get(selected)?.find(l => l.id === id && l.stats.includes(stat));
       const branch = verified?.state === 'fit' ? scans.get(id + stat)?.turns || [] : [];
       const entry = b.panel?.pokemon.find(p => p.id === id);
       const range = entry?.ranges?.[stat];
@@ -418,6 +418,7 @@ export function installTeamEditor({ call, analyst, apply }) {
     dialog.addEventListener('input', event => {
       const field = event.target;
       const article = field.closest('article');
+      if (article) $('.enc-io').hidden = true;
       if (!article || busy) return;
       const id = article.dataset.card, set = get(teams, id);
       const stat = field.closest('.enc-row')?.dataset.stat;
@@ -466,9 +467,10 @@ export function installTeamEditor({ call, analyst, apply }) {
           io.hidden = true;
           render(); changed(primary);
         } else if (action === 'auto') {
+          io.hidden = true;
           const found = proposal;
-          const previous = version + 1;
           cancelJobs(); summary();
+          const previous = version;
           if (found) {
             teams = found.teams;
             edges.clear(); render(); report(found.result);
@@ -485,11 +487,14 @@ export function installTeamEditor({ call, analyst, apply }) {
         } else if (action === 'io') {
           io.hidden = !io.hidden;
           if (!io.hidden) {
+            cancelJobs();
+            summary();
+            status('Review the team text, then import it into the draft or close to discard the text.');
             io.querySelector('strong').textContent = b.players[+primary[1] - 1];
             io.querySelector('textarea').value = await call('draftExport', teams[+primary[1] - 1]);
             io.querySelector('small').textContent = 'Showdown export · use exact Stat Points. Import replaces this side of the draft.';
             io.querySelector('textarea').select();
-          }
+          } else changed(primary);
         } else if (action === 'copy') {
           await navigator.clipboard.writeText(io.querySelector('textarea').value);
           io.querySelector('small').textContent = 'Copied.';
