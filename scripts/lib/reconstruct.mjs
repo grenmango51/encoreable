@@ -2607,9 +2607,9 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   const push = trace.push;
   trace.push = row => push.call(trace, {
     ...row, at: battle.log.length,
-    // The effect asking for a range can reveal its choice several turns
+    // An effect can reveal a random interval or a sample several turns
     // later. Its id only orders probes, never decides a die.
-    ...(row.to > row.from + 1 && !row.chance && battle.effect?.id ? { effect: battle.effect.id } : {}),
+    effect: row.chance ? undefined : battle.effect?.id,
   });
   if (!from && subs && Object.keys(subs).length) await stream.write(atLine(subs));
 
@@ -4644,7 +4644,7 @@ async function reconstructOnce({
   // draws before searching every unseen choice of this turn. An ordinary
   // replay from the beginning must pass the line and the entire prefix.
   const checkedEffects = new Set();
-  // An interval draw may not be visible until the turn's last line,
+  // An earlier draw may not be visible until the turn's last line,
   // after rolling the current turn exhausted its own probe allowance.
   const effectProbes = new Uint8Array(segments.length);
   const retryEffect = async (t, diff = run.diffs[0]) => {
@@ -4658,7 +4658,9 @@ async function reconstructOnce({
       const key = `${t}|${diff.index}|${d.i}|${d.effect}`;
       if (checkedEffects.has(key)) continue;
       checkedEffects.add(key);
-      for (const value of candidates({ i: d.i, lo: d.from, hi: d.to - 1, value: d.value })) {
+      const draw = drawsOf([d], d.mark)[0];
+      if (!draw) continue;
+      for (const value of candidates(draw)) {
         if (effectProbes[t] >= Math.min(8, maxProbes)) { common.limits.add('effectProbes'); return false; }
         if (Date.now() >= deadline) return false;
         effectProbes[t]++;
