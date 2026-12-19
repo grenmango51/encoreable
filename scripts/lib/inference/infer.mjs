@@ -4355,10 +4355,10 @@ async function inferOnce({
     const variant = b?.pins.variants[turn];
     return openSheet && variant && b.report.hidden?.includes(turn) ? { turn, variant } : null;
   };
-  const lastProbes = openSheet ? Math.min(maxProbes, (playerSheet ? 384 : 96) * S) : maxProbes;
+  const lastProbes = openSheet ? Math.min(maxProbes, (playerSheet ? 144 : 96) * S) : maxProbes;
   const budgets = [
     { maxProbes: Math.min(maxProbes, (playerSheet ? 10 : openSheet ? 8 : 150) * S), maxBacktracks: 0 },
-    { maxProbes: Math.min(maxProbes, (playerSheet ? 128 : openSheet ? 32 : 600) * S), maxBacktracks: 2 * S },
+    { maxProbes: Math.min(maxProbes, (playerSheet ? 48 : openSheet ? 32 : 600) * S), maxBacktracks: 2 * S },
     { maxProbes: lastProbes, maxBacktracks: 6 * S },
     { maxProbes: lastProbes, maxBacktracks: 6 * S, resample: 1 },
   ];
@@ -4368,8 +4368,8 @@ async function inferOnce({
     if (!openSheet) return searchLimits;
     if (playerSheet) {
       if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 12 * S, maxDieBacktracks: 0, directed: true, samplePriorities: true };
-      if (budget === budgets[1]) return { ...searchLimits, variantBudget: 48 * S, maxDieBacktracks: S, redrawBudget: 32 * S, samplePriorities: true };
-      return { ...searchLimits, variantBudget: 128 * S, redrawBudget: 96 * S };
+      if (budget === budgets[1]) return { ...searchLimits, variantBudget: 24 * S, maxDieBacktracks: S, redrawBudget: 20 * S, samplePriorities: true };
+      return { ...searchLimits, variantBudget: 64 * S, redrawBudget: 64 * S };
     }
     if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 8 * S, maxDieBacktracks: 0, directed: true, samplePriorities: true };
     if (budget === budgets[1]) return { ...searchLimits, variantBudget: 20 * S, maxDieBacktracks: S, redrawBudget: 16 * S, samplePriorities: true };
@@ -6281,17 +6281,20 @@ async function inferOnce({
     }
     let preparedHint = null;
     if (openSheet && readsAhead && start === 'default' && !wide && !widest && !pin && !level &&
-        !held.size && !partyHint && !afterFallback) {
+        !held.size && !afterFallback) {
       for (let n = 0; n < 4 && !overBudget(); n++) {
         const diff = built.report.diffs[0];
         const ahead = built.ahead;
-        if (!ahead?.hints || !diff || !sameButHp(diff.expected, diff.actual) ||
-            ahead.through < diff.turn || built.partyReads?.includes(diff.turn)) break;
+        if (!ahead?.hints || !diff || !sameButHp(diff.expected, diff.actual) || ahead.through < diff.turn) break;
+        // A hit that read the bench can still suggest a roll for the
+        // party this play chose. The suggestion has its own lookahead
+        // cache. The strict replay below still allows every party.
+        const fixedParty = partyHint || built.partyReads?.includes(diff.turn);
         work.passes++;
         const cond = cloneKnowledge(knowledge);
         preparedHint = await evidencePass({
           inputLog: ahead.inputLog, observed: lines, channel, knowledge: cond, cache: passCache(ahead),
-          simCache, lenient: true, guide: true,
+          simCache, lenient: true, guide: true, fixedParty,
         });
         const hint = followHint(preparedHint);
         if (!hint || overBudget()) { count('lookaheads without a joint guess'); break; }
@@ -6302,6 +6305,7 @@ async function inferOnce({
         }));
         if (!past(reachOf(attempt), reachOf(built))) { count('lookahead guesses that stalled'); break; }
         count('lookahead guesses that advanced');
+        if (fixedParty) count('party lookahead guesses that advanced');
         preparedHint = null;
         built = attempt;
         picks = hint.trial;
@@ -6891,7 +6895,7 @@ async function inferOnce({
     // that reached it. Replacing stats can lose the earlier hits it matched.
     const partyPrefix = partyHint && built.partyReads?.some(turn => turn < failTurn);
     const newWitness = openSheet && advanced && !unchanged && exact?.has(failTurn) && !visited.has(signature(next));
-    if (unchanged || again || (read < 2 && !newWitness) || partyPrefix) {
+    if (unchanged || again || ((read < 2 || partyPrefix) && !newWitness)) {
       const rawStart = picks.map((team, s) => team.map((e, i) => (containsSpread(knowledge.get(`p${s + 1}:${i}`), e, e.nature) ? e : next[s][i])));
       const start = partyPrefix && !hpTokenOf(diff?.expected)
         ? picks : !ordersAllow(rawStart) && ordersAllow(next) ? next : rawStart;
