@@ -1950,6 +1950,13 @@ export function checkClosedItemPairs() {
   const read = setsFromLog(observed, 'p1', battle.formatid, { standIn: true, channel: 2 }).sets;
   const usage = closedUsageFor(battle.formatid, '2026-12-07');
   const team = battle.teams[0];
+  // Filtering must preserve the order of the single edits, including
+  // both fielded slots, so a limit takes the same prefix each run.
+  const singles = field => [...closedCandidates(Dex.forFormat(battle.formatid), team, 'p1', observed, new Map(), usage, read, field)];
+  const all = singles();
+  const natures = singles('nature');
+  deepEqual(natures, all.filter(c => c.field === 'nature'));
+  deepEqual([...new Set(natures.map(c => c.pid))], ['p1:0', 'p1:1']);
   const pairs = () => itemPairs(validator, team, 'p1', observed, usage, read);
   const swap = pairs().next().value.patch;
   deepEqual(swap, { 'p1:0': { item: team[1].item }, 'p1:1': { item: team[0].item } });
@@ -1979,7 +1986,7 @@ export function checkClosedItemPairs() {
 // Keep one change at a time around the planted team, except that a range
 // corner changes both the nature and the allocation. Include legal corners
 // even if the inference's ties remove them.
-function* closedCandidates(dex, team, side, observed, knowledge, usage, read) {
+function* closedCandidates(dex, team, side, observed, knowledge, usage, read, onlyField) {
   for (const [i, set] of team.entries()) {
     const pid = `${side}:${i}`;
     const ident = who => who?.slice(0, 2) === side && who.slice(5) === (set.name || set.species);
@@ -1991,6 +1998,7 @@ function* closedCandidates(dex, team, side, observed, knowledge, usage, read) {
       item: itemNames(dex),
     };
     for (const [field, values] of Object.entries(equipment)) {
+      if (onlyField && onlyField !== field) continue;
       if (read[i].boxes?.[field] !== 'assumed') continue;
       for (const value of values) {
         if (toID(value) !== toID(set[field]) && withinUsageCut(usage, dex, read[i], field, value)) {
@@ -1998,18 +2006,23 @@ function* closedCandidates(dex, team, side, observed, knowledge, usage, read) {
         }
       }
     }
-    for (const nature of dex.natures.all()) {
-      if (nature.exists && nature.id !== toID(set.nature)) yield candidate('nature', { nature: nature.name });
-    }
-    const base = new Map([[pid, fullEvs(set.evs)]]);
-    for (const [nature, kn] of knowledge.get(pid)?.natures || []) {
-      const ranges = rangesOf(maskKeys(kn.keys), kn.dom, kn.spent, kn.ties);
-      if (STAT_IDS.some(stat => !ranges[stat])) continue;
-      const axes = Object.fromEntries(STAT_IDS.map(stat => [stat, [ranges[stat].min, ranges[stat].max]]));
-      for (const corner of sliceSpreads(base, { [pid]: axes })) {
-        yield candidate('corner', { nature, evs: corner[pid] });
+    if (!onlyField || onlyField === 'nature') {
+      for (const nature of dex.natures.all()) {
+        if (nature.exists && nature.id !== toID(set.nature)) yield candidate('nature', { nature: nature.name });
       }
     }
+    if (!onlyField || onlyField === 'corner') {
+      const base = new Map([[pid, fullEvs(set.evs)]]);
+      for (const [nature, kn] of knowledge.get(pid)?.natures || []) {
+        const ranges = rangesOf(maskKeys(kn.keys), kn.dom, kn.spent, kn.ties);
+        if (STAT_IDS.some(stat => !ranges[stat])) continue;
+        const axes = Object.fromEntries(STAT_IDS.map(stat => [stat, [ranges[stat].min, ranges[stat].max]]));
+        for (const corner of sliceSpreads(base, { [pid]: axes })) {
+          yield candidate('corner', { nature, evs: corner[pid] });
+        }
+      }
+    }
+    if (onlyField && onlyField !== 'move') continue;
     // Keep the observed moves in their request slots, adding a move or
     // replacing one unshown slot. The full team validator checks legality.
     const shown = new Set(observed.filter(line => line.startsWith('|move|')).map(line => line.split('|'))
@@ -2087,7 +2100,7 @@ function closedMembership(teams, unknown, read, inf, observed, joints, dex = nul
   return [...new Set(missing)];
 }
 
-export async function* closedOracleCases({ only, views, audit, itemPairLimit }) {
+export async function* closedOracleCases({ only, views, audit, itemPairLimit, onlyField, candidateLimit }) {
   startSimulatorAudit();
   const fixtureList = [...fixtures, ...fixtures.closed, ...(fixtures.closedCorpus || []), ...(audit ? fixtures.audit : [])];
   for (const fixture of fixtureList) {
@@ -2105,7 +2118,7 @@ export async function* closedOracleCases({ only, views, audit, itemPairLimit }) 
       if (views && !views.has(view)) continue;
       // The fixture is a synthetic battle.
       const row = await closedOracleView({ ...fixture, formatid, seed: fixtureSeed, channel }, teams, {
-        battleDate: '2026-12-07', usageFormat: fixture.usageFormat, itemPairLimit,
+        battleDate: '2026-12-07', usageFormat: fixture.usageFormat, itemPairLimit, onlyField, candidateLimit,
         check(observed) {
           if (!observed?.includes(`|turn|${moveTurns + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
           for (const required of fixture.shows || []) {
@@ -2131,7 +2144,7 @@ const copyClosedTeam = team => team.map(set => ({
  * draw search excludes is a false positive; one it drops and a replay matches
  * is a soundness error.
  */
-async function closedOracleView(battle, teams, { battleDate, usageFormat, check, candidateLimit = Infinity, searchChoices = 0, itemPairLimit }) {
+async function closedOracleView(battle, teams, { battleDate, usageFormat, check, candidateLimit = Infinity, searchChoices = 0, itemPairLimit, onlyField }) {
   const { id, formatid, channel } = battle;
   const started = Date.now();
   const dex = Dex.forFormat(formatid);
@@ -2184,7 +2197,8 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
   const played = [];
   const candidates = itemPairLimit
     ? itemPairs(validator, teams[unknown], side, observed, usage, read)
-    : closedCandidates(dex, teams[unknown], side, observed, inf.knowledge, usage, read);
+    : closedCandidates(dex, teams[unknown], side, observed, inf.knowledge, usage, read, onlyField);
+  if (onlyField) result.onlyField = onlyField;
   if (itemPairLimit) result.itemPairLimit = itemPairLimit;
   // Keep the planted control separate from the limit. Validate and
   // deduplicate first so only distinct legal alternatives spend a probe.
@@ -2308,7 +2322,7 @@ function looseChoiceVerdict(battle, candidate, observed, choices, verdict) {
  * of the choices the log allows. The cut game is a battle of its own, so what the oracle
  * proves of it holds for the inference given that much of the log.
  */
-export async function* closedMimicCases({ dirs, only, views, turns = 3, candidateLimit = Infinity, nodeLimit = 0, drawLimit = 2048, itemPairLimit }) {
+export async function* closedMimicCases({ dirs, only, views, turns = 3, candidateLimit = Infinity, nodeLimit = 0, drawLimit = 2048, itemPairLimit, onlyField }) {
   startSimulatorAudit();
   const files = dirs.flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => join(dir, f)));
   for (const file of files) {
@@ -2351,7 +2365,7 @@ export async function* closedMimicCases({ dirs, only, views, turns = 3, candidat
       try {
         yield await closedOracleView({ ...fixture, channel }, teams, {
           battleDate: '2026-12-07', usageFormat: id.slice('mimic:'.length).replace(/-\d+$/, ''), candidateLimit,
-          searchChoices: nodeLimit, itemPairLimit,
+          searchChoices: nodeLimit, itemPairLimit, onlyField,
         });
       } catch (error) {
         yield { id, view, error: error.stack || String(error) };
