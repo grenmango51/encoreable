@@ -1116,7 +1116,11 @@ function choiceFor(side, plan, state, notes) {
         }
         if (minPrio > maxPrio) { minPrio = -Infinity; maxPrio = Infinity; }
       }
-      const loc = action?.recovered && action.target ? targetLoc(sideId, action.target) : null;
+      // When something changed the choice before it ran, the move the
+      // replay names and the position it hit are still good first tries.
+      // Keep every other legal move and target in the radix.
+      const shown = action?.recovered || (state.openSheet && action?.target);
+      const loc = shown && action.target ? targetLoc(sideId, action.target) : null;
       const usable = slot.moves
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
@@ -1125,7 +1129,7 @@ function choiceFor(side, plan, state, notes) {
         })
         .filter(m => !m.disabled)
         .sort((a, b) => a.miss - b.miss
-          || (action?.recovered ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
+          || (shown ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
           || Math.abs(a.prio) - Math.abs(b.prio)
           || state.selfSwitchLast(a, b)
           || a.j - b.j);
@@ -2825,6 +2829,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     let low = unseen ? variant % unseen : 0;
     let high = unseen ? Math.floor(variant / unseen) : variant;
     const state = {
+      openSheet: state0.openSheet,
       reveal: state0.reveal,
       sizes: state0.sizes,
       disguises: state0.disguises,
@@ -4476,6 +4481,7 @@ async function reconstructOnce({
   ];
 
   const state0 = {
+    openSheet,
     reveal: revealOrder(unmasked.lines),
     sizes: teamSizes(lines),
     disguises: unmasked.disguises,
@@ -4755,6 +4761,14 @@ async function reconstructOnce({
       if (!s) { s = variantSpec(slotDigits, unseenForT, v); specCache.set(v, s); }
       return s;
     };
+    // When the actors disagree, first try changing how the invisible
+    // choices sort. The wider search still walks the visible targets.
+    const differentActors = diff => {
+      const a = /^\|(move|cant)\|(p[12][a-d]):/.exec(diff?.expected);
+      const b = /^\|(move|cant)\|(p[12][a-d]):/.exec(diff?.actual);
+      return a && b && a[2] !== b[2];
+    };
+    const orderFirst = samplePriorities && !maxBacktracks && differentActors(run.diffs[0]);
     // A choice the replay never showed often matters only by where it
     // sorted. In early rounds try one of each simulator priority with
     // each visible target choice. This orders guesses, never excludes a
@@ -4776,10 +4790,11 @@ async function reconstructOnce({
       let sampled = [0];
       for (const d of digits) {
         const { hidden, slotKey, options } = d;
+        if (orderFirst && !hidden) continue;
         const seen = new Set();
         const next = [];
         for (const [i, opt] of options.entries()) {
-          const key = refused.has(slotKey) ? opt.base : opt.prio;
+          const key = !orderFirst && refused.has(slotKey) ? opt.base : opt.prio;
           if (hidden && seen.has(key)) continue;
           seen.add(key);
           for (const v of sampled) {

@@ -6186,6 +6186,11 @@ async function inferOnce({
       // invisible choices. Give that turn the ordinary search before the
       // picker or fallback spends a round changing spreads to fit it.
       if (diff && sameButHp(diff.expected, diff.actual) && (!reached || past(reachOf(first), reached))) return first;
+      if (!lvl && (!reached || past(reachOf(first), reached))) {
+        const actor = line => /^\|(?:move|cant)\|(p[12][a-d]):/.exec(line)?.[1];
+        const a = actor(diff?.expected), b = actor(diff?.actual);
+        if (a && b && a !== b) return first;
+      }
       if (!first.report.limits.some(l => ['probes', 'variants', 'dieBacktracks', 'redrawProbes'].includes(l))) return first;
       const tried = await rebuildWith({ ...budget, maxProbes: Math.min(maxProbes, (lvl ? 256 : 150) * S) },
         { ...searchLimits, redrawBudget: 48 * S }, first);
@@ -6277,7 +6282,7 @@ async function inferOnce({
     // on the verified turns alone.
     // The party the rebuild chose can guide guesses immediately. A
     // verified pass still has to allow every possible party and order.
-    if (openSheet && readsAhead && !oneSide && start === 'default' && !wide && !widest &&
+    if (openSheet && readsAhead && start === 'default' && !wide && !widest &&
         built.partyReads?.includes(diff?.turn)) partyHint = true;
     const hint = await lookahead(diff);
     for (const [id, coords] of [...held]) {
