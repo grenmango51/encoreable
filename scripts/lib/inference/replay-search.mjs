@@ -25,7 +25,9 @@ const better = (x, y) => {
 function score(built, channel) {
   if (built.report.complete) return [Infinity, Infinity, 0];
   const d = built.report.diffs[0];
-  const at = [d.turn, d.index < 0 ? d.prefix ?? 0 : d.index];
+  // Resolving a refused request is progress even when the first move
+  // then plays in a different order. Keep the matched lines worth more.
+  const at = [d.turn, d.index < 0 ? (d.prefix ?? 0) - 0.5 : d.index];
   const want = String(d.expected || '').split('|');
   const got = String(d.actual || '').split('|');
   if (want[2] && want[2] === got[2] && want[1] === got[1]) {
@@ -49,6 +51,13 @@ function focus(diff, turns, slots) {
   };
   read(diff.expected);
   read(diff.actual);
+  if (diff.index < 0) {
+    // At a refused request the shared prefix may be empty. Any active
+    // slot might be responsible, including the first to move in doubles.
+    for (const line of (turns[diff.turn] || []).slice(diff.prefix || 0)) {
+      if (/^\|(move|switch|cant)\|/.test(line)) read(line);
+    }
+  }
   // Effects that end without naming a holder can refer to an earlier
   // announcement. Try those participants as well as the current pair.
   if (!found.size) {
@@ -138,6 +147,7 @@ async function statHints(trial, slots, channel) {
   const hp = hpRank(String(d.expected || '').split('|')[3]?.split(' ')[0], false);
   const hits = [];
   const queries = [];
+  const questions = new Map();
   let lookups;
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
@@ -148,6 +158,12 @@ async function statHints(trial, slots, channel) {
       const b = stream.battle;
       if (!lookups && b) lookups = installClosedLookups(b, (pid, event) => {
         if (b.turn === d.turn) queries.push({ pid, event, at: b.log.length });
+        // The duration of a field or side effect can be decided on a
+        // much earlier turn by a Pokémon that has long since left.
+        if (b.turn < d.turn && event.startsWith('#item:') && event !== '#item:*') {
+          if (!questions.has(pid)) questions.set(pid, new Set());
+          questions.get(pid).add(event.slice(6));
+        }
       });
       if (!b?.p2?.team) continue;
       if (b.turn > d.turn) break;
@@ -194,7 +210,7 @@ async function statHints(trial, slots, channel) {
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    return { hints, equipment };
+    return { hints, equipment, questions };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -216,6 +232,24 @@ function* neighbours(set, stat, dex, fixedNature, training) {
   // Start with the smallest edit to the current nature.
   const cost = n => Number(n.plus !== current.plus) + Number(n.minus !== current.minus);
   for (const n of list.sort((a, b) => cost(a) - cost(b))) yield { nature: n.name };
+}
+
+// Changing just investment or just nature may leave two actors in the
+// same order. Try the ends of both input domains together, in both
+// directions. No priority or Speed comparison is inferred here.
+function speedTrials(slot, set, dex, fixedNature, training) {
+  if (!slot || slot.pinned) return [];
+  const current = dex.natures.get(set.nature);
+  return [true, false].map(high => {
+    const [sign, other] = high ? ['plus', 'minus'] : ['minus', 'plus'];
+    const choices = dex.natures.all().filter(n => n[sign] === 'spe');
+    const match = choices.find(n => n[other] === current[other]) || choices[0];
+    return {
+      nature: fixedNature || match?.name || set.nature,
+      evs: invest(set.evs, 'spe', high ? training.cap : 0, training.budget),
+      ...(training.evs && { ivs: { ...set.ivs, spe: high ? training.ivCap : 0 } }),
+    };
+  });
 }
 
 // Showdown sometimes requires the builder to signal an intentional level
@@ -306,7 +340,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
         .sort((a, b) => a.rank - b.rank || (popular.get(b.item.id) || 0) - (popular.get(a.item.id) || 0))
         .map(x => x.item.name);
     };
-    const variants = training.evs ? moveVariants(dex, set, prior) : [];
+    const variants = moveVariants(dex, set, prior);
     slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants });
     return withBoxes(set, guesses[0]);
   }));
@@ -379,9 +413,11 @@ export async function searchReplay(options) {
     onProgress(`trial ${work.rebuilds}: turn ${diff.turn}, line ${diff.index}: ${diff.expected} / ${diff.actual}`);
     let next = best;
     const retreats = [];
-    const tryChange = async (slot, patch, base = best) => {
+    const tryChange = async (slot, patch, base = best, other = null) => {
       if (done()) return true;
-      const trial = await test(replace(base.sets, slot, patch), base);
+      let sets = replace(base.sets, slot, patch);
+      if (other) sets = replace(sets, other.slot, other.patch);
+      const trial = await test(sets, base);
       if (trial && better(trial.score, next.score)) next = trial;
       else if (trial && base === best && Number.isFinite(trial.score[2]) && trial.score[0] < best.score[0]) {
         retreats.push({ slot, trial, changedItem: patch.item !== undefined });
@@ -406,7 +442,32 @@ export async function searchReplay(options) {
       for (const slot of relevant) {
         for (const spread of slot.guesses) if (await tryChange(slot, spread)) break experiments;
       }
-      const { hints, equipment } = await statHints(best, slots, channel);
+      const actors = [diff.expected, diff.actual].map(line => {
+        const [, kind, who] = String(line).split('|');
+        if (kind !== 'move' && kind !== 'cant') return;
+        return slots.find(slot => slot.side === who.slice(0, 2) && slot.name === who.slice(5));
+      });
+      if (actors[0] !== actors[1] && [diff.expected, diff.actual].every(l => /^\|(move|cant)\|/.test(l))) {
+        const edits = actors.map(slot => slot ? speedTrials(slot, best.sets[slot.s][slot.i], validator.dex,
+          options.sets[slot.s][slot.i].nature, training) : []);
+        for (const [i, list] of edits.entries()) {
+          for (const patch of list) if (await tryChange(actors[i], patch)) break experiments;
+        }
+        if (edits.every(list => list.length)) {
+          for (const j of [0, 1]) {
+            if (await tryChange(actors[0], edits[0][j], best, { slot: actors[1], patch: edits[1][1 - j] })) break experiments;
+          }
+        }
+      }
+      const { hints, equipment, questions } = await statHints(best, slots, channel);
+      if (!/p[12][a-d]: /.test([diff.expected, diff.actual].join(' '))) {
+        for (const slot of slots) {
+          if (!slot.items.length) continue;
+          for (const id of questions.get(`${slot.side}:${slot.i}`) || []) {
+            if (await tryChange(slot, { item: validator.dex.items.get(id).name })) break experiments;
+          }
+        }
+      }
       const extras = new Map(relevant.map(slot => [slot, slot.extraItems(equipment.get(`${slot.side}:${slot.i}`))]));
       for (let i = 0; i < 16; i++) {
         for (const [slot, list] of extras) {

@@ -160,6 +160,19 @@ const duoReplay = await reconstruct({
 });
 assert(duoReplay.report.complete, JSON.stringify(duoReplay.report.diffs));
 assert.equal(duoReplay.inputLog.filter(l => /, move protect terastallize$/.test(l)).length, 2);
+// The validator accepts this item with the observed moves, but the
+// request rejects a choice before any of the four actors can print a
+// line. Search every actor, keeping a supplied partner and opponent fixed.
+const mistaken = Teams.unpack(pair);
+mistaken[1].item = 'Assault Vest';
+checkedTeam(svDoubles, mistaken, 'p1');
+Object.defineProperty(mistaken[1], 'boxes', { value: { item: 'assumed' } });
+const retried = await searchReplay({
+  formatid: svDoubles, sets: [mistaken, Teams.unpack(pair)], known: [false, true], observed: publicDuo,
+  channel: 0, playerNames: ['A', 'B'], maxTrials: 16, pin: { id: 'p1:0', evs: mistaken[0].evs },
+});
+assert(retried.built.report.complete, JSON.stringify(retried.built.report.diffs));
+assert.notEqual(toID(retried.sets[0][1].item), 'assaultvest');
 console.log('PASS: Gen 9 Doubles OU with two Pokémon per team, both second slots Terastallizing and explicit targets.');
 
 // Exact HP and the order of two known moves constrain EV/IV pairs.
