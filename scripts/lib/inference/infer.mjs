@@ -3721,6 +3721,9 @@ async function inferOnce({
   // would mix evidence read under two readings; the readings are inferred
   // each on its own instead (`spareDisguises`).
   fixedReadings = true,
+  // Another reading has a complete witness. This one must still contribute
+  // everything its verified prefix permits to the union.
+  alternativeReading = false,
   budgetScale = 1,
   usage = null,
   start = 'default',
@@ -6722,10 +6725,10 @@ async function inferOnce({
     // which HP history the simulator displays. On a repeated mismatch
     // try the other readings before more dice or spread searches. The
     // verified prefix of this reading is still included in the union.
-    if (openSheet && readings && fixedReadings && again && !wide && !widest && start === 'default'
+    if (openSheet && (readings || alternativeReading) && fixedReadings && again && !wide && !widest && start === 'default'
       && /^\|(switch|drag)\|/.test(diff?.expected) && sameButHp(diff.expected, diff.actual)) {
       const printed = String(diff.expected).split('|')[2];
-      const alternative = disguisableStays(formatid, packOf(picks), channel, observed, guessed)
+      const alternative = alternativeReading || disguisableStays(formatid, packOf(picks), channel, observed, guessed)
         .some(({ at, turn }) => turn === failTurn && !built.forced?.includes(at) && lines[at]?.split('|')[2] === printed);
       if (alternative) { stop = 'switchReading'; break; }
     }
@@ -6988,7 +6991,8 @@ async function inferOnce({
   // as `--budget` widens them, and no wider after that: a battle any earlier
   // start rebuilds never gets there.
   const provedImpossible = plain.stop === 'impossible' && [...plain.knowledge.values()].some(kn => !kn.known && emptied(kn));
-  if (plain.complete || itemConflict || provedImpossible || noRestarts || wide || readAhead || partyLookahead || start !== 'default' || Date.now() >= deadline) {
+  if (plain.complete || itemConflict || provedImpossible || (alternativeReading && stop === 'switchReading')
+    || noRestarts || wide || readAhead || partyLookahead || start !== 'default' || Date.now() >= deadline) {
     ahead?.cancel();
     if (plain.complete || (!wide && !readAhead && start === 'default' && readings)) await resolvePlainChecks(plain);
     return plain;
@@ -7158,7 +7162,9 @@ async function inferOnce({
       const key = [...nextForced].sort((a, b) => a - b).join(',');
       if (memo.has(key)) return memo.get(key);
       const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id, channel);
-      const out = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true }));
+      const out = absorb(await inferSpreads({
+        ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true, alternativeReading: res.complete,
+      }));
       memo.set(key, out);
       return out;
     };

@@ -4762,23 +4762,32 @@ async function reconstructOnce({
       // Form the product directly. A hidden slot's first choice at a
       // different priority can lie beyond the entire linear probe budget,
       // and the usual radix is still in effect on smaller turns.
-      const digits = unseenForT ? [...slotDigits].sort((a, b) => Number(b.hidden) - Number(a.hidden)) : slotDigits;
-      let sampled = [0];
+      const digits = [...slotDigits].sort((a, b) => Number(b.hidden) - Number(a.hidden));
+      const strides = new Map();
       let stride = 1;
-      for (const { hidden, options } of digits) {
+      for (const d of unseenForT ? digits : slotDigits) {
+        strides.set(d, stride);
+        stride *= d.options.length;
+      }
+      // A refused action can distinguish two moves of the same priority.
+      // Give each move of that slot a try before varying visible targets.
+      const refused = new Set(plans[t].order.filter(a => a.kind === 'cant').map(a => `${a.side}:${a.slot}`));
+      let sampled = [0];
+      for (const d of digits) {
+        const { hidden, slotKey, options } = d;
         const seen = new Set();
         const next = [];
         for (const [i, opt] of options.entries()) {
-          if (hidden && seen.has(opt.prio)) continue;
-          seen.add(opt.prio);
+          const key = refused.has(slotKey) ? opt.base : opt.prio;
+          if (hidden && seen.has(key)) continue;
+          seen.add(key);
           for (const v of sampled) {
-            next.push(v + i * stride);
+            next.push(v + i * strides.get(d));
             if (next.length >= variantBudget) break;
           }
           if (next.length >= variantBudget) break;
         }
         sampled = next;
-        stride *= options.length;
       }
       if (sampled.length < allVariants) {
         turnVariants = sampled;
