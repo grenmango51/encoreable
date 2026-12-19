@@ -180,11 +180,18 @@ assert(duoReplay.report.complete, JSON.stringify(duoReplay.report.diffs));
 assert.equal(duoReplay.inputLog.filter(l => /, move protect terastallize$/.test(l)).length, 2);
 // The validator accepts this item with the observed moves, but the
 // request rejects a choice before any of the four actors can print a
-// line. Search every actor, keeping a supplied partner and opponent fixed.
+// line. Include another usable move so this really is a refused choice.
+// Keep a supplied partner and opponent fixed while trying another item.
 const mistaken = Teams.unpack(pair);
 mistaken[1].item = 'Assault Vest';
+mistaken[1].moves.push('Dragon Claw');
 checkedTeam(svDoubles, mistaken, 'p1');
 Object.defineProperty(mistaken[1], 'boxes', { value: { item: 'assumed' } });
+const refused = await reconstruct({
+  formatid: svDoubles, packedTeams: [Teams.pack(mistaken), pair], playerNames: ['A', 'B'], observed: publicDuo,
+  channel: 0, threads: 1, stopAtMismatch: true, maxBacktracks: 0, maxDieBacktracks: 0,
+});
+assert.deepEqual(refused.report.diffs[0].refused, ['p1:1']);
 const retried = await searchReplay({
   formatid: svDoubles, sets: [mistaken, Teams.unpack(pair)], known: [false, true], observed: publicDuo,
   channel: 0, playerNames: ['A', 'B'], maxTrials: 16, pin: { id: 'p1:0', evs: mistaken[0].evs },

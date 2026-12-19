@@ -6,7 +6,7 @@
  */
 import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
-import { hpRank, reconstruct, splitTurns } from '../reconstruct.mjs';
+import { HP_FIELD, hpRank, reconstruct, splitTurns } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { checkedTeam, hpGuess, legalSet, trainingFor } from '../replay-teams.mjs';
@@ -32,7 +32,7 @@ function score(built, channel) {
   const got = String(d.actual || '').split('|');
   if (want[2] && want[2] === got[2] && want[1] === got[1]) {
     const exact = channel === -1 || want[2].startsWith(`p${channel}`);
-    const value = p => hpRank((p[3] || '').split(' ')[0], exact);
+    const value = p => hpRank((p[HP_FIELD[p[1]]] || '').split(' ')[0], exact);
     const a = value(want), b = value(got);
     if (a && b) return [...at, -Math.abs(a.rank - b.rank)];
   }
@@ -43,6 +43,10 @@ function score(built, channel) {
 // preceding action. A mismatch orders experiments, it never blames a set.
 function focus(diff, turns, slots) {
   const found = new Set();
+  for (const id of diff.refused || []) {
+    const actor = slots.find(slot => `${slot.side}:${slot.i}` === id);
+    if (actor) found.add(actor);
+  }
   const read = line => {
     for (const [, side, name] of String(line || '').matchAll(/(p[12])[a-d]?: ([^|]+)/g)) {
       const slot = slots.find(x => x.side === side && x.name === name);
@@ -144,7 +148,8 @@ function invest(evs, stat, value, budget) {
  * bring different stats into a hit. They never enter the evidence pass. */
 async function statHints(trial, slots, channel) {
   const d = trial.built.report.diffs[0];
-  const hp = hpRank(String(d.expected || '').split('|')[3]?.split(' ')[0], false);
+  const want = String(d.expected || '').split('|');
+  const hp = hpRank(want[HP_FIELD[want[1]]]?.split(' ')[0], false);
   const hits = [];
   const queries = [];
   const questions = new Map();
@@ -437,7 +442,52 @@ export async function searchReplay(options) {
       }
       return next.score[0] > best.score[0] || next.score[1] > best.score[1];
     };
+    // Two actors printed the same kind of line in the opposite order.
+    // Ask about their common spreads and both extremes together before
+    // trying equipment that could also disturb the following request.
+    const tryOrder = async base => {
+      const d = base.built.report.diffs[0];
+      const lines = [d.expected, d.actual].map(line => String(line).split('|'));
+      const actions = lines.every(p => p[1] === 'move' || p[1] === 'cant');
+      if (!actions && !(lines[0][1] === lines[1][1] && lines[0][1]?.startsWith('-'))) return false;
+      if (!lines.every(p => /^p[12][a-d]: /.test(p[2])) || lines[0][2] === lines[1][2]) return false;
+      const actors = lines.map(p => slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5)));
+      const edits = actors.map(slot => slot ? speedTrials(slot, base.sets[slot.s][slot.i], validator.dex,
+        options.sets[slot.s][slot.i].nature, training) : []);
+      for (const [i, slot] of actors.entries()) {
+        if (!slot || slot.pinned) continue;
+        for (const patch of [...slot.guesses, ...edits[i]]) if (await tryChange(slot, patch, base)) return true;
+      }
+      if (edits.every(list => list.length)) {
+        for (const i of [0, 1]) {
+          if (await tryChange(actors[0], edits[0][i], base, { slot: actors[1], patch: edits[1][1 - i] })) return true;
+        }
+      }
+      return false;
+    };
     experiments: {
+      if (await tryOrder(best)) break experiments;
+      // Changing the item on a slot whose choice Showdown refused can
+      // disturb a previous turn. Repair that earlier order or hit while
+      // the new item is still in place. None of this is an exclusion.
+      for (const id of diff.refused || []) {
+        const refused = relevant.find(slot => `${slot.side}:${slot.i}` === id);
+        if (!refused?.items.length || !best.sets[refused.s][refused.i].item) continue;
+        const free = await test(replace(best.sets, refused, { item: '' }), best);
+        if (!free) continue;
+        if (better(free.score, next.score)) { next = free; break experiments; }
+        if (await tryOrder(free)) break experiments;
+        if (!Number.isFinite(free.score[2])) continue;
+        const { hints } = await statHints(free, slots, channel);
+        const first = work.rebuilds;
+        for (const { slot, stat } of hints.sort((a, b) => Number(a.stat === 'hp') - Number(b.stat === 'hp'))) {
+          const set = free.sets[slot.s][slot.i];
+          for (const patch of [...slot.guesses, ...neighbours(set, stat, validator.dex, options.sets[slot.s][slot.i].nature, training)]) {
+            if (work.rebuilds - first >= 56) break;
+            if (await tryChange(slot, patch, free)) break experiments;
+          }
+        }
+      }
       for (const slot of relevant) {
         const { s, i } = slot;
         for (const patch of namedStatTrials(diff, slot, best.sets[s][i], validator.dex, options.sets[s][i].nature, training)) {
@@ -454,23 +504,6 @@ export async function searchReplay(options) {
       }
       for (const slot of relevant) {
         for (const spread of slot.guesses) if (await tryChange(slot, spread)) break experiments;
-      }
-      const actors = [diff.expected, diff.actual].map(line => {
-        const [, kind, who] = String(line).split('|');
-        if (kind !== 'move' && kind !== 'cant') return;
-        return slots.find(slot => slot.side === who.slice(0, 2) && slot.name === who.slice(5));
-      });
-      if (actors[0] !== actors[1] && [diff.expected, diff.actual].every(l => /^\|(move|cant)\|/.test(l))) {
-        const edits = actors.map(slot => slot ? speedTrials(slot, best.sets[slot.s][slot.i], validator.dex,
-          options.sets[slot.s][slot.i].nature, training) : []);
-        for (const [i, list] of edits.entries()) {
-          for (const patch of list) if (await tryChange(actors[i], patch)) break experiments;
-        }
-        if (edits.every(list => list.length)) {
-          for (const j of [0, 1]) {
-            if (await tryChange(actors[0], edits[0][j], best, { slot: actors[1], patch: edits[1][1 - j] })) break experiments;
-          }
-        }
       }
       const { hints, equipment, questions } = await statHints(best, slots, channel);
       if (!/p[12][a-d]: /.test([diff.expected, diff.actual].join(' '))) {

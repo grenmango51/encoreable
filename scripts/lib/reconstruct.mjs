@@ -2963,6 +2963,17 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
         // channel, never to the battle log, and the turn simply does not
         // advance. Assert progress or it hangs unnoticed.
         state.unsatisfied = `turn ${k}: a choice was rejected - nothing advanced`;
+        // The rejected *trial* can point the team search at an active
+        // slot even when neither side has printed an action. This is
+        // not an observation of the original battle.
+        if (expandedFormat(battle.format.id)) {
+          state.refused = waiting.flatMap(side => {
+            if (!side.choice.error || side.requestState !== 'move') return [];
+            const actor = side.active[side.choice.actions.length];
+            const index = actor && side.team.indexOf(actor.set);
+            return index >= 0 && actor ? [`${side.id}:${index}`] : [];
+          });
+        }
         break;
       }
       if (state.unsatisfied) break;
@@ -2991,7 +3002,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     const finished = !found && !cutEarly && k === segments.length - 1;
     // `cap` marks a turn our own guard gave up on, which no refusal decided.
     const diff = state.unsatisfied && !finished
-      ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '', ...(state.cap ? { cap: state.cap } : {}) }) : found;
+      ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '',
+        ...(state.refused?.length ? { refused: state.refused } : {}), ...(state.cap ? { cap: state.cap } : {}) }) : found;
 
     if (diff) {
       diffs.push({ turn: k, ...diff });
