@@ -6007,15 +6007,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         && !statIn(['pre', 'def', 'mod', 'other']);
       // One stat per unresolved Pokemon. A pair of independently chosen
       // natures with two stats from the same Pokemon would lose that link.
-      // The source signature includes both base power and the attack
-      // modifier when both stages read HP. An impure modifier keeps its
-      // exact HP state. Never share this probe across hidden assignments.
-      const sourcePower = sourceHp && sPurePre && sStages.has('bp') && !tStages.size;
+      // A power callback runs inside each simulator row. With no HP
+      // reads it needs no HP axis. Otherwise the source probe must cover
+      // base power and any attack modifier together. The same stat-read
+      // guard below applies with or without a callback.
+      const powerCovered = !clone.basePowerCallback || (!tStages.size
+        && (!sStages.size || (sourceHp && sPurePre && sStages.has('bp'))));
       let natureUnion = false;
       if (natureHits && unresolvedNature.size && !missingDep && !blockedBySub && !extraVars.length && !back.size && !targetHp
         && (!sourceHp || sPurePre)
         && !hit.onReal && !dryExtraDraw && usesModify
-        && (!clone.basePowerCallback || sourcePower) && !statIn(['pre', 'bp', 'atk', 'def', 'mod', 'other'])
+        && powerCovered && !statIn(['pre', 'bp', 'atk', 'def', 'mod', 'other'])
         && readList.every(r => r.ds.length === 1)) {
         const open = readList.flatMap(r => r.ds.filter(d => d.variants));
         natureUnion = open.length > 0 && new Set(open.map(d => d.owner)).size === open.length

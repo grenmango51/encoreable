@@ -1887,6 +1887,16 @@ async function checkClosedStage2(dex, formatid) {
     assert(cls && containsSpread(cls.knowledge, real.evs, real.nature));
     assert(!containsSpread(cls.knowledge, real.evs, 'Modest'));
   }
+  // A power callback that reads neither HP nor a stat still needs
+  // separate damage support for the attacking natures.
+  {
+    const { teams, turns, formatid } = falseFixtures.closed.find(f => f.id === 'closed-incut-choice-and-life-orb');
+    const { inf } = await playClosed(teams, turns, formatid, { channel: 2 });
+    const real = teams[0][0];
+    const cls = inf.equipment.get('p1:0').classes.find(c => c.items.includes(real.item) && c.abilities.includes(real.ability));
+    assert(cls && containsSpread(cls.knowledge, real.evs, real.nature));
+    assert(!containsSpread(cls.knowledge, real.evs, 'Adamant'));
+  }
   // A prior hit changes the source HP a power callback reads. The
   // public HP display leaves several possibilities. Keep the planted
   // spread under its item and reject an inert alternative.
