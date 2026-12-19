@@ -15,6 +15,8 @@
 
 import { simRequire, SIM_ENTRY, RNG_COMMAND } from './cjs.js';
 import fs from './node/fs.js';
+import { usualSpreads } from '../../scripts/lib/inference/usage.mjs';
+import usage from '../../scripts/fixtures/usage-spreads.json' with { type: 'json' };
 import { truncateAtTurn, inputLogLines } from '../../scripts/lib/truncate.mjs';
 import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
 import { reconstruct, unpackTeams } from '../../scripts/lib/reconstruct.mjs';
@@ -372,7 +374,7 @@ function packTeam(team) {
  * @param teams   `[p1, p2]`, each `{ packed }`, `{ text }` or null - a team may sit on either side
  * @param infer   null, 'p1', 'p2' or 'both': whose Stat Points are worked out from the replay
  */
-export async function reconstructReplay({ source: input, teams = [null, null], infer = null, sampleSeed = 1, maxProbes = 4000, threads } = {}) {
+export async function reconstructReplay({ source: input, teams = [null, null], infer = null, sampleSeed = 1, maxProbes = 4000, threads, onProgress } = {}) {
   const name = String(input.name || 'replay').replace(/[\\/]/g, '_').replace(/(\.html)?$/i, '.html');
   const file = `/sources/${name}`;
   fs.writeFileSync(file, input.html ?? replayPage(input.log));
@@ -429,7 +431,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         formatid: source.formatid, sets, known: [supplied(0), supplied(1)], playerNames: source.players,
         observed, channel, sampleSeed, battleDate: source.battleDate, usageFormat: source.usageFormat,
       };
-      inference = await inferSpreads({ ...inferenceSource, maxProbes, threads, deadline: started + INFER_MS, sources: true });
+      inference = await inferSpreads({ ...inferenceSource, onProgress, usage: usage.spreads, maxProbes, threads, deadline: started + INFER_MS, sources: true });
       built = inference.built;
       packedTeams = (inference.sets || sets).map((team, s) => Teams.pack(team.map((set, i) => ({
         ...set, ...(set.nature ? {} : { nature: inference.picks[s][i]?.nature || 'Serious' }), evs: inference.picks[s][i],
@@ -665,13 +667,13 @@ function parseEditedTeam(text, original, side) {
       if (/^(EVs|IVs):/.test(line)) {
         const stats = line.slice(line.indexOf(':') + 1).trim().split('/');
         if (stats.some(s => !/^\d+\s+(HP|Atk|Def|SpA|SpD|Spe)$/i.test(s.trim()))) {
-          throw new Error(`${side}: choose exact stat values in Sets to test. Ranges belong in Replay evidence.`);
+          throw new Error(`${side}: enter exact Stat Points.`);
         }
       } else if (!/^(Ability: .+|Level: \d+|Shiny: Yes|Happiness: \d+|Pokeball: .+|Tera Type: .+|[A-Za-z]+ Nature|- .+)$/.test(line)) {
         throw new Error(`${side}: unrecognised team line: ${line}`);
       }
       if (/^(Ability: Unknown|Unknown Nature|- Unknown)$/i.test(line)) {
-        throw new Error(`${side}: replace Unknown with a concrete choice in Sets to test.`);
+        throw new Error(`${side}: replace Unknown with a concrete choice before importing.`);
       }
     }
     if (!lines.some(l => /^[A-Za-z]+ Nature$/.test(l)) || !lines.some(l => l.startsWith('Ability: '))) {
@@ -817,5 +819,313 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
 export const methods = {
   resim, open, branch, choose, undo, forfeit, view, exportLog, close, reconstructReplay, rngCommand,
   combineSet, spreadPanel, spreadMove, spreadPanelClose,
-  teamEditor, editTeams, conditionReplay,
+  teamEditor, editTeams, conditionReplay, draftModel, draftImport, draftExport, draftCheck, draftScan, draftSuggest, applyDraft,
 };
+
+// The editor runs in its own worker. Only the verified input log crosses back
+// to the live simulator. The original observation and fork never move on Apply.
+const slotId = (s, i) => 'p' + (s + 1) + ':' + i;
+const slot = (teams, id) => teams[+id[1] - 1][+id.slice(3)];
+const atDecision = s => !s.crash && !s.battle.ended && s.battle.sides.every((side, i) =>
+  side.requestState === 'move' && !side.isChoiceDone() && s.players[SIDES[i]].isWait === false);
+const visible = (s, channel) => historyLines(extractChannelMessages(s.log.join('\n'), [channel])[channel]);
+const pending = message => ({ state: 'pending', message });
+
+function editable(team) {
+  return team.map(set => ({
+    ...set, nature: set.nature || 'Serious', evs: fullEvs(set.evs),
+    moves: set.moves.map(m => Dex.moves.get(m).name || m),
+    item: Dex.items.get(set.item).name || '', ability: Dex.abilities.get(set.ability).name || '',
+  }));
+}
+
+export function draftModel(key) {
+  const s = session(key);
+  if (!atDecision(s)) throw new Error('Cancel pending choices on both sides or finish the turn before editing.');
+  const { battle } = s;
+  const teams = battle.sides.map(side => editable(Teams.unpack(Teams.pack(side.team))));
+  const natures = battle.dex.natures.all().map(({ name, plus, minus }) => ({ name, plus, minus }));
+  const tables = teams.map(team => team.map(set => {
+    const species = battle.dex.species.get(set.species);
+    const ivs = Object.fromEntries(STAT_IDS.map(stat => [stat, 31]));
+    return Object.fromEntries(natures.map(({ name }) => [name, Object.fromEntries(STAT_IDS.map(stat =>
+      [stat, Array.from({ length: SPAN }, (_, value) => battle.statModify(species.baseStats,
+        { ...set, ivs, nature: name, evs: { ...set.evs, [stat]: value } }, stat))]))]));
+  }));
+  return { teams, tables, natures, turn: battle.turn, token: battle.inputLog.join('\n'), formatid: battle.format.id };
+}
+
+export function draftImport(text, original, side) {
+  const team = parseEditedTeam(text, original, side);
+  for (const set of team) {
+    if (!legalSpread(fullEvs(set.evs)) || Object.values(set.ivs || {}).some(v => v !== 31)) {
+      throw new Error('Use 0–32 per stat, 66 total at most and 31 IVs.');
+    }
+    if (!Dex.natures.get(set.nature).exists) throw new Error('Unknown nature.');
+  }
+  return editable(team);
+}
+
+export function draftExport(team) { return teamText(team); }
+
+function packDraft(teams, formatid) {
+  return teams.map((team, i) => {
+    for (const set of team) {
+      if (!legalSpread(set.evs) || Object.values(set.ivs || {}).some(v => v !== 31)) throw new Error('Invalid stats for ' + set.species);
+    }
+    const copy = structuredClone(team);
+    const problems = new TeamValidator(formatid).validateTeam(copy);
+    if (problems?.length) throw new Error('P' + (i + 1) + ' · ' + problems.join(' '));
+    return Teams.pack(copy);
+  });
+}
+
+function replaceTeams(line, packed) {
+  const m = /^>player (p[12]) (.*)$/.exec(line);
+  if (!m) return line;
+  const data = JSON.parse(m[2]);
+  if (data.team) data.team = packed[+m[1][1] - 1];
+  return '>player ' + m[1] + ' ' + JSON.stringify(data);
+}
+
+async function playLines(s, lines, until = Infinity) {
+  for (const line of lines) {
+    const frames = await s.write(line);
+    if (s.crash || SIDES.some(side => frames[side].some(l => l.startsWith('|error|')))) return false;
+    if (s.battle?.turn === until) return true;
+  }
+  return until === Infinity;
+}
+
+// Ignore only numerical condition tokens. A faint, status, action order,
+// trigger or even an unrecognised line stays observable on the continuation.
+const gameplay = line => line.replace(/\|\d+\/\d+(?= |\||$)/g, '|#');
+const shiftedPin = (line, delta) => line.startsWith('>rng at ') ?
+  line.replace(/ (\d+)=/g, (_, i) => ' ' + (+i + delta) + '=') : line;
+
+async function reference(context) {
+  const { token, start, origin, inference } = context;
+  const s = new Session();
+  const channel = inference?.source?.channel ?? 0;
+  try {
+    const lines = inputLogLines(token);
+    const groups = [];
+    let draws;
+    for (const line of lines) {
+      const t = s.battle?.turn;
+      if (t >= start) {
+        draws ??= rng.snapshot(s.battle).draws;
+        if (groups.at(-1)?.turn !== t) groups.push({ turn: t, commands: [], offset: s.log.length, trace: rng.traceOn(s.battle) });
+        groups.at(-1).commands.push(line);
+      }
+      if (!await playLines(s, [line])) throw new Error('Could not replay the current branch.');
+      if (t >= start) groups.at(-1).log = historyLines(extractChannelMessages(s.log.slice(groups.at(-1).offset).join('\n'), [-1])[-1]);
+    }
+    if (!atDecision(s)) throw new Error('The saved branch did not reach a decision.');
+    const full = !!(origin && inference?.complete && inference.source);
+    const raw = full ? inputLogLines(origin) : inputLogLines((await truncateAtTurn(origin || token, start)).inputLog);
+    const original = new Session();
+    try {
+      if (!await playLines(original, raw, full ? Infinity : start)) throw new Error('Original battle unavailable.');
+      const target = visible(original, channel);
+      const knowledge = new Map((inference?.pokemon || []).filter(p => p.knowledge && inference.complete)
+        .map(p => [p.id, unpackKnowledge(p.knowledge)]));
+      return { ...context, groups, target, raw, full, channel, knowledge, draws: draws ?? rng.snapshot(s.battle).draws,
+        players: s.battle.sides.map(side => side.name), formatid: s.battle.format.id, turn: s.battle.turn };
+    } finally { original.stream.destroy(); }
+  } finally { s.stream.destroy(); }
+}
+
+function evidenceConflict(ctx, teams) {
+  const cut = ctx.inference?.equipmentCut;
+  for (const [s, team] of teams.entries()) for (const [i, set] of team.entries()) {
+    const allowed = cut?.teams[s]?.[i];
+    if (allowed && (!allowed.items.includes(Dex.toID(set.item)) || !allowed.abilities.includes(Dex.toID(set.ability)))) {
+      return pending(set.species + ' is outside the saved equipment pool.');
+    }
+    const kn = ctx.knowledge.get(slotId(s, i));
+    if (kn && !containsSpread(kn, set.evs, set.nature)) {
+      return { state: 'excluded', id: slotId(s, i), message: set.species + ' · original evidence excludes this combination.' };
+    }
+  }
+}
+
+async function continuation(ctx, s) {
+  const delta = rng.snapshot(s.battle).draws - ctx.draws;
+  const fit = turn => ({ state: 'fit', turn, inputLog: s.battle.inputLog.join('\n') });
+  const uncertain = () => pending('The recorded dice no longer align. No rewind verified.');
+  let hp = null;
+  for (const group of ctx.groups) {
+    const { turn, commands, log } = group;
+    if (s.battle.turn !== turn || !atDecision(s)) return uncertain();
+    const trace = rng.traceOn(s.battle);
+    const offset = s.log.length;
+    let before;
+    let refused = '';
+    for (const line of commands) {
+      if (/^>p[12] /.test(line)) before ??= fit(turn);
+      if (!await playLines(s, [shiftedPin(line, delta)])) {
+        if (s.crash || !/^>p[12] /.test(line)) return uncertain();
+        refused = line;
+        break;
+      }
+    }
+    const actual = historyLines(extractChannelMessages(s.log.slice(offset).join('\n'), [-1])[-1]);
+    const diff = firstDivergence(log.map(gameplay), actual.map(gameplay));
+    // The branch reseed and its force rules are commands in the log. A
+    // different draw sequence alone cannot prove a gameplay conflict.
+    const mismatch = trace.findIndex((draw, i) => {
+      const ref = group.trace[i];
+      return !ref || ['from', 'to', 'value', 'chance', 'chanceNum'].some(field => draw[field] !== ref[field]);
+    });
+    if (refused || diff) {
+      if (!before) return uncertain();
+      const reason = refused ? 'Choice unavailable · ' + refused.slice(1) :
+        (log[diff.index] || 'End of turn') + ' → ' + (actual[diff.index] || 'End of turn');
+      return { ...before, state: 'rewind', message: reason };
+    }
+    if (mismatch >= 0 || trace.length !== group.trace.length) return uncertain();
+    const changed = firstDivergence(log, actual);
+    if (!hp && changed) hp = { turn, ...changed };
+  }
+  if (s.battle.turn !== ctx.turn || !atDecision(s)) return uncertain();
+  return { ...fit(ctx.turn), hp };
+}
+
+async function verify(ctx, teams, search = true) {
+  const packedTeams = packDraft(teams, ctx.formatid);
+  const conflict = evidenceConflict(ctx, teams);
+  if (conflict) return conflict;
+  let lines = ctx.raw.map(line => replaceTeams(line, packedTeams));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const s = new Session();
+    try {
+      if (await playLines(s, lines, ctx.full ? Infinity : ctx.start) && !firstDivergence(ctx.target, visible(s, ctx.channel))) {
+        if (!ctx.full) return await continuation(ctx, s);
+        // Original dice after the fork must never spill into a hypothetical turn.
+        const cut = await truncateAtTurn(lines, ctx.start);
+        const fork = new Session();
+        try {
+          if (cut.errors.length || !await playLines(fork, inputLogLines(cut.inputLog))) break;
+          return await continuation(ctx, fork);
+        } finally { fork.stream.destroy(); }
+      }
+    } finally { s.stream.destroy(); }
+    if (attempt || !search) break;
+    const built = await reconstruct({ formatid: ctx.formatid, packedTeams, playerNames: ctx.players,
+      observed: ctx.target, channel: ctx.channel, threads: 1, maxProbes: 600 });
+    if (!built.report.complete) break;
+    lines = inputLogLines(built.inputLog);
+  }
+  return pending('No matching replay found within the search budget. This draft is still unverified.');
+}
+
+export async function draftCheck(context, teams, search = true) {
+  return verify(await reference(context), teams, search);
+}
+
+export async function draftScan(context, teams, id, stat) {
+  const ctx = await reference(context);
+  const set = slot(teams, id);
+  const original = set.evs[stat];
+  const states = [];
+  for (let value = 0; value < SPAN; value++) {
+    set.evs[stat] = value;
+    if (!legalSpread(set.evs)) continue;
+    const conflict = evidenceConflict(ctx, teams);
+    if (conflict) {
+      if (conflict.id === id) states[value] = conflict.state;
+      continue;
+    }
+    const result = await verify(ctx, teams, false);
+    if (result.state === 'fit' || result.state === 'rewind') states[value] = result.state;
+  }
+  set.evs[stat] = original;
+  return states;
+}
+
+export async function applyDraft(key, token, result) {
+  const current = session(key);
+  const fresh = () => atDecision(current) && current.battle.inputLog.join('\n') === token;
+  if (!fresh()) throw new Error('Battle changed. Reopen the editor.');
+  const opened = await open(result.inputLog);
+  if (!fresh() || !atDecision(session(opened.key)) || opened.turn !== result.turn) {
+    await close(opened.key);
+    throw new Error('Could not restore the verified decision. Reopen the editor.');
+  }
+  return opened;
+}
+
+// A failed replay is never a conflict. For a linked explanation require both
+// an exclusion under a completed pin and a verified whole-team replacement.
+export async function draftSuggest(context, teams, id, locks, autocomplete = false) {
+  const ctx = await reference(context);
+  const { inference } = ctx;
+  const source = inference?.source;
+  const dex = Dex.forFormat(ctx.formatid);
+  const fits = (pid, evs) => legalSpread(evs) && (locks[pid] || []).every(k => slot(teams, pid).evs[k] === evs[k]);
+  const options = (pid, kn) => {
+    const set = slot(teams, pid);
+    return usualSpreads(usage.spreads, dex, set).filter(({ evs }) => fits(pid, evs) &&
+      (!kn || containsSpread(kn, evs, set.nature))).slice(0, 10).map(row => row.evs);
+  };
+  const propose = async (changes, search) => {
+    const next = structuredClone(teams);
+    for (const [pid, evs] of changes) slot(next, pid).evs = fullEvs(evs);
+    const result = await verify(ctx, next, search);
+    if (result.state === 'fit' || (autocomplete && result.state === 'rewind')) return { teams: next, result };
+  };
+  const current = slot(teams, id);
+  if (autocomplete) {
+    for (const [i, evs] of options(id, ctx.knowledge.get(id)).entries()) {
+      if (sameSpread(current.evs, evs)) continue;
+      const proposal = await propose([[id, evs]], i < 2);
+      if (proposal) return { proposal };
+    }
+  }
+  if (!source || !inference.complete || !ctx.knowledge.has(id)) return {};
+  const pinned = await inferSpreads({ ...source, usage: usage.spreads, threads: 1, maxProbes: 600,
+    pin: { id, evs: { ...current.evs, nature: current.nature } }, sources: true });
+  if (!pinned.complete) return {};
+  const dependencies = [];
+  for (const [pid, kn] of pinned.knowledge) {
+    if (pid === id || !ctx.knowledge.has(pid)) continue;
+    const set = slot(teams, pid);
+    if (containsSpread(kn, set.evs, set.nature)) continue;
+    if (!containsSpread(ctx.knowledge.get(pid), set.evs, set.nature)) return {};
+    const choices = options(pid, kn);
+    const witness = fullEvs(slot(pinned.picks, pid));
+    if (fits(pid, witness)) choices.push(witness);
+    if (!choices.length) return {};
+    dependencies.push({ pid, choices, kn });
+  }
+  if (!dependencies.length) return {};
+  const fixes = [];
+  // Vary one partner at a time around the highest-usage joint candidate,
+  // then try the conditional witness. A cap only leaves the draft pending.
+  const trials = [dependencies.map(d => d.choices[0])];
+  for (const [j, d] of dependencies.entries()) {
+    for (const evs of d.choices.slice(1, 4)) trials.push(trials[0].map((v, i) => i === j ? evs : v));
+  }
+  trials.push(dependencies.map(d => d.choices.at(-1)));
+  for (const trial of trials) {
+    const proposal = await propose(trial.map((evs, i) => [dependencies[i].pid, evs]), !fixes.length);
+    if (proposal) fixes.push(proposal);
+    if (fixes.length === 4) break;
+  }
+  if (!fixes.length) return {};
+  const links = dependencies.map(({ pid, kn }) => {
+    const set = slot(teams, pid);
+    // Keep only stats whose reversion breaks this conditional proof. Extra
+    // changes made for budget or usage appear in the review, never as causes.
+    const stats = STAT_IDS.filter(stat => fixes.some(f => {
+      const replacement = slot(f.teams, pid).evs;
+      const reverted = { ...replacement, [stat]: set.evs[stat] };
+      return legalSpread(reverted) && !containsSpread(kn, reverted, set.nature);
+    }));
+    const values = valuesOfKnowledge(kn).values;
+    for (const stat of STAT_IDS) if (!values[stat][set.evs[stat]] && !stats.includes(stat)) stats.push(stat);
+    return { id: pid, stats };
+  });
+  return { links, proposal: fixes[0] };
+}

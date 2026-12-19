@@ -26,14 +26,14 @@ export async function run({ root, dist, headful }) {
     await page.waitFor('window.app && window.encoreable', 45000);
     await declineConsent(page);
     const source = await page.evaluate(`encoreable.openBranch({inputLog:${JSON.stringify(recording.inputLog.join('\n'))}, turn:4, source:'Team editor check', setup:true})`);
+    check(await page.evaluate(`!document.querySelector('.enc-team-dialog') && !!document.querySelector('.enc-team-toolbar')`), 'the native battle opens directly with one editor control');
+    await page.evaluate(`encoreable.editTeams(${source.n})`);
     const layout = await page.evaluate(`(() => {
-      const d=document.querySelector('.enc-team-dialog'), a=[...d.querySelectorAll('textarea')];
-      return {open:d.open, six:a.every(x=>(x.value.match(/^Ability:/gm)||[]).length===6), sideBySide:a[0].getBoundingClientRect().left<a[1].getBoundingClientRect().left, top:a[0].scrollTop};
+      const d=document.querySelector('.enc-team-dialog');
+      return d.open && d.querySelectorAll('nav button').length===12 && d.querySelectorAll('input[type=range]').length===6 && !d.querySelector('[data-view]');
     })()`);
-    check(layout.open && layout.six && layout.sideBySide && layout.top === 0, 'setup opens two complete teams side by side, starting at the top');
-    await click(page, '.enc-team-dialog [data-view=evidence]');
-    check(await page.evaluate(`Array.from(document.querySelectorAll('.enc-team-dialog textarea')).every(a=>a.readOnly) && document.querySelector('.enc-team-dialog [data-action=apply]').disabled`), 'replay evidence is read-only and cannot be applied as a set');
-    await click(page, '.enc-team-dialog [data-view=sets]');
+    check(layout, 'one workspace exposes all twelve sets and six sliders without setup or mode tabs');
+    await page.waitFor(`document.querySelector('.enc-status').dataset.state === 'fit'`, 30000);
     const original = await page.evaluate(`encoreable.exportLog(${source.n})`);
     // A valid knowledge object exercises range formatting without doing inference in a UI check.
     const inferred = { inferred: ['p1'], pokemon: [{ id: 'p1:0', knowledge: packKnowledge(freshKnowledge({}, false)) }] };
@@ -71,14 +71,33 @@ export async function run({ root, dist, headful }) {
     check(guard.ball, 'Poké Ball metadata survives exporting, editing and applying the editor’s own exports');
     check(guard.failed && JSON.stringify(guard.original) === JSON.stringify(original.inputLog), 'an incomplete rebuild leaves the original intact and rules out nothing');
 
-    await page.evaluate(`document.querySelector('#enc-team-p1').value=document.querySelector('#enc-team-p1').value.replace('EVs: 24 HP','EVs: 24-32 HP')`);
-    await click(page, '.enc-team-dialog [data-action=apply]');
-    await page.waitFor(`document.querySelector('.enc-team-error') && !document.querySelector('.enc-team-dialog [data-action=apply]').disabled`, 10000);
-    check(await page.evaluate(`document.querySelector('#enc-team-p1').value.includes('24-32 HP') && !document.querySelector('.enc-team-error').textContent.includes('at editedTeam')`), 'validation errors preserve the draft and show a readable explanation');
-    await click(page, '.enc-team-dialog [data-action=reset]');
-
-    await page.evaluate(`document.querySelector('#enc-team-p1').value=document.querySelector('#enc-team-p1').value.replace('- Spirit Break','- Play Rough').replace('32 HP / 0 Atk / 19 Def','32 HP / 1 Atk / 18 Def')`);
-    await click(page, '.enc-team-dialog [data-action=apply]');
+    const set = (selector, value) => page.evaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      el.value = ${JSON.stringify(value)};
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+      return el.value;
+    })()`);
+    const action = name => click(page, '.enc-team-dialog [data-action=' + name + ']');
+    const slider = stat => '.enc-team-dialog [name=evslider-' + stat + ']';
+    check(await set(slider('atk'), 10) === '0', 'a full budget refuses increases');
+    await set(slider('hp'), 23);
+    check(await set(slider('atk'), 10) === '1' && await page.evaluate(`document.querySelector('.enc-head b').textContent === '0 SP left'`), 'reducing first frees only the released points');
+    await action('reset');
+    await action('io');
+    const text = await page.waitFor(`document.querySelector('.enc-io textarea').value`);
+    await set('.enc-io textarea', text.replace('EVs: 24 HP', 'EVs: 24-32 HP'));
+    await action('import');
+    await page.waitFor(`document.querySelector('.enc-status').dataset.state === 'error'`);
+    check(await page.evaluate(`document.querySelector('.enc-io textarea').value.includes('24-32 HP')`), 'invalid imports preserve draft text');
+    await action('reset');
+    await click(page, '.enc-team-dialog [data-id="p1:1"]');
+    await set('[data-field=move0]', 'Play Rough');
+    await set(slider('def'), 18);
+    await set(slider('atk'), 1);
+    check(await page.evaluate(`document.querySelector('[data-action=apply]').disabled`), 'edits immediately invalidate previous verification');
+    await page.waitFor(`!document.querySelector('[data-action=apply]').disabled`, 30000);
+    check(await page.evaluate(`document.querySelector('.enc-review').textContent.includes('Spirit Break → Play Rough')`), 'the proposed turn and changes can be reviewed');
+    await action('apply');
     const edited = await page.waitFor(`(() => {const b=encoreable.branches().find(b=>b.n!==${source.n});return !document.querySelector('.enc-team-dialog')&&b})()`, 30000);
     const played = await page.evaluate(`encoreable.exportLog(${edited.n})`);
     // Read what the native room received, rather than assuming a worker session id.
@@ -101,9 +120,9 @@ export async function run({ root, dist, headful }) {
     const restored = await page.evaluate(`encoreable.exportLog(${edited.n})`);
     check(JSON.stringify(restored.inputLog) === JSON.stringify(played.inputLog), 'the edited branch survives a page reload');
     await page.evaluate(`encoreable.editTeams(${edited.n})`);
-    check(await page.evaluate(`document.querySelector('#enc-team-p1').value.includes('- Play Rough')`), 'Edit teams reopens with the selected sets after reload');
-    await click(page, '.enc-team-dialog [data-view=evidence]');
-    check(await page.evaluate(`document.querySelector('#enc-team-p1').value.includes('- Spirit Break') && !document.querySelector('#enc-team-p1').value.includes('- Play Rough')`), 'the original evidence survives editing and reload separately from the selected set');
+    await click(page, '.enc-team-dialog [data-id="p1:1"]');
+    check(await page.evaluate(`document.querySelector('[data-field=move0]').value === 'Play Rough'`), 'edited move survives reload');
+    check(await page.evaluate(`document.querySelector('.enc-team-dialog pre').textContent.includes('Spirit Break')`), 'original evidence survives separately');
     check(leaks.length === 0, 'team editing sends no analysis-room messages to Showdown');
     page.close();
   } finally {

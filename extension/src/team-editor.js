@@ -1,311 +1,486 @@
-/** Two Showdown-style team exports, shared by setup and Edit teams in a branch. */
+/** One draft across both native rooms. No editor control writes to a live battle. */
 import { BUDGET, SPAN, STAT_IDS as STATS } from '../../scripts/lib/inference/knowledge.mjs';
-const LABELS = ['HP', 'Atk', 'Def', 'SpA', 'SpD', 'Spe'];
+import { statSources } from './spread-panel.js';
 
+const labels = { hp: 'HP', atk: 'Atk', def: 'Def', spa: 'SpA', spd: 'SpD', spe: 'Spe' };
+const colors = { fit: '#258450', linked: '#d8a014', rewind: '#df631e', excluded: '#787e85', pending: '#dce6f2' };
+const esc = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+const get = (teams, id) => teams[+id[1] - 1][+id.slice(3)];
+const remaining = set => BUDGET - STATS.reduce((n, k) => n + set.evs[k], 0);
+const formatError = err => String(err.message || err).split(/\n\s+at /)[0].replace(/^Error: /, '');
 const CSS = `
-.enc-team-dialog { width:min(1160px,calc(100vw - 48px)); max-height:calc(100vh - 48px); padding:0; border:1px solid #888; border-radius:6px; background:#f5f5f5; color:#222; box-shadow:0 6px 30px #0005; font:13px Verdana,sans-serif; }
-.enc-team-dialog::backdrop { background:#0005; }
-.enc-team-dialog header { padding:14px 18px 10px; border-bottom:1px solid #bbb; background:linear-gradient(#fff,#e8e8e8); }
-.enc-team-dialog h2 { margin:0 0 6px; font-size:17px; }
-.enc-team-dialog p { margin:6px 0; line-height:1.5; }
-.enc-team-dialog .enc-team-source { color:#555; overflow-wrap:anywhere; }
-.enc-team-dialog nav { display:flex; gap:6px; margin-top:12px; }
-.enc-team-dialog nav button[aria-pressed=true] { background:#dce9f6; border-color:#54769b; color:#173b60; }
-.enc-team-dialog .enc-team-help { padding:8px 18px 0; min-height:36px; }
-.enc-team-dialog .enc-team-panes { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; padding:8px 18px 14px; }
-.enc-team-dialog label { display:block; font-weight:bold; margin-bottom:7px; }
-.enc-team-dialog textarea { display:block; box-sizing:border-box; width:100%; height:min(470px,52vh); min-height:160px; resize:vertical; padding:8px; border:1px solid #8e9eab; border-radius:3px; background:#fff; color:#111; font:13px/1.4 monospace; white-space:pre; tab-size:2; }
-.enc-team-dialog textarea:focus { outline:2px solid #6c9bd2; outline-offset:0; }
-.enc-team-dialog textarea[readonly] { background:#fafafa; color:#444; white-space:pre-wrap; }
-.enc-team-dialog footer { display:flex; align-items:center; gap:8px; padding:10px 18px; border-top:1px solid #bbb; background:#eee; }
-.enc-team-dialog .enc-team-status { flex:1; white-space:pre-wrap; max-height:100px; overflow:auto; line-height:1.5; }
-.enc-team-dialog .enc-team-error { color:#9b2323; }
-.enc-team-toolbar { position:sticky; top:0; z-index:2; padding:6px 8px; text-align:left; border-bottom:1px solid #ccc; background:#f5f5f5; }
-.enc-team-dialog [hidden] { display:none; }
-.enc-team-toolbar button + button { margin-left:6px; }
-.enc-pin-panel { padding:0 18px 14px; }
-.enc-pin-panel fieldset { display:flex; flex-wrap:wrap; align-items:end; gap:8px; border:0; margin:0; padding:0; }
-.enc-pin-panel label { margin:0; }
-.enc-pin-panel select { display:block; margin-top:4px; font:inherit; }
-.enc-pin-panel .enc-pin-stats { display:flex; gap:6px; }
-.enc-pin-panel textarea { height:145px; min-height:0; margin-top:8px; }
-.enc-pin-panel .enc-pin-actions { display:flex; gap:8px; margin:8px 0; }
-.enc-pin-panel table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:left; font-size:12px; }
-.enc-pin-panel th,.enc-pin-panel td { padding:4px 6px; border-bottom:1px solid #8885; }
-.enc-pin-panel th:first-child { width:19%; }
-.enc-pin-panel thead,.enc-pin-panel tbody th[colspan] { background:#8882; }
-.enc-pin-panel td.enc-pin-narrowed { color:#145394; font-weight:bold; }
-.dark .enc-team-dialog { color:#ddd; background:#252525; }
-.dark .enc-team-dialog header,.dark .enc-team-dialog footer,.dark .enc-team-toolbar { background:#333; border-color:#555; }
-.dark .enc-team-dialog textarea { color:#eee; background:#171717; border-color:#666; }
-.dark .enc-team-dialog textarea[readonly] { background:#222; }
-.dark .enc-team-dialog .enc-team-source { color:#bbb; }
-.dark .enc-pin-panel td.enc-pin-narrowed { color:#a3ceff; }
-@media(max-width:650px) { .enc-team-dialog { width:calc(100vw - 20px); max-height:calc(100vh - 20px); } .enc-team-dialog .enc-team-panes { grid-template-columns:1fr; } .enc-team-dialog textarea { height:220px; } .enc-team-dialog footer { flex-wrap:wrap; } .enc-team-dialog .enc-team-status { flex-basis:100%; } }
+.enc-team-toolbar { position:sticky; top:0; z-index:3; padding:5px 8px; background:#e9eff5; border-bottom:1px solid #acbac8; text-align:left }
+.enc-team-toolbar small { color:#405977; margin-left:8px }
+.enc-team-dialog { padding:0; border:1px solid #8295a9; border-radius:9px; color:#22354b; background:#e8eef5; font:13px/1.45 Verdana,sans-serif; width:654px; max-width:calc(100vw - 20px); max-height:calc(100dvh - 28px); box-shadow:0 12px 42px #162b4755; overflow:hidden; }
+.enc-team-dialog[open] { display:flex; flex-direction:column }
+.enc-team-dialog::backdrop { background:#10233b47 }
+.enc-team-dialog * { box-sizing:border-box }
+.enc-team-dialog button { cursor:pointer; font:inherit }
+.enc-team-dialog button:disabled { cursor:default; opacity:.6 }
+.enc-team-dialog header, .enc-legend, .enc-head, .enc-actions { display:flex; align-items:center; flex-wrap:wrap; gap:7px }
+.enc-team-dialog header { padding:10px 12px; background:linear-gradient(white,#e4e9ef); border-bottom:1px solid #bbc6d1; flex:none }
+.enc-team-dialog .button { padding:5px 9px; font-size:12px }
+.enc-team-dialog .enc-apply { background:#2e659c; color:white; text-shadow:none; border-color:#214b77; font-weight:bold }
+.enc-team-dialog .enc-review { position:absolute; z-index:5; left:10px; top:39px; padding:12px; background:#172e47; color:white; border-radius:6px; width:min(440px,90%); font-size:12px; box-shadow:0 4px 14px #0004; max-height:55dvh; overflow:auto; white-space:pre-wrap }
+.enc-apply-wrap:not(:hover):not(:focus-within) .enc-review { display:none }
+.enc-team-dialog .enc-content { min-height:0; overflow:auto; overscroll-behavior:contain }
+.enc-team-dialog main { display:flex; align-items:stretch; min-height:360px; width:max-content; min-width:100% }
+.enc-team-dialog nav { width:175px; padding:7px; background:#f6f9fc; border-right:1px solid #c1ccda }
+.enc-team-dialog nav strong { display:block; font-size:11px; margin:5px; overflow-wrap:anywhere; color:#465e77 }
+.enc-team-dialog nav button { display:flex; align-items:center; width:100%; min-height:30px; text-align:left; color:inherit; border:1px solid transparent; border-radius:5px; background:transparent; padding:0 4px; font-size:12px }
+.enc-team-dialog nav button:hover { background:#e9f1fb }
+.enc-team-dialog nav [aria-pressed=true] { border-color:#7ba2c7; background:#dcecff; font-weight:bold }
+.enc-team-dialog nav i, .enc-head i { width:40px; height:30px; display:inline-block; flex:none }
+.enc-team-dialog nav .modified::after { content:'•'; color:#276aa4; font-weight:bold; margin-left:auto }
+.enc-team-dialog .enc-chain { display:flex; align-items:center; justify-content:center; padding:12px; gap:14px; flex:auto }
+.enc-team-dialog .enc-column { display:grid; gap:12px }
+.enc-team-dialog article { width:448px; border:1px solid #adbdcd; border-radius:7px; box-shadow:0 2px 3px #162b470d; background:white; padding:10px 13px }
+.enc-head { margin-bottom:8px }
+.enc-head strong { font-size:15px }
+.enc-team-dialog small { color:#506781; font-size:11px }
+.enc-head b { margin-left:auto; color:#235e89; font-size:12px }
+.enc-team-dialog .enc-row { display:grid; grid-template-columns:37px 43px 1fr 44px; align-items:center; gap:8px; padding:4px 3px; border-radius:4px; font-variant-numeric:tabular-nums }
+.enc-team-dialog .enc-row:focus-within,.enc-team-dialog .enc-row:hover { background:#e9f2fe }
+.enc-team-dialog .enc-row.related { background:#fff1be }
+.enc-team-dialog .enc-row output { text-align:right; font-weight:bold }
+.enc-team-dialog input[type=range] { width:100%; min-width:0; margin:0; appearance:none; cursor:pointer; background:transparent; height:22px }
+.enc-team-dialog input[type=range]::-webkit-slider-runnable-track { height:8px; border-radius:4px; background:var(--track,#dce6f2); box-shadow:inset 0 0 0 1px #0002 }
+.enc-team-dialog input[type=range]::-webkit-slider-thumb { appearance:none; width:13px; height:18px; margin-top:-5px; border:1px solid #5b6d84; border-radius:4px; background:linear-gradient(white,#c8d6e5); box-shadow:0 1px 2px #0003 }
+.enc-team-dialog input:not([type=range]),.enc-team-dialog select,.enc-team-dialog textarea { min-width:0; font:inherit; font-size:12px; color:#203650; border:1px solid #abbccc; border-radius:4px; padding:4px; background:#fff; width:100% }
+.enc-team-dialog input[type=number] { text-align:center; appearance:textfield }
+.enc-team-dialog input::-webkit-inner-spin-button { appearance:none }
+.enc-team-dialog .enc-pair { display:grid; grid-template-columns:1fr 1fr; gap:5px 10px; align-items:center; margin:5px 0 }
+.enc-team-dialog .enc-pair label { font-size:11px; color:#465e77 }
+.enc-team-dialog details { margin-top:8px }
+.enc-team-dialog summary { cursor:pointer; color:#255c91; font-weight:bold; font-size:12px }
+.enc-team-dialog .enc-evidence { margin:9px 0 0; border-top:1px solid #dae2ec; padding-top:7px; font-size:11px; max-height:128px; overflow:auto; line-height:1.55; overflow-wrap:anywhere }
+.enc-team-dialog .enc-evidence div+div { margin-top:4px }
+.enc-team-dialog .enc-status { padding:8px 12px; color:#234766; font-size:12px; overflow-wrap:anywhere; background:#f6f9fc; border-bottom:1px solid #c1ccda; max-height:18dvh; overflow:auto; flex:none }
+.enc-team-dialog .enc-status[data-state=rewind],.enc-team-dialog .enc-status[data-state=error] { color:#993c0a; background:#fff0e5 }
+.enc-team-dialog .enc-status[data-state=linked] { background:#fff1be; color:#624000 }
+.enc-team-dialog .enc-status[data-state=fit] { background:#e2f6ec; color:#1e6345 }
+.enc-legend { padding:8px 12px; background:#f8fafc; border-top:1px solid #c1ccda; color:#34506d; font-size:11px; gap:6px 12px; flex:none }
+.enc-legend i { width:10px; height:10px; display:inline-block; border-radius:50%; margin-right:4px }
+.enc-team-dialog .enc-io { padding:12px; background:white }
+.enc-team-dialog textarea { height:200px; margin:6px 0; font-family:monospace }
+.enc-team-dialog pre { white-space:pre-wrap; font-size:12px; color:#34506d }
+@media(max-width:670px) {
+  .enc-team-dialog main { display:block; width:100% }
+  .enc-team-dialog nav { width:100%; display:flex; overflow:auto; align-items:center; gap:3px }
+  .enc-team-dialog nav button { flex:none; width:auto; padding:3px 6px; white-space:nowrap }
+  .enc-team-dialog nav strong { min-width:max-content }
+  .enc-team-dialog .enc-chain { width:max-content; padding:7px; gap:7px }
+  .enc-team-dialog article { width:calc(100vw - 37px); padding:8px }
+  .enc-team-dialog .enc-row { gap:3px }
+  .enc-team-dialog header,.enc-legend { padding:6px; gap:5px }
+  .enc-team-dialog header .button { padding:4px 6px; font-size:11px }
+}
 `;
 
-function setupPins(dialog, b, model, call) {
-  const team = b.panel?.pokemon || [];
-  const complete = b.inference?.complete;
-  const candidates = model.sets && team.filter(p => p.inferred && p.values &&
-    (!complete || STATS.every(stat => p.values[stat].length)));
-  if (!candidates?.length) return false;
-  const panel = dialog.querySelector('.enc-pin-panel');
-  panel.innerHTML = `<fieldset>
-    <label>Pokémon<select data-pin-pokemon></select></label>
-    <label>Assumption<select data-pin-mode><option value="spread">Stat Points</option><option value="set">Whole set</option></select></label>
-    <div class="enc-pin-stats">${STATS.map((stat, i) => `<label>${LABELS[i]}<select data-stat="${stat}"></select></label>`).join('')}</div>
-    </fieldset><textarea aria-label="Set to pin" spellcheck="false" hidden></textarea>
-    <div class="enc-pin-actions"><button type="button" class="button" data-pin-run>Check pin</button>
-    <button type="button" class="button" data-pin-clear disabled>Clear pin</button></div>
-    <p role="status" aria-live="polite"></p><table aria-label="Stat Point ranges"></table>`;
-  const picker = panel.querySelector('[data-pin-pokemon]');
-  for (const p of candidates) picker.add(new Option(`${p.name} · ${model.players[Number(p.side[1]) - 1]}`, p.id));
-  const mode = panel.querySelector('[data-pin-mode]');
-  const stats = panel.querySelector('.enc-pin-stats');
-  const selectors = [...stats.querySelectorAll('select')];
-  const area = panel.querySelector('textarea');
-  const run = panel.querySelector('[data-pin-run]');
-  const clear = panel.querySelector('[data-pin-clear]');
-  const status = panel.querySelector('[role=status]');
-  const table = panel.querySelector('table');
-  const fieldset = panel.querySelector('fieldset');
-  const selected = () => candidates.find(p => p.id === picker.value);
-  let spread;
-  const rangeText = ranges => STATS.map((stat, i) => {
-    const r = ranges[stat];
-    return `${r ? r.min === r.max ? r.min : `${r.min}–${r.max}` : '?'} ${LABELS[i]}`;
-  }).join(' / ');
-  const row = (parent, cells) => {
-    const tr = parent.insertRow();
-    for (const [tag, value] of cells) {
-      const el = document.createElement(tag);
-      el.textContent = value;
-      tr.append(el);
+function diff(teams, original) {
+  const changes = [];
+  teams.forEach((team, s) => team.forEach((set, i) => {
+    const old = original[s][i];
+    const lines = [];
+    function compare(name, a, b) {
+      if ((a ?? '') !== (b ?? '')) lines.push(name + ' ' + (a || '–') + ' → ' + (b || '–'));
     }
-    return tr;
-  };
-  function showRanges(result) {
-    table.replaceChildren();
-    row(table.createTHead(), [['th', 'Pokémon'], ['th', complete ? 'Unconditioned' : 'Original (incomplete)'],
-      ...(result ? [['th', 'With pin']] : [])]);
-    for (const [s, player] of model.players.entries()) {
-      const body = table.createTBody();
-      row(body, [['th', player]]).cells[0].colSpan = result ? 3 : 2;
-      for (const p of team.filter(p => p.side === `p${s + 1}`)) {
-        const base = rangeText(p.ranges || (p.unrecorded ? {} :
-          Object.fromEntries(STATS.map(stat => [stat, { min: p.used[stat], max: p.used[stat] }]))));
-        const ranges = result?.pokemon.find(other => other.id === p.id)?.ranges;
-        const conditioned = ranges ? rangeText(ranges) : 'Pinned';
-        const tr = row(body, [['th', p.name], ['td', base], ...(result ? [['td', conditioned]] : [])]);
-        if (complete && ranges && conditioned !== base) tr.cells[2].className = 'enc-pin-narrowed';
-      }
+    for (const stat of STATS) if (set.evs[stat] !== old.evs[stat]) lines.push(labels[stat] + ' ' + old.evs[stat] + ' → ' + set.evs[stat]);
+    for (const key of new Set([...Object.keys(set), ...Object.keys(old)])) {
+      if (key === 'moves' || key === 'evs' || key === 'ivs') continue;
+      compare(key, old[key], set[key]);
     }
-  }
-  function resetResult() {
-    status.textContent = '';
-    clear.disabled = true;
-    showRanges();
-  }
-  function showStats() {
-    const remaining = BUDGET - STATS.reduce((total, stat) => total + spread[stat], 0);
-    for (const select of selectors) {
-      const stat = select.dataset.stat;
-      const values = complete ? selected().values[stat]
-        : Array.from({ length: Math.min(SPAN, spread[stat] + remaining + 1) }, (_, value) => value);
-      select.replaceChildren(...values.map(value => new Option(value, value)));
-      select.value = spread[stat];
-    }
-  }
-  function prepare() {
-    const p = selected();
-    spread = complete ? (p.usedFits ? p.used : p.spread) : p.used;
-    const [side, i] = p.id.split(':');
-    area.value = model.sets[Number(side[1]) - 1][Number(i)];
-    showStats();
-    resetResult();
-  }
-  picker.addEventListener('change', prepare);
-  mode.addEventListener('change', () => {
-    stats.hidden = mode.value === 'set';
-    area.hidden = mode.value !== 'set';
-    if (mode.value === 'set') {
-      area.value = area.value.replace(/^EVs: .*$/m, `EVs: ${STATS.map((stat, i) => `${spread[stat]} ${LABELS[i]}`).join(' / ')}`);
-    }
-    resetResult();
-  });
-  stats.addEventListener('change', async ({ target }) => {
-    resetResult();
-    if (!complete) {
-      spread = { ...spread, [target.dataset.stat]: Number(target.value) };
-      showStats();
-      return;
-    }
-    fieldset.disabled = run.disabled = true;
-    try {
-      const found = await call('spreadMove', b.panel.handle, picker.value, target.dataset.stat, target.value, spread);
-      if (found) spread = found.spread;
-    } catch (err) {
-      status.textContent = err.message;
-    } finally {
-      for (const select of selectors) select.value = spread[select.dataset.stat];
-      fieldset.disabled = run.disabled = false;
-    }
-  });
-  area.addEventListener('input', resetResult);
-  clear.addEventListener('click', resetResult);
-  run.addEventListener('click', async () => {
-    fieldset.disabled = run.disabled = area.disabled = true;
-    resetResult();
-    status.textContent = `Checking ${selected().name} against the original replay…`;
-    try {
-      const pin = { id: picker.value, ...(mode.value === 'set' ? { text: area.value } : { evs: spread }) };
-      const result = await call('conditionReplay', b.inference, pin);
-      if (result.status === 'witnessed') {
-        showRanges(result);
-        status.textContent = `Replay witness found for ${selected().name}.` +
-          (b.inference.combined ? ' The ranges also keep the original bounds from the other games.' : '');
-      } else {
-        status.textContent = (result.status === 'contradicted' ? 'Contradicted. ' : 'Unverified. ') + result.message;
-      }
-    } catch (err) {
-      status.textContent = (err.message || String(err)).replace(/\n\s+at[\s\S]*$/, '').replace(/^Error:\s*/, '');
-    } finally {
-      clear.disabled = false;
-      fieldset.disabled = run.disabled = area.disabled = false;
-    }
-  });
-  prepare();
-  return true;
+    for (let j = 0; j < Math.max(old.moves.length, set.moves.length); j++) compare('Move ' + (j + 1), old.moves[j], set.moves[j]);
+    if (lines.length) changes.push({ id: 'p' + (s + 1) + ':' + i, text: 'P' + (s + 1) + ' · ' + set.species + '\n' + lines.join('\n') });
+  }));
+  return changes;
 }
 
-/** DOM text and textarea.value keep team exports out of HTML interpolation. */
-export function installTeamEditor({ call, apply }) {
-  let active = null;
-  const drafts = new Map();
-  const style = document.createElement('style');
-  style.textContent = CSS;
-  (document.head || document.documentElement).append(style);
+function track(states) {
+  return 'linear-gradient(to right,' + Array.from({ length: SPAN }, (_, i) =>
+    (colors[states[i]] || colors.pending) + ' ' + Math.max(0, (i - .5) / 32 * 100) + '% ' + Math.min(100, (i + .5) / 32 * 100) + '%').join(',') + ')';
+}
 
-  async function open(b, initialView = 'sets') {
-    if (active) { active.focus(); return; }
-    const model = await call('teamEditor', b.key, b.inference, b.evidence);
-    if (active) { active.focus(); return; }
-    const priorFocus = document.activeElement;
-    const dialog = document.createElement('dialog');
-    active = dialog;
+export function installTeamEditor({ call, analyst, apply }) {
+  let active;
+  function attach(b, room) {
+    if (!room?.el || room.el.querySelector('.enc-team-toolbar')) return;
+    if (!document.getElementById('enc-team-style')) {
+      const style = document.createElement('style');
+      style.id = 'enc-team-style';
+      style.textContent = CSS;
+      document.head.append(style);
+    }
+    const bar = document.createElement('div');
+    bar.className = 'enc-team-toolbar';
+    bar.innerHTML = '<button class="button">Edit teams</button><small>Branch ' + b.n + ' · from turn ' + b.start + '</small>';
+    bar.querySelector('button').onclick = () => open(b, room.id.slice(-2)).catch(err => {
+      bar.querySelector('small').textContent = formatError(err);
+    });
+    (room.el.querySelector('.battle-log') || room.el).prepend(bar);
+  }
+
+  async function open(b, side = 'p1') {
+    if (active) return;
+    const model = await call('draftModel', b.key);
+    if (active) return;
+    const { token, turn } = model;
+    const context = { token, start: b.start, origin: b.origin, inference: b.inference };
+    let teams = structuredClone(model.teams);
+    let primary = side + ':0';
+    let selected = primary;
+    let version = 0;
+    let timer, scanTimer, running, worker, verified, proposal, impact, busy = false;
+    const locks = {}, edges = new Map(), scans = new Map();
+    const dialog = active = document.createElement('dialog');
     dialog.className = 'enc-team-dialog';
-    dialog.setAttribute('aria-labelledby', 'enc-team-title');
-    dialog.innerHTML = `<header><h2 id="enc-team-title">Edit teams · Turn ${model.turn}</h2>
-      <p class="enc-team-source"></p><nav aria-label="Team view">
-      <button type="button" class="button" data-view="sets" aria-pressed="true">Sets to test</button>
-      <button type="button" class="button" data-view="evidence" aria-pressed="false">Replay evidence</button>
-      <button type="button" class="button" data-view="pin" aria-pressed="false" hidden>Pin a Pokémon</button>
-      </nav></header><p class="enc-team-help"></p><div class="enc-team-panes">
-      <section><label for="enc-team-p1"></label><textarea id="enc-team-p1" spellcheck="false" wrap="off"></textarea></section>
-      <section><label for="enc-team-p2"></label><textarea id="enc-team-p2" spellcheck="false" wrap="off"></textarea></section>
-      </div><section class="enc-pin-panel" hidden></section><footer><span class="enc-team-status" role="status" aria-live="polite"></span>
-      <button type="button" class="button" data-action="reset">Reset edits</button>
-      <button type="button" class="button" data-action="cancel">Back to battle</button>
-      <button type="button" class="button" data-action="apply"><strong>Apply and resume</strong></button></footer>`;
-    dialog.querySelector('.enc-team-source').textContent = b.source || 'Encoreable analysis';
-    const panes = dialog.querySelector('.enc-team-panes');
-    const areas = [...panes.querySelectorAll('textarea')];
-    const labels = [...panes.querySelectorAll('label')];
-    const canPin = setupPins(dialog, b, model, call);
-    dialog.querySelector('[data-view=pin]').hidden = !canPin;
-    labels.forEach((label, i) => { label.textContent = `${i ? 'Right' : 'Left'} team · ${model.players[i]}`; });
-    const saved = drafts.get(b.n);
-    let edited = saved?.token === model.token ? saved.teams.slice() : model.teams.slice();
-    let view = initialView === 'pin' && canPin ? 'pin' : 'sets';
-    let busy = false;
-    let applied = false;
-    const status = dialog.querySelector('.enc-team-status');
-    const applyButton = dialog.querySelector('[data-action=apply]');
-    const resetButton = dialog.querySelector('[data-action=reset]');
-    const remember = () => {
-      if (view === 'sets') edited = areas.map(area => area.value);
-      drafts.set(b.n, { token: model.token, teams: edited.slice() });
+    dialog.setAttribute('aria-label', 'Edit teams');
+    dialog.innerHTML = `
+      <header>
+        <span class="enc-apply-wrap" tabindex="0" aria-describedby="enc-review"><button class="button enc-apply" data-action="apply" disabled>Apply</button><span class="enc-review" id="enc-review"></span></span>
+        <button class="button" data-action="auto">Autocomplete</button>
+        <button class="button" data-action="io">Import / export</button>
+        <span style="flex:1"></span>
+        <button class="button" data-action="reset">Reset</button>
+        <button class="button" data-action="cancel">Cancel</button>
+      </header>
+      <div class="enc-status" role="status"></div>
+      <div class="enc-content">
+        <section class="enc-io" hidden><div class="enc-actions"><strong></strong><button class="button" data-action="import">Import into draft</button><button class="button" data-action="copy">Copy team</button><button class="button" data-action="io">Close</button></div><textarea aria-label="Team export" spellcheck="false"></textarea><small></small></section>
+        <main><nav aria-label="Teams"></nav><div class="enc-chain"></div></main>
+      </div>
+      <div class="enc-legend">${Object.entries({fit:'Fits', linked:'Linked change', rewind:'Rewind', excluded:'Ruled out', pending:'Unverified'}).map(([k, v]) => '<span><i style="background:' + colors[k] + '"></i>' + v + '</span>').join('')}</div>`;
+    const $ = sel => dialog.querySelector(sel);
+    const button = name => $('[data-action=' + name + ']');
+    const changes = () => diff(teams, model.teams);
+    const status = (message, state = '') => {
+      $('.enc-status').textContent = message;
+      $('.enc-status').dataset.state = state;
     };
-    const render = () => {
-      panes.hidden = view === 'pin';
-      dialog.querySelector('.enc-pin-panel').hidden = view !== 'pin';
-      areas.forEach((area, i) => { area.value = (view === 'sets' ? edited : model.evidence)[i]; area.readOnly = view !== 'sets'; area.wrap = view === 'sets' ? 'off' : 'soft'; });
-      dialog.querySelectorAll('[data-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === view)));
-      const help = view === 'sets' ? ''
-        : view === 'pin' ? 'Hold one Pokémon fixed and check what the replay leaves possible for the others.'
-          : 'Original replay evidence. Ranges assume its original items, abilities and natures; not every combination fits. Unknown stays unknown when you test a set.';
-      const helpEl = dialog.querySelector('.enc-team-help');
-      helpEl.textContent = help;
-      helpEl.hidden = !help;
-      applyButton.disabled = view !== 'sets' || busy;
-      resetButton.disabled = view !== 'sets' || busy;
-      status.hidden = applyButton.hidden = resetButton.hidden = view === 'pin';
+    const summary = () => {
+      const list = changes();
+      $('.enc-review').textContent = (verified ? 'Open turn ' + verified.turn + ' · keep branch ' + b.n : 'Draft · turn not verified') +
+        '\n\n' + (list.map(c => c.text).join('\n\n') || 'No changes') + (verified?.message ? '\n\n' + verified.message : '');
+      button('apply').disabled = busy || !list.length || !verified;
+      button('apply').textContent = verified && list.length ? 'Apply · T' + verified.turn : 'Apply';
+      for (const el of dialog.querySelectorAll('nav button')) el.classList.toggle('modified', list.some(c => c.id === el.dataset.id));
     };
-    dialog.addEventListener('click', async event => {
-      const button = event.target.closest('button');
-      if (!button || busy) return;
-      if (button.dataset.view) { remember(); view = button.dataset.view; render(); return; }
-      if (button.dataset.action === 'reset') { edited = model.teams.slice(); render(); remember(); return; }
-      if (button.dataset.action === 'cancel') { dialog.close(); return; }
-      if (button.dataset.action !== 'apply') return;
-      remember();
-      busy = true;
-      dialog.setAttribute('aria-busy', 'true');
-      dialog.querySelectorAll('button, textarea').forEach(el => { el.disabled = true; });
-      status.classList.remove('enc-team-error');
-      status.textContent = 'Checking teams and rebuilding the preceding turns…';
+    const card = id => $('[data-card="' + id + '"]');
+    function evidence(id, stat) {
+      const dest = card(id)?.querySelector('.enc-evidence');
+      if (!dest) return;
+      const lines = statSources(b, side, id, stat);
+      const entry = b.panel?.pokemon.find(p => p.id === id);
+      const range = entry?.ranges?.[stat];
+      const label = 'Replay · ' + labels[stat] + (range ? ' ' + range.min + '–' + range.max : '') + (b.inference && !b.inference.complete ? ' · incomplete' : '');
+      dest.innerHTML = '<strong>' + esc(label) + '</strong>' + (lines.length ? lines.map(l => '<div>' + esc(l) + '</div>').join('') :
+        '<div>No recorded narrowing for this stat.</div>') + (impact ? '<div><strong>Branch · whole draft</strong> ' + esc(impact) + '</div>' : '');
+    }
+
+    function paint(id) {
+      const node = card(id);
+      const set = get(teams, id);
+      node.querySelector('.enc-head b').textContent = remaining(set) + ' SP left';
+      const nature = model.natures.find(n => n.name === set.nature);
+      for (const row of node.querySelectorAll('.enc-row')) {
+        const stat = row.dataset.stat;
+        const value = set.evs[stat];
+        const slider = row.querySelector('[type=range]');
+        const num = row.querySelector('[type=number]');
+        slider.value = num.value = value;
+        num.max = Math.min(32, value + remaining(set));
+        const values = [...(scans.get(id + stat) || [])];
+        const entry = b.panel?.pokemon.find(p => p.id === id);
+        if (b.inference?.complete && entry?.values) {
+          for (let i = 0; i < SPAN; i++) if (!entry.values[stat].includes(i)) values[i] = 'excluded';
+        }
+        if (verified) values[value] = verified.state;
+        if (proposal && selected === id && locks[id]?.includes(stat)) values[value] = 'linked';
+        slider.style.setProperty('--track', track(values));
+        slider.dataset.state = values[value] || 'pending';
+        row.querySelector('output').textContent = get(model.tables, id)[set.nature]?.[stat][value] ?? '?';
+        const label = row.querySelector('strong');
+        label.textContent = labels[stat] + (nature?.plus === stat ? '+' : nature?.minus === stat ? '−' : '');
+        label.style.color = nature?.plus === stat ? '#a33631' : nature?.minus === stat ? '#255eab' : '';
+      }
+    }
+
+    function makeCard(id, highlighted = []) {
+      const set = get(teams, id);
+      const original = b.evidence?.[+id[1] - 1]?.split('\n\n')[+id.slice(3)];
+      const field = (key, label, value) => '<label>' + label + '<input data-field="' + key + '" value="' + esc(value) + '" spellcheck="false"></label>';
+      const node = document.createElement('article');
+      node.dataset.card = id;
+      node.innerHTML = `
+        <div class="enc-head"><i></i><strong>${esc(set.species)}</strong><small>${id.slice(0, 2).toUpperCase()} · IVs 31</small><b></b></div>
+        <div class="enc-pair">
+          ${field('item', 'Item', set.item)}${field('ability', 'Ability', set.ability)}
+        </div>
+        <details class="enc-moves" ${set.moves.length > 4 ? 'open' : ''}><summary>Moves · ${set.moves.length}</summary>
+          <div class="enc-pair">${Array.from({ length: Math.max(4, set.moves.length) }, (_, i) => field('move' + i, 'Move ' + (i + 1), set.moves[i])).join('')}</div>
+        </details>
+        <div class="enc-pair"><label>Nature<select data-field="nature">${model.natures.map(n =>
+          '<option ' + (n.name === set.nature ? 'selected' : '') + ' value="' + esc(n.name) + '">' + esc(n.name) +
+          (n.plus ? ' (+' + labels[n.plus] + ', −' + labels[n.minus] + ')' : '') + '</option>').join('')}</select></label>
+          <small>Stat Points · 0–32<br>Reduce before increasing</small></div>
+        ${STATS.map(stat => `<div class="enc-row ${highlighted.includes(stat) ? 'related' : ''}" data-stat="${stat}">
+          <strong></strong><input type="number" min="0" step="1" aria-label="${labels[stat]} points">
+          <input type="range" min="0" max="32" step="1" name="evslider-${stat}" aria-label="${labels[stat]} slider">
+          <output aria-label="${labels[stat]} stat"></output></div>`).join('')}
+        <div class="enc-evidence"></div>
+        ${original ? '<details><summary>Original set &amp; ranges</summary><pre>' + esc(original) + '</pre></details>' : ''}`;
+      node.querySelector('i').style.cssText = window.Dex?.getPokemonIcon?.(set.species) || '';
+      return node;
+    }
+    function render() {
+      const nav = $('nav');
+      nav.replaceChildren();
+      teams.forEach((team, s) => {
+        const name = document.createElement('strong');
+        name.textContent = 'P' + (s + 1) + ' · ' + b.players[s];
+        nav.append(name);
+        team.forEach((set, i) => {
+          const id = 'p' + (s + 1) + ':' + i;
+          const el = document.createElement('button');
+          el.dataset.id = id;
+          el.setAttribute('aria-pressed', id === primary);
+          const icon = document.createElement('i');
+          icon.style.cssText = window.Dex?.getPokemonIcon?.(set.species) || '';
+          el.append(icon, set.species);
+          nav.append(el);
+        });
+      });
+      const chain = $('.enc-chain');
+      chain.replaceChildren();
+      let column = [{ id: primary }];
+      const seen = new Set();
+      let width = 193;
+      while (column.length) {
+        const col = document.createElement('div');
+        col.className = 'enc-column';
+        const next = [];
+        for (const { id, stats } of column) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          col.append(makeCard(id, stats));
+          next.push(...(edges.get(id) || []));
+        }
+        if (!col.childElementCount) break;
+        chain.append(col);
+        width += 462;
+        column = next;
+      }
+      dialog.style.width = width + 'px';
+      for (const id of seen) {
+        paint(id);
+        evidence(id, 'hp');
+      }
+      summary();
+    }
+    function cancelJobs() {
+      version++;
+      clearTimeout(timer);
+      clearTimeout(scanTimer);
+      if (running) { worker?.stop(); worker = null; running = false; }
+      verified = proposal = impact = null;
+      scans.clear();
+    }
+    const run = (...args) => (worker ||= analyst()).run(...args);
+    function report(result) {
+      verified = ['fit', 'rewind'].includes(result.state) ? result : null;
+      impact = result.state === 'rewind' ? 'Turn ' + result.turn + ' · ' + result.message :
+        result.hp ? 'Turn ' + result.hp.turn + ' · ' + result.hp.expected + ' → ' + result.hp.actual : null;
+      status(result.state === 'fit' ? 'Verified through turn ' + result.turn + (impact ? ' · HP changes carry forward.' : ' · Original branch kept.') :
+        result.state === 'rewind' ? 'Return to turn ' + result.turn + ' · ' + result.message : result.message, result.state);
+      summary();
+      for (const node of dialog.querySelectorAll('article')) {
+        paint(node.dataset.card);
+        evidence(node.dataset.card, node.dataset.last || 'hp');
+      }
+    }
+    async function check(v, auto) {
+      running = true;
+      const id = selected;
       try {
-        const result = await apply(b, edited, model.token);
-        if (!result.ok) throw new Error(result.message);
-        drafts.delete(b.n);
-        applied = true;
-        busy = false;
-        dialog.close();
+        let result;
+        if (!auto) {
+          result = await run('draftCheck', context, teams);
+          if (v !== version) return;
+          report(result);
+          if (verified || result.state === 'excluded' || !b.inference?.complete || !b.inference.source || !locks[id]?.length) return;
+          status('Replay unverified · checking linked spreads…');
+        }
+        const found = await run('draftSuggest', context, teams, id, locks, auto);
+        if (v !== version) return;
+        if (!found.proposal) {
+          if (auto) status('No verified completion found with these manual points. Your draft is unchanged.');
+          else report(result);
+          return;
+        }
+        if (auto) {
+          teams = found.proposal.teams;
+          edges.clear();
+          render();
+          report(found.proposal.result);
+          status('Proposed changes · review Apply for all changes and turn ' + verified.turn + '. ' + (verified.message || ''), verified.state);
+        } else {
+          proposal = found.proposal;
+          edges.set(id, found.links);
+          render();
+          status('Linked change needed · edit the highlighted combinations or use Autocomplete to review a verified draft.', 'linked');
+        }
       } catch (err) {
-        status.textContent = (err.message || String(err)).replace(/\n\s+at[\s\S]*$/, '').replace(/^Error:\s*/, '');
-        status.classList.add('enc-team-error');
-        busy = false;
-        dialog.removeAttribute('aria-busy');
-        dialog.querySelectorAll('button, textarea').forEach(el => { el.disabled = false; });
-        render();
+        if (v === version) status(formatError(err), 'error');
+      } finally { if (v === version) running = false; }
+    }
+    function changed(id, stat) {
+      selected = id;
+      cancelJobs();
+      const modified = changes();
+      if (stat) {
+        const set = get(teams, id), old = get(model.teams, id);
+        locks[id] = [...new Set([...(locks[id] || []), stat])].filter(s => set.evs[s] !== old.evs[s]);
+      }
+      if (!modified.length || primary === id) edges.clear();
+      else edges.delete(id);
+      // Keep the active slider connected while the pointer is captured.
+      const here = card(id);
+      if (here) {
+        let col = here.parentElement.nextElementSibling;
+        while (col) { const next = col.nextElementSibling; col.remove(); col = next; }
+        if (primary === id) dialog.style.width = '655px';
+      }
+      for (const node of dialog.querySelectorAll('article')) {
+        paint(node.dataset.card);
+        evidence(node.dataset.card, node.dataset.last || 'hp');
+      }
+      summary();
+      status(modified.length ? 'Checking replay and played turns…' : 'No changes · turn ' + turn);
+      timer = setTimeout(() => check(version, false), 360);
+    }
+    function inspect(row) {
+      const article = row.closest('article');
+      const id = article.dataset.card, stat = row.dataset.stat;
+      article.dataset.last = stat;
+      evidence(id, stat);
+      clearTimeout(scanTimer);
+      const v = version;
+      scanTimer = setTimeout(async () => {
+        if (running || scans.has(id + stat) || !verified) return;
+        running = true;
+        try {
+          const states = await run('draftScan', context, teams, id, stat);
+          if (v !== version) return;
+          scans.set(id + stat, states);
+          if (card(id)) paint(id);
+        } catch { /* A missing scan is neutral. */ }
+        finally { if (v === version) running = false; }
+      }, 450);
+    }
+    for (const type of ['mouseover', 'focusin']) dialog.addEventListener(type, event => {
+      const row = event.target.closest('.enc-row');
+      if (row && !row.contains(event.relatedTarget)) inspect(row);
+    });
+    dialog.addEventListener('input', event => {
+      const field = event.target;
+      const article = field.closest('article');
+      if (!article || busy) return;
+      const id = article.dataset.card, set = get(teams, id);
+      const stat = field.closest('.enc-row')?.dataset.stat;
+      if (stat) {
+        if (field.type === 'number' && field.value === '') {
+          cancelJobs(); summary(); status('Enter a whole number or leave the field to restore its value.'); return;
+        }
+        const value = Math.max(0, Math.min(32, set.evs[stat] + remaining(set), Math.floor(Number(field.value))));
+        if (set.evs[stat] === value) { field.value = value; return; }
+        set.evs[stat] = value;
+      } else {
+        const key = field.dataset.field;
+        if (key.startsWith('move')) {
+          set.moves = [...article.querySelectorAll('[data-field^=move]')].map(el => el.value.trim()).filter(Boolean);
+          article.querySelector('.enc-moves summary').textContent = 'Moves · ' + set.moves.length;
+        } else set[key] = field.value.trim();
+      }
+      changed(id, stat);
+    });
+    dialog.addEventListener('focusout', event => {
+      if (event.target.type === 'number' && !event.target.value) changed(event.target.closest('article').dataset.card);
+    });
+    dialog.addEventListener('click', async event => {
+      const el = event.target.closest('button');
+      if (!el || busy) return;
+      const action = el.dataset.action;
+      const io = $('.enc-io');
+      try {
+        if (el.dataset.id) {
+          primary = selected = el.dataset.id;
+          io.hidden = true;
+          edges.clear();
+          render();
+          changed(primary);
+        } else if (action === 'cancel') dialog.close();
+        else if (action === 'reset') {
+          teams = structuredClone(model.teams);
+          for (const k in locks) delete locks[k];
+          edges.clear();
+          io.hidden = true;
+          render(); changed(primary);
+        } else if (action === 'auto') {
+          const found = proposal;
+          cancelJobs(); summary();
+          if (found) {
+            teams = found.teams;
+            edges.clear(); render(); report(found.result);
+            status('Verified completion · hover or focus Apply to review every change.', 'fit');
+          } else {
+            status('Checking common competitive spreads against the replay…');
+            await check(version, true);
+            if (!verified && !running && $('.enc-status').textContent.startsWith('No verified')) {
+              const message = $('.enc-status').textContent;
+              await check(version, false);
+              if (verified) status(message);
+            }
+          }
+        } else if (action === 'io') {
+          io.hidden = !io.hidden;
+          if (!io.hidden) {
+            io.querySelector('strong').textContent = b.players[+primary[1] - 1];
+            io.querySelector('textarea').value = await call('draftExport', teams[+primary[1] - 1]);
+            io.querySelector('small').textContent = 'Showdown export · use exact Stat Points. Import replaces this side of the draft.';
+            io.querySelector('textarea').select();
+          }
+        } else if (action === 'copy') {
+          await navigator.clipboard.writeText(io.querySelector('textarea').value);
+          io.querySelector('small').textContent = 'Copied.';
+        } else if (action === 'import') {
+          const i = +primary[1] - 1;
+          const team = await call('draftImport', io.querySelector('textarea').value, model.teams[i], primary.slice(0, 2));
+          teams[i] = team;
+          team.forEach((set, j) => { locks[primary.slice(0, 3) + j] = STATS.slice(); });
+          io.hidden = true; edges.clear(); render(); changed(primary);
+        } else if (action === 'apply' && verified) {
+          busy = true;
+          $('.enc-content').inert = true;
+          summary();
+          status('Opening a new branch at turn ' + verified.turn + '…');
+          await apply(b, token, verified, side);
+          dialog.close();
+        }
+      } catch (err) {
+        busy = false; $('.enc-content').inert = false; summary();
+        status(formatError(err), 'error');
       }
     });
     dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
-    dialog.addEventListener('close', () => {
-      if (!applied) remember();
-      dialog.remove(); active = null;
-      if (priorFocus?.isConnected) priorFocus.focus();
-    }, { once: true });
+    dialog.onclose = () => {
+      cancelJobs(); worker?.stop(); dialog.remove(); active = null;
+    };
     document.body.append(dialog);
     render();
     dialog.showModal();
-    (view === 'pin' ? dialog.querySelector('[data-pin-pokemon]') : areas[0]).focus();
-    areas[0].setSelectionRange(0, 0);
-    areas.forEach(area => { area.scrollTop = 0; });
+    button('cancel').focus();
+    status('Checking the selected teams · turn ' + turn);
+    check(version, false);
   }
-
-  /** Toolbar is outside the controls Showdown replaces after every choice. */
-  function attach(b, room) {
-    if (!room?.el || room.el.querySelector('.enc-team-toolbar')) return;
-    const bar = document.createElement('div');
-    bar.className = 'enc-team-toolbar';
-    const button = document.createElement('button');
-    button.type = 'button'; button.className = 'button'; button.textContent = 'Edit teams';
-    button.addEventListener('click', () => open(b).catch(err => {
-      button.title = err.message; console.error('[encoreable] team editor:', err);
-    }));
-    bar.append(button);
-    if (b.inference?.source && b.panel?.pokemon.some(p => p.inferred && STATS.every(stat => p.values?.[stat].length))) {
-      const pin = document.createElement('button');
-      pin.type = 'button'; pin.className = 'button'; pin.textContent = 'Pin a Pokémon';
-      pin.addEventListener('click', () => open(b, 'pin').catch(err => {
-        pin.title = err.message; console.error('[encoreable] team editor:', err);
-      }));
-      bar.append(pin);
-    }
-    const log = room.el.querySelector('.battle-log');
-    (log || room.el).prepend(bar);
-  }
-  return { open, attach };
+  return { attach, open };
 }

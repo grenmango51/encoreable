@@ -10,8 +10,7 @@
  * The tooltip shows each stat's range as a bar over 0 to 32, the stat values
  * at its ends, and a tick where the battle's own spread sits: the branch runs
  * on the spread its rebuild found, and nothing in the tooltip changes it.
- * Holding a spread fixed and seeing what the others still allow is Pin a
- * Pokemon, in the team editor.
+ * The team editor verifies draft combinations in a separate worker.
  *
  * Where the replay narrowed which HP goes with which Defence or Special
  * Defence, the sources of those ranges end with the pairings left, as grids.
@@ -70,6 +69,7 @@ function described(e, side) {
   for (const w of [...(e.who || [])].sort((x, y) => y.at - x.at)) {
     text = `${text.slice(0, w.at)}${w.id.slice(0, 2) === side ? 'your ' : 'the opposing '}${text.slice(w.at)}`;
   }
+  text = text.replace(/\bbrn\b/gi, 'burn');
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
@@ -109,20 +109,21 @@ function sourcesOf(inf) {
         moved[s] = { from: was, to: kept };
         now.ranges[s] = kept;
       }
-      let paired = false;
+      const changedPairs = [];
       if (c.grids) {
         const after = {};
         for (const d of ['def', 'spd']) {
           after[d] = unpackBits(c.grids[d], SPAN * SPAN);
           if (now.grids) after[d] = after[d].map((v, i) => v & now.grids[d][i]);
-          paired ||= !now.grids ? after[d].includes(0) : after[d].some((v, i) => v !== now.grids[d][i]);
+          if (!now.grids ? after[d].includes(0) : after[d].some((v, i) => v !== now.grids[d][i])) changedPairs.push(d);
         }
         now.grids = after;
       }
-      const step = { e, moved, paired };
+      const paired = changedPairs.length > 0;
+      const step = { e, moved, paired, changedPairs };
       now.all.push(step);
       for (const s of Object.keys(moved)) now.steps[s].push(step);
-      if (paired) for (const s of ['hp', 'def', 'spd']) if (!moved[s]) now.steps[s].push(step);
+      if (paired) for (const s of ['hp', ...changedPairs]) if (!moved[s]) now.steps[s].push(step);
     }
   }
   return out;
@@ -224,7 +225,8 @@ export function annotate(lines, b, side) {
     if (turn) {
       const t = Number(turn[1]);
       if (!placed) { out.push(summaryBlock(b, side)); placed = true; }
-      for (let before = t === 1 ? 0 : t - 1; before < t; before++) out.push(...said(before));
+      if (t <= b.start) out.push(...said(t - 1));
+      if (t === b.start) out.push('|raw|<div class="sp-proof"><strong>Branch starts here</strong> · Later actions do not narrow the replay.</div>');
     }
     out.push(line);
   }
@@ -349,6 +351,8 @@ function addStyles() {
   style.textContent = [
     '#tooltipwrapper .tooltip p.sp-panel { margin: 0; padding-top: 3px; }',
     '#tooltipwrapper .tooltip .sp-head, #tooltipwrapper .tooltip .sp-foot { display: block; line-height: 20px; font-size: 9pt; white-space: nowrap; }',
+    '#tooltipwrapper .tooltip p.sp-panel .sp-foot { white-space: normal; line-height: 15px; padding: 3px 0; overflow-wrap: anywhere; }',
+    '#tooltipwrapper .tooltip:has(.sp-panel) { max-height: calc(100dvh - 24px); overflow-y: auto; }',
     '#tooltipwrapper .tooltip .sp-head small, #tooltipwrapper .tooltip .sp-foot small { font-size: 8pt; color: #666666; }',
     '#tooltipwrapper .tooltip .sp-row { display: block; height: 18px; line-height: 18px; white-space: nowrap; font-size: 9pt; }',
     '#tooltipwrapper .tooltip .sp-label { display: inline-block; width: 30px; vertical-align: middle; }',
@@ -488,4 +492,20 @@ export function install({ branchOf }) {
 export async function loadPanel(b, call) {
   b.panel = await call('spreadPanel', b.key, b.inference || null);
   return b.panel;
+}
+
+// Use actual changes to the projected ranges and joint grids. An event that
+// merely mentions a Pokémon does not explain a stat.
+export function statSources(b, side, id, stat) {
+  if (!b.inference) return [];
+  b.sources ||= sourcesOf(b.inference);
+  return (b.sources.get(id)?.steps[stat] || []).map(({ e, moved, changedPairs }) => {
+    const direct = moved[stat];
+    const linked = e.cuts.flatMap(c => c.narrowed.filter(s => c.id !== id || stat !== s)
+      .map(s => c.pokemon + ' ' + LABEL[s]));
+    const detail = direct ? LABEL[stat] + ' ' + range(direct.from) + ' → ' + range(direct.to) :
+      'Fewer HP + ' + changedPairs.map(d => LABEL[d]).join(' / ') + ' combinations';
+    return seenAt(e) + ' · ' + described(e, side) + (e.shown ? ' (' + e.shown + ')' : '') +
+      ' · ' + detail + (linked.length ? ' · Also narrowed ' + linked.join(', ') : '');
+  });
 }

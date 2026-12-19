@@ -36,6 +36,7 @@ import { installTeamEditor } from './team-editor.js';
   const pending = new Map();
   let nextCall = 0;
   let workerReady = null;
+  let bundleUrl;
   let workerUrl = null;
   const log = (...a) => console.debug('[encoreable]', ...a);
 
@@ -82,7 +83,8 @@ import { installTeamEditor } from './team-editor.js';
       const url = await askWorkerUrl();
       const source = await (await fetch(url)).text();
       // A blob Worker in the page: the site sends no Content-Security-Policy (P2).
-      const w = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+      bundleUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+      const w = new Worker(bundleUrl);
       await new Promise((resolve, reject) => {
         w.onerror = e => reject(new Error(e.message || 'the simulator worker failed to start'));
         w.onmessage = (event) => {
@@ -90,6 +92,7 @@ import { installTeamEditor } from './team-editor.js';
           if (msg.push === 'ready') return resolve();
           const p = pending.get(msg.id);
           if (!p) return;
+          if (msg.push === 'progress') return p.progress?.(msg.line);
           pending.delete(msg.id);
           if (msg.error) p.reject(new Error(msg.error));
           else p.resolve(msg.result);
@@ -102,12 +105,37 @@ import { installTeamEditor } from './team-editor.js';
   }
 
   async function call(method, ...args) {
+    const progress = typeof args.at(-1) === 'function' ? args.pop() : null;
     const w = await worker();
     return new Promise((resolve, reject) => {
       const id = ++nextCall;
-      pending.set(id, { resolve, reject });
+      pending.set(id, { resolve, reject, progress });
       w.postMessage({ id, method, args });
     });
+  }
+
+  // A slow conditional search can be abandoned without killing the live battle.
+  function analyst() {
+    const w = new Worker(bundleUrl);
+    const jobs = new Map();
+    function stop(error = new Error('Editor closed')) {
+      w.terminate();
+      for (const job of jobs.values()) job.reject(error);
+      jobs.clear();
+    }
+    w.onerror = event => stop(new Error(event.message || 'Analysis worker stopped'));
+    w.onmessage = ({ data: msg }) => {
+      const job = jobs.get(msg.id);
+      if (!job) return;
+      jobs.delete(msg.id);
+      if (msg.error) job.reject(new Error(msg.error));
+      else job.resolve(msg.result);
+    };
+    return { stop, run: (method, ...args) => new Promise((resolve, reject) => {
+      const id = ++nextCall;
+      jobs.set(id, { resolve, reject });
+      w.postMessage({ id, method, args });
+    }) };
   }
 
   // -------------------------------------------------------------- rooms
@@ -152,7 +180,7 @@ import { installTeamEditor } from './team-editor.js';
   function persist(b, summary) {
     store.set(STORE + b.n, {
       n: b.n, formatid: b.formatid, players: b.players, source: b.source, start: b.start, inference: b.inference,
-      inputLog: summary.inputLog, evidence: b.evidence,
+      inputLog: summary.inputLog, evidence: b.evidence, origin: b.origin,
     });
   }
 
@@ -185,23 +213,22 @@ import { installTeamEditor } from './team-editor.js';
    * `source` is a label kept with it (a file name, a replay id); `inference` is
    * the recording's, when its Stat Points were worked out from a replay.
    */
-  async function openBranch({ inputLog, turn, source = '', inference = null, evidence = null, teamEvidence = null, setup = false }) {
+  async function openBranch({ inputLog, turn, source = '', inference = null, evidence = null, teamEvidence = null }) {
     if (!window.app || !app.receive) throw new Error('the Showdown client is not loaded yet');
     const opened = await call('branch', String(inputLog), Number(turn));
-    return registerBranch(opened, { source, inference, evidence, teamEvidence, setup });
+    return registerBranch(opened, { source, inference, evidence, teamEvidence, origin: inputLog });
   }
 
-  async function registerBranch(opened, { source = '', inference = null, evidence = null, teamEvidence = null, setup = false } = {}) {
+  async function registerBranch(opened, { source = '', inference = null, evidence = null, teamEvidence = null, origin, start = opened.turn, focusSide = 'p1' } = {}) {
     const b = {
       n: allocate(), key: opened.key, formatid: opened.formatid, players: opened.players, source,
-      start: opened.turn, inference, closed: new Set(),
+      start, origin, inference, closed: new Set(),
     };
     b.evidence = evidence || (await call('teamEditor', b.key, inference, null, teamEvidence)).evidence;
     branches.set(b.n, b);
     persist(b, opened);
     await withPanel(b);
-    show(b, opened, 'p1');
-    if (setup) await teamEditor.open(b);
+    show(b, opened, focusSide);
     log('opened branch', b.n, 'at turn', opened.turn, 'from', source || '(unnamed)');
     return { n: b.n, rooms: SIDES.map(s => roomId(b, s)), turn: opened.turn };
   }
@@ -214,7 +241,7 @@ import { installTeamEditor } from './team-editor.js';
     const opened = await call('open', saved.inputLog);
     const b = {
       n, key: opened.key, formatid: saved.formatid, players: saved.players, source: saved.source,
-      start: saved.start, inference: saved.inference || null, evidence: saved.evidence || null, closed: new Set(SIDES),
+      start: saved.start, origin: saved.origin, inference: saved.inference || null, evidence: saved.evidence || null, closed: new Set(SIDES),
     };
     branches.set(n, b);
     await withPanel(b);
@@ -231,16 +258,13 @@ import { installTeamEditor } from './team-editor.js';
   }
 
   const teamEditor = installTeamEditor({
-    call,
-    apply: async (b, teams, token) => {
-      const result = await call('editTeams', b.key, teams, token);
-      if (!result.ok) return result;
-      const opened = await registerBranch(result.opened, {
-        source: `${b.source || 'Analysis'} · edited from branch ${b.n}`,
-        inference: result.changed ? null : b.inference, evidence: b.evidence,
+    call, analyst,
+    apply: async (b, token, result, focusSide) => {
+      const verified = await call('applyDraft', b.key, token, result);
+      const opened = await registerBranch(verified, {
+        source: b.source, inference: b.inference, evidence: b.evidence, origin: b.origin, start: b.start, focusSide,
       });
-      banner(`Edited teams verified against the visible history. Branch ${opened.n} is ready at turn ${opened.turn}; branch ${b.n} is kept.`, { done: true });
-      return { ok: true, ...opened };
+      banner(`Branch ${opened.n} opened at turn ${opened.turn}. Branch ${b.n} is still open.`, { done: true });
     },
   });
 
@@ -473,12 +497,24 @@ import { installTeamEditor } from './team-editor.js';
     const teams = [null, null];
     if (mine) teams[mine.side === 'p1' ? 0 : 1] = { packed: mine.packed };
     const infer = mine ? (mine.side === 'p1' ? 'p2' : 'p1') : 'both';
-    banner(`rebuilding ${id} from the replay` + (mine
-      ? ` with your team "${mine.name}" as ${mine.side} - working out the other side's Stat Points...`
-      : ' - neither team is in your teambuilder, so both sides\' Stat Points are worked out; this can take a while...'));
-    const built = await call('reconstructReplay', {
-      source: { name: id, log: replay.log, replay: id }, teams, infer, threads: navigator.hardwareConcurrency || 4,
-    });
+    const started = Date.now();
+    let phase = 'Reading teams and choices';
+    const progress = () => banner(`Rebuilding turn ${turn} · ${phase} · ${Math.floor((Date.now() - started) / 1000)}s`);
+    progress();
+    const timer = setInterval(progress, 1000);
+    let built;
+    try {
+      built = await call('reconstructReplay', {
+        source: { name: id, log: replay.log, replay: id }, teams, infer, threads: Math.min(4, navigator.hardwareConcurrency || 2),
+      }, line => {
+        const round = /^round (\d+).*?: (the whole log reproduces|reproduces through turn \d+)/.exec(line);
+        if (round) phase = `Pass ${round[1]} · ${round[2]}`;
+        else if (line.startsWith('closed')) phase = 'Checking hidden equipment';
+        else if (line.includes('evidence')) phase = 'Checking Stat Points';
+        progress();
+      });
+    } finally { clearInterval(timer); }
+    banner('Saving the replay and opening both sides…');
     const rec = built.recording;
     const name = `reconstructed-${id}`;
     await saveRecording(name, rec, `replay.pokemonshowdown.com/${id}`).catch(err => log('could not save', err));
@@ -488,7 +524,7 @@ import { installTeamEditor } from './team-editor.js';
         `It is saved as "${name}"; open it at turn ${reach} or earlier from the Encoreable recordings page.`);
     }
     const set = await withSet(name, rec);
-    const opened = await openBranch({ inputLog: rec.inputLog.join('\n'), turn, source: `replay ${id}`, inference: set.inference, teamEvidence: rec.teamEvidence, setup: true });
+    const opened = await openBranch({ inputLog: rec.inputLog.join('\n'), turn, source: `replay ${id}`, inference: set.inference, teamEvidence: rec.teamEvidence });
     banner([`${id}: rebuilt (${rec.complete ? 'matches the replay line for line' : `verified through turn ${reach}`}) and branched at turn ${opened.turn}.`,
       ...set.said].join(' '), { done: true });
     return opened;
@@ -510,7 +546,7 @@ import { installTeamEditor } from './team-editor.js';
       const data = JSON.parse(request.recording.text);
       const inputLog = Array.isArray(data.inputLog) ? data.inputLog.join('\n') : String(data.inputLog);
       const set = await withSet(request.recording.name, data);
-      const opened = await openBranch({ inputLog, turn: request.turn, source: request.recording.name, inference: set.inference, teamEvidence: data.teamEvidence, setup: true });
+      const opened = await openBranch({ inputLog, turn: request.turn, source: request.recording.name, inference: set.inference, teamEvidence: data.teamEvidence });
       banner([`${request.recording.name} branched at turn ${opened.turn}.`, ...set.said].join(' '), { done: true });
       return opened;
     }

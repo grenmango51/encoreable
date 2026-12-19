@@ -39,7 +39,7 @@
 	var CHANCE_ITEMS = ['focusband', 'quickclaw', 'kingsrock', 'razorfang'];
 
 	var THREE_WAY = {
-		triattack: ['Brn', 'Par', 'Frz'],
+		triattack: ['Burn', 'Par', 'Frz'],
 		direclaw: ['Psn', 'Par', 'Slp'],
 	};
 

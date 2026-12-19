@@ -238,61 +238,28 @@ export async function run({ root, dist, headful, screenshotDir }) {
       inputLog: rec.inputLog.join('\n'), turn: 3, source: 'Game 2 · cundangcap vs Hoaianhgianlan',
       inference, teamEvidence: rec.teamEvidence, setup: true,
     })})`);
-    await openEditor(rec.inference);
-    await click(page, '.enc-team-dialog [data-view=pin]');
-    const board = 'document.querySelector(".enc-pin-panel table")';
-    const before = await page.evaluate(`${board}.innerText`);
-    assert(before.includes('Unconditioned') && !before.includes('With pin'));
-    await capture('before-pin');
-    await page.evaluate(`(async () => {
-      const pin = ${JSON.stringify(pin)};
-      const panel = document.querySelector('.enc-pin-panel');
-      const picker = panel.querySelector('[data-pin-pokemon]');
-      picker.value = pin.id;
-      picker.dispatchEvent(new Event('change'));
-      for (const [stat, value] of Object.entries(pin.evs)) {
-        const select = panel.querySelector('[data-stat=' + stat + ']');
-        if (select.value === String(value)) continue;
-        select.value = value;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        while (panel.querySelector('fieldset').disabled) await new Promise(resolve => setTimeout(resolve, 20));
-      }
-    })()`);
-    const selectorValues = await page.evaluate(`[...document.querySelectorAll('.enc-pin-stats select')].map(el => Number(el.value))`);
-    assert.deepEqual(selectorValues, STAT_IDS.map(stat => pin.evs[stat]));
-    await click(page, '[data-pin-run]');
-    const after = await page.waitFor(`${board}.innerText.includes('With pin') && ${board}.innerText`, 150000);
-    assert(after.includes('Unconditioned') && after.includes(`${pelipper.min}–${pelipper.max} Spe`));
-    await capture('with-pin');
-    await click(page, '[data-pin-clear]');
-    assert.equal(await page.evaluate(`${board}.innerText`), before);
-    await capture('after-clearing-pin');
-    console.log('  [PASS] the native client shows both answers, then restores the original ranges on clear');
-
-    const fullSet = await page.evaluate(`(() => {
-      const mode = document.querySelector('[data-pin-mode]');
-      mode.value = 'set';
-      mode.dispatchEvent(new Event('change'));
-      return document.querySelector('.enc-pin-panel textarea').value;
+    const branch = await openEditor(rec.inference);
+    await page.evaluate(`encoreable.editTeams(${branch.n})`);
+    await click(page, '.enc-team-dialog [data-id="p2:0"]');
+    await capture('original');
+    const fullSet = await page.evaluate(`(async () => {
+      const m = await encoreable.call('draftModel', 1);
+      const set = m.teams[1][0];
+      set.evs = ${JSON.stringify(pin.evs)};
+      return encoreable.call('draftExport', [set]);
     })()`);
     const whole = await ask({ id: pin.id, text: fullSet });
     assert.deepEqual(whole, conditional);
     console.log('  [PASS] pinning the full published set reproduces the same conditional ranges');
-
     await click(page, '.enc-team-dialog [data-action=cancel]');
-    await openEditor(incomplete);
-    await click(page, '.enc-team-dialog [data-view=pin]');
-    assert((await page.evaluate(`${board}.innerText`)).includes('Original (incomplete)'));
-    const hpOptions = await page.evaluate(`(() => {
-      const panel = document.querySelector('.enc-pin-panel');
-      const picker = panel.querySelector('[data-pin-pokemon]');
-      picker.value = ${JSON.stringify(pin.id)};
-      picker.dispatchEvent(new Event('change'));
-      return [...panel.querySelector('[data-stat=hp]').options].map(option => Number(option.value));
-    })()`);
-    assert(hpOptions.includes(pin.evs.hp));
-    await capture('incomplete-pin');
-    console.log('  [PASS] the picker labels the incomplete analysis and offers a value it excluded');
+    const second = await openEditor(incomplete);
+    await page.evaluate(`encoreable.editTeams(${second.n})`);
+    await click(page, '.enc-team-dialog [data-id="p2:0"]');
+    assert(await page.evaluate(`document.querySelector('.enc-evidence').innerText.includes('incomplete') &&
+      document.querySelector('[name=evslider-hp]').max === '32' &&
+      document.querySelector('[name=evslider-hp]').dataset.state !== 'excluded'`));
+    await capture('incomplete');
+    console.log('  [PASS] the editor labels incomplete analysis without excluding the real spread');
     page.close();
   } finally {
     await chrome.close();
