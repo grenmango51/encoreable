@@ -1368,7 +1368,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   let actedAt = Infinity;
   let actedEventIdx = Infinity;
   const markActed = (battle, atLog = battle?.log?.length ?? 0, atEv = otherEvents.length) => {
-    if (!acted) {
+    // A nested handler can finish first, after its caller already wrote
+    // a line. Include the outer call's dice and lookup interval too.
+    if (!acted || atLog < actedAt || (atLog === actedAt && atEv < actedEventIdx)) {
       actedAt = atLog;
       actedEventIdx = atEv;
     }
@@ -1707,7 +1709,11 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         if (confirmed?.size && capturedMon && battle?.sides?.[targetSide]?.activeRequest?.active) {
           const pos = battle.sides[targetSide].active.indexOf(capturedMon);
           const reqMoves = pos >= 0 ? battle.sides[targetSide].activeRequest.active[pos]?.moves : null;
-          if (reqMoves && [...confirmed].some(mid => reqMoves.some(rm => toID(rm.id || rm.move) === mid && rm.disabled))) {
+          // When every move is disabled Showdown replaces the request's
+          // move list. The underlying slot still names what disabled it.
+          if (reqMoves && [...confirmed].some(mid => reqMoves.some(rm => toID(rm.id || rm.move) === mid && rm.disabled)
+            || (lockActed && effectObj && !reqMoves.some(rm => toID(rm.id || rm.move) === mid)
+              && capturedMon.moveSlots.some(m => m.id === mid && m.disabled === true && m.disabledSource === effectObj.name)))) {
             refusedMoveDisabled = true;
           }
         }
@@ -1788,6 +1794,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     let turnAt = 0;
     for (let r = Math.min(divRaw, rawLog.length) - 1; r >= 0; r--) if (rawLog[r].startsWith('|turn|')) { turnAt = r; break; }
     if (hiddenStatReads.some(([at, , stat]) => at < dependsTo && at >= turnAt && stat !== 'spe')) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-stat' };
+    // A ruled-out prefix stands on every lookup through the last
+    // possible amendment. Later handlers cannot change that prefix.
+    preDiv.otherLooked = scopedOtherLooked(0, dependsTo - 1);
     const lastForced = Math.max(...forceDice.keys());
     const later = dice.filter((d, j) => j > lastForced && d.mark.at < dependsTo).map(dieOthers);
     if (later.some(o => o === null)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-fraction' };
@@ -2138,7 +2147,7 @@ function refuteClosedEquipment({
       }
     }
     const comboCount = otherSlots.reduce((n, sl) => n * sl.vals.length, 1);
-    if (comboCount > 16) return { refuted: false, why: `combos ${comboCount}: ${otherSlots.map(o => `${o.pid}.${o.field}x${o.vals.length}`).join(' ')}` };
+    if (comboCount > 64) return { refuted: false, why: `combos ${comboCount}: ${otherSlots.map(o => `${o.pid}.${o.field}x${o.vals.length}`).join(' ')}` };
     const combos = otherSlots.reduce((acc, sl) => acc.flatMap(c => sl.vals.map(v => [...c, [sl, v]])), [[]]);
     const listOf = (os, oi, f) => (f === 'item' ? survivingItems : survivingAbilities).get(`p${os + 1}:${oi}`);
     let grew = false;
@@ -2204,8 +2213,26 @@ function refuteClosedEquipment({
       tried.add(key);
       // Only the candidate's handlers are guarded: another value's line could
       // hang on a spread or a die, so only the candidate's line counts here.
-      const rc = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [...own, ...patches], { within });
-      if (!rc.contradicted || !rc.ours) return { refuted: false, why: `combo (${rc.why ?? 'not the candidate\'s line'}): ${JSON.stringify(patches)}` };
+      const changed = [...own, ...patches];
+      let rc = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, changed, { within });
+      // A teammate can expose this very assignment before the original
+      // candidate gets to act. Guard that teammate from the start on the
+      // same whole team, with its own dice, HP and lookup proof. Only a
+      // concrete value that bears can do this, never a quiet stand-in.
+      if (rc.contradicted && !rc.ours && rc.kind === 'line') {
+        for (const [sl, v] of combo) {
+          if (!sl.bearing.has(toID(v)) || toID(v) === toID(sl.base)) continue;
+          if (!within()) return { refuted: false, why: 'combo budget' };
+          const alt = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known,
+            sl.s, sl.i, sl.field, v, [[s, i, { [field]: val }], ...changed], { within });
+          if (alt.contradicted && alt.ours && alt.kind === 'line' && alt.divIdx === rc.divIdx && alt.actual === rc.actual) {
+            rc = alt;
+            count('closed assignments refuted by a teammate');
+            break;
+          }
+        }
+      }
+      if (!rc.contradicted || !rc.ours) return { refuted: false, why: `combo (${rc.why ?? "not the candidate's line"}): ${JSON.stringify(patches)}` };
       if (mergeLooked(lookedAll, rc.otherLooked)) grew = true;
     }
     if (!grew) return { refuted: true };
