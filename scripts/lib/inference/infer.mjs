@@ -4358,8 +4358,8 @@ async function inferOnce({
   const searchAt = (budget) => {
     if (!openSheet) return searchLimits;
     if (playerSheet) {
-      if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 12 * S, maxDieBacktracks: 0 };
-      if (budget === budgets[1]) return { ...searchLimits, variantBudget: 48 * S, maxDieBacktracks: S, redrawBudget: 32 * S };
+      if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 12 * S, maxDieBacktracks: 0, samplePriorities: true };
+      if (budget === budgets[1]) return { ...searchLimits, variantBudget: 48 * S, maxDieBacktracks: S, redrawBudget: 32 * S, samplePriorities: true };
       return { ...searchLimits, variantBudget: 128 * S, redrawBudget: 96 * S };
     }
     if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 8 * S, maxDieBacktracks: 0, directed: true, samplePriorities: true };

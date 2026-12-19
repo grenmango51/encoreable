@@ -2618,6 +2618,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // An effect can reveal a random interval or a sample several turns
     // later. Its id only orders probes, never decides a die.
     effect: row.chance ? undefined : battle.effect?.id,
+    move: row.chance || row.to < 0 ? undefined : battle.activeMove?.id,
   });
   if (!from && subs && Object.keys(subs).length) await stream.write(atLine(subs));
 
@@ -4667,7 +4668,7 @@ async function reconstructOnce({
     const pending = [];
     for (let j = run.trace.length - 1; j >= 0; j--) {
       const d = run.trace[j];
-      if (!d.effect || !names.has(d.effect) || d.noop || d.mark >= t || !(d.mark >= 0)) continue;
+      if ((!names.has(d.effect) && !names.has(d.move)) || d.noop || d.mark >= t || !(d.mark >= 0)) continue;
       const key = `${t}|${diff.index}|${d.i}|${d.effect}`;
       if (checkedEffects.has(key)) continue;
       checkedEffects.add(key);
@@ -4757,15 +4758,27 @@ async function reconstructOnce({
     // sorted. In early rounds try one of each simulator priority with
     // each visible target choice. This orders guesses, never excludes a
     // move. The full search and the check of a handed proof stay separate.
-    if (samplePriorities && hasHidden && slotDigits && unseenForT) {
-      const seen = new Set();
-      const sampled = [];
-      for (const v of variantList(allVariants, unseenForT, maxVariants)) {
-        const key = specOf(v).map((o, i) => slotDigits[i].hidden ? o.prio : o.str).join('|');
-        if (seen.has(key)) continue;
-        seen.add(key);
-        sampled.push(v);
-        if (sampled.length >= variantBudget) break;
+    if (samplePriorities && hasHidden && slotDigits) {
+      // Form the product directly. A hidden slot's first choice at a
+      // different priority can lie beyond the entire linear probe budget,
+      // and the usual radix is still in effect on smaller turns.
+      const digits = unseenForT ? [...slotDigits].sort((a, b) => Number(b.hidden) - Number(a.hidden)) : slotDigits;
+      let sampled = [0];
+      let stride = 1;
+      for (const { hidden, options } of digits) {
+        const seen = new Set();
+        const next = [];
+        for (const [i, opt] of options.entries()) {
+          if (hidden && seen.has(opt.prio)) continue;
+          seen.add(opt.prio);
+          for (const v of sampled) {
+            next.push(v + i * stride);
+            if (next.length >= variantBudget) break;
+          }
+          if (next.length >= variantBudget) break;
+        }
+        sampled = next;
+        stride *= options.length;
       }
       if (sampled.length < allVariants) {
         turnVariants = sampled;
