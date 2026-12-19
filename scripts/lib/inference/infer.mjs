@@ -5974,18 +5974,33 @@ async function inferOnce({
     const validPins = !resample && pins && (!pins.seed || pins.seed === roundSeed) ? pins : null;
     const roundExact = validPins ? exact : null;
     const forcedNow = built?.forced ?? forced;
-    const rebuildAt = async lvl => counted(await reconstruct({
+    const rebuildWith = async (budget, limits) => counted(await reconstruct({
       formatid, packedTeams, playerNames, observed, channel, exact: roundExact, forced: forcedNow,
       seed: roundSeed,
       pins: validPins,
       sampleSeed: roundSample,
-      maxProbes: budgets[lvl].maxProbes,
-      maxBacktracks: budgets[lvl].maxBacktracks,
+      maxProbes: budget.maxProbes,
+      maxBacktracks: budget.maxBacktracks,
       lookahead: readsAhead,
       threads,
       deadline,
-      ...searchAt(budgets[lvl]),
+      ...limits,
     }), false, roundExact);
+    const rebuildAt = async lvl => {
+      const budget = budgets[lvl];
+      const first = await rebuildWith(budget, searchAt(budget));
+      if (!openSheet || lvl > 1 || first.report.complete || overBudget()) return first;
+      const diff = first.report.diffs[0];
+      // A new HP amount is useful evidence for a new guess. A different
+      // action may simply mean we did not walk far enough through the
+      // invisible choices. Give that turn the ordinary search before the
+      // picker or fallback spends a round changing spreads to fit it.
+      if (diff && sameButHp(diff.expected, diff.actual) && (!reached || past(reachOf(first), reached))) return first;
+      if (!first.report.limits.some(l => ['probes', 'variants', 'dieBacktracks', 'redrawProbes'].includes(l))) return first;
+      const tried = await rebuildWith({ ...budget, maxProbes: Math.min(maxProbes, (lvl ? 600 : 150) * S) }, searchLimits);
+      count('rounds retried for an unresolved choice or die');
+      return past(reachOf(first), reachOf(tried)) ? first : tried;
+    };
     // Under a floor alone - no round of this guess has stalled - the cheapest
     // search goes first, and the floor's only when it gets no further than
     // the last round: the floor is there for the dice of a turn that needed
