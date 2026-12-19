@@ -3736,7 +3736,15 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
         }
       }
       if (shiftAt === Infinity && after.length < all.length) shiftAt = all[after.length].i;
-      const kept = fixes.filter(d => d.i < shiftAt);
+      // Changing an earlier target's outcome can add a line before the
+      // next target's check. If Showdown threw the same dice at those
+      // ordinals and used every pin, keep the whole advancing trial.
+      // Neither half alone need change the amended move line.
+      const applied = common.state0.openSheet && shiftAt < Infinity && scoreOf(probe, t)[0] > score[0]
+        && fixes.every(d => after.some(q => q.i === d.i && q.value === trial[d.i] &&
+          q.lo === d.lo && q.hi === d.hi && q.chance === d.chance && q.chanceNum === d.chanceNum));
+      const kept = applied ? fixes : fixes.filter(d => d.i < shiftAt);
+      if (applied && fixes.some(d => d.i >= shiftAt)) count('steered pins kept after a log offset changed');
       if (kept.length === fixes.length && outranks(scoreOf(probe, t), score)) {
         ask.cancel();
         const prevLines = score[0];
