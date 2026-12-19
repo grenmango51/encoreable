@@ -409,6 +409,14 @@ const PLANTED = [
 // (`npm run score -- --mimic-dir`), each in recordings/showdown/others-open/
 // and named with what it exposed.
 const SWEPT = [
+  // Keep the slow outliers separate from December's independent sample.
+  'mimic:gen9championsvgc2026regmcbo3-2693359885', // a late order that earlier sorts constrain
+  'mimic:gen9championsvgc2026regmdbo3-2722812798', // many HP histories for a Substitute
+  'mimic:gen9championsvgc2026regmdbo3-2723057005', // a double replacement after the two leads exchanged places in the order
+  'mimic:gen9championsvgc2026regmdbo3-2723703781', // competing readings of a disguised switch
+  'mimic:gen9championsvgc2026regmdbo3-2724401361', // both sides guessed through repeated joint searches
+  'mimic:gen9championsvgc2026regmdbo3-2727688736', // a move announced just before its action line
+  'mimic:gen9championsvgc2026regmdbo3-2731136986', // a charge target stored through a slot swap
   'mimic:gen9championsvgc2026regmcbo3-2701697350', // 2026-10-20: Acupressure on the partner, a target the rebuild never offered
   'mimic:gen9championsvgc2026regmcbo3-2701439305', // 2026-10-20: a hit to exactly 1 HP with the Focus Sash kept, probed apart from the sash's roll
   'mimic:gen9championsvgc2026regmcbo3-2701411559', // 2026-10-20: a flinched Follow Me found under the first search's dice before the budget ran out
