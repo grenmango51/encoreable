@@ -638,7 +638,7 @@ function evidenceText(teams, inference, read, training) {
     }
     const ranges = p?.knowledge?.kind === 'evs' ? p.stats
       : p?.knowledge ? rangesOfValues(valuesOfKnowledge(unpackKnowledge(p.knowledge)).values) : null;
-    const name = set.name && set.name !== set.species ? `${set.name} (${set.species})` : set.species;
+    const name = known?.maskedForm || (set.name && set.name !== set.species ? `${set.name} (${set.species})` : set.species);
     const stat = (s, iv = false) => {
       const r = (iv ? p?.ivs : ranges)?.[s];
       return r ? r.min === r.max ? `${r.min}` : `${r.min}-${r.max}` : inferred ? '?' : String(iv ? set.ivs?.[s] ?? 31 : set.evs?.[s] || 0);

@@ -238,6 +238,23 @@ const zTeams = [['Dragonium Z', ['Draco Meteor', 'Dragon Claw']], ['Normalium Z'
     species: i ? 'Gliscor' : 'Garchomp', ability: i ? 'Hyper Cutter' : 'Rough Skin', item, moves,
     evs: { hp: 252 }, nature: 'Serious', gender: 'F',
   }], sides[i])));
+// Team preview can conceal a forme, nickname and shininess throughout
+// the replay. Keep the actual imported set and the public evidence apart.
+const concealed = checkedTeam(nd, [...Teams.unpack(zTeams[0]), {
+  name: 'Pumpkin', species: 'Gourgeist-Super', ability: 'Frisk', gender: 'F', shiny: true,
+  nature: 'Adamant', moves: ['Protect'], evs: { hp: 4 },
+}], 'p1');
+const preview = new Battle({ formatid: nd, seed: '1,2,3,4',
+  p1: { name: 'A', team: Teams.pack(concealed) }, p2: { name: 'B', team: zTeams[1] } });
+preview.makeChoices('team 12', 'team 1');
+const previewLog = { formatid: nd, lines: extractChannelMessages(preview.log.join('\n'), [0])[0] };
+preview.destroy();
+const aligned = alignedTeam(previewLog, Teams.pack([...concealed].reverse()), 0);
+const bench = Teams.unpack(aligned)[1];
+assert.equal(bench.species, 'Gourgeist-Super');
+assert.equal(bench.name, 'Pumpkin');
+assert(bench.shiny);
+assert.equal(teamEvidence(previewLog, [aligned, zTeams[1]], [false, true], 0)[0][1].maskedForm, 'Gourgeist-*');
 const zBattle = new Battle({
   formatid: nd, seed: '123,0,1,77',
   p1: { name: 'A', team: zTeams[0] }, p2: { name: 'B', team: zTeams[1] },

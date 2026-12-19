@@ -1,7 +1,7 @@
 /** Concrete sets for a branch. Guessing and proving are separate: validate
  * each guess in the battle's own format and keep the log's unknowns marked. */
 import { createRequire } from 'module';
-import { broughtSpecies, formatAbilities, formatGuesses } from './inference/usage.mjs';
+import { broughtSpecies, formatAbilities, formatGuesses, formesShownAs } from './inference/usage.mjs';
 import { SPAN } from './inference/knowledge.mjs';
 
 const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -93,10 +93,17 @@ export function teamInLogOrder(formatid, packed, seen, side) {
   const dex = Dex.forFormat(formatid);
   const left = checkedTeam(formatid, Teams.unpack(packed), side);
   const ordered = seen.map(mon => {
-    const at = left.findIndex(set => broughtSpecies(dex, set.species) === broughtSpecies(dex, mon.species));
+    // The validator can choose an internal forme with the same public
+    // details. A wildcard preview can also conceal a whole family of
+    // formes until its first switch-in.
+    const printed = formesShownAs(dex, mon.species).map(sp => broughtSpecies(dex, sp.name));
+    const at = left.findIndex(set => printed.includes(broughtSpecies(dex, set.species)) ||
+      (mon.boxes?.maskedForm && dex.species.get(set.species).baseSpecies === dex.species.get(mon.species).baseSpecies));
     if (at < 0) throw new Error(`${side}: ${mon.species} appears in the replay but not on this team.`);
     const [set] = left.splice(at, 1);
-    return { ...set, name: mon.name, shiny: mon.shiny, gender: mon.gender || set.gender };
+    const entered = mon.boxes?.entered !== false;
+    return { ...set, name: entered ? mon.name : set.name, shiny: entered ? mon.shiny : mon.shiny || set.shiny,
+      gender: mon.gender || set.gender };
   });
   // Event and transfer restrictions can also concern gender or shininess.
   // Validate the team that will actually be handed to the simulator.

@@ -1468,7 +1468,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       ability: ability ? 'read' : abilities.length === 1 ? 'only' : 'assumed',
       nature: 'unknown',
       teraType: mon.teraType ? 'read' : 'assumed',
-      ...(expandedFormat(formatid) && { shownMoves: mon.moves.slice() }),
+      ...(expandedFormat(formatid) && {
+        shownMoves: mon.moves.slice(), entered: !!mon.name,
+        ...(mon.species.endsWith('-*') && { maskedForm: mon.species }),
+      }),
       ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
@@ -1630,6 +1633,7 @@ export function teamEvidence(source, teams, known, channel) {
     const read = setsFromLog(source.lines, `p${i + 1}`, source.formatid, { channel });
     const evidence = read.sets.map((set, j) => ({
       ...set, nature: null, evs: null, ivs: null,
+      ...(read.boxes[j].maskedForm && { maskedForm: read.boxes[j].maskedForm }),
       moves: set.moves.filter(m => !read.boxes[j].assumedMoves?.includes(m)),
       item: read.boxes[j].item === 'assumed' ? null : set.item,
       ability: read.boxes[j].ability === 'assumed' ? null : set.ability,
