@@ -2913,10 +2913,14 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
 
     widths[k] = state.variantWidth;
     invisiblePrios[k] = state.invisiblePrios;
-    if (state.slotDigits) slotDigitsByTurn[k] = state.slotDigits;
     // Only a turn with more variants than the search walks needs the unseen
     // choices first; every variant of any other turn is walked anyway.
     if (radices && !radices[k] && state.unseenWidth > 1 && state.variantWidth > maxVariants) radices[k] = state.unseenWidth;
+    // A pin can start this turn on a nonzero variant before its first
+    // play has established the hidden-choice radix. The same number may
+    // now name different moves. Never attribute that play's target reads
+    // to choices decoded with the newly learned radix.
+    if (state.slotDigits && (!variant || unseen === (radices?.[k] || 0))) slotDigitsByTurn[k] = state.slotDigits;
     if (state.invisible && !hidden.includes(k)) hidden.push(k);
     const slice = battle.log.slice(logAt);
     logAt = battle.log.length;
