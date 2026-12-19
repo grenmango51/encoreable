@@ -228,9 +228,11 @@ plays from a turn's snapshot. `npm run score -- --tier full
 also carries the three evidence and choice checks through the queue. A forward pass over
 narrowed HP histories keeps the groups whose keys read the same rows all the way through.
 
-When an open-sheet spectator rebuild stops on a turn that read the hidden party, the
-default search conditions HP lookahead on the chosen party. Both views can retry from the
-start that way. This reading only guides guesses. Evidence allows every possible party.
+Open-sheet HP lookahead can suggest spreads and dice together. It tries either side first
+when guessing both, and can condition a guess on the party the rebuild chose when it read
+the hidden party. The simulator must play through the prefix again. Evidence still allows
+every possible party. In the extension an open-sheet search uses up to four threads,
+starting probe workers only when several probes can run together.
 
 A new file goes in the row it fits. If it fits none, ask the owner first, naming the file. `.mjs`
 is a Node module. `.js` under `scripts/client/` and `extension/src/` is browser code; `.js` under

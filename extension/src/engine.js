@@ -36,15 +36,19 @@ rng.teachStream(BattleStream);
 
 const SIDES = ['p1', 'p2'];
 const CHANNEL = { p1: 1, p2: 2 };
-// How long a page waits on the Stat Points of a replay before it takes the
-// furthest rebuild so far: a stranger's replay, both sides worked out, can run
-// past ten minutes, and a rebuild that stops short says so in the banner.
+// How long the page waits before showing the furthest rebuild so far.
+// A rebuild that stops short says so in the banner.
 const INFER_MS = 180000;
 
 // Start an open sheet where the scorer and the Node replay reader start it.
 // The table only orders guesses. Keep it out of saved recordings and use the
 // same order when the player pins a spread and runs the inference again.
-const openSpreads = sets => sets.every(team => team.every(set => set.nature && !set.boxes)) ? usage.spreads : null;
+function searchOptions(sets, threads) {
+  if (!sets.every(team => team.every(set => set.nature && !set.boxes))) return { usage: null, threads };
+  // Every probe worker loads its own simulator. Short open-sheet searches
+  // often finish before a large pool is ready, especially on cold startup.
+  return { usage: usage.spreads, threads: Math.min(threads ?? globalThis.navigator?.hardwareConcurrency ?? 4, 4) };
+}
 
 const blankRequest = () => ({ rqid: 0, request: '', isWait: 'cantUndo', choice: '' });
 
@@ -435,7 +439,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         formatid: source.formatid, sets, known: [supplied(0), supplied(1)], playerNames: source.players,
         observed, channel, sampleSeed, battleDate: source.battleDate, usageFormat: source.usageFormat,
       };
-      inference = await inferSpreads({ ...inferenceSource, usage: openSpreads(sets), maxProbes, threads, deadline: started + INFER_MS });
+      inference = await inferSpreads({ ...inferenceSource, ...searchOptions(sets, threads), maxProbes, deadline: started + INFER_MS });
       built = inference.built;
       packedTeams = (inference.sets || sets).map((team, s) => Teams.pack(team.map((set, i) => ({
         ...set, ...(set.nature ? {} : { nature: inference.picks[s][i]?.nature || 'Serious' }), evs: inference.picks[s][i],
@@ -746,7 +750,7 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
 
   const started = Date.now();
   const result = await inferSpreads({
-    ...source, sets, usage: openSpreads(sets), pin: { id, evs }, threads, maxProbes, deadline: started + INFER_MS,
+    ...source, sets, ...searchOptions(sets, threads), pin: { id, evs }, maxProbes, deadline: started + INFER_MS,
   });
   if (!result.complete) {
     if (result.stop === 'impossible' && result.pokemon.some(p => !p.spreads)) {

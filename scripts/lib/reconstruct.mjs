@@ -3286,6 +3286,10 @@ function prober(common, t) {
   const keyOf = subs => Object.keys(subs).map(Number).sort((a, b) => a - b).map(i => `${i}=${subs[i]}`).join(' ');
   return {
     ahead(list) {
+      // A single probe has nothing to overlap. Don't start a second
+      // simulator until this search has work for it.
+      if (list.length < 2 || common.threads < 3) return;
+      common.pool ||= probePool(common.threads, common.formatid);
       if (!common.pool) return;
       for (const subs of list) {
         const key = keyOf(subs);
@@ -3295,7 +3299,7 @@ function prober(common, t) {
       }
     },
     async get(subs) {
-      const job = jobs.get(keyOf(subs));
+      const job = jobs.size && jobs.get(keyOf(subs));
       // The search itself only ever waits on promises, so a worker's messages
       // are read only when it yields: once, before a queued probe is taken back.
       if (job?.state === 'queued') await new Promise(resolve => setImmediate(resolve));
@@ -4558,7 +4562,7 @@ async function reconstructOnce({
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
     directed,
-    id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
+    id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: {}, maxVariants, recorded,
     turnPlays: openSheet || (channel === 0 && guessed?.length === 2)
       ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
       : null,
