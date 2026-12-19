@@ -2479,13 +2479,13 @@ async function settleClosedFocus({
     if (pass > 0 && (Date.now() >= deadline || eventsNow() >= eventDeadline)) break;
     const basePass = await readEvidence({
       inputLog, observed, channel, knowledge: kn, cache, simCache, record: false,
-      joints: false, hidden: activeHidden, natureHits: true, disguiseCandidates,
+      joints: false, hidden: activeHidden, natureHits: { project: focusId || true }, disguiseCandidates,
     });
     orders = basePass.orders || [];
     let moved = false;
     for (const r of basePass.recs) {
       if (focusId && r.id !== focusId) continue;
-      moved = intersectKnowledge(kn.get(r.id), r.keys, r.flat, r.ties) || moved;
+      moved = intersectKnowledge(kn.get(r.id), r.keys, r.flat, r.ties, null, r.natureSupport) || moved;
     }
     moved = orderSpeeds(kn, orders) || moved;
     for (const [id, k] of kn) if (!focusId || id === focusId) moved = tighten(k) || moved;

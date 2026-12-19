@@ -13,6 +13,7 @@
  *   npm run false -- --oracle            bounded RNG enumeration for regression fixtures
  *   npm run false -- --oracle --audit    also sweep wider partner panels and declared audit slices
  *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
+ *   npm run false -- --oracle --sheets closed --field nature    only ability, item, nature, corner or move changes, plus the planted team
  *   npm run false -- --oracle --sheets closed --item-pairs 32   up to 32 two-item changes per view, plus the planted team
  *   npm run false -- --oracle --sheets closed --mimic-dir <dir>[,<dir>...] [--turns 3] [--candidate-limit <n>] [--node-limit <n>] [--draw-limit 2048]
  *                                        each view cut to its longest proved prefix; with --node-limit, unproved choices are searched
@@ -778,6 +779,10 @@ const itemPairLimit = flag('item-pairs') ? Number(arg('item-pairs')) : undefined
 if (itemPairLimit !== undefined && (!closedSheets || !Number.isSafeInteger(itemPairLimit) || itemPairLimit < 1 || flag('candidate-limit'))) {
   throw new Error('--item-pairs needs --oracle --sheets closed and a positive integer in place of --candidate-limit');
 }
+const onlyField = arg('field');
+if (flag('field') && (!closedSheets || itemPairLimit || !['ability', 'item', 'nature', 'corner', 'move'].includes(onlyField))) {
+  throw new Error('--field needs --oracle --sheets closed and ability, item, nature, corner or move without --item-pairs');
+}
 const rebuild = flag('rebuild');
 const probes = Number(arg('probes', '600'));
 if (rebuild && (!Number.isSafeInteger(probes) || probes < 1)) throw new Error('--probes needs a positive integer');
@@ -1058,13 +1063,17 @@ if (flag('sample-report')) {
     if (a === 'move' && expected.split('|')[2] !== actual.split('|')[2]) return 'move order';
     return a;
   };
+  const candidateLimit = flag('candidate-limit') ? Number(arg('candidate-limit')) : undefined;
+  if (candidateLimit !== undefined && (!Number.isSafeInteger(candidateLimit) || candidateLimit < 0)) {
+    throw new Error('--candidate-limit needs a nonnegative integer');
+  }
+  const panel = { only: selection('only'), views: selection('views'), itemPairLimit, onlyField, candidateLimit };
   const rows = mimicDirs().length
     ? closedMimicCases({
-      dirs: mimicDirs(), only: selection('only'), views: selection('views'), itemPairLimit,
-      turns: Number(arg('turns', '3')), candidateLimit: Number(arg('candidate-limit', 'Infinity')),
+      ...panel, dirs: mimicDirs(), turns: Number(arg('turns', '3')),
       nodeLimit: Number(arg('node-limit', '0')), drawLimit: Number(arg('draw-limit', '2048')),
     })
-    : closedOracleCases({ only: selection('only'), views: selection('views'), audit, itemPairLimit });
+    : closedOracleCases({ ...panel, audit });
   for await (const row of rows) {
     cases.push(row);
     if (row.skipped) {
@@ -1084,11 +1093,12 @@ if (flag('sample-report')) {
     console.log(`${row.id} ${row.view}: ${checked} teams, ${runs} runs, ${matched} matches kept, ${rejected} rejected, `
       + `${soundnessErrors.length} soundness failures, ${falsePositives.length} false positives, ${unresolved.length} unresolved, `
       + `${lateLoadReport([row])}, ${seconds.toFixed(2)} s (inference ${(inferenceMs / 1000).toFixed(2)} s)`);
+    if (onlyField) console.log(`  ${checked - 1} ${onlyField} changes plus the planted control`);
     if (itemPairLimit) console.log(`  ${checked - 1} eligible item pairs plus the planted control`);
     if (row.outsideUsageCut.length) console.log(`  outside usage cut: ${row.outsideUsageCut.join(', ')} (truth), ${row.outsideUsageLosses.length} matches dropped`);
     if (!row.complete) console.log(`  inference stopped at ${row.stop}`);
     if (row.unproved) console.log(`  choices not proved by the log: ${row.unproved}`);
-    if (row.candidateLimit) console.log(`  candidates cut at ${row.candidateLimit}`);
+    if (row.candidateLimit !== undefined) console.log(`  candidates cut at ${row.candidateLimit}`);
     for (const probe of soundnessErrors) console.error(`  SOUNDNESS FAILURE ${JSON.stringify(probe)}`);
     const counts = new Map();
     for (const probe of falsePositives) {

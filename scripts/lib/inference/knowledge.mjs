@@ -439,13 +439,24 @@ export function pinKnowledge(kn, evs) {
   kn.ties = {};
 }
 
-function intersectSingle(kn, keys, flat, ties = {}) {
+function intersectSingle(kn, keys, flat, ties = {}, support = null) {
   let moved = false;
   const keep = new Uint8Array(KEYS);
-  for (const k of keys) keep[k] = 1;
+  // A nature-specific hit can tie a defence to the same key's HP.
+  if (support?.def || support?.spd) {
+    for (const k of keys) {
+      const base = KEY_HP[k] * SPAN;
+      if (support.def && !support.def[base + KEY_DEF[k]]) continue;
+      if (support.spd && !support.spd[base + KEY_SPD[k]]) continue;
+      keep[k] = 1;
+    }
+  } else {
+    for (const k of keys) keep[k] = 1;
+  }
   for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !keep[k]) { kn.keys[k] = 0; moved = true; }
   for (const s of FLAT) {
-    for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !flat[s][v]) { kn.dom[s][v] = 0; moved = true; }
+    const allowed = support?.[s];
+    for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && (!flat[s][v] || (allowed && !allowed[v]))) { kn.dom[s][v] = 0; moved = true; }
   }
   kn.ties ||= {};
   for (const [s, tie] of Object.entries(ties || {})) {
@@ -464,7 +475,7 @@ function intersectSingle(kn, keys, flat, ties = {}) {
 }
 
 /** Narrow `kn` to what a pass left alive. Returns whether anything moved. */
-export function intersectKnowledge(kn, keys, flat, ties = {}, natures = null) {
+export function intersectKnowledge(kn, keys, flat, ties = {}, natures = null, natureSupport = null) {
   if (!kn.natures) return intersectSingle(kn, keys, flat, ties);
   let moved = false;
   if (natures) {
@@ -482,7 +493,7 @@ export function intersectKnowledge(kn, keys, flat, ties = {}, natures = null) {
       }
     }
   } else {
-    for (const sub of kn.natures.values()) moved = intersectSingle(sub, keys, flat, ties) || moved;
+    for (const [n, sub] of kn.natures) moved = intersectSingle(sub, keys, flat, ties, natureSupport?.get(n)) || moved;
   }
   if (moved) syncKnowledge(kn);
   return moved;

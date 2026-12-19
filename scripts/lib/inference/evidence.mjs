@@ -4713,6 +4713,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A nature subpass names the Pokemon whose nature it fixed: it reads across
   // the others' natures only the hits that read a stat of that one, since no
   // other hit can narrow it.
+  // An equipment pass asks for the stat support of its holder, or of
+  // every holder when the whole team is being settled.
+  const projectNature = natureHits?.project;
   const natureFocus = typeof natureHits === 'string' ? natureHits : null;
   function damageDep(rec, stat) {
     const dep = depOf(rec, stat);
@@ -4720,6 +4723,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const forme = rec.pokemon.species;
     return {
       owner: rec, stat,
+      forNature: (nature, v) => rec.statFor(nature, stat, v, forme),
       variants(v) {
         const key = `${rec.id}|${forme.id}|${stat}`;
         let rows = damageStats.get(key);
@@ -6903,11 +6907,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const pairPost = canSharePost || (!referenceRows && hit.pairShares);
       const slots = nTC * nSC * nAC * nDC;
       count('class row slots', slots);
-      const unionRow = (uA, uD, read) => {
+      // Keep the actual stat behind each amount when one side is known.
+      // Source HP states share support, so forgetting which gave an amount
+      // can only widen it. A prepared move needs all its branches together.
+      if (hit.natureUnion && projectNature && !prepared && readerDeps.length === 1) {
+        const { dep, by } = readerDeps[0];
+        const attack = by === 'a' && T.kn.known && dep.owner === S && FLAT.includes(dep.stat);
+        const defence = by === 'd' && S.kn.known && dep.owner === T && dep.stat === hit.def;
+        if (dep.variants && (attack || defence) && (projectNature === true || projectNature === dep.owner.id)) {
+          hit.natureAxis = { dep, attack, byAmount: uDs.map(() => new Map()) };
+        }
+      }
+      const unionRow = (uA, uD, read, byAmount) => {
         const amounts = new Set();
         for (const a of uA.variants || [uA]) {
           for (const d of uD.variants || [uD]) {
-            for (const damage of read(a, d)) amounts.add(damage);
+            for (const damage of read(a, d)) {
+              amounts.add(damage);
+              if (byAmount) {
+                if (!byAmount.has(damage)) byAmount.set(damage, new Set());
+                byAmount.get(damage).add((hit.natureAxis.attack ? a : d).vec[0]);
+              }
+            }
           }
         }
         return [...amounts];
@@ -7229,7 +7250,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   continue;
                 }
                 natureRowVisits += (uA.variants?.length || 1) * (uD.variants?.length || 1);
-                classRows[idx] = unionRow(uA, uD, rowFor);
+                classRows[idx] = unionRow(uA, uD, rowFor, hit.natureAxis?.byAmount[di]);
               }
             }
           } finally {
@@ -7728,6 +7749,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // `randomChance` succeeds - since the line proves a Focus Band's came up
     // whatever this replay's die did. Such a pair is left on 1 HP.
     const lethal = new Map();
+    // Route each amount through the same Damage event as its HP row.
+    // On a wide incoming HP chain omit this projection as a whole.
+    const groups = groupsOf(T, hit.def);
+    const axis = hit.natureAxis;
+    const support = axis && groups.size <= 2048
+      && groups.size * Math.max(...axis.byAmount.map(row => row.size)) <= 131072
+      ? new Map() : null;
+    if (axis && !support) count('nature projections over the HP row budget');
+    const recordLeft = (g, left, stats) => {
+      if (left === null) return;
+      if (!support.has(g)) support.set(g, []);
+      support.get(g).push([left, stats]);
+    };
     const nS = hit.sStates.length;
     const hasBackMasks = !!(hit.backGroupMasks && hit.backGroupMasks.every(m => m > 0));
     const backMasks = hasBackMasks ? new Map() : null;
@@ -7757,7 +7791,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // starting HP. Keep the order, tags, chosen faces and duplicates of
       // that path. Never extrapolate across its lethal boundary.
       const translations = !modified && !hit.natureUnion ? new Map() : null;
-      for (const [g, [hp, d, h]] of groupsOf(T, hit.def)) {
+      for (const [g, [hp, d, h]] of groups) {
         const mcKey = `${mcPrefix}|${g}`;
         const hitCached = !hit.natureUnion && cache.get(mcKey);
         if (hitCached) {
@@ -7817,6 +7851,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             outcomes.set(value, o);
             return o;
           };
+          if (support) {
+            for (const [amount, stats] of axis.byAmount[dIdx]) recordLeft(g, outcome(amount).left, stats);
+          }
           decStart.fill(-1);
           let decUsed = 0;
           const tBase = tIdx * nSC;
@@ -8002,9 +8039,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         plainRows.set(row, plain);
         return plain;
       };
-      for (const [g, [hp, d, h]] of groupsOf(T, hit.def)) {
+      for (const [g, [hp, d, h]] of groups) {
         const same = byDefenceAndHp?.get(d * HP_BITS + h);
         if (same) {
+          if (support && same.support) support.set(g, same.support);
           table.set(g, same.pairs.slice());
           rolls.set(g, same.rs.slice());
           lethal.set(g, same.fatal.slice());
@@ -8053,6 +8091,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           outcomes.set(value, os);
           return os;
         };
+        if (support) {
+          for (const [amount, stats] of axis.byAmount[hit.classInfo.dIdxOf[d]]) {
+            for (const o of outcome(amount)) recordLeft(g, o.left, stats);
+          }
+        }
         let n = 0;
         let anyFatal = false;
         for (let ai = 0; ai < hit.aVals.length; ai++) {
@@ -8156,6 +8199,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (byDefenceAndHp && !ranEvent) {
           byDefenceAndHp.set(d * HP_BITS + h, {
             pairs: table.get(g), rs: rolls.get(g), fatal: lethal.get(g), bms: backMasks?.get(g), decoded: natureOutcomesDecoded - decodedBefore,
+            support: support?.get(g),
           });
         }
       }
@@ -8170,6 +8214,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const S = hit.S;
     return {
       dim: hit.def,
+      natureAxis: support && { dep: axis.dep, attack: axis.attack, support },
       table,
       rolls,
       lethal,
@@ -9393,6 +9438,36 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return band[0] <= 1 && band[1] >= 1 ? [1, 1] : null;
   }
 
+  // Project displayed HP back to the stat Showdown read, then to the
+  // Stat Points giving that stat under each nature. A defence keeps its
+  // link to the target's max HP. A survival announcement has separate
+  // semantics and is left to the ordinary nature passes.
+  function readNatureAxis(rec, { dep, attack, support }, token) {
+    const byHp = new Map();
+    for (const [g, row] of support) {
+      const hp = Math.floor(g / (SPAN * HP_BITS));
+      const range = allowed(rec, maxHp(rec, hp), token, false);
+      if (!range) continue;
+      const key = attack ? 0 : hp;
+      if (!byHp.has(key)) byHp.set(key, new Set());
+      const stats = byHp.get(key);
+      for (const [left, values] of row) {
+        if (left >= range[0] && left <= range[1]) for (const value of values) stats.add(value);
+      }
+    }
+    const masks = dep.owner.natureSupport ||= new Map();
+    for (const nature of dep.owner.kn.natures.keys()) {
+      if (!masks.has(nature)) masks.set(nature, {});
+      const values = masks.get(nature)[dep.stat] ||= new Uint8Array(attack ? SPAN : SPAN * SPAN).fill(1);
+      const actual = Array.from({ length: SPAN }, (_, v) => dep.forNature(nature, v));
+      for (let base = 0; base < values.length; base += SPAN) {
+        const stats = byHp.get(base / SPAN);
+        for (let v = 0; v < SPAN; v++) if (!stats?.has(actual[v])) values[base + v] = 0;
+      }
+    }
+    count(`hits retaining the ${attack ? 'attacking' : 'defending'} stat by nature`);
+  }
+
   /**
    * Move every candidate of `rec` through one change. With a printed display,
    * only the HP values it could print survive, and an attacking stat survives
@@ -9899,6 +9974,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       S.dealtHits.push(S.lastDealt);
     }
     if (supported && token !== null) narrowVia(change.via, supported);
+    if (change.natureAxis && token !== null && !survived) readNatureAxis(rec, change.natureAxis, token);
     // The victim's display also says which HP the attacker could have been on,
     // and which values the extra candidates could have, when the hit depended
     // on them.
@@ -14791,6 +14867,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           ties: rec.ties,
           seen: !!rec.chain,
           needsNaturePass: !!rec.needsNaturePass,
+          ...(rec.natureSupport && { natureSupport: rec.natureSupport }),
           lent: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled])],
           partners: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled, ...rec.partners])],
         })),
