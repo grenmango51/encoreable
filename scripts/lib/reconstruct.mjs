@@ -2605,7 +2605,12 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // Each draw also records how long the log was when it was thrown: a die
   // cannot change a line written before it.
   const push = trace.push;
-  trace.push = row => push.call(trace, { ...row, at: battle.log.length });
+  trace.push = row => push.call(trace, {
+    ...row, at: battle.log.length,
+    // The effect asking for a range can reveal its choice several turns
+    // later. Its id only orders probes, never decides a die.
+    ...(row.to > row.from + 1 && !row.chance && battle.effect?.id ? { effect: battle.effect.id } : {}),
+  });
   if (!from && subs && Object.keys(subs).length) await stream.write(atLine(subs));
 
   const compare = (k, slice) => compareTurn({ segments, exact, channel, lenientFrom }, k, slice);
@@ -4635,11 +4640,45 @@ async function reconstructOnce({
   // How often each failing HP line has been backtracked from, to blame each
   // turn that moved its Pokemon's HP in its turn.
   const blamed = new Map();
+  // When an effect prints a different line, try its earlier interval
+  // draws before searching every unseen choice of this turn. An ordinary
+  // replay from the beginning must pass the line and the entire prefix.
+  const checkedEffects = new Set();
+  const retryEffect = async t => {
+    if (!openSheet || t < 2 || dieBacktracks >= maxDieBacktracks || spent[t] >= maxProbes) return false;
+    const diff = run.diffs[0];
+    if (!diff || diff.index < 0 || sameButHp(diff.expected, diff.actual)) return false;
+    const names = new Set([diff.expected, diff.actual].flatMap(l => String(l || '').split('|').slice(3)
+      .map(x => toID(x.replace(/^\[from\] /, '').replace(/^(?:move|ability|item): /, '')))));
+    for (let j = run.trace.length - 1; j >= 0; j--) {
+      const d = run.trace[j];
+      if (!d.effect || !names.has(d.effect) || d.noop || d.mark >= t || !(d.mark >= 0)) continue;
+      const key = `${t}|${diff.index}|${d.i}|${d.effect}`;
+      if (checkedEffects.has(key)) continue;
+      checkedEffects.add(key);
+      for (const value of candidates({ i: d.i, lo: d.from, hi: d.to - 1, value: d.value })) {
+        if (spent[t] >= maxProbes || Date.now() >= deadline) return false;
+        spent[t]++;
+        const probe = await playThrough({ ...common, why: 'an earlier draw of the differing effect', subs: { ...subs, [d.i]: value } });
+        if (scoreOf(probe, t)[0] <= diff.index) continue;
+        count('stops passed by an earlier draw of the differing effect');
+        if (subs[d.i] === undefined) forcedDraws++;
+        subs[d.i] = value;
+        subTurn[d.i] = d.mark;
+        dieBacktracks++;
+        run = probe;
+        remember();
+        return true;
+      }
+    }
+    return false;
+  };
   while (run.badTurn !== null) {
     if (Date.now() >= deadline) { stop = 'deadline'; common.limits.add('deadline'); break; }
     const t = run.badTurn;
 
     onProgress(`turn ${t}: settling draws - observed ${run.diffs[0]?.expected ?? '(nothing)'}`);
+    if (await retryEffect(t)) continue;
 
     let solved = false;
     // The hidden choices the turn came with: not always the first - a turn
@@ -5109,6 +5148,7 @@ async function reconstructOnce({
       }
       run = await playThrough({ ...common, why: 'after a carried choice partial', subs });
       remember();
+      if (run.badTurn === t && await retryEffect(t)) continue;
     }
 
     // A choice an earlier turn made and this one carried out - a charging
