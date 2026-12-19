@@ -25,7 +25,8 @@ export async function run({ root, dist, headful }) {
     await page.send('Page.navigate', { url: 'https://play.pokemonshowdown.com/' });
     await page.waitFor('window.app && window.encoreable', 45000);
     await declineConsent(page);
-    const source = await page.evaluate(`encoreable.openBranch({inputLog:${JSON.stringify(recording.inputLog.join('\n'))}, turn:4, source:'Team editor check', setup:true})`);
+    const source = await page.evaluate(`encoreable.openBranch({inputLog:${JSON.stringify(recording.inputLog.join('\n'))}, turn:4, source:'Team editor check', gameId:'reconstructed-check', replay:'check'})`);
+    check(await page.evaluate(`!!document.querySelector('[data-op=reload]:not(.enc-outdated)')`), 'the current engine needs no update badge');
     check(await page.evaluate(`!document.querySelector('.enc-team-dialog') && !!document.querySelector('.enc-team-toolbar')`), 'the native battle opens directly with one editor control');
     await page.evaluate(`encoreable.editTeams(${source.n})`);
     const layout = await page.evaluate(`(() => {
@@ -130,10 +131,27 @@ export async function run({ root, dist, headful }) {
     await stream.writeEnd(); await drain;
     check(!diff, 'the edited browser battle replays identically in Node');
 
-    await page.evaluate('window.__beforeTeamReload = true');
+    // Simulate updating just the extension between visits.
+    await page.evaluate(`new Promise((resolve,reject) => {
+      window.__beforeTeamReload = true;
+      const req = indexedDB.open('encoreable-analysis');
+      req.onsuccess = () => {
+        const tx = req.result.transaction('games','readwrite');
+        const games = tx.objectStore('games');
+        const get = games.get('reconstructed-check');
+        get.onsuccess = () => {
+          const saved = get.result;
+          saved.bases[saved.latest].engine = 'previous';
+          games.put(saved,saved.id);
+        };
+        tx.oncomplete = () => { req.result.close(); resolve(true); };
+        tx.onabort = () => reject(tx.error);
+      };
+    })`);
     await page.send('Page.reload');
     await page.waitFor(`!window.__beforeTeamReload && window.encoreable && encoreable.branches().some(b=>b.n===${edited.n}) && app.rooms[${JSON.stringify(edited.rooms[0])}]?.request`, 45000);
     const restored = await page.evaluate(`encoreable.exportLog(${edited.n})`);
+    check(await page.evaluate(`!!document.querySelector('[data-op=reload].enc-outdated')`), 'restoring an older analysis marks Reload');
     check(JSON.stringify(restored.inputLog) === JSON.stringify(played.inputLog), 'the edited branch survives a page reload');
     await page.evaluate(`encoreable.editTeams(${edited.n})`);
     await click(page, '.enc-team-dialog [data-id="p1:1"]');

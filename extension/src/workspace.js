@@ -117,7 +117,7 @@ export function mountTree(room, b, run) {
   control(bar,'copy','clone','Copy branch');
   if (b.game.replay) {
     const reload = control(bar,'reload','','Reload');
-    reload.classList.toggle('enc-outdated', b.game.bases[b.game.latest].engine !== b.engine);
+    reload.classList.toggle('enc-outdated', b.game.bases[b.game.latest].engine !== b.currentEngine);
   }
   control(bar,'switch','random','Switch sides',()=>room.switchViewpoint());
   const who = document.createElement('strong');

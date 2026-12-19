@@ -367,7 +367,8 @@ import { installTeamEditor } from './team-editor.js';
     await worker();
     const b = existing || [...branches.values()].find(other => other.game.id === game.id) || { n:allocate() };
     b.game = game;
-    b.engine = engine;
+    // restore() copies the saved base (including its engine) onto the room.
+    b.currentEngine = engine;
     if (!resume) {
       const match = game.lines.filter(l => l.entry === turn && l.state.generation === game.latest)
         .sort((a,c) => c.visited - a.visited)[0];
