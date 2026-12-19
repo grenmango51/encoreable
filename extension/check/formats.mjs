@@ -146,6 +146,8 @@ async function reopenBoth(chrome, page, id, turn) {
     await store.waitFor(`document.querySelector('tr[data-id="${base}-2"]') !== null`);
     await screenshot(store, 'gen9ou-recordings');
     for (const [key, hidden] of [[base, []], [base + '-2', ['p2']]]) {
+      const label = await store.evaluate(`document.querySelector('tr[data-id="${key}"] .teams')?.textContent`);
+      assert.match(label, hidden.length ? /’s team inferred$/ : /^Both teams supplied$/);
       const saved = await store.evaluate(`(async () => {
         const row = (await chrome.runtime.sendMessage({ op: 'get', id: '${key}' })).result;
         const again = await chrome.runtime.sendMessage({ op: 'put', name: '${base}', text: row.text });

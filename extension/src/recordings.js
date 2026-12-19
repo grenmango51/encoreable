@@ -53,6 +53,15 @@ async function render() {
     kind.textContent = r.reconstructed
       ? (r.complete ? 'rebuilt from a replay' : reach ? `verified to the start of turn ${reach}` : 'no verified opening')
       : 'recorded';
+    const players = cell(r.players.filter(Boolean).join(' vs. '));
+    if (r.reconstructed && r.inferred) {
+      const label = document.createElement('span');
+      label.className = 'teams';
+      const side = r.inferred[0];
+      label.textContent = !side ? 'Both teams supplied' : r.inferred.length === 2 ? 'Both teams inferred'
+        : `${r.players[side === 'p1' ? 0 : 1] || side}’s team inferred`;
+      players.append(label);
+    }
 
     const turn = document.createElement('input');
     turn.type = 'number';
@@ -91,7 +100,7 @@ async function render() {
     }
     tr.append(
       cell(r.name, 'name'),
-      cell(r.players.filter(Boolean).join(' vs. ')),
+      players,
       cell(r.turns == null ? '-' : String(r.turns), 'num'),
       cell(kind),
       cell(new Date(r.savedAt).toLocaleString()),

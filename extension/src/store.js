@@ -51,6 +51,8 @@ export function describe(text) {
     format: formatid,
     winner: data.winner || null,
     reconstructed: !!data.reconstructed,
+    inferred: Array.isArray(data.inference?.inferred) ? data.inference.inferred.filter(s => s === 'p1' || s === 'p2')
+      : data.teamEvidence && !data.inference ? [] : null,
     complete: data.complete ?? null,
     verifiedThroughTurn: data.verifiedThroughTurn ?? null,
     verifiedOpening: data.verifiedOpening ?? null,
