@@ -1657,7 +1657,23 @@ export function restrictKnowledge(kn, stat, value) {
  * knowledge allows - or null when none survives there.
  */
 export function spreadAt(kn, stat, value, prev) {
-  return closestSpread(restrictKnowledge(kn, stat, value), { ...prev, [stat]: value });
+  const wanted = { ...prev, [stat]: value };
+  // When the budget overflows by n, at least n points must move. Both
+  // attacks cost less per point than any other stat (statWeights). If
+  // only one can give points back and that alone works, the optimum is
+  // unique, even with holes and ties. Nature selection has its own costs.
+  if (!kn.natures && legalSpread(prev)) {
+    const excess = STAT_IDS.reduce((sum, s) => sum + wanted[s], 0) - BUDGET;
+    if (excess > 0) {
+      const donors = ['atk', 'spa'].filter(s => s !== stat && wanted[s] > 0);
+      if (donors.length === 1 && wanted[donors[0]] >= excess) {
+        const donor = donors[0];
+        const candidate = { ...wanted, [donor]: wanted[donor] - excess };
+        if (containsSpread(kn, candidate)) return fullEvs(candidate);
+      }
+    }
+  }
+  return closestSpread(restrictKnowledge(kn, stat, value), wanted);
 }
 
 const OFFENSIVE = ['atk', 'spa', 'spe'];

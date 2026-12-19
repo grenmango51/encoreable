@@ -53,8 +53,9 @@ function analyse(method, args) {
 }
 
 if (isMainThread) {
-  const api = self.name === ANALYSIS ? { conditionReplay: methods.conditionReplay, rebuildEdit } : {
+  const api = self.name === ANALYSIS ? { reconstructReplay: methods.reconstructReplay, conditionReplay: methods.conditionReplay, rebuildEdit } : {
     ...methods,
+    reconstructReplay: (...args) => analyse('reconstructReplay', args),
     conditionReplay: (...args) => analyse('conditionReplay', args),
     editTeams: (key, teams, token, options) => methods.editTeams(key, teams, token, options,
       search => analyse('rebuildEdit', [search])),

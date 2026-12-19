@@ -203,7 +203,20 @@ export async function run({ root, dist, headful, screenshotDir }) {
     const ask = (pin, inference = rec.inference, options = {}) => page.evaluate(
       `encoreable.call('conditionReplay', ${JSON.stringify(inference)}, ${JSON.stringify(pin)}, ${JSON.stringify({ threads: 1, ...options })})`,
     );
-    const conditional = await ask(pin);
+    // Queue the pin first. A blocked battle worker would finish that
+    // search before servicing even a read of its RNG controls.
+    const { conditional, order } = await page.evaluate(`(async () => {
+      const b = await encoreable.call('branch', ${JSON.stringify(rec.inputLog)}, 3);
+      const order = [];
+      const pending = encoreable.call('conditionReplay', ${JSON.stringify(rec.inference)}, ${JSON.stringify(pin)}, { threads: 1 })
+        .then(result => { order.push('pin'); return result; });
+      const state = await encoreable.call('rngCommand', b.key, 'state', ['p1', 'p2']);
+      if (state.turn === 3) order.push('rng');
+      await encoreable.call('close', b.key);
+      return { conditional: await pending, order };
+    })()`);
+    assert.deepEqual(order, ['rng', 'pin']);
+    console.log('  [PASS] the active battle services RNG controls while a pin is being checked');
     assert.equal(conditional.status, 'witnessed');
     assert.deepEqual(conditional.pokemon.map(({ id, knowledge }) => ({ id, knowledge })), expected);
     const pelipper = conditional.pokemon.find(p => p.id === 'p2:3').ranges.spe;

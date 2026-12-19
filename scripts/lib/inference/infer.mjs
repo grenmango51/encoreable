@@ -5995,7 +5995,9 @@ async function inferOnce({
         built = await rebuildAt(level);
       }
     } else {
-      built = await rebuildAt(level);
+      // Older recordings saved the winning guesses without their dice.
+      // Give that known play the second search budget to recover them.
+      built = await rebuildAt(prior && rounds === 1 && !options.pinDice ? 1 : level);
     }
     afterFallback = false;
     const diff = built.report.diffs[0];

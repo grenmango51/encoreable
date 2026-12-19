@@ -84,12 +84,9 @@ class Session {
         player.isWait = line.includes(`Can't undo`) ? 'cantUndo' : false;
         player.choice = '';
       } else if (line.startsWith('|request|')) {
-        this.rqid++;
-        const request = JSON.parse(line.slice(9));
-        request.rqid = this.rqid;
-        const json = JSON.stringify(request);
-        this.players[side] = { rqid: this.rqid, request: json, isWait: request.wait ? 'cantUndo' : false, choice: '' };
-        this.frames?.[side].push(`|request|${json}`);
+        const rqid = ++this.rqid;
+        if (this.pendingRequests) this.pendingRequests[side] = { line, rqid };
+        else this.receiveRequest(side, line, rqid);
         return;
       }
       this.frames?.[side].push(line);
@@ -99,6 +96,14 @@ class Session {
       this.crash = lines.slice(1).join('\n');
       for (const side of SIDES) this.frames?.[side].push('|error|The battle crashed. Nothing after this point is the simulator\'s.');
     }
+  }
+
+  receiveRequest(side, line, rqid) {
+    const request = JSON.parse(line.slice(9));
+    request.rqid = rqid;
+    const json = JSON.stringify(request);
+    this.players[side] = { rqid, request: json, isWait: request.wait ? 'cantUndo' : false, choice: '' };
+    this.frames?.[side].push(`|request|${json}`);
   }
 
   /** Writes to the stream and returns the new lines each side sees. */
@@ -526,6 +531,19 @@ export function combineSet(game, others) {
 const panels = new Map();
 let nextPanel = 0;
 
+// The editor and sliders ask for the same projection in separate worker
+// messages. Keep one immutable reading per slot until this session closes.
+function panelData(current, p) {
+  const cache = current.projections ||= new Map();
+  const packed = JSON.stringify(p.knowledge);
+  const old = cache.get(p.id);
+  if (old?.packed === packed) return old;
+  const kn = unpackKnowledge(p.knowledge);
+  const data = { packed, kn, all: valuesOfKnowledge(kn) };
+  cache.set(p.id, data);
+  return data;
+}
+
 /**
  * What the Stat Point sliders of a branch show, for every Pokemon of both
  * teams in team order: its stats at each Stat Point for each forme it can
@@ -539,7 +557,8 @@ let nextPanel = 0;
  *                   when both teams were known
  */
 export function spreadPanel(key, inference) {
-  const battle = session(key).battle;
+  const current = session(key);
+  const battle = current.battle;
   const handle = ++nextPanel;
   const byId = new Map((inference?.pokemon || []).map(p => [p.id, p]));
   const inferredSides = new Set(inference?.inferred || []);
@@ -559,8 +578,7 @@ export function spreadPanel(key, inference) {
       const entry = { id, side: `p${s + 1}`, name: set.name || species.name, species: species.name, nature: nature.name, stats, used };
       const p = byId.get(id);
       if (p?.knowledge) {
-        const kn = unpackKnowledge(p.knowledge);
-        const all = valuesOfKnowledge(kn);
+        const { kn, all } = panelData(current, p);
         const values = Object.fromEntries(Object.entries(all.values)
           .map(([s, mask]) => [s, [...mask.keys()].filter(v => mask[v])]));
         panels.set(`${handle}|${id}`, { kn, values });
@@ -625,13 +643,13 @@ function teamText(team) {
  * Old inferred recordings did not keep which non-stat fields were assumed;
  * those fields are unknown here, rather than presenting a stand-in as a fact.
  */
-function evidenceText(teams, inference, read = null) {
+function evidenceText(current, teams, inference, read = null) {
   const named = (table, value) => value ? Dex[table].get(value).name || value : value;
   return teams.map((team, side) => team.map((set, i) => {
     const p = inference?.pokemon?.find(p => p.id === `p${side + 1}:${i}`);
     const inferred = inference?.inferred?.includes(`p${side + 1}`);
     const known = read?.[side]?.[i];
-    const ranges = p?.knowledge ? rangesOfValues(valuesOfKnowledge(unpackKnowledge(p.knowledge)).values) : null;
+    const ranges = p?.knowledge ? rangesOfValues(panelData(current, p).all.values) : null;
     const name = set.name && set.name !== set.species ? `${set.name} (${set.species})` : set.species;
     const stat = (s) => {
       const r = ranges?.[s];
@@ -658,7 +676,7 @@ export function teamEditor(key, inference = null, evidence = null, read = null) 
     turn: s.battle.turn, players: s.battle.sides.map(side => side.name), formatid: s.battle.format.id,
     token: s.battle.inputLog.join('\n'), teams: teams.map(teamText),
     ...(inference?.source ? { sets: teams.map(team => team.map(set => teamText([set]))) } : {}),
-    evidence: evidence || evidenceText(teams, inference, read),
+    evidence: evidence || evidenceText(s, teams, inference, read),
   };
 }
 
@@ -744,10 +762,13 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
   }
 
   const started = Date.now();
+  const originals = new Map(inference.pokemon.map(p => [p.id, p]));
+  const dex = Dex.forFormat(formatid);
   const pinStart = text === undefined && maxProbes > 0 && inference.complete && !inference.combined &&
-    sets.flat().every(m => m.nature && !m.boxes && !couldDisguise(Dex.forFormat(formatid), m)) &&
-    inference.pokemon.every(p => p.knowledge && legalSpread(p.used))
-    ? new Map(inference.pokemon.map(p => [p.id, p])) : null;
+    sets.every((team, s) => team.every((m, i) => {
+      const p = originals.get(`p${s + 1}:${i}`);
+      return m.nature && !m.boxes && !couldDisguise(dex, m) && (source.known[s] || (p?.knowledge && legalSpread(p.used)));
+    })) ? originals : null;
   const result = await inferSpreads({
     ...source, sets, pinStart, pin: { id, evs }, threads, maxProbes, deadline: started + INFER_MS,
   });
@@ -758,7 +779,6 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
     return { status: 'unverified', message: `No replay witness found. The search stopped at ${result.stop}.` };
   }
   if (!sameSpread(result.picks[s][i], evs)) throw new Error('The replay witness did not keep the pinned spread.');
-  const originals = new Map(inference.pokemon.map(p => [p.id, p]));
   const pokemon = result.pokemon.filter(p => p.id !== id).map(p => {
     const kn = result.knowledge.get(p.id);
     const original = originals.get(p.id)?.knowledge;
@@ -781,11 +801,11 @@ const historyLines = log => battleLines(log).filter(l => !l.startsWith('|showtea
 // used for inference which rolls fit the new stats, holding all other sets
 // fixed. Keep the simulator cache only while editing this exact branch.
 let lastEdit;
-async function repairRolls({ token, edited, observed, packedTeams, formatid }) {
+async function repairRolls({ token, edited, observed, packedTeams, originalTeams, formatid }) {
   const dex = Dex.forFormat(formatid);
   const knowledge = new Map();
-  const old = unpackTeams(inputLogLines(token).filter(l => /^>player p[12] /.test(l))
-    .map(l => JSON.parse(l.slice(11)).team));
+  // Use the simulator's normalized names, including formes.
+  const old = unpackTeams(originalTeams);
   for (const [s, team] of unpackTeams(packedTeams).entries()) {
     for (const [i, set] of team.entries()) {
       const original = old[s][i];
@@ -808,28 +828,57 @@ async function repairRolls({ token, edited, observed, packedTeams, formatid }) {
   if (!pass.rolls?.size) return null;
   const lines = inputLogLines(edited);
   lines.splice(lines.findIndex(l => l.startsWith('>player ')), 0, rng.atLine(Object.fromEntries(pass.rolls)));
-  // Rolls are suggestions. Verify the whole history with the edited teams
-  // before accepting them, including orders and any other effects.
-  const probe = new Session();
-  try {
-    for (const line of lines) await probe.stream.write(line);
-    if (!probe.invalid && !probe.crash && !firstDivergence(historyLines(observed),
-        historyLines(extractChannelMessages(probe.log.join('\n'), [0])[0]))) {
-      return { inputLog: lines, report: { complete: true } };
-    }
-  } finally {
-    probe.stream.destroy();
-  }
-  return null;
+  return { proposal: lines };
 }
 
 export async function rebuildEdit(options) {
-  if (options.maxProbes > 0) {
+  if (options.edited && options.maxProbes > 0) {
     const repaired = await repairRolls(options);
     if (repaired) return repaired;
   }
   const { inputLog, report } = await reconstruct(options);
   return { inputLog, report };
+}
+
+// A proposed dice repair gets exactly the same history check as the
+// original dice. Only a verified session can become a playable branch.
+async function tryEdit(inputLog, battle, target, checkCurrent) {
+  const probe = new Session();
+  // Count every request, but only the last for each player will be sent.
+  // Any rejected choice goes back through the ordinary branch checks.
+  probe.pendingRequests = {};
+  let retained = false;
+  try {
+    const lines = inputLogLines(inputLog);
+    let at = 0;
+    for (const line of lines) {
+      await probe.stream.write(line);
+      at++;
+      if (probe.battle?.turn >= battle.turn) break;
+    }
+    const matches = !probe.crash && probe.battle?.turn === battle.turn &&
+      !firstDivergence(target, historyLines(extractChannelMessages(probe.log.join('\n'), [0])[0]));
+    if (!matches) return null;
+    // This is already a live branch at the cut. Replay again only when
+    // truncation would rewrite the prefix or has errors to diagnose.
+    const first = lines.findIndex(l => /^>p[1-4] /.test(l));
+    if (!probe.invalid && first >= 0 && !probe.battle.ended &&
+        probe.battle.sides.every(side => side.requestState === 'move' && !side.isChoiceDone()) &&
+        !lines.some(l => /^>p[1-4] .*\bdefault\b/.test(l)) &&
+        trimPins(lines.slice(0, at), rng.snapshot(probe.battle).draws).join('\n') === lines.slice(0, at).join('\n')) {
+      for (const [side, { line, rqid }] of Object.entries(probe.pendingRequests)) probe.receiveRequest(side, line, rqid);
+      probe.pendingRequests = null;
+      const seed = freshSeed();
+      await probe.stream.write(`>reseed ${seed}`);
+      checkCurrent();
+      const opened = register(probe);
+      retained = true;
+      return { ...opened, from: { turn: battle.turn, seed, kept: at - first } };
+    }
+  } finally {
+    if (!retained) probe.stream.destroy();
+  }
+  return branch(inputLog, battle.turn);
 }
 
 /**
@@ -848,8 +897,17 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
   }
   if (!Array.isArray(texts) || texts.length !== 2) throw new Error('Both teams are required.');
   const original = battle.sides.map(side => side.team);
-  const packedTeams = texts.map((text, i) => editedTeam(text, original[i], battle.format.id, `p${i + 1}`));
-  const changed = packedTeams.some((packed, i) => teamText(Teams.unpack(packed)) !== teamText(original[i]));
+  // A slider usually changes only one side. Remember one validated
+  // export per side, scoped to this exact branch and turn.
+  if (s.editCache?.token !== token) s.editCache = { token, teams: [], original: original.map(teamText) };
+  const cache = s.editCache;
+  const packedTeams = texts.map((text, i) => {
+    if (cache.teams[i]?.text === text && typeof text === 'string') return cache.teams[i].packed;
+    const packed = editedTeam(text, original[i], battle.format.id, `p${i + 1}`);
+    cache.teams[i] = { text, packed, changed: teamText(Teams.unpack(packed)) !== cache.original[i] };
+    return packed;
+  });
+  const changed = cache.teams.some(team => team.changed);
   const edited = inputLogLines(token).map(line => {
     const m = /^>player (p[12]) (\{.*\})$/.exec(line);
     if (!m) return line;
@@ -862,57 +920,35 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
   const checkCurrent = () => {
     if (!unchanged() || !ready()) throw new Error('The battle advanced while rebuilding. Reopen the editor before applying edits.');
   };
-  const probe = new Session();
-  let matches = false;
-  let retained = false;
-  try {
-    const lines = inputLogLines(edited);
-    let at = 0;
-    for (const line of lines) {
-      await probe.stream.write(line);
-      at++;
-      if (probe.battle?.turn >= battle.turn) break;
-    }
-    matches = !probe.crash && probe.battle?.turn === battle.turn &&
-      !firstDivergence(target, historyLines(extractChannelMessages(probe.log.join('\n'), [0])[0]));
-    // This is already a live branch at the cut. Replay again only when
-    // truncation would rewrite the prefix or has errors to diagnose.
-    const first = lines.findIndex(l => /^>p[1-4] /.test(l));
-    if (matches && !probe.invalid && first >= 0 && !probe.battle.ended &&
-        probe.battle.sides.every(side => side.requestState === 'move' && !side.isChoiceDone()) &&
-        !lines.some(l => /^>p[1-4] .*\bdefault\b/.test(l)) &&
-        trimPins(lines.slice(0, at), rng.snapshot(probe.battle).draws).join('\n') === lines.slice(0, at).join('\n')) {
-      const seed = freshSeed();
-      await probe.stream.write(`>reseed ${seed}`);
-      checkCurrent();
-      const opened = register(probe);
-      retained = true;
-      return { ok: true, changed, opened: { ...opened, from: { turn: battle.turn, seed, kept: at - first } } };
-    }
-  } finally {
-    if (!retained) probe.stream.destroy();
-  }
-  let inputLog = edited;
-  if (!matches) {
+  let opened = await tryEdit(edited, battle, target, checkCurrent);
+  if (!opened) {
     if (battle.turn < 2) return { ok: false, message: 'The edited teams did not reproduce team preview and the opening position. The original branch is unchanged.' };
-    const built = await search({
-      token, edited, formatid: battle.format.id, packedTeams, playerNames: battle.sides.map(side => side.name),
+    const options = {
+      formatid: battle.format.id, packedTeams, playerNames: battle.sides.map(side => side.name),
       observed, channel: 0, threads, maxProbes,
-    });
-    checkCurrent();
-    if (!built.report.complete) return {
-      ok: false, message: `Could not verify the edited teams through turn ${battle.turn - 1} (search stopped: ${built.report.stop}). ` +
-        'This does not rule out the teams. The original branch is unchanged.',
     };
-    inputLog = built.inputLog;
-  }
-  checkCurrent();
-  const result = await branch(inputLog, battle.turn);
-  if (!unchanged() || !ready()) {
-    await close(result.key);
+    let built = await search({ ...options, token, edited, originalTeams: original.map(team => Teams.pack(team)) });
     checkCurrent();
+    if (built.proposal) {
+      opened = await tryEdit(built.proposal, battle, target, checkCurrent);
+      if (!opened) {
+        built = await search(options);
+        checkCurrent();
+      }
+    }
+    if (!opened) {
+      if (!built.report.complete) return {
+        ok: false, message: `Could not verify the edited teams through turn ${battle.turn - 1} (search stopped: ${built.report.stop}). ` +
+          'This does not rule out the teams. The original branch is unchanged.',
+      };
+      opened = await branch(built.inputLog, battle.turn);
+    }
   }
-  return { ok: true, changed, opened: result };
+  if (!unchanged() || !ready()) {
+    await close(opened.key);
+    throw new Error('The battle advanced while rebuilding. Reopen the editor before applying edits.');
+  }
+  return { ok: true, changed, opened };
 }
 
 export const methods = {

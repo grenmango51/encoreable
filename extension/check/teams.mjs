@@ -63,9 +63,14 @@ export async function run({ root, dist, headful }) {
       if(ballAgain?.ok) await encoreable.call('close',ballAgain.opened.key);
       const bad=m.teams.slice(); bad[0]=bad[0].replace('- Dragon Claw','- Dragon Tail');
       const failed=await encoreable.call('editTeams',1,bad,m.token,{threads:1,maxProbes:1});
-      return {guard:results.every(Boolean),same:same.ok&&!same.changed,whitespace:whitespace.every(Boolean),ball,failed:!failed.ok&&failed.message.includes('does not rule out'),original:(await encoreable.exportLog(${source.n})).inputLog};
+      const other=await encoreable.call('open',m.token);
+      const pending=encoreable.call('editTeams',other.key,bad,other.inputLog,{threads:1,maxProbes:1})
+        .then(()=>false,err=>err.message.includes('battle advanced'));
+      await encoreable.call('close',other.key);
+      return {stale:await pending,guard:results.every(Boolean),same:same.ok&&!same.changed,whitespace:whitespace.every(Boolean),ball,failed:!failed.ok&&failed.message.includes('does not rule out'),original:(await encoreable.exportLog(${source.n})).inputLog};
     })()`);
     check(guard.guard, 'range syntax, unknown choices, illegal Stat Points and IVs cannot silently enter the simulator');
+    check(guard.stale, 'closing the source during a dice search discards its result');
     check(guard.same, 'applying unchanged teams retains their inference');
     check(guard.whitespace, 'extra spaces, tabs and a missing space after the stat colon preserve every value');
     check(guard.ball, 'Poké Ball metadata survives exporting, editing and applying the editor’s own exports');

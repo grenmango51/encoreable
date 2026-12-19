@@ -17,7 +17,7 @@ import { combineGames, inferSpreads, inferenceRecord } from './lib/inference/inf
 import { applyJoints, applyStar, applyStarProofs, indexJoints, projectSharedAttacks, projectTeamConsistency } from './lib/inference/joints.mjs';
 import {
   BUDGET, FLAT, KEYED, KEYS, KEY_DEF, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, closestSpread, containsSpread, freshKnowledge, intersectKnowledge,
-  STAT_IDS, keyOf, newTie, packKnowledge, pinKnowledge, restrictKnowledge, spreadReachable, spreadsLeft, tieHas, tighten, typicalSpread, unpackKnowledge, valuesOfKnowledge,
+  STAT_IDS, keyOf, newTie, packKnowledge, pinKnowledge, restrictKnowledge, spreadAt, spreadReachable, spreadsLeft, tieHas, tighten, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
@@ -60,6 +60,10 @@ function checkReach(kn, spread) {
 }
 for (const spent of [false, true]) {
   const kn = freshKnowledge({}, false, spent);
+  const old = { hp: 32, atk: 32, def: 2, spa: 0, spd: 0, spe: 0 };
+  for (const stat of ['spe', 'spa', 'def']) {
+    assert.deepEqual(spreadAt(kn, stat, 24, old), closestSpread(restrictKnowledge(kn, stat, 24), { ...old, [stat]: 24 }));
+  }
   for (let k = 0; k < KEYS; k++) if (k % 7) kn.keys[k] = 0;
   for (const stat of FLAT) for (let v = 0; v < SPAN; v++) if (v % 3 === 1) kn.dom[stat][v] = 0;
   const stats = { hp: 80, atk: 90, def: 75, spa: 85, spd: 80, spe: 100 };
