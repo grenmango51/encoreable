@@ -38,7 +38,7 @@ import {
   restoreMove, sameButHp, saveLog, snapItems as snapItemsAsTaken, setsIllusion, splitTurns, withDice,
 } from '../reconstruct.mjs';
 import {
-  FLAT, KEYS, KEY_DIM, KEY_HP, SPAN, STAT_IDS, aliveOf, fullEvs, maskKeys, newTie, orderSpeeds, packBits, pairName, rangesOfValues, spreadCount,
+  FLAT, KEYS, KEY_DIM, KEY_HP, SPAN, STAT_IDS, aliveOf, containsSpread, fullEvs, maskKeys, newTie, orderSpeeds, packBits, pairName, rangesOfValues, spreadCount,
   supported, tieHas, tieWords, valuesOf,
 } from './knowledge.mjs';
 import { attachSpeed } from './speed.mjs';
@@ -597,6 +597,22 @@ function isSubsetKnowledge(sub, base) {
     if (kn.known) continue;
     const sk = kn.keys;
     const bk = b.keys;
+    // pinKnowledge replaces a spread's ties by its single HP/defence
+    // key and three singleton domains. Missing tables don't widen that
+    // point. Test the point against every original constraint instead.
+    if (Object.keys(b.ties).length && !Object.keys(kn.ties || {}).length) {
+      const k = sk.indexOf(1);
+      if (k < 0 || sk.includes(1, k + 1)) return false;
+      const point = { hp: KEY_HP[k], def: KEY_DIM.def[k], spd: KEY_DIM.spd[k] };
+      for (const x of FLAT) {
+        const v = kn.dom[x].indexOf(1);
+        if (v < 0 || kn.dom[x].includes(1, v + 1)) return false;
+        point[x] = v;
+      }
+      if (!containsSpread(b, point)) return false;
+      count('trace pins checked against earlier ties');
+      continue;
+    }
     for (let k = 0; k < KEYS; k++) if (sk[k] && !bk[k]) return false;
     for (let xi = 0; xi < FLAT.length; xi++) {
       const sd = kn.dom[FLAT[xi]];
@@ -4526,6 +4542,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const traceSteps = [];
   const baseKnowledge = traceable ? new Map([...knowledge].map(([id, kn]) => [id, {
     known: !!kn.known,
+    spent: kn.spent,
     keys: kn.known ? null : kn.keys.slice(),
     dom: kn.known ? null : { atk: kn.dom.atk.slice(), spa: kn.dom.spa.slice(), spe: kn.dom.spe.slice() },
     ties: kn.known ? {} : Object.fromEntries(Object.entries(kn.ties || {}).map(([x, t]) => [x, t.slice()])),
