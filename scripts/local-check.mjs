@@ -6,7 +6,7 @@ import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import {
-  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkCorpusChoiceProofs, checkOracleCheckpointKey, checkOracleChoiceOrder, checkOracleDecisionOrder, checkOracleNodeLimit,
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkClosedItemPairs, checkCorpusChoiceProofs, checkOracleCheckpointKey, checkOracleChoiceOrder, checkOracleDecisionOrder, checkOracleNodeLimit,
   checkOracleLateLoadRejection, checkOracleReferenceText, checkOracleRestore,
   replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
@@ -2042,6 +2042,8 @@ await checkDisguisedLeadSwitchOrder(format.id);
 await checkClosedStage2(championsDex, format.id);
 await checkFront3EvidenceHooks(championsDex, format.id);
 await checkClosedUsage(championsDex);
+checkClosedItemPairs();
+console.log('PASS: the closed oracle checks item swaps as whole teams and leaves revealed items fixed.');
 checkCorpusChoiceProofs();
 console.log('PASS: the real-game closed fixtures prove their choices from both screens.');
 checkOracleCheckpointKey();
