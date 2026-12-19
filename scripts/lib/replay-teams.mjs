@@ -98,7 +98,9 @@ export function teamInLogOrder(formatid, packed, seen, side) {
     const [set] = left.splice(at, 1);
     return { ...set, name: mon.name, shiny: mon.shiny, gender: mon.gender || set.gender };
   });
-  return Teams.pack([...ordered, ...left]);
+  // Event and transfer restrictions can also concern gender or shininess.
+  // Validate the team that will actually be handed to the simulator.
+  return Teams.pack(checkedTeam(formatid, [...ordered, ...left], side));
 }
 
 // No team preview: the starting roster size is public but some Pokémon

@@ -10,7 +10,7 @@ import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
 import { acceptsEVs, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
-import { alignedTeam, crossCheckLog, loadSource, setsFromLog, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { alignedTeam, crossCheckLog, formatFromTier, loadSource, setsFromLog, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
 import { reconstruct, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
@@ -264,6 +264,11 @@ assert.equal(oldBattle.turn, 1);
 oldBattle.makeChoices('move 1', 'move 1');
 const publicAdv = extractChannelMessages(oldBattle.log.join('\n'), [0])[0];
 oldBattle.destroy();
+assert.equal(formatFromTier(publicAdv), adv);
+const custom = new Battle({ formatid: adv + '@@@+Sand Veil', seed: '1,2,3,4',
+  p1: { name: 'A', team: advTeams[0] }, p2: { name: 'B', team: advTeams[1] } });
+assert.throws(() => formatFromTier(custom.log), /without custom rules/);
+custom.destroy();
 assert(publicAdv.some(line => line.includes('|Hidden Power|')));
 assert.deepEqual(crossCheckLog(publicAdv, 'p1', adv, advTeams[0]), []);
 assert.deepEqual(teamsForSides(publicAdv, [...advTeams].reverse()), advTeams);
@@ -324,6 +329,7 @@ async function checkReplay(example) {
       sets[channel - 1] = truth[channel - 1];
       const inputs = { ...options, observed, sets, known, channel };
       const result = await inferSpreads(inputs);
+      assert(result.complete, `${id} as p${channel}: ${JSON.stringify(result.built.report.diffs)}`);
       const saved = inferenceRecord(result, [sides[2 - channel]], null, inputs);
       for (const p of result.pokemon) {
         if (p.known) continue;
@@ -341,7 +347,7 @@ async function checkReplay(example) {
         }
       }
       assert(!result.warnings?.some(w => String(w).includes('witness')), JSON.stringify(result.warnings));
-      console.log(`PASS: ${id} as p${channel}, planted sets retained (${result.complete ? 'full' : 'partial'} replay).`);
+      console.log(`PASS: ${id} as p${channel}, full replay and planted sets retained.`);
     }
   } finally { replay.destroy(); await drain; }
 }
@@ -350,8 +356,18 @@ assert.deepEqual(new Set(examples.map(({ id }) => replayFormatId(id))), new Set(
 const chosen = examples.filter(e => !selection || replayFormatId(e.id) === selection);
 assert(chosen.length, 'no example matched the selected format');
 for (const example of chosen) await checkReplay(example);
-// Champions National Dex permits a smaller roster on either side. Both
-// leads Mega Evolve, and the five hits include a critical hit.
-if (!selection || selection === national.format.id) {
-  await checkReplay({ id: 'gen9championsnationaldex-2731521587', turn: 2, active: 1, brought: [1, 6] });
+// Rare requests and team shapes from the public ladder. Keep these out
+// of the regular UI pass, which opens one pair of rooms per format.
+for (const example of [
+  // Unequal rosters, two Mega Evolutions and a critical hit in a five-hit move.
+  { id: 'gen9championsnationaldex-2731521587', turn: 2, active: 1, brought: [1, 6] },
+  // A signature Z-Move.
+  { id: 'gen9nationaldex-2731579924', turn: 8, active: 1, brought: 6 },
+  // Mixed levels and an incomplete roster, then both second slots Terastallizing.
+  { id: 'gen9doublesou-2731575009', turn: 2, active: 2, brought: [6, 5] },
+  { id: 'gen9doublesou-2731585444', turn: 3, active: 2, brought: 6 },
+  // No preview and a move whose typed variant is hidden.
+  { id: 'gen3ou-2731543135', turn: 4, active: 1, brought: 6 },
+]) {
+  if (!selection || selection === replayFormatId(example.id)) await checkReplay(example);
 }

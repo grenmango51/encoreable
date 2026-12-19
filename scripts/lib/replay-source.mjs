@@ -49,11 +49,19 @@ function logFromReplayHtml(html) {
 }
 
 /** `|tier|[Gen 9 Champions] VGC 2026 Reg M-B (Bo3)` -> `gen9championsvgc2026regmb` */
-function formatFromTier(lines) {
+export function formatFromTier(lines) {
   const tier = lines.find(l => l.startsWith('|tier|'));
   if (!tier) throw new Error('replay has no |tier| line, so the format is unknown');
   const name = tier.slice('|tier|'.length).replace(/\s*\(Bo\d+\)\s*$/, '');
-  return toID(name);
+  const formatid = toID(name);
+  // Showdown keeps the ladder's tier label even when a tournament
+  // changes its bans or clauses. Never run those teams under the base
+  // rules and never execute format instructions taken from a saved page.
+  if (expandedFormat(formatid) && lines.some(line =>
+    /^\|raw\|<div class="infobox"><details[^>]*><summary><strong>\d+ custom rules?:<\/strong>/.test(line))) {
+    throw new Error(`This battle changed the rules of ${name}. Only the standard format is supported. Choose a replay without custom rules.`);
+  }
+  return formatid;
 }
 
 /** The `|player|pN|name|...` names, in slot order. */

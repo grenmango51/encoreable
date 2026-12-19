@@ -20,7 +20,8 @@ December balance patch changed, which no Showdown mod keeps. Replay analysis als
 (`gen9championsdoublesou`), Champions National Dex (`gen9championsnationaldex`),
 Scarlet/Violet OU (`gen9ou`), Gen 9 National Dex (`gen9nationaldex`),
 Gen 9 Doubles OU (`gen9doublesou`) and Gen 3 OU (`gen3ou`).
-The replay entry points and the order of starting guesses are in
+The additional formats use their standard ladders. A custom rules announcement
+stops the reader before it applies the standard validator. The replay entry points and the order of starting guesses are in
 `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
 Random battles and Gen 9 VGC are out of scope.
