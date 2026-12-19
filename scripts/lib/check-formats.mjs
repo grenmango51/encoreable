@@ -246,6 +246,33 @@ assert(!unknownHit.events.some(e => e.damage));
 assert.equal(unknownHit.pokemon[0].stats.spa.min, 0);
 console.log('PASS: damage projects a stored stat back to EVs and IVs and leaves unresolved equipment open.');
 
+// On a public channel both investments are hidden. The hit reveals the
+// two items, and excludes some EV/IV pairs under specific natures even
+// when the marginal EV bounds alone still span the entire range.
+const doubleBlind = [
+  { ...runner, nature: 'Modest', item: 'Life Orb', moves: ['Shadow Ball'], teraType: undefined },
+  { species: 'Rotom-Wash', ability: 'Levitate', nature: 'Hasty', evs: { hp: 4, spa: 252, spe: 252 },
+    moves: ['Nasty Plot'], item: 'Leftovers' },
+].map((set, i) => checkedTeam(sv, [{ ...set, level: 15 }], sides[i]));
+const jointBattle = new Battle({ formatid: sv, seed: '1,2,3,4',
+  p1: { name: 'A', team: Teams.pack(doubleBlind[0]) }, p2: { name: 'B', team: Teams.pack(doubleBlind[1]) } });
+jointBattle.makeChoices('team 1', 'team 1');
+jointBattle.makeChoices('move 1', 'move 1');
+const publicJoint = extractChannelMessages(jointBattle.log.join('\n'), [0])[0];
+jointBattle.destroy();
+const jointSets = sides.map(side => setsFromLog(publicJoint, side, sv, { standIn: true }).sets);
+const projected = await inferSpreads({ formatid: sv, observed: publicJoint, playerNames: ['A', 'B'], channel: 0,
+  sets: jointSets, known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 24 });
+assert(projected.complete);
+assert(projected.events.some(e => e.damage && e.cuts.length === 2));
+for (const [i, p] of projected.pokemon.entries()) {
+  const set = doubleBlind[i][0];
+  assert(p.contains(set.evs, set.nature, set.ivs));
+  const groups = projected.knowledge.get(p.id).conditional[i ? 'spd' : 'spa'];
+  assert(groups.some(g => g.pairs.some(mask => mask !== 0xffffffff)));
+}
+console.log('PASS: both hidden investments survive the public hit, including their IVs and natures.');
+
 // Two slots offer the same public Z-Move. Only the second produces this
 // damage. The status request names the base move, the attack does not.
 const nd = 'gen9nationaldex';

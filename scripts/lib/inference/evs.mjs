@@ -222,26 +222,35 @@ function readHP({ view, recs, byIdent, hpLine, events }, spaceOf, displaysFor) {
   }
 }
 
-// A direct nonlethal hit that read one unknown stored stat. Pair the
-// simulator's damage rows with every loss the two HP displays can mean.
-// The event reader rejects modified damage, uncertain equipment, a second
-// stat, HP-dependent calculations and incomplete rows before any projection.
+// For a direct nonlethal hit, ask Showdown about the full product of
+// stored stat values. Pair every row with every loss the two HP displays
+// can mean. A cap or a refused row discards the entire projection.
 function damageReader(context, spaceOf, displaysFor) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
-  let remaining = 5000;
-  return (hit, rec, stat, ask) => {
+  let remaining = 36_000;
+  return (hit, inputs, ask) => {
     const target = byPokemon.get(hit.target);
-    if (tainted() || !unchanged(rec) || !unchanged(target) || rec.unmapped.has(stat) || rec.deps[stat]) return;
-    if (rec.pokemon.storedStats[stat] !== battle.statModify(rec.startSpecies.baseStats, rec.pokemon.set, stat)) return;
-    const space = spaceOf(rec, stat);
-    if (remaining < space.values.length) return;
-    remaining -= space.values.length;
+    if (tainted() || !unchanged(target)) return;
+    const axes = [];
+    let size = 1;
+    for (const { rec, stat } of inputs) {
+      if (!unchanged(rec) || rec.unmapped.has(stat) || rec.deps[stat]) return;
+      const own = rec.pokemon.storedStats[stat];
+      if (own !== battle.statModify(rec.startSpecies.baseStats, rec.pokemon.set, stat)) return;
+      const space = spaceOf(rec, stat);
+      axes.push({ rec, stat, space, own: space.values.indexOf(own), alive: new Uint8Array(space.values.length) });
+      size *= space.values.length;
+    }
+    if (remaining < size) return;
+    remaining -= size;
     const rows = [];
-    for (const value of space.values) {
-      const row = ask(value);
-      if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
-      rows.push(row);
+    for (const a of axes[0].space.values) {
+      for (const b of axes[1]?.space.values || [null]) {
+        const row = ask([a, b]);
+        if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
+        rows.push(row);
+      }
     }
     const maxHP = target.kn.known ? null : spaceOf(target, 'hp');
     const maxima = maxHP?.values || [target.pokemon.maxhp];
@@ -267,23 +276,25 @@ function damageReader(context, spaceOf, displaysFor) {
           }
         }
       }
-      const alive = new Uint8Array(rows.length);
       const hpAlive = new Uint8Array(maxima.length);
+      const width = axes[1]?.space.values.length || 1;
       for (const [i, row] of rows.entries()) {
         for (const n of row) {
-          for (const j of losses.get(n) || []) alive[i] = hpAlive[j] = 1;
+          if (!losses.has(n)) continue;
+          axes[0].alive[Math.floor(i / width)] = 1;
+          if (axes[1]) axes[1].alive[i % width] = 1;
+          for (const j of losses.get(n)) hpAlive[j] = 1;
         }
       }
-      const own = space.values.indexOf(rec.pokemon.storedStats[stat]);
-      if (!alive[own] || !hpAlive[maxima.indexOf(hit.target.maxhp)]) return;
-      const before = evSummary(rec.kn);
-      const other = maxHP && rec !== target ? evSummary(target.kn) : null;
-      project(rec, stat, space, alive);
+      if (axes.some(axis => !axis.alive[axis.own]) || !hpAlive[maxima.indexOf(hit.target.maxhp)]) return;
+      const before = new Map(axes.map(({ rec }) => [rec, evSummary(rec.kn)]));
+      if (maxHP && !before.has(target)) before.set(target, evSummary(target.kn));
+      for (const { rec, stat, space, alive } of axes) project(rec, stat, space, alive);
       if (maxHP) project(target, 'hp', maxHP, hpAlive);
       events.push({
         turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
         shown: `${previous.token} → ${current.token}`, damage: true,
-        cuts: [cut(rec, before), ...(other ? [cut(target, other)] : [])],
+        cuts: Array.from(before, ([rec, prior]) => cut(rec, prior)),
       });
     };
   };
@@ -462,7 +473,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   for (const warning of issues) uncertain(0, 'Evidence', warning);
   const skipped = observed.filter(line => line.startsWith('|-damage|')).length - events.filter(e => e.damage).length;
   if (skipped > 0) {
-    uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' was' : 'es were'} left out of the damage calculation. Only direct hits with one unresolved stat and complete simulator rows qualify.`);
+    uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' was' : 'es were'} left out of the damage calculation. Only direct hits with at most one unresolved stat per participant and complete simulator rows qualify.`);
   }
   const pokemon = units.map(({ s, i, id, side, name, set, kn }) => ({
     id, side, name, known: kn.known, species: set.boxes?.species === 'assumed' ? null : set.species,

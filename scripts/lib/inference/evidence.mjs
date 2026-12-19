@@ -10363,8 +10363,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   // The main-series reader consumes the very same simulator rows as the
   // Stat Point reader. Watch stored stats directly, including reads from
-  // callbacks. A second unknown input, a hidden HP dependence or another
-  // random draw leaves the entire question unanswered.
+  // callbacks. Each participant can supply one unknown stored stat.
+  // Any further dependency leaves the entire question unanswered.
   function trainingRows(hit) {
     const { source, target, move, clone, draws, real } = hit;
     const faces = draws.filter(d => d.from === ROLLS && d.to === -1);
@@ -10375,7 +10375,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         battle.findEventHandlers(target, 'Damage', source).length) return;
     const undo = [];
     let dependent = false;
-    let reader = null;
+    const readers = new Map();
+    let fixed = false;
     const watch = (obj, prop, fn) => {
       const restore = watchProp(obj, prop, () => { if (calculating) fn(); });
       if (restore) undo.push(restore);
@@ -10396,18 +10397,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         for (const k of ['ivs', 'evs', 'nature', 'moves', 'happiness', 'hpType']) watch(p.set, k, uncertain);
         for (const k of ['hpType', 'hpPower', 'moveSlots', 'baseMoveSlots']) watch(p, k, uncertain);
         for (const stat of Object.keys(p.storedStats)) watch(p.storedStats, stat, () => {
-          if (!reader) reader = { rec, stat };
-          if (reader.rec !== rec || reader.stat !== stat) uncertain();
+          if (!fixed && !readers.has(rec)) readers.set(rec, stat);
+          if (readers.get(rec) !== stat) uncertain();
         });
       }
       clone.willCrit = hit.crit;
       hit.hitData = carriedHitData(move, target);
       const check = dryRow(hit, [], new Map());
-      if (dependent || !reader || check[faces[0].value] !== real) return;
-      const { rec, stat } = reader;
-      if (rec.pokemon !== source && rec.pokemon !== target) return;
-      return training.damage(hit, rec, stat, value => {
-        const row = dryRow(hit, [{ pokemon: rec.pokemon, stats: { [stat]: value } }], new Map());
+      if (dependent || !readers.size || check[faces[0].value] !== real) return;
+      fixed = true;
+      const inputs = Array.from(readers, ([rec, stat]) => ({ rec, stat }));
+      if (inputs.some(({ rec }) => rec.pokemon !== source && rec.pokemon !== target)) return;
+      return training.damage(hit, inputs, values => {
+        const patches = inputs.map(({ rec, stat }, i) => ({ pokemon: rec.pokemon, stats: { [stat]: values[i] } }));
+        const row = dryRow(hit, patches, new Map());
         return dependent ? null : row;
       });
     } finally { for (const restore of undo.reverse()) restore(); }

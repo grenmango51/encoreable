@@ -255,8 +255,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   Showdown HP displays and the shared Speed reader's orders over them. It counts EV vectors
   under the format's total EV limit. Ranges can include combinations without a witness.
   The EV reader uses the shared simulator damage rows for direct nonlethal hits that
-  read one unresolved stored stat. Pair the rolls with all HP losses the two displays
-  allow. A changed form, unresolved active equipment, another stat, an unknown HP
+  read at most one unresolved stored stat per participant. Pair the rolls for every
+  combination with all HP losses the two displays allow. A changed form,
+  unresolved active equipment, another stat, an unknown HP
   dependency or an incomplete calculation leaves the hit out.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
   protocol. A Z-Move's displayed name can match multiple base moves. Check Showdown's
