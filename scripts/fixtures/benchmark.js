@@ -241,7 +241,7 @@ const MIMIC_MD = [
 
 // Reg M-D, 14–18 December 2026. Each day in order, 10 Bo1 then 15 Bo3
 // (all game numbers), in ascending SHA-256 order of replay id. At least
-// three turns, skipping any player or packed team already in this sample.
+// three turns, teams accepted by Showdown, skipping any player or packed team already in this sample.
 // The first of each format on the first day goes in the quick slice too.
 const DECEMBER = [
   'mimic:gen9championsvgc2026regmd-2729029399',
@@ -348,12 +348,12 @@ const DECEMBER = [
   'mimic:gen9championsvgc2026regmd-2730930014',
   'mimic:gen9championsvgc2026regmd-2730774408',
   'mimic:gen9championsvgc2026regmd-2730985934',
-  'mimic:gen9championsvgc2026regmd-2730743762',
   'mimic:gen9championsvgc2026regmd-2730960546',
   'mimic:gen9championsvgc2026regmd-2731009240',
   'mimic:gen9championsvgc2026regmd-2730822192',
   'mimic:gen9championsvgc2026regmd-2730932943',
   'mimic:gen9championsvgc2026regmd-2730760313',
+  'mimic:gen9championsvgc2026regmd-2731228475',
   'mimic:gen9championsvgc2026regmdbo3-2731210825',
   'mimic:gen9championsvgc2026regmdbo3-2730753312',
   'mimic:gen9championsvgc2026regmdbo3-2730955920',
