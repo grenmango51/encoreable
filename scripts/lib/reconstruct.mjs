@@ -4803,8 +4803,11 @@ async function reconstructOnce({
         strides.set(d, stride);
         stride *= d.options.length;
       }
-      // A refused action can distinguish two moves of the same priority.
-      // Give each move of that slot a try before varying visible targets.
+      // The order can already be right while the move's target or
+      // outcome is wrong. Another slot's unseen choice can change that
+      // outcome even at the same priority. Try each move before walking
+      // the visible targets, as we do for a refused action.
+      const onMove = sameMoveHead(run.diffs[0]?.expected, run.diffs[0]?.actual);
       const refused = new Set(plans[t].order.filter(a => a.kind === 'cant').map(a => `${a.side}:${a.slot}`));
       let sampled = [0];
       for (const d of digits) {
@@ -4813,7 +4816,7 @@ async function reconstructOnce({
         const seen = new Set();
         const next = [];
         for (const [i, opt] of options.entries()) {
-          const key = !orderFirst && refused.has(slotKey) ? opt.base : opt.prio;
+          const key = !orderFirst && (onMove || refused.has(slotKey)) ? opt.base : opt.prio;
           if (hidden && seen.has(key)) continue;
           seen.add(key);
           for (const v of sampled) {

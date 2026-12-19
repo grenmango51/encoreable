@@ -1455,9 +1455,12 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
       const members = change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]];
       if (!members?.length || members.some(m => m?.[0] == null)) return null;
       for (const [M, h] of members) {
-        // A replay of this trace can start with fewer live source HPs.
-        // A different live member keeps the row, not every original HP.
-        if (change.liveSource && !change.liveSource.has(M * HP_BITS + h)) continue;
+        // A trace can start with fewer live HPs, and a later hit can
+        // narrow the gate again in the backward walk. A different live
+        // member keeps the row, not every original HP in its class.
+        const key = M * HP_BITS + h;
+        if (change.liveSource && !change.liveSource.has(key)) continue;
+        if (gate.allowSet && !gate.allowSet.has(key)) continue;
         masks[si] = maskOr(masks[si], hpByMax.get(M) || 0);
       }
     }
