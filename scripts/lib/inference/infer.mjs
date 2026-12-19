@@ -6316,6 +6316,23 @@ async function inferOnce({
       baseOrder.sort(([s, i], [p, j]) => hintCounts.get(`${s}:${i}`) - hintCounts.get(`${p}:${j}`));
     }
     const seq = byHeld(baseOrder);
+    // Through a run of hits the same defender has to fit every displayed
+    // HP. Its individual defences may still span the whole range while
+    // only a few pairings with the attacker's stat fit the entire run.
+    // Pick that key first so its rows guide all the attackers at once.
+    let repeatedTarget = null;
+    if (openSheet && !oneSide && !wide && !widest && start === 'default' && diff?.expected?.startsWith('|-damage|')) {
+      const who = diff.expected.split('|')[2];
+      const turn = splitTurns(lines)[diff.turn] || [];
+      if (turn.filter(l => l.startsWith(`|-damage|${who}|`)).length > 1) {
+        const index = seq.findIndex(([s, i]) => who.startsWith(`p${s + 1}`) && identName(who) === (sets[s][i].name || sets[s][i].species));
+        if (index >= 0) {
+          const [s, i] = seq[index];
+          repeatedTarget = `p${s + 1}:${i}`;
+          seq.unshift(...seq.splice(index, 1));
+        }
+      }
+    }
     const blocked = new Map();
     const isDead = map => [...map.values()].some(kn => !kn.known && emptied(kn));
     const blocks = (map, n) => {
@@ -6456,6 +6473,15 @@ async function inferOnce({
       for (const [curKn, activeHeld] of passesForId) {
         const triedAims = [];
         const mid = aimFor(curKn, picks[s][i]);
+        if (id === repeatedTarget && beforeTurn === Infinity) {
+          // aimFor normally keeps the old value on an untouched axis.
+          // Explore the middle as well. closestSpread still fits the
+          // entire spread to the actual surviving keys and point budget.
+          const { values } = valuesOfKnowledge(curKn);
+          for (const [stat, other] of [['def', 'spd'], ['spd', 'def']]) {
+            if (!values[stat].includes(0)) mid[stat] = Math.min(SPAN >> 1, BUDGET - mid.hp - mid[other]);
+          }
+        }
         if (keptOrders.length && !evKn.dom.spe.includes(0) && curKn.dom.spe[picks[s][i].spe]) mid.spe = picks[s][i].spe;
         const withHeldAim = (a) => {
           if (!activeHeld) return a;
