@@ -14,6 +14,9 @@
  * spread, and refuse a game whose sheet differs; and game 2, opened from the
  * store beside game 1, has to open combined with it.
  *
+ * A public open-sheet replay with no supplied team is inferred in both
+ * runtimes. This also compares a single thread with the browser's pool.
+ *
  * Then the ways in: a recording is imported into the extension's store and
  * exported back byte for byte, opened at a turn from the recordings page, and
  * a live replay page grows a "Play from here" button that opens the play page
@@ -81,6 +84,25 @@ async function s4(page, root) {
     for (const d of r.diffs) console.log(`         turn ${d.turn}: observed ${d.expected}  rebuilt ${d.actual}`);
   }
   return ok;
+}
+
+async function openSpectator(page, root) {
+  const id = 'gen9championsvgc2026regmd-2729029399';
+  const file = path.join(root, 'recordings', 'showdown', 'others-open', id + '.json');
+  const { log } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const node = nodeReconstruct(root, file, ['--infer', 'both', '--threads', '1']).data;
+  const browser = await page.evaluate(`encoreable.call('reconstructReplay', {
+    source: ${JSON.stringify({ name: id, log, replay: id })}, infer: 'both', threads: navigator.hardwareConcurrency,
+  })`);
+  const rec = browser.recording;
+  const knowledge = data => JSON.stringify(data.inference.pokemon.map(p => [p.id, p.knowledge]));
+  const pass = node.complete && browser.ok && browser.selfConsistent && !browser.readOffLog.some(Boolean)
+    && rec.inference.pokemon.length === 12 && rec.inference.rounds === node.inference.rounds
+    && knowledge(rec) === knowledge(node) && JSON.stringify(rec.inputLog) === JSON.stringify(node.inputLog);
+  console.log(`  [${pass ? 'PASS' : 'FAIL'}] ${id}, both teams inferred in ${browser.seconds.toFixed(1)}s, ` +
+    `${rec.inference.rounds} rounds in Chrome and ${node.inference.rounds} in Node, ` +
+    `replayed through turn ${rec.verifiedThroughTurn} of ${rec.turns}`);
+  return pass;
 }
 
 /** What `combineGames` reads of a recording. */
@@ -311,6 +333,9 @@ export async function run({ root, dist, headful }) {
 
     console.log('\n  A best-of-3 set - its two games combined\n');
     if (!await bestOfSet(chrome, page, root)) ok = false;
+
+    console.log('\n  Open sheets from a spectator replay\n');
+    if (!await openSpectator(page, root)) ok = false;
 
     console.log('\n  Ways in\n');
     if (!await recordingsPage(chrome, root)) ok = false;
