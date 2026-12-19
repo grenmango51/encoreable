@@ -33,13 +33,13 @@
  *   npm run score -- --merge <run.json> --census   a run's census: its work counted by kind, and the biggest hits
  *   npm run score -- --tier fast --verify hidden   with no sheet, each hit's rows under every single hidden item and
  *                                           ability checked to lie within what the reading under all of them kept
- *   npm run score -- --tier full --views both@spectator --verify probes   replay each reused turn probe and compare its answer
+ *   npm run score -- --tier full --verify probes   replay each reused turn probe and compare its answer
  *   npm run score -- --mimic-dir a,b,c --log <file>   one queue over several folders, in that order, each record
  *                                           added to <file> as it ends: run again to go on from where it stopped
  *
  * Flags: --tier quick|fast|full|problem --why <reason>[,<reason>...] --timings <run.json> --only <id>[,<id>...] --views <v>[,<v>...] --threads <n> --budget <n> --certify <n>
  *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...>|@<file> --remote <command> --queue <dir> --dispatch <dir> --prepare <command> --background <units-file> --commit <sha> --out <file> --merge <file>...
- *        --baseline <file> --accept --census --verify hidden,probes
+ *        --baseline <file> --accept --census --verify hidden,probes,trace,rows,targets
  *
  * A view is who is inferred and from whose screen:
  *   p2@p1           player 2's Stat Points, from player 1's channel (p1 known)
@@ -271,7 +271,7 @@ function closedMissed(lines, side, team, i, read, dex, asRead = read) {
 /** One battle from one view, graded. */
 // The shortcuts `--verify` can check the slow way in a fleet run, by the name
 // of their switch (`ENCOREABLE_VERIFY_<NAME>`): those read when they are asked.
-const VERIFIABLE = ['hidden', 'probes'];
+const VERIFIABLE = ['hidden', 'probes', 'trace', 'rows', 'targets'];
 
 // A closed view infers one side. When any of its real sets is outside the
 // usage cut, its real team is outside the world the cut searches, so a spread
@@ -2205,6 +2205,9 @@ async function main() {
     const certify = Number(opt('--certify', '0'));
     if (!(Number.isInteger(certify) && certify >= 0)) throw new Error('--certify <n>: one case in n, a whole number');
     const verify = opt('--verify') ? opt('--verify').split(',').filter(Boolean) : [];
+    for (const name of VERIFIABLE) {
+      if (process.env[`ENCOREABLE_VERIFY_${name.toUpperCase()}`] && !verify.includes(name)) verify.push(name);
+    }
     const unknown = verify.filter(v => !VERIFIABLE.includes(v));
     if (unknown.length) throw new Error(`--verify ${unknown.join(',')}: only ${VERIFIABLE.join(', ')} can be checked here`);
     const job = { budget, trace: flag('--trace'), mimicDir, certify, verify };

@@ -3033,8 +3033,6 @@ const runTo = async (common, subs, t, steer = null) => {
   return res;
 };
 
-const VERIFY_TARGETS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TARGETS;
-
 /** Choice tuple `{ base, target, str, prio, miss }[]` of variant `v` on a turn. */
 function variantSpec(slotDigits, unseen, v) {
   let low = unseen ? v % unseen : 0;
@@ -4415,6 +4413,7 @@ async function reconstructOnce({
   limits = new Set(),
   onProgress = () => {},
 }) {
+  const VERIFY_TARGETS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TARGETS;
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
   const fullSegments = splitTurns(lines);

@@ -206,7 +206,9 @@ under each relevant assignment and unions the damage and HP rows. It reads the f
 a single-target damage batch and widens the change if it cannot evaluate every assignment.
 
 Open-sheet rebuilds reuse identical plays from a turn's snapshot. `npm run score -- --tier full
---verify probes` replays each reuse and compares the simulator answer.
+--verify probes` replays each reuse and compares the simulator answer. `--verify trace,rows,targets`
+also carries the three evidence and choice checks through the queue. A forward pass over
+narrowed HP histories keeps the groups whose keys read the same rows all the way through.
 
 If the default open-sheet search's final rebuild stops on a turn that read the hidden party,
 and no earlier retry reproduces the log, another retry conditions HP lookahead on the chosen

@@ -70,7 +70,7 @@ const zeroBytes = (n) => {
   return zeroBuf.subarray(0, n);
 };
 // A check of the memoised damage rows, never a verdict (`dryRow`'s callers).
-const VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
+const verifyRows = () => !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
 // The hidden items and abilities a dry run is being asked under right now
 // (`withHidden`): putting a Pokemon's items back as a snapshot took them puts
 // the one asked under back, fresh, not the rebuild's.
@@ -120,7 +120,7 @@ const UNRESOLVED_DRY = Symbol('dry answer depends on hidden equipment');
 // ability that could have been there, one slot at a time, deals.
 const verifyHidden = () => !!globalThis.process?.env?.ENCOREABLE_VERIFY_HIDDEN;
 // A check of trace-replayed passes against a full BattleStream pass.
-const VERIFY_TRACE = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TRACE;
+const verifyTrace = () => !!globalThis.process?.env?.ENCOREABLE_VERIFY_TRACE;
 // Which (HP, value) pairs a row being decoded has had, marked with that
 // decoding's number (the backward walk's `rowOf`).
 const pairStamp = new Uint32Array(HP_BITS * SPAN);
@@ -312,6 +312,59 @@ class KeyChain {
       for (let k = 0; k < KEYS; k++) if (arr[k] !== undefined) yield [k, arr[k]];
     }
   }
+}
+
+/**
+ * Keep the groups from the first forward walk on later trips through the
+ * same HP history. Each surviving group has one parent at every step. Its
+ * members started with the same HP list and read the same row at every hit,
+ * so a smaller set of source states or permitted HP cannot split them.
+ * A per-key filter or tie can. Leave those histories to the ordinary walk.
+ *
+ * During pruning only the first key needs a row. Reattach all its siblings
+ * at each step so later walks, links and cross-Pokemon reads still see every
+ * key. Use the leaf partition throughout, even before the first hit that
+ * distinguished two groups.
+ */
+function groupedHistory(rec) {
+  const { groups } = rec.chain;
+  if (!groups || rec.chain.size < 64 || groups.length * 2 > rec.chain.size) return null;
+  for (const { pre, change } of rec.history) {
+    if (!pre.groups || change.byKey || change.perKey || change.allowDims || change.allowGrid
+      || (change.via?.rec === rec && !change.via.dim)
+      || change.extras?.some(ex => ex.owner === rec.id && FLAT.includes(ex.stat))) return null;
+  }
+  const old = Array.from({ length: rec.history.length + 1 }, () => new Map());
+  const leaves = new Map();
+  for (const leaf of groups) {
+    const key = leaf.keys[0];
+    leaves.set(key, leaf);
+    let node = leaf;
+    for (let i = rec.history.length - 1; i >= 0; i--) {
+      const { pre, change } = rec.history[i];
+      if (!node.parent || node.parentChainId !== pre.id || (change.dim && !(node[change.dim] >= 0))) return null;
+      old[i + 1].set(key, node.val);
+      node = node.parent;
+    }
+    old[0].set(key, node.val);
+  }
+  let parentChainId = 0;
+  const parents = new Map();
+  const expand = (values) => {
+    const next = [];
+    for (const [k, val] of values) {
+      const { hp, def, spd, keys } = leaves.get(k);
+      const g = { hp, def, spd, val, keys, parent: parents.get(k) || null, parentChainId };
+      next.push(g);
+      parents.set(k, g);
+    }
+    const out = new KeyChain(next);
+    parentChainId = out.id;
+    return out;
+  };
+  count('HP histories pruned by group');
+  count('forward key visits shared', (rec.chain.size - groups.length) * rec.history.length);
+  return { old, expand };
 }
 
 /**
@@ -621,6 +674,7 @@ function repeatedSubSupport(groupedAt, reach, broke, s0) {
 // unread key or boundary is a wildcard. Even an empty recorded row is proof
 // only when we had transitions to test against the extra constraint.
 function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskOf, subJoints = []) {
+  const VERIFY_ROWS = verifyRows();
   const links = new Map();
   const empty = [];
   const sourceValues = new Map();
@@ -1788,6 +1842,7 @@ function applySourceTiedBits(S, stat, sourceTiedLo, sourceTiedHi, membersOf, all
  * interval is missing, letting the caller fall back to a full pass.
  */
 function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTurn = Infinity, joints = false }) {
+  const VERIFY_TRACE = verifyTrace();
   const { recMeta, traceSteps, orders, scaffoldOrders, cutoffSpeeds, checks, cutoff, coupled, reach, hpOnly, unprovedAt, pre: tracePre, prefix: tracePrefix } = trace;
   const recs = recMeta.map((m, idx) => {
     const kn = knowledge.get(m.id);
@@ -2678,14 +2733,17 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       if (!rec.history.length || !rec.chain) continue;
       const lastProven = rec.history.findLastIndex(e => e.token !== null || e.change.gate || e.change.final || e.change.noDealt);
       if (lastProven < 0) continue;
-      let cur = new Map();
-      for (const [k, hs] of rec.history[0].pre) if (rec.chain.has(k)) cur.set(k, hs);
+      const grouped = !exact && groupedHistory(rec);
+      let cur = grouped ? grouped.old[0] : new Map();
+      if (!grouped) {
+        for (const [k, hs] of rec.history[0].pre) if (rec.chain.has(k)) cur.set(k, hs);
+      }
       for (let i = 0; i < rec.history.length; i++) {
         const entry = rec.history[i];
         const proven = i <= lastProven;
-        entry.pre = cur;
+        entry.pre = grouped ? grouped.expand(cur) : cur;
         const { change, token, survived } = entry;
-        const afterMap = i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
+        const afterMap = grouped ? grouped.old[i + 1] : i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
         if (!proven) {
           const next = new Map();
           for (const [k, oldHs] of afterMap) if (cur.has(k)) next.set(k, oldHs);
@@ -2835,7 +2893,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         }
         cur = next;
       }
-      rec.chain = cur;
+      rec.chain = grouped ? grouped.expand(cur) : cur;
     }
   };
   const backwardTrace = () => {
@@ -2972,10 +3030,11 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           }
           return row;
         };
-        const shareable = !sameSeen;
-        const shared = shareable ? new Map() : null;
+        // A shared gate reads and records only (max HP, current HP).
+        // The first visit marks the same pair for every member.
+        const shared = new Map();
         const canGroupStep = aliveGroups !== null && pre instanceof KeyChain && pre.groups
-          && shareable && !held && !change.allowDims
+          && !held && !change.allowDims
           && aliveGroups.every(a => a.src && a.src.parentChainId === pre.id && (!change.dim || a[change.dim] >= 0));
         let prevKeyCount = 0;
         let prevGroups = null;
@@ -3033,6 +3092,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                 let ok = false;
                 if (change.same) {
                   ok = !!byHpBool[h] && (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h));
+                  if (ok && sameSeen) sameSeen.add(M * HP_BITS + h);
                 } else if (change.band) {
                   ok = change.band === 'up' ? (maxL >= h && maxL >= 0)
                     : change.band === 'down' ? (minL <= h && minL <= M)
@@ -3154,6 +3214,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                 if (change.same) {
                   if (later.has(h) && (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h))) {
                     m = later.get(h);
+                    if (m && sameSeen) sameSeen.add(M * HP_BITS + h);
                   }
                 } else if (span) {
                   m = span(h);
@@ -3835,7 +3896,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
         count('evidence passes replayed from trace');
         // Feedback uses the already recorded trace even under verification.
         // Ordinary joint passes exercise the full comparison.
-        if (!VERIFY_TRACE || traceOnly) return replayed;
+        if (!verifyTrace() || traceOnly) return replayed;
         const full = await evidencePassFull({
           lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
           record, exact, truth, beforeTurn, lenient, recordTrace: false, joints, hitKeys, disguiseCandidates,
@@ -4163,6 +4224,8 @@ function watchProp(p, prop, onGet) {
 }
 
 function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
+  const VERIFY_TRACE = verifyTrace();
+  const VERIFY_ROWS = verifyRows();
   const st = install(battle);
   const actions = battle.actions;
   // `coupled`: the first turn with a Pain Split between two Pokemon both shown
@@ -12662,14 +12725,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!rec.history.length || !rec.chain) continue;
       const lastProven = rec.history.findLastIndex(e => e.token !== null || e.change.gate || e.change.final || e.change.noDealt);
       if (lastProven < 0) continue;
-      let cur = new Map();
-      for (const [k, hs] of rec.history[0].pre) if (rec.chain.has(k)) cur.set(k, hs);
+      const grouped = !exact && !VERIFY_TRACE && groupedHistory(rec);
+      let cur = grouped ? grouped.old[0] : new Map();
+      if (!grouped) {
+        for (const [k, hs] of rec.history[0].pre) if (rec.chain.has(k)) cur.set(k, hs);
+      }
       for (let i = 0; i < rec.history.length; i++) {
         const entry = rec.history[i];
         const proven = i <= lastProven;
-        entry.pre = cur;
+        entry.pre = grouped ? grouped.expand(cur) : cur;
         const { change, token, survived } = entry;
-        const afterMap = i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
+        const afterMap = grouped ? grouped.old[i + 1] : i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
         if (!proven) {
           const next = new Map();
           for (const [k, oldHs] of afterMap) if (cur.has(k)) next.set(k, oldHs);
@@ -12851,7 +12917,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         cur = next;
       }
-      rec.chain = cur;
+      rec.chain = grouped ? grouped.expand(cur) : cur;
     }
   }
 
@@ -13093,7 +13159,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // marks seen - an entry, a value, a source state - it marks on an
         // entry's first hit, so a key that shares another's answer would have
         // marked nothing more.
-        const shareable = !change.byKey && !(change.same && change.perKey) && !sameSeen && !enterOk;
+        const shareable = !change.byKey && !(change.same && change.perKey) && !(VERIFY_TRACE && sameSeen) && !enterOk;
         const shared = shareable ? new Map() : null;
         const canGroupStep = aliveGroups !== null && pre instanceof KeyChain && pre.groups
           && shareable && !held && !tExtraStat && !change.allowDims && !change.allowGrid
@@ -13154,6 +13220,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 let ok = false;
                 if (change.same) {
                   ok = !!byHpBool[h] && (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h, a.keys[0]));
+                  if (ok && sameSeen) sameSeen.add(M * HP_BITS + h);
                 } else if (change.band) {
                   ok = change.band === 'up' ? (maxL >= h && maxL >= 0)
                     : change.band === 'down' ? (minL <= h && minL <= M)
@@ -13274,6 +13341,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 if (change.same) {
                   if (later.has(h) && (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h, a.keys[0]))) {
                     m = later.get(h);
+                    if (m && sameSeen) sameSeen.add(M * HP_BITS + h);
                   }
                 } else if (span) {
                   m = span(h);
