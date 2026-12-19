@@ -4451,6 +4451,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A run of class rows, while its rows are computed: the snapshot the first
   // took (`guarded`).
   let rowRun = null;
+  // A run of dry questions at the same instant can restore one snapshot
+  // between questions. Only a top-level guarded call may use it, and
+  // VERIFY_ROWS checks the restored state before each subsequent use.
+  const sameStart = fn => {
+    if (rowRun || state.dry || hiddenSlots.length) return fn();
+    rowRun = { restore: null };
+    try { return fn(); } finally { rowRun = null; }
+  };
   let changeOrdinal = 0;
   let seq = 0;
 
@@ -5765,7 +5773,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   const readSelfHit = (pokemon, ...args) => {
     const what = `${named(byPokemon.get(pokemon))} hurt itself in its confusion`;
-    return independent(() => selfHit(pokemon, ...args), { supported: false, what });
+    return independent(() => sameStart(() => selfHit(pokemon, ...args)), { supported: false, what });
   };
   const sameRow = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
@@ -11505,12 +11513,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       undo();
     }
   });
-  const fireEdge = (rec, M) => {
+  const fireEdge = (rec, M, near = 0) => {
     const p1 = itemProbe(rec, M, 1);
     if (p1 === null) return { edge: 0, line: null };
     if (itemProbe(rec, M, M) !== null) return { edge: M, line: p1 };
     let lo = 1;
     let hi = M;
+    // Consecutive max HP values often have adjacent thresholds. Use the
+    // previous one as the first pivot only. Every bound, including both
+    // neighbours of the final edge, still comes from this item's Update.
+    for (let i = 0; i < 3 && near > lo && near < hi; i++) {
+      if (itemProbe(rec, M, near) !== null) { lo = near; near++; }
+      else { hi = near; near--; }
+    }
     while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (itemProbe(rec, M, mid) !== null) lo = mid; else hi = mid; }
     return { edge: lo, line: p1 };
   };
@@ -11583,20 +11598,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const ord = itemChecks++;
     // The edge is found between 1 HP and the whole bar. A Pokemon knocked out
     // is on neither side of it: what its item does at no HP is asked as well.
-    const probes = independent(() => {
+    const probes = independent(() => sameStart(() => {
       const edge = new Map();
       const out = new Map();
       let sampleLine = null;
+      let near = 0;
       for (const k of rec.chain ? rec.chain.keys() : rec.knKeys) {
         const M = maxHp(rec, KEY_HP[k]);
         if (edge.has(M)) continue;
-        const found = memo(`edge|${ord}|${rec.id}|${M}`, () => fireEdge(rec, M));
+        const found = memo(`edge|${ord}|${rec.id}|${M}`, () => {
+          const value = fireEdge(rec, M, near);
+          if (VERIFY_ROWS && near && !sameAnswer(value, fireEdge(rec, M))) {
+            throw new Error(`VERIFY_ROWS item threshold differs at ${rec.id}, max HP ${M}`);
+          }
+          return value;
+        });
+        if (!hiddenSlots.length) near = found.edge;
         edge.set(M, found.edge);
         sampleLine ||= found.line;
         out.set(M, memo(`edge0|${ord}|${rec.id}|${M}`, () => itemProbe(rec, M, 0) !== null));
       }
       return { edge, out, sampleLine };
-    }, null);
+    }), null);
     if (!probes) {
       if (itemHidden) rec.checkedHidden = hiddenKey;
       return origUpdate.call(this, eventid, target, ...rest);

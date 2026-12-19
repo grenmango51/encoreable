@@ -125,6 +125,29 @@ export function attachSpeed(battle, {
   let lastSort = null;
   let sortOrdinal = 0;
 
+  // During one dry sweep only the stored stat changes. If Showdown
+  // found no handlers, the next reading asks the same question about
+  // the same active Pokemon. Stop sharing the moment any handler can
+  // run. Hidden equipment must always be observed by its own watcher.
+  const verifyRows = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
+  const readTable = (p, fn) => {
+    if (hidden) return fn();
+    const original = battle.findEventHandlers;
+    const empty = new Set();
+    let active = true;
+    const restore = override(battle, 'findEventHandlers', function (target, event, source) {
+      const local = active && target === p && source === null;
+      const reuse = local && empty.has(event);
+      if (reuse && !verifyRows) return [];
+      const handlers = original.call(this, target, event, source);
+      if (reuse && handlers.length) throw new Error(`VERIFY_ROWS Speed handlers changed for ${event}`);
+      if (!local || handlers.length) active = false;
+      else empty.add(event);
+      return handlers;
+    });
+    try { return fn(); } finally { restore(); }
+  };
+
   /**
    * The speeds a Pokemon could be on, as `{ owner, table }`: `table` is indexed
    * by `owner`'s Speed Stat Points - the Pokemon's own, or after Speed Swap
@@ -135,7 +158,7 @@ export function attachSpeed(battle, {
    * the battle really uses. Run dry, and keyed by id so a cached one outlives
    * the pass that made it.
    */
-  const speedsOf = (rec, read) => guarded(() => {
+  const speedsOf = (rec, read) => guarded(() => readTable(rec.pokemon, () => {
     const p = rec.pokemon;
     const real = read();
     if (rec.kn.natures && !rec.kn.nature && !rec.unmapped.has('spe') && !rec.deps.spe) {
@@ -191,7 +214,7 @@ export function attachSpeed(battle, {
     }
     note(`${label(rec)}'s Speed`, 'no one candidate value says what it is, so its turn order was not used');
     return null;
-  });
+  }));
   // With items and abilities unshown, the speeds under each that bears on
   // them: a bound takes the faster Pokemon's highest and the slower one's
   // lowest (`hi`, `lo`), so it holds whichever was real.
