@@ -16,8 +16,9 @@ The primary target is `[Gen 9 Champions] VGC 2026 Reg M-D`, doubles: `gen9champi
 `gen9championsvgc2026regmdbo3`, from 2 December 2026. Reg M-C games (`gen9championsvgc2026regmc`)
 stay in the recordings and the corpus; those played before that day ran on the numbers the
 December balance patch changed, which no Showdown mod keeps. Replay analysis also targets Champions BSS Reg M-D
-(`gen9championsbssregmd`), Champions OU (`gen9championsou`) and Champions Doubles OU
-(`gen9championsdoublesou`). The replay entry points and the order of starting guesses are in
+(`gen9championsbssregmd`), Champions OU (`gen9championsou`), Champions Doubles OU
+(`gen9championsdoublesou`) and Champions National Dex (`gen9championsnationaldex`).
+The replay entry points and the order of starting guesses are in
 `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
 Random battles and Gen 9 VGC are out of scope.
@@ -238,7 +239,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
 - **Champions stats at level 50:** HP = base + SP + 75; every other stat = base + SP + 20, then
   the nature with 16-bit truncation. One Stat Point is one stat point, exactly invertible. At most
   32 per stat, 66 in all, every IV 31. Every move's base PP is capped at 20. A VGC team still needs
-  six Pokémon.
+  six Pokémon. Champions National Dex uses Level Clause Mod and the full National Dex
+  move pool. Its teams can be of different sizes. Ask the simulator for HP at each investment.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
   protocol. Turn boundaries cannot be found by counting lines, so replay one line at a time.
   A partial saved rebuild opens only through the last turn opening verified by a fresh replay

@@ -8,9 +8,9 @@ import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
-import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses } from './inference/usage.mjs';
+import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, loadSource, setsFromLog, unreplayableChoices } from './replay-source.mjs';
-import { checkedTeam } from './replay-teams.mjs';
+import { checkedTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
 import { reconstruct, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, parseSpec, snapshot } from './rng-control.mjs';
@@ -41,6 +41,18 @@ assert.equal(doubles.ruleTable.pickedTeamSize, null);
 assert.equal(doubles.ruleTable.minTeamSize, 6);
 assert(!closedUsageFor(doubles.format.id, '2026-12-19'));
 assert.deepEqual(formatAbilities(doubles, { species: 'Garchomp' }), ['Rough Skin']);
+
+const national = TeamValidator.get('gen9championsnationaldex');
+assert(national.ruleTable.has('levelclausemod'));
+assert(national.ruleTable.has('natdexmod'));
+assert(!national.ruleTable.has('itemclause'));
+assert(replayMovePool(national.dex, national.format.id, 'togetic').size);
+assert(requiredItems(national, 'Genesect-Chill').has('Chill Drive'));
+const stats = new Battle({ formatid: national.format.id });
+const planted = { species: 'Togetic', nature: 'Calm', level: 100, evs: { hp: 17 } };
+const max = stats.statModify(stats.dex.species.get(planted.species).baseStats, planted, 'hp');
+assert.equal(hpGuess(stats, planted, max), planted.evs.hp);
+stats.destroy();
 
 const bss = loadSource('recordings/showdown/others-closed/gen9championsbssregmd-2731460388.json');
 assert.equal(replayFormatId(bss.replayId), bss.formatid);
@@ -122,7 +134,7 @@ async function checkReplay(example) {
     assert(cut.awaitingChoice && !cut.errors.length && cut.turn === turn, id);
     const truth = replay.battle.sides.map((side, i) => {
       assert.equal(side.active.length, active);
-      assert.equal(side.pokemon.length, brought);
+      assert.equal(side.pokemon.length, Array.isArray(brought) ? brought[i] : brought);
       const team = Teams.unpack(Teams.pack(side.team));
       checkedTeam(formatid, team, side.id);
       const mine = alignedTeam(src, Teams.pack([...team].reverse()), i);
@@ -159,3 +171,8 @@ assert.deepEqual(new Set(examples.map(({ id }) => replayFormatId(id))), new Set(
 const chosen = examples.filter(e => !selection || replayFormatId(e.id) === selection);
 assert(chosen.length, 'no example matched the selected format');
 for (const example of chosen) await checkReplay(example);
+// Champions National Dex permits a smaller roster on either side. Both
+// leads Mega Evolve, and the five hits include a critical hit.
+if (!selection || selection === national.format.id) {
+  await checkReplay({ id: 'gen9championsnationaldex-2731521587', turn: 2, active: 1, brought: [1, 6] });
+}

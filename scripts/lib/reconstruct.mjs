@@ -37,6 +37,8 @@ import { battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllu
 import { install, traceOn, markDraws, atLine } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
+import { hpAt } from './replay-teams.mjs';
+import { SPAN } from './inference/knowledge.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Teams, toID } = require('pokemon-showdown');
@@ -414,12 +416,14 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
           ...items.map(it => it?.megaStone?.[p.baseSpecies.name]).filter(Boolean),
         ].filter(Boolean)),
         maxhp: p.maxhp,
-        // On a side whose spreads are guesses (`guessed`), every max HP its
-        // Stat Points allow: one HP for each point, 0 to 32.
-        ...(guessed?.includes(`p${s + 1}`) ? { hpSpan: [p.maxhp - (p.set.evs?.hp || 0), p.maxhp - (p.set.evs?.hp || 0) + 32] } : {}),
+        // A disguise could have any maximum the simulator gives its species.
+        ...(guessed?.includes(`p${s + 1}`) ? {
+          hpSpan: [0, SPAN - 1].map(hp => hpAt(battle, p.species, p.set, hp)),
+        } : {}),
         illusion: toID(p.set.ability) === 'illusion',
       })),
     };
+    battle.destroy();
   }
   return out;
 }

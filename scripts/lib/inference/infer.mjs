@@ -25,6 +25,7 @@
 import { createRequire } from 'module';
 
 import { expandedFormat } from '../formats.mjs';
+import { hpGuess } from '../replay-teams.mjs';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
@@ -37,7 +38,7 @@ import {
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
-import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
+import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
 import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
@@ -45,7 +46,7 @@ import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency 
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
 const require = createRequire(import.meta.url);
-const { BattleStream, Dex, TeamValidator, Teams, toID } = require('pokemon-showdown');
+const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 // What an inference costs, the same on every machine: every event the
@@ -880,7 +881,8 @@ function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
       const holders = team.filter((m, j) => j !== i && m.boxes?.item !== 'assumed' && toID(m.item) === item);
       if (itemClauseProblems(formatid, [...holders, pinned])?.length) taken.add(item);
     }
-    return ['', ...legalItems.get(sp.id).filter(item => !taken.has(toID(item)))];
+    const required = expandedFormat(formatid) && requiredItems(validator, sp.name);
+    return ['', ...legalItems.get(sp.id)].filter(item => !taken.has(toID(item)) && (!required || required.has(item)));
   };
   return (s, i, field, teams) => {
     const set = teams[s][i];
@@ -3754,8 +3756,11 @@ async function inferOnce({
   const firstGuesses = from => sets.map((team, s) => team.map((set, i) => {
     if (known[s]) return fullEvs(set.evs);
     const max = exactHp.get(`p${s + 1}:${set.name || set.species}`);
-    const base = dex.species.get(set.species || set.name).baseStats.hp;
-    const hp = max ? max - base - 75 : undefined;
+    let hp;
+    if (max) {
+      const model = new Battle({ formatid });
+      try { hp = hpGuess(model, set, max); } finally { model.destroy(); }
+    }
     const usual = from !== 'plain' ? usualSpreads(usage, dex, set).find(u => hp === undefined || u.evs.hp === hp) : null;
     if (pin?.id === `p${s + 1}:${i}`) {
       return { ...pin.evs, ...(set.nature ? {} : { nature: canonicalNatureName(usual?.nature) }) };

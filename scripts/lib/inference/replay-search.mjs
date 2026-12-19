@@ -9,7 +9,7 @@ import { battleLines } from '../protocol.mjs';
 import { hpRank, reconstruct, splitTurns } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { checkedTeam } from '../replay-teams.mjs';
+import { checkedTeam, hpGuess } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import { BUDGET, SPAN, STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
 
@@ -202,9 +202,8 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
     const spreads = pinned ? [{ evs: pin.evs }] : [...usual, { evs: defaultSpread(dex, set) }];
     if (max && !pinned) {
       // As elsewhere in the search, a printed maximum only seeds a guess.
-      const values = Array.from({ length: SPAN }, (_, hp) => hp).filter(hp =>
-        model.statModify(species.baseStats, { ...set, evs: { ...set.evs, hp } }, 'hp') === max);
-      if (values.length) for (const u of spreads) u.evs = invest(u.evs, 'hp', values[0], BUDGET);
+      const hp = hpGuess(model, set, max);
+      if (hp !== undefined) for (const u of spreads) u.evs = invest(u.evs, 'hp', hp, BUDGET);
     }
     // A previous regulation has no meaningful ranking for newly legal items.
     const extra = old && set.boxes?.item === 'assumed' ? dex.items.all().filter(item =>

@@ -24,7 +24,7 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { guessTeam, teamInLogOrder } from './replay-teams.mjs';
+import { guessTeam, replayMovePool, teamInLogOrder } from './replay-teams.mjs';
 import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -325,9 +325,9 @@ function parseDetails(details) {
  * Pokemon so no target is drawn, and damaging and not sound-, heal-, charge- or
  * Gravity-bound so Taunt, Throat Chop, Heal Block and Gravity leave it usable.
  */
-function standInMove(dex, species) {
+function standInMove(dex, species, formatid) {
   for (const id of [species.id, toID(species.baseSpecies)]) {
-    const pool = [...(dex.species.getMovePool(id) || [])].sort();
+    const pool = [...(replayMovePool(dex, formatid, id) || [])].sort();
     const valid = pool.map(m => dex.moves.get(m)).filter(m => m.exists && !m.isNonstandard);
     const move = valid.find(m => m.category !== 'Status'
       && m.priority === 0 && m.target === 'normal' && !m.selfSwitch && !m.onDisableMove
@@ -423,8 +423,8 @@ function damagingStandIn(move) {
 }
 
 /** The movepool the extra stand-ins are drawn from: the species' own when it has a non-zero priority, otherwise its base forme, priority 0 included so a hook can lift one. */
-function standInPool(dex, species) {
-  const load = (id) => [...(dex.species.getMovePool(id) || [])].sort()
+function standInPool(dex, species, formatid) {
+  const load = (id) => [...(replayMovePool(dex, formatid, id) || [])].sort()
     .map(m => dex.moves.get(m)).filter(standInCandidate);
   for (const id of [species.id, toID(species.baseSpecies)]) {
     const pool = load(id);
@@ -566,7 +566,7 @@ function standInPriorities(dex, species, formatid, moves) {
   }
   if (!pending.length) return table;
   const abilities = priorityAbilities(dex, species);
-  const { facts, hooked } = hookFactsFor(abilities, [...standInPool(dex, species), ...pending]);
+  const { facts, hooked } = hookFactsFor(abilities, [...standInPool(dex, species, formatid), ...pending]);
   if (!hooked) {
     for (const move of pending) table.set(move.id, { prios: [move.priority], hits: new Map([[move.priority, 1]]) });
     return table;
@@ -612,7 +612,7 @@ function refusedStandIn(dex, species, formatid, effect, shown) {
   if (!isStatus && condition.effectType !== 'Condition') return null;
   let learnable = [];
   for (const id of [species.id, toID(species.baseSpecies)]) {
-    learnable = [...(dex.species.getMovePool(id) || [])].sort().map(m => dex.moves.get(m))
+    learnable = [...(replayMovePool(dex, formatid, id) || [])].sort().map(m => dex.moves.get(m))
       .filter(m => m.exists && !m.isNonstandard && !['randomNormal', 'scripted'].includes(m.target)
         && !m.selfSwitch && !m.flags.charge && !m.flags.recharge);
     if (learnable.length) break;
@@ -742,7 +742,7 @@ function callerNeedsOwnMove(dex, formatid, callerName, moveName) {
 function standInMoves(dex, species, count, formatid, shown = [], refusedBy = []) {
   if (!(count > 0)) return [];
   const shownIds = new Set(shown.map(m => toID(m)));
-  const pool = standInPool(dex, species);
+  const pool = standInPool(dex, species, formatid);
   const shownMoves = shown.map(name => dex.moves.get(name)).filter(move => move.exists);
   const table = standInPriorities(dex, species, formatid, [...pool, ...shownMoves]);
   // A bracket is covered in a world when a held move takes that priority there.
@@ -785,7 +785,7 @@ function standInMoves(dex, species, count, formatid, shown = [], refusedBy = [])
     out.push(move.name);
     picked.add(move.id);
   }
-  if (worlds.some(w => !covered.get(0)?.has(w))) add(standInMove(dex, species));
+  if (worlds.some(w => !covered.get(0)?.has(w))) add(standInMove(dex, species, formatid));
   while (out.length < count) {
     let best = null;
     for (const move of pool) {
@@ -866,7 +866,7 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
         e.moves = new Set();
         for (const form of forms) {
           if (!form.exists) return {};
-          const moves = dex.species.getMovePool(form.id);
+          const moves = replayMovePool(dex, formatid, form.id);
           if (!moves?.size) return {};
           for (const move of moves) e.moves.add(move);
         }
@@ -1408,7 +1408,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const name = mon.name || species.name;
     const extraMoves = mon.assumedMoves.filter(m => !mon.moves.includes(m)).slice(0, Math.max(0, 4 - mon.moves.length));
     let moves = [...mon.moves, ...extraMoves];
-    const fallbackMove = !moves.length ? standInMove(dex, species) : null;
+    const fallbackMove = !moves.length ? standInMove(dex, species, formatid) : null;
     // A choice that never ran may have been a move the log never showed, of
     // any priority, including one only a hook gives. Every bracket the shown
     // moves do not already cover gets one: the unseen moves can be any of

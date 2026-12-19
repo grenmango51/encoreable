@@ -2,8 +2,28 @@
  * each guess in the battle's own format and keep the log's unknowns marked. */
 import { createRequire } from 'module';
 import { broughtSpecies, formatAbilities, formatGuesses } from './inference/usage.mjs';
+import { SPAN } from './inference/knowledge.mjs';
 
 const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
+
+// A mod can host both ladders. In particular Champions species that do
+// not appear in its regional Dex may have an empty default move pool.
+export function replayMovePool(dex, formatid, speciesid) {
+  const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
+  return dex.species.getMovePool(speciesid, rules.has('natdexmod'));
+}
+
+// Level Clause Mod and fixed-HP species make a printed maximum unsafe to
+// invert arithmetically. Ask the same simulator that will play this team.
+export function hpAt(battle, species, set, hp) {
+  return species.maxHP || battle.statModify(species.baseStats, { ...set, evs: { ...set.evs, hp } }, 'hp');
+}
+
+export function hpGuess(battle, set, max) {
+  const species = battle.dex.species.get(set.species || set.name);
+  if (species.maxHP) return;
+  for (let hp = 0; hp < SPAN; hp++) if (hpAt(battle, species, set, hp) === max) return hp;
+}
 
 const unique = values => [...new Map(values.map(value => [toID(value), value])).values()];
 // Missing IVs ask the validator for its defaults. An empty IV object, in
@@ -55,10 +75,10 @@ export function guessTeam(formatid, sets, date) {
       ...(prior?.abilities || []), set.ability, ...allowed,
     ]).filter(id => allowed.some(a => toID(a) === toID(id)));
     const items = boxes.item !== 'assumed' ? [set.item] : unique([
-      ...(boxes.assumedItems || []), ...(prior?.items || []), set.item, '',
+      ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',
     ]).filter(couldHold);
-    const guesses = unique([...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
-      ...(dex.species.getMovePool(species.id) || [])].filter(Boolean))
+    const guesses = unique([species.requiredMove, ...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
+      ...(replayMovePool(dex, formatid, species.id) || [])].filter(Boolean))
       .map(m => dex.moves.get(m)).filter(m => m.exists && !moves.some(shown => toID(shown) === m.id));
     // The test spread is incidental. Stat inference supplies the witness's
     // own investment, which is checked again on the whole team.

@@ -89,6 +89,15 @@ export function formatAbilities(validator, set) {
     !validator.checkAbility({ ...set, ability }, dex.abilities.get(ability), {}));
 }
 
+/** A required item is evidence only when every possible starting forme
+ * requires one. The Dex can print several formes under the same name. */
+export function requiredItems(validator, species) {
+  if (!validator.ruleTable.has('obtainableformes')) return null;
+  const forms = formesShownAs(validator.dex, species);
+  if (!forms.length || forms.some(sp => sp.battleOnly || !sp.requiredItems?.length)) return null;
+  return new Set(forms.flatMap(sp => sp.requiredItems));
+}
+
 export function closedUsageShares(snapshot, dex, set, field) {
   const bySpecies = field === 'item' ? snapshot?.items : snapshot?.abilities;
   return bySpecies?.[broughtSpecies(dex, set.species)];
