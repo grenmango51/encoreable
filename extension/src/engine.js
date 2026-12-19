@@ -457,7 +457,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
       const read = setsFromLog(observed, `p${i + 1}`, source.formatid, { channel });
       return read.sets.map((set, j) => ({
         ...set, nature: null,
-        moves: set.moves.filter(m => !read.boxes[j].assumedMoves?.includes(m)),
+        moves: set.moves.filter(m => m !== set.boxes?.fallbackMove && !read.boxes[j].assumedMoves?.includes(m)),
         item: read.boxes[j].item === 'assumed' ? null : set.item,
         ability: read.boxes[j].ability === 'assumed' ? null : set.ability,
       }));
@@ -1083,6 +1083,7 @@ export async function draftScan(context, teams, id, stat) {
   const set = slot(teams, id);
   const original = set.evs[stat];
   const states = [];
+  const turns = new Map();
   for (let value = 0; value < SPAN; value++) {
     set.evs[stat] = value;
     if (!legalSpread(set.evs)) continue;
@@ -1093,9 +1094,12 @@ export async function draftScan(context, teams, id, stat) {
     }
     const result = await verify(ctx, teams, false);
     if (result.state === 'fit' || result.state === 'rewind') states[value] = result.state;
+    if (result.state === 'rewind' && !turns.has(result.turn)) {
+      turns.set(result.turn, { value, turn: result.turn, message: result.message });
+    }
   }
   set.evs[stat] = original;
-  return states;
+  return { states, turns: [...turns.values()] };
 }
 
 export async function applyDraft(key, token, result) {
@@ -1148,7 +1152,7 @@ export async function draftSuggest(context, teams, id, locks, autocomplete = fal
   }))) return {};
   const pinned = await inferSpreads({ ...source, usage: usage.spreads, threads: 1, maxProbes: 600,
     pin: { id, evs: { ...current.evs, nature: current.nature } }, sources: true });
-  if (!pinned.complete) return {};
+  if (!pinned.complete || !sameSpread(slot(pinned.picks, id), current.evs)) return {};
   const dependencies = [];
   for (const [pid, kn] of pinned.knowledge) {
     if (pid === id || !ctx.knowledge.has(pid)) continue;
@@ -1187,7 +1191,9 @@ export async function draftSuggest(context, teams, id, locks, autocomplete = fal
     }));
     const values = valuesOfKnowledge(kn).values;
     for (const stat of STAT_IDS) if (!values[stat][set.evs[stat]] && !stats.includes(stat)) stats.push(stat);
-    return { id: pid, stats };
+    const evidence = pinned.events.filter(e => e.cuts.some(c => c.id === pid &&
+      c.narrowed.some(stat => stats.includes(stat)))).map(e => ({ turn: e.turn, what: e.what }));
+    return { id: pid, stats, evidence };
   });
   return { links, proposal: fixes[0] };
 }

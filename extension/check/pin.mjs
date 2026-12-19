@@ -260,6 +260,28 @@ export async function run({ root, dist, headful, screenshotDir }) {
       document.querySelector('[name=evslider-hp]').dataset.state !== 'excluded'`));
     await capture('incomplete');
     console.log('  [PASS] the editor labels incomplete analysis without excluding the real spread');
+    await click(page, '.enc-team-dialog [data-action=cancel]');
+    const closedTeams = checkTeams();
+    const [spectator, player] = await previewBattle('gen9championsvgc2026regmd', closedTeams, ['1234', '1234']);
+    for (const [view, log] of [['player', player], ['spectator', spectator]]) {
+      const options = { source: { name: 'Closed ' + view, log: log.join('\n') }, threads: 1,
+        teams: [view === 'player' ? { packed: Teams.pack(closedTeams[0]) } : null, null],
+        infer: view === 'player' ? 'p2' : 'both' };
+      const rebuilt = await page.evaluate(`encoreable.call('reconstructReplay', ${JSON.stringify(options)})`);
+      assert(rebuilt.ok);
+      const closed = rebuilt.recording;
+      const opened = await page.evaluate(`encoreable.openBranch(${JSON.stringify({
+        inputLog: closed.inputLog.join('\n'), turn: 1, inference: closed.inference, teamEvidence: closed.teamEvidence,
+      })})`);
+      await page.evaluate(`encoreable.editTeams(${opened.n})`);
+      await click(page, '.enc-team-dialog [data-id="p2:0"]');
+      await page.waitFor(`document.querySelector('.enc-status').dataset.state === 'fit'`, 30000);
+      assert(await page.evaluate(`document.querySelectorAll('.enc-moves input').length === 4 &&
+        document.querySelector('.enc-team-dialog pre').textContent.includes('Unknown')`));
+      await capture('closed-' + view);
+      await click(page, '.enc-team-dialog [data-action=cancel]');
+      console.log('  [PASS] closed ' + view + ' opens a legal playable team and preserves unknown fields');
+    }
     page.close();
   } finally {
     await chrome.close();

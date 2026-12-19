@@ -123,6 +123,32 @@ export async function run({ root, dist, headful }) {
     await click(page, '.enc-team-dialog [data-id="p1:1"]');
     check(await page.evaluate(`document.querySelector('[data-field=move0]').value === 'Play Rough'`), 'edited move survives reload');
     check(await page.evaluate(`document.querySelector('.enc-team-dialog pre').textContent.includes('Spirit Break')`), 'original evidence survives separately');
+    const fork = await page.evaluate(`(async () => {
+      const call = encoreable.call;
+      const origin = ${JSON.stringify(recording.inputLog.join('\n'))};
+      const {key} = await call('branch',origin,1,{seed:'sodium,183fe85d4e7dd62f7e57a94601229f6d'});
+      await call('rngCommand',key,'force maxdmg any',['local-p1','local-p2']);
+      await call('choose',key,'p1','move heatwave mega, move protect');
+      await call('choose',key,'p2','move protect, move hypervoice');
+      const {teams,token,turn} = await call('draftModel',key);
+      const context = {origin,start:1,token};
+      teams[0][0].evs.hp--;
+      const fit = await call('draftCheck',context,teams);
+      teams[0][0].moves[1]='Air Slash';
+      const rewind = await call('draftCheck',context,teams);
+      const back = await call('applyDraft',key,token,rewind);
+      await call('choose',back.key,'p1','move airslash +1 mega, move protect');
+      const advanced = await call('choose',back.key,'p2','move protect, move hypervoice');
+      await call('choose',key,'p1','move protect, move protect');
+      let stale=false;
+      try { await call('applyDraft',key,token,fit); } catch { stale=true; }
+      return {turn,fit,rewind,alternative:advanced.turn,stale};
+    })()`);
+    check(fork.turn === 2 && fork.fit.state === 'fit' && fork.fit.turn === 2 &&
+      fork.fit.inputLog.includes('>rng force') && fork.fit.inputLog.includes('>reseed'), 'verified draft retains played choices, reseed and RNG force rules');
+    check(fork.fit.hp?.turn === 1 && fork.fit.hp.expected !== fork.fit.hp.actual, 'numerical HP differences carry forward without a rewind');
+    check(fork.rewind.state === 'rewind' && fork.rewind.turn === 1 && fork.alternative === 2, 'a refused continuation choice returns to the affected turn with another choice playable');
+    check(fork.stale, 'a pending choice invalidates the Apply token even before the input log changes');
     check(leaks.length === 0, 'team editing sends no analysis-room messages to Showdown');
     page.close();
   } finally {

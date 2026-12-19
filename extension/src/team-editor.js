@@ -70,6 +70,13 @@ const CSS = `
   .enc-team-dialog nav button { flex:none; width:auto; padding:3px 6px; white-space:nowrap }
   .enc-team-dialog nav strong { min-width:max-content }
   .enc-team-dialog .enc-chain { width:max-content; padding:7px; gap:7px }
+  .enc-team-dialog .enc-chain:has(.enc-column:only-child) { width:100% }
+  .enc-team-dialog .enc-column:only-child { width:100%; min-width:0 }
+  .enc-team-dialog .enc-column:only-child article { width:100% }
+  .enc-team-dialog [data-action=io] { font-size:0 !important }
+  .enc-team-dialog [data-action=io]::after { content:'Team text'; font-size:11px }
+  .enc-team-dialog header span[style] { display:none }
+  .enc-team-dialog .enc-legend { font-size:10px }
   .enc-team-dialog article { width:calc(100vw - 37px); padding:8px }
   .enc-team-dialog .enc-row { gap:3px }
   .enc-team-dialog header,.enc-legend { padding:6px; gap:5px }
@@ -172,11 +179,17 @@ export function installTeamEditor({ call, analyst, apply }) {
       const dest = card(id)?.querySelector('.enc-evidence');
       if (!dest) return;
       const lines = statSources(b, side, id, stat);
+      const link = [...edges.values()].flat().find(l => l.id === id && l.stats.includes(stat));
+      const branch = verified?.state === 'fit' ? scans.get(id + stat)?.turns || [] : [];
       const entry = b.panel?.pokemon.find(p => p.id === id);
       const range = entry?.ranges?.[stat];
       const label = 'Replay · ' + labels[stat] + (range ? ' ' + range.min + '–' + range.max : '') + (b.inference && !b.inference.complete ? ' · incomplete' : '');
       dest.innerHTML = '<strong>' + esc(label) + '</strong>' + (lines.length ? lines.map(l => '<div>' + esc(l) + '</div>').join('') :
-        '<div>No recorded narrowing for this stat.</div>') + (impact ? '<div><strong>Branch · whole draft</strong> ' + esc(impact) + '</div>' : '');
+        '<div>No recorded narrowing for this stat.</div>') +
+        (proposal && link ? '<div><strong>Linked draft</strong> · the current spread fails with ' + esc(get(teams, selected).species) +
+          '. ' + link.evidence.map(e => 'Turn ' + e.turn + ' · ' + esc(e.what.replace(/\bbrn\b/gi, 'burn'))).join(' · ') + '</div>' : '') +
+        branch.map(e => '<div><strong>Branch test · ' + e.value + ' ' + labels[stat] + '</strong> · Turn ' + e.turn + ' · ' + esc(e.message) + '</div>').join('') +
+        (impact ? '<div><strong>Branch · whole draft</strong> ' + esc(impact) + '</div>' : '');
     }
 
     function paint(id) {
@@ -191,7 +204,7 @@ export function installTeamEditor({ call, analyst, apply }) {
         const num = row.querySelector('[type=number]');
         slider.value = num.value = value;
         num.max = Math.min(32, value + remaining(set));
-        const values = [...(scans.get(id + stat) || [])];
+        const values = [...(scans.get(id + stat)?.states || [])];
         const entry = b.panel?.pokemon.find(p => p.id === id);
         if (b.inference?.complete && entry?.values) {
           for (let i = 0; i < SPAN; i++) if (!entry.values[stat].includes(i)) values[i] = 'excluded';
@@ -267,7 +280,10 @@ export function installTeamEditor({ call, analyst, apply }) {
         col.className = 'enc-column';
         const next = [];
         for (const { id, stats } of column) {
-          if (seen.has(id)) continue;
+          if (seen.has(id)) {
+            for (const stat of stats || []) card(id)?.querySelector('[data-stat=' + stat + ']')?.classList.add('related');
+            continue;
+          }
           seen.add(id);
           col.append(makeCard(id, stats));
           next.push(...(edges.get(id) || []));
@@ -285,6 +301,9 @@ export function installTeamEditor({ call, analyst, apply }) {
         evidence(id, stat);
       }
       summary();
+      if (dialog.open && matchMedia('(max-width:670px)').matches) {
+        $('nav [aria-pressed=true]').scrollIntoView({ block: 'nearest', inline: 'center' });
+      }
     }
     function cancelJobs() {
       version++;
@@ -335,10 +354,8 @@ export function installTeamEditor({ call, analyst, apply }) {
         } else {
           proposal = found.proposal;
           edges.set(id, found.links);
-          for (const link of found.links) if (card(link.id)) {
-            for (const stat of link.stats) card(link.id).querySelector('[data-stat=' + stat + ']').classList.add('related');
-          }
           render();
+          card(found.links[0].id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           status('Linked change needed · edit the highlighted combinations or use Autocomplete to review a verified draft.', 'linked');
         }
       } catch (err) {
@@ -386,7 +403,10 @@ export function installTeamEditor({ call, analyst, apply }) {
           const states = await run('draftScan', context, teams, id, stat);
           if (v !== version) return;
           scans.set(id + stat, states);
-          if (card(id)) paint(id);
+          if (card(id)) {
+            paint(id);
+            if (card(id).dataset.last === stat) evidence(id, stat);
+          }
         } catch { /* A missing scan is neutral. */ }
         finally { if (v === version) running = false; }
       }, 450);
@@ -406,7 +426,11 @@ export function installTeamEditor({ call, analyst, apply }) {
           cancelJobs(); summary(); status('Enter a whole number or leave the field to restore its value.'); return;
         }
         const value = Math.max(0, Math.min(32, set.evs[stat] + remaining(set), Math.floor(Number(field.value))));
-        if (set.evs[stat] === value) { field.value = value; return; }
+        if (set.evs[stat] === value) {
+          field.value = value;
+          if (!verified && !running && field.type === 'number') changed(id);
+          return;
+        }
         set.evs[stat] = value;
       } else {
         const key = field.dataset.field;
@@ -443,6 +467,7 @@ export function installTeamEditor({ call, analyst, apply }) {
           render(); changed(primary);
         } else if (action === 'auto') {
           const found = proposal;
+          const previous = version + 1;
           cancelJobs(); summary();
           if (found) {
             teams = found.teams;
@@ -451,10 +476,10 @@ export function installTeamEditor({ call, analyst, apply }) {
           } else {
             status('Checking common competitive spreads against the replay…');
             await check(version, true);
-            if (!verified && !running && $('.enc-status').textContent.startsWith('No verified')) {
+            if (version === previous && !verified && !running && $('.enc-status').textContent.startsWith('No verified')) {
               const message = $('.enc-status').textContent;
               await check(version, false);
-              if (verified) status(message);
+              if (version === previous && verified) status(message);
             }
           }
         } else if (action === 'io') {
