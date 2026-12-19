@@ -6,12 +6,17 @@ import { broughtSpecies, formatGuesses, shownAbilities } from './inference/usage
 const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
 const unique = values => [...new Map(values.map(value => [toID(value), value])).values()];
-const copySet = set => ({ ...set, moves: [...set.moves], evs: { ...set.evs }, ivs: { ...set.ivs } });
+// Missing IVs ask the validator for its defaults. An empty IV object, in
+// contrast, can fail a perfect-IV check before those defaults are filled.
+const copySet = set => ({
+  ...set, moves: [...set.moves], ...(set.evs && { evs: { ...set.evs } }), ...(set.ivs && { ivs: { ...set.ivs } }),
+});
 
 /** Validate a copy. Showdown rewrites levels, formes and sometimes moves. */
-export function checkedTeam(formatid, team, side) {
+export function checkedTeam(formatid, team, side, { trial = false } = {}) {
   const copy = team.map(copySet);
   const errors = TeamValidator.get(formatid).validateTeam(copy);
+  if (errors?.length && trial) return null;
   if (errors?.length) throw new Error(`${side} is not legal in ${Dex.formats.get(formatid).name}: ${errors.join(' ')}`);
   return copy;
 }

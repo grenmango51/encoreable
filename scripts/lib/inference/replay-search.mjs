@@ -135,11 +135,8 @@ export async function searchReplay(options) {
   const pack = (team, s) => {
     const key = Teams.pack(team);
     if (!valid.has(key)) {
-      try { valid.set(key, Teams.pack(checkedTeam(formatid, team, `p${s + 1}`))); }
-      catch (err) {
-        if (!err.message.includes(' is not legal in ')) throw err;
-        valid.set(key, null);
-      }
+      const legal = checkedTeam(formatid, team, `p${s + 1}`, { trial: true });
+      valid.set(key, legal && Teams.pack(legal));
     }
     return valid.get(key);
   };

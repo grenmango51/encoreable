@@ -37,7 +37,7 @@ async function clientReady(page) {
  * Rotates through the enabled buttons by turn so the branch is not one move
  * spammed.
  */
-function nextButton(page, roomid) {
+export function nextButton(page, roomid) {
   return page.evaluate(`(() => {
     const room = app.rooms[${JSON.stringify(roomid)}];
     if (!room || !room.battle) return { gone: true };
@@ -57,7 +57,7 @@ function nextButton(page, roomid) {
   })()`);
 }
 
-async function focus(page, roomid) {
+export async function focus(page, roomid) {
   await page.evaluate(`app.focusRoom(${JSON.stringify(roomid)})`);
   await sleep(300);
 }
