@@ -4242,11 +4242,19 @@ async function inferOnce({
   // The last resort samples differently: the search's own uniform choices can
   // corner it where a different draw of them would not.
   const budgets = [
-    { maxProbes: Math.min(maxProbes, 150 * S), maxBacktracks: 0 },
-    { maxProbes: Math.min(maxProbes, 600 * S), maxBacktracks: 2 * S },
+    { maxProbes: Math.min(maxProbes, (openSheet ? 24 : 150) * S), maxBacktracks: 0 },
+    { maxProbes: Math.min(maxProbes, (openSheet ? 128 : 600) * S), maxBacktracks: 2 * S },
     { maxProbes, maxBacktracks: 6 * S },
     { maxProbes, maxBacktracks: 6 * S, resample: 1 },
   ];
+  // A turn's hidden choice number must have the same meaning on every
+  // round. Limit how many we walk independently of the decoding radix.
+  const searchAt = (budget) => {
+    if (!openSheet) return searchLimits;
+    if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 12 * S, maxDieBacktracks: 0 };
+    if (budget === budgets[1]) return { ...searchLimits, variantBudget: 48 * S, maxDieBacktracks: S };
+    return searchLimits;
+  };
 
   // What the fallback found: each line no evidence hook reads, and each stat
   // coordinate it moved to get past a failing line, kept on that Pokemon's next
@@ -4574,7 +4582,7 @@ async function inferOnce({
       spend.rebuilds--;
       return counted(await reconstruct({
         formatid, packedTeams: packOf(chosen), playerNames, observed, throughTurn: upToTurn, channel, exact: ex, forced: built.forced,
-        seed: roundSeed, pins: given, sampleSeed: roundSample + rs, maxProbes: budget.maxProbes, maxBacktracks: budget.maxBacktracks, threads, deadline, ...searchLimits,
+        seed: roundSeed, pins: given, sampleSeed: roundSample + rs, maxProbes: budget.maxProbes, maxBacktracks: budget.maxBacktracks, threads, deadline, ...searchAt(budget),
       }), true, ex);
     };
     const maxNonResample = budgets.findLastIndex(b => !b.resample);
@@ -5963,7 +5971,7 @@ async function inferOnce({
       lookahead: readsAhead,
       threads,
       deadline,
-      ...searchLimits,
+      ...searchAt(budgets[lvl]),
     }), false, roundExact);
     // Under a floor alone - no round of this guess has stalled - the cheapest
     // search goes first, and the floor's only when it gets no further than

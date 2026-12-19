@@ -4402,6 +4402,7 @@ async function reconstructOnce({
   sampleSeed = 1,
   maxProbes = 4000,
   maxVariants = MAX_VARIANTS,
+  variantBudget = maxVariants,
   maxBacktracks = 6,
   maxDieBacktracks = DIE_BACKTRACKS,
   exact = null,
@@ -4492,14 +4493,14 @@ async function reconstructOnce({
   let dieBacktracks = 0;
   let forcedDraws = 0;
 
-  // Every variant walked on a turn: up to `maxVariants`, and when unseen
+  // Every variant walked on a turn: up to `variantBudget`, and when unseen
   // choices fill the low digits (`radices`), each visible target choice at
   // `low = 0` (`h * unseen`) too, so unseen moves never starve a target.
   const variantList = (all, unseen) => {
-    const w = Math.min(all, maxVariants);
+    const w = Math.min(all, variantBudget);
     const out = [...Array(w).keys()];
     if (unseen > 1) {
-      for (let v = unseen; v < all && out.length < w + maxVariants; v += unseen) {
+      for (let v = unseen; v < all && out.length < w + variantBudget; v += unseen) {
         if (v >= w) out.push(v);
       }
     }
@@ -4527,7 +4528,10 @@ async function reconstructOnce({
         if (advanced || Date.now() >= deadline) break;
         if (v === keep) continue;
         variants[t] = v;
+        const from = eventsNow();
         const probe = await runTo(common, subs, t);
+        count('pin recovery plays');
+        count('pin recovery plays events', eventsNow() - from);
         advanced = probe.badTurn === null || probe.badTurn > t;
       }
       if (!advanced) {
@@ -4661,7 +4665,7 @@ async function reconstructOnce({
     // guessed spreads are the likeliest cause, and
     // the evidence pass settles them next. The turn is searched as it was
     // played and the other choices walked only when a round gets no further.
-    const firstTry = maxBacktracks === 0 && !hasHidden && /^\|-(damage|heal|sethp)\|/.test(String(run.diffs[0]?.expected || ''));
+    const firstTry = maxBacktracks === 0 && (!hasHidden || variantBudget < maxVariants) && /^\|-(damage|heal|sethp)\|/.test(String(run.diffs[0]?.expected || ''));
     if (firstTry && turnVariants.length > 1) count('turns searched as first played, their other choices left');
     const seenInitial = [];
     if (slotDigits && enteringPinsEmpty) {
@@ -5005,7 +5009,7 @@ async function reconstructOnce({
         while (await rewalk(() => shareOf())) { /* advance immediately when a bracket settles dice another needs */ }
       }
     }
-    if (!solved && allVariants > maxVariants) common.limits.add('variants');
+    if (!solved && allVariants > variantBudget) common.limits.add('variants');
 
     while (!quick && await rewalk(() => shareOf())) { /* re-check if a later variant settled dice another needs */ }
 
@@ -5148,7 +5152,7 @@ async function reconstructOnce({
         }
         if (carried) { spent[t] = 0; break; }
         variants[k] = keep;
-        if ((run.widths?.[k] || 1) > maxVariants) common.limits.add('variants');
+        if ((run.widths?.[k] || 1) > variantBudget) common.limits.add('variants');
       }
       if (!carried && carriers.length) {
         if (savedSnap) common.snaps.set(t, savedSnap);
