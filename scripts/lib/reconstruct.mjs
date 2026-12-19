@@ -4652,6 +4652,7 @@ async function reconstructOnce({
     if (!diff || diff.index < 0 || sameButHp(diff.expected, diff.actual)) return false;
     const names = new Set([diff.expected, diff.actual].flatMap(l => String(l || '').split('|').slice(3)
       .map(x => toID(x.replace(/^\[from\] /, '').replace(/^(?:move|ability|item): /, '')))));
+    const pending = [];
     for (let j = run.trace.length - 1; j >= 0; j--) {
       const d = run.trace[j];
       if (!d.effect || !names.has(d.effect) || d.noop || d.mark >= t || !(d.mark >= 0)) continue;
@@ -4659,7 +4660,12 @@ async function reconstructOnce({
       if (checkedEffects.has(key)) continue;
       checkedEffects.add(key);
       const draw = drawsOf([d], d.mark)[0];
-      if (!draw) continue;
+      if (draw) pending.push({ d, draw });
+    }
+    // Test small choices first. One effect can also request a large
+    // roll for an amount already fixed by a previous line.
+    pending.sort((a, b) => (a.draw.hi - a.draw.lo) - (b.draw.hi - b.draw.lo));
+    for (const { d, draw } of pending) {
       for (const value of candidates(draw)) {
         if (effectProbes[t] >= Math.min(8, maxProbes)) { common.limits.add('effectProbes'); return false; }
         if (Date.now() >= deadline) return false;
