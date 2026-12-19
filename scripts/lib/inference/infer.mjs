@@ -928,6 +928,31 @@ function isClosedOrderSwap(expected, actual, wantTurn) {
   return false;
 }
 
+// On a forced shuffle the leads can announce the same effects in a
+// different order. Only read an extra activation printed by the candidate.
+// Require a complete opening on both sides and account for every other
+// line exactly, including duplicates. The shuffle itself proves nothing.
+function openingActivation(base, vis, from, act, emitted) {
+  const opening = base.wantTurns[0];
+  const end = vis.indexOf('|turn|1');
+  if (from >= opening.length || end <= act || base.trustedLen <= opening.length
+    || base.visLines[opening.length] !== '|turn|1' || !isClosedOrderSwap(opening[from], vis[from], opening)) return -1;
+  const left = opening.slice(from);
+  if (!left.every(line => line.startsWith('|-'))) return -1;
+  let extra = -1;
+  for (let k = from; k < end; k++) {
+    const line = vis[k];
+    const index = left.indexOf(line);
+    if (index >= 0) {
+      left.splice(index, 1);
+    } else {
+      if (k < act || !line.startsWith('|-') || opening.includes(line) || !emitted(k)) return -1;
+      if (extra < 0) extra = k;
+    }
+  }
+  return left.length ? -1 : extra;
+}
+
 function patchInputLogTeams(rawInput, formatid, patches) {
   const bySide = new Map();
   for (const [s, i, patch] of patches) {
@@ -1352,7 +1377,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   const effectObj = val ? (isAbility ? dex.abilities.get(val) : dex.items.get(val)) : null;
   const patchedInput = patchInputLogTeams(base.rawInput, formatid, [[targetSide, targetIdx, { [field]: val }], ...extraPatches]);
 
-  const isOurs = (ef, holder) => Boolean(effectObj && ef && (
+  const isOurs = (ef, holder) => Boolean(capturedMon && holder === capturedMon && effectObj && ef && (
     (ef.id === effectObj.id && (ef.effectType === effectObj.effectType || ef.effectType === 'Condition'))
     || holder?.volatiles?.[ef.id]?.sourceEffect?.id === effectObj.id
   ));
@@ -1829,7 +1854,17 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     : choiceActAt === Infinity ? Infinity : visibleLinesOf(rawLog.slice(0, choiceActAt), channel).length;
   // A forced run that shows otherwise before the candidate acted: a run cut
   // short with every line it shows the replay's is read on as any other.
-  if (opts.preForced && divIdx < actVisMin && !prefixMatches) return preDivergence(candVis, divIdx);
+  const emitted = k => {
+    const r = rawAtVisible(candVis, k) - 1;
+    return ourLines.some(([a, b]) => a <= r && r < b);
+  };
+  let reordered = false;
+  if (opts.preForced && divIdx < actVisMin && !prefixMatches) {
+    const extra = logSpliced || xReadHp.size ? -1 : openingActivation(base, candVis, divIdx, actVisMin, emitted);
+    if (extra < 0) return preDivergence(candVis, divIdx);
+    divIdx = extra;
+    reordered = true;
+  }
   const baseInfo = {
     acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx,
     diceTrace: dice, actRawLine, actRawChoice, firstDiv: divIdx, actVisMin, targetLooked,
@@ -1880,11 +1915,13 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: new Map([...(opts.forceDice || []), ...fd]), sweptDice: post });
       count('closed runs after the act, dice forced events', eventsNow() - altEv);
       if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: 'post-dice-alt' };
+      childrenOurs &&= alt.ours;
       mergeLooked(childLooked, alt.otherLooked);
     }
     return undefined;
   };
   let sweptHere = [];
+  let childrenOurs = true;
   // What the teammates were asked for on the runs this one's verdict stands on.
   const childLooked = new Map();
   const withChildren = looked => { const out = new Map(); mergeLooked(out, looked); mergeLooked(out, childLooked); return out; };
@@ -1903,7 +1940,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     }
     const unresolved = diceVerdict(choiceActAt === Infinity ? 0 : choiceActAt, Infinity);
     if (unresolved) return unresolved;
-    return { ...baseInfo, otherLooked: withChildren(scopedOtherLooked(actedEventIdx, rawLog.length, true)), contradicted: true, kind: 'choice', turn: refusedTurn, ours: effectActed || lockActed };
+    return { ...baseInfo, otherLooked: withChildren(scopedOtherLooked(actedEventIdx, rawLog.length, true)), contradicted: true, kind: 'choice', turn: refusedTurn, ours: childrenOurs && (effectActed || lockActed) };
   }
   // A refused choice the replay never showed (a flinch, a stand-in for a
   // choice the log hides) says nothing about the candidate: the real player
@@ -2054,14 +2091,15 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       });
       count('closed runs with an HP witness events', eventsNow() - wEv);
       if (!wRes.contradicted) return { ...baseInfo, contradicted: false, why: 'hp-witness-alt' };
+      childrenOurs &&= wRes.ours;
       mergeLooked(childLooked, wRes.otherLooked);
     }
   }
 
   // Whether the candidate's own handler printed the line that differs: a
   // run that changed other values too refutes only by such a line.
-  const ours = ourLines.some(([a, b]) => divRawAt - 1 >= a && divRawAt - 1 < b);
-  return { ...baseInfo, otherLooked: withChildren(scopedOtherLooked(actedEventIdx, Math.max(0, divRawAt - 1), false)), contradicted: true, kind: 'line', divIdx, expected, actual, ours };
+  const reads = scopedOtherLooked(reordered ? 0 : actedEventIdx, divRawAt - 1);
+  return { ...baseInfo, otherLooked: withChildren(reads), contradicted: true, kind: 'line', divIdx, expected, actual, ours: oursLine && childrenOurs };
 }
 
 function refuteClosedEquipment({
@@ -2211,8 +2249,6 @@ function refuteClosedEquipment({
       const key = JSON.stringify(patches);
       if (tried.has(key)) continue;
       tried.add(key);
-      // Only the candidate's handlers are guarded: another value's line could
-      // hang on a spread or a die, so only the candidate's line counts here.
       const changed = [...own, ...patches];
       let rc = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, changed, { within });
       // A teammate can expose this very assignment before the original
