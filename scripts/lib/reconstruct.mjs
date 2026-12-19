@@ -4644,9 +4644,11 @@ async function reconstructOnce({
   // draws before searching every unseen choice of this turn. An ordinary
   // replay from the beginning must pass the line and the entire prefix.
   const checkedEffects = new Set();
-  const retryEffect = async t => {
-    if (!openSheet || t < 2 || dieBacktracks >= maxDieBacktracks || spent[t] >= maxProbes) return false;
-    const diff = run.diffs[0];
+  // An interval draw may not be visible until the turn's last line,
+  // after rolling the current turn exhausted its own probe allowance.
+  const effectProbes = new Uint8Array(segments.length);
+  const retryEffect = async (t, diff = run.diffs[0]) => {
+    if (!openSheet || t < 2) return false;
     if (!diff || diff.index < 0 || sameButHp(diff.expected, diff.actual)) return false;
     const names = new Set([diff.expected, diff.actual].flatMap(l => String(l || '').split('|').slice(3)
       .map(x => toID(x.replace(/^\[from\] /, '').replace(/^(?:move|ability|item): /, '')))));
@@ -4657,15 +4659,15 @@ async function reconstructOnce({
       if (checkedEffects.has(key)) continue;
       checkedEffects.add(key);
       for (const value of candidates({ i: d.i, lo: d.from, hi: d.to - 1, value: d.value })) {
-        if (spent[t] >= maxProbes || Date.now() >= deadline) return false;
-        spent[t]++;
+        if (effectProbes[t] >= Math.min(8, maxProbes)) { common.limits.add('effectProbes'); return false; }
+        if (Date.now() >= deadline) return false;
+        effectProbes[t]++;
         const probe = await playThrough({ ...common, why: 'an earlier draw of the differing effect', subs: { ...subs, [d.i]: value } });
         if (scoreOf(probe, t)[0] <= diff.index) continue;
         count('stops passed by an earlier draw of the differing effect');
         if (subs[d.i] === undefined) forcedDraws++;
         subs[d.i] = value;
         subTurn[d.i] = d.mark;
-        dieBacktracks++;
         run = probe;
         remember();
         return true;
@@ -4873,6 +4875,7 @@ async function reconstructOnce({
         if (w) w.searched = got.score;
         if (got.solved) solved = true;
         else {
+          if (await retryEffect(t, got.diff)) continue;
           consider(got.score, first.v, got.tried, got.clean);
           noteDeadResolved(first.v, got, Math.min(rem, cap), fromEmpty);
         }
