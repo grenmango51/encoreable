@@ -392,6 +392,33 @@ assert(advBuilt.report.complete, JSON.stringify(advBuilt.report.diffs));
 assert(!advBuilt.inputLog.some(line => /^>p[12] team /.test(line)));
 console.log('PASS: Gen 3 immediate leads, unrevealed bench and typed moves matched to imports.');
 
+// Rated metadata is absent from the simulator. The guarded candidates
+// still have to reproduce everything the real leads printed, even in a
+// format whose second player command immediately starts the battle.
+for (const formatid of [adv, sv]) {
+  const openingTeams = [
+    { species: 'Arcanine', ability: 'Flash Fire', moves: ['Leer'], item: 'Leftovers' },
+    { species: 'Swampert', ability: 'Torrent', moves: ['Protect'], item: 'Leftovers' },
+  ].map((set, i) => checkedTeam(formatid, [{ ...set, nature: 'Serious', evs: { hp: 252 }, gender: 'M' }], sides[i]));
+  const lead = new Battle({ formatid, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(openingTeams[0]) }, p2: { name: 'B', team: Teams.pack(openingTeams[1]) } });
+  if (!lead.turn) lead.makeChoices('team 1', 'team 1');
+  lead.makeChoices('move 1', 'move 1');
+  const log = extractChannelMessages(lead.log.join('\n'), [2])[2];
+  lead.destroy();
+  log.splice(log.findIndex(l => l.startsWith('|tier|')) + 1, 0, '|rated|');
+  const hiding = { ...openingTeams[0][0], nature: '', evs: {} };
+  Object.defineProperty(hiding, 'boxes', { value: { ability: 'assumed', item: 'read' } });
+  const result = await inferSpreads({ formatid, playerNames: ['A', 'B'], channel: 2, observed: log,
+    sets: [[hiding], openingTeams[1]], known: [false, true], threads: 1, maxTrials: 12 });
+  assert(result.complete);
+  const kept = result.equipment.get('p1:0').abilities;
+  assert(kept.includes('Flash Fire'));
+  assert(!kept.includes('Intimidate'));
+  if (formatid === sv) assert(kept.includes('Justified'));
+}
+console.log('PASS: rated metadata preserves guarded equipment reads with and without preview.');
+
 // A callback executes during a chosen switch. The next turn an attacker
 // is knocked out after announcing its move but before executing it.
 const interruptTeams = [

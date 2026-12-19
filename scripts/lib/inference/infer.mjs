@@ -31,7 +31,7 @@ import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
   ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
-  identName, identSide, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises,
+  identName, identSide, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
 import { previewDisguiseRuledOut, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
@@ -1022,6 +1022,18 @@ function observedChoicesOf(observed, sets, known) {
   return out;
 }
 
+// Without team preview the final >player command runs the opening
+// switches itself. Attach guards after both rosters exist, before that
+// first switch. With preview, the first >p1/2 choice is still to come.
+function beforeImmediateLeads(battle, attach) {
+  if (!expandedFormat(battle.format.id) || battle.ruleTable.has('teampreview')) return;
+  const start = battle.start;
+  battle.start = function (...args) {
+    attach();
+    return start.apply(this, args);
+  };
+}
+
 function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
   const rawInput = (Array.isArray(built.inputLog) ? built.inputLog : String(built.inputLog).split('\n'))
     .map(l => String(l).trimEnd()).filter(l => l.startsWith('>'));
@@ -1038,6 +1050,16 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
   const rosterMons = new Map();
   let hooked = false;
   let lookups = null;
+  const attach = () => {
+    hooked = true;
+    for (const side of stream.battle.sides) {
+      for (const [idx, mon] of side.pokemon.entries()) {
+        const pid = `${side.id}:${idx}`;
+        rosterMons.set(pid, mon);
+        lookups.hookMon(mon, pid);
+      }
+    }
+  };
   const cmdRawStart = [];
   for (let ci = 0; ci < rawInput.length; ci++) {
     const line = rawInput[ci];
@@ -1047,17 +1069,9 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
       const battle = stream.battle;
       dice = traceDice(battle);
       lookups = installClosedLookups(battle, addLooked);
+      beforeImmediateLeads(battle, attach);
     }
-    if (!hooked && lookups && stream.battle?.sides?.every(s => s?.pokemon?.length)) {
-      hooked = true;
-      for (const side of stream.battle.sides) {
-        for (const [idx, mon] of side.pokemon.entries()) {
-          const pid = `${side.id}:${idx}`;
-          rosterMons.set(pid, mon);
-          lookups.hookMon(mon, pid);
-        }
-      }
-    }
+    if (!hooked && lookups && stream.battle?.sides?.every(s => s?.pokemon?.length)) attach();
   }
   rawLog = [...(stream.battle?.log || [])];
   const witnessCache = new Map();
@@ -1078,6 +1092,10 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
   const wantVis = battleLines(observed.filter(l => typeof l === 'string').map(l => (l.startsWith('|t:|') ? '|t:|' : l)));
   let trustedLen = 0;
   while (trustedLen < visLines.length && trustedLen < wantVis.length && visLines[trustedLen] === wantVis[trustedLen]) trustedLen++;
+  // A rated public replay and its simulator witness can differ in
+  // pre-turn metadata. Use the same complete comparison as the branch
+  // gate, retaining the witness log's indices for every guarded probe.
+  if (expandedFormat(formatid) && verifiedReplay(wantVis, visLines).match) trustedLen = visLines.length;
   const baseDice = dice.map(d => ({ ...d, purpose: diePurpose(d) }));
   const observedChoices = observedChoicesOf(observed, sets, known);
   const nameToPid = new Map();
@@ -1360,6 +1378,100 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   let applyForced = null;
   let checkedVis = 0;
   let stoppedAt = -1;
+  const attach = () => {
+    hookedMons = true;
+    const battle = stream.battle;
+    capturedMon = battle.sides[targetSide]?.pokemon?.[targetIdx] || null;
+    for (const [sIdx, side] of battle.sides.entries()) {
+      const origAllies = side.allies;
+      side.allies = function (...a) {
+        aliveCheckDepth++;
+        try { return origAllies.apply(this, a); } finally { aliveCheckDepth--; }
+      };
+      const origFoes = side.foes;
+      side.foes = function (...a) {
+        aliveCheckDepth++;
+        try { return origFoes.apply(this, a); } finally { aliveCheckDepth--; }
+      };
+      const sideUnknown = !known?.[sIdx];
+      for (const [mIdx, p] of side.pokemon.entries()) {
+        const pid = `${side.id}:${mIdx}`;
+        const isTarget = p === capturedMon;
+        lookups.hookMon(p, pid);
+        const origHasItem = p.hasItem;
+        p.hasItem = function (item) {
+          const ids = Array.isArray(item) ? item.map(toID) : (item ? [toID(item)] : []);
+          if (isTarget && !isAbility && effectObj && ourDepth === 0 && ids.includes(effectObj.id)) markActed(battle);
+          return origHasItem.call(this, item);
+        };
+        const origHasAbil = p.hasAbility;
+        p.hasAbility = function (ability) {
+          const ids = Array.isArray(ability) ? ability.map(toID) : (ability ? [toID(ability)] : []);
+          if (isTarget && isAbility && effectObj && ids.includes(effectObj.id)) markActed(battle);
+          return origHasAbil.call(this, ability);
+        };
+        const origGrounded = p.isGrounded;
+        p.isGrounded = function (neg = false) {
+          const withVal = origGrounded.call(this, neg);
+          if (isTarget && effectObj && !isAbility) {
+            const withoutVal = lookups.quietly(() => {
+              const saved = this.item;
+              this.item = '';
+              try { return origGrounded.call(this, neg); } finally { this.item = saved; }
+            });
+            if (withVal !== withoutVal) markActed(battle);
+          }
+          return withVal;
+        };
+        for (const mName of ['addVolatile', 'removeVolatile', 'setStatus', 'cureStatus', 'clearStatus', 'eatItem', 'useItem', 'setItem', 'setAbility']) {
+          const origM = p[mName];
+          if (typeof origM !== 'function') continue;
+          p[mName] = function (...mArgs) {
+            aliveCheckDepth++;
+            try { return origM.apply(this, mArgs); } finally { aliveCheckDepth--; }
+          };
+        }
+        if (sideUnknown) {
+          for (const mName of ['calculateStat', 'getStat']) {
+            const origM = p[mName];
+            p[mName] = function (...mArgs) {
+              if (ourDepth > 0) xReadStat = true;
+              const value = origM.apply(this, mArgs);
+              if (ourDepth === 0) hiddenStatReads.push([battle.log.length, acted, toID(mArgs[0])]);
+              return value;
+            };
+          }
+          for (const hpProp of ['hp', 'maxhp', 'baseMaxhp']) {
+            const desc = Object.getOwnPropertyDescriptor(p, hpProp);
+            if (!desc || !('value' in desc)) continue;
+            let cur = desc.value;
+            Object.defineProperty(p, hpProp, {
+              configurable: true, enumerable: desc.enumerable,
+              get() {
+                if (ourDepth > 0 && aliveCheckDepth === 0) {
+                  xReadHp.add(pid);
+                  if (hpProp !== 'hp') xReadMaxHp.add(pid);
+                }
+                return cur;
+              },
+              set(v) { cur = v; },
+            });
+          }
+          if (!isTarget) {
+            const msDesc = Object.getOwnPropertyDescriptor(p, 'moveSlots');
+            if (msDesc && 'value' in msDesc) {
+              let msCur = msDesc.value;
+              Object.defineProperty(p, 'moveSlots', {
+                configurable: true, enumerable: msDesc.enumerable,
+                get() { if (ourDepth > 0) xReadUnknownMoves = true; return msCur; },
+                set(v) { msCur = v; },
+              });
+            }
+          }
+        }
+      }
+    }
+  };
   // Each move line Showdown stopped editing, with the log's length then; and
   // whether it took a line out, which moves every later index.
   const moveLineFinal = new Map();
@@ -1530,101 +1642,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
             aliveCheckDepth = savedAlive;
           }
         };
+        beforeImmediateLeads(battle, attach);
       }
-      if (!hookedMons && stream.battle?.sides?.every(s => s?.pokemon?.length)) {
-        hookedMons = true;
-        const battle = stream.battle;
-        capturedMon = battle.sides[targetSide]?.pokemon?.[targetIdx] || null;
-        for (const [sIdx, side] of battle.sides.entries()) {
-          const origAllies = side.allies;
-          side.allies = function (...a) {
-            aliveCheckDepth++;
-            try { return origAllies.apply(this, a); } finally { aliveCheckDepth--; }
-          };
-          const origFoes = side.foes;
-          side.foes = function (...a) {
-            aliveCheckDepth++;
-            try { return origFoes.apply(this, a); } finally { aliveCheckDepth--; }
-          };
-          const sideUnknown = !known?.[sIdx];
-          for (const [mIdx, p] of side.pokemon.entries()) {
-            const pid = `${side.id}:${mIdx}`;
-            const isTarget = p === capturedMon;
-            lookups.hookMon(p, pid);
-            const origHasItem = p.hasItem;
-            p.hasItem = function (item) {
-              const ids = Array.isArray(item) ? item.map(toID) : (item ? [toID(item)] : []);
-              if (isTarget && !isAbility && effectObj && ourDepth === 0 && ids.includes(effectObj.id)) markActed(battle);
-              return origHasItem.call(this, item);
-            };
-            const origHasAbil = p.hasAbility;
-            p.hasAbility = function (ability) {
-              const ids = Array.isArray(ability) ? ability.map(toID) : (ability ? [toID(ability)] : []);
-              if (isTarget && isAbility && effectObj && ids.includes(effectObj.id)) markActed(battle);
-              return origHasAbil.call(this, ability);
-            };
-            const origGrounded = p.isGrounded;
-            p.isGrounded = function (neg = false) {
-              const withVal = origGrounded.call(this, neg);
-              if (isTarget && effectObj && !isAbility) {
-                const withoutVal = lookups.quietly(() => {
-                  const saved = this.item;
-                  this.item = '';
-                  try { return origGrounded.call(this, neg); } finally { this.item = saved; }
-                });
-                if (withVal !== withoutVal) markActed(battle);
-              }
-              return withVal;
-            };
-            for (const mName of ['addVolatile', 'removeVolatile', 'setStatus', 'cureStatus', 'clearStatus', 'eatItem', 'useItem', 'setItem', 'setAbility']) {
-              const origM = p[mName];
-              if (typeof origM !== 'function') continue;
-              p[mName] = function (...mArgs) {
-                aliveCheckDepth++;
-                try { return origM.apply(this, mArgs); } finally { aliveCheckDepth--; }
-              };
-            }
-            if (sideUnknown) {
-              for (const mName of ['calculateStat', 'getStat']) {
-                const origM = p[mName];
-                p[mName] = function (...mArgs) {
-                  if (ourDepth > 0) xReadStat = true;
-                  const value = origM.apply(this, mArgs);
-                  if (ourDepth === 0) hiddenStatReads.push([battle.log.length, acted, toID(mArgs[0])]);
-                  return value;
-                };
-              }
-              for (const hpProp of ['hp', 'maxhp', 'baseMaxhp']) {
-                const desc = Object.getOwnPropertyDescriptor(p, hpProp);
-                if (!desc || !('value' in desc)) continue;
-                let cur = desc.value;
-                Object.defineProperty(p, hpProp, {
-                  configurable: true, enumerable: desc.enumerable,
-                  get() {
-                    if (ourDepth > 0 && aliveCheckDepth === 0) {
-                      xReadHp.add(pid);
-                      if (hpProp !== 'hp') xReadMaxHp.add(pid);
-                    }
-                    return cur;
-                  },
-                  set(v) { cur = v; },
-                });
-              }
-              if (!isTarget) {
-                const msDesc = Object.getOwnPropertyDescriptor(p, 'moveSlots');
-                if (msDesc && 'value' in msDesc) {
-                  let msCur = msDesc.value;
-                  Object.defineProperty(p, 'moveSlots', {
-                    configurable: true, enumerable: msDesc.enumerable,
-                    get() { if (ourDepth > 0) xReadUnknownMoves = true; return msCur; },
-                    set(v) { msCur = v; },
-                  });
-                }
-              }
-            }
-          }
-        }
-      }
+      if (!hookedMons && stream.battle?.sides?.every(s => s?.pokemon?.length)) attach();
       // Check for Unavailable choice right after submitting a choice command!
       if (chunks.length > chunksBefore) {
         const battle = stream.battle;

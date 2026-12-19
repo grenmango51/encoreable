@@ -504,7 +504,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   if (disguised) uncertain(0, 'Identities', 'a possible disguise or duplicate name makes attribution uncertain');
   if (!complete) uncertain(0, 'Stat evidence', 'the replay was only partially reconstructed');
   const read = complete && !disguised;
-  if (read && fielded.length && validator.ruleTable.has('teampreview')) {
+  if (read && fielded.length) {
     const proof = refute({
       formatid, dex, built, bestSets: sets, observed, channel, known, fielded, survivingItems, survivingAbilities,
       itemClause, eventCap: 350_000, deadline: Infinity,

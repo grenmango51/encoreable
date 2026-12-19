@@ -273,7 +273,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   Gen 9 National Dex checks older items against their past generations and follows
   learnsets across games. A missing mod can silently change the validator's answers.
 - **No team preview:** Gen 3 OU starts on the first switch. Order the roster by first
-  sighting. Fill to the announced team size with replaceable legal guesses named
+  sighting. Attach the guarded equipment reader before the last player command
+  starts the leads. Fill to the announced team size with replaceable legal guesses named
   Unseen. Their species and sets stay unknown in the evidence. A public move ID
   can have several typed variants. Ask the Dex and validator for the names and IVs.
 - **Never send `/choose default`:** it records a move without its target, and the input log
