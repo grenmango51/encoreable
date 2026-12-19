@@ -6,9 +6,9 @@ import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import {
-  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkCorpusChoiceProofs, checkOracleCheckpointKey, checkOracleChoiceOrder, checkOracleDecisionOrder, checkOracleNodeLimit,
+  CHOICE_VERIFICATION_VERSION, SAMPLE_AUDIT_REVISION, checkClosedItemPairs, checkCorpusChoiceProofs, checkOracleCheckpointKey, checkOracleChoiceOrder, checkOracleDecisionOrder, checkOracleNodeLimit,
   checkOracleLateLoadRejection, checkOracleReferenceText, checkOracleRestore,
-  replayOracle, summarizeChoiceVerification,
+  closedMimicCases, replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { evidencePass } from './lib/inference/evidence.mjs';
@@ -22,7 +22,7 @@ import {
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
-import { battleDateOf, chosenMovesMissing, classifyPriorityHook, loadSource, priorityHookFailures, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, chosenMovesMissing, classifyPriorityHook, loadSource, previewDisguiseRuledOut, priorityHookFailures, setsFromLog } from './lib/replay-source.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, CHOICE_COMMANDS, diverged, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
   replayInputChannels, replayWithLoadCheck, simulatorLoadCount, startSimulatorAudit, verifyChoiceWindow,
@@ -205,9 +205,9 @@ console.log(`PASS: every action kind the simulator queues is read (${ACTION_KIND
 // upgrade even if the outer request fields and Side.choose are unchanged.
 const oracleSources = {
   'sim/side.ts': '56c7a29703644d080e25267a71e75a926dc63259138d9484d99385e9865f3b72',
-  'sim/battle.ts': '216f99eed18a8110091a27eb32be82d2d303d90caa79280a3a6d4ac0fca43bd8',
+  'sim/battle.ts': '1dce17358654dc2d0448468724666e0d703749d4cedb855412b137e5192afc09',
   'sim/battle-queue.ts': '029c257b2a8ef4ada6c96d63319b4d2290ad3f6b4ee168b18c232e4d05b98b87',
-  'sim/pokemon.ts': '7aae6101de77719af63aff8d1afab3a9bed91a6496190c164a992d88efb84f21',
+  'sim/pokemon.ts': 'd94a6fdee0990f49f800fdf7320e17ea3aeb5c1cd0fff6133fe10ed3077504aa',
   'sim/battle-actions.ts': 'b9ccc12accdaa1189dcfdd6807c8d4a955756d46f8299ac9b0ab08edb38f7236',
   'sim/global-types.ts': 'b7a6d28af138023ed5dff3154b7e97ee8ab2645014857ebdfca859b65a4af4f5',
   'sim/dex.ts': 'e4541bdef8f8256e045549969b6b20a27083fd7078af91f59ac378335efee2b5',
@@ -215,7 +215,7 @@ const oracleSources = {
   'sim/dex-moves.ts': '050374504829be3c0d449629de2e9e8a02330b293462b694e868ded28d18b1b8',
   'sim/dex-formats.ts': 'd2297e9e0a320ac536ed62f85008e5f093e2a5cbf89dbf9a4a5e5bc82fbcd5ad',
   'lib/utils.ts': 'b4a8ff445c043c97dfcbe85cfdf3b39c298ffb186ed3bec9bd86324d962b0978',
-  'data/mods/champions/scripts.ts': 'c8fc286047397b87116996bf23b1ba10424de4c424834d41c675de60aca19ff1',
+  'data/mods/champions/scripts.ts': '9271e6fdbbc66adeb6c0ae3e449b0b6e2542f50ddb97c3f6389059abc6d373ae',
   'data/mods/championsregmb/scripts.ts': 'efebc59baa78aa99cf6d98d7bf572b8141abbff804d1f9f6d17b77de479b0919',
 };
 const readSource = file => fs.readFileSync(path.join(RUNTIME_DIR, file), 'utf8').replace(/\r\n/g, '\n');
@@ -1770,11 +1770,11 @@ async function checkClosedStage2(dex, formatid) {
     mon('Slowbro', 'Regenerator', 'Slowbronite', ['Protect'], { hp: 32 }, 'Bold'),
   ];
   const pad = leads => [...leads, ...bench.filter(b => !leads.some(a => a.species === b.species)).slice(0, 4)];
-  const playClosed = async (teams, turns, fmt = formatid, battleDate = '2026-12-07') => {
+  const playClosed = async (teams, turns, fmt = formatid, { seed = '1,2,3,4', preview = ['team 1234', 'team 1234'], usageFormat, channel = 1 } = {}) => {
     const inputLog = [
-      `>start ${JSON.stringify({ formatid: fmt, seed: '1,2,3,4' })}`,
+      `>start ${JSON.stringify({ formatid: fmt, seed })}`,
       ...teams.map((team, i) => `>player p${i + 1} ${JSON.stringify({ name: `Player ${i + 1}`, team: Teams.pack(team) })}`),
-      '>p1 team 1234', '>p2 team 1234',
+      ...preview.map((choice, i) => `>p${i + 1} ${choice}`),
       ...turns.flatMap(t => t.map((c, i) => `>p${i + 1} ${c}`)),
     ];
     const stream = new BattleStream({ keepAlive: true });
@@ -1782,15 +1782,16 @@ async function checkClosedStage2(dex, formatid) {
     let observed;
     try {
       await stream.write(inputLog.join('\n'));
-      observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [1])[1]);
+      observed = battleLines(extractChannelMessages(stream.battle.log.join('\n'), [channel])[channel]);
     } finally {
       stream.destroy();
       await drain;
     }
-    const read = setsFromLog(observed, 'p2', fmt, { standIn: true, channel: 1 }).sets;
+    const known = [channel === 1, channel === 2];
+    const read = setsFromLog(observed, channel === 1 ? 'p2' : 'p1', fmt, { standIn: true, channel }).sets;
     const inf = await inferSpreads({
-      formatid: fmt, sets: [teams[0], read], known: [true, false],
-      playerNames: ['Player 1', 'Player 2'], observed, channel: 1, battleDate,
+      formatid: fmt, sets: teams.map((team, s) => known[s] ? team : read), known,
+      playerNames: ['Player 1', 'Player 2'], observed, channel, battleDate: '2026-12-07', usageFormat,
       sampleSeed: 1, threads: 1, usage: usageSpreads()?.spreads || null,
     });
     return { observed, inf };
@@ -1863,7 +1864,92 @@ async function checkClosedStage2(dex, formatid) {
     const msCls = rEq.classes.find(c => c.items.some(x => toID(x) === 'miracleseed'));
     assert(msCls && containsSpread(msCls.knowledge, p2[0].evs, p2[0].nature));
   }
-  console.log('PASS: closed Stage 2 refutes Choice/Intimidate/Flame Orb, propagates Item Clause, partitions items, and keeps Sitrus at 50/100g.');
+  // The guessed ability reads source HP. The actual one need not. Across
+  // all possible natures, an inert item cannot produce this damage.
+  {
+    const { teams, turns, formatid } = falseFixtures.closed.find(f => f.id === 'closed-incut-correlated-equipment');
+    const { inf } = await playClosed(teams, turns, formatid);
+    const real = teams[1][0];
+    const eq = inf.equipment.get('p2:0');
+    assert(inf.complete);
+    assert(!eq.items.some(item => toID(item) === 'assaultvest'));
+    assert(eq.classes.some(c => c.items.includes(real.item) && c.abilities.includes(real.ability)
+      && containsSpread(c.knowledge, real.evs, real.nature)));
+  }
+  // A prior hit changes the source HP a power callback reads. The
+  // public HP display leaves several possibilities. Keep the planted
+  // spread under its item and reject an inert alternative.
+  {
+    const f = falseFixtures.audit.find(f => f.id === 'spectator-source-hp-eruption');
+    const real = { ...f.teams[0][0], ability: 'Drought', item: 'Charcoal', nature: 'Modest', evs: { hp: 16, spa: 32, spd: 18 } };
+    const team = pad([real, { ...f.teams[0][1], item: 'Gengarite' }]);
+    const { inf, observed } = await playClosed([team, f.teams[1]], f.turns, f.formatid, { channel: 2 });
+    assert(inf.complete);
+    assert(observed.some(l => l.startsWith('|-damage|p1a: Torkoal|68/100')));
+    const eq = inf.equipment.get('p1:0');
+    assert(!eq.items.includes('Heatranite'));
+    assert(eq.classes.some(c => c.items.includes(real.item) && c.abilities.includes(real.ability)
+      && containsSpread(c.knowledge, real.evs, real.nature)));
+  }
+  // An earlier activation by a teammate can hide the tested item's own
+  // line. The unchanged replay must still admit both actual sets.
+  {
+    const { teams, turns, formatid } = falseFixtures.closed.find(f => f.id === 'closed-incut-sitrus-boundary');
+    const { inf } = await playClosed(teams, turns, formatid);
+    assert(inf.complete);
+    for (const [i, excluded] of [['Assault Vest', 'Flame Orb'], ['Life Orb', 'Toxic Orb']].entries()) {
+      const eq = inf.equipment.get(`p2:${i}`);
+      const real = teams[1][i];
+      for (const item of excluded) assert(!eq.items.includes(item), `${real.species} should exclude ${item}`);
+      assert(eq.classes.some(c => c.items.includes(real.item) && c.abilities.includes(real.ability)
+        && containsSpread(c.knowledge, real.evs, real.nature)));
+    }
+  }
+  // Both Salamence can announce their abilities in either order. The
+  // additional item line appears under both permutations.
+  {
+    const f = falseFixtures.closedCorpus.find(f => f.id === 'closed-corpus-flinch-damage');
+    const { inf } = await playClosed(f.teams, f.turns, f.formatid, { ...f, channel: 2 });
+    const lead = inf.equipment.get('p1:0');
+    assert(!lead.items.includes('Adrenaline Orb'));
+    const real = f.teams[0][0];
+    assert(lead.classes.some(c => c.items.includes(real.item) && c.abilities.includes(real.ability)
+      && containsSpread(c.knowledge, real.evs, real.nature)));
+  }
+  // The replay, both members of the pair and the oracle's exclusions
+  // are independent of what the inference happened to keep.
+  const checkFirstTurn = async (id, view, rejected, matched = 1) => {
+    const rows = [];
+    for await (const row of closedMimicCases({
+      dirs: [path.resolve('recordings/showdown/others-open')],
+      only: new Set([`mimic:${id}`]), views: new Set([view]), turns: 1, itemPairLimit: 16,
+    })) rows.push(row);
+    assert.equal(rows.length, 1);
+    const [row] = rows;
+    assert.equal(row.checked, 17, row.error || row.skipped);
+    assert(!row.plantedRegression && !row.lateLoads && row.matched >= matched && row.rejected >= rejected);
+    assert.deepEqual(row.soundnessErrors, []);
+    assert.deepEqual(row.falsePositives, []);
+  };
+  // Both changed items can activate. Later lines from the second
+  // holder must not mask the first one's verified announcement.
+  await checkFirstTurn('gen9championsvgc2026regmdbo3-2723453148', 'p2@p1/closed', 4);
+  // More equipment groups than the class limit. Keep the compatible
+  // groups while applying the recorded order to those that fit.
+  await checkFirstTurn('gen9championsvgc2026regmdbo3-2723344483', 'p2@p1/closed', 9, 8);
+  // Illusion in preview. An ability settles the first lead and a chosen
+  // move settles the second. Before the move its identity stays open.
+  {
+    const id = 'gen9championsvgc2026regmdbo3-2723571083';
+    const { lines } = loadSource(path.resolve('recordings/showdown/others-open', `${id}.json`));
+    const turn = lines.slice(0, lines.indexOf('|turn|2')).filter(l => !l.startsWith('|showteam|'));
+    const at = turn.findIndex(l => l.startsWith('|move|p1b:'));
+    assert(at > 0);
+    assert(!previewDisguiseRuledOut(turn.slice(0, at), formatid, 'p1', 5));
+    assert(previewDisguiseRuledOut(turn, formatid, 'p1', 5));
+    await checkFirstTurn(id, 'p1@p2/closed', 12);
+  }
+  console.log('PASS: closed Stage 2 checks choice locks, Item Clause, teammate activations and shuffled leads while keeping the real sets.');
 }
 
 async function checkFront3EvidenceHooks(dex, formatid) {
@@ -2029,6 +2115,10 @@ async function checkFront3EvidenceHooks(dex, formatid) {
 checkReseatingMoves('', runtimeDex);
 checkReseatingMoves(path.join('mods', format.mod), championsDex);
 console.log('PASS: loopback configuration and format verification successful.');
+// The CLI regression injects a late load in this setup replay. Let that
+// subprocess fail here before it repeats the inference checks.
+checkOracleNodeLimit();
+console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
 checkStarCutoffs();
 checkKeyedPairTies();
 checkTeamConsistency();
@@ -2042,14 +2132,14 @@ await checkDisguisedLeadSwitchOrder(format.id);
 await checkClosedStage2(championsDex, format.id);
 await checkFront3EvidenceHooks(championsDex, format.id);
 await checkClosedUsage(championsDex);
+checkClosedItemPairs();
+console.log('PASS: the closed oracle checks item swaps as whole teams and leaves revealed items fixed.');
 checkCorpusChoiceProofs();
 console.log('PASS: the real-game closed fixtures prove their choices from both screens.');
 checkOracleCheckpointKey();
 console.log('PASS: oracle checkpoint keys depend on snapshot values and preserve distinct states.');
 checkOracleRestore();
 console.log('PASS: the closed oracle keeps an ambiguous choice after restoring custom rules.');
-checkOracleNodeLimit();
-console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
 checkOracleLateLoadRejection();
 console.log('PASS: late loads invalidate rejected preview pairs and unfinished exclusions.');
 checkOracleChoiceOrder();
