@@ -4396,7 +4396,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const natureTagged = [...knowledge].filter(([, kn]) => !kn.known && (kn.nature || kn.natures));
   const passKey = natureTagged.length ? `|${natureTagged.map(([id, kn]) => `${id}:${kn.nature || onlyLiveNatureName(kn) || '*'}`).join(',')}` : '';
   let traceable = recordTrace && !natureTagged.length;
-  const noTrace = () => { traceable = false; };
+  const noTrace = reason => {
+    if (traceable) count(`trace unavailable: ${reason}`);
+    traceable = false;
+  };
   const traceSteps = [];
   const baseKnowledge = traceable ? new Map([...knowledge].map(([id, kn]) => [id, {
     known: !!kn.known,
@@ -8316,7 +8319,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       table.set(g, Int32Array.from(pairs));
       dealtOf.set(g, Int32Array.from(amounts));
     }
-    if (tag === 'relay') noTrace();
+    if (tag === 'relay') noTrace('relayed amount');
     return { dim: null, table, dealtOf, victim: last.change, hurt: last.victim, via: known ? null : { rec: A, stat: last.off }, fallbackBand: tag === 'drn' || tag === 'lsd' ? 'up' : 'down', what };
   }
 
@@ -8400,7 +8403,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!was) continue;
         for (const h0 of was) for (const h of hs) if (h0 >= h) validTotals.add(rest + h0 - h);
       }
-      noTrace();
+      noTrace('observed total');
     }
     const liveAmountsOf = (l, a) => {
       const ok = l.change.dealtOk;
@@ -8680,7 +8683,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * drain - run by `share(d)` for each amount `d` it could have taken.
    */
   function subShareChange(T, call, what, { tag, share }) {
-    noTrace();
+    noTrace('shared substitute');
     const { hold, hit, broke, target } = call.sub;
     const V = byPokemon.get(target);
     if (V) lendVictim(T, V);
@@ -9285,19 +9288,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         || change.allowDims || change.allowGrid || change.subTrack
         || ((change.after || change.allowedTags) && !change._traceTotal)
         || (change.sourceStates && (change.extras || []).some(ex => ex.owner === rec.id && FLAT.includes(ex.stat)))) {
-        noTrace();
+        noTrace(change.byKey ? 'individual key rows' : change.perKey ? 'individual key filter'
+          : change.pair ? 'paired change' : change.backMasks ? 'reverse mask'
+            : change.maker ? 'maker' : change.allowDims || change.allowGrid ? 'stat gate'
+              : change.subTrack ? 'substitute track' : change.after || change.allowedTags ? 'dependent amount' : 'defender value');
       } else {
         const stepIdx = traceSteps.length;
         change._traceStepIdx = stepIdx;
         const victimStepIdx = change.victim ? (change.victim._traceStepIdx ?? -1) : -1;
-        if (change.dealtOf && victimStepIdx < 0) noTrace();
+        if (change.dealtOf && victimStepIdx < 0) noTrace('unmatched amount');
         else {
           let totalInfo = null;
           if (change._traceTotal) {
             const tt = change._traceTotal;
             const hitStepIdxs = tt.hits.map(h => h._traceStepIdx ?? -1);
             const spanFirstStepIdx = tt.spanFirstChange ? (tt.spanFirstChange._traceStepIdx ?? -1) : -1;
-            if (hitStepIdxs.some(i => i < 0) || (tt.spanFirstChange && spanFirstStepIdx < 0)) noTrace();
+            if (hitStepIdxs.some(i => i < 0) || (tt.spanFirstChange && spanFirstStepIdx < 0)) noTrace('unmatched total');
             else {
               totalInfo = {
                 hitStepIdxs,
@@ -9751,7 +9757,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const sDimEx = exList.find(ex => ex.rec === S && ex.dim) || null;
       const sAllowDims = sDimEx ? { dim: sDimEx.stat, values: new Set(states.map(s => s[sDimEx.col])) } : null;
       const narrow = (R, c) => {
-        if (R.pending.length) noTrace();
+        if (R.pending.length) noTrace('pending source changes');
         for (const p of R.pending.splice(0)) apply(R, p, null);
         if (!R.chain) initChain(R);
         touch(R);
@@ -9988,7 +9994,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * the holder's pairs here, the maker's HP in `maker`.
    */
   function subChange(T, hit, broke, track = null) {
-    noTrace();
+    noTrace('substitute');
     const { hold } = hit;
     const O = hold.owner && hold.owner !== T ? hold.owner : null;
     const via = !hit.off || hit.A.kn.known ? null
@@ -11298,7 +11304,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   /** Pain Split between two Pokemon both shown as percentages: `real` runs it, `dry` again per pair. */
   function jointPainSplit(A, B, real, dry) {
-    noTrace();
+    noTrace('joint HP change');
     sync();
     if (state.ended) return real();
     lendHp(A, B);
@@ -11884,7 +11890,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   }
 
   function readCategory(ord, move, copy, user, foe, reads, want) {
-    noTrace();
+    noTrace('category read');
     const what = `${named(byPokemon.get(user))}'s ${move.name}`;
     const groups = [];
     for (const [q, s] of reads) {
@@ -12093,7 +12099,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       stats: Object.fromEntries(g.stats.map(s => [s, ownAt(depOf(g.rec, s))])),
     })));
     if (own === null || own !== realSig) return;
-    noTrace();
+    noTrace('switch comparison');
     const keep = groups.map(g => new Uint8Array(g.tuples.length));
     const walk = (i, at, values) => {
       if (i === groups.length) {
@@ -12439,7 +12445,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (wantConf !== null && dryPair.cand.confused !== wantConf) {
-      noTrace();
+      noTrace('berry confusion');
       sync();
       if (!rec.chain) initChain(rec);
       for (const change of rec.pending.splice(0)) apply(rec, change, null);
@@ -12599,7 +12605,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     });
   }
   function narrowBest(rec, best, pairWins, what) {
-    noTrace();
+    noTrace('highest stat');
     // `best`, worth `a`, beats `o`, worth `b`.
     const winsOver = (o) => {
       const ahead = MOVABLE.indexOf(best) < MOVABLE.indexOf(o);
