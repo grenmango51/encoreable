@@ -1869,12 +1869,16 @@ async function checkClosedStage2(dex, formatid) {
   {
     const { teams, turns, formatid } = falseFixtures.closed.find(f => f.id === 'closed-incut-correlated-equipment');
     const { inf } = await playClosed(teams, turns, formatid);
-    const real = teams[1][0];
-    const eq = inf.equipment.get('p2:0');
     assert(inf.complete);
-    assert(!eq.items.some(item => toID(item) === 'assaultvest'));
-    assert(eq.classes.some(c => c.items.includes(real.item) && c.abilities.includes(real.ability)
-      && containsSpread(c.knowledge, real.evs, real.nature)));
+    assert(!inf.equipment.get('p2:0').items.some(item => toID(item) === 'assaultvest'));
+    // The oracle excludes the same allocation under Adamant for both
+    // the attacker (exact target HP) and the defender (percentage HP).
+    for (const [i, real] of teams[1].slice(0, 2).entries()) {
+      const eq = inf.equipment.get(`p2:${i}`);
+      const cls = eq.classes.find(c => c.items.includes(real.item) && c.abilities.includes(real.ability));
+      assert(cls && containsSpread(cls.knowledge, real.evs, real.nature), real.species);
+      assert(!containsSpread(cls.knowledge, real.evs, 'Adamant'), real.species);
+    }
   }
   // A prior hit changes the source HP a power callback reads. The
   // public HP display leaves several possibilities. Keep the planted
