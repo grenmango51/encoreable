@@ -5717,14 +5717,27 @@ async function inferOnce({
           const sampleNow = roundSample;
           const handedNow = handed;
           const startNow = start;
-          gap(mark, { turn: t, what: text, who: whoIn(text, by), reason: 'no evidence hook reads this line, and the fallback found a spread that reproduces it' }, true, async () => {
+          const entry = { turn: t, what: text, who: whoIn(text, by), reason: 'no evidence hook reads this line, and the fallback found a spread that reproduces it' };
+          gap(mark, entry, true, async () => {
             if (overBudget()) return false;
             const runCheck = async (chosen, given, ex, maxP, maxB) => {
+              const from = eventsNow();
+              // This check explains a fallback after the inference has
+              // finished. It cannot change the rebuild or its evidence.
+              // Give it at most a second-round search on an open sheet.
+              const check = openSheet ? budgets[maxB ? 1 : 0] : null;
               const b = counted(await reconstruct({
                 formatid, packedTeams: packOf(chosen), playerNames, observed, throughTurn, channel, exact: ex, forced: forcedNow,
-                seed: seedNow, pins: given, sampleSeed: sampleNow, maxProbes: maxP, maxBacktracks: maxB,
-                threads, deadline, ...searchLimits,
+                seed: seedNow, pins: given, sampleSeed: sampleNow,
+                maxProbes: check ? Math.min(check.maxProbes, maxP) : maxP,
+                maxBacktracks: check ? Math.min(check.maxBacktracks, maxB) : maxB,
+                threads, deadline, ...(check ? searchAt(check) : searchLimits),
               }), true, ex);
+              count('fallback diagnostics');
+              count('fallback diagnostics events', eventsNow() - from);
+              if (check && b.report.limits.length) {
+                entry.reason = 'a different spread reproduced this line. The search for another roll with the earlier spread reached its limit';
+              }
               return b.report.complete || further(reach(b), target);
             };
             if (proven?.exact) {
