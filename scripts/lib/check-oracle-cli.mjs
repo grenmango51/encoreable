@@ -57,7 +57,8 @@ async function mockAudit() {
       }
       return {
         knowledge: new Map(sets.flatMap((team, side) => team.map((set, i) => [
-          `p${side + 1}:${i}`, freshKnowledge(side === 1 ? { ...set, evs: { hp: 32 } } : set, true),
+          `p${side + 1}:${i}`, scenario === 'closed-retry' ? freshKnowledge(set, false)
+            : freshKnowledge(side === 1 ? { ...set, evs: { hp: 32 } } : set, true),
         ]))),
         complete: true, pokemon: [], joints: [], work: { events: 0 },
       };
@@ -162,6 +163,22 @@ function assertLate(run, helper) {
 
 // Each CLI run has its own process. Once it loads a module late it stays tainted.
 if (!scenario) {
+  test('a capped closed fixture retries the changed set and leaves a capped retry unresolved', t => {
+    const { dir, helper } = scratch(t);
+    const out = join(dir, 'closed.json');
+    const run = runCli(['scripts/local-false.mjs', '--oracle', '--sheets', 'closed',
+      '--only', 'closed-incut-correlated-equipment', '--views', 'p2@p1/closed', '--field', 'nature',
+      '--candidate-limit', '1', '--draw-limit', '1', '--node-limit', '1', '--out', out], 'closed-retry', helper);
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    const [row] = JSON.parse(fs.readFileSync(out, 'utf8')).cases;
+    assert.equal(row.checked, 2);
+    assert.equal(row.matched, 1);
+    assert.equal(row.unproved, undefined);
+    assert.equal(row.unresolved.length, 1);
+    assert.equal(row.unresolved[0].field, 'nature');
+    assert.ok(row.unresolved[0].reasons.includes('node limit'));
+  });
+
   test('joint audit persists a late load before propagating a setup failure', t => {
     const { dir, helper } = scratch(t);
     const out = join(dir, 'samples.jsonl');

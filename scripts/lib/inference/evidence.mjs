@@ -4509,8 +4509,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (dep || !natureHits || rec.unmapped.has(stat) || (!FLAT.includes(stat) && !KEY_DIM[stat])) return dep;
     const forme = rec.pokemon.species;
     return {
-      owner: rec, stat,
-      forNature: (nature, v) => rec.statFor(nature, stat, v, forme),
+      owner: rec, stat, forme,
       variants(v) {
         const key = `${rec.id}|${forme.id}|${stat}`;
         let rows = damageStats.get(key);
@@ -6083,18 +6082,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         && !statIn(['pre', 'def', 'mod', 'other']);
       // One stat per unresolved Pokemon. A pair of independently chosen
       // natures with two stats from the same Pokemon would lose that link.
-      // Source HP may enter through the existing base power and attack
-      // probes, which group states independently of the stat axes.
-      // A power callback can use the same source probes if HP matters
-      // only at base power and the target's HP was never consulted. The
-      // stat axes must still be independent, and hidden alternatives
-      // invalidate a shared source signature below.
-      const sourcePower = sourceHp && sPurePre && sStages.size === 1 && sStages.has('bp') && !tStages.size;
+      // A power callback runs inside each simulator row. With no HP
+      // reads it needs no HP axis. Otherwise the source probe must cover
+      // base power and any attack modifier together. The same stat-read
+      // guard below applies with or without a callback.
+      const powerCovered = !clone.basePowerCallback || (!tStages.size
+        && (!sStages.size || (sourceHp && sPurePre && sStages.has('bp'))));
       let natureUnion = false;
       if (natureHits && unresolvedNature.size && !missingDep && !blockedBySub && !extraVars.length && !back.size && !targetHp
         && (!sourceHp || sPurePre)
         && !hit.onReal && !dryExtraDraw && usesModify
-        && (!clone.basePowerCallback || sourcePower) && !statIn(['pre', 'bp', 'atk', 'def', 'mod', 'other'])
+        && powerCovered && !statIn(['pre', 'bp', 'atk', 'def', 'mod', 'other'])
         && readList.every(r => r.ds.length === 1)) {
         const open = readList.flatMap(r => r.ds.filter(d => d.variants));
         natureUnion = open.length > 0 && new Set(open.map(d => d.owner)).size === open.length
@@ -6756,13 +6754,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       count('class row slots', slots);
       // Keep the actual stat behind each amount when one side is known.
       // Source HP states share support, so forgetting which gave an amount
-      // can only widen it. A prepared move needs all its branches together.
-      if (hit.natureUnion && projectNature && !prepared && readerDeps.length === 1) {
+      // can only widen it. Prepared branches combine after their Damage events.
+      if (hit.natureUnion && projectNature && readerDeps.length === 1) {
         const { dep, by } = readerDeps[0];
         const attack = by === 'a' && T.kn.known && dep.owner === S && FLAT.includes(dep.stat);
         const defence = by === 'd' && S.kn.known && dep.owner === T && dep.stat === hit.def;
         if (dep.variants && (attack || defence) && (projectNature === true || projectNature === dep.owner.id)) {
-          hit.natureAxis = { dep, attack, byAmount: uDs.map(() => new Map()) };
+          hit.natureAxis = { dep, attack, assignments: prepared?.assignments ?? 1, byAmount: uDs.map(() => new Map()) };
         }
       }
       const unionRow = (uA, uD, read, byAmount) => {
@@ -7495,6 +7493,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (alternatives === false || alternatives?.length > 8) return null;
       const assignments = alternatives || [[]];
       const branches = assignments.map(assign => replay(assign, true, assignments.length));
+      const sameStat = (a, b) => a === b || (a && b && a.attack === b.attack && a.dep.owner === b.dep.owner
+        && a.dep.stat === b.dep.stat && a.dep.forme === b.dep.forme);
       if (verifyHidden()) {
         // With nothing found bearing on it, the one replay stands for no
         // item or ability on every slot: check each alternative against it.
@@ -7517,7 +7517,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               const expected = branches[i].change;
               if (!change || change.dim !== expected.dim || !sameAnswer(change.via, expected.via)
                 || !sameAnswer(change.sourceStates, expected.sourceStates) || !sameAnswer(change.sourceMembers, expected.sourceMembers)
-                || !sameAnswer(change.table, expected.table) || !sameAnswer(change.lethal, expected.lethal)) {
+                || !sameAnswer(change.table, expected.table) || !sameAnswer(change.lethal, expected.lethal)
+                || !sameStat(change.natureAxis, expected.natureAxis)
+                || !sameAnswer(change.natureAxis?.support, expected.natureAxis?.support)) {
                 throw new Error(`${original.clone.name}: ${slot.rec.id}'s hidden ${slot.kind} ${alternative} changes the rows of its move preparation`);
               }
             }
@@ -7555,11 +7557,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           addRow(k * HP_BITS + h, unionRow(changes.map(c => [c, keyGroup(c, k) * HP_BITS + h])));
         }
       }
+      // Never inherit just the first branch's stat proof. Each branch
+      // already paired its amounts with its own Damage event. Leave the
+      // rows separate so any branch can support the displayed HP.
+      const axis = first.natureAxis;
+      const natureAxis = sameAxes && axis && changes.every(c => sameStat(axis, c.natureAxis))
+        ? { ...axis, support: changes.flatMap(c => [...c.natureAxis.support]) } : null;
       count('hits read under alternate move preparations');
       original.supported = true;
       original.natureUnion = branches.some(b => b.hit.natureUnion);
       return {
-        ...first, table, lethal, rolls: null, rollAt: null, realRoll: null, unpinned: true, uncertain: true, backUncertain: true,
+        ...first, table, lethal, natureAxis, rolls: null, rollAt: null, realRoll: null, unpinned: true, uncertain: true, backUncertain: true,
         ...(sameAxes ? {} : { byKey: true, dim: null, via: null, sourceStates: null, sourceMembers: null, extras: [], off: null }),
         move: ctx.effect,
       };
@@ -7601,7 +7609,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const groups = groupsOf(T, hit.def);
     const axis = hit.natureAxis;
     const support = axis && groups.size <= 2048
-      && groups.size * Math.max(...axis.byAmount.map(row => row.size)) <= 131072
+      && axis.assignments * groups.size * Math.max(...axis.byAmount.map(row => row.size)) <= 131072
       ? new Map() : null;
     if (axis && !support) count('nature projections over the HP row budget');
     const recordLeft = (g, left, stats) => {
@@ -9272,7 +9280,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     for (const nature of dep.owner.kn.natures.keys()) {
       if (!masks.has(nature)) masks.set(nature, {});
       const values = masks.get(nature)[dep.stat] ||= new Uint8Array(attack ? SPAN : SPAN * SPAN).fill(1);
-      const actual = Array.from({ length: SPAN }, (_, v) => dep.forNature(nature, v));
+      const actual = Array.from({ length: SPAN }, (_, v) => dep.owner.statFor(nature, dep.stat, v, dep.forme));
       for (let base = 0; base < values.length; base += SPAN) {
         const stats = byHp.get(base / SPAN);
         for (let v = 0; v < SPAN; v++) if (!stats?.has(actual[v])) values[base + v] = 0;

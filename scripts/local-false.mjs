@@ -15,8 +15,10 @@
  *   npm run false -- --oracle --sheets closed    audit legal set alternatives from each player's closed view
  *   npm run false -- --oracle --sheets closed --field nature    only ability, item, nature, corner or move changes, plus the planted team
  *   npm run false -- --oracle --sheets closed --item-pairs 32   up to 32 two-item changes per view, plus the planted team
- *   npm run false -- --oracle --sheets closed --mimic-dir <dir>[,<dir>...] [--turns 3] [--candidate-limit <n>] [--node-limit <n>] [--draw-limit 2048]
- *                                        each view cut to its longest proved prefix; with --node-limit, unproved choices are searched
+ *   npm run false -- --oracle --sheets closed [--candidate-limit <n>] [--draw-limit <n>] [--node-limit <n>]
+ *                                        override the draw budget and retry unresolved probes with a bounded choice search
+ *   npm run false -- --oracle --sheets closed --mimic-dir <dir>[,<dir>...] [--turns 3]
+ *                                        each view cut to its longest proved prefix; default draw limit 2048
  *                                        the same on real games, each played as a mimic battle cut to its first turns
  *   npm run false -- --oracle --verify-pruning  compare fixture probes without draw pruning
  *   ENCOREABLE_VERIFY_ORACLE=1 compares snapshot search with replay from the start.
@@ -1063,16 +1065,18 @@ if (flag('sample-report')) {
     if (a === 'move' && expected.split('|')[2] !== actual.split('|')[2]) return 'move order';
     return a;
   };
-  const candidateLimit = flag('candidate-limit') ? Number(arg('candidate-limit')) : undefined;
-  if (candidateLimit !== undefined && (!Number.isSafeInteger(candidateLimit) || candidateLimit < 0)) {
-    throw new Error('--candidate-limit needs a nonnegative integer');
-  }
-  const panel = { only: selection('only'), views: selection('views'), itemPairLimit, onlyField, candidateLimit };
+  const limit = (name, min = 0) => {
+    if (!flag(name)) return;
+    const value = Number(arg(name));
+    if (!Number.isSafeInteger(value) || value < min) throw new Error(`--${name} needs an integer of at least ${min}`);
+    return value;
+  };
+  const panel = {
+    only: selection('only'), views: selection('views'), itemPairLimit, onlyField,
+    candidateLimit: limit('candidate-limit'), nodeLimit: limit('node-limit'), drawLimit: limit('draw-limit', 1),
+  };
   const rows = mimicDirs().length
-    ? closedMimicCases({
-      ...panel, dirs: mimicDirs(), turns: Number(arg('turns', '3')),
-      nodeLimit: Number(arg('node-limit', '0')), drawLimit: Number(arg('draw-limit', '2048')),
-    })
+    ? closedMimicCases({ ...panel, dirs: mimicDirs(), turns: limit('turns', 1) })
     : closedOracleCases({ ...panel, audit });
   for await (const row of rows) {
     cases.push(row);
