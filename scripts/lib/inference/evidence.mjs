@@ -7469,7 +7469,41 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const had = local.get(n);
       if (had !== undefined) return had;
     }
-    const value = damageEventShared(hit, ctx, T, M, h, x, granted);
+    // At a fixed HP the simulator looks up the same event handlers for
+    // every amount. With no handler (including the move's own), only the
+    // amount is passed through the event. Reuse Showdown's answer for
+    // that amount from this hit, after checking the new HP too.
+    const simple = rowRun && !ctx.watchEvent && !hiddenSlots.length && !hit.alts && n !== null;
+    let shared = null;
+    if (simple && ctx.effect && ctx.effect.onDamage === undefined && byPokemon.has(ctx.source)) {
+      const checks = hit.damageChecks ||= new Map();
+      const key = M * HP_BITS + h;
+      let bare = checks.get(key);
+      if (bare === undefined) {
+        bare = guarded(() => {
+          const undo = patchAll([{ pokemon: T.pokemon, maxhp: M, hp: h }]);
+          try {
+            restoreItems(ctx.items);
+            return !battle.findEventHandlers(T.pokemon, 'Damage', ctx.source).length;
+          } finally {
+            undo();
+          }
+        });
+        checks.set(key, bare);
+      }
+      if (bare) shared = hit.bareDamage ||= new Map();
+    }
+    // With no recorded dice both runs draw the same dry faces.
+    const twin = simple && !ctx.dice?.length ? local.get(n + (granted ? -1 : 1)) : null;
+    const reuse = twin || shared?.get(x);
+    const value = reuse || damageEventShared(hit, ctx, T, M, h, x, granted);
+    if (reuse) {
+      count('Damage events shared without handlers or different dice');
+      if (VERIFY_ROWS) {
+        const fresh = damageEventShared(hit, ctx, T, M, h, x, granted);
+        if (!sameAnswer(value, fresh)) throw new Error(`VERIFY_ROWS: shared Damage answer differed on hit ${hit.ord}`);
+      }
+    } else if (shared && !value.lines.length) shared.set(x, value);
     if (n !== null) local.set(n, value);
     return value;
   }
