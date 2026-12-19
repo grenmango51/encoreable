@@ -3660,6 +3660,17 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     // alone brings the line any closer. Flipping an accuracy or hit-count die
     // adds or drops the damage rolls after it, so those wait for the next pass.
     const rawFixes = all.filter(d => subs[d.i] === undefined && reach(d) && wrong(d) && run.steer.get(d.i).reps.length);
+    // At the smallest budget, hand an HP mismatch back to the spread
+    // picker if the simulator found no matching roll. A different earlier
+    // die or choice can still fix this, so signal the cut and let a later
+    // search ask that question.
+    const diff = run.diffs[0];
+    if (common.directed && diff && sameButHp(diff.expected, diff.actual) && !rawFixes.length
+      && all.some(d => reach(d) && wrong(d) && !run.steer.get(d.i).reps.length)) {
+      count('HP stops handed back after checking the roll');
+      cut = 'probes';
+      break;
+    }
     const shiftFix = rawFixes.find(d => run.steer.get(d.i).shifts);
     const fixes = shiftFix
       ? rawFixes.filter(d => d.i <= shiftFix.i || (run.steer.get(shiftFix.i).accuracy && run.steer.get(d.i).accuracy))
@@ -4405,6 +4416,8 @@ async function reconstructOnce({
   maxVariants = MAX_VARIANTS,
   variantBudget = maxVariants,
   redrawBudget = Infinity,
+  directed = false,
+  samplePriorities = false,
   maxBacktracks = 6,
   maxDieBacktracks = DIE_BACKTRACKS,
   exact = null,
@@ -4482,6 +4495,7 @@ async function reconstructOnce({
   const localExact = exact ? new Map(exact) : null;
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
+    directed,
     id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
     turnPlays: openSheet || (channel === 0 && guessed?.length === 2)
       ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
@@ -4539,7 +4553,7 @@ async function reconstructOnce({
       // in a cheap round. Reuse a failure only where the changed targets
       // went unread up to that failure, with these same pins.
       const unseen = common.radices[t] || 0;
-      const tVariants = variantList(run.widths?.[t] || 1, unseen, pins.proof ? maxVariants : variantBudget);
+      const tVariants = variantList(run.widths?.[t] || 1, unseen, pins.proof && known ? maxVariants : variantBudget);
       const digits = run.slotDigits?.[t];
       const failed = [];
       const remember = (v, r) => {
@@ -4667,7 +4681,7 @@ async function reconstructOnce({
       Object.assign(subTurn, enteringSubTurn);
     };
     const allVariants = run.widths?.[t] || 1;
-    const turnVariants = variantList(allVariants, common.radices[t] || 0);
+    let turnVariants = variantList(allVariants, common.radices[t] || 0);
     const hasHidden = (run.hidden || []).includes(t) && turnVariants.length > 1;
     const slotDigits = run.slotDigits?.[t]?.length ? run.slotDigits[t] : null;
     const unseenForT = common.radices[t] || 0;
@@ -4678,6 +4692,25 @@ async function reconstructOnce({
       if (!s) { s = variantSpec(slotDigits, unseenForT, v); specCache.set(v, s); }
       return s;
     };
+    // A choice the replay never showed often matters only by where it
+    // sorted. In early rounds try one of each simulator priority with
+    // each visible target choice. This orders guesses, never excludes a
+    // move. The full search and the check of a handed proof stay separate.
+    if (samplePriorities && hasHidden && slotDigits && unseenForT) {
+      const seen = new Set();
+      const sampled = [];
+      for (const v of variantList(allVariants, unseenForT, maxVariants)) {
+        const key = specOf(v).map((o, i) => slotDigits[i].hidden ? o.prio : o.str).join('|');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        sampled.push(v);
+        if (sampled.length >= variantBudget) break;
+      }
+      if (sampled.length < allVariants) {
+        turnVariants = sampled;
+        count('turns sampled by invisible choice priority');
+      }
+    }
     const turnPinsKey = (s, st) => Object.keys(s)
       .filter(k => st[k] === t)
       .map(Number)
@@ -4697,7 +4730,9 @@ async function reconstructOnce({
     // guessed spreads are the likeliest cause, and
     // the evidence pass settles them next. The turn is searched as it was
     // played and the other choices walked only when a round gets no further.
-    const firstTry = maxBacktracks === 0 && (!hasHidden || variantBudget < maxVariants) && /^\|-(damage|heal|sethp)\|/.test(String(run.diffs[0]?.expected || ''));
+    const hpMismatch = diff => /^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || ''))
+      || (openSheet && diff && sameButHp(diff.expected, diff.actual));
+    const firstTry = maxBacktracks === 0 && (!hasHidden || variantBudget < maxVariants) && hpMismatch(run.diffs[0]);
     if (firstTry && turnVariants.length > 1) count('turns searched as first played, their other choices left');
     const seenInitial = [];
     if (slotDigits && enteringPinsEmpty) {
@@ -4811,7 +4846,7 @@ async function reconstructOnce({
     // likeliest cause is the guessed spreads, which the evidence pass settles
     // next; the turn's other choices are walked only when a round gets no
     // further (a search that stops early proves nothing either way).
-    const quick = !solved && maxBacktracks === 0 && /^\|-(damage|heal|sethp)\|/.test(String(firstStopDiff?.expected || ''));
+    const quick = !solved && maxBacktracks === 0 && hpMismatch(firstStopDiff);
     if (quick) count('turns handed on after their best choice stopped on an HP figure');
 
     // The dice the search settled under one hidden choice can be the ones
@@ -5014,6 +5049,14 @@ async function reconstructOnce({
       }
       const fromEmpty = v !== entering || enteringPinsEmpty;
       const rem = maxProbes - spent[t];
+      // With no probes left this would play the same unaltered choice
+      // again. We already walked it and have at least as good a partial.
+      if (openSheet && rem <= 0 && partial && !outranks(score, partial.at.slice(1))) {
+        hitProbes = true;
+        searchedVariants.add(v);
+        count('turn searches left out with no probes');
+        continue;
+      }
       const cap = shareOf(v);
       const effCap = Math.min(rem, cap);
       const spec = fromEmpty ? specOf(v) : null;
@@ -5041,7 +5084,7 @@ async function reconstructOnce({
         while (await rewalk(() => shareOf())) { /* advance immediately when a bracket settles dice another needs */ }
       }
     }
-    if (!solved && allVariants > variantBudget) common.limits.add('variants');
+    if (!solved && (allVariants > variantBudget || (samplePriorities && turnVariants.length < allVariants))) common.limits.add('variants');
 
     while (!quick && await rewalk(() => shareOf())) { /* re-check if a later variant settled dice another needs */ }
 

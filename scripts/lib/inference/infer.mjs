@@ -4241,10 +4241,10 @@ async function inferOnce({
   // and a bigger one is only spent on a guess the evidence has no quarrel with.
   // The last resort samples differently: the search's own uniform choices can
   // corner it where a different draw of them would not.
-  const lastProbes = openSheet ? Math.min(maxProbes, 224 * S) : maxProbes;
+  const lastProbes = openSheet ? Math.min(maxProbes, 96 * S) : maxProbes;
   const budgets = [
-    { maxProbes: Math.min(maxProbes, (openSheet ? 24 : 150) * S), maxBacktracks: 0 },
-    { maxProbes: Math.min(maxProbes, (openSheet ? 64 : 600) * S), maxBacktracks: 2 * S },
+    { maxProbes: Math.min(maxProbes, (openSheet ? 12 : 150) * S), maxBacktracks: 0 },
+    { maxProbes: Math.min(maxProbes, (openSheet ? 32 : 600) * S), maxBacktracks: 2 * S },
     { maxProbes: lastProbes, maxBacktracks: 6 * S },
     { maxProbes: lastProbes, maxBacktracks: 6 * S, resample: 1 },
   ];
@@ -4252,9 +4252,9 @@ async function inferOnce({
   // round. Limit how many we walk independently of the decoding radix.
   const searchAt = (budget) => {
     if (!openSheet) return searchLimits;
-    if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 12 * S, maxDieBacktracks: 0 };
-    if (budget === budgets[1]) return { ...searchLimits, variantBudget: 36 * S, maxDieBacktracks: S, redrawBudget: 32 * S };
-    return { ...searchLimits, variantBudget: 96 * S, redrawBudget: 128 * S };
+    if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 8 * S, maxDieBacktracks: 0, directed: true, samplePriorities: true };
+    if (budget === budgets[1]) return { ...searchLimits, variantBudget: 20 * S, maxDieBacktracks: S, redrawBudget: 16 * S, samplePriorities: true };
+    return { ...searchLimits, variantBudget: 48 * S, redrawBudget: 56 * S };
   };
 
   // What the fallback found: each line no evidence hook reads, and each stat
@@ -5998,8 +5998,8 @@ async function inferOnce({
       // picker or fallback spends a round changing spreads to fit it.
       if (diff && sameButHp(diff.expected, diff.actual) && (!reached || past(reachOf(first), reached))) return first;
       if (!first.report.limits.some(l => ['probes', 'variants', 'dieBacktracks', 'redrawProbes'].includes(l))) return first;
-      const tried = await rebuildWith({ ...budget, maxProbes: Math.min(maxProbes, (lvl ? 192 : 96) * S) },
-        { ...searchLimits, redrawBudget: (lvl ? 96 : 32) * S });
+      const tried = await rebuildWith({ ...budget, maxProbes: Math.min(maxProbes, (lvl ? 72 : 40) * S) },
+        { ...searchLimits, variantBudget: (lvl ? 40 : 24) * S, redrawBudget: (lvl ? 32 : 12) * S });
       count('rounds retried for an unresolved choice or die');
       return past(reachOf(first), reachOf(tried)) ? first : tried;
     };
