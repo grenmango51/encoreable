@@ -3781,7 +3781,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
       }
     }
 
-    for (const draw of order) {
+    single: for (const draw of order) {
       if (subs[draw.i] !== undefined || !reach(draw)) continue;
       const same = v => run.steer?.get(draw.i)?.groups.get(v) || [v];
 
@@ -3796,6 +3796,34 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
           probes++;
           rec = remember(probe);
           found.set(key, rec);
+          // A spread hit can write two unwanted lines before either
+          // target's HP. Removing just the first leaves the second at the
+          // same offset. Its die was beyond the original divergence, so
+          // steer again from this probe and try the two pins together.
+          if (common.state0.openSheet && wrong(draw) && draw.chance && probes + 2 <= budget
+            && rec.score[0] === score[0] && rec.diffs[0]?.actual !== diff?.actual) {
+            const next = { ...subs, [draw.i]: v };
+            const flipped = await runTo(common, next, t, t);
+            probes++;
+            const reaches = canReach(common, flipped, t, { strictMove: true });
+            for (const later of drawsOf(flipped.trace, t)) {
+              if (later.i <= draw.i || next[later.i] !== undefined || !reaches(later)) continue;
+              const fix = flipped.steer?.get(later.i);
+              if (!fix?.wrong || !fix.reps.length) continue;
+              const face = fix.reps[0];
+              const paired = await ask.get({ ...next, [later.i]: face });
+              probes++;
+              if (scoreOf(paired, t)[0] > score[0]) {
+                const faces = fix.groups.get(face) || [face];
+                commit(draw.i, v, shapeOf(draw));
+                commit(later.i, faces[sample.pick(faces.length)], shapeOf(later));
+                count('turns advanced by a newly reachable draw');
+                committed = true;
+                break single;
+              }
+              break;
+            }
+          }
         }
         const reach = rec.score;
         if (outranks(reach, best)) { best = reach; winners.length = 0; winners.push(...same(v)); }
