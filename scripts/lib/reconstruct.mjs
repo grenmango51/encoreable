@@ -854,7 +854,9 @@ function targetOptions(side, actorSlot, moveTarget, observedLoc = null) {
   // A locked move is offered with NO target field at all (`sim/pokemon.ts:965`
   // returns just `{move, id}`), and naming a target for it is rejected outright:
   // the simulator reuses the target stored when the move was first chosen.
-  if (!moveTarget || !CHOOSABLE_TARGETS.has(moveTarget)) return [''];
+  // Singles requests choose no target. Showdown also omits it from the
+  // serialized choice, so naming one here can change a replay's dice.
+  if (side.active.length === 1 || !moveTarget || !CHOOSABLE_TARGETS.has(moveTarget)) return [''];
 
   // The target type may have changed between the request and execution.
   const actor = side.active[actorSlot];

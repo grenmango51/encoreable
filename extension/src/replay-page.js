@@ -7,16 +7,14 @@
  * plays, so the button is put back whenever a re-render drops or moves it.
  * A click sends the replay id and the turn to the extension, which opens a
  * play.pokemonshowdown.com tab that rebuilds the battle and branches it there.
- * Only Champions replays get the button: reconstruction needs the Stat Point
- * model.
  */
+import { replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
 (() => {
   'use strict';
   if (window.__encoreableReplay) return;
   window.__encoreableReplay = true;
 
   const replayId = () => decodeURIComponent(location.pathname.replace(/^\/+|\/+$/g, ''));
-  const isChampions = () => /^(?:[a-z0-9]+-)?gen9champions[a-z0-9]*-\d+/.test(replayId());
 
   let status = null;
 
@@ -51,7 +49,10 @@
     .find(b => /go to turn/i.test(b.textContent));
 
   function place() {
-    if (!isChampions()) return;
+    if (!replayFormat(replayFormatId(replayId()))) {
+      document.getElementById('encoreable-controls')?.remove();
+      return;
+    }
     const anchor = goToTurn();
     if (!anchor) return;
     const mine = document.getElementById('encoreable-controls');

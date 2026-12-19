@@ -12,12 +12,12 @@ any turn in the real Showdown UI and played forward for both sides, with the dic
 The part under active work is the **inference**: what a replay proves about hidden sets (Stat
 Points, items, abilities, natures, moves). The simulator does the proving, never rules of ours.
 
-The target is `[Gen 9 Champions] VGC 2026 Reg M-D`, doubles: `gen9championsvgc2026regmd`, Bo3
+The primary target is `[Gen 9 Champions] VGC 2026 Reg M-D`, doubles: `gen9championsvgc2026regmd`, Bo3
 `gen9championsvgc2026regmdbo3`, from 2 December 2026. Reg M-C games (`gen9championsvgc2026regmc`)
 stay in the recordings and the corpus; those played before that day ran on the numbers the
-December balance patch changed, which no Showdown mod keeps. Champions comes first. Other formats
-wait until it is done, then get discussed with the owner (Champions singles and OU are the likely
-next ones; Gen 9 VGC is not planned).
+December balance patch changed, which no Showdown mod keeps. Replay analysis also targets Champions BSS Reg M-D
+(`gen9championsbssregmd`). The replay entry points are in `scripts/lib/formats.mjs`.
+Random battles and Gen 9 VGC are out of scope.
 
 ## Every session
 
@@ -63,7 +63,8 @@ next ones; Gen 9 VGC is not planned).
   Every tier grades closed team sheets too (the battles `benchmark.js` marks `closed`, from each
   player's screen; the quick slice one case of them). Closed views keep every revealed item and
   ability and try unshown ones with at least 1% species usage, or all legal ones when usage is
-  unavailable. A snapshot from another format supplies no usage for equipment its validator
+  unavailable. The VGC usage cut stays within VGC. For BSS the prior orders guesses only and
+  never removes sets. A snapshot from another format supplies no usage for equipment its validator
   disallows or whose historical legality is unknown. A battle uses only snapshots for months
   that ended before it started, preferring its regulation. Undated battles keep all legal
   equipment. Synthetic graded battles use fixed dates. In those player views a proved empty
@@ -126,11 +127,11 @@ saved replay is always S4.
 | Path | What |
 |---|---|
 | `scripts/local-<name>.mjs` | One per command, with a `package.json` script and a root `<name>.bat` |
-| `scripts/lib/` | Shared Node machinery. `reconstruct.mjs` rebuilds a battle. `replay-source.mjs` reads any source, and its `setsFromLog` reads a replay with no sheet. `protocol.mjs` is the one log filter and diff. `rng-control.mjs` and `truncate.mjs` are the dice and the cut. `fuzz.mjs` plays a fuzz battle from its number; `mimic.mjs` plays a real game again with planted Stat Points, making each real choice while it is legal. `speculate.mjs` runs the starts a search that gives up runs next on threads to spare, taken in order only if needed |
+| `scripts/lib/` | Shared Node machinery. `reconstruct.mjs` rebuilds a battle. `replay-source.mjs` reads any source, and its `setsFromLog` reads a replay with no sheet. `replay-teams.mjs` matches supplied teams and makes legal guesses for closed replays. `protocol.mjs` is the one log filter and diff. `rng-control.mjs` and `truncate.mjs` are the dice and the cut. `fuzz.mjs` plays a fuzz battle from its number; `mimic.mjs` plays a real game again with planted Stat Points, making each real choice while it is legal. `speculate.mjs` runs the starts a search that gives up runs next on threads to spare, taken in order only if needed |
 | `scripts/lib/inference/` | `infer.mjs`: rounds of guess, rebuild, evidence; with one side guessed (with both, in a start of its own once the others give up), a round that stops on an HP figure reads on past lines that differ only in HP, which steers the next guess and never narrows anything. `knowledge.mjs`: what is still possible. `evidence.mjs`: the simulator hooked at every hit, HP change and item check; a later pass of the same input on narrower knowledge replays the first pass's recorded trace instead of simulating again. Dry probes of stored-stat writes restore off-field recipients too. The census distinguishes unresolved natures from unmapped writes. Each shortcut (`ENCOREABLE_VERIFY_TRACE`, `_ROWS`, and `_TARGETS` in `reconstruct.mjs`) also runs the slow way under its switch and throws on any difference: run the fast tier with all three after changing one. `ENCOREABLE_VERIFY_HIDDEN` (`npm run score -- --verify hidden`) checks each hit's rows under every single hidden item and ability lie within the union, and `ENCOREABLE_HIDDEN_DEBUG` tells on stderr which questions an unshown one bore on and, with a grader's truth, where a pass first lost a real spread. `speed.mjs`: order, read from every speed sort. `usage.mjs`: what people run, which orders what survives and is where a search starts. `census.mjs`: the work an inference did, counted by kind, kept in every score record. `joints.mjs`: damage stars share a partner's attack and Speed support across equivalent keys, then check every key when projecting it back. A pair is searched as each side's key classes against the other side's row profiles, since a class meets its partner only through that profile. A Pokémon whose spread is known joins pairs and stars as that one spread, through a copy nothing writes to |
 | `scripts/server/` | Runs inside the Showdown server: CommonJS, copied into `runtime/config/`. `rng-command.js` is the one RNG interceptor |
 | `scripts/client/` | Browser scripts served over HTTP |
-| `scripts/fixtures/` | CommonJS. `teams.js` holds the owner's teams as export text; `catalog.js` holds the catalog's cast and hand-set battles; `benchmark.js` the battles `npm run score` grades; `problems.js` the sweep's problem games and control. `score-baseline.json` is written by `npm run score -- --accept`, and `usage-spreads.json` by `npm run crawl -- --usage`, never by hand |
+| `scripts/fixtures/` | CommonJS. `teams.js` holds the owner's teams as export text; `catalog.js` holds the catalog's cast and hand-set battles; `benchmark.js` the battles `npm run score` grades; `problems.js` the sweep's problem games and control. `score-baseline.json` is written by `npm run score -- --accept`, and `usage-spreads.json` by `npm run crawl -- --usage`, never by hand. `usage-formats.json` holds starting guesses from `npm run crawl -- --usage-formats <YYYY-MM> --formats <ids>` |
 | `extension/` | `src/` is bundled for Chrome (a new entry point goes in `ENTRIES` in `scripts/local-extension.mjs`). `team-editor.js` opens both teams before analysis and from Edit teams; applying sets verifies the public history in the simulator and opens a separate branch, keeping the original evidence; pinning one Pokémon reruns inference beside the original ranges. `src/node/` holds browser stand-ins for Node built-ins. `check/` holds Node checks named in `CHECKS` |
 | `recordings/local/{scripted,branched,self-play,probes}/` | Battles our server ran, with full input logs: the ground truth. `npm run replay` files new ones; probes are filed by hand |
 | `recordings/showdown/{mine,others}-{open,closed}/`, `full-sheets/` | Replays from play.pokemonshowdown.com, as the downloaded `.html` or the link's `.json`. *open*: the replay has `\|showteam\|`. *mine*: the owner played. *full-sheets*: both complete sheets are known |

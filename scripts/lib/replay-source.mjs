@@ -23,6 +23,8 @@ import fs from 'fs';
 
 import { createRequire } from 'module';
 
+import { expandedFormat } from './formats.mjs';
+import { guessTeam, teamInLogOrder } from './replay-teams.mjs';
 import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -527,8 +529,10 @@ function priorityProbe(formatid, species, foeMoves = ['Splash']) {
   });
   try {
     if (battle.requestState === 'teampreview') {
-      battle.choose('p1', 'team 1234');
-      battle.choose('p2', 'team 1234');
+      for (const side of battle.sides) {
+        const order = side.activeRequest.side.pokemon.slice(0, side.pickedTeamSize()).map((_, i) => i + 1);
+        battle.choose(side.id, `team ${order.join(', ')}`);
+      }
     }
   } catch {
     // A forme the preview rejects is still asked below.
@@ -955,7 +959,7 @@ export function previewDisguiseRuledOut(lines, formatid, side, index) {
  */
 export function setsFromLog(lines, side, formatid, { standIn = false, channel = 0 } = {}) {
   const dex = Dex.forFormat(formatid);
-  const trackItemOrigins = closedPlayerView(formatid, channel);
+  const trackItemOrigins = expandedFormat(formatid) || closedPlayerView(formatid, channel);
   const mons = [];
   for (const line of lines) {
     const p = line.split('|');
@@ -1459,6 +1463,20 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     sets.push(set);
     assumed.push({ name, notes });
   }
+  if (standIn && expandedFormat(formatid)) {
+    const guessed = guessTeam(formatid, sets, battleDateOf(lines));
+    return {
+      sets: guessed, boxes: guessed.map(set => set.boxes),
+      assumed: guessed.map((set, i) => ({
+        name: set.name, notes: [
+          ...assumed[i].notes.filter(note => /move(s)? seen|possible Illusion|nature/.test(note)),
+          ...(set.boxes.item === 'assumed' ? [`item ${set.item || '(none)'}`] : []),
+          ...(set.boxes.ability === 'assumed' ? [`ability ${set.ability}`] : []),
+          ...(set.boxes.standIns.length ? [`unseen moves guessed: ${set.boxes.standIns.join(', ')}`] : []),
+        ],
+      })),
+    };
+  }
   return { sets, assumed, boxes };
 }
 
@@ -1557,6 +1575,14 @@ export function crossCheckLog(lines, side, formatid, packedTeam) {
  * previewed: a player's own team can sit on either side of someone else's
  * replay.
  */
+export function alignedTeam(source, packed, i, supplied = true) {
+  if (!packed) return null;
+  if (!expandedFormat(source.formatid)) return alignSpeciesToSheet(packed, source.sheets?.[i]);
+  if (!supplied) return packed;
+  const side = `p${i + 1}`;
+  return teamInLogOrder(source.formatid, packed, setsFromLog(source.lines, side, source.formatid).sets, side);
+}
+
 export function teamsForSides(lines, teams) {
   const previewed = ['p1', 'p2'].map(side => lines
     .filter(l => l.startsWith(`|poke|${side}|`))
@@ -1580,7 +1606,8 @@ export function teamsForSides(lines, teams) {
  * Worth naming out loud: a source with any of these cannot be reproduced
  * exactly, because the choice that was really made cannot be expressed.
  */
-export function unreplayableChoices(inputLog, dex) {
+export function unreplayableChoices(inputLog, dex, formatid) {
+  if (formatid && Dex.formats.get(formatid).gameType === 'singles') return [];
   const choosable = new Set(['normal', 'any', 'adjacentFoe', 'adjacentAlly', 'adjacentAllyOrSelf']);
   const found = new Set();
   for (const line of inputLog || []) {

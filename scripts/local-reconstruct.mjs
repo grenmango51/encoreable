@@ -83,8 +83,9 @@ import { containsSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
 import { closedPlayerView, closedUsageFor, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
 import { reconstruct, unpackTeams } from './lib/reconstruct.mjs';
+import { suppliedHp } from './lib/replay-teams.mjs';
 import {
-  alignSpeciesToSheet, bestOfFromLog, chosenMovesMissing, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
+  alignedTeam, bestOfFromLog, chosenMovesMissing, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
   teamsForSides, unreplayableChoices, withLogIdentity,
 } from './lib/replay-source.mjs';
 
@@ -316,7 +317,7 @@ async function runOne({
     }
     // A fixture's own team can sit on either side of someone else's replay.
     packedTeams = teamsForSides(observed, [set?.p1, set?.p2].map(text => (text ? Teams.pack(Teams.import(text)) : null)))
-      .map((packed, i) => (packed ? alignSpeciesToSheet(packed, source.sheets?.[i]) : null));
+      .map((packed, i) => alignedTeam(source, packed, i, supplied(i)));
     rung = 's4';
   }
 
@@ -345,14 +346,12 @@ async function runOne({
   }
   const statedMax = maxHpFromLog(observed);
   if (statedMax.size) {
-    const dex = Dex.forFormat(source.formatid);
     for (const [i, packed] of packedTeams.entries()) {
       if (!supplied(i)) continue;
       for (const set of Teams.unpack(packed)) {
         const key = `p${i + 1} ${set.name || set.species}`;
         if (!statedMax.has(key)) continue;
-        const base = dex.species.get(set.species || set.name).baseStats.hp;
-        const mine = base + (set.evs?.hp || 0) + 75;
+        const mine = suppliedHp(source.formatid, set);
         if (mine !== statedMax.get(key)) {
           problems.push(`p${i + 1} ${set.species || set.name}: log says max HP ${statedMax.get(key)}, supplied spread gives ${mine}`);
         }
@@ -369,7 +368,7 @@ async function runOne({
   // reproduced exactly - the choice that was really made is inexpressible - so
   // say so before the seed search papers over it.
   const inexpressible = source.inputLog
-    ? unreplayableChoices(source.inputLog, Dex.forFormat(source.formatid))
+    ? unreplayableChoices(source.inputLog, Dex.forFormat(source.formatid), source.formatid)
     : [];
 
   // Identify the actual inputs, while allowing solver edits and thread counts

@@ -5,6 +5,7 @@
  *   npm run crawl                                 the last 2 days of Reg M-D and M-C replays, Bo1 and Bo3, into .cache/crawl/
  *   npm run crawl -- --days 30 --out <dir>        reach back 30 days (the search keeps about a month)
  *   npm run crawl -- --usage 2026-09              rewrite scripts/fixtures/usage-spreads.json from that month's stats
+ *   npm run crawl -- --usage-formats 2026-11 --formats gen9championsbssregmc  refresh replay search guesses
  *   npm run crawl -- --usage-equipment 2026-10,2026-11  update the closed-sheet equipment snapshots
  *   npm run crawl -- --pick 100 --day 2026-10-30  copy 100 Bo3 games of that day into recordings/showdown/others-open/
  *   npm run crawl -- --pick 500 --day 2026-10-12 --to <dir>  copy them into <dir> instead, for a sweep (npm run score -- --mimic-dir)
@@ -40,7 +41,8 @@ import zlib from 'zlib';
 import { createRequire } from 'module';
 
 import { MIMIC_DIR, USAGE_FILE, mimicRecipe, playMimic } from './lib/mimic.mjs';
-import { EQUIPMENT_USAGE_FILE, broughtSpecies, equipmentUsage } from './lib/inference/usage.mjs';
+import { REPLAY_FORMATS } from './lib/formats.mjs';
+import { EQUIPMENT_USAGE_FILE, FORMAT_USAGE_FILE, broughtSpecies, equipmentUsage } from './lib/inference/usage.mjs';
 import { loadSource } from './lib/replay-source.mjs';
 
 const require = createRequire(import.meta.url);
@@ -237,6 +239,49 @@ async function usage(month) {
   console.log(`${USAGE_FILE}: ${Object.keys(spreads).length} species from ${fixture.battles} battles (${url})`);
 }
 
+/** Compact, per-format priors. Keep only the ordering information a
+ * search needs. Missing species, fields and rare sets remain possible. */
+async function refreshGuesses(month, formats) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error(`invalid usage month: ${month}`);
+  const file = path.join(ROOT, FORMAT_USAGE_FILE);
+  const guesses = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const allowed = new Set(Object.values(REPLAY_FORMATS).flat());
+  for (const format of formats) {
+    if (!allowed.has(format)) throw new Error(`unsupported replay prior: ${format}`);
+    const url = `${STATS}/${month}/chaos/${format}-0.json`;
+    const data = await getJson(url);
+    if (!data) { console.log(`${url}: no data`); continue; }
+    const dex = Dex.forFormat(format);
+    const bySpecies = new Map();
+    for (const [name, entry] of Object.entries(data.data)) {
+      if (!dex.species.get(name).exists) continue;
+      const base = broughtSpecies(dex, name);
+      const fields = bySpecies.get(base) || {};
+      bySpecies.set(base, fields);
+      for (const field of ['Items', 'Abilities', 'Spreads', 'Moves', 'Tera Types']) {
+        if (field === 'Abilities' && base !== name) continue;
+        const table = fields[field] ||= new Map();
+        for (const [id, weight] of Object.entries(entry[field] || {})) {
+          if (weight > 0 && id) table.set(id, (table.get(id) || 0) + weight);
+        }
+      }
+    }
+    const spreads = {}, sets = {};
+    for (const [species, fields] of [...bySpecies].sort(([a], [b]) => a.localeCompare(b))) {
+      const top = (field, n) => [...(fields[field] || [])].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).slice(0, n);
+      const ids = (field, n) => top(field, n).map(([id]) => id === 'nothing' ? '' : id);
+      spreads[species] = top('Spreads', 10).map(([key, weight]) => [...key.split(':'), Math.round(weight)]);
+      sets[species] = {
+        items: ids('Items', 6), abilities: ids('Abilities', 3), moves: ids('Moves', 12),
+        ...(ids('Tera Types', 3).some(Boolean) ? { tera: ids('Tera Types', 3).filter(Boolean) } : {}),
+      };
+    }
+    guesses[format] = { month, source: url, battles: data.info['number of battles'], spreads, sets };
+    console.log(`${format}: ${bySpecies.size} species from ${guesses[format].battles} battles`);
+  }
+  fs.writeFileSync(file, `${JSON.stringify(guesses).replace(/(\]|}),"/g, '$1,\n"')}\n`);
+}
+
 function usageSnapshot(month, format, url, data) {
   const dex = Dex.forFormat('gen9championsvgc2026regmd');
   const items = new Map();
@@ -331,7 +376,8 @@ async function pick({ out, n, day, to = path.join(ROOT, MIMIC_DIR), format = PIC
 // ------------------------------------------------------------------ main
 
 const out = path.resolve(flag('out', path.join(ROOT, '.cache/crawl')));
-if (flag('usage')) await usage(flag('usage'));
+if (flag('usage-formats')) await refreshGuesses(flag('usage-formats'), flag('formats')?.split(',') || [...new Set(Object.values(REPLAY_FORMATS).flat())]);
+else if (flag('usage')) await usage(flag('usage'));
 else if (flag('usage-equipment')) await refreshEquipmentUsage(flag('usage-equipment'));
 else if (flag('pick')) {
   await pick({

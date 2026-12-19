@@ -24,6 +24,7 @@
 
 import { createRequire } from 'module';
 
+import { expandedFormat } from '../formats.mjs';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
@@ -36,7 +37,7 @@ import {
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
-import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, orderedNatures, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
+import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatGuesses, orderedNatures, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
 import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
@@ -2556,7 +2557,7 @@ const QUICK_READ = { maxPasses: 1, naturePasses: false };
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
-  const player = closedPlayerView(formatid, channel);
+  const player = expandedFormat(formatid) || closedPlayerView(formatid, channel);
   const usage = player ? closedUsageFor(formatid, options.battleDate, options.usageFormat) : null;
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
@@ -6787,7 +6788,7 @@ async function inferOnce({
     return res;
   };
 
-  const itemConflict = built.report.complete && (pin || (closedPlayerView(formatid, channel) && sets.some(team => team.some(set => set?.boxes))))
+  const itemConflict = built.report.complete && (pin || ((expandedFormat(formatid) || closedPlayerView(formatid, channel)) && sets.some(team => team.some(set => set?.boxes))))
     && sets.some(team => itemClauseProblems(formatid, team)?.length);
   const plain = await spareDisguises({
     complete: built.report.complete && !itemConflict,
@@ -7214,6 +7215,9 @@ export function combineGames(game, others) {
  */
 let inferring = 0;
 export async function inferSpreads(options) {
+  if (expandedFormat(options.formatid) && !options.deferSharedAttacks) {
+    options = { ...options, usage: formatGuesses(options.formatid, options.battleDate)?.spreads || null };
+  }
   const from = meter();
   // The census counts the outermost inference on this thread, the ones it
   // runs inside included.

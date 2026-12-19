@@ -4,6 +4,8 @@
  */
 
 import { createRequire } from 'module';
+import { REPLAY_FORMATS, VGC as championsVgc, replayFormat } from '../formats.mjs';
+import guesses from '../../fixtures/usage-formats.json' with { type: 'json' };
 import history from '../../fixtures/usage-equipment.json' with { type: 'json' };
 
 const { Dex, Pokemon, TeamValidator, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -13,10 +15,20 @@ export const EQUIPMENT_USAGE_FILE = 'scripts/fixtures/usage-equipment.json';
 export const equipmentUsage = () => history;
 export const CLOSED_USAGE_CUT = 0.01;
 
-const championsVgc = /^gen9championsvgc2026regm[a-d](?:bo3)?$/;
+export const FORMAT_USAGE_FILE = 'scripts/fixtures/usage-formats.json';
+
+/** A short list of starting guesses, never an equipment cut or evidence. */
+export function formatGuesses(formatid, battleDate) {
+  if (!Object.hasOwn(REPLAY_FORMATS, formatid) || !battleDate || !Number.isFinite(Date.parse(battleDate))) return;
+  const month = new Date(battleDate).toISOString().slice(0, 7);
+  for (const id of REPLAY_FORMATS[formatid]) {
+    const row = guesses[id];
+    if (row && row.month < month) return row;
+  }
+}
 
 export function closedPlayerView(formatid, channel) {
-  return (channel === 1 || channel === 2) && championsVgc.test(formatid) && Dex.formats.get(formatid).exists;
+  return (channel === 1 || channel === 2) && replayFormat(formatid) && Dex.formats.get(formatid).exists;
 }
 
 /** Use completed months only, preferring the battle's regulation. */

@@ -20,6 +20,7 @@
  *
  * Nothing addressed to a fake room is ever sent. Everything else is untouched.
  */
+import { VGC, replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
 import { annotate, install as installSpreads, loadPanel } from './spread-panel.js';
 import { installTeamEditor } from './team-editor.js';
 
@@ -389,14 +390,14 @@ import { installTeamEditor } from './team-editor.js';
   });
 
   /** A team from this browser's teambuilder that is one side of the replay, Stat Points and all. */
-  function ownTeam(log) {
+  function ownTeam(log, formatid) {
     const teams = (window.Storage && Array.isArray(Storage.teams)) ? Storage.teams : [];
     const sides = previewSpecies(log);
     for (const side of ['p1', 'p2']) {
       const want = sides[side];
       if (!want.length) continue;
       for (const t of teams) {
-        if (!t || !t.team || !/champions/.test(t.format || '')) continue;
+        if (!t?.team || !(t.format === formatid || (VGC.test(formatid) && VGC.test(t.format)))) continue;
         const have = packedSpecies(t.team);
         const fits = want.every(w => have.some(h => h === w || h.startsWith(w) || w.startsWith(h)));
         if (fits && have.length === want.length) return { side, packed: t.team, name: t.name };
@@ -469,7 +470,9 @@ import { installTeamEditor } from './team-editor.js';
     const res = await fetch(`https://replay.pokemonshowdown.com/${encodeURIComponent(id)}.json`);
     if (!res.ok) throw new Error(`replay ${id} is not on the replay server (HTTP ${res.status})`);
     const replay = await res.json();
-    const mine = ownTeam(replay.log);
+    const formatid = replay.formatid || replayFormatId(id);
+    if (!replayFormat(formatid)) throw new Error('This format has no replay reader yet.');
+    const mine = ownTeam(replay.log, formatid);
     const teams = [null, null];
     if (mine) teams[mine.side === 'p1' ? 0 : 1] = { packed: mine.packed };
     const infer = mine ? (mine.side === 'p1' ? 'p2' : 'p1') : 'both';

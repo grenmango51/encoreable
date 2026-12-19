@@ -2153,3 +2153,4 @@ if (process.platform !== 'win32') {
   execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
 }
 console.log(`Oracle checks: ${simulatorLoadCount()} unexpected late module loads.`);
+execFileSync(process.execPath, [path.join(__dirname, 'lib/check-formats.mjs')], { stdio: 'inherit' });

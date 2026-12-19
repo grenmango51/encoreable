@@ -57,7 +57,7 @@ function pipeClient(proc) {
  * unpacked extension folder to install; `args` are extra command-line switches.
  */
 export async function launchChrome({ headful = false, args = [], extension = null } = {}) {
-  const browser = findBrowser();
+  const browser = process.env.ENCOREABLE_CHROME ? { path: process.env.ENCOREABLE_CHROME } : findBrowser();
   if (!browser || browser.type === 'firefox') throw new Error('extension checks need Chrome or Edge');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-check-'));
   const proc = spawn(browser.path, [

@@ -1,0 +1,88 @@
+/** Concrete sets for a branch. Guessing and proving are separate: validate
+ * each guess in the battle's own format and keep the log's unknowns marked. */
+import { createRequire } from 'module';
+import { broughtSpecies, formatGuesses, shownAbilities } from './inference/usage.mjs';
+
+const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
+
+const unique = values => [...new Map(values.map(value => [toID(value), value])).values()];
+const copySet = set => ({ ...set, moves: [...set.moves], evs: { ...set.evs }, ivs: { ...set.ivs } });
+
+/** Validate a copy. Showdown rewrites levels, formes and sometimes moves. */
+export function checkedTeam(formatid, team, side) {
+  const copy = team.map(copySet);
+  const errors = TeamValidator.get(formatid).validateTeam(copy);
+  if (errors?.length) throw new Error(`${side} is not legal in ${Dex.formats.get(formatid).name}: ${errors.join(' ')}`);
+  return copy;
+}
+
+/** The server receives a validated team. Match it one-to-one to team preview
+ * before adopting the names and cosmetic details visible in this battle. */
+export function teamInLogOrder(formatid, packed, seen, side) {
+  const dex = Dex.forFormat(formatid);
+  const left = checkedTeam(formatid, Teams.unpack(packed), side);
+  const ordered = seen.map(mon => {
+    const at = left.findIndex(set => broughtSpecies(dex, set.species) === broughtSpecies(dex, mon.species));
+    if (at < 0) throw new Error(`${side}: ${mon.species} appears in the replay but not on this team.`);
+    const [set] = left.splice(at, 1);
+    return { ...set, name: mon.name, shiny: mon.shiny, gender: mon.gender || set.gender };
+  });
+  return Teams.pack([...ordered, ...left]);
+}
+
+/** A search move is never evidence. In particular, Showdown must accept
+ * the complete movepool on the witness, including moves it never used. */
+export function guessTeam(formatid, sets, date) {
+  const validator = TeamValidator.get(formatid);
+  const { dex, ruleTable } = validator;
+  const usage = formatGuesses(formatid, date);
+  const held = sets.filter(set => set.boxes.item === 'read');
+  const clause = ruleTable.has('itemclause') && dex.formats.get('itemclause').onValidateTeam;
+  return sets.map(set => {
+    const species = dex.species.get(set.species);
+    const prior = usage?.sets[broughtSpecies(dex, species.name)];
+    const { boxes } = set;
+    const filler = new Set((boxes.standIns || []).map(toID));
+    const moves = set.moves.filter(m => !filler.has(toID(m)));
+    const couldHold = item => !clause || !clause.call(validator, [...held, { ...set, item }], validator.format, {})?.length;
+    const abilities = boxes.ability !== 'assumed' ? [set.ability] : unique([
+      ...(prior?.abilities || []).filter(id => shownAbilities(dex, species.name).some(a => toID(a) === id)), set.ability,
+      ...shownAbilities(dex, species.name),
+    ]);
+    const items = boxes.item !== 'assumed' ? [set.item] : unique([
+      ...(boxes.assumedItems || []), ...(prior?.items || []), set.item, '',
+    ]).filter(couldHold);
+    const guesses = unique([...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
+      ...(dex.species.getMovePool(species.id) || [])].filter(Boolean))
+      .map(m => dex.moves.get(m)).filter(m => m.exists && !moves.some(shown => toID(shown) === m.id));
+    // The test spread is incidental. Stat inference supplies the witness's
+    // own investment, which is checked again on the whole team.
+    const legal = (candidate, offered) => {
+      const probe = copySet({ ...candidate, moves: offered, nature: 'Serious', evs: { hp: 1 } });
+      return !validator.validateSet(probe, {})?.length;
+    };
+    for (const item of items) {
+      for (const ability of abilities) {
+        const candidate = { ...set, item: dex.items.get(item).name || '', ability: dex.abilities.get(ability).name, moves: [...moves] };
+        if (moves.length && !legal(candidate, moves)) continue;
+        for (const move of guesses) {
+          if (candidate.moves.length >= ruleTable.maxMoveCount) break;
+          if (legal(candidate, [...candidate.moves, move.name])) candidate.moves.push(move.name);
+        }
+        if (!candidate.moves.length) continue;
+        if (boxes.item === 'assumed') held.push(candidate);
+        Object.defineProperty(candidate, 'boxes', {
+          value: { ...boxes, standIns: candidate.moves.slice(moves.length) },
+        });
+        return candidate;
+      }
+    }
+    throw new Error(`No legal starting set found for ${species.name} in ${validator.format.name}. The replay may hide a forme or a move.`);
+  });
+}
+
+/** Max HP in the actual replay format, including its level adjustment. */
+export function suppliedHp(formatid, set) {
+  const battle = new Battle({ formatid, p1: { name: 'P1', team: Teams.pack([set]) } });
+  try { return battle.p1.pokemon[0].maxhp; } finally { battle.destroy(); }
+}

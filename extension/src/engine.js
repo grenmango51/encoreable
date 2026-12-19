@@ -23,8 +23,9 @@ import {
   BUDGET, SPAN, STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
   spreadAt, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
+import { suppliedHp } from '../../scripts/lib/replay-teams.mjs';
 import {
-  alignSpeciesToSheet, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
+  alignedTeam, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
   teamsForSides, withLogIdentity,
 } from '../../scripts/lib/replay-source.mjs';
 
@@ -383,9 +384,9 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
     const exactSides = new Set([...maxHpFromLog(observed).keys()].map(key => key.slice(0, 2)));
     const channel = !exactSides.size ? 0 : exactSides.size === 1 && exactSides.has('p2') ? 2 : 1;
 
-    let packedTeams = teamsForSides(observed, teams.map(packTeam))
-      .map((packed, i) => (packed ? alignSpeciesToSheet(packed, source.sheets?.[i]) : null));
     const supplied = i => !inferred.includes(`p${i + 1}`);
+    let packedTeams = teamsForSides(observed, teams.map(packTeam))
+      .map((packed, i) => alignedTeam(source, packed, i, supplied(i)));
     for (const i of [0, 1]) {
       if (supplied(i) && !packedTeams[i]) {
         throw new Error(`no team for p${i + 1} (${source.players[i]}) - supply its team, or infer its Stat Points`);
@@ -400,13 +401,12 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
     }
     const statedMax = maxHpFromLog(observed);
     if (statedMax.size) {
-      const dex = Dex.forFormat(source.formatid);
       for (const [i, packed] of packedTeams.entries()) {
         if (!supplied(i) || !packed) continue;
         for (const set of Teams.unpack(packed)) {
           const key = `p${i + 1} ${set.name || set.species}`;
           if (!statedMax.has(key)) continue;
-          const mine = dex.species.get(set.species || set.name).baseStats.hp + (set.evs?.hp || 0) + 75;
+          const mine = suppliedHp(source.formatid, set);
           if (mine !== statedMax.get(key)) problems.push(`p${i + 1} ${set.species || set.name}: log says max HP ${statedMax.get(key)}, the team gives ${mine}`);
         }
       }
