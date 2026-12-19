@@ -2100,7 +2100,7 @@ function closedMembership(teams, unknown, read, inf, observed, joints, dex = nul
   return [...new Set(missing)];
 }
 
-export async function* closedOracleCases({ only, views, audit, itemPairLimit, onlyField, candidateLimit }) {
+export async function* closedOracleCases({ only, views, audit, itemPairLimit, onlyField, candidateLimit, drawLimit, nodeLimit }) {
   startSimulatorAudit();
   const fixtureList = [...fixtures, ...fixtures.closed, ...(fixtures.closedCorpus || []), ...(audit ? fixtures.audit : [])];
   for (const fixture of fixtureList) {
@@ -2117,7 +2117,9 @@ export async function* closedOracleCases({ only, views, audit, itemPairLimit, on
       const view = `p${channel === 1 ? 2 : 1}@p${channel}/closed`;
       if (views && !views.has(view)) continue;
       // The fixture is a synthetic battle.
-      const row = await closedOracleView({ ...fixture, formatid, seed: fixtureSeed, channel }, teams, {
+      const battle = { ...fixture, formatid, seed: fixtureSeed, channel, drawLimit: drawLimit ?? fixture.drawLimit };
+      const row = await closedOracleView(battle, teams, {
+        searchChoices: nodeLimit,
         battleDate: '2026-12-07', usageFormat: fixture.usageFormat, itemPairLimit, onlyField, candidateLimit,
         check(observed) {
           if (!observed?.includes(`|turn|${moveTurns + 1}`)) throw new Error(`${id}: fixture did not finish its turns`);
@@ -2157,7 +2159,8 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
   const packed = teams.map(team => Teams.pack(team));
   const observed = play(battle, packed);
   check?.(observed);
-  const choiceVerification = verifyFixtureChoices(battle, packed, observed);
+  const checks = [verifyFixtureChoices(battle, packed, observed)];
+  const parityChecks = [];
   if (observed.some(line => line.startsWith('|showteam|'))) throw new Error(`${id}: fixture published a team sheet`);
   const choices = { loose: [] };
   try {
@@ -2184,7 +2187,7 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
   )) ? [`${side}:${i}`] : []);
   const result = {
     id, view, inferenceMs, complete: inf.complete, stop: inf.stop, checked: 0, runs: 0, matched: 0, rejected: 0,
-    soundnessErrors: [], falsePositives: [], unresolved: [], choiceVerification,
+    soundnessErrors: [], falsePositives: [], unresolved: [], drawLimit: battle.drawLimit ?? 512, nodeLimit: searchChoices,
     usageMonth: usage?.month ?? null, usageFormat: usage?.format ?? null, usageFormatFallback: usage?.formatFallback ?? false,
     outsideUsageCut: outsideOf(teams[unknown]), outsideUsageLosses: [],
     ...(choices.unproved ? { unproved: choices.unproved } : {}),
@@ -2225,20 +2228,22 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
     }
     seen.add(candidate[unknown]);
     let verdict = classify(battle, candidate, observed, true, choices);
-    if (searchChoices && choices.unproved && verdict.oracle === 'unresolved') {
-      // The log does not prove the recorded choices (a real game seldom
-      // does): search the choices it allows with the dice, the recorded ones
-      // first, as the open-sheet audit does.
+    if (verdict.parityVerification) parityChecks.push(verdict.parityVerification);
+    if (!choices.unproved && choices.loose.length && verdict.oracle === 'excluded') {
+      verdict = looseChoiceVerdict(battle, candidate, observed, choices, verdict, parityChecks);
+    }
+    // A changed set can invalidate even a choice proved for the planted
+    // team. Retry the whole request tree, including ambiguous loose choices.
+    if (searchChoices && verdict.oracle === 'unresolved' && !simulatorLoadCount()) {
       const search = replayOracle(fixtureInputLog(battle, candidate), candidate, observed, battle.channel, searchChoices);
+      if (search.parityVerification) parityChecks.push(search.parityVerification);
+      if (search.choiceVerification) checks.push(search.choiceVerification);
       verdict = {
         oracle: search.verdict === 'witness' ? 'matched' : search.verdict,
         runs: verdict.runs + search.runs,
         ...(search.reasons ? { reason: search.reasons.at(-1), reasons: search.reasons } : {}),
         ...(search.divergence ? { divergence: search.divergence } : {}),
       };
-    }
-    if (!choices.unproved && choices.loose.length && verdict.oracle === 'excluded') {
-      verdict = looseChoiceVerdict(battle, candidate, observed, choices, verdict);
     }
     if (field === 'truth' && verdict.oracle !== 'matched') result.plantedRegression = true;
     const missing = closedMembership(changed, unknown, read, inf, observed, joints, dex, usage);
@@ -2262,7 +2267,7 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
     else result.rejected++;
   }
   return { ...result, ...simulatorLoadReport(), seconds: (Date.now() - started) / 1000,
-    parityVerification: summarizeParityVerification(played.map(({ probe }) => probe.parityVerification)) };
+    choiceVerification: summarizeChoiceVerification(checks), parityVerification: summarizeParityVerification(parityChecks) };
 }
 
 // A loose actor's selections were listed from the planted team's request. A
@@ -2283,7 +2288,7 @@ function checkLooseOffers(battle, entries, loose, window, id) {
 // the candidate. A divergence before the first such turn begins is settled
 // before any of them chose.
 const looseChoiceLimit = 256;
-function looseChoiceVerdict(battle, candidate, observed, choices, verdict) {
+function looseChoiceVerdict(battle, candidate, observed, choices, verdict, parityChecks) {
   const { loose } = choices;
   const begins = observed.indexOf(`|turn|${Math.min(...loose.map(({ turn }) => turn))}`);
   if (begins >= 0 && verdict.divergence && verdict.divergence.index < begins) return verdict;
@@ -2304,6 +2309,7 @@ function looseChoiceVerdict(battle, candidate, observed, choices, verdict) {
       turns[window][side] = parts.join(', ');
     }
     const alternative = classify({ ...battle, turns }, candidate, observed, true, choices);
+    if (alternative.parityVerification) parityChecks.push(alternative.parityVerification);
     runs += alternative.runs;
     if (alternative.oracle === 'matched') return { ...verdict, oracle: 'matched', runs, looseChoice: combo };
     if (alternative.oracle === 'unresolved') unresolved ??= alternative.reason || 'unresolved';
