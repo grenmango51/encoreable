@@ -6143,6 +6143,7 @@ async function inferOnce({
         ? settle(built.ahead?.inputLog || built.inputLog, cond, aheadCache, false, false, keep, Infinity, who, true, true)
         : settle(built.inputLog, cond, cache, false, false, keep, beforeTurn, who, false, onePass)
     );
+    let batch = false;
     const choose = async (n, cond, beforeTurn = Infinity, preferPrev = null) => {
       if (n === seq.length) {
         tries--;
@@ -6278,6 +6279,7 @@ async function inferOnce({
           aimFor(curKn, picks[s][i], 0), aimFor(curKn, picks[s][i], 1),
         ].map(withHeldAim);
         for (const aim of aims) {
+          if (batch && triedAims.length) return null;
           if (overBudget()) { markBudgetLimit(); return null; }
           if (triedAims.some(a => sameSpread(a, aim))) continue;
           triedAims.push(aim);
@@ -6331,7 +6333,8 @@ async function inferOnce({
             }
             if (blocks(narrowed, n) || isDead(narrowed)) continue;
             tries--;
-            const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settlePicker(narrowed, beforeTurn, 'picker pick', true);
+            const defer = batch ? s === seq[n + 1][0] : loneIn(id, narrowed);
+            const settled = defer ? (count(batch ? 'picker settles batched' : 'picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settlePicker(narrowed, beforeTurn, 'picker pick', true);
             if (!settled.passes) tries++;
             if (blocks(narrowed, n) || isDead(narrowed)) continue;
           }
@@ -6385,7 +6388,21 @@ async function inferOnce({
       blocked.clear();
       return pickGuessesOnce(beforeTurn, preferPrev);
     };
-    let proof = await pickGuesses();
+    // First try pinning several team-mates together. Speed orders still
+    // propagate on every pick. The other side reads all these hits at
+    // once, and the leaf must pass the same exact evidence check. If the
+    // choices did depend on one another, start the ordinary picker afresh.
+    let proof = null;
+    if (openSheet && !oneSide && !settleKeys && !partyLookahead && seq.length >= 3) {
+      batch = true;
+      proof = await choose(0, within());
+      batch = false;
+      count(proof ? 'picker team guesses proved' : 'picker team guesses needing individual settles');
+      tries = tryBudget;
+      checks = 128 * S * W;
+      blocked.clear();
+    }
+    if (!proof) proof = await pickGuesses();
     if (steered) {
       count(proof ? 'guesses steered by a lookahead' : 'lookaheads no proved guess fits');
       if (!proof) {
