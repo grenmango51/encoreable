@@ -10146,6 +10146,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
 
     const priorRem = track?.remByKey ?? null;
+    // The ordinary pass needs to know whether a tag (attack, source
+    // state) can leave the holder on h. Every qualifying roll does. The
+    // remainder below and subBackward still use every damage amount.
+    // Only the exact path needs the individual dice alongside the tags.
+    const faces = exact || VERIFY_ROWS;
     if (track) track.dims.add(hit.def);
     // A previous hit can distinguish two keys with the same HP and
     // defence. For this hit it only changes the threshold used by
@@ -10182,18 +10187,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           for (let si = 0; si < hit.sStates.length; si++) {
             const row = hit.rowAt(a, d, hit.targetHp ? hp : null, hit.targetHp ? h : null, si);
             if (!row) continue;
+            let added = false;
             for (const [r, value] of row.entries()) {
               const x = subDmgOf(value);
               if ((x !== null && x >= thresh) !== broke) continue;
-              tags.push(a + SPAN * si);
-              rs.push(r + rOff);
-              ds.push(x ?? 0);
+              if (!added || faces) tags.push(a + SPAN * si);
+              added = true;
+              if (faces) {
+                rs.push(r + rOff);
+                ds.push(x ?? 0);
+              }
               if (x !== null) xs.add(x);
               else hasNull = true;
             }
           }
         }
-        got = { tags, rs: Uint8Array.from(rs), ds: Uint16Array.from(ds), xs: [...xs], hasNull };
+        got = { tags, rs: Uint8Array.from(rs), ds: Uint16Array.from(ds), xs: [...xs], hasNull, packed: new Map() };
         rowCache.set(ck, got);
       }
       return got;
@@ -10212,9 +10221,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const g = gk * HP_BITS + h;
         const got = evalGroup(hp, d, h, thresh);
         if (!table.has(g)) {
-          table.set(g, Int32Array.from(got.tags, tag => tag * HP_BITS + h));
-          rolls.set(g, got.rs);
-          subDealt.set(g, got.ds);
+          let packed = got.packed.get(h);
+          if (!packed) {
+            packed = new Int32Array(got.tags.length);
+            for (let j = 0; j < packed.length; j++) packed[j] = got.tags[j] * HP_BITS + h;
+            got.packed.set(h, packed);
+          }
+          table.set(g, packed);
+          if (faces) {
+            rolls.set(g, got.rs);
+            subDealt.set(g, got.ds);
+          }
         }
         if (mark && got.tags.length) {
           any = true;
