@@ -1419,6 +1419,9 @@ export function sameButHp(a, b) {
   return x.every((part, i) => (i === at ? status(part) === status(y[i]) : part === y[i]));
 }
 
+const pastHp = (want, got) => got.map((line, i) =>
+  line !== want[i] && i < want.length && sameButHp(want[i], line) ? want[i] : line);
+
 /**
  * A turn as the observed log has it (`wantHard`) and as the rebuilt one printed
  * it (`gotHard`), on the lines the comparison is made on. From turn
@@ -1445,7 +1448,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     exactUpTo = known.partial ? proved.length : Infinity;
     provedUpTo = known.proved === undefined ? exactUpTo : hard(known.lines.slice(0, known.proved)).length;
   }
-  if (k >= lenientFrom) gotHard = gotHard.map((line, i) => (line !== wantHard[i] && i < wantHard.length && sameButHp(wantHard[i], line) ? wantHard[i] : line));
+  if (k >= lenientFrom) gotHard = pastHp(wantHard, gotHard);
   return { wantHard, gotHard, exactUpTo, provedUpTo };
 }
 
@@ -2800,6 +2803,12 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   const slotDigitsByTurn = [];
   let targetRead = null;
   let badTurn = null;
+  // The best-effort replay already plays through HP differences. Keep
+  // its prefix to the first non-HP stop, exactly where lookahead starts
+  // searching. A refused choice or a new radix can change a second
+  // play, so in those cases let lookahead run from the start as usual.
+  let reading = tolerant && state0.openSheet;
+  let ahead = null;
   let logAt = from ? from.logAt : 0;
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
@@ -2955,6 +2964,14 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     const diff = state.unsatisfied && !finished
       ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '', ...(state.cap ? { cap: state.cap } : {}) }) : found;
 
+    if (reading && (state.unsatisfied || (variant && unseen !== (radices?.[k] || 0)))) reading = false;
+    if (reading && diff) {
+      const other = firstDivergence(wantHard, pastHp(wantHard, gotHard));
+      if (other) {
+        ahead = { badTurn: k, diffs: [{ turn: k, ...other }], inputLog: [...battle.inputLog], rawLog: [...battle.log], trace: [...trace] };
+        reading = false;
+      }
+    }
     if (diff) {
       diffs.push({ turn: k, ...diff });
       badTurn = k;
@@ -2996,6 +3013,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     ended: battle.ended,
     winner: battle.winner || null,
   };
+  if (reading) ahead = { badTurn: null, diffs: [], inputLog: result.inputLog, rawLog: result.rawLog, trace };
+  if (ahead) result.ahead = ahead;
 
   if (stream) {
     stream.destroy?.();
@@ -5531,7 +5550,20 @@ async function reconstructOnce({
     const from = eventsNow();
     common.lenientFrom = run.diffs[0].turn;
     common.id = ++contextCount;
-    let read = await playThrough({ ...common, why: 'reading on past HP figures', subs });
+    let read = run.ahead;
+    if (!read || common.turnPlays?.verify) {
+      const fresh = await playThrough({ ...common, why: 'reading on past HP figures', subs });
+      if (read) {
+        const { badTurn, diffs, inputLog, rawLog, trace } = fresh;
+        if (turnPlaySignature(read) !== turnPlaySignature({ badTurn, diffs, inputLog, rawLog, trace })) {
+          throw new ProbeVerificationError('VERIFY_PROBES mismatch reading past HP figures');
+        }
+      }
+      read = fresh;
+    } else {
+      common.tally.plays++;
+      count('lookaheads using the best-effort replay');
+    }
     const searched = new Set();
     while (read.badTurn !== null && !searched.has(read.badTurn) && read.diffs[0]?.index !== -1 && Date.now() < deadline) {
       const t = read.badTurn;
