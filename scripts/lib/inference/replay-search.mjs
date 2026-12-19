@@ -467,11 +467,13 @@ export async function searchReplay(options) {
     const diff = best.built.report.diffs[0];
     const relevant = focus(diff, turns, slots);
     onProgress(`trial ${work.rebuilds}: turn ${diff.turn}, line ${diff.index}: ${diff.expected} / ${diff.actual}`);
-    // Several rolls on an earlier turn may have printed the same HP.
-    // Give the simulator a chance to change that earlier roll before
-    // moving a team that already replayed the whole prefix.
+    // Several rolls on an earlier turn may have printed the same HP,
+    // or a duration may first show when an effect ends. Try an earlier
+    // draw before moving a team that already replayed the whole prefix.
     const position = `${diff.turn}|${diff.index}`;
-    if (diff.turn > 1 && Number.isFinite(best.score[2]) && !redrawn.has(position)) {
+    const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
+    const sameEffect = want[2] && want[2] === got[2] && want[3] && want[3] === got[3] && want[1] !== got[1];
+    if (diff.turn > 1 && (Number.isFinite(best.score[2]) || sameEffect) && !redrawn.has(position)) {
       redrawn.add(position);
       const replayed = await test(best.sets, best, 'redraw');
       if (better(replayed.score, best.score)) { best = replayed; continue; }
