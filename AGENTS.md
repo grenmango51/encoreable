@@ -204,9 +204,10 @@ either log could be showing a disguise.
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. A source HP read confined to base power or attack
 can use the same pass when the row budget covers every source state and the HP
-probe has no other equipment assignments to cover. With a base power callback,
-only the source's HP may be read, at base power and optionally at attack. The
-probe keeps both results together or uses the exact HP state.
+probe has no other equipment assignments to cover. A base power callback with no
+HP or stat reads runs in each row. When HP matters, only the source's HP may be
+read, at base power and optionally at attack. The probe keeps both results together
+or uses the exact HP state.
 Each nature subpass of that pass, and of the closed focus
 settle, reads so the hits that read a stat of the Pokémon whose nature it fixed. Its damage rows keep the union of possible outcomes and cannot
 prove a die roll. When a closed equipment pass reads just one hidden stat against a known
