@@ -1070,6 +1070,10 @@ function projectEndpoint(endpoint, work, keyed = false) {
   const extra = pairs && { flatPairs: 0, maxFlatPairs: work.maxFlatPairs ?? MAX_FLAT_PAIRS };
   endpoint.keyedPairs = pairs;
   for (const group of endpoint.groups) {
+    if (group.sameMatches) {
+      group.support = group.sameMatches.support;
+      continue;
+    }
     if (!group.matches.size && !group.flatSupport) continue;
     const own = new Uint32Array(pairs ? projectionSize : 6);
     if (group.flatSupport) {
@@ -1303,6 +1307,10 @@ function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
   const offers = [];
   for (const [s, side] of sides.entries()) {
     const byPartner = [];
+    // Different damage rows often admit exactly the same partner
+    // profiles and Speeds. Index by a hash but compare every word
+    // before sharing. Without an order only presence matters.
+    const distinct = new Map();
     for (const rows of sides[1 - s].profiles) {
       const mine = new Uint32Array(2 * side.profiles.length);
       for (const type of side.types) {
@@ -1341,13 +1349,45 @@ function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
           mine[i + 1] = reachHi;
         }
       }
-      byPartner.push(mine);
+      if (sides[1 - s].profiles.length === 1) {
+        byPartner.push(mine);
+        continue;
+      }
+      let hash = 0;
+      for (let i = 0; i < mine.length; i += 2) {
+        if (!speeds && (mine[i] | mine[i + 1])) {
+          mine[i] = 1;
+          mine[i + 1] = 0;
+        }
+        hash = Math.imul(hash ^ mine[i], 16777619) ^ mine[i + 1];
+      }
+      const prev = distinct.get(hash);
+      if (prev && prev.every((word, i) => word === mine[i])) {
+        byPartner.push(prev);
+      } else {
+        distinct.set(hash, mine);
+        byPartner.push(mine);
+      }
     }
     offers.push(byPartner);
   }
+  let shared = 0;
   for (const [s, side] of sides.entries()) {
     for (const group of side.endpoint.groups) {
       const theirs = offers[1 - s][group.rows.id];
+      // The type fixes every fit, and the offer fixes the Speed mask
+      // intersected with it. Identical intersections have identical
+      // projections, including each key's own pair tables.
+      if (group.type.groups.length > 1) {
+        const seen = group.type.seen ||= new Map();
+        const prior = seen.get(theirs);
+        if (prior) {
+          group.sameMatches = prior;
+          shared++;
+          continue;
+        }
+        seen.set(theirs, group);
+      }
       const fits = group.type.fits;
       for (let i = 0; i < fits.length; i++) {
         const fit = fits[i];
@@ -1361,6 +1401,7 @@ function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
       }
     }
   }
+  if (shared) count('pair key groups sharing all matches', shared);
   const pa = projectEndpoint(a, work, true);
   if (!pa) return null;
   const pb = projectEndpoint(b, work, true);
