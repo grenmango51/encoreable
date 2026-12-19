@@ -8,7 +8,7 @@
  * A click sends the replay id and the turn to the extension, which opens a
  * play.pokemonshowdown.com tab that rebuilds the battle and branches it there.
  */
-import { replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
+import { expandedFormat, replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
 (() => {
   'use strict';
   if (window.__encoreableReplay) return;
@@ -21,6 +21,7 @@ import { replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
   function controls() {
     const span = document.createElement('span');
     span.id = 'encoreable-controls';
+    span.dataset.replay = replayId();
     span.style.cssText = 'margin-left: 3px';
     const button = document.createElement('button');
     button.className = 'button';
@@ -29,12 +30,23 @@ import { replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
     button.title = 'Rebuild this battle and play it forward from the turn on screen, both sides, in the real battle UI (Encoreable)';
     status = document.createElement('small');
     status.style.cssText = 'opacity: .8; margin-left: 6px';
-    button.addEventListener('click', () => {
+    const open = importTeams => {
       const turn = Math.max(1, Number(window.battle && window.battle.turn) || 1);
       status.textContent = `opening turn ${turn} in a new tab...`;
-      window.postMessage({ encoreable: 'play-from-here', replay: { id: replayId() }, turn }, location.origin);
-    });
-    span.append(button, status);
+      window.postMessage({ encoreable: 'play-from-here', replay: { id: replayId(), importTeams }, turn }, location.origin);
+    };
+    button.addEventListener('click', () => open(false));
+    span.append(button);
+    if (expandedFormat(replayFormatId(replayId()))) {
+      const teams = document.createElement('button');
+      teams.className = 'button';
+      teams.name = 'encoreableImportTeams';
+      teams.textContent = 'Import teams…';
+      teams.title = 'Provide one or both teams before rebuilding this turn';
+      teams.addEventListener('click', () => open(true));
+      span.append(teams);
+    }
+    span.append(status);
     return span;
   }
 
@@ -56,7 +68,7 @@ import { replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
     const anchor = goToTurn();
     if (!anchor) return;
     const mine = document.getElementById('encoreable-controls');
-    if (mine && mine.previousElementSibling === anchor) return;
+    if (mine && mine.previousElementSibling === anchor && mine.dataset.replay === replayId()) return;
     if (mine) mine.remove();
     anchor.after(controls());
   }

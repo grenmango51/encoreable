@@ -15,6 +15,9 @@ const CSS = `
 .enc-team-dialog .enc-team-panes { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; padding:8px 18px 14px; }
 .enc-team-dialog label { display:block; font-weight:bold; margin-bottom:7px; }
 .enc-team-dialog textarea { display:block; box-sizing:border-box; width:100%; height:min(470px,52vh); min-height:160px; resize:vertical; padding:8px; border:1px solid #8e9eab; border-radius:3px; background:#fff; color:#111; font:13px/1.4 monospace; white-space:pre; tab-size:2; }
+.enc-import-dialog select { width:100%; padding:5px; font:inherit; }
+.enc-import-dialog .enc-team-source { min-height:2lh; }
+.enc-import-dialog textarea { height:min(410px,44vh); }
 .enc-team-dialog textarea:focus { outline:2px solid #6c9bd2; outline-offset:0; }
 .enc-team-dialog textarea[readonly] { background:#fafafa; color:#444; white-space:pre-wrap; }
 .enc-team-dialog footer { display:flex; align-items:center; gap:8px; padding:10px 18px; border-top:1px solid #bbb; background:#eee; }
@@ -177,6 +180,72 @@ function setupPins(dialog, b, model, call) {
   });
   prepare();
   return true;
+}
+
+/** The team text stays in the play tab. Validate and rebuild before closing
+ * the dialog so a pasted export survives a mismatch or a parse error. */
+export function importTeams({ id, turn, players, preview, choices, build }) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'enc-team-dialog enc-import-dialog';
+  dialog.setAttribute('aria-labelledby', 'enc-import-title');
+  dialog.innerHTML = `<header><h2 id="enc-import-title"></h2><p class="enc-team-source"></p></header>
+    <p class="enc-team-help">Paste a Showdown export or choose a saved team. Leave either side blank to infer its sets from the replay.</p>
+    <div class="enc-team-panes"></div>
+    <footer><span class="enc-team-status" role="status" aria-live="polite"></span>
+      <button type="button" class="button" data-action="cancel">Cancel</button>
+      <button type="button" class="button" data-action="import"><strong>Rebuild and play</strong></button>
+    </footer>`;
+  dialog.querySelector('h2').textContent = `Import teams · Turn ${turn}`;
+  dialog.querySelector('.enc-team-source').textContent = id;
+  const status = dialog.querySelector('.enc-team-status');
+  const read = ['p1', 'p2'].map((side, i) => {
+    const section = document.createElement('section');
+    const label = document.createElement('label');
+    label.textContent = players[i] || side;
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', 'Team for ' + label.textContent);
+    select.add(new Option('Paste an export or infer', ''));
+    choices.forEach((team, j) => select.add(new Option(team.name || 'Team ' + (j + 1), String(j))));
+    select.hidden = !choices.length;
+    const desc = document.createElement('p');
+    desc.className = 'enc-team-source';
+    desc.textContent = preview[side].join(' · ') || 'No team preview';
+    const area = document.createElement('textarea');
+    area.id = label.htmlFor = 'enc-import-' + side;
+    area.spellcheck = false;
+    area.placeholder = 'Infer from the replay';
+    select.onchange = () => { area.hidden = !!select.value; };
+    section.append(label, select, desc, area);
+    dialog.querySelector('.enc-team-panes').append(section);
+    return () => select.value ? { packed: choices[select.value].team }
+      : area.value.trim() ? { text: area.value.trim() } : null;
+  });
+  return new Promise(resolve => {
+    let busy = false;
+    dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+    dialog.addEventListener('close', () => { dialog.remove(); resolve(null); }, { once: true });
+    dialog.querySelector('[data-action=cancel]').onclick = () => dialog.close();
+    dialog.querySelector('[data-action=import]').onclick = async () => {
+      if (busy) return;
+      busy = true;
+      status.classList.remove('enc-team-error');
+      status.textContent = 'Checking sets and rebuilding the replay…';
+      const controls = [...dialog.querySelectorAll('textarea, select, button')];
+      controls.forEach(c => { c.disabled = true; });
+      try {
+        const result = await build(read.map(get => get()));
+        resolve(result);
+        dialog.close();
+      } catch (e) {
+        status.textContent = e.message.split('\n    at ')[0];
+        status.classList.add('enc-team-error');
+        controls.forEach(c => { c.disabled = false; });
+        busy = false;
+      }
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+  });
 }
 
 /** DOM text and textarea.value keep team exports out of HTML interpolation. */

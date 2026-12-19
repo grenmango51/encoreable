@@ -60,6 +60,43 @@ async function play(page, opened, active) {
   } finally { stream.destroy(); }
 }
 
+// The public URL may disappear. Replay its saved response to the real
+// extension import code and choose the two concrete sets it just produced.
+async function testImport(page, id, log, turn, teams) {
+  const format = id.split('-')[0];
+  const url = `https://replay.pokemonshowdown.com/${id}.json`;
+  await page.send('Fetch.enable', { patterns: [{ urlPattern: url }] });
+  page.on('Fetch.requestPaused', req => {
+    if (req.request.url !== url) return;
+    return page.send('Fetch.fulfillRequest', {
+      requestId: req.requestId, responseCode: 200,
+      responseHeaders: [
+        { name: 'Content-Type', value: 'application/json' },
+        { name: 'Access-Control-Allow-Origin', value: 'https://play.pokemonshowdown.com' },
+      ],
+      body: Buffer.from(JSON.stringify({ id, formatid: format, log,
+        players: ['p1', 'p2'].map(side => log.split('\n').find(l => l.startsWith(`|player|${side}|`))?.split('|')[3]),
+      })).toString('base64'),
+    });
+  });
+  await page.evaluate(`void (window.__testImport = encoreable.openReplay(${JSON.stringify(id)}, ${turn}, true))`);
+  await page.waitFor('document.querySelector(".enc-import-dialog")?.open');
+  await page.evaluate(`document.getElementById('enc-import-p1').value = 'No such species'`);
+  assert(await click(page, '.enc-import-dialog [data-action=import]'));
+  await page.waitFor('document.querySelector(".enc-import-dialog .enc-team-error")');
+  assert.equal(await page.evaluate('document.getElementById("enc-import-p1").value'), 'No such species');
+  await page.evaluate(`${JSON.stringify(teams)}.forEach((text, i) => document.getElementById("enc-import-p" + (i + 1)).value = text)`);
+  await screenshot(page, format + '-import');
+  assert(await click(page, '.enc-import-dialog [data-action=import]'));
+  const outcome = await page.waitFor(`document.querySelector('.enc-import-dialog .enc-team-error')?.textContent ||
+    (!document.querySelector('.enc-import-dialog') && 'done')`, 60000);
+  assert.equal(outcome, 'done');
+  const second = await page.evaluate('window.__testImport');
+  assert.equal(second.turn, turn);
+  assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
+  await page.send('Fetch.disable');
+}
+
 export async function run({ root, dist, headful }) {
   const chrome = await launchChrome({ extension: dist, headful });
   try {
@@ -91,14 +128,18 @@ export async function run({ root, dist, headful }) {
         return { opened, count: r.inference.pokemon.length, seconds: result.seconds };
       })()`);
       assert(!built.error, JSON.stringify(built.error));
+      console.log(`  rebuilt in ${built.seconds}s`);
       assert.equal(built.opened.turn, turn);
       assert(built.count > 0);
-      assert(await click(page, '.enc-team-dialog [data-view=evidence]'));
-      assert(await page.evaluate(`Array.from(document.querySelectorAll('.enc-team-dialog textarea'))
-        .every(a => a.readOnly && a.value.includes('Unknown') && a.value.includes(' Nature'))`));
+      const areas = 'Array.from(document.querySelectorAll(".enc-team-dialog .enc-team-panes textarea"))';
+      const exports = await page.evaluate(`${areas}.map(a => a.value)`);
+      assert(await click(page, '.enc-team-dialog [data-view=evidence]'), 'replay evidence tab');
       await screenshot(page, id.split('-')[0] + '-evidence');
+      const evidence = await page.evaluate(`${areas}.map(a => a.readOnly && a.value.includes('Unknown') && a.value.includes(' Nature'))`);
+      assert.deepEqual(evidence, [true, true], 'both evidence panes distinguish unobserved values');
       assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
       await play(page, built.opened, active);
+      await testImport(page, id, log, turn, exports);
       console.log(`  [PASS] ${id} rebuilt in ${built.seconds}s, both native rooms at turn ${turn}, RNG and branch replay.`);
     }
     assert.deepEqual(leaks, []);

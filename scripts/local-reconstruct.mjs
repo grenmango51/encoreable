@@ -1,5 +1,7 @@
 /**
- * Reconstruct - turn a replay plus both teams into a branchable battle.
+ * Reconstruct - turn a replay into a branchable battle.
+ * --p1 <export.txt> and/or --p2 <export.txt> supply teams in Showdown
+ * export format for the named sides. The other side is inferred by default.
  *
  * A replay carries no input log: no seed, no choices, and the opponent's HP only
  * as a Champions percentage. This rebuilds the input log anyway, and writes a
@@ -270,7 +272,7 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
 
 async function runOne({
   file, rung: requestedRung, teamsKey, teamSet, sampleSeed, maxProbes, threads, write, outDir, infer, allSpent, showEvents, certify, outside,
-  closed = false, withFiles = [],
+  closed = false, withFiles = [], imports = null,
 }) {
   let rung = requestedRung;
   const source = loadSource(file);
@@ -291,6 +293,7 @@ async function runOne({
   let truth = null;
 
   if (source.kind === 'recording') {
+    if (imports) throw new Error('Team imports require a replay. This recording already contains its original teams.');
     if (!source.inputLog) throw new Error(`${label} has no inputLog`);
     const real = await resimulate(source.inputLog);
     truth = source.lines;
@@ -311,13 +314,17 @@ async function runOne({
     // inferred side from nowhere at all.
     const exactSides = new Set([...maxHpFromLog(observed).keys()].map(key => key.slice(0, 2)));
     channel = !exactSides.size ? 0 : exactSides.size === 1 && exactSides.has('p2') ? 2 : 1;
-    const set = teamSet || TEAM_SETS[teamsKey];
+    const set = imports || teamSet || TEAM_SETS[teamsKey];
     if (!set && inferred.length < 2) {
       throw new Error(`no fixture team set "${teamsKey}" - have ${Object.keys(TEAM_SETS).join(', ')}`);
     }
     // A fixture's own team can sit on either side of someone else's replay.
-    packedTeams = teamsForSides(observed, [set?.p1, set?.p2].map(text => (text ? Teams.pack(Teams.import(text)) : null)))
-      .map((packed, i) => alignedTeam(source, packed, i, supplied(i)));
+    const packed = [set?.p1, set?.p2].map(text => text ? Teams.pack(Teams.import(text)) : null);
+    packedTeams = (imports ? packed : teamsForSides(observed, packed))
+      .map((team, i) => alignedTeam(source, team, i, supplied(i)));
+    for (const i of [0, 1]) {
+      if (supplied(i) && !packedTeams[i]) throw new Error(`Supply --p${i + 1} <export.txt> or infer that side.`);
+    }
     rung = 's4';
   }
 
@@ -829,7 +836,19 @@ async function main() {
   const threads = opt('--threads') ? Number(opt('--threads')) : undefined;
   const write = !flag('--dry-run');
   const outDir = path.join(ROOT, 'recordings', 'reconstructed');
-  const infer = opt('--infer') ? opt('--infer').toLowerCase() : null;
+  const imports = {};
+  for (const side of ['p1', 'p2']) {
+    if (!flag('--' + side)) continue;
+    if (!opt('--from') || flag('--all') || flag('--saved') || flag('--teams')) {
+      throw new Error('Use --p1 and --p2 with a single --from replay and no --teams fixture.');
+    }
+    const file = opt('--' + side);
+    if (!file || file.startsWith('--')) throw new Error(`--${side} needs a Showdown team export file.`);
+    imports[side] = fs.readFileSync(file, 'utf8').trim();
+    if (!imports[side]) throw new Error(`--${side} supplied an empty file.`);
+  }
+  const importing = Object.keys(imports).length;
+  const infer = opt('--infer')?.toLowerCase() || (importing === 1 ? imports.p1 ? 'p2' : 'p1' : null);
   if (infer && !['p1', 'p2', 'both'].includes(infer)) throw new Error('--infer takes p1, p2 or both');
   const sheets = (opt('--sheets', 'open') || 'open').toLowerCase();
   if (!['open', 'closed'].includes(sheets)) throw new Error('--sheets takes open or closed');
@@ -868,7 +887,7 @@ async function main() {
     if (job) say(`## ${job.label}  (${job.teamsKey} is p${job.infer === 'p1' ? 2 : 1}, ${job.infer} inferred)`);
     try {
       results.push(await runOne({
-        file, rung, teamsKey: job?.teamsKey || teamsKey, teamSet: job?.teamSet, sampleSeed, maxProbes, threads,
+        file, rung, teamsKey: job?.teamsKey || teamsKey, teamSet: job?.teamSet, imports: importing ? imports : null, sampleSeed, maxProbes, threads,
         write: write && !many,
         outDir,
         infer: job?.infer || infer,

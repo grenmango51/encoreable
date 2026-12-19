@@ -374,7 +374,7 @@ function packTeam(team) {
  * @param teams   `[p1, p2]`, each `{ packed }`, `{ text }` or null - a team may sit on either side
  * @param infer   null, 'p1', 'p2' or 'both': whose Stat Points are worked out from the replay
  */
-export async function reconstructReplay({ source: input, teams = [null, null], infer = null, sampleSeed = 1, maxProbes = 4000, threads } = {}) {
+export async function reconstructReplay({ source: input, teams = [null, null], explicitSides = false, infer = null, sampleSeed = 1, maxProbes = 4000, threads } = {}) {
   const name = String(input.name || 'replay').replace(/[\\/]/g, '_').replace(/(\.html)?$/i, '.html');
   const file = `/sources/${name}`;
   fs.writeFileSync(file, input.html ?? replayPage(input.log));
@@ -386,7 +386,8 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
     const channel = !exactSides.size ? 0 : exactSides.size === 1 && exactSides.has('p2') ? 2 : 1;
 
     const supplied = i => !inferred.includes(`p${i + 1}`);
-    let packedTeams = teamsForSides(observed, teams.map(packTeam))
+    const suppliedTeams = teams.map(packTeam);
+    let packedTeams = (explicitSides ? suppliedTeams : teamsForSides(observed, suppliedTeams))
       .map((packed, i) => alignedTeam(source, packed, i, supplied(i)));
     for (const i of [0, 1]) {
       if (supplied(i) && !packedTeams[i]) {

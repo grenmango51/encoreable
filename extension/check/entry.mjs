@@ -281,7 +281,7 @@ async function replayButton(chrome) {
       banner: `still working after 4 minutes - banner: ${await tab.evaluate(`(document.getElementById('encoreable-banner') || {}).innerText || '(none)'`).catch(() => '?')}`,
     }));
     // A replay the inference cannot follow to that turn is a known ceiling, said plainly.
-    settled = !!got.branch || /rebuilt only through turn/.test(got.banner || '');
+    settled = !!got.branch || /rebuilt only through turn|matched up to the start of turn|did not match the opening position/.test(got.banner || '');
     outcome = got.branch ? `rebuilt and branched at turn ${got.turn}` : `not branched: ${got.banner}`;
     tab.close();
   }

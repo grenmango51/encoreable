@@ -22,7 +22,7 @@
  */
 import { VGC, replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
 import { annotate, install as installSpreads, loadPanel } from './spread-panel.js';
-import { installTeamEditor } from './team-editor.js';
+import { importTeams, installTeamEditor } from './team-editor.js';
 
 (() => {
   'use strict';
@@ -378,7 +378,7 @@ import { installTeamEditor } from './team-editor.js';
     const out = { p1: [], p2: [] };
     for (const line of String(log).split('\n')) {
       const m = /^\|poke\|(p[12])\|([^,|]+)/.exec(line);
-      if (m) out[m[1]].push(toId(m[2].replace(/-\*$/, '')));
+      if (m) out[m[1]].push(m[2]);
     }
     return out;
   }
@@ -393,17 +393,21 @@ import { installTeamEditor } from './team-editor.js';
   function ownTeam(log, formatid) {
     const teams = (window.Storage && Array.isArray(Storage.teams)) ? Storage.teams : [];
     const sides = previewSpecies(log);
+    const matches = [];
     for (const side of ['p1', 'p2']) {
-      const want = sides[side];
+      const want = sides[side].map(toId).sort();
       if (!want.length) continue;
       for (const t of teams) {
         if (!t?.team || !(t.format === formatid || (VGC.test(formatid) && VGC.test(t.format)))) continue;
-        const have = packedSpecies(t.team);
-        const fits = want.every(w => have.some(h => h === w || h.startsWith(w) || w.startsWith(h)));
-        if (fits && have.length === want.length) return { side, packed: t.team, name: t.name };
+        const have = packedSpecies(t.team).sort();
+        if (have.length !== want.length) continue;
+        const found = { side, packed: t.team, name: t.name };
+        if (VGC.test(formatid)) {
+          if (want.every(w => have.some(h => h === w || h.startsWith(w) || w.startsWith(h)))) return found;
+        } else if (want.every((w, j) => w === have[j])) matches.push(found);
       }
     }
-    return null;
+    return matches.length === 1 ? matches[0] : null;
   }
 
   const replies = new Map();
@@ -465,23 +469,35 @@ import { installTeamEditor } from './team-editor.js';
    * Fetches a replay, rebuilds it into a recording in the Worker, keeps it, and
    * branches it, its Stat Points combined with the other games of its set.
    */
-  async function openReplay({ id }, turn) {
+  async function openReplay({ id, importTeams: ask }, turn) {
     banner(`fetching replay ${id}...`);
     const res = await fetch(`https://replay.pokemonshowdown.com/${encodeURIComponent(id)}.json`);
     if (!res.ok) throw new Error(`replay ${id} is not on the replay server (HTTP ${res.status})`);
     const replay = await res.json();
     const formatid = replay.formatid || replayFormatId(id);
     if (!replayFormat(formatid)) throw new Error('This format has no replay reader yet.');
-    const mine = ownTeam(replay.log, formatid);
-    const teams = [null, null];
-    if (mine) teams[mine.side === 'p1' ? 0 : 1] = { packed: mine.packed };
-    const infer = mine ? (mine.side === 'p1' ? 'p2' : 'p1') : 'both';
-    banner(`rebuilding ${id} from the replay` + (mine
-      ? ` with your team "${mine.name}" as ${mine.side} - working out the other side's Stat Points...`
-      : ' - neither team is in your teambuilder, so both sides\' Stat Points are worked out; this can take a while...'));
-    const built = await call('reconstructReplay', {
-      source: { name: id, log: replay.log, replay: id }, teams, infer, threads: navigator.hardwareConcurrency || 4,
+    const build = teams => call('reconstructReplay', {
+      source: { name: id, log: replay.log, replay: id }, teams, explicitSides: true,
+      infer: teams[0] ? teams[1] ? null : 'p2' : teams[1] ? 'p1' : 'both',
+      threads: navigator.hardwareConcurrency || 4,
     });
+    let built;
+    if (ask) {
+      banner(null);
+      built = await importTeams({
+        id, turn, build, players: replay.players || [], preview: previewSpecies(replay.log),
+        choices: (window.Storage?.teams || []).filter(t => t.team && t.format === formatid),
+      });
+      if (!built) return null;
+    } else {
+      const mine = ownTeam(replay.log, formatid);
+      const teams = [null, null];
+      if (mine) teams[mine.side === 'p1' ? 0 : 1] = { packed: mine.packed };
+      banner(`Rebuilding ${id}. ` + (mine
+        ? `Using "${mine.name}" as ${mine.side} and inferring the other team…`
+        : 'Inferring both teams from the replay…'));
+      built = await build(teams);
+    }
     const rec = built.recording;
     const name = `reconstructed-${id}`;
     await saveRecording(name, rec, `replay.pokemonshowdown.com/${id}`).catch(err => log('could not save', err));
@@ -580,7 +596,7 @@ import { installTeamEditor } from './team-editor.js';
       if (!b) throw new Error(`no branch ${n}`);
       return teamEditor.open(b);
     },
-    openReplay: (id, turn) => openReplay({ id }, Number(turn) || 1),
+    openReplay: (id, turn, importTeams = false) => openReplay({ id, importTeams }, Number(turn) || 1),
     branches: () => [...branches.values()].map(b => ({
       n: b.n, players: b.players, source: b.source, rooms: SIDES.map(s => roomId(b, s)), combined: b.inference?.combined || null,
     })),
