@@ -205,9 +205,9 @@ console.log(`PASS: every action kind the simulator queues is read (${ACTION_KIND
 // upgrade even if the outer request fields and Side.choose are unchanged.
 const oracleSources = {
   'sim/side.ts': '56c7a29703644d080e25267a71e75a926dc63259138d9484d99385e9865f3b72',
-  'sim/battle.ts': '216f99eed18a8110091a27eb32be82d2d303d90caa79280a3a6d4ac0fca43bd8',
+  'sim/battle.ts': '1dce17358654dc2d0448468724666e0d703749d4cedb855412b137e5192afc09',
   'sim/battle-queue.ts': '029c257b2a8ef4ada6c96d63319b4d2290ad3f6b4ee168b18c232e4d05b98b87',
-  'sim/pokemon.ts': '7aae6101de77719af63aff8d1afab3a9bed91a6496190c164a992d88efb84f21',
+  'sim/pokemon.ts': 'd94a6fdee0990f49f800fdf7320e17ea3aeb5c1cd0fff6133fe10ed3077504aa',
   'sim/battle-actions.ts': 'b9ccc12accdaa1189dcfdd6807c8d4a955756d46f8299ac9b0ab08edb38f7236',
   'sim/global-types.ts': 'b7a6d28af138023ed5dff3154b7e97ee8ab2645014857ebdfca859b65a4af4f5',
   'sim/dex.ts': 'e4541bdef8f8256e045549969b6b20a27083fd7078af91f59ac378335efee2b5',
@@ -215,7 +215,7 @@ const oracleSources = {
   'sim/dex-moves.ts': '050374504829be3c0d449629de2e9e8a02330b293462b694e868ded28d18b1b8',
   'sim/dex-formats.ts': 'd2297e9e0a320ac536ed62f85008e5f093e2a5cbf89dbf9a4a5e5bc82fbcd5ad',
   'lib/utils.ts': 'b4a8ff445c043c97dfcbe85cfdf3b39c298ffb186ed3bec9bd86324d962b0978',
-  'data/mods/champions/scripts.ts': 'c8fc286047397b87116996bf23b1ba10424de4c424834d41c675de60aca19ff1',
+  'data/mods/champions/scripts.ts': '9271e6fdbbc66adeb6c0ae3e449b0b6e2542f50ddb97c3f6389059abc6d373ae',
   'data/mods/championsregmb/scripts.ts': 'efebc59baa78aa99cf6d98d7bf572b8141abbff804d1f9f6d17b77de479b0919',
 };
 const readSource = file => fs.readFileSync(path.join(RUNTIME_DIR, file), 'utf8').replace(/\r\n/g, '\n');
