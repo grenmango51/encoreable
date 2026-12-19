@@ -4036,7 +4036,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
   };
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, disguiseCandidates = null }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, disguiseCandidates = null, guide = false }) {
   // The reads under every hidden item and ability have no trace: a pass with
   // any is never replayed from one, nor records one.
   const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
@@ -4084,7 +4084,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
     }
   }
   if (traceOnly) return null;
-  const recordTrace = !lenient && !truth && !hiddenAny && !cache.has(traceKey);
+  const recordTrace = (!lenient || guide) && !truth && !hiddenAny && !cache.has(traceKey);
   return evidencePassFull({
     lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
     record, exact, truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, disguiseCandidates,
@@ -4156,7 +4156,16 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
   };
   if (recordTrace && traceKey) {
     const tr = ctx.buildTrace?.(pre, prefix, out);
-    if (tr) cache.set(traceKey, tr);
+    if (tr && !lenient) cache.set(traceKey, tr);
+    // A trace over mismatched HP must never be in the cache from which
+    // proofs are read. It can still suggest a second team's guesses and
+    // rolls to try. The only test of these is a fresh, strict rebuild.
+    if (tr && lenient) out.guideGuess = (trial, rolls) => {
+      if (!isSubsetKnowledge(trial, tr.baseKnowledge)) return null;
+      const read = replayEvidenceTrace(tr, { knowledge: trial, cache, exact: rolls });
+      if (!read) return null;
+      return rolls ? read.rolls : read.recs;
+    };
   }
   return out;
 }

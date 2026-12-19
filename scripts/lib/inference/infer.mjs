@@ -4565,12 +4565,17 @@ async function inferOnce({
   // The rebuild that wrote this recipe already produced its raw lines.
   // Never reuse them under another recipe, including a different guess.
   const passCache = b => openSheet && b?.rawLog ? new Map([['scaffold', b]]) : new Map();
-  const lookahead = async (diff) => {
+  const lookahead = async (diff, prepared = null) => {
     const log = built?.ahead?.inputLog || built?.inputLog;
     if (!readsAhead || !/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
     const ahead = cloneKnowledge(knowledge);
     // One pass: the guess it steers is proved on the verified turns anyway.
-    const read = await settle(log, ahead, passCache(built.ahead || built), false, false, [], Infinity, 'lookahead', true, true);
+    const read = prepared || await settle(log, ahead, passCache(built.ahead || built), false, false, [], Infinity, 'lookahead', true, true);
+    if (prepared) {
+      for (const r of read.recs) intersectKnowledge(ahead.get(r.id), r.keys, r.flat, r.ties);
+      orderSpeeds(ahead, [...orders.values(), ...read.orders]);
+      for (const kn of ahead.values()) tighten(kn);
+    }
     const unknown = [...ahead].filter(([, kn]) => !kn.known);
     if (!read.hpOnly) { count('lookaheads that read no further'); return null; }
     count('lookahead turns read past the stop', (read.reach ?? splitTurns(lines).length) - (diff.turn ?? 0));
@@ -4586,6 +4591,54 @@ async function inferOnce({
       count('lookaheads that ruled out a real spread');
     }
     return ahead;
+  };
+  // Try to cross several hits in one rebuild. A lookahead can suggest
+  // both a spread and the rolls that went with it. Pin one side at a
+  // time on a private copy, so the second side sees the first side's
+  // damage rows. Never learn an order, a spread or an exact turn here.
+  const followHint = async read => {
+    if (!read.hpOnly || !read.guideGuess) return null;
+    const cond = cloneKnowledge(knowledge);
+    const trial = picks.map(team => team.slice());
+    const rules = [...orders.values(), ...read.orders, ...read.scaffoldOrders];
+    const narrow = recs => {
+      for (const r of recs) intersectKnowledge(cond.get(r.id), r.keys, r.flat, r.ties);
+      orderSpeeds(cond, rules);
+      for (const kn of cond.values()) {
+        if (kn.known) continue;
+        tighten(kn);
+        if (emptied(kn)) return false;
+      }
+      return true;
+    };
+    if (!narrow(read.recs)) return null;
+    for (const [s, team] of trial.entries()) {
+      if (known[s]) continue;
+      if (s && !known[0]) {
+        const recs = read.guideGuess(cond, false);
+        if (!recs || !narrow(recs)) return null;
+      }
+      for (const i of team.keys()) {
+        const kn = cond.get(`p${s + 1}:${i}`);
+        const prev = picks[s][i];
+        const chosen = containsSpread(kn, prev) ? prev : closestSpread(kn, aimFor(kn, prev));
+        if (!chosen) return null;
+        team[i] = chosen;
+        pinKnowledge(kn, chosen);
+        if (orderSpeeds(cond, rules) && !narrow([])) return null;
+      }
+    }
+    if (!ordersAllow(trial, rules)) return null;
+    const rolls = read.guideGuess(cond, true);
+    if (!rolls) return null;
+    const hints = built.ahead.hints;
+    const given = prefixPins(hints, read.reach ?? Infinity);
+    for (const [i, r] of rolls) {
+      if (hints.turns[i] === undefined) continue;
+      given.subs[i] = r;
+      given.turns[i] = hints.turns[i];
+    }
+    return { trial, given };
   };
   const certifyPrefix = async (fromBuilt, chosen, scaffoldList, maxBeforeTurn, sharedCache = new Map(), witness = null) => {
     if (Date.now() >= deadline) { limits.add('deadline'); return { exact: null, pins: null, coupledAt: 0 }; }
@@ -6213,6 +6266,37 @@ async function inferOnce({
     } else {
       built = await rebuildAt(level);
     }
+    let preparedHint = null;
+    if (openSheet && readsAhead && start === 'default' && !wide && !widest && !pin && !level &&
+        !held.size && !partyHint && !afterFallback) {
+      for (let n = 0; n < 4 && !overBudget(); n++) {
+        const diff = built.report.diffs[0];
+        const ahead = built.ahead;
+        if (!ahead?.hints || !diff || !sameButHp(diff.expected, diff.actual) ||
+            ahead.through <= diff.turn || built.partyReads?.includes(diff.turn)) break;
+        work.passes++;
+        const cond = cloneKnowledge(knowledge);
+        preparedHint = await evidencePass({
+          inputLog: ahead.inputLog, observed: lines, channel, knowledge: cond, cache: passCache(ahead),
+          simCache, lenient: true, guide: true,
+        });
+        const hint = await followHint(preparedHint);
+        if (!hint || overBudget()) { count('lookaheads without a joint guess'); break; }
+        const attempt = counted(await reconstruct({
+          formatid, packedTeams: packOf(hint.trial), playerNames, observed, channel, forced: forcedNow,
+          seed: roundSeed, sampleSeed: roundSample, pins: hint.given, threads, deadline, lookahead: true,
+          ...budgets[0], ...searchAt(budgets[0]),
+        }));
+        if (!past(reachOf(attempt), reachOf(built))) { count('lookahead guesses that stalled'); break; }
+        count('lookahead guesses that advanced');
+        preparedHint = null;
+        built = attempt;
+        picks = hint.trial;
+        visited.add(signature(picks));
+        exact = pins = null;
+        if (built.report.complete) break;
+      }
+    }
     afterFallback = false;
     const diff = built.report.diffs[0];
     const at = built.report.complete ? [Infinity, Infinity] : [diff?.turn ?? -1, diff?.index ?? -1];
@@ -6284,7 +6368,7 @@ async function inferOnce({
     // verified pass still has to allow every possible party and order.
     if (openSheet && readsAhead && start === 'default' && !wide && !widest &&
         built.partyReads?.includes(diff?.turn)) partyHint = true;
-    const hint = await lookahead(diff);
+    const hint = await lookahead(diff, preparedHint);
     for (const [id, coords] of [...held]) {
       const kn = knowledge.get(id);
       if (!kn) continue;
