@@ -1893,14 +1893,23 @@ async function checkClosedStage2(dex, formatid) {
   {
     const f = falseFixtures.audit.find(f => f.id === 'spectator-source-hp-eruption');
     const real = { ...f.teams[0][0], ability: 'Drought', item: 'Charcoal', nature: 'Modest', evs: { hp: 16, spa: 32, spd: 18 } };
-    const team = pad([real, { ...f.teams[0][1], item: 'Gengarite' }]);
-    const { inf, observed } = await playClosed([team, f.teams[1]], f.turns, f.formatid, { channel: 2 });
-    assert(inf.complete);
-    assert(observed.some(l => l.startsWith('|-damage|p1a: Torkoal|68/100')));
-    const eq = inf.equipment.get('p1:0');
-    assert(!eq.items.includes('Heatranite'));
-    assert(eq.classes.some(c => c.items.includes(real.item) && c.abilities.includes(real.ability)
-      && containsSpread(c.knowledge, real.evs, real.nature)));
+    // The second source also reads HP while modifying the attacking stat.
+    const dual = { ...real, name: 'Typhlosion-Hisui', species: 'Typhlosion-Hisui', ability: 'Blaze' };
+    for (const source of [real, dual]) {
+      const team = pad([source, { ...f.teams[0][1], item: 'Gengarite' }]);
+      const { inf, observed } = await playClosed([team, f.teams[1]], f.turns, f.formatid, { channel: 2 });
+      assert(inf.complete);
+      const eq = inf.equipment.get('p1:0');
+      const cls = eq.classes.find(c => c.items.includes(source.item) && c.abilities.includes(source.ability));
+      assert(cls && containsSpread(cls.knowledge, source.evs, source.nature));
+      if (source === real) {
+        assert(observed.some(l => l.startsWith('|-damage|p1a: Torkoal|68/100')));
+        assert(!eq.items.includes('Heatranite'));
+      } else {
+        assert(observed.some(l => l.startsWith('|-damage|p1a: Typhlosion|69/100')));
+        assert(!containsSpread(cls.knowledge, source.evs, 'Adamant'));
+      }
+    }
   }
   // An earlier activation by a teammate can hide the tested item's own
   // line. The unchanged replay must still admit both actual sets.

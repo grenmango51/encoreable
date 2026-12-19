@@ -6007,13 +6007,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         && !statIn(['pre', 'def', 'mod', 'other']);
       // One stat per unresolved Pokemon. A pair of independently chosen
       // natures with two stats from the same Pokemon would lose that link.
-      // Source HP may enter through the existing base power and attack
-      // probes, which group states independently of the stat axes.
-      // A power callback can use the same source probes if HP matters
-      // only at base power and the target's HP was never consulted. The
-      // stat axes must still be independent, and hidden alternatives
-      // invalidate a shared source signature below.
-      const sourcePower = sourceHp && sPurePre && sStages.size === 1 && sStages.has('bp') && !tStages.size;
+      // The source signature includes both base power and the attack
+      // modifier when both stages read HP. An impure modifier keeps its
+      // exact HP state. Never share this probe across hidden assignments.
+      const sourcePower = sourceHp && sPurePre && sStages.has('bp') && !tStages.size;
       let natureUnion = false;
       if (natureHits && unresolvedNature.size && !missingDep && !blockedBySub && !extraVars.length && !back.size && !targetHp
         && (!sourceHp || sPurePre)
