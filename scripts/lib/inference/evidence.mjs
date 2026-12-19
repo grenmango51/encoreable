@@ -621,6 +621,111 @@ const dimAllowed = (change, k) => (!change.allowDims || change.allowDims.values.
   && (!change.allowGrid || change.allowGrid.ok[gridAt(change.allowGrid, k)] === 1);
 const keyGroup = (change, k) => (change.byKey ? k : KEY_HP[k] * SPAN + (change.dim ? KEY_DIM[change.dim][k] : 0));
 
+/**
+ * A series of hits read distinct party slots. At a given step, HP and set
+ * of used slots, compute every value of the shared attack stat with a path
+ * to the end. Each edge reads the simulator's row. Intersect its values
+ * with the next state's support, then union the alternatives. With no
+ * shared stat the lone bit just means a path exists.
+ */
+function partyPathSupport({ span, move, distinctBack, stepInfos, sharedVia, all, k, hp, M, allows, postSets, enterSet }, verify) {
+  const edges = (q, h, usedMask, visit) => {
+    const st = span[q];
+    const { change, survived: surv } = st;
+    const info = stepInfos[q];
+    const alw = allows[q];
+    const afterSet = postSets[q];
+    if (change.same) {
+      if (afterSet.has(h) && dimAllowed(change, k)
+        && (!change.allowSet || change.allowSet.has(M * HP_BITS + h))
+        && (!change.allow || change.allow(M, h, k))
+        && (!alw || (h >= alw[0] && h <= alw[1]))
+        && visit(h, usedMask, all)) {
+        return true;
+      }
+    } else if (change.band) {
+      const lo = Math.max(change.band === 'up' ? h : 0, alw ? alw[0] : 0);
+      const hi = Math.min(change.band === 'down' ? h : M, alw ? alw[1] : M);
+      for (const h2 of afterSet.keys()) {
+        if (h2 >= lo && h2 <= hi && visit(h2, usedMask, all)) return true;
+      }
+    } else {
+      const g = keyGroup(change, k) * HP_BITS + h;
+      const packs = change.table.get(g) || [];
+      const amounts = info.stepVictimOk ? change.dealtOf?.get(g) : null;
+      const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
+      const bms = distinctBack[q] ? change.backMasks?.get(g) : null;
+      const fatal = surv ? change.lethal?.get(g) : null;
+      for (let j = 0; j < packs.length; j++) {
+        if (fatal && !fatal[j]) continue;
+        const h2 = fatal ? 1 : packs[j] % HP_BITS;
+        if (!afterSet.has(h2) || (alw && (h2 < alw[0] || h2 > alw[1]))) continue;
+        const tag = Math.floor(packs[j] / HP_BITS);
+        const v = tag % SPAN;
+        const si = Math.floor(tag / SPAN);
+        const values = sharedVia && change.move === move && change.via ? maskAnd(all, maskBit(v)) : all;
+        if (!values) continue;
+        if (info.stepVia && !info.stepVia[v]) continue;
+        if (info.stepHeld && !tieHas(info.stepHeld, k, v)) continue;
+        if (info.stepSi && !info.stepSi[si]) continue;
+        if (info.exHeld && !info.exVals[si].some(ev => tieHas(info.exHeld, k, ev))) continue;
+        if (info.stepTags && !info.stepTags.has(tag)) continue;
+        if (info.stepVictimOk && amounts && !info.stepVictimOk.has(v * HP_BITS + amounts[j])) continue;
+        if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + h - h2)) continue;
+        if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
+        if (bms) {
+          for (let rem = bms[j] & ~usedMask; rem; rem &= rem - 1) {
+            if (visit(h2, usedMask | (rem & -rem), values)) return true;
+          }
+        } else if (visit(h2, usedMask, values)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  const memo = new Map();
+  const supportAt = (q, h, used) => {
+    if (q === span.length) return all;
+    const key = (q * HP_BITS + h) * 4096 + used;
+    let mask = memo.get(key);
+    if (mask !== undefined) return mask;
+    mask = 0;
+    edges(q, h, used, (next, taken, values) => {
+      if (maskAnd(mask, values) !== values) {
+        mask = maskOr(mask, maskAnd(values, supportAt(q + 1, next, taken)));
+      }
+      return mask === all;
+    });
+    memo.set(key, mask);
+    return mask;
+  };
+  const kept = new Set();
+  let support = 0;
+  for (const h of enterSet.keys()) {
+    const found = supportAt(0, h, 0);
+    if (verify) {
+      // The reference search walks each value independently.
+      for (let a = 0; a < SPAN; a++) {
+        if (!maskHas(all, a)) continue;
+        const dead = new Set();
+        const fits = (q, hp, used) => {
+          if (q === span.length) return true;
+          const key = `${q}/${hp}/${used}`;
+          if (dead.has(key)) return false;
+          if (edges(q, hp, used, (next, taken, values) => maskHas(values, a) && fits(q + 1, next, taken))) return true;
+          dead.add(key);
+          return false;
+        };
+        if (fits(0, h, 0) !== maskHas(found, a)) throw new Error(`party support differs for key ${k}, HP ${h}, stat value ${a}`);
+      }
+    }
+    if (found) kept.add(h);
+    support = maskOr(support, found);
+  }
+  return { kept, support };
+}
+
 function snapshotJointResult(joints, recs, verifiedAll, allowed, viaAliveOf, sourceMaskOf, subJoints) {
   if (!joints) return {};
   const read = () => buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskOf, subJoints);
@@ -13091,7 +13196,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
           rec.alive[i] = map;
         }
-        if (stepAfter) stepAfter[i] = new Map([...alive].map(([k, states]) => [k, new Set(states.keys())]));
+        // The backward walk creates a new map each step. The party search
+        // reads just its HP keys, so retain it only at the boundaries that
+        // search actually visits. Never edit a shared states map in place.
+        if (stepAfter && backSpans.some(([s, e]) => i >= s - 1 && i <= e)) stepAfter[i] = alive;
         const histEntry = rec.history[i];
         const { change, token, survived, pre } = histEntry;
         const enterOk = histEntry.backEnterOk || null;
@@ -13702,14 +13810,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (tie(rec, track, byKey)) moved = true;
       }
       for (const [sIdx, eIdx, move, side] of backSpans) {
-        const L = eIdx - sIdx + 1;
         const span = rec.history.slice(sIdx, eIdx + 1);
         const moveSteps = span.filter(x => x.change.move === move);
         const v0 = moveSteps[0]?.change.via;
         const sharedVia = v0 && !v0.dim && v0.rec !== rec
           && moveSteps.every(x => x.change.via && !x.change.via.dim && x.change.via.rec === v0.rec && x.change.via.stat === v0.stat)
           ? v0 : null;
-        const aVals = sharedVia ? aliveOf(sharedVia.rec.flat[sharedVia.stat]) : [-1];
+        const aVals = sharedVia ? aliveOf(sharedVia.rec.flat[sharedVia.stat]) : [];
+        const all = sharedVia ? maskOf(sharedVia.rec.flat[sharedVia.stat]) : 1;
         const okVia = sharedVia && span.some((_, q) => sIdx + q <= lastProven) ? new Uint8Array(SPAN) : null;
         const seenSlots = new Set();
         const distinctBack = span.map(({ change }) => {
@@ -13742,8 +13850,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           return { stepHeld, stepVia, stepSi, stepTags, stepVictimOk, exVals, exHeld };
         });
         const nextEnter = new Map();
+        // When the span reads only one key dimension besides HP, the
+        // other defence can share the entire search. The start and every
+        // intermediate HP set must agree too. Per-key reads stay separate.
+        const dims = new Set(span.map(st => st.change.dim).filter(Boolean));
+        const sharedDim = dims.values().next().value;
+        const spans = dims.size <= 1 && span.every(({ change: c }, i) =>
+          !c.byKey && !c.perKey && !c.allow && !c.allowDims && !c.allowGrid
+          && !stepInfos[i].stepHeld && !stepInfos[i].exHeld) ? [] : null;
         for (const k of [...alive.keys()]) {
-          const enterSet = sIdx === 0 ? new Set(alive.get(k)?.keys() || []) : stepAfter[sIdx - 1]?.get(k);
+          const enterSet = sIdx === 0 ? alive.get(k) : stepAfter[sIdx - 1]?.get(k);
           if (!enterSet?.size) { alive.delete(k); moved = true; continue; }
           const hp = KEY_HP[k];
           const M = maxHp(rec, hp);
@@ -13751,74 +13867,27 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (span.some((st, q) => st.token !== null && !allows[q])) { alive.delete(k); moved = true; continue; }
           const postSets = span.map((_, q) => stepAfter[sIdx + q]?.get(k));
           if (postSets.some(ps => !ps?.size)) { alive.delete(k); moved = true; continue; }
-          const keptStarts = new Set();
-          for (const hStart of enterSet) {
-            for (const a of aVals) {
-              const dead = new Set();
-              const dfs = (q, h, usedMask) => {
-                if (q === L) return true;
-                const stateKey = ((q * HP_BITS + h) * 4096) + usedMask;
-                if (dead.has(stateKey)) return false;
-                const st = span[q];
-                const { change, survived: surv } = st;
-                const info = stepInfos[q];
-                const alw = allows[q];
-                const afterSet = postSets[q];
-                if (change.same) {
-                  if (afterSet.has(h) && dimAllowed(change, k)
-                    && (!change.allowSet || change.allowSet.has(M * HP_BITS + h))
-                    && (!change.allow || change.allow(M, h, k))
-                    && (!alw || (h >= alw[0] && h <= alw[1]))
-                    && dfs(q + 1, h, usedMask)) {
-                    return true;
-                  }
-                } else if (change.band) {
-                  const lo = Math.max(change.band === 'up' ? h : 0, alw ? alw[0] : 0);
-                  const hi = Math.min(change.band === 'down' ? h : M, alw ? alw[1] : M);
-                  for (const h2 of afterSet) {
-                    if (h2 >= lo && h2 <= hi && dfs(q + 1, h2, usedMask)) return true;
-                  }
-                } else {
-                  const g = keyGroup(change, k) * HP_BITS + h;
-                  const packs = change.table.get(g) || [];
-                  const amounts = info.stepVictimOk ? change.dealtOf?.get(g) : null;
-                  const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
-                  const bms = distinctBack[q] ? change.backMasks?.get(g) : null;
-                  const fatal = surv ? change.lethal?.get(g) : null;
-                  for (let j = 0; j < packs.length; j++) {
-                    if (fatal && !fatal[j]) continue;
-                    const h2 = fatal ? 1 : packs[j] % HP_BITS;
-                    if (!afterSet.has(h2) || (alw && (h2 < alw[0] || h2 > alw[1]))) continue;
-                    const tag = Math.floor(packs[j] / HP_BITS);
-                    const v = tag % SPAN;
-                    const si = Math.floor(tag / SPAN);
-                    if (sharedVia && change.move === move && change.via && v !== a) continue;
-                    if (info.stepVia && !info.stepVia[v]) continue;
-                    if (info.stepHeld && !tieHas(info.stepHeld, k, v)) continue;
-                    if (info.stepSi && !info.stepSi[si]) continue;
-                    if (info.exHeld && !info.exVals[si].some(ev => tieHas(info.exHeld, k, ev))) continue;
-                    if (info.stepTags && !info.stepTags.has(tag)) continue;
-                    if (info.stepVictimOk && amounts && !info.stepVictimOk.has(v * HP_BITS + amounts[j])) continue;
-                    if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + h - h2)) continue;
-                    if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
-                    if (bms) {
-                      for (let rem = bms[j] & ~usedMask; rem; rem &= rem - 1) {
-                        if (dfs(q + 1, h2, usedMask | (rem & -rem))) return true;
-                      }
-                    } else if (dfs(q + 1, h2, usedMask)) {
-                      return true;
-                    }
-                  }
-                }
-                dead.add(stateKey);
-                return false;
-              };
-              if (!dfs(0, hStart, 0)) continue;
-              keptStarts.add(hStart);
-              if (okVia && a >= 0) okVia[a] = 1;
-              else break;
+          const group = hp * SPAN + (sharedDim ? KEY_DIM[sharedDim][k] : 0);
+          const prior = spans?.[group];
+          const reuse = prior && prior.enterSet === enterSet && postSets.every((set, i) => set === prior.postSets[i]);
+          let result = reuse ? prior.result : null;
+          if (!reuse || VERIFY_ROWS) {
+            const here = partyPathSupport({
+              span, move, distinctBack, stepInfos, sharedVia, all, k, hp, M, allows, postSets, enterSet,
+            }, VERIFY_ROWS);
+            if (reuse && (result.support !== here.support || result.kept.size !== here.kept.size || [...here.kept].some(h => !result.kept.has(h)))) {
+              throw new Error(`party HP path differs for ${rec.id}, history entry ${sIdx}, key ${k}`);
             }
+            result = here;
           }
+          // okVia is a union. The first search already marked this group's
+          // supported attack values.
+          if (reuse) count('shared party HP paths');
+          else {
+            if (spans) spans[group] = { enterSet, postSets, result };
+            if (okVia) for (const a of aVals) if (maskHas(result.support, a)) okVia[a] = 1;
+          }
+          const keptStarts = result.kept;
           if (!keptStarts.size) {
             alive.delete(k);
             moved = true;
@@ -13827,7 +13896,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (keptStarts.size < enterSet.size) {
               if (sIdx === 0) {
                 const st = alive.get(k);
-                for (const h of [...st.keys()]) if (!keptStarts.has(h)) st.delete(h);
+                alive.set(k, new Map([...st].filter(([h]) => keptStarts.has(h))));
               }
               moved = true;
             }
@@ -13843,7 +13912,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         if (exact) {
           const groupId = `${rec.id}|${sIdx}`;
-          for (let q = 0; q < L; q++) {
+          for (let q = 0; q < span.length; q++) {
             rec.history[sIdx + q].backGroup = { id: groupId, distinct: distinctBack[q] };
           }
           if (rec.alive && sIdx > 0 && rec.alive[sIdx - 1]) {
