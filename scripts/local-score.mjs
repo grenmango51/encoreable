@@ -28,6 +28,7 @@
  *   npm run score -- --tier full --budget 10  every search limit ten times as wide: what the limits cost
  *   npm run score -- --only fuzz:220 --views p2@p1 --trace   every step of the search, on stderr: why a case gave up
  *   npm run score -- --mimic-dir <dir>      every game in <dir> as a mimic battle, not the benchmark (a corpus sweep)
+ *   npm run score -- --mimic-dir <open.jsonl[.gz]>  the same sweep directly from a frozen bundle of open replays
  *   npm run score -- --tier problem --mimic-dir <dir> [--why REMOVED,CRASH]   the sweep's problem games (`fixtures/problems.js`)
  *   npm run score -- --tier fast --certify 20   one case in 20 also rebuilt one Stat Point outside every range it kept
  *   npm run score -- --merge <run.json> --census   a run's census: its work counted by kind, and the biggest hits
@@ -113,10 +114,10 @@ import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines } from './lib/protocol.mjs';
 import { benchmarkCases, VIEWS } from './lib/score-views.mjs';
-import { battleDateOf, chosenMovesMissing, loadSource, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, chosenMovesMissing, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
-import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
+import { mimicNames, mimicRecipe, mimicSource, playMimic, usageSpreads } from './lib/mimic.mjs';
 import { closedUsageFor, closedUsageShares, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { candidateNatures, containsSpread, fullEvs } from './lib/inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
@@ -195,11 +196,10 @@ async function battleOf(id, mimicDir = null) {
     return { inputLog: played.inputLog, replayed, same, asSaved: null, battleDate: fixtureDate };
   }
   if (id.startsWith('mimic:')) {
-    const name = `${id.slice('mimic:'.length)}.json`;
-    const dirs = mimicDir ? mimicDirsOf(mimicDir) : [];
-    const file = dirs.map(d => path.join(d, name)).find(f => fs.existsSync(f)) || (dirs.length ? path.join(dirs[0], name) : null);
-    const recipe = file ? mimicRecipe(id, loadSource(file)) : mimicRecipe(id);
-    if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
+    const source = mimicDir ? mimicSource(mimicDirsOf(mimicDir), id.slice('mimic:'.length)) : undefined;
+    const refused = [];
+    const recipe = mimicRecipe(id, source, refused);
+    if (!recipe) throw new Error(`${id}: ${refused[0] || 'no open sheet for a side'}`);
     const played = await playMimic(recipe);
     const replayed = await replayInputLog(played.inputLog);
     const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
@@ -493,7 +493,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
 
 // ------------------------------------------------------------- the run
 
-/** The folders of `--mimic-dir`, which may name several, comma-separated. */
+/** The folders or replay bundles of `--mimic-dir`, comma-separated. */
 const mimicDirsOf = mimicDir => mimicDir.split(',');
 
 /**
@@ -536,11 +536,11 @@ function casesOf({ tier, only, views, mimicDir = null }) {
   // from their own directory, all of them unless `only` names some. None has a
   // baseline: a sweep looks for what was removed, crashed or gave up.
   if (mimicDir) {
-    const ids = only || mimicDirsOf(mimicDir).flatMap(d => fs.readdirSync(d).filter(f => f.endsWith('.json')).sort().map(f => `mimic:${f.slice(0, -'.json'.length)}`));
+    const ids = only || mimicDirsOf(mimicDir).flatMap(d => mimicNames(d).map(name => `mimic:${name}`));
     for (const id of ids) if (!id.startsWith('mimic:')) throw new Error(`--mimic-dir grades mimic battles only, not ${id}`);
     const once = new Set();
     for (const id of ids) {
-      if (once.has(id)) throw new Error(`--mimic-dir: ${id} is in two folders`);
+      if (once.has(id)) throw new Error(`--mimic-dir: ${id} is in two inputs`);
       once.add(id);
     }
     return ids.flatMap(id => views.filter(view => picked || !VIEWS[view].closed).map(view => ({ id, view })));

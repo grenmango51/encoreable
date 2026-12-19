@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'fs';
 import { tmpdir } from 'node:os';
+import { gzipSync } from 'node:zlib';
 import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
@@ -21,7 +22,7 @@ import {
 } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
-import { usageSpreads } from './lib/mimic.mjs';
+import { mimicNames, mimicSource, usageSpreads } from './lib/mimic.mjs';
 import { battleDateOf, chosenMovesMissing, classifyPriorityHook, loadSource, previewDisguiseRuledOut, priorityHookFailures, setsFromLog } from './lib/replay-source.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, CHOICE_COMMANDS, diverged, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
@@ -1624,6 +1625,22 @@ async function checkClosedUsage(dex) {
       log: '|tier|[Gen 9 Champions] VGC 2026 Reg M-D', uploadtime: 1796601600,
     }));
     assert.equal(loadSource(replay).battleDate, null);
+    const bundle = path.join(tmp, 'open.jsonl');
+    const other = `${bundle}.gz`;
+    const entry = id => JSON.stringify({ id, log: '|tier|[Gen 9 Champions] VGC 2026 Reg M-D\n|player|p1|Pokémon' });
+    const packed = `${entry('b')}\r\n\n${entry('a')}`;
+    fs.writeFileSync(bundle, packed);
+    fs.writeFileSync(other, gzipSync(entry('c')));
+    fs.writeFileSync(path.join(tmp, 'a.json'), entry('a'));
+    assert.deepEqual(mimicNames(bundle), ['a', 'b']);
+    assert.deepEqual(mimicNames(other), ['c']);
+    const saved = mimicSource([tmp], 'a');
+    assert.deepEqual({ ...mimicSource([other, bundle], 'a'), file: saved.file }, saved);
+    assert.equal(mimicSource([bundle, other], 'c').replayId, 'c');
+    assert.throws(() => mimicSource([bundle], 'missing'), /No source/);
+    const duplicate = path.join(tmp, 'duplicate.jsonl');
+    fs.writeFileSync(duplicate, `${packed}\n${entry('a')}`);
+    assert.throws(() => mimicNames(duplicate), /repeats replay/);
     const rebuilt = path.join(tmp, 'reconstructed.log.json');
     const data = { reconstructed: true, log: ['|t:|1796601600'], timestamp: '2026-12-07T00:00:00.000Z' };
     fs.writeFileSync(rebuilt, JSON.stringify(data));
