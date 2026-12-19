@@ -136,6 +136,32 @@ assert(teraReplay.report.complete, JSON.stringify(teraReplay.report.diffs));
 assert(teraReplay.inputLog.some(line => line.startsWith('>p1 move ') && line.includes('terastallize')));
 console.log('PASS: Generation 9 EVs and IVs, revealed Tera type and singles Tera choice.');
 
+// Both transformations are in slot b. Each attacking move has its own
+// explicit target. The two-Pokémon teams use the whole roster.
+const svDoubles = 'gen9doublesou';
+const duo = TeamValidator.get(svDoubles);
+assert(replayFormat(svDoubles));
+assert.equal(duo.format.gameType, 'doubles');
+assert.equal(duo.ruleTable.minTeamSize, 2);
+assert.equal(duo.ruleTable.pickedTeamSize, null);
+assert(!duo.ruleTable.has('terastalclause'));
+const pair = Teams.pack(checkedTeam(svDoubles, svTeams.map((packed, i) => ({
+  ...Teams.unpack(packed)[0], moves: [i ? 'Protect' : 'Shadow Ball'],
+})), 'p1'));
+const paired = new Battle({ formatid: svDoubles, seed: '1,2,3,4',
+  p1: { name: 'A', team: pair }, p2: { name: 'B', team: pair } });
+paired.makeChoices('team 12', 'team 12');
+paired.makeChoices('move 1 +2, move 1 terastallize', 'move 1 +1, move 1 terastallize');
+const publicDuo = extractChannelMessages(paired.log.join('\n'), [0])[0];
+paired.destroy();
+assert.equal(publicDuo.filter(l => l.startsWith('|-terastallize|')).length, 2);
+const duoReplay = await reconstruct({
+  formatid: svDoubles, packedTeams: [pair, pair], playerNames: ['A', 'B'], observed: publicDuo, channel: 0, threads: 1,
+});
+assert(duoReplay.report.complete, JSON.stringify(duoReplay.report.diffs));
+assert.equal(duoReplay.inputLog.filter(l => /, move protect terastallize$/.test(l)).length, 2);
+console.log('PASS: Gen 9 Doubles OU with two Pokémon per team, both second slots Terastallizing and explicit targets.');
+
 // Exact HP and the order of two known moves constrain EV/IV pairs.
 // The real investments must remain among them, including after saving.
 const runner = { name: 'Gholdengo', species: 'Gholdengo', ability: 'Good as Gold', item: 'Leftovers',

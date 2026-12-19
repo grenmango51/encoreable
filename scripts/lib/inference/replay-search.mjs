@@ -9,7 +9,7 @@ import { battleLines } from '../protocol.mjs';
 import { hpRank, reconstruct, splitTurns } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { checkedTeam, hpGuess, trainingFor } from '../replay-teams.mjs';
+import { checkedTeam, hpGuess, legalSet, trainingFor } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import { STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
 
@@ -200,6 +200,41 @@ function* neighbours(set, stat, dex, fixedNature, training) {
   for (const n of list.sort((a, b) => cost(a) - cost(b))) yield { nature: n.name };
 }
 
+// Showdown sometimes requires the builder to signal an intentional level
+// or spread. Try a one-point edit to an invalid guess, followed by the
+// validator probe's investment. Never change a supplied or pinned spread.
+function legalStart(validator, set, guesses, training) {
+  const accepts = patch => legalSet(validator, { ...set, ...patch });
+  if (accepts(guesses[0])) return;
+  for (const guess of guesses) {
+    if (accepts(guess)) return guesses.unshift(guess);
+    for (const stat of STAT_IDS) {
+      for (const change of [1, -1]) {
+        const n = guess.evs[stat] + change;
+        if (n < 0 || n > training.cap) continue;
+        const patch = { ...guess, evs: { ...guess.evs, [stat]: n } };
+        if (accepts(patch)) return guesses.unshift(patch);
+      }
+    }
+  }
+  const probe = { nature: set.nature || 'Serious', evs: fullEvs({ hp: 1 }) };
+  if (accepts(probe)) guesses.unshift(probe);
+}
+
+// Two otherwise identical announcements can name different stats. Rank
+// trials for the named stat first, leaving Showdown to decide what plays.
+function* namedStatTrials(diff, slot, set, dex, fixedNature, training) {
+  const wanted = String(diff.expected).split('|'), got = String(diff.actual).split('|');
+  if (slot.pinned || !wanted[3] || wanted[2] !== got[2] || wanted[1] !== got[1] ||
+    !wanted[2]?.startsWith(slot.side) || !wanted[2].endsWith(': ' + slot.name)) return;
+  const stat = STAT_IDS.find(s => wanted[3].endsWith(s));
+  if (!stat || !STAT_IDS.some(s => s !== stat && wanted[3].slice(0, -stat.length) + s === got[3])) return;
+  const natures = fixedNature ? [] : dex.natures.all().filter(n => n.plus === stat).map(n => n.name);
+  const evs = invest(set.evs, stat, training.cap, training.budget);
+  for (const nature of [set.nature, ...natures]) yield { nature, evs };
+  for (const nature of natures) yield { nature, evs: fullEvs({ [stat]: training.cap }) };
+}
+
 function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
   const dex = Dex.forFormat(formatid);
   const training = trainingFor(formatid);
@@ -239,6 +274,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
       ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))] : [];
     const abilities = set.boxes?.ability === 'assumed' ? formatAbilities(current, set) : [];
     const guesses = spreads.map(({ evs, nature }) => ({ evs: fullEvs(evs), nature: set.nature || nature || 'Serious' }));
+    if (training.evs && !pinned) legalStart(current, set, guesses, training);
     // Rank further items by what the simulator asked about near the
     // mismatch. An untried item is still in the evidence domain.
     const extraItems = queries => {
@@ -335,6 +371,10 @@ export async function searchReplay(options) {
     };
     experiments: {
       for (const slot of relevant) {
+        const { s, i } = slot;
+        for (const patch of namedStatTrials(diff, slot, best.sets[s][i], validator.dex, options.sets[s][i].nature, training)) {
+          if (await tryChange(slot, patch)) break experiments;
+        }
         for (const patch of alternateBases(best.sets[slot.s][slot.i])) if (await tryChange(slot, patch)) break experiments;
       }
       for (const slot of relevant) {

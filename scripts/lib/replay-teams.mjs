@@ -74,6 +74,10 @@ const copySet = set => ({
   ...set, moves: [...set.moves], ...(set.evs && { evs: { ...set.evs } }), ...(set.ivs && { ivs: { ...set.ivs } }),
 });
 
+export function legalSet(validator, set) {
+  return !validator.validateSet(copySet(set), {})?.length;
+}
+
 /** Validate a copy. Showdown rewrites levels, formes and sometimes moves. */
 export function checkedTeam(formatid, team, side, { trial = false } = {}) {
   const copy = team.map(copySet);
@@ -128,10 +132,8 @@ export function guessTeam(formatid, sets, date) {
       .map(m => dex.moves.get(m)).filter(m => m.exists && !moves.some(shown => toID(shown) === m.id));
     // The test spread is incidental. Stat inference supplies the witness's
     // own investment, which is checked again on the whole team.
-    const legal = (candidate, offered) => {
-      const probe = copySet({ ...candidate, moves: offered, nature: 'Serious', evs: { hp: 1 } });
-      return !validator.validateSet(probe, {})?.length;
-    };
+    const legal = (candidate, offered) =>
+      legalSet(validator, { ...candidate, moves: offered, nature: 'Serious', evs: { hp: 1 } });
     for (const item of items) {
       for (const ability of abilities) {
         const candidate = {
