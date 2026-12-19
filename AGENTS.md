@@ -261,7 +261,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   dependency or an incomplete calculation leaves the hit out.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
   protocol. A Z-Move's displayed name can match multiple base moves. Check Showdown's
-  `canZMove` options and keep unobserved bases as guesses. Turn boundaries cannot be
+  `canZMove` options and keep unobserved bases as guesses. A queued move may
+  announce itself before its user acts or execute during a switch. Use the Dex's
+  callback and that announcement to order guesses. Turn boundaries cannot be
   found by counting lines, so replay one line at a time.
   A partial saved rebuild opens only through the last turn opening verified by a fresh replay
   of its input log on the original channel.

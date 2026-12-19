@@ -358,6 +358,31 @@ assert(advBuilt.report.complete, JSON.stringify(advBuilt.report.diffs));
 assert(!advBuilt.inputLog.some(line => /^>p[12] team /.test(line)));
 console.log('PASS: Gen 3 immediate leads, unrevealed bench and typed moves matched to imports.');
 
+// A callback executes during a chosen switch. The next turn an attacker
+// is knocked out after announcing its move but before executing it.
+const interruptTeams = [
+  [{ species: 'Tyranitar', ability: 'Sand Stream', moves: ['Rock Slide', 'Pursuit', 'Focus Punch'] }],
+  [{ species: 'Swampert', ability: 'Torrent', moves: ['Earthquake'] },
+    { species: 'Machamp', ability: 'Guts', moves: ['Brick Break'] }],
+].map((team, i) => Teams.pack(checkedTeam(adv, team.map(set => ({
+  ...set, nature: 'Adamant', evs: { atk: 252 }, gender: 'M',
+})), sides[i])));
+const interrupted = new Battle({ formatid: adv, seed: '1,2,3,4',
+  p1: { name: 'A', team: interruptTeams[0] }, p2: { name: 'B', team: interruptTeams[1] } });
+interrupted.makeChoices('move 2', 'switch 2');
+interrupted.makeChoices('move 3', 'move 1');
+const interruptedLog = extractChannelMessages(interrupted.log.join('\n'), [0])[0];
+interrupted.destroy();
+const announced = setsFromLog(interruptedLog, 'p1', adv, { standIn: true }).sets[0];
+assert(announced.moves.includes('Focus Punch') && announced.moves.includes('Pursuit'));
+assert.deepEqual(announced.boxes.shownMoves, []);
+const played = await reconstruct({
+  formatid: adv, packedTeams: interruptTeams, playerNames: ['A', 'B'], observed: interruptedLog, channel: 0, threads: 1,
+});
+assert(played.report.complete, JSON.stringify(played.report.diffs));
+assert(played.inputLog.includes('>p1 move pursuit') && played.inputLog.includes('>p1 move focuspunch'));
+console.log('PASS: an interrupted switch and a queued move announced before a knockout.');
+
 // Public replays, no fixture teams, seed or choices. A fresh stream has
 // to agree on the original channel at the requested turn and at the end.
 async function checkReplay(example) {

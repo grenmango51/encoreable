@@ -33,7 +33,8 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllusion } from './protocol.mjs';
+import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
@@ -128,13 +129,25 @@ export function verifiedReplay(observed, replayed) {
  * is a *consequence* (a faint replacement, a self-switch such as Parting Shot),
  * and is queued for whatever forced-switch request the simulator raises.
  */
-function planSegment(segment, dex) {
-  const firstAction = segment.findIndex(l => /^\|(move|cant)\|/.test(l));
+function planSegment(segment, dex, readAnnouncements) {
+  // A move executed by its own before-turn callback can interrupt a
+  // switch. It does not mark the end of chosen switches. A charge the
+  // user never releases still gives a first guess for an unseen choice.
+  const announced = new Map();
+  if (readAnnouncements) {
+    for (const [i, line] of segment.entries()) {
+      if (!/^\|(move|-singleturn)\|/.test(line)) continue;
+      const hint = announcedMove(dex, line.split('|'), tagsOf(line).from);
+      if (hint) announced.set(i, hint.id);
+    }
+  }
+  const firstAction = segment.findIndex((l, i) => !announced.has(i) && /^\|(move|cant)\|/.test(l));
   const cutoff = firstAction < 0 ? segment.length : firstAction;
 
   const plan = {
     switches: { p1: [], p2: [] },   // [slotIndex] -> species name
     actions: { p1: [], p2: [] },    // [slotIndex] -> { moveid, target, mega }
+    hints: { p1: [], p2: [] },
     forced: { p1: [], p2: [] },     // in log order
     megas: new Set(),
     teras: new Set(),
@@ -188,6 +201,11 @@ function planSegment(segment, dex) {
       continue;
     }
 
+    if (announced.has(i)) {
+      const side = identSide(parts[2]);
+      const slot = startOf[side]?.[identSlot(parts[2])];
+      if (slot != null) plan.hints[side][slot] = announced.get(i);
+    }
     if (kind === '-zpower') powering.add(parts[2]);
     if (kind === '-terastallize') {
       const side = identSide(parts[2]);
@@ -1147,6 +1165,7 @@ function choiceFor(side, plan, state, notes) {
         if (minPrio > maxPrio) { minPrio = -Infinity; maxPrio = Infinity; }
       }
       const loc = action?.recovered && action.target ? targetLoc(sideId, action.target) : null;
+      const hint = plan.hints?.[sideId][i];
       const usable = slot.moves
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
@@ -1154,7 +1173,7 @@ function choiceFor(side, plan, state, notes) {
           return { ...m, j, prio, miss };
         })
         .filter(m => !m.disabled)
-        .sort((a, b) => a.miss - b.miss
+        .sort((a, b) => Number(b.id === hint) - Number(a.id === hint) || a.miss - b.miss
           || (action?.recovered ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
           || Math.abs(a.prio) - Math.abs(b.prio)
           || state.selfSwitchLast(a, b)
@@ -4466,7 +4485,7 @@ async function reconstructOnce({
   // every Illusion seen through; the turns are still compared as shown.
   const sheets = sheetsOf(formatid, packedTeams, channel, guessed);
   const unmasked = unmaskWithSheet(lines, sheets, forced);
-  const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex));
+  const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
   recoverChargeTargets(fullPlans);
   const segLimit = throughTurn === null ? fullSegments.length : Math.min(fullSegments.length, throughTurn + 1);
   const segments = fullSegments.slice(0, segLimit);

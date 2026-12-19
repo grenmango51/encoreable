@@ -26,7 +26,7 @@ import { createRequire } from 'module';
 import { expandedFormat } from './formats.mjs';
 import { completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
-import { illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
+import { announcedMove, illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, Dex, Teams, toID } = require('pokemon-showdown');
@@ -1148,11 +1148,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (!movesets.has(key)) movesets.set(key, { origin: key });
     return movesets.get(key);
   };
-  const addMove = (ms, name) => {
+  const addMove = (ms, name, assumed = false) => {
     const move = dex.moves.get(name);
     if (!ms?.origin || !move.exists || move.id === 'struggle') return;
-    if (ms.ambiguous) {
-      for (const key of [ms.origin, ms.ambiguous]) {
+    if (ms.ambiguous || assumed) {
+      for (const key of [ms.origin, ms.ambiguous].filter(Boolean)) {
         const mon = monOf(key);
         if (mon && !mon.moves.includes(move.name) && !mon.assumedMoves.includes(move.name)) {
           mon.assumedMoves.push(move.name);
@@ -1231,6 +1231,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       if (mon) mon.teraType = p[3];
     }
     if (kind === '-zpower' && sKey) powering.add(sKey);
+    if (expandedFormat(formatid) && sKey) {
+      const announced = announcedMove(dex, p, from);
+      if (announced) addMove(movesetOf(sKey), announced.name, true);
+    }
     if (kind === 'move') {
       lastMover = sKey;
       if (powering.delete(sKey)) {
@@ -1486,7 +1490,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (mon.item === null) notes.push(assumedItem ? `item ${assumedItem} (under a possible Illusion)` : 'no item');
     notes.push('any nature');
     if (mon.moves.length < 4) notes.push(`${mon.moves.length} move${mon.moves.length === 1 ? '' : 's'} seen`);
-    if (extraMoves.length) notes.push(`${extraMoves.join(', ')} seen under a possible Illusion`);
+    if (extraMoves.length) notes.push(expandedFormat(formatid)
+      ? `${extraMoves.join(', ')} suggested by the log`
+      : `${extraMoves.join(', ')} seen under a possible Illusion`);
     if (standIns.length) notes.push(`${standIns.join(', ')}, which it never used, for moves it never showed`);
     const set = {
       name,
@@ -1520,7 +1526,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       sets: guessed, boxes: guessed.map(set => set.boxes),
       assumed: guessed.map((set, i) => ({
         name: set.name, notes: [
-          ...(assumed[i]?.notes || []).filter(note => /move(s)? seen|possible Illusion|nature/.test(note)),
+          ...(assumed[i]?.notes || []).filter(note => /move(s)? seen|suggested by the log|nature/.test(note)),
           ...(set.boxes.species === 'assumed' ? [`species ${set.species} (never sent out)`] : []),
           ...(set.boxes.item === 'assumed' ? [`item ${set.item || '(none)'}`] : []),
           ...(set.boxes.ability === 'assumed' ? [`ability ${set.ability}`] : []),
