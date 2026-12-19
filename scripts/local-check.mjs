@@ -1879,6 +1879,13 @@ async function checkClosedStage2(dex, formatid) {
       assert(cls && containsSpread(cls.knowledge, real.evs, real.nature), real.species);
       assert(!containsSpread(cls.knowledge, real.evs, 'Adamant'), real.species);
     }
+    // From the other screen the same hit goes through move preparation.
+    // The true item and nature must still have a witness after the union.
+    const reverse = await playClosed(teams, turns, formatid, { channel: 2 });
+    const real = teams[0][0];
+    const cls = reverse.inf.equipment.get('p1:0').classes.find(c => c.items.includes(real.item) && c.abilities.includes(real.ability));
+    assert(cls && containsSpread(cls.knowledge, real.evs, real.nature));
+    assert(!containsSpread(cls.knowledge, real.evs, 'Modest'));
   }
   // A prior hit changes the source HP a power callback reads. The
   // public HP display leaves several possibilities. Keep the planted

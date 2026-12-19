@@ -210,8 +210,9 @@ Each nature subpass of that pass, and of the closed focus
 settle, reads so the hits that read a stat of the Pokémon whose nature it fixed. Its damage rows keep the union of possible outcomes and cannot
 prove a die roll. When a closed equipment pass reads just one hidden stat against a known
 opponent, it also keeps which actual stats can give the displayed HP, projecting them back
-to Stat Points per nature and pairing a defence with its own HP. A capped projection,
-an alternate move preparation or a survival announcement leaves this to the nature passes.
+to Stat Points per nature and pairing a defence with its own HP. Alternate preparations combine
+their HP outcomes only when every branch supports the same stat and form. Otherwise,
+or after a capped projection or a survival announcement, the nature passes handle it.
 The score census tracks deferred and later-read hits by observed replay line.
 When hidden equipment can change move preparation, this pass replays the move from its start
 under each relevant assignment and unions the damage and HP rows. It reads the first target of
