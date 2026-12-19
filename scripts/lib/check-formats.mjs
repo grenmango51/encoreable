@@ -8,6 +8,7 @@ import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
+import { acceptsEVs, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, loadSource, setsFromLog, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
@@ -111,6 +112,7 @@ console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut an
 // A Tera decision and its type are separate parts of the input log. The
 // former must come from the request even if the move has no target.
 const sv = 'gen9ou';
+assert(replayFormat(sv));
 const svTeams = [
   { species: 'Gholdengo', ability: 'Good as Gold', item: 'Leftovers', teraType: 'Water', nature: 'Timid' },
   { species: 'Dragonite', ability: 'Multiscale', item: 'Leftovers', teraType: 'Normal', nature: 'Adamant' },
@@ -133,6 +135,30 @@ const teraReplay = await reconstruct({
 assert(teraReplay.report.complete, JSON.stringify(teraReplay.report.diffs));
 assert(teraReplay.inputLog.some(line => line.startsWith('>p1 move ') && line.includes('terastallize')));
 console.log('PASS: Generation 9 EVs and IVs, revealed Tera type and singles Tera choice.');
+
+// Exact HP and the order of two known moves constrain EV/IV pairs.
+// The real investments must remain among them, including after saving.
+const runner = { name: 'Gholdengo', species: 'Gholdengo', ability: 'Good as Gold', item: 'Leftovers',
+  level: 100, nature: 'Timid', teraType: 'Water', moves: ['Protect'], evs: { hp: 4, spa: 252, spe: 252 } };
+const rival = { name: 'Dragonite', species: 'Dragonite', ability: 'Multiscale', item: 'Heavy-Duty Boots',
+  level: 100, nature: 'Jolly', moves: ['Protect'], evs: { hp: 96, atk: 200, spe: 212 }, gender: 'F' };
+const race = new Battle({ formatid: sv, seed: '1,2,3,4', p1: { name: 'A', team: Teams.pack([runner]) },
+  p2: { name: 'B', team: Teams.pack([rival]) } });
+race.makeChoices('team 1', 'team 1');
+race.makeChoices('move 1 terastallize', 'move 1');
+const asPlayer = extractChannelMessages(race.log.join('\n'), [1])[1];
+race.destroy();
+const trained = await inferSpreads({ formatid: sv, observed: asPlayer, playerNames: ['A', 'B'], channel: 1,
+  sets: [[runner], [rival]], known: [false, true], threads: 1, battleDate: '2026-12-19' });
+assert(trained.complete);
+const effort = JSON.parse(JSON.stringify(inferenceRecord(trained, ['p1']))).pokemon[0];
+assert(effort.stats.spe.min > 0 && effort.stats.hp.max < 255);
+assert(acceptsEVs(effort.knowledge, runner.evs, runner.nature, { hp: 31 }));
+assert(!acceptsEVs(effort.knowledge, runner.evs, runner.nature, { hp: 0 }));
+const values = evValues(effort.knowledge);
+const adjusted = moveEV(effort.knowledge, values, trained.picks[0][0], 'hp', effort.stats.hp.max);
+assert(acceptsEVs(effort.knowledge, adjusted.spread));
+console.log('PASS: Showdown HP and Speed projections, serialized EV/IV pairs and linked EV sliders.');
 
 // Public replays, no fixture teams, seed or choices. A fresh stream has
 // to agree on the original channel at the requested turn and at the end.

@@ -20,10 +20,11 @@ import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
 import { reconstruct, unpackTeams, verifiedReplay } from '../../scripts/lib/reconstruct.mjs';
 import { combineGames, inferSpreads, inferenceRecord, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
 import {
-  BUDGET, SPAN, STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
+  STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
   spreadAt, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
-import { suppliedHp } from '../../scripts/lib/replay-teams.mjs';
+import { suppliedHp, trainingFor } from '../../scripts/lib/replay-teams.mjs';
+import { acceptsEVs, evKnowledge, evReach, evSummary, evValues, intersectEVs, moveEV } from '../../scripts/lib/inference/evs.mjs';
 import {
   alignedTeam, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
   playerOptionsFromInputLog, teamEvidence, teamsForSides, withLogIdentity,
@@ -528,6 +529,7 @@ const reachFrom = (kn, values, spread) => Object.fromEntries(STAT_IDS.map(s => [
  */
 export function spreadPanel(key, inference) {
   const battle = session(key).battle;
+  const training = trainingFor(battle.format.id);
   const handle = ++nextPanel;
   const byId = new Map((inference?.pokemon || []).map(p => [p.id, p]));
   const inferredSides = new Set(inference?.inferred || []);
@@ -540,13 +542,24 @@ export function spreadPanel(key, inference) {
       const mega = battle.dex.items.get(set.item).megaStone?.[species.baseSpecies];
       const stats = {};
       for (const forme of [species, mega && battle.dex.species.get(mega)].filter(f => f?.exists)) {
-        stats[forme.name] = Object.fromEntries(STAT_IDS.map(stat => [stat, Array.from({ length: 33 }, (_, sp) => battle.statModify(
-          forme.baseStats, { ...set, evs: { ...set.evs, [stat]: sp } }, stat))]));
+        stats[forme.name] = Object.fromEntries(STAT_IDS.map(stat => [stat, Array.from({ length: training.cap + 1 }, (_, sp) =>
+          (stat === 'hp' && forme.maxHP) || battle.statModify(forme.baseStats, { ...set, evs: { ...set.evs, [stat]: sp } }, stat))]));
       }
       const used = Object.fromEntries(STAT_IDS.map(x => [x, Number(set.evs?.[x]) || 0]));
       const entry = { id, side: `p${s + 1}`, name: set.name || species.name, species: species.name, nature: nature.name, stats, used };
       const p = byId.get(id);
-      if (p?.knowledge) {
+      if (training.evs) Object.assign(entry, { training, usedIVs: set.ivs });
+      if (p?.knowledge?.kind === 'evs') {
+        const kn = p.knowledge;
+        const values = evValues(kn);
+        panels.set(`${handle}|${id}`, { kn, values });
+        const usedFits = acceptsEVs(kn, used, nature.name, set.ivs);
+        const spread = usedFits ? used : Object.fromEntries(STAT_IDS.map(stat => [stat, values[stat][0] ?? used[stat]]));
+        Object.assign(entry, {
+          inferred: true, spreads: p.spreads, ranges: p.stats, ivRanges: p.ivs, values,
+          spread, reach: evReach(kn, values, spread), usedFits,
+        });
+      } else if (p?.knowledge) {
         const kn = unpackKnowledge(p.knowledge);
         const values = valuesList(kn);
         panels.set(`${handle}|${id}`, { kn, values });
@@ -576,6 +589,7 @@ export function spreadPanel(key, inference) {
 export function spreadMove(handle, id, stat, value, current) {
   const panel = panels.get(`${handle}|${id}`);
   if (!panel) throw new Error(`no Stat Point panel for ${id}`);
+  if (panel.kn.kind === 'evs') return moveEV(panel.kn, panel.values, current, stat, Number(value));
   const wanted = { ...current, [stat]: Number(value) };
   const found = containsSpread(panel.kn, wanted) ? wanted : spreadAt(panel.kn, stat, Number(value), current);
   if (!found) return null;
@@ -587,7 +601,8 @@ export function spreadMove(handle, id, stat, value, current) {
 export function spreadReach(handle, id, spread) {
   const panel = panels.get(`${handle}|${id}`);
   if (!panel) throw new Error(`no Stat Point panel for ${id}`);
-  return { spread, reach: reachFrom(panel.kn, panel.values, spread) };
+  const reach = panel.kn.kind === 'evs' ? evReach : reachFrom;
+  return { spread, reach: reach(panel.kn, panel.values, spread) };
 }
 
 export function spreadPanelClose(handle) {
@@ -612,17 +627,18 @@ function teamText(team) {
  * Old inferred recordings did not keep which non-stat fields were assumed;
  * those fields are unknown here, rather than presenting a stand-in as a fact.
  */
-function evidenceText(teams, inference, read = null) {
+function evidenceText(teams, inference, read, training) {
   const named = (table, value) => value ? Dex[table].get(value).name || value : value;
   return teams.map((team, side) => team.map((set, i) => {
     const p = inference?.pokemon?.find(p => p.id === `p${side + 1}:${i}`);
     const inferred = inference?.inferred?.includes(`p${side + 1}`);
     const known = read?.[side]?.[i];
-    const ranges = p?.knowledge ? rangesOfValues(valuesOfKnowledge(unpackKnowledge(p.knowledge)).values) : null;
+    const ranges = p?.knowledge?.kind === 'evs' ? p.stats
+      : p?.knowledge ? rangesOfValues(valuesOfKnowledge(unpackKnowledge(p.knowledge)).values) : null;
     const name = set.name && set.name !== set.species ? `${set.name} (${set.species})` : set.species;
-    const stat = (s) => {
-      const r = ranges?.[s];
-      return r ? r.min === r.max ? `${r.min}` : `${r.min}-${r.max}` : inferred ? '?' : `${set.evs?.[s] || 0}`;
+    const stat = (s, iv = false) => {
+      const r = (iv ? p?.ivs : ranges)?.[s];
+      return r ? r.min === r.max ? `${r.min}` : `${r.min}-${r.max}` : inferred ? '?' : String(iv ? set.ivs?.[s] ?? 31 : set.evs?.[s] || 0);
     };
     const item = known ? known.item : inferred ? null : set.item;
     const ability = known ? known.ability : inferred ? null : set.ability;
@@ -638,7 +654,9 @@ function evidenceText(teams, inference, read = null) {
     return [
       `${name} @ ${show('items', item, p?.items)}`,
       `Ability: ${show('abilities', ability, p?.abilities)}`, ...(set.shiny ? ['Shiny: Yes'] : []),
-      `Stat Points: ${STAT_IDS.map((s, i) => `${stat(s)} ${STAT_LABELS[i]}`).join(' / ')}`,
+      ...(set.teraType || p?.teraTypes ? [`Tera Type: ${show('types', inferred ? known?.teraType : set.teraType, p?.teraTypes)}`] : []),
+      `${training.evs ? 'EVs' : 'Stat Points'}: ${STAT_IDS.map((s, i) => `${stat(s)} ${STAT_LABELS[i]}`).join(' / ')}`,
+      ...(training.evs ? [`IVs: ${STAT_IDS.map((s, i) => `${stat(s, true)} ${STAT_LABELS[i]}`).join(' / ')}`] : []),
       `${named('natures', nature) || 'Unknown'} Nature`, ...Array.from({ length: 4 }, (_, j) => `- ${named('moves', moves?.[j]) || 'Unknown'}`),
     ].join('\n');
   }).join('\n\n'));
@@ -646,13 +664,14 @@ function evidenceText(teams, inference, read = null) {
 
 export function teamEditor(key, inference = null, evidence = null, read = null) {
   const s = session(key);
+  const training = trainingFor(s.battle.format.id);
   // side.team retains the full six, including the two left at team preview.
   const teams = s.battle.sides.map(side => side.team);
   return {
     turn: s.battle.turn, players: s.battle.sides.map(side => side.name), formatid: s.battle.format.id,
     token: s.battle.inputLog.join('\n'), teams: teams.map(teamText),
     ...(inference?.source ? { sets: teams.map(team => team.map(set => teamText([set]))) } : {}),
-    evidence: evidence || evidenceText(teams, inference, read),
+    training, evidence: evidence || evidenceText(teams, inference, read, training),
   };
 }
 
@@ -708,21 +727,25 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
   const i = Number(id.split(':')[1]);
   const original = source.sets[s][i];
   const { formatid } = source;
+  const training = trainingFor(formatid);
   const contradicted = message => ({ status: 'contradicted', message });
   let sets = source.sets;
   let nature = null;
+  let ivs = null;
   if (text !== undefined) {
     const [set] = parseEditedTeam(text, [original], side);
     const problems = new TeamValidator(formatid).validateSet(set, {});
     if (problems?.length) throw new Error(problems.join('\n'));
     evs = fullEvs(set.evs);
-    nature = canonicalNatureName(set.nature);
+    nature = training.evs ? set.nature : canonicalNatureName(set.nature);
+    ivs = set.ivs;
     const boxes = original.boxes;
     const certainMoves = original.moves.filter(m => ![...(boxes?.standIns || []), ...(boxes?.assumedMoves || [])].some(x => Dex.toID(x) === Dex.toID(m)));
     const moves = new Set(set.moves.map(Dex.toID));
     const differs = stat => Dex.toID(set[stat]) !== Dex.toID(original[stat]);
     if (((!boxes || boxes.item === 'read') && differs('item')) ||
       ((!boxes || boxes.ability !== 'assumed') && differs('ability')) ||
+      (boxes?.teraType === 'read' && differs('teraType')) ||
       (original.nature && nature !== canonicalNatureName(original.nature)) ||
       certainMoves.some(m => !moves.has(Dex.toID(m))) || (!boxes && moves.size !== certainMoves.length)) {
       return contradicted('The set conflicts with the original team evidence.');
@@ -732,8 +755,11 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
     if (itemProblems?.length) return contradicted(itemProblems.join(' '));
     sets = sets.map((team, t) => t === s ? team.map((other, j) => j === i ? set : other) : team);
   }
-  if (!legalSpread(evs)) throw new Error(`Choose whole numbers from 0 to ${SPAN - 1} with at most ${BUDGET} Stat Points total.`);
-  if (inference.complete && !containsSpread(unpackKnowledge(entry.knowledge), evs, nature)) {
+  if (training.evs ? !acceptsEVs(evKnowledge(training), evs, nature, ivs) : !legalSpread(evs)) {
+    throw new Error(`Choose whole numbers from 0 to ${training.cap} with at most ${training.budget} ${training.evs ? 'EVs' : 'Stat Points'} total.`);
+  }
+  if (inference.complete && !(training.evs ? acceptsEVs(entry.knowledge, evs, nature, ivs)
+    : containsSpread(unpackKnowledge(entry.knowledge), evs, nature))) {
     return contradicted('This spread is outside the original analysis’s kept possibilities.');
   }
 
@@ -752,6 +778,11 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
   const pokemon = result.pokemon.filter(p => p.id !== id).map(p => {
     const kn = result.knowledge.get(p.id);
     const original = originals.get(p.id)?.knowledge;
+    if (training.evs) {
+      if (original && inference.complete) intersectEVs(kn, original);
+      return { id: p.id, ranges: kn.known ? Object.fromEntries(STAT_IDS.map(stat =>
+        [stat, { min: p.used[stat], max: p.used[stat] }])) : evSummary(kn).stats, knowledge: kn };
+    }
     if (original && inference.complete) {
       const base = unpackKnowledge(original);
       intersectKnowledge(kn, maskKeys(base.keys), base.dom, base.ties, base.natures);

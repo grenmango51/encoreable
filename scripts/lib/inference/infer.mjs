@@ -25,7 +25,8 @@
 import { createRequire } from 'module';
 
 import { expandedFormat } from '../formats.mjs';
-import { hpGuess } from '../replay-teams.mjs';
+import { checkedTeam, hpGuess, trainingFor } from '../replay-teams.mjs';
+import { evValues, inferEVs, moveEV } from './evs.mjs';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
@@ -1112,6 +1113,8 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
 }
 
 function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = true) {
+  // A Champions HP boundary cannot certify a refutation over unknown IVs.
+  if (trainingFor(battle.format.id).evs) return null;
   const hpSpecies = mon.species;
   const baseEvs = fullEvs(set.evs);
   const ms = [];
@@ -2475,6 +2478,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
   const available = closedEquipmentCandidates(formatid, dex, usage, options.sets, options.pin);
   const candidatesFor = (s, i, field, teams = currentSets) => available(s, i, field, teams);
+  if (playback && trainingFor(formatid).evs) {
+    return inferEVs(options, playback, { candidatesFor, fielded, refute: refuteClosedEquipment, itemClause });
+  }
   // An ability a failed rebuild announced only affects the search order.
   const searchAbilities = (s, i) => {
     const allowed = candidatesFor(s, i, 'ability');
@@ -6972,13 +6978,14 @@ export function inferenceRecord(inf, inferred, certified = null, source = null) 
   }
   return {
     inferred,
+    ...(inf.training ? { training: inf.training } : {}),
     complete: inf.complete,
     rounds: inf.rounds,
     pokemon: inf.pokemon.filter(p => !p.known)
       .map(({ contains, known, ...rest }) => {
         const equipment = inf.equipment?.get(rest.id);
         return {
-          ...rest, knowledge: packKnowledge(inf.knowledge.get(rest.id)),
+          ...rest, knowledge: inf.training?.evs ? inf.knowledge.get(rest.id) : packKnowledge(inf.knowledge.get(rest.id)),
           ...(equipment ? { items: equipment.items, abilities: equipment.abilities } : {}),
         };
       }),
@@ -7136,7 +7143,8 @@ export async function inferSpreads(options) {
   if (!inferring++) clearCensus();
   let res;
   try {
-    res = await inferOnce(options);
+    res = expandedFormat(options.formatid) && trainingFor(options.formatid).evs
+      ? await inferClosed(options, {}) : await inferOnce(options);
     if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
       const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
       for (const id of projectTeamConsistency(res.knowledge, res.joints, res.orders)) moved.add(id);
@@ -7171,6 +7179,8 @@ export async function certifyRanges(inf, {
   maxProbes = 600, threads, outside = false, onProgress = () => {},
 }) {
   const baseSets = inf.sets || sets;
+  const pickAt = (kn, stat, value, current) => kn.kind === 'evs'
+    ? moveEV(kn, evValues(kn), current, stat, value)?.spread : spreadAt(kn, stat, value, current);
   // Every range probe uses these same items. Changing Stat Points cannot make
   // an equipment hypothesis eligible or fix a duplicate item.
   const closed = closedPlayerView(formatid, channel) && baseSets.some(team => team.some(set => set?.boxes));
@@ -7185,9 +7195,14 @@ export async function certifyRanges(inf, {
   const witness = async (picks) => {
     const sig = signature(picks);
     if (!tried.has(sig)) {
-      const packedTeams = baseSets.map((team, s) => Teams.pack(team.map((set, i) => startingForme(formatid, {
-        ...set, ...(set.nature ? {} : { nature: picks[s][i]?.nature || 'Serious' }), evs: picks[s][i],
-      }))));
+      const packedTeams = baseSets.map((team, s) => {
+        const candidate = team.map((set, i) => startingForme(formatid, {
+          ...set, ...(set.nature ? {} : { nature: picks[s][i]?.nature || 'Serious' }), evs: fullEvs(picks[s][i]),
+        }));
+        const legal = expandedFormat(formatid) ? checkedTeam(formatid, candidate, `p${s + 1}`, { trial: true }) : candidate;
+        return legal && Teams.pack(legal);
+      });
+      if (packedTeams.some(team => !team)) return false;
       const built = await reconstruct({
         formatid, packedTeams, playerNames, observed, channel, forced: inf.built.forced, seed, sampleSeed, maxProbes, maxBacktracks: 2, threads,
       });
@@ -7207,7 +7222,7 @@ export async function certifyRanges(inf, {
       let all = true;
       for (const p of certifiable) {
         const [s, i] = placeOf(p);
-        const pick = p.stats[stat] && spreadAt(inf.knowledge.get(p.id), stat, p.stats[stat][end], inf.picks[s][i]);
+        const pick = p.stats[stat] && pickAt(inf.knowledge.get(p.id), stat, p.stats[stat][end], inf.picks[s][i]);
         if (!pick) { all = false; break; }
         picks[s][i] = pick;
       }
@@ -7226,7 +7241,7 @@ export async function certifyRanges(inf, {
       out[p.id][stat] = {};
       for (const [end, value] of [['min', range.min], ['max', range.max]]) {
         if (joint.get(`${stat}|${end}`)) { out[p.id][stat][end] = true; continue; }
-        const pick = spreadAt(kn, stat, value, inf.picks[s][i]);
+        const pick = pickAt(kn, stat, value, inf.picks[s][i]);
         if (!pick) { out[p.id][stat][end] = false; continue; }
         const picks = inf.picks.map(team => team.map(e => ({ ...e })));
         picks[s][i] = pick;
@@ -7236,11 +7251,11 @@ export async function certifyRanges(inf, {
       if (!outside) continue;
       out[p.id][stat].outside = [];
       for (const value of [range.min - 1, range.max + 1]) {
-        if (value < 0 || value >= SPAN) continue;
+        if (value < 0 || value > (inf.training?.cap ?? SPAN - 1)) continue;
         // The inference's own spread with this stat moved out, the others
         // lowered, largest first, where that breaks the budget.
         const pick = { ...inf.picks[s][i], [stat]: value };
-        let over = STAT_IDS.reduce((t, x) => t + pick[x], 0) - BUDGET;
+        let over = STAT_IDS.reduce((t, x) => t + pick[x], 0) - (inf.training?.budget ?? BUDGET);
         for (const x of [...STAT_IDS].filter(y => y !== stat).sort((a, b) => pick[b] - pick[a])) {
           if (over <= 0) break;
           const cut = Math.min(over, pick[x]);

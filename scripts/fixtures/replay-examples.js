@@ -5,4 +5,5 @@ module.exports = [
   { id: 'gen9championsou-2731523043', turn: 5, active: 1, brought: 6 },
   { id: 'gen9championsdoublesou-2731453798', turn: 2, active: 2, brought: 6 },
   { id: 'gen9championsnationaldex-2731527080', turn: 3, active: 1, brought: 6 },
+  { id: 'gen9ou-2731514616', turn: 3, active: 1, brought: [1, 6] },
 ];

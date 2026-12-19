@@ -240,7 +240,11 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
     }
     const natureOf = n => (isNeutral(dex, n) ? 'neutral' : dex.natures.get(n).name);
     const kn = inference?.knowledge?.get(`${side}:${j}`);
-    if (kn?.natures) {
+    if (kn?.kind === 'evs') {
+      const p = inference.pokemon.find(p => p.id === `${side}:${j}`);
+      row(name(), 'nature', boxes.nature, p.used.nature || set.nature || 'unknown', '');
+      if (p.teraTypes?.length) row(name(), 'Tera', boxes.teraType, branch.teraType || 'unknown', '');
+    } else if (kn?.natures) {
       const alive = [...kn.natures]
         .filter(([, sub]) => sub.keys.includes(1) && ['atk', 'spa', 'spe'].every(s => sub.dom[s].includes(1)))
         .map(([n]) => n);
@@ -561,7 +565,7 @@ async function runOne({
     const real = realOf(side, index, p.species);
     if (!real) return '';
     spreadTruth = true;
-    const kept = contains(real.evs, real.nature);
+    const kept = contains(real.evs, real.nature, real.ivs);
     const excluded = snapshot ? outsideUsageFields(snapshot, dex, read, real) : [];
     if (excluded.length) {
       outsideCut.add(p.id);
@@ -580,7 +584,7 @@ async function runOne({
     certified = await certifyRanges(inference, { ...inferenceSource, threads, outside, onProgress: chatty });
   }
   if (inference) {
-    say(`     Stat Points of ${inferred.join(' and ')} inferred in ${inference.rounds} round(s), ` +
+    say(`     ${inference.training?.evs ? 'EVs and IVs' : 'Stat Points'} of ${inferred.join(' and ')} inferred in ${inference.rounds} round(s), ` +
         `${inference.events.length} events narrowed them`);
     for (const p of inference.pokemon) {
       if (p.known || !p.seen) continue;
@@ -593,6 +597,8 @@ async function runOne({
         .map(s => (p.stats[s] ? `${s} ${p.stats[s].min}${mark(s, 'min')}-${p.stats[s].max}${mark(s, 'max')}` : `${s} -`)).join('  ');
       say(`       ${p.side} ${p.species.padEnd(14)} ${p.spreads.toLocaleString('en')} of ${p.from.toLocaleString('en')} left  ${ranges}` +
           gradeSpread(p, p.contains));
+      if (inference.training?.evs) say('         IVs  ' + Object.entries(p.ivs)
+        .map(([stat, range]) => `${stat} ${range ? range.min + '-' + range.max : '-'}`).join('  '));
       for (const [s, c] of wrong) say(`         a spread with ${s} ${c.outside.join(' or ')}, outside the range, rebuilds the log: a possible spread was removed`);
       // The likeliest of what is left, by what people run: an order, not evidence.
       const prior = expandedFormat(source.formatid) ? formatGuesses(source.formatid, source.battleDate) : usageSpreads();

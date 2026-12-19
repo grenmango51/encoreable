@@ -1,0 +1,396 @@
+/**
+ * EV and IV domains for the main-series formats. Keep a bit for every IV
+ * at each EV investment, separately for each stat. Combine equivalent
+ * simulator stats only while asking about an observation. A missing table
+ * means all inputs remain possible. No SP grids or usage cut are involved.
+ */
+import { STAT_IDS } from './knowledge.mjs';
+import { trainingFor } from '../replay-teams.mjs';
+import { attachSpeed } from './speed.mjs';
+import { trainingEvidence } from './evidence.mjs';
+import { couldDisguise, identName, identSide } from '../reconstruct.mjs';
+import { createRequire } from 'module';
+
+const { TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
+const allIVs = 0xffffffff;
+const sequence = n => Array.from({ length: n }, (_, i) => i);
+const statsWith = fn => Object.fromEntries(STAT_IDS.map(s => [s, fn(s)]));
+const bounds = values => values.length ? { min: values[0], max: values.at(-1), count: values.length } : null;
+const bit = iv => (1 << iv) >>> 0;
+const valid = (x, max) => Number.isInteger(x) && x >= 0 && x <= max;
+
+export function evKnowledge(training, known = false) {
+  return { kind: 'evs', cap: training.cap, ivCap: training.ivCap, budget: training.budget, known, pairs: {}, conditional: {} };
+}
+
+export function intersectEVs(kn, other) {
+  for (const [stat, row] of Object.entries(other.pairs)) {
+    const merge = (a, b) => b.map((mask, i) => ((a?.[i] ?? allIVs) & mask) >>> 0);
+    const prior = kn.conditional[stat];
+    if (other.conditional[stat]) {
+      kn.conditional[stat] = other.conditional[stat].map(g => ({
+        natures: g.natures,
+        pairs: merge(prior?.find(p => p.natures.includes(g.natures[0]))?.pairs || kn.pairs[stat], g.pairs),
+      }));
+      kn.pairs[stat] = row.map((_, ev) => kn.conditional[stat].reduce((mask, g) => mask | g.pairs[ev], 0) >>> 0);
+    } else {
+      kn.pairs[stat] = merge(kn.pairs[stat], row);
+      for (const group of prior || []) group.pairs = merge(group.pairs, row);
+    }
+  }
+}
+
+export function acceptsEVs(kn, evs, nature = null, ivs = null) {
+  if (!evs || STAT_IDS.reduce((sum, s) => sum + (evs[s] ?? 0), 0) > kn.budget) return false;
+  return STAT_IDS.every(stat => {
+    const ev = evs[stat] ?? 0;
+    if (!valid(ev, kn.cap)) return false;
+    const conditional = nature && kn.conditional[stat]?.find(g => g.natures.includes(nature));
+    const ivMask = (conditional?.pairs || kn.pairs[stat])?.[ev] ?? allIVs;
+    if (!ivs) return !!ivMask;
+    const iv = ivs[stat] ?? kn.ivCap;
+    return valid(iv, kn.ivCap) && !!(ivMask & bit(iv));
+  });
+}
+
+/** Marginal EV domains, respecting the minimum cost of the other five. */
+export function evValues(kn) {
+  const values = statsWith(s => sequence(kn.cap + 1).filter(v => !kn.pairs[s] || kn.pairs[s][v]));
+  const least = STAT_IDS.reduce((sum, s) => sum + (values[s][0] ?? Infinity), 0);
+  return statsWith(s => values[s].filter(v => least - values[s][0] + v <= kn.budget));
+}
+
+export function evReach(kn, values, current) {
+  const spent = STAT_IDS.reduce((sum, s) => sum + current[s], 0);
+  return statsWith(s => values[s].filter(v => spent - current[s] + v <= kn.budget));
+}
+
+/** Move a slider, paying for the new investment from the other sliders.
+ * Greedy reduction reaches the minimum cost if that much is needed. */
+export function moveEV(kn, values, current, stat, value) {
+  if (!values[stat]?.includes(value)) return null;
+  const spread = { ...current, [stat]: value };
+  let excess = STAT_IDS.reduce((sum, s) => sum + spread[s], -kn.budget);
+  for (const other of STAT_IDS.filter(s => s !== stat).sort((a, b) => spread[b] - spread[a])) {
+    if (excess <= 0) break;
+    const next = values[other].findLast(x => x <= spread[other] - excess) ?? values[other][0];
+    excess -= spread[other] - next;
+    spread[other] = next;
+  }
+  return acceptsEVs(kn, spread) ? { spread, reach: evReach(kn, values, spread) } : null;
+}
+
+// Count EV vectors, not IVs or natures. This is the size of the retained
+// projection. A vector remaining here need not have a whole-team witness.
+function evCount(kn, values) {
+  let counts = new Float64Array(kn.budget + 1);
+  counts[0] = 1;
+  for (const stat of STAT_IDS) {
+    const next = new Float64Array(counts.length);
+    for (const ev of values[stat]) {
+      for (let sum = ev; sum < next.length; sum++) next[sum] += counts[sum - ev];
+    }
+    counts = next;
+  }
+  return counts.reduce((x, y) => x + y, 0);
+}
+
+export function evSummary(kn) {
+  const values = evValues(kn);
+  const ivs = statsWith(s => {
+    const kept = values[s].reduce((mask, ev) => mask | (kn.pairs[s]?.[ev] ?? allIVs), 0);
+    return bounds(sequence(kn.ivCap + 1).filter(iv => kept & bit(iv)));
+  });
+  return { stats: statsWith(s => bounds(values[s])), ivs, spreads: evCount(kn, values) };
+}
+
+function cut(rec, before) {
+  const after = evSummary(rec.kn);
+  const narrowed = STAT_IDS.filter(s => after.stats[s]?.count !== before.stats[s]?.count);
+  return {
+    id: rec.id, pokemon: rec.name, before: before.spreads, after: after.spreads,
+    narrowed, stats: after.stats, ivs: after.ivs,
+  };
+}
+
+/** Which EV/IV pairs give each stored stat? Ask each distinct nature
+ * modifier in the Dex. Always use the actual level and starting forme. */
+function inputSpace(battle, rec, stat) {
+  const { pokemon: p, kn } = rec;
+  const species = p.species;
+  const groups = new Map();
+  for (const n of battle.dex.natures.all()) {
+    const key = stat === n.plus ? '+' : stat === n.minus ? '-' : '=';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(n.name);
+  }
+  const sets = [];
+  const values = new Map();
+  for (const natures of groups.values()) {
+    const set = { ...p.set, nature: natures[0], evs: { ...p.set.evs }, ivs: { ...p.set.ivs } };
+    const byPair = new Uint16Array((kn.cap + 1) * (kn.ivCap + 1));
+    let index = 0;
+    for (let ev = 0; ev <= kn.cap; ev++) {
+      set.evs[stat] = ev;
+      for (let iv = 0; iv <= kn.ivCap; iv++) {
+        set.ivs[stat] = iv;
+        const value = (stat === 'hp' && species.maxHP) || battle.statModify(species.baseStats, set, stat);
+        if (!values.has(value)) values.set(value, values.size);
+        byPair[index++] = values.get(value);
+      }
+    }
+    sets.push({ natures, byPair });
+  }
+  return { values: [...values.keys()], sets, species };
+}
+
+/** Project a proved stat restriction back to all inputs. Keep the
+ * nature-specific relations too, even where the EV range did not move. */
+function project(rec, stat, space, alive) {
+  const { kn } = rec;
+  const combined = Array(kn.cap + 1).fill(0);
+  const conditional = [];
+  for (const { natures, byPair } of space.sets) {
+    const pairs = [];
+    let index = 0;
+    for (let ev = 0; ev <= kn.cap; ev++) {
+      let mask = 0;
+      for (let iv = 0; iv <= kn.ivCap; iv++) if (alive[byPair[index++]]) mask |= bit(iv);
+      mask &= kn.pairs[stat]?.[ev] ?? allIVs;
+      pairs.push(mask >>> 0);
+      combined[ev] = (combined[ev] | mask) >>> 0;
+    }
+    conditional.push({ natures, pairs });
+  }
+  kn.pairs[stat] = combined;
+  if (conditional.length > 1) kn.conditional[stat] = conditional;
+}
+
+// A percentage, exact fraction or pixel bar is evidence only when the
+// simulator can print that token. Do not assign a display to a guessed
+// identity, or assume the initial maximum after an unresolved forme change.
+function readHP({ battle, view, recs, byIdent, hpLine, events }) {
+  const displays = new Map();
+  const changed = new Set();
+  let turn = 0;
+  for (const { line } of view) {
+    const p = line.split('|');
+    if (p[1] === 'turn') turn = Number(p[2]);
+    const rec = byIdent.get(`${identSide(p[2])}:${identName(p[2])}`);
+    if (!rec || rec.kn.known) continue;
+    if (['detailschange', '-formechange', '-transform'].includes(p[1])) changed.add(rec);
+    if (changed.has(rec)) continue;
+    const hp = hpLine(line);
+    if (!hp?.token?.includes('/')) continue;
+    if (!displays.has(rec)) displays.set(rec, new Map());
+    const seen = displays.get(rec);
+    if (!seen.has(hp.token)) seen.set(hp.token, turn);
+  }
+  const cache = new Map();
+  for (const rec of recs) {
+    const seen = displays.get(rec);
+    if (!seen?.size) continue;
+    const mon = rec.pokemon;
+    const space = inputSpace(battle, rec, 'hp');
+    const original = { hp: mon.hp, maxhp: mon.maxhp };
+    const possible = max => {
+      const key = `${rec.exact}|${max}`;
+      if (!cache.has(key)) {
+        const tokens = new Set();
+        mon.maxhp = max;
+        for (mon.hp = 1; mon.hp <= max; mon.hp++) {
+          const health = mon.getHealth();
+          tokens.add((rec.exact ? health.secret : health.shared).split(' ')[0]);
+        }
+        cache.set(key, tokens);
+      }
+      return cache.get(key);
+    };
+    try {
+      const alive = new Uint8Array(space.values.length).fill(1);
+      for (const [token, at] of seen) {
+        let moved = false;
+        for (const [i, max] of space.values.entries()) {
+          if (alive[i] && !possible(max).has(token)) { alive[i] = 0; moved = true; }
+        }
+        if (!moved) continue;
+        const before = evSummary(rec.kn);
+        project(rec, 'hp', space, alive);
+        events.push({ turn: at, what: `${rec.name}'s HP display`, shown: token, cuts: [cut(rec, before)] });
+      }
+    } finally { Object.assign(mon, original); }
+  }
+}
+
+/** Called within evidence.mjs's instrumented replay. Unknown or remapped
+ * stored Speed, a changed forme, or an unexplained action speed leaves the
+ * order unused. The existing order reader does every comparison, including
+ * uncertain priorities and the union over hidden equipment. */
+function readTraining(context) {
+  const { battle, recs, state, events, checks, tainted } = context;
+  readHP(context);
+  const spaces = new Map();
+  const speedInputs = (rec, read, real) => {
+    const p = rec.pokemon;
+    if (rec.unmapped.has('spe') || rec.deps.spe || p.transformed || p.species !== rec.startSpecies) return null;
+    if (p.storedStats.spe !== battle.statModify(p.species.baseStats, p.set, 'spe')) return null;
+    if (rec.kn.known) return { owner: rec.id, table: Float64Array.of(real), ownSpeed: real };
+    if (!spaces.has(rec)) {
+      const space = inputSpace(battle, rec, 'spe');
+      spaces.set(rec, space);
+      rec.flat.spe = new Uint8Array(space.values.length);
+      for (const { byPair } of space.sets) {
+        let at = 0;
+        for (let ev = 0; ev <= rec.kn.cap; ev++) {
+          for (let iv = 0; iv <= rec.kn.ivCap; iv++) {
+            if ((rec.kn.pairs.spe?.[ev] ?? allIVs) & bit(iv)) rec.flat.spe[byPair[at]] = 1;
+            at++;
+          }
+        }
+      }
+    }
+    const saved = p.storedStats.spe;
+    try {
+      const table = Float64Array.from(spaces.get(rec).values, value => {
+        p.storedStats.spe = value;
+        return read();
+      });
+      return { owner: rec.id, table, ownSpeed: real };
+    } finally { p.storedStats.spe = saved; }
+  };
+  for (const rec of recs) {
+    rec.startSpecies = rec.pokemon.species;
+    rec.flat = { spe: Uint8Array.of(1) };
+  }
+  const speed = attachSpeed(battle, {
+    ...context, sync() {}, frames: null, unmaskedAfter: () => false, speedInputs,
+    measure: rec => rec.flat.spe.slice(),
+    cutOf(rec, previous) {
+      if (rec.kn.known || !rec.flat.spe.some((v, i) => v !== previous[i])) return null;
+      const before = evSummary(rec.kn);
+      project(rec, 'spe', spaces.get(rec), rec.flat.spe);
+      return cut(rec, before);
+    },
+  });
+  return {
+    state,
+    finish() {
+      state.ended = true;
+      const rules = speed.rules();
+      if (!tainted()) speed.apply(rules);
+    },
+    result: () => ({ checks, events, hiddenTaint: tainted() }),
+  };
+}
+
+function possibleTeraTypes(validator, set) {
+  const { dex, ruleTable } = validator;
+  if (dex.gen !== 9 || ruleTable.has('terastalclause')) return;
+  if (set.boxes?.teraType !== 'assumed' && set.teraType) return [set.teraType];
+  const species = dex.species.get(set.species);
+  if (species.requiredTeraType && ruleTable.has('obtainablemisc')) return [species.requiredTeraType];
+  return dex.types.all().filter(t => t.exists && !t.isNonstandard && !validator.checkTeraType(set, t, {})).map(t => t.name);
+}
+
+export async function inferEVs(options, playback, { candidatesFor, fielded, refute, itemClause }) {
+  const { formatid, known, observed, channel, pin } = options;
+  const { built, picks, sets, work } = playback;
+  const { complete } = built.report;
+  const validator = TeamValidator.get(formatid);
+  const { dex } = validator;
+  const training = trainingFor(formatid);
+  const equipment = new Map();
+  const knowledge = new Map();
+  const survivingItems = new Map();
+  const survivingAbilities = new Map();
+  const issues = [];
+  const checks = [];
+  const uncertain = (turn, what, reason) => checks.push({ turn, what, reason });
+  const from = evSummary(evKnowledge(training)).spreads;
+  const units = [];
+  const seen = new Set(fielded.map(({ s, i }) => `p${s + 1}:${i}`));
+  const witness = built.inputLog.filter(l => /^>player p[12] /.test(l))
+    .map(l => JSON.parse(l.slice(l.indexOf('{'))).team).filter(Boolean).map(t => Teams.unpack(t));
+  let disguised = false;
+  for (const [s, team] of sets.entries()) {
+    const side = `p${s + 1}`;
+    const names = new Set();
+    for (const [i, set] of team.entries()) {
+      const id = `${side}:${i}`;
+      const kn = evKnowledge(training, known[s] || (pin?.id === id && !set.boxes));
+      if (pin?.id === id && !kn.known) {
+        kn.pairs = statsWith(stat => sequence(kn.cap + 1).map(ev => ev === pin.evs[stat] ? allIVs : 0));
+      }
+      const name = set.name || set.species;
+      if (couldDisguise(dex, set) || names.has(name)) disguised = true;
+      names.add(name);
+      knowledge.set(id, kn);
+      units.push({ s, i, id, side, name, set, kn, used: witness[s][i] });
+      if (known[s]) continue;
+      const items = candidatesFor(s, i, 'item', sets);
+      const abilities = candidatesFor(s, i, 'ability', sets);
+      if (abilities.some(a => couldDisguise(dex, { ...set, ability: a }))) disguised = true;
+      survivingItems.set(id, items);
+      survivingAbilities.set(id, abilities);
+    }
+  }
+  // With unresolved identities, even a correct playback cannot establish
+  // which slot incurred a hit or moved first.
+  if (disguised) uncertain(0, 'Identities', 'a possible disguise or duplicate name makes attribution uncertain');
+  if (!complete) uncertain(0, 'Stat evidence', 'the replay was only partially reconstructed');
+  const read = complete && !disguised;
+  if (read && fielded.length && validator.ruleTable.has('teampreview')) {
+    const proof = refute({
+      formatid, dex, built, bestSets: sets, observed, channel, known, fielded, survivingItems, survivingAbilities,
+      itemClause, eventCap: 350_000, deadline: Infinity,
+    });
+    proof.base.close();
+  }
+  const hidden = {};
+  for (const { id, set, used, s, i, kn } of units) {
+    if (kn.known) continue;
+    const items = survivingItems.get(id);
+    const abilities = survivingAbilities.get(id);
+    // A replay witness is itself a possibility. Never use a contradictory
+    // negative result as a basis for a further exclusion.
+    for (const [values, field] of [[items, 'item'], [abilities, 'ability']]) {
+      if (!values.some(v => toID(v) === toID(used[field]))) {
+        issues.push(`${id}'s ${field} proof disagreed with its replay witness`);
+        values.splice(0, values.length, ...candidatesFor(s, i, field, sets), used[field]);
+      }
+    }
+    const choices = { items, abilities };
+    equipment.set(id, choices);
+    if (items.length > 1 || abilities.length > 1) hidden[id] = choices;
+  }
+  let events = [];
+  if (read && !issues.length && built.inputLog.some(line => /^>p[12] /.test(line))) {
+    const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, readTraining });
+    if (answer) {
+      events = answer.events;
+      checks.push(...answer.checks);
+      if (answer.hiddenTaint) uncertain(0, 'Speed', 'a hidden equipment effect was not resolved');
+    } else {
+      uncertain(0, 'Stat evidence', 'the input log did not reproduce the observed channel');
+    }
+  }
+  if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, used.evs, used.nature, used.ivs))) {
+    issues.push('The stat reading disagreed with its own replay witness, so the ranges were left open.');
+    events = [];
+    for (const { kn } of units) Object.assign(kn, evKnowledge(training, kn.known));
+  }
+  for (const warning of issues) uncertain(0, 'Evidence', warning);
+  if (observed.some(line => line.startsWith('|-damage|'))) {
+    uncertain(0, 'Damage', 'HP displays are checked separately. Individual damage rolls were not used to exclude EVs or IVs.');
+  }
+  const pokemon = units.map(({ s, i, id, side, name, set, kn }) => ({
+    id, side, name, known: kn.known, species: set.species, seen: kn.known || seen.has(id), used: picks[s][i],
+    from, ...evSummary(kn), teraTypes: possibleTeraTypes(validator, set),
+    contains: (evs, nature, ivs) => acceptsEVs(kn, evs, nature, ivs),
+  }));
+  return {
+    ...playback, complete, rounds: 1, training, pokemon, knowledge, equipment, events, checks,
+    stop: complete ? 'rebuilt' : playback.capped ? 'team search limit' : built.report.stop || 'no matching team found',
+    limits: playback.capped && !complete ? ['trial teams'] : [], warnings: issues, lost: [], work,
+  };
+}

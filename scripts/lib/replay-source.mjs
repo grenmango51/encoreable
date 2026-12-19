@@ -990,6 +990,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (!mon) continue;
     mon.name = who.name;
     if (mon.species.endsWith('-*')) mon.species = d.species;
+    // Some previews hide shininess until the first entrance.
+    if (expandedFormat(formatid)) {
+      mon.shiny = d.shiny;
+      mon.gender = d.gender || mon.gender;
+    }
     byName.set(who.name, mon);
   }
   for (const mon of mons) {

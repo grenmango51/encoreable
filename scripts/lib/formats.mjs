@@ -12,6 +12,7 @@ export const REPLAY_FORMATS = {
   gen9championsou: ['gen9championsou'],
   gen9championsdoublesou: ['gen9championsdoublesou', 'gen9championsvgc2026regmcbo3'],
   gen9championsnationaldex: ['gen9championsnationaldex'],
+  gen9ou: ['gen9ou'],
 };
 
 export const expandedFormat = id => Object.hasOwn(REPLAY_FORMATS, id);

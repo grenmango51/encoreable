@@ -38,7 +38,8 @@ const SPAN = 33;
 const toId = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const count = n => Number(n).toLocaleString('en');
-const short = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : count(n));
+const short = n => (n >= 1e12 ? `${(n / 1e12).toFixed(1)}T` : n >= 1e9 ? `${(n / 1e9).toFixed(1)}B`
+  : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : count(n));
 const range = r => (r ? (r.min === r.max ? `${r.min}` : `${r.min}–${r.max}`) : 'none');
 
 // ---------------------------------------------------------------- the log
@@ -51,6 +52,7 @@ const unpackBits = (text, length) => {
 };
 
 const FULL = { min: 0, max: SPAN - 1 };
+const fullRange = training => training?.evs ? { min: 0, max: training.cap } : FULL;
 
 /** A Pokemon as one room says it: the room's own side's is "your", the other's "the opposing". */
 const whose = (id, name, side) => `${id.slice(0, 2) === side ? 'your' : 'the opposing'} ${name}`;
@@ -90,7 +92,7 @@ function sourcesOf(inf) {
   const at = (id) => {
     if (!out.has(id)) {
       out.set(id, {
-        ranges: Object.fromEntries(STATS.map(s => [s, FULL])),
+        ranges: Object.fromEntries(STATS.map(s => [s, fullRange(inf.training)])),
         grids: null,
         steps: Object.fromEntries(STATS.map(s => [s, []])),
         all: [],
@@ -144,7 +146,8 @@ function summaryBlock(b, side) {
   const sources = sourcesOf(inf);
   const inferred = (b.panel?.pokemon || []).filter(p => p.inferred);
   const cell = 'white-space:nowrap;padding:0 3px;text-align:right';
-  let html = `<div class="infobox sp-summary"><strong>Stat Points ${readFrom(inf)} allow${inf.combined ? '' : 's'}</strong>`;
+  let html = `<div class="infobox sp-summary"><strong>${inf.training?.evs ? 'EVs' : 'Stat Points'} ${readFrom(inf)} allow${inf.combined ? '' : 's'}</strong>`;
+  if (inf.training?.evs) html += '<div><small>IVs and Tera types are in Replay evidence. Ranges can include unverified combinations.</small></div>';
   for (const own of [false, true]) {
     const team = inferred.filter(p => (p.side === side) === own);
     if (!team.length) continue;
@@ -159,7 +162,7 @@ function summaryBlock(b, side) {
       }
       const src = sources.get(p.id);
       for (const s of STATS) {
-        const learned = !!src?.steps[s].length || range(p.ranges[s]) !== range(FULL);
+        const learned = !!src?.steps[s].length || range(p.ranges[s]) !== range(fullRange(inf.training));
         html += `<td class="sp-cell sp-at-${key}-${s}" style="${cell};cursor:help${learned ? ';font-weight:bold' : ';color:#888'}">` +
           `${range(p.ranges[s])}</td>`;
       }
@@ -175,7 +178,7 @@ function summaryBlock(b, side) {
     html += '</details>';
   }
   if (inf.complete === false) html += '<div><strong>Partial replay. Only the matching turns are verified.</strong></div>';
-  if (inf.pokemon?.every(p => p.spreads === p.from)) html += '<div>No spreads were ruled out.</div>';
+  if (inf.pokemon?.every(p => p.spreads === p.from)) html += `<div>No ${inf.training?.evs ? 'EV ' : ''}spreads were ruled out.</div>`;
   html += '<div><small>Hover over a range or name for evidence. Click to keep it open. ' +
     'Hover over a Pok&eacute;mon on the field for its sliders.</small></div></div>';
   return `|raw|${html}`;
@@ -214,9 +217,10 @@ function sourceHtml(b, side, id, stat) {
       `${e.shown !== undefined ? ` <small>(shown ${escapeHtml(e.shown)})</small>` : ''}<br />&rarr; ${said.join(', ')}</p>`;
   }
   const last = src ? src.ranges : null;
+  const full = fullRange(entry.training);
   const together = (stat === 'all' ? STATS : [stat])
-    .filter(s => range(last ? last[s] : FULL) !== range(entry.ranges[s]))
-    .map(s => `${LABEL[s]} ${range(last ? last[s] : FULL)} → ${range(entry.ranges[s])}`);
+    .filter(s => range(last ? last[s] : full) !== range(entry.ranges[s]))
+    .map(s => `${LABEL[s]} ${range(last ? last[s] : full)} → ${range(entry.ranges[s])}`);
   if (together.length) {
     html += `<p class="tooltip-section"><small>Every observation${b.inference.combined ? ` of ${from}` : ''} read together</small><br />&rarr; ${together.join(', ')}</p>`;
   }
@@ -287,7 +291,7 @@ function track(values, reach) {
 /** `from` is what the spreads are read from: `readFrom` of the branch's inference. */
 function sectionHtml(roomid, entry, state, forme, from) {
   const table = statTable(entry, forme);
-  let head = '<strong>Stat Points</strong> ';
+  let head = entry.training?.evs ? '<strong>EVs</strong> ' : '<strong>Stat Points</strong> ';
   if (!entry.inferred) head += '<small>known</small>';
   else if (entry.unrecorded) head += '<small>this recording did not keep its ranges</small>';
   else if (!sliding(entry)) head += `<small>no spread fits ${from}</small>`;
@@ -302,8 +306,7 @@ function sectionHtml(roomid, entry, state, forme, from) {
     html += `<span class="sp-row" data-sp-stat="${stat}">` +
       `<span class="sp-label">${LABEL[stat]}</span>` +
       `<span class="sp-end">${fixed ? '' : values[0]}</span>` +
-      // A fixed slider sits where its one value is between 0 and 32.
-      (fixed ? `<input type="range" class="sp-slider" min="0" max="${SPAN - 1}" value="${sp}" disabled`
+      (fixed ? `<input type="range" class="sp-slider" min="0" max="${entry.training?.cap ?? SPAN - 1}" value="${sp}" disabled`
         : `<input type="range" class="sp-slider" min="0" max="${values.length - 1}" value="${index}"`) +
       ` style="background:${track(values, state.reach?.[stat])}" />` +
       `<span class="sp-end">${fixed ? '' : values[values.length - 1]}</span>` +
@@ -312,6 +315,7 @@ function sectionHtml(roomid, entry, state, forme, from) {
       '</span>';
   }
   if (sliding(entry)) {
+    if (entry.training?.evs) html += '<span class="sp-foot"><small>Stats use this branch’s IVs and nature.</small></span>';
     html += `<span class="sp-foot"><small>This battle runs on ${STATS.map(s => entry.used[s]).join(' / ')}` +
       `${entry.usedFits === false ? ', which the set\'s other games rule out' : ''}</small></span>`;
   }

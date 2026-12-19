@@ -1,5 +1,5 @@
 /** Two Showdown-style team exports, shared by setup and Edit teams in a branch. */
-import { BUDGET, SPAN, STAT_IDS as STATS } from '../../scripts/lib/inference/knowledge.mjs';
+import { STAT_IDS as STATS } from '../../scripts/lib/inference/knowledge.mjs';
 const LABELS = ['HP', 'Atk', 'Def', 'SpA', 'SpD', 'Spe'];
 
 const CSS = `
@@ -56,12 +56,12 @@ function setupPins(dialog, b, model, call) {
   const panel = dialog.querySelector('.enc-pin-panel');
   panel.innerHTML = `<fieldset>
     <label>Pokémon<select data-pin-pokemon></select></label>
-    <label>Assumption<select data-pin-mode><option value="spread">Stat Points</option><option value="set">Whole set</option></select></label>
+    <label>Assumption<select data-pin-mode><option value="spread">${model.training.evs ? 'EVs' : 'Stat Points'}</option><option value="set">Whole set</option></select></label>
     <div class="enc-pin-stats">${STATS.map((stat, i) => `<label>${LABELS[i]}<select data-stat="${stat}"></select></label>`).join('')}</div>
     </fieldset><textarea aria-label="Set to pin" spellcheck="false" hidden></textarea>
     <div class="enc-pin-actions"><button type="button" class="button" data-pin-run>Check pin</button>
     <button type="button" class="button" data-pin-clear disabled>Clear pin</button></div>
-    <p role="status" aria-live="polite"></p><table aria-label="Stat Point ranges"></table>`;
+    <p role="status" aria-live="polite"></p><table aria-label="Stat ranges"></table>`;
   const picker = panel.querySelector('[data-pin-pokemon]');
   for (const p of candidates) picker.add(new Option(`${p.name} · ${model.players[Number(p.side[1]) - 1]}`, p.id));
   const mode = panel.querySelector('[data-pin-mode]');
@@ -111,11 +111,11 @@ function setupPins(dialog, b, model, call) {
     showRanges();
   }
   function showStats() {
-    const remaining = BUDGET - STATS.reduce((total, stat) => total + spread[stat], 0);
+    const remaining = model.training.budget - STATS.reduce((total, stat) => total + spread[stat], 0);
     for (const select of selectors) {
       const stat = select.dataset.stat;
       const values = complete ? selected().values[stat]
-        : Array.from({ length: Math.min(SPAN, spread[stat] + remaining + 1) }, (_, value) => value);
+        : Array.from({ length: Math.min(model.training.cap + 1, spread[stat] + remaining + 1) }, (_, value) => value);
       select.replaceChildren(...values.map(value => new Option(value, value)));
       select.value = spread[stat];
     }
@@ -305,7 +305,8 @@ export function installTeamEditor({ call, apply }) {
       areas.forEach((area, i) => { area.value = (view === 'sets' ? edited : model.evidence)[i]; area.readOnly = view !== 'sets'; area.wrap = view === 'sets' ? 'off' : 'soft'; });
       dialog.querySelectorAll('[data-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === view)));
       dialog.querySelector('.enc-team-help').textContent = view === 'sets'
-        ? 'EVs are Champions Stat Points. IVs stay at 31. Apply opens a new branch after verifying the visible history. Inferred sets include guesses.'
+        ? (model.training.evs ? 'Edit EVs, IVs and natures in Showdown format. ' : 'EVs are Champions Stat Points. IVs stay at 31. ') +
+          'Apply opens a new branch after verifying the visible history. Inferred sets include guesses.'
         : view === 'pin' ? 'Hold one Pokémon fixed and check what the replay leaves possible for the others.'
           : 'Ranges include possibilities the replay could not rule out. Some combinations may still be impossible. Testing a set keeps this evidence unchanged.';
       applyButton.disabled = view !== 'sets' || busy;
