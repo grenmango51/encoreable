@@ -257,6 +257,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   found by counting lines, so replay one line at a time.
   A partial saved rebuild opens only through the last turn opening verified by a fresh replay
   of its input log on the original channel.
+- **Bundled mods:** include the generations the validator consults in `BUNDLED_MODS`.
+  Gen 9 National Dex checks older items against their past generations and follows
+  learnsets across games. A missing mod can silently change the validator's answers.
 - **Never send `/choose default`:** it records a move without its target, and the input log
   cannot be replayed. A hidden disable can force Struggle, recorded as `move struggle`, which no
   request offered.
