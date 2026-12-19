@@ -80,7 +80,7 @@ import crypto from 'crypto';
 import { createRequire } from 'module';
 
 import { battleLines } from './lib/protocol.mjs';
-import { listLogFiles, newestLogFile, posix as toPosix } from './lib/recordings.mjs';
+import { listLogFiles, newestLogFile, posix as toPosix, writeReconstruction } from './lib/recordings.mjs';
 import { certifyRanges, combineGames, inferSpreads, inferenceRecord } from './lib/inference/infer.mjs';
 import { containsSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
 import { expandedFormat } from './lib/formats.mjs';
@@ -661,7 +661,7 @@ async function runOne({
     const base = path.basename(file).replace(/\.log\.json$|\.html$|\.json$/i, '');
     outFile = opt('--out') || path.join(outDir, `reconstructed-${base}.log.json`);
     fs.mkdirSync(path.dirname(outFile), { recursive: true });
-    fs.writeFileSync(outFile, `${JSON.stringify({
+    outFile = writeReconstruction(outFile, `${JSON.stringify({
       reconstructed: true,
       reconstructedFrom: toPosix(ROOT, file),
       rung,

@@ -506,17 +506,21 @@ import { importTeams, installTeamEditor } from './team-editor.js';
       built = await build(teams);
     }
     const rec = built.recording;
-    const name = `reconstructed-${id}`;
-    await saveRecording(name, rec, `replay.pokemonshowdown.com/${id}`).catch(err => log('could not save', err));
+    const base = `reconstructed-${id}`;
+    const saved = await saveRecording(base, rec, `replay.pokemonshowdown.com/${id}`).catch(err => log('could not save', err));
+    const name = saved?.id || base;
     const reach = rec.verifiedOpening ?? (rec.complete ? rec.turns : rec.verifiedThroughTurn);
     if (turn > reach) {
+      const earlier = saved ? `Open "${name}" at turn ${reach} or earlier from Recordings.`
+        : `The recording could not be saved. Try turn ${reach} or earlier on the replay page.`;
       throw new Error(reach
-        ? `${id} matched up to the start of turn ${reach} of ${rec.turns}. Open "${name}" at turn ${reach} or earlier from Recordings.`
+        ? `${id} matched up to the start of turn ${reach} of ${rec.turns}. ${earlier}`
         : `${id} did not match the opening position. No turn could be verified.`);
     }
     const set = await withSet(name, rec);
     const opened = await openBranch({ inputLog: rec.inputLog.join('\n'), turn, source: `replay ${id}`, inference: set.inference, teamEvidence: rec.teamEvidence, setup: true });
     banner([`${id}: rebuilt (${rec.complete ? 'matches the replay line for line' : `verified to the start of turn ${reach}`}) and branched at turn ${opened.turn}.`,
+      ...(!saved ? ['The recording could not be saved.'] : name !== base ? [`Saved as "${name}".`] : []),
       ...set.said].join(' '), { done: true });
     return opened;
   }

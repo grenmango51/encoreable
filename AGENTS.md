@@ -45,7 +45,8 @@ Random battles and Gen 9 VGC are out of scope.
    cannot read is set aside, never trusted, and a search that ran out of budget proves nothing.
 3. **One hook per mechanism, never one per move.** A fix that names a move is the wrong fix.
 4. **`recordings/local/` cannot be regenerated.** Never delete or rewrite a file there, or a saved
-   replay (its owner can take it down).
+   replay (its owner can take it down). The CLI and the extension give a different
+   reconstruction of the same replay a numbered name if the first is taken.
 5. **Showdown is pinned** in `package.json` to an upstream commit, and kept close to upstream's
    latest: public replays are played on it. Before upgrading, diff the internal call sites listed
    in the archive's `engineering.md` §6.5, and `data/abilities.ts`, `items.ts` and `conditions.ts`.

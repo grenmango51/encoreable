@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { click, connect, declineConsent, launchChrome, sleep, stepOff } from './harness.mjs';
+import { clickRecording, recordingsTab } from './entry.mjs';
 import { focus, nextButton } from './room.mjs';
 import { battleLines } from '../../scripts/lib/protocol.mjs';
 import examples from '../../scripts/fixtures/replay-examples.js';
@@ -136,6 +137,37 @@ async function onePlayer(page, id, turn, text) {
   } finally { await page.evaluate('Storage.teams = window.__priorTeams; delete window.__priorTeams'); }
 }
 
+// The same replay was rebuilt first with both exports, then with just p1.
+// Both versions must be independently playable from the recording list.
+async function reopenBoth(chrome, page, id, turn) {
+  const store = await recordingsTab(chrome);
+  const base = `reconstructed-${id}`;
+  try {
+    await store.waitFor(`document.querySelector('tr[data-id="${base}-2"]') !== null`);
+    await screenshot(store, 'gen9ou-recordings');
+    for (const [key, hidden] of [[base, []], [base + '-2', ['p2']]]) {
+      const saved = await store.evaluate(`(async () => {
+        const row = (await chrome.runtime.sendMessage({ op: 'get', id: '${key}' })).result;
+        const again = await chrome.runtime.sendMessage({ op: 'put', name: '${base}', text: row.text });
+        return { inferred: JSON.parse(row.text).inference?.inferred || [], again: again.result.id };
+      })()`);
+      assert.deepEqual(saved, { inferred: hidden, again: key });
+      const { tab, got } = await clickRecording(chrome, store, key, turn);
+      try {
+        assert.equal(got.turn, turn, got.banner);
+        assert.equal(got.branch.rooms.length, 2);
+      } finally {
+        tab.close();
+        await fetch(`http://127.0.0.1:${chrome.port}/json/close/${tab.target.id}`);
+      }
+    }
+  } finally {
+    store.close();
+    await fetch(`http://127.0.0.1:${chrome.port}/json/close/${store.target.id}`);
+    await page.send('Page.bringToFront');
+  }
+}
+
 // The public URL may disappear. Replay its saved response to the real
 // extension import code and choose the two concrete sets it just produced.
 async function testImport(page, id, log, turn, teams) {
@@ -226,6 +258,7 @@ export async function run({ root, dist, headful }) {
       else assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
       await play(page, built.opened, active);
       await testImport(page, id, log, turn, exports);
+      if (id.startsWith('gen9ou-')) await reopenBoth(chrome, page, id, turn);
       console.log(`  [PASS] ${id} rebuilt in ${built.seconds}s, both native rooms at turn ${turn}, RNG and branch replay.`);
     }
     assert.deepEqual(leaks, []);

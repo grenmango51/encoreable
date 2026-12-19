@@ -54,7 +54,8 @@ over it and press reload on the extension's card.
   Stat Point or EV sliders. The battle log includes the ranges, the turns that narrowed
   them and observations that could not safely narrow them.
 - **Recordings.** The toolbar button opens the recordings page. Import any `.log.json`, pick a
-  turn, press **Open**. **Export** gives back the exact file.
+  turn, press **Open**. **Export** gives back the exact file. If you rebuild the same replay
+  with different teams, the new recording gets a numbered filename and the original stays available.
 
 ## Running it locally
 

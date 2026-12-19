@@ -18,6 +18,21 @@
 import fs from 'fs';
 import path from 'path';
 
+/** Rebuilding one replay with a different team must leave the first branch intact. */
+export function writeReconstruction(file, text) {
+  const suffix = /\.log\.json$/i.test(file) ? '.log.json' : path.extname(file);
+  const base = file.slice(0, file.length - suffix.length);
+  for (let i = 1; ; i++) {
+    const target = i === 1 ? file : `${base}-${i}${suffix}`;
+    try {
+      fs.writeFileSync(target, text, { flag: 'wx' });
+      return target;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
+}
+
 /** Every `.log.json` under `dir`, recursively. Missing directories yield none. */
 function walk(dir, out = []) {
   let entries;
