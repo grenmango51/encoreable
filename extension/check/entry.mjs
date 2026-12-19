@@ -117,11 +117,14 @@ async function bestOfSet(chrome, page, root) {
       teams: [{ text: ${JSON.stringify(TEAM_SETS.alt.p1)} }, null], infer: 'p2', threads: navigator.hardwareConcurrency,
     })`);
     const rec = browser.recording;
-    const pass = rec.complete && node.data.complete && JSON.stringify(rec.bestOf) === JSON.stringify(node.data.bestOf) && !!rec.bestOf;
+    const sameSearch = rec.inference.rounds === node.data.inference.rounds &&
+      JSON.stringify(rec.inference.pokemon.map(p => p.knowledge)) === JSON.stringify(node.data.inference.pokemon.map(p => p.knowledge));
+    const pass = rec.complete && node.data.complete && JSON.stringify(rec.bestOf) === JSON.stringify(node.data.bestOf) && !!rec.bestOf
+      && sameSearch && !('usage' in rec.inference.source);
     if (!pass) ok = false;
     built.push({ file, node: node.data, page: rec, name: `reconstructed-${path.basename(file).replace(/\.html$/, '')}` });
     console.log(`  [${pass ? 'PASS' : 'FAIL'}] ${posix(root, file)}, p2 inferred: page ${rec.complete ? 'MATCH' : 'PARTIAL'} in ${browser.seconds.toFixed(1)}s, ` +
-      `node ${node.data.complete ? 'MATCH' : 'PARTIAL'}; game ${rec.bestOf?.game} of ${rec.bestOf?.set} in both`);
+      `node ${node.data.complete ? 'MATCH' : 'PARTIAL'}; game ${rec.bestOf?.game} of ${rec.bestOf?.set} in both, rounds and spreads ${sameSearch ? 'match' : 'DIFFER'}`);
   }
   const [one, two] = built;
 

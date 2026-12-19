@@ -19,6 +19,7 @@ import { truncateAtTurn, inputLogLines } from '../../scripts/lib/truncate.mjs';
 import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
 import { reconstruct, unpackTeams } from '../../scripts/lib/reconstruct.mjs';
 import { combineGames, inferSpreads, inferenceRecord, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
+import usage from '../../scripts/fixtures/usage-spreads.json' with { type: 'json' };
 import {
   BUDGET, SPAN, STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
   spreadAt, typicalSpread, unpackKnowledge, valuesOfKnowledge,
@@ -39,6 +40,11 @@ const CHANNEL = { p1: 1, p2: 2 };
 // furthest rebuild so far: a stranger's replay, both sides worked out, can run
 // past ten minutes, and a rebuild that stops short says so in the banner.
 const INFER_MS = 180000;
+
+// Start an open sheet where the scorer and the Node replay reader start it.
+// The table only orders guesses. Keep it out of saved recordings and use the
+// same order when the player pins a spread and runs the inference again.
+const openSpreads = sets => sets.every(team => team.every(set => set.nature && !set.boxes)) ? usage.spreads : null;
 
 const blankRequest = () => ({ rqid: 0, request: '', isWait: 'cantUndo', choice: '' });
 
@@ -429,7 +435,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         formatid: source.formatid, sets, known: [supplied(0), supplied(1)], playerNames: source.players,
         observed, channel, sampleSeed, battleDate: source.battleDate, usageFormat: source.usageFormat,
       };
-      inference = await inferSpreads({ ...inferenceSource, maxProbes, threads, deadline: started + INFER_MS });
+      inference = await inferSpreads({ ...inferenceSource, usage: openSpreads(sets), maxProbes, threads, deadline: started + INFER_MS });
       built = inference.built;
       packedTeams = (inference.sets || sets).map((team, s) => Teams.pack(team.map((set, i) => ({
         ...set, ...(set.nature ? {} : { nature: inference.picks[s][i]?.nature || 'Serious' }), evs: inference.picks[s][i],
@@ -740,7 +746,7 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
 
   const started = Date.now();
   const result = await inferSpreads({
-    ...source, sets, pin: { id, evs }, threads, maxProbes, deadline: started + INFER_MS,
+    ...source, sets, usage: openSpreads(sets), pin: { id, evs }, threads, maxProbes, deadline: started + INFER_MS,
   });
   if (!result.complete) {
     if (result.stop === 'impossible' && result.pokemon.some(p => !p.spreads)) {

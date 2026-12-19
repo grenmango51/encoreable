@@ -9,6 +9,7 @@ import {
   STAT_IDS, containsSpread, fullEvs, intersectKnowledge, maskKeys, packKnowledge, pinKnowledge, unpackKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
 import { battleLines } from '../../scripts/lib/protocol.mjs';
+import { usageSpreads } from '../../scripts/lib/mimic.mjs';
 import { loadSource, maxHpFromLog, setsFromLog, setsFromSheet, withLogIdentity } from '../../scripts/lib/replay-source.mjs';
 
 const require = createRequire(import.meta.url);
@@ -161,7 +162,9 @@ export async function run({ root, dist, headful, screenshotDir }) {
   const sets = [Teams.unpack(supplied), withLogIdentity(setsFromSheet(sheets[1]), observed, 'p2', formatid)];
   const real = Teams.import(TEAM_SETS.alt.p2).find(p => p.species.startsWith('Blastoise'));
   const pin = { id: 'p2:0', evs: fullEvs(real.evs) };
-  const node = await inferSpreads({ formatid, sets, known: [true, false], playerNames, observed, channel, pin, threads: 1 });
+  const node = await inferSpreads({
+    formatid, sets, known: [true, false], playerNames, observed, channel, pin, threads: 1, usage: usageSpreads().spreads,
+  });
   assert(node.complete, 'Node should find a witness for the real Blastoise');
 
   const chrome = await launchChrome({ extension: dist, headful });
