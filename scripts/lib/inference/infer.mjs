@@ -3672,7 +3672,10 @@ async function inferOnce({
   maxRounds *= S;
   // The sides inferred: their spreads in a rebuild are guesses.
   const guessed = [0, 1].filter(s => !known?.[s]).map(s => `p${s + 1}`);
-  const searchLimits = { maxVariants: MAX_VARIANTS * S, maxDieBacktracks: DIE_BACKTRACKS * S, fixedReadings, guessed };
+  // Closed-sheet searches spend a simulator-event allowance on equipment.
+  // Keep their search and event accounting independent of open-sheet probes.
+  const openSheet = !hiddenFinal && sets.every(team => team.every(set => set.nature && !set.boxes));
+  const searchLimits = { maxVariants: MAX_VARIANTS * S, maxDieBacktracks: DIE_BACKTRACKS * S, fixedReadings, guessed, openSheet };
   const dex = Dex.forFormat(formatid);
   // `passes`: every evidence pass, the settles' and the guess picker's - the
   // work a round spends besides its rebuilds, counted as they are.

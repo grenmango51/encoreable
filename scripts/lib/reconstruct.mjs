@@ -4391,6 +4391,7 @@ async function reconstructOnce({
   packedTeams,
   // The sides whose spreads are guesses, whose max HP proves nothing alone.
   guessed = null,
+  openSheet = false,
   playerNames,
   observed,
   forced = null,
@@ -4478,7 +4479,7 @@ async function reconstructOnce({
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
     id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
-    turnPlays: channel === 0 && guessed?.length === 2
+    turnPlays: openSheet || (channel === 0 && guessed?.length === 2)
       ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
       : null,
     // Every limit that cut a search short somewhere in this rebuild, even one
@@ -5214,6 +5215,16 @@ async function reconstructOnce({
       blamed.set(key, n + 1);
       back = turns[n % turns.length];
     }
+    // Choosing an earlier die can entail replaying every turn under every
+    // face. Once the budget is spent, no such choice can be played. Report
+    // the limit before making that last scan, including on the first round
+    // where the HP budget is zero.
+    if (openSheet && back >= 0 && (hpFigure ? backtracks >= maxBacktracks : dieBacktracks >= maxDieBacktracks)) {
+      stop = hpFigure ? 'backtracks' : 'dieBacktracks';
+      common.limits.add(stop);
+      count('redraw scans left out at the backtrack limit');
+      break;
+    }
     // The failing turn's hidden choices, one for each score its search saw.
     const outcomes = [...new Map((variantsAt.get(t) || []).map(w => [JSON.stringify(w.score), w.variant])).values()].slice(0, MAX_OUTCOMES);
     let moved = false;
@@ -5225,9 +5236,13 @@ async function reconstructOnce({
       // off it reads - against them as they were.
       const later = Object.fromEntries(Object.entries(subs).filter(([key]) => subTurn[key] > back));
       if (hpFigure) forget(back + 1);
+      const redrawFrom = eventsNow();
       moved = hpFigure
         ? await redrawTurn(back, common, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later)
         : await redrawTurn(back, common, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes);
+      const kind = hpFigure ? 'redraw scans for HP' : 'redraw scans for other lines';
+      count(kind);
+      count(`${kind} events`, eventsNow() - redrawFrom);
       if (!moved) back--;
     }
     if (!moved) { stop = 'stuck'; break; }
