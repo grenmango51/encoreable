@@ -1,5 +1,5 @@
 {
- "commit": "e09ece1c1d34",
+ "commit": "a4915cc9961e",
  "pool": "1e0b71cf750545f5",
  "usage": "52468dff24156b2b",
  "counts": {
@@ -25,15 +25,15 @@
   "probes": 1064872,
   "rebuilds": 8743,
   "passes": 56571,
-  "events": 1103474427,
-  "cpu": 16747.09999999997,
+  "events": 1103019844,
+  "cpu": 17282.45999999998,
   "broken": 0,
   "brokenCases": 0,
   "seconds": {
-   "median": 6.1,
-   "p95": 61.8,
-   "p99": 158.4,
-   "max": 445.8
+   "median": 6.2,
+   "p95": 58.8,
+   "p99": 133.9,
+   "max": 378
   },
   "perCase": {
    "probes": {
@@ -17499,7 +17499,7 @@
   "mimic:gen9championsvgc2026regmdbo3-2723402906 p2@p1/closed": {
    "result": "PASS",
    "battle": "9fc2b8fad006bb50",
-   "events": 3700000,
+   "events": 3200000,
    "spreads": {
     "p2:0": 2869926885,
     "p2:1": 56560163,

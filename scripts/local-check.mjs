@@ -1876,6 +1876,21 @@ async function checkClosedStage2(dex, formatid) {
     assert(eq.classes.some(c => c.items.includes(real.item) && c.abilities.includes(real.ability)
       && containsSpread(c.knowledge, real.evs, real.nature)));
   }
+  // A prior hit changes the source HP a power callback reads. The
+  // public HP display leaves several possibilities. Keep the planted
+  // spread under its item and reject an inert alternative.
+  {
+    const f = falseFixtures.audit.find(f => f.id === 'spectator-source-hp-eruption');
+    const real = { ...f.teams[0][0], ability: 'Drought', item: 'Charcoal', nature: 'Modest', evs: { hp: 16, spa: 32, spd: 18 } };
+    const team = pad([real, { ...f.teams[0][1], item: 'Gengarite' }]);
+    const { inf, observed } = await playClosed([team, f.teams[1]], f.turns, f.formatid, { channel: 2 });
+    assert(inf.complete);
+    assert(observed.some(l => l.startsWith('|-damage|p1a: Torkoal|68/100')));
+    const eq = inf.equipment.get('p1:0');
+    assert(!eq.items.includes('Heatranite'));
+    assert(eq.classes.some(c => c.items.includes(real.item) && c.abilities.includes(real.ability)
+      && containsSpread(c.knowledge, real.evs, real.nature)));
+  }
   // An earlier activation by a teammate can hide the tested item's own
   // line. The unchanged replay must still admit both actual sets.
   {

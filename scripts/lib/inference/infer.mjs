@@ -2141,6 +2141,7 @@ function refuteClosedEquipment({
   if (process.env.ENCOREABLE_CLOSED_DEBUG) {
     process.stderr.write(`[closed 2A] base replay shares ${base.trustedLen} of ${base.visLines.length} lines with the replay\n`);
   }
+  const unprobedItems = new Map();
   const provedInertItems = new Map();
   const provedInertAbilities = new Map();
   const refutedPairs = new Map(); // pid -> Set<"itemId|abilId">
@@ -2356,7 +2357,15 @@ function refuteClosedEquipment({
         debug(pid, field, val, 'never looked at');
         continue;
       }
-      if (!withinBudget()) { kept.push(val); debug(pid, field, val, `budget (slot ${eventsNow() - slotEvStart} of ${slotCap}, stage ${eventsNow() - startEv} of ${eventCap})`); continue; }
+      if (!withinBudget()) {
+        if (field === 'item' && val) {
+          if (!unprobedItems.has(pid)) unprobedItems.set(pid, new Set());
+          unprobedItems.get(pid).add(toID(val));
+        }
+        kept.push(val);
+        debug(pid, field, val, `budget (slot ${eventsNow() - slotEvStart} of ${slotCap}, stage ${eventsNow() - startEv} of ${eventCap})`);
+        continue;
+      }
       const valEv = eventsNow();
       const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [], { within: withinBudget });
       // An item is tried with each of its holder's own abilities: a pair
@@ -2422,7 +2431,7 @@ function refuteClosedEquipment({
   }
 
   // The caller closes `base` when it has no more candidates to try.
-  return { base, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove: proveRefuted };
+  return { base, unprobedItems, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove: proveRefuted };
 }
 
 function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
@@ -3122,7 +3131,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
 
-    const { base: refBase, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
+    const { base: refBase, unprobedItems, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
       formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap: stage2aEventCap,
       eventCapMax: STAGE2_SCALE * Math.max(1_000_000, Math.floor(priorEvents * 0.5)),
     });
@@ -3260,10 +3269,17 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const own = c => c.items.some(it => toID(it) === toID(baseItem)) && c.abilities.some(a => toID(a) === toID(baseAbil));
       rawClasses.sort((a, b) => Number(own(b)) - Number(own(a)));
       if (rawClasses.length > MAX_EQUIP_CLASSES) {
-        // Keep the first reads, including the groups of inert values.
-        // Reserve one wide fallback per ability so the tail retains
-        // every unread pair without overlapping any completed read.
-        const tail = rawClasses.splice(MAX_EQUIP_CLASSES - abilities.length);
+        // Read groups the first pass covered, including inert items
+        // and the rebuild's own group, before spending a teammate's
+        // budget on unprobed items. Keep the latter wide by ability.
+        const skipped = unprobedItems.get(pid);
+        const tail = [];
+        const room = MAX_EQUIP_CLASSES - abilities.length;
+        const groups = rawClasses.splice(0);
+        for (const group of groups) {
+          if (rawClasses.length < room && !group.items.some(it => skipped?.has(toID(it)))) rawClasses.push(group);
+          else tail.push(group);
+        }
         for (const ability of abilities) {
           const rest = tail.filter(c => c.abilities.includes(ability)).flatMap(c => c.items);
           if (rest.length) rawClasses.push({ items: rest, abilities: [ability], unread: true });
