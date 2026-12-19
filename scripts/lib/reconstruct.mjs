@@ -39,7 +39,7 @@ import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
 
 const require = createRequire(import.meta.url);
-const { Battle, BattleStream, Dex, Teams, toID } = require('pokemon-showdown');
+const { Battle, BattleStream, Dex, Pokemon, Teams, toID } = require('pokemon-showdown');
 // Not re-exported by `sim/index.ts`. This is the sim's
 // own resolver for the secret/public split, so no percentage arithmetic of ours
 // exists anywhere in this project.
@@ -1335,6 +1335,67 @@ export function override(obj, name, fn) {
   return () => { if (had) obj[name] = prev; else delete obj[name]; };
 }
 
+// Showdown asks for a listener on each active Pokemon several times per
+// event. Only remember an empty list. A listener itself carries mutable
+// state, a holder, ordering information and a callback into that battle.
+// The reviewed Champions findPokemonEventHandlers looks at these effect
+// identities only, except on duration queries. Look them up afresh even
+// within a single event: calling a handler can change any of them.
+const missesByDex = new WeakMap();
+function sameEffects(entry, p, slots) {
+  if (entry.species !== p.baseSpecies || entry.status !== p.status ||
+      entry.ability !== p.ability || entry.item !== p.item) return false;
+  let i = 0;
+  for (const id in p.volatiles) if (entry.volatiles[i++] !== id) return false;
+  if (i !== entry.volatiles.length) return false;
+  i = 0;
+  for (const id in slots) if (entry.slots[i++] !== id) return false;
+  return i === entry.slots.length;
+}
+
+export function rememberEmptyHandlers(battle, verify) {
+  const find = battle.findPokemonEventHandlers;
+  const dex = battle.dex;
+  if (dex.currentMod !== 'champions' || find !== Battle.prototype.findPokemonEventHandlers ||
+      battle.getCallback !== Battle.prototype.getCallback) return;
+  let bySpecies = missesByDex.get(dex);
+  if (!bySpecies) missesByDex.set(dex, bySpecies = new WeakMap());
+  const last = new WeakMap();
+  const lookup = function (p, name, key) {
+    if (key || name === 'onSwitchIn' || this !== battle || p.battle !== battle ||
+        p.getStatus !== Pokemon.prototype.getStatus || p.getItem !== Pokemon.prototype.getItem ||
+        p.getAbility !== Pokemon.prototype.getAbility) return find.call(this, p, name, key);
+    const slots = p.side.slotConditions[p.position];
+    let entry = last.get(p);
+    if (!entry || !sameEffects(entry, p, slots)) {
+      let states = bySpecies.get(p.baseSpecies);
+      if (!states) bySpecies.set(p.baseSpecies, states = []);
+      entry = states.find(e => sameEffects(e, p, slots));
+      if (!entry) {
+        entry = {
+          species: p.baseSpecies, status: p.status, ability: p.ability, item: p.item,
+          volatiles: Object.keys(p.volatiles), slots: slots ? Object.keys(slots) : [], empty: new Set(),
+        };
+        if (states.length >= 16) states.shift();
+        states.push(entry);
+      }
+      last.set(p, entry);
+    }
+    if (entry.empty.has(name)) {
+      if (verify && find.call(this, p, name, key).length) {
+        throw new Error(`Simulator found a handler for a cached miss on ${p.fullname} ${name}`);
+      }
+      // findEventHandlers appends other listeners to the returned array.
+      return [];
+    }
+    const handlers = find.call(this, p, name, key);
+    if (!handlers.length) entry.empty.add(name);
+    return handlers;
+  };
+  // Keep the hook out of snapshots and state signatures.
+  Object.defineProperty(battle, 'findPokemonEventHandlers', { value: lookup, configurable: true, writable: true });
+}
+
 // ------------------------------------------------------------ per-draw control
 
 /**
@@ -2581,6 +2642,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     install(stream.battle);
     battle = stream.battle;
   }
+  if (state0.openSheet) rememberEmptyHandlers(battle, !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES);
   const sendLine = stream
     ? line => stream.write(line)
     : (line) => {

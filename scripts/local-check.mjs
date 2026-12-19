@@ -30,6 +30,7 @@ import {
   verifyRebuiltWitness, verifySideChoices, withInjectedSimulatorLoad,
 } from './lib/oracle-choices.mjs';
 import { battleLines, inputLogChoiceShape, maskTimestamps } from './lib/protocol.mjs';
+import { rememberEmptyHandlers } from './lib/reconstruct.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
@@ -202,7 +203,9 @@ if (kindFailures.length) {
 console.log(`PASS: every action kind the simulator queues is read (${ACTION_KINDS.read.length}) or ignored with a reason (${Object.keys(ACTION_KINDS.ignored).length}) by the order reader.`);
 
 // Guard the complete sources for request types, request builders and the
-// choice parser's delegates. A changed nested type or helper must stop a pin
+// choice parser's delegates. The handler cache also depends on the lookups in
+// Battle.findPokemonEventHandlers, getCallback and the Pokemon effect getters.
+// A changed nested type or helper must stop a pin
 // upgrade even if the outer request fields and Side.choose are unchanged.
 const oracleSources = {
   'sim/side.ts': '56c7a29703644d080e25267a71e75a926dc63259138d9484d99385e9865f3b72',
@@ -284,6 +287,30 @@ assert.deepEqual(submittedRound([choosing, waiting], [replacement, replacement])
 assert.deepEqual(submittedRound([choosing, choosing], [replacement, null]), rejected);
 assert.deepEqual(submittedRound([choosing, null], [replacement, null]), rejected);
 console.log('PASS: the oracle checks both starting requests before submitting either choice.');
+
+{
+  const player = { team: Teams.pack([{ species: 'Pikachu', ability: 'Static', moves: ['Protect'] }]) };
+  const battle = new Battle({ formatid: 'gen9championsvgc2026regmd', p1: player, p2: player, seed: '1,2,3,4' });
+  try {
+    const p = battle.p1.pokemon[0];
+    const find = battle.findPokemonEventHandlers;
+    rememberEmptyHandlers(battle, true);
+    assert.notEqual(battle.findPokemonEventHandlers, find);
+    const query = () => battle.findPokemonEventHandlers(p, 'onUpdate');
+    assert.equal(query().length, 0);
+    query().push({});
+    assert.equal(query().length, 0, 'a caller appends listeners to its own list');
+    p.item = 'sitrusberry';
+    assert.equal(query().length, 1, 'a new item must invalidate a miss');
+    p.item = '';
+    assert.equal(query().length, 0);
+    p.volatiles.test = { duration: 1 };
+    assert.equal(query().length, 0);
+    assert.equal(battle.findPokemonEventHandlers(p, 'onUpdate', 'duration').length, 1,
+      'a duration query needs the live state even if the callback is absent');
+  } finally { battle.destroy(); }
+}
+console.log('PASS: simulator handler misses are scoped to the live effects.');
 
 function checkChoiceOmission() {
   const team = Teams.pack([

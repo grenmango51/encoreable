@@ -227,6 +227,9 @@ plays from a turn's snapshot. `npm run score -- --tier full
 --verify probes` replays each reuse and compares the simulator answer. `--verify trace,rows,targets`
 also carries the three evidence and choice checks through the queue. A forward pass over
 narrowed HP histories keeps the groups whose keys read the same rows all the way through.
+On Champions open sheets the simulator's empty Pokemon handler lookups are reusable for
+the same status, volatiles, ability, item, species and slot conditions. Review those inputs
+on pin changes. The probes and rows checks ask Showdown again on every reuse.
 
 Open-sheet HP lookahead can suggest spreads and dice together. It tries either side first
 when guessing both, and can condition a guess on the party the rebuild chose when it read

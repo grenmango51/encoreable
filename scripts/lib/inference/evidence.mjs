@@ -34,7 +34,7 @@ import { createRequire } from 'module';
 import { battleLines, firstDivergence, maskTimestamps } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
-  HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, couldDisguise, hpRank, identName, identSide, override, restoreItems as restoreItemsAsTaken,
+  HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, couldDisguise, hpRank, identName, identSide, override, rememberEmptyHandlers, restoreItems as restoreItemsAsTaken,
   restoreMove, sameButHp, saveLog, snapItems as snapItemsAsTaken, setsIllusion, splitTurns, withDice,
 } from '../reconstruct.mjs';
 import {
@@ -4415,6 +4415,7 @@ function watchProp(p, prop, onGet) {
 function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
   const VERIFY_TRACE = verifyTrace();
   const VERIFY_ROWS = verifyRows();
+  if (!hidden) rememberEmptyHandlers(battle, VERIFY_ROWS);
   const st = install(battle);
   const actions = battle.actions;
   // `coupled`: the first turn with a Pain Split between two Pokemon both shown
