@@ -9,6 +9,7 @@ export const VGC = /^gen9championsvgc2026regm[a-d](?:bo3)?$/;
 // Another regulation may seed the search but never exclude a possibility.
 export const REPLAY_FORMATS = {
   gen9championsbssregmd: ['gen9championsbssregmd', 'gen9championsbssregmc'],
+  gen9championsou: ['gen9championsou'],
 };
 
 export const expandedFormat = id => Object.hasOwn(REPLAY_FORMATS, id);

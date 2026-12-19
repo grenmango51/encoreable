@@ -13,7 +13,7 @@ import { armLine, parseSpec, snapshot } from './rng-control.mjs';
 import { battleLines } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
-const { Battle, BattleStream, Teams } = require('pokemon-showdown');
+const { Battle, BattleStream, Teams, TeamValidator } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const sides = ['p1', 'p2'];
 
@@ -21,6 +21,15 @@ assert(!replayFormat('gen9randombattle'));
 assert(!replayFormat('gen9vgc2026regi'));
 assert(!replayFormat('gen9championscustomgame'));
 assert.equal(replayFormatId('server-gen9championsbssregmd-123-123abcpw'), 'gen9championsbssregmd');
+
+const ou = TeamValidator.get('gen9championsou');
+assert(replayFormat(ou.format.id));
+assert.equal(ou.ruleTable.maxTeamSize, 6);
+assert.equal(ou.ruleTable.pickedTeamSize, null);
+assert.equal(ou.ruleTable.evLimit, 66);
+assert.equal(ou.ruleTable.adjustLevel, 50);
+assert(!closedUsageFor(ou.format.id, '2026-12-19'));
+assert.equal(formatGuesses(ou.format.id, '2026-12-19')?.format, ou.format.id);
 
 const bss = loadSource('recordings/showdown/others-closed/gen9championsbssregmd-2731460388.json');
 assert.equal(replayFormatId(bss.replayId), bss.formatid);

@@ -16,7 +16,7 @@ The primary target is `[Gen 9 Champions] VGC 2026 Reg M-D`, doubles: `gen9champi
 `gen9championsvgc2026regmdbo3`, from 2 December 2026. Reg M-C games (`gen9championsvgc2026regmc`)
 stay in the recordings and the corpus; those played before that day ran on the numbers the
 December balance patch changed, which no Showdown mod keeps. Replay analysis also targets Champions BSS Reg M-D
-(`gen9championsbssregmd`). The replay entry points are in `scripts/lib/formats.mjs`.
+(`gen9championsbssregmd`) and Champions OU (`gen9championsou`). The replay entry points are in `scripts/lib/formats.mjs`.
 Random battles and Gen 9 VGC are out of scope.
 
 ## Every session
@@ -63,7 +63,7 @@ Random battles and Gen 9 VGC are out of scope.
   Every tier grades closed team sheets too (the battles `benchmark.js` marks `closed`, from each
   player's screen; the quick slice one case of them). Closed views keep every revealed item and
   ability and try unshown ones with at least 1% species usage, or all legal ones when usage is
-  unavailable. The VGC usage cut stays within VGC. For BSS the prior orders guesses only and
+  unavailable. The VGC usage cut stays within VGC. For the additional formats the prior orders guesses only and
   never removes sets. A snapshot from another format supplies no usage for equipment its validator
   disallows or whose historical legality is unknown. A battle uses only snapshots for months
   that ended before it started, preferring its regulation. Undated battles keep all legal

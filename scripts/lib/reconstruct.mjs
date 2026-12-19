@@ -1027,7 +1027,9 @@ function choiceFor(side, plan, state, notes) {
       options.splice(0, options.length, ...fits, ...rest);
     }
     const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
-    for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
+    if (state.sizes[sideId] < bench.length) {
+      for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
+    }
     const order = [...front, ...back, ...ends].map(at => at + 1);
     return `team ${order.slice(0, state.sizes[sideId]).join(', ')}`;
   }
