@@ -9,9 +9,9 @@ import { battleLines } from '../protocol.mjs';
 import { hpRank, reconstruct, splitTurns } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { checkedTeam, hpGuess } from '../replay-teams.mjs';
+import { checkedTeam, hpGuess, trainingFor } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
-import { BUDGET, SPAN, STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
+import { STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -164,11 +164,17 @@ async function statHints(trial, slots, channel) {
   } finally { stream.destroy(); await drain; }
 }
 
-function* neighbours(set, stat, dex, fixedNature) {
+function* neighbours(set, stat, dex, fixedNature, training) {
   const evs = set.evs;
-  const steps = [1, 2, 4, 8, 16];
-  for (const v of new Set([0, SPAN - 1, ...steps.flatMap(x => [evs[stat] - x, evs[stat] + x])])) {
-    if (v !== evs[stat] && v >= 0 && v < SPAN) yield { evs: invest(evs, stat, v, BUDGET) };
+  const { cap, budget } = training;
+  const steps = training.evs ? [4, 8, 16, 32, 64, 128] : [1, 2, 4, 8, 16];
+  for (const v of new Set([0, cap, ...steps.flatMap(x => [evs[stat] - x, evs[stat] + x])])) {
+    if (v !== evs[stat] && v >= 0 && v <= cap) yield { evs: invest(evs, stat, v, budget) };
+  }
+  if (training.evs) {
+    for (const iv of [0, training.ivCap, training.ivCap - 1, training.ivCap >> 1]) {
+      if (iv !== (set.ivs?.[stat] ?? training.ivCap)) yield { ivs: { ...set.ivs, [stat]: iv } };
+    }
   }
   if (fixedNature || stat === 'hp') return;
   const current = dex.natures.get(set.nature);
@@ -180,6 +186,7 @@ function* neighbours(set, stat, dex, fixedNature) {
 
 function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
   const dex = Dex.forFormat(formatid);
+  const training = trainingFor(formatid);
   const usage = formatGuesses(formatid, battleDate);
   const maxima = maxHpFromLog(observed);
   const model = new Battle({ formatid });
@@ -199,11 +206,13 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
     const species = dex.species.get(set.species);
     const max = maxima.get(`${side} ${name}`);
     const usual = usualSpreads(usage?.spreads, dex, set);
-    const spreads = pinned ? [{ evs: pin.evs }] : [...usual, { evs: defaultSpread(dex, set) }];
+    const spreads = pinned ? [{ evs: pin.evs }] : [...usual, {
+      evs: defaultSpread(dex, set, undefined, training.evs ? 252 : training.cap, training.budget),
+    }];
     if (max && !pinned) {
       // As elsewhere in the search, a printed maximum only seeds a guess.
       const hp = hpGuess(model, set, max);
-      if (hp !== undefined) for (const u of spreads) u.evs = invest(u.evs, 'hp', hp, BUDGET);
+      if (hp !== undefined) for (const u of spreads) u.evs = invest(u.evs, 'hp', hp, training.budget);
     }
     // A previous regulation has no meaningful ranking for newly legal items.
     const extra = old && set.boxes?.item === 'assumed' ? dex.items.all().filter(item =>
@@ -231,14 +240,14 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
     return withBoxes(set, guesses[0]);
   }));
   model.destroy();
-  return { teams, slots };
+  return { teams, slots, training };
 }
 
 /** A limit here bounds trial teams, not the domain used for evidence. */
 export async function searchReplay(options) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
-  const { teams, slots } = hypotheses(options);
+  const { teams, slots, training } = hypotheses(options);
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const turns = splitTurns(battleLines(observed));
@@ -325,7 +334,7 @@ export async function searchReplay(options) {
       }
       for (const { slot, stat } of hints) {
         const current = best.sets[slot.s][slot.i];
-        for (const patch of neighbours(current, stat, validator.dex, options.sets[slot.s][slot.i].nature)) {
+        for (const patch of neighbours(current, stat, validator.dex, options.sets[slot.s][slot.i].nature, training)) {
           if (await tryChange(slot, patch)) break experiments;
         }
       }
@@ -353,7 +362,7 @@ export async function searchReplay(options) {
           const { hints: prev } = await statHints(trial, slots, channel);
           for (const { slot, stat } of prev.sort((a, b) => Number(a.slot === changed) - Number(b.slot === changed))) {
             const current = trial.sets[slot.s][slot.i];
-            for (const patch of [...slot.guesses.slice(0, 3), ...neighbours(current, stat, validator.dex, options.sets[slot.s][slot.i].nature)]) {
+            for (const patch of [...slot.guesses.slice(0, 3), ...neighbours(current, stat, validator.dex, options.sets[slot.s][slot.i].nature, training)]) {
               if (await tryChange(slot, patch, trial)) break experiments;
             }
           }
@@ -362,10 +371,11 @@ export async function searchReplay(options) {
       for (const slot of relevant) {
         if (slot.pinned) continue;
         const { evs } = best.sets[slot.s][slot.i];
-        for (const value of [0, SPAN - 1, SPAN >> 1, SPAN >> 2]) {
+        const span = training.cap + 1;
+        for (const value of [0, training.cap, span >> 1, span >> 2]) {
           for (const stat of STAT_IDS) {
             if (stat === 'hp' && slot.max) continue;
-            if (await tryChange(slot, { evs: invest(evs, stat, value, BUDGET) })) break experiments;
+            if (await tryChange(slot, { evs: invest(evs, stat, value, training.budget) })) break experiments;
           }
         }
       }

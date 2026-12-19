@@ -24,7 +24,7 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { guessTeam, replayMovePool, teamInLogOrder } from './replay-teams.mjs';
+import { guessTeam, replayMovePool, teamInLogOrder, trainingFor } from './replay-teams.mjs';
 import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -874,6 +874,7 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
       }
     }
     const dummy = Teams.pack([{ name: 'Snorlax', species: 'Snorlax', ability: 'Immunity', moves: ['Splash'], level: 50 }]);
+    const { cap, evs, ivCap } = trainingFor(formatid);
     const makeBattle = hpEv => new Battle({
       formatid,
       p1: {
@@ -882,12 +883,13 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
           name: e.rawName, species: e.sp.name, ability: Object.values(e.sp.abilities || {})[0] || '',
           moves: ['Splash'], nature: 'Serious', level: e.mon.level || 50,
           evs: { hp: hpEv, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+          ...(evs && { ivs: { hp: hpEv ? ivCap : 0 } }),
         }))),
       },
       p2: { name: 'p2', team: dummy },
     });
     const b0 = makeBattle(0);
-    const b32 = makeBattle(32);
+    const highest = makeBattle(cap);
     const items = Object.values(b0.dex.data.Items);
     out[side] = {
       exact,
@@ -897,7 +899,7 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
         abilities: new Set(e.abilities),
         canMega: items.some(it => !!it?.megaStone?.[e.sp.baseSpecies]),
         maxhp: b0.sides[0].pokemon[i].maxhp,
-        hpSpan: [b0.sides[0].pokemon[i].maxhp, b32.sides[0].pokemon[i].maxhp],
+        hpSpan: [b0.sides[0].pokemon[i].maxhp, highest.sides[0].pokemon[i].maxhp],
         illusion: e.illusion,
       })),
     };
@@ -1202,6 +1204,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       abilities.set(sKey, switchedIn.get(sKey));
     }
 
+    if (kind === '-terastallize' && !ambiguousStay.has(sKey)) {
+      const mon = monOf(sKey);
+      if (mon) mon.teraType = p[3];
+    }
     if (kind === 'move') {
       lastMover = sKey;
       if (!from || from === 'lockedmove') addMove(movesetOf(sKey), p[3]);
@@ -1425,6 +1431,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       item: mon.item === null ? 'assumed' : 'read',
       ability: ability ? 'read' : abilities.length === 1 ? 'only' : 'assumed',
       nature: 'unknown',
+      teraType: mon.teraType ? 'read' : 'assumed',
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
@@ -1450,6 +1457,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       gender: mon.gender,
       shiny: mon.shiny,
       level: mon.level || 50,
+      ...(mon.teraType && { teraType: mon.teraType }),
       evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
       // Champions does not dynamax, and this level is packed with the set.
       // It marks a movepool the log did not fill: an action that never showed

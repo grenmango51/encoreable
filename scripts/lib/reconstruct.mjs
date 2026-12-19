@@ -37,8 +37,7 @@ import { battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllu
 import { install, traceOn, markDraws, atLine } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
-import { hpAt } from './replay-teams.mjs';
-import { SPAN } from './inference/knowledge.mjs';
+import { hpAt, trainingFor } from './replay-teams.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Teams, toID } = require('pokemon-showdown');
@@ -138,6 +137,7 @@ function planSegment(segment, dex) {
     actions: { p1: [], p2: [] },    // [slotIndex] -> { moveid, target, mega }
     forced: { p1: [], p2: [] },     // in log order
     megas: new Set(),
+    teras: new Set(),
     order: [],                      // start-of-turn slot actions in execution order
     reordered: [],                  // `${side}:${slot}` moved by Quash / After You
   };
@@ -184,6 +184,13 @@ function planSegment(segment, dex) {
       const from = identSlot(parts[2]);
       const to = Number(parts[3]);
       if (startOf[side] && from >= 0 && to >= 0) [startOf[side][from], startOf[side][to]] = [startOf[side][to], startOf[side][from]];
+      continue;
+    }
+
+    if (kind === '-terastallize') {
+      const side = identSide(parts[2]);
+      const original = startOf[side]?.[identSlot(parts[2])];
+      if (original != null) plan.teras.add(`${side}:${original}`);
       continue;
     }
 
@@ -400,6 +407,7 @@ function revealOrder(lines) {
  */
 function sheetsOf(formatid, packedTeams, channel, guessed = null) {
   const out = {};
+  const { cap, evs, ivCap } = trainingFor(formatid);
   for (const [s, packed] of packedTeams.entries()) {
     if (!packed) continue;
     const battle = new Battle({ formatid, p1: { name: 'p1', team: packed }, p2: { name: 'p2', team: packed } });
@@ -418,7 +426,7 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
         maxhp: p.maxhp,
         // A disguise could have any maximum the simulator gives its species.
         ...(guessed?.includes(`p${s + 1}`) ? {
-          hpSpan: [0, SPAN - 1].map(hp => hpAt(battle, p.species, p.set, hp)),
+          hpSpan: [hpAt(battle, p.species, p.set, 0, evs ? 0 : ivCap), hpAt(battle, p.species, p.set, cap, ivCap)],
         } : {}),
         illusion: toID(p.set.ability) === 'illusion',
       })),
@@ -1102,7 +1110,8 @@ function choiceFor(side, plan, state, notes) {
     }
 
     const action = plan.actions[sideId][i];
-    const mega = plan.megas.has(`${sideId}${'abc'[i]}`) && slot.canMegaEvo ? ' mega' : '';
+    const transform = plan.teras.has(`${sideId}:${i}`) && slot.canTerastallize ? ' terastallize'
+      : plan.megas.has(`${sideId}${'abc'[i]}`) && slot.canMegaEvo ? ' mega' : '';
 
     if (!action || action.encored) {
       // Nothing executed for this slot - it fainted before acting, was flinched
@@ -1150,7 +1159,7 @@ function choiceFor(side, plan, state, notes) {
       for (const m of usable) {
         for (const suffix of targetOptions(side, i, m.target, loc)) {
           const target = suffix && /^ [+-]\d+$/.test(suffix) ? suffix : null;
-          options.push({ str: `move ${m.j + 1}${suffix}${mega}`, base: `move ${m.j + 1}${mega}`, target, prio: m.prio, miss: m.miss });
+          options.push({ str: `move ${m.j + 1}${suffix}${transform}`, base: `move ${m.j + 1}${transform}`, target, prio: m.prio, miss: m.miss });
         }
       }
       if (!options.length) return 'pass';
@@ -1164,12 +1173,12 @@ function choiceFor(side, plan, state, notes) {
     // still offers them, and choosing one makes the Pokemon Struggle.
     // The choice is read before it is turned into Struggle, so a move that
     // takes a target is written with one.
-    if (at < 0 && action.moveid === 'struggle' && slot.moves.length) return `move 1${targetOptions(side, i, slot.moves[0].target)[0]}${mega}`;
+    if (at < 0 && action.moveid === 'struggle' && slot.moves.length) return `move 1${targetOptions(side, i, slot.moves[0].target)[0]}${transform}`;
     if (at < 0) {
       // The simulator is not offering the move the log says was used. That is a
       // real divergence, not something to paper over.
       state.unsatisfied = `${sideId} slot ${i + 1} used ${action.moveid}, which the simulator did not offer`;
-      return `move 1${targetOptions(side, i, slot.moves[0]?.target)[0]}${mega}`;
+      return `move 1${targetOptions(side, i, slot.moves[0]?.target)[0]}${transform}`;
     }
 
     const moveTarget = slot.moves[at].target;
@@ -1182,11 +1191,11 @@ function choiceFor(side, plan, state, notes) {
       const loc = action.target ? targetLoc(sideId, action.target) : null;
       const options = targetOptions(side, i, moveTarget, loc);
       const specOpts = options.length > 1
-        ? options.map(s => ({ str: `move ${at + 1}${s}${mega}`, base: `move ${at + 1}${mega}`, target: s && /^ [+-]\d+$/.test(s) ? s : null }))
+        ? options.map(s => ({ str: `move ${at + 1}${s}${transform}`, base: `move ${at + 1}${transform}`, target: s && /^ [+-]\d+$/.test(s) ? s : null }))
         : null;
       suffix = options[state.nextVariantDigit(options.length, false, `${sideId}:${i}`, specOpts)];
     }
-    return `move ${at + 1}${suffix}${mega}`;
+    return `move ${at + 1}${suffix}${transform}`;
   }).join(', ');
 }
 

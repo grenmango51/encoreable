@@ -108,6 +108,32 @@ assert(snapshot(live).draws > 0);
 stream.destroy();
 console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut and controlled continuation.');
 
+// A Tera decision and its type are separate parts of the input log. The
+// former must come from the request even if the move has no target.
+const sv = 'gen9ou';
+const svTeams = [
+  { species: 'Gholdengo', ability: 'Good as Gold', item: 'Leftovers', teraType: 'Water', nature: 'Timid' },
+  { species: 'Dragonite', ability: 'Multiscale', item: 'Leftovers', teraType: 'Normal', nature: 'Adamant' },
+].map((set, i) => Teams.pack(checkedTeam(sv, [{
+  ...set, name: set.species, moves: ['Protect'], evs: { hp: 255, def: 255 }, ivs: { atk: 0, spe: 4 },
+}], sides[i])));
+const tera = new Battle({ formatid: sv, seed: '1,2,3,4',
+  p1: { name: 'Left', team: svTeams[0] }, p2: { name: 'Right', team: svTeams[1] } });
+tera.makeChoices('team 1', 'team 1');
+assert(tera.p1.activeRequest.active[0].canTerastallize);
+tera.makeChoices('move 1 terastallize', 'move 1');
+const publicSv = extractChannelMessages(tera.log.join('\n'), [0])[0];
+tera.destroy();
+const revelation = setsFromLog(publicSv, 'p1', sv).sets[0];
+assert.equal(revelation.teraType, 'Water');
+assert(!setsFromLog(publicSv, 'p2', sv).sets[0].teraType);
+const teraReplay = await reconstruct({
+  formatid: sv, packedTeams: svTeams, playerNames: ['Left', 'Right'], observed: publicSv, channel: 0, threads: 1,
+});
+assert(teraReplay.report.complete, JSON.stringify(teraReplay.report.diffs));
+assert(teraReplay.inputLog.some(line => line.startsWith('>p1 move ') && line.includes('terastallize')));
+console.log('PASS: Generation 9 EVs and IVs, revealed Tera type and singles Tera choice.');
+
 // Public replays, no fixture teams, seed or choices. A fresh stream has
 // to agree on the original channel at the requested turn and at the end.
 async function checkReplay(example) {

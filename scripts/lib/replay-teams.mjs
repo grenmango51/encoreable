@@ -6,6 +6,15 @@ import { SPAN } from './inference/knowledge.mjs';
 
 const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
+/** Limits on the inputs to TeamValidator. The stat each input produces
+ * comes from Battle.statModify, including the effect of natures and IVs. */
+export function trainingFor(formatid) {
+  const dex = Dex.forFormat(formatid);
+  const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
+  const evs = !dex.currentMod.startsWith('champions');
+  return { evs, cap: evs ? 255 : SPAN - 1, budget: rules.evLimit, ivCap: 31 };
+}
+
 // A mod can host both ladders. In particular Champions species that do
 // not appear in its regional Dex may have an empty default move pool.
 export function replayMovePool(dex, formatid, speciesid) {
@@ -15,14 +24,17 @@ export function replayMovePool(dex, formatid, speciesid) {
 
 // Level Clause Mod and fixed-HP species make a printed maximum unsafe to
 // invert arithmetically. Ask the same simulator that will play this team.
-export function hpAt(battle, species, set, hp) {
-  return species.maxHP || battle.statModify(species.baseStats, { ...set, evs: { ...set.evs, hp } }, 'hp');
+export function hpAt(battle, species, set, hp, iv = set.ivs?.hp ?? 31) {
+  return species.maxHP || battle.statModify(species.baseStats, {
+    ...set, evs: { ...set.evs, hp }, ivs: { ...set.ivs, hp: iv },
+  }, 'hp');
 }
 
 export function hpGuess(battle, set, max) {
   const species = battle.dex.species.get(set.species || set.name);
   if (species.maxHP) return;
-  for (let hp = 0; hp < SPAN; hp++) if (hpAt(battle, species, set, hp) === max) return hp;
+  const { cap } = trainingFor(battle.format.id);
+  for (let hp = 0; hp <= cap; hp++) if (hpAt(battle, species, set, hp) === max) return hp;
 }
 
 const unique = values => [...new Map(values.map(value => [toID(value), value])).values()];
@@ -67,8 +79,11 @@ export function guessTeam(formatid, sets, date) {
     const species = dex.species.get(set.species);
     const prior = usage?.sets[broughtSpecies(dex, species.name)];
     const { boxes } = set;
+    const tera = set.teraType || species.requiredTeraType || prior?.tera?.[0];
+    const teraType = tera && dex.types.get(tera);
     const filler = new Set((boxes.standIns || []).map(toID));
     const moves = set.moves.filter(m => !filler.has(toID(m)));
+    if (species.requiredMove && !moves.some(m => toID(m) === toID(species.requiredMove))) moves.push(species.requiredMove);
     const couldHold = item => !clause || !clause.call(validator, [...held, { ...set, item }], validator.format, {})?.length;
     const allowed = formatAbilities(validator, set);
     const abilities = boxes.ability !== 'assumed' ? [set.ability] : unique([
@@ -77,7 +92,7 @@ export function guessTeam(formatid, sets, date) {
     const items = boxes.item !== 'assumed' ? [set.item] : unique([
       ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',
     ]).filter(couldHold);
-    const guesses = unique([species.requiredMove, ...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
+    const guesses = unique([...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
       ...(replayMovePool(dex, formatid, species.id) || [])].filter(Boolean))
       .map(m => dex.moves.get(m)).filter(m => m.exists && !moves.some(shown => toID(shown) === m.id));
     // The test spread is incidental. Stat inference supplies the witness's
@@ -88,7 +103,10 @@ export function guessTeam(formatid, sets, date) {
     };
     for (const item of items) {
       for (const ability of abilities) {
-        const candidate = { ...set, item: dex.items.get(item).name || '', ability: dex.abilities.get(ability).name, moves: [...moves] };
+        const candidate = {
+          ...set, item: dex.items.get(item).name || '', ability: dex.abilities.get(ability).name, moves: [...moves],
+          ...(teraType?.exists ? { teraType: teraType.name } : {}),
+        };
         if (moves.length && !legal(candidate, moves)) continue;
         for (const move of guesses) {
           if (candidate.moves.length >= ruleTable.maxMoveCount) break;
