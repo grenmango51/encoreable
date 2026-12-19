@@ -4241,10 +4241,11 @@ async function inferOnce({
   // and a bigger one is only spent on a guess the evidence has no quarrel with.
   // The last resort samples differently: the search's own uniform choices can
   // corner it where a different draw of them would not.
-  const lastProbes = openSheet ? Math.min(maxProbes, 96 * S) : maxProbes;
+  const playerSheet = openSheet && guessed.length === 1;
+  const lastProbes = openSheet ? Math.min(maxProbes, (playerSheet ? 384 : 96) * S) : maxProbes;
   const budgets = [
-    { maxProbes: Math.min(maxProbes, (openSheet ? 12 : 150) * S), maxBacktracks: 0 },
-    { maxProbes: Math.min(maxProbes, (openSheet ? 32 : 600) * S), maxBacktracks: 2 * S },
+    { maxProbes: Math.min(maxProbes, (playerSheet ? 24 : openSheet ? 12 : 150) * S), maxBacktracks: 0 },
+    { maxProbes: Math.min(maxProbes, (playerSheet ? 128 : openSheet ? 32 : 600) * S), maxBacktracks: 2 * S },
     { maxProbes: lastProbes, maxBacktracks: 6 * S },
     { maxProbes: lastProbes, maxBacktracks: 6 * S, resample: 1 },
   ];
@@ -4252,6 +4253,11 @@ async function inferOnce({
   // round. Limit how many we walk independently of the decoding radix.
   const searchAt = (budget) => {
     if (!openSheet) return searchLimits;
+    if (playerSheet) {
+      if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 12 * S, maxDieBacktracks: 0 };
+      if (budget === budgets[1]) return { ...searchLimits, variantBudget: 48 * S, maxDieBacktracks: S, redrawBudget: 32 * S };
+      return { ...searchLimits, variantBudget: 128 * S, redrawBudget: 96 * S };
+    }
     if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 8 * S, maxDieBacktracks: 0, directed: true, samplePriorities: true };
     if (budget === budgets[1]) return { ...searchLimits, variantBudget: 20 * S, maxDieBacktracks: S, redrawBudget: 16 * S, samplePriorities: true };
     return { ...searchLimits, variantBudget: 48 * S, redrawBudget: 56 * S };
