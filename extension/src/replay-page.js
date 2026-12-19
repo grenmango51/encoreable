@@ -33,17 +33,21 @@
     status.style.cssText = 'opacity: .8; margin-left: 6px';
     button.addEventListener('click', () => {
       const turn = Math.max(1, Number(window.battle && window.battle.turn) || 1);
-      status.textContent = `opening turn ${turn} in a new tab...`;
+      status.textContent = '…';
       window.postMessage({ encoreable: 'play-from-here', replay: { id: replayId() }, turn }, location.origin);
     });
-    span.append(button, status);
+    const resume = document.createElement('button');
+    resume.className = 'button';
+    resume.textContent = 'Open analysis';
+    resume.onclick = () => window.postMessage({ encoreable:'play-from-here', replay:{ id:replayId(), resume:true }, turn:1 }, location.origin);
+    span.append(button, resume, status);
     return span;
   }
 
   window.addEventListener('message', (event) => {
     const msg = event.source === window && event.data;
     if (!msg || msg.encoreable !== 'play-from-here-sent' || !status) return;
-    status.textContent = msg.error ? `could not open: ${msg.error}` : `opened turn ${msg.turn} in a new tab`;
+    status.textContent = msg.error ? `could not open: ${msg.error}` : '';
   });
 
   /** The viewer's "Go to turn..." button. */

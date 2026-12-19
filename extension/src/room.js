@@ -1,25 +1,6 @@
-/**
- * The fake room. A MAIN-world content script on play.pokemonshowdown.com, run
- * at `document_start`, so it is in place before the client's first send.
- *
- * The live client builds a battle room from any `>roomid` frame that opens with
- * `|init|battle`, and every message it sends passes
- * through `app.send`. So the server is replaced at that one point:
- *
- *   - a branch is a battle in the simulator Worker (`engine.js`), shown as two
- *     rooms, one per side, each fed its own channel - exact HP for its own
- *     Pokemon only, as two players see it on the real server
- *   - `app.send` swallows everything that *names* a fake room, not just what
- *     is addressed to one (P5): `/choose`, `/undo` and `/forfeit` go to the
- *     Worker, chat is echoed locally, and `/noreply /leave`, `/join` and
- *     `/cmd fullformat` never reach the socket
- *   - the branch's input log is kept in sessionStorage after every change, so
- *     a reload - which makes the router `/join` the room in the URL - rebuilds
- *     the battle by re-simulating it, instead of asking a server that never
- *     heard of it
- *
- * Nothing addressed to a fake room is ever sent. Everything else is untouched.
- */
+// A native battle room backed by the local simulator. Intercept every
+// command naming an analysis room before it can reach the live socket.
+import { readGame, saveGame, current, commit, travel, addLine, mountTree } from './workspace.js';
 import { annotate, install as installSpreads, loadPanel } from './spread-panel.js';
 import { installTeamEditor } from './team-editor.js';
 
@@ -36,7 +17,7 @@ import { installTeamEditor } from './team-editor.js';
   const pending = new Map();
   let nextCall = 0;
   let workerReady = null;
-  let bundleUrl;
+  let bundleUrl, engine;
   let workerUrl = null;
   const log = (...a) => console.debug('[encoreable]', ...a);
 
@@ -83,6 +64,7 @@ import { installTeamEditor } from './team-editor.js';
       const url = await askWorkerUrl();
       const source = await (await fetch(url)).text();
       // A blob Worker in the page: the site sends no Content-Security-Policy (P2).
+      engine = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(source)))).join('-');
       bundleUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
       const w = new Worker(bundleUrl);
       await new Promise((resolve, reject) => {
@@ -140,8 +122,7 @@ import { installTeamEditor } from './team-editor.js';
 
   // -------------------------------------------------------------- rooms
 
-  const roomId = (b, side) => `battle-${b.formatid}-encoreable${b.n}-${side}`;
-  const title = (b, side) => `[${side}] ${b.players[0]} vs. ${b.players[1]}`;
+  const roomId = b => 'battle-' + b.formatid + '-encoreable' + b.n + '-p1';
 
   function deliver(roomid, lines, { init = false } = {}) {
     if (!lines || !lines.length || !window.app) return;
@@ -149,181 +130,329 @@ import { installTeamEditor } from './team-editor.js';
     app.receive(`>${roomid}\n${lines.join('\n')}`);
   }
 
-  /**
-   * A side's new lines, as the server would send them: a `|request|` is its own
-   * message (`player.sendRoom`), and the client reads a message as a request
-   * only when it opens with one.
-   */
-  function deliverFrames(b, frames) {
-    for (const side of SIDES) {
-      if (b.closed.has(side)) continue;
-      const id = roomId(b, side);
-      let batch = [];
-      for (const line of frames[side]) {
-        if (line.startsWith('|request|')) {
-          deliver(id, batch);
-          deliver(id, [line]);
-          batch = [];
-        } else {
-          batch.push(line);
-        }
-      }
-      deliver(id, batch);
-    }
-  }
-
   function notice(roomid, text) {
-    const safe = String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-    deliver(roomid, [`|raw|<div class="broadcast-blue"><strong>Encoreable:</strong> ${safe}</div>`]);
+    deliver(roomid, ['|error|' + String(text).replace(/[\r\n]/g, ' ')]);
   }
 
-  function persist(b, summary) {
-    store.set(STORE + b.n, {
-      n: b.n, formatid: b.formatid, players: b.players, source: b.source, start: b.start, inference: b.inference,
-      inputLog: summary.inputLog, evidence: b.evidence, origin: b.origin, placeholders: b.placeholders,
-    });
-  }
-
-  /** The Stat Point panel needs the branch's battle; a branch shows without one rather than not at all. */
-  async function withPanel(b) {
-    try {
-      await loadPanel(b, call);
-    } catch (err) {
-      b.panel = null;
-      log('no Stat Point panel:', err);
-    }
-    return b;
-  }
-
-  /** Builds (or rebuilds) both rooms of a branch from what the Worker opened. */
-  function show(b, opened, focusSide = 'p1') {
-    for (const side of ['p2', 'p1']) {
-      const id = roomId(b, side);
-      const view = opened.sides[side];
-      deliver(id, ['|init|battle', `|title|${title(b, side)}`, ...annotate(view.scrollback, b, side)], { init: true });
-      if (view.request) deliver(id, [view.request]);
-      b.closed.delete(side);
-      teamEditor.attach(b, app.rooms[id]);
-    }
-    if (app.rooms[roomId(b, focusSide)]) app.focusRoom(roomId(b, focusSide));
-  }
-
-  /**
-   * Opens a branch: `inputLog` cut at the start of `turn`, every later roll fresh.
-   * `source` is a label kept with it (a file name, a replay id); `inference` is
-   * the recording's, when its Stat Points were worked out from a replay.
-   */
-  async function openBranch({ inputLog, turn, source = '', inference = null, evidence = null, teamEvidence = null }) {
-    if (!window.app || !app.receive) throw new Error('the Showdown client is not loaded yet');
-    const opened = await call('branch', String(inputLog), Number(turn), { source: inference?.source });
-    return registerBranch(opened, { source, inference, evidence, teamEvidence, origin: inputLog });
-  }
-
-  async function registerBranch(opened, { source = '', inference = null, evidence = null, teamEvidence = null, origin, start = opened.turn, focusSide = 'p1' } = {}) {
-    const b = {
-      n: allocate(), key: opened.key, formatid: opened.formatid, players: opened.players, source,
-      start, origin, inference, placeholders: opened.placeholders, closed: new Set(),
+  // The client normally rotates the battlefield when it receives a request
+  // for the other player. Project the actor's perspective only while native
+  // controls run, leaving the scene, log and animations in the camera view.
+  function controls(room, b) {
+    const battle = room.battle;
+    room.updateSideLocation = data => { room.side = data.id; };
+    room.notifyRequest = () => {};
+    room.autoTimerActivated = true;
+    room.requestLeave = () => true;
+    const switchViewpoint = room.switchViewpoint;
+    room.switchViewpoint = () => {
+      switchViewpoint.call(room);
+      b.camera = battle.mySide.sideid;
+      battle.myPokemon = b.rosters?.[b.camera];
     };
-    b.evidence = evidence || (await call('teamEditor', b.key, inference, null, teamEvidence)).evidence;
-    branches.set(b.n, b);
-    persist(b, opened);
-    await withPanel(b);
-    show(b, opened, focusSide);
-    log('opened branch', b.n, 'at turn', opened.turn, 'from', source || '(unnamed)');
-    return { n: b.n, rooms: SIDES.map(s => roomId(b, s)), turn: opened.turn };
+    let depth = 0;
+    function project(fn) {
+      if (depth || !b.actor) return fn();
+      const { mySide, nearSide, farSide, viewpointSwitched, myPokemon } = battle;
+      depth++;
+      try {
+        battle.mySide = battle.nearSide = battle[b.actor];
+        battle.farSide = b.actor === 'p1' ? battle.p2 : battle.p1;
+        battle.viewpointSwitched = b.actor === 'p2';
+        battle.myPokemon = room.request?.side?.pokemon;
+        return fn();
+      } finally {
+        Object.assign(battle, { mySide, nearSide, farSide, viewpointSwitched, myPokemon });
+        depth--;
+      }
+    }
+    room.encoreableControls = project;
+    for (const method of ['updateControlsForPlayer','chooseMove','chooseMoveTarget','chooseSwitch','chooseSwitchTarget',
+      'endChoice','endTurn','clearChoice','updateMoveControls','updateSwitchControls','updateWaitControls','chooseDisabled']) {
+      const native = room[method];
+      if (native) room[method] = (...args) => project(() => native.apply(room,args));
+    }
+    const tips = room.tooltips;
+    const show = tips.showTooltip, pokemon = tips.showPokemonTooltip;
+    tips.showTooltip = function(el) {
+      const run = () => show.call(this, el);
+      return el.closest('.battle-controls') ? project(run) : run();
+    };
+    tips.showPokemonTooltip = function(mon, data, ...rest) {
+      if (mon && !data) data = b.rosters?.[mon.side.sideid]?.find(p => p.ident === mon.ident);
+      return pokemon.call(this, mon, data, ...rest);
+    };
   }
 
-  /** A branch known to this page, or one rebuilt from sessionStorage after a reload. */
+  function promptActor(b, state) {
+    const room = app.rooms[roomId(b)];
+    b.actor = state.actor;
+    b.rosters = {};
+    for (const [i,line] of state.requests.entries()) {
+      if (!line) continue;
+      const request = JSON.parse(line.slice(9));
+      const roster = request.side?.pokemon;
+      if (!roster) continue;
+      for (const p of roster) {
+        room.battle.parseDetails(p.ident.slice(4),p.ident,p.details,p);
+        room.battle.parseHealth(p.condition,p);
+      }
+      b.rosters[SIDES[i]] = roster;
+    }
+    room.battle.myPokemon = b.rosters[room.battle.mySide.sideid];
+    if (b.actor) {
+      const cancel = room.el.querySelector('button[name=undoChoice]');
+      deliver(room.id, [state.requests[+b.actor[1]-1]]);
+      // Keep Showdown's own Cancel for the submitted first side until
+      // both decisions have gone through the simulator.
+      if (cancel && b.actor === 'p2' && !state.lines.length) room.$controls.find('.whatdo').prepend(cancel);
+    }
+    else room.request = null;
+    b.refresh?.();
+  }
+
+  async function withPanel(b) {
+    if (b.panel) await call('spreadPanelClose', b.panel.handle).catch(() => {});
+    b.panel = b.sources = null;
+    try { await loadPanel(b, call); } catch (err) { log('no Stat Point panel:', err); }
+  }
+
+  function persist(b) {
+    store.set(STORE + b.n, b.game.id);
+    current(b.game).visited = Date.now();
+    return saveGame(b.game);
+  }
+
+  function describe(b) {
+    const line = current(b.game);
+    return { n:b.n, rooms:[roomId(b)], players:b.players, source:b.source, combined:b.inference?.combined || null,
+      turn:line.state.turn, active:line.id, actor:b.actor, lines:b.game.lines.map(l => ({ id:l.id, name:l.name, turn:l.state.turn, last:l.state.last })) };
+  }
+
+  function queue(b, fn) {
+    const job = (b.queue || Promise.resolve()).then(fn);
+    b.queue = job.catch(() => {});
+    return job;
+  }
+
+  async function restore(b, opened) {
+    const line = current(b.game), state = line.state;
+    const base = b.game.bases[state.generation];
+    if (!opened) {
+      if (state.position) opened = await call('open', state.position);
+      else opened = await call('branch', state.log || base.origin, state.turn, { source: state.original ? base.inference?.source : null });
+    }
+    const live = await call('workspaceView', opened.key);
+    if (b.key && b.key !== opened.key) await call('close', b.key);
+    Object.assign(b, base, { key:opened.key, formatid:opened.formatid, players:opened.players, locks:state.locks,
+      start:state.original ? state.turn : Math.min(state.turn,state.start), placeholders:opened.placeholders || base.placeholders });
+    state.position = live.inputLog;
+    if (!base.evidence) base.evidence = (await call('teamEditor', b.key, b.inference, null, b.teamEvidence)).evidence;
+    b.evidence = base.evidence;
+    b.teamEvidence ||= b.inference?.source?.sets.map(team => team.map(set => {
+      if (!set.boxes) return set;
+      const hidden = [...(set.boxes.standIns || []), ...(set.boxes.assumedMoves || [])].map(toId);
+      return { item:set.boxes.item === 'assumed' ? null : set.item, ability:set.boxes.ability === 'assumed' ? null : set.ability,
+        nature:null, moves:set.moves.filter(m => !hidden.includes(toId(m))) };
+    }));
+    if (!base.originalTeams && !live.ended) base.originalTeams = (await call('draftModel',b.key)).teams;
+    b.originalTeams = base.originalTeams;
+    await withPanel(b);
+    const id = roomId(b);
+    const lines = annotate(live.lines, b, 'p1');
+    let room = app.rooms[id];
+    if (room) {
+      room.request = room.choice = null;
+      room.battleEnded = false;
+      room.controlsShown = false;
+      room.battle.setQueue(lines);
+      room.battle.seekTurn(Infinity, true);
+      room.battleEnded = live.ended;
+      room.el.querySelector('.enc-tree')?.remove();
+      room.el.querySelector('.enc-team-toolbar')?.remove();
+    } else {
+      deliver(id, ['|init|battle', '|title|' + b.players.join(' vs. '), ...lines], { init:true });
+      room = app.rooms[id];
+      controls(room,b);
+    }
+    b.pending = false;
+    b.refresh = null;
+    if (!b.camera && b.inference?.source?.known?.[1]) room.battle.setViewpoint('p2');
+    promptActor(b,live);
+    teamEditor.attach(b,room);
+    mountTree(room,b,(...args) => queue(b,()=>action(b,...args)).catch(report));
+    app.focusRoom(id);
+    await syncRng(b);
+    await persist(b);
+    return describe(b);
+  }
+
+  async function syncRng(b) {
+    const result = await call('rngCommand', b.key, 'state', [roomId(b)]);
+    for (const line of result.global) app.receive(line);
+  }
+
+  async function action(b, command, id, turn) {
+    if (document.querySelector('.enc-team-dialog[open]')) return;
+    if (command === 'reload') return openReplay({ id:b.game.replay },current(b.game).state.turn,b);
+    const game = b.game, line = current(game), index = game.lines.indexOf(line);
+    if (command === 'copy') addLine(game, line.state.turn, line);
+    else if (command === 'jump') {
+      const next = game.lines.find(l => l.id === id);
+      if (!next) return;
+      game.active = id;
+      if (turn != null) {
+        const s = next.state;
+        const ended = turn === 'end';
+        next.state = { ...s, turn:ended ? s.last : turn, ended, position:ended || (turn === s.last && !s.finished) ? s.log : null };
+      }
+    } else if (command === 'delete' && game.lines.length > 1) {
+      game.deleted = game.lines.splice(index,1)[0];
+      game.active = game.lines[Math.max(0,index-1)].id;
+    } else if (command === 'restore' && game.deleted) {
+      game.lines.push(game.deleted);
+      game.active = game.deleted.id;
+      delete game.deleted;
+    } else if (command === 'undo' || command === 'redo') {
+      if (!travel(line,command)) return;
+    } else {
+      if (command === 'rename') line.name = id.trim().slice(0,32) || line.name;
+      else if (command === 'up' || command === 'down') {
+        game.lines.splice(index,1);
+        game.lines.splice(index + (command === 'up' ? -1 : 1),0,line);
+      }
+      b.refresh();
+      return persist(b);
+    }
+    return restore(b);
+  }
+
+  window.addEventListener('keydown', event => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.target.closest('input,textarea,select,[contenteditable]') ||
+        document.querySelector('dialog[open],.ps-popup')) return;
+    const room = app.curRoom;
+    const match = room && FAKE_ROOM.exec(room.id);
+    const b = match && branches.get(+match[1]);
+    const key = event.key.toLowerCase();
+    if (!b || b.pending || !['z','y'].includes(key) || room.choice?.choices?.length && !room.choice.waiting) return;
+    event.preventDefault();
+    queue(b,()=>action(b,key === 'y' || event.shiftKey ? 'redo' : 'undo')).catch(report);
+  },true);
+
+  async function enter(game, turn, resume = false, existing = null) {
+    await worker();
+    const b = existing || [...branches.values()].find(other => other.game.id === game.id) || { n:allocate() };
+    b.game = game;
+    b.engine = engine;
+    if (!resume) {
+      const match = game.lines.filter(l => l.entry === turn && l.state.generation === game.latest)
+        .sort((a,c) => c.visited - a.visited)[0];
+      if (!match) addLine(game,turn);
+      else {
+        game.active = match.id;
+        const s = match.state;
+        const at = Math.min(s.last,turn);
+        match.state = { ...s, turn:at, ended:false, position:at === s.last && !s.finished ? s.log : null };
+      }
+    }
+    branches.set(b.n,b);
+    try { return await restore(b); }
+    catch (err) { if (!b.key) branches.delete(b.n); throw err; }
+  }
+
+  async function openBranch({ inputLog, turn, source = '', inference = null, evidence = null, teamEvidence = null,
+    gameId = crypto.randomUUID(), last, replay, previous, resume = false }) {
+    if (!window.app || !app.receive) throw new Error('Showdown is still loading');
+    await worker();
+    if (!last) last = (await call('resim',String(inputLog))).turns;
+    const game = previous ? structuredClone(previous.game) : { id:gameId, bases:[], lines:[], serial:0, replay };
+    game.latest = game.bases.length;
+    game.bases.push({ origin:String(inputLog), source, inference, teamEvidence, evidence, last:last || Number(turn), engine });
+    return enter(game,Number(turn),resume && game.lines.length,previous);
+  }
+
+  const restoring = new Map();
   async function ensure(n) {
     if (branches.has(n)) return branches.get(n);
-    const saved = store.get(STORE + n);
-    if (!saved) return null;
-    const opened = await call('open', saved.inputLog);
-    const b = {
-      n, key: opened.key, formatid: saved.formatid, players: saved.players, source: saved.source,
-      start: saved.start, origin: saved.origin, placeholders: saved.placeholders, inference: saved.inference || null, evidence: saved.evidence || null, closed: new Set(SIDES),
-    };
-    branches.set(n, b);
-    await withPanel(b);
-    b.opened = opened;
-    log('rebuilt branch', n, 'at turn', opened.turn);
-    return b;
-  }
-
-  async function dispose(b) {
-    branches.delete(b.n);
-    store.remove(STORE + b.n);
-    if (b.panel) await call('spreadPanelClose', b.panel.handle).catch(() => {});
-    await call('close', b.key).catch(() => {});
+    if (restoring.has(n)) return restoring.get(n);
+    const id = store.get(STORE + n);
+    if (typeof id !== 'string') return null;
+    const job = (async () => {
+      const game = await readGame(id);
+      if (!game) return null;
+      await enter(game,null,true,{n});
+      return branches.get(n);
+    })();
+    restoring.set(n,job);
+    try { return await job; } finally { restoring.delete(n); }
   }
 
   const teamEditor = installTeamEditor({
     call, analyst,
-    apply: async (b, token, result, focusSide) => {
-      const verified = await call('applyDraft', b.key, token, result);
-      const opened = await registerBranch(verified, {
-        source: b.source, inference: b.inference, evidence: b.evidence, origin: b.origin, start: b.start, focusSide,
-      });
-      banner(`Branch ${opened.n} opened at turn ${opened.turn}. Branch ${b.n} is still open.`, { done: true });
+    prepare: async b => {
+      const line = current(b.game);
+      if (line.state.ended) await action(b,'jump',line.id,line.state.last);
     },
+    apply: (b,token,result,locks,locksOnly) => queue(b,async () => {
+      const line = current(b.game);
+      const opened = await call('applyDraft',b.key,token,result);
+      const patch = locksOnly ? { locks } : { locks, start:Math.min(b.start,result.turn), original:false,
+        turn:result.turn, last:result.turn, log:result.inputLog, position:result.inputLog, finished:false, ended:false };
+      commit(line,patch);
+      if (locksOnly) {
+        b.locks = locks;
+        await call('close',opened.key);
+        await persist(b);
+      } else await restore(b,opened);
+    }),
   });
 
-  // ------------------------------------------------------ the swallower
-
   async function addressed(b, side, text) {
-    const roomid = roomId(b, side);
-    const [cmd, ...rest] = text.startsWith('/') ? text.slice(1).split(' ') : [null];
-    const arg = rest.join(' ');
-    let result = null;
-    switch (cmd) {
-      case 'choose':
-        result = await call('choose', b.key, side, arg);
-        break;
-      case 'undo':
-        result = await call('undo', b.key, side, arg);
-        break;
-      case 'forfeit':
-        result = await call('forfeit', b.key, side);
-        break;
-      case 'leave':
-      case 'part':
-        deliver(roomid, ['|deinit|']);
-        return closed(b, side);
-      case 'rng': {
-        // The RNG panel (`scripts/client/rng-panel.js`), or a typed `/rng`. The
-        // server keeps one room for both players, so its state push reaches both;
-        // here each side is its own room, and each gets the push addressed to it.
-        const other = side === 'p1' ? 'p2' : 'p1';
-        const r = await call('rngCommand', b.key, arg, [roomid, roomId(b, other)]);
-        deliver(roomid, r.room);
-        for (const line of r.global) {
-          app.receive(line);
-          const push = /^\|queryresponse\|rng\|([\s\S]*)$/.exec(line);
-          if (push && !b.closed.has(other)) {
-            app.receive(`|queryresponse|rng|${JSON.stringify({ ...JSON.parse(push[1]), roomid: roomId(b, other) })}`);
-          }
-        }
-        persist(b, r);
-        return;
-      }
-      case 'timer':
-        return notice(roomid, 'there is no battle timer in an analysis room - take as long as you like.');
-      case 'savereplay':
-        return notice(roomid, 'replays of a branch are not uploaded. Its input log is kept with the branch.');
-      case null:
-        return deliver(roomid, [`|c| ${app.user.get('name')}|${text}`]);
-      case 'me':
-        return deliver(roomid, [`|c| ${app.user.get('name')}|${text}`]);
-      default:
-        return notice(roomid, `/${cmd} goes nowhere here - this room has no server behind it.`);
+    const id = roomId(b);
+    const [cmd,...args] = text.startsWith('/') ? text.slice(1).split(' ') : [null];
+    const arg = args.join(' ');
+    if (cmd === 'leave' || cmd === 'part') {
+      deliver(id,['|deinit|']);
+      return closed(b);
     }
-    deliverFrames(b, result.frames);
-    persist(b, result);
+    if (cmd === 'rng') {
+      const result = await call('rngCommand',b.key,arg,[id]);
+      deliver(id,result.room);
+      for (const line of result.global) app.receive(line);
+      const line = current(b.game);
+      if (result.inputLog !== line.state.position) {
+        if (b.pending) return;
+        line.state = { ...line.state, position:result.inputLog };
+        await persist(b);
+      }
+      return;
+    }
+    if (cmd === null || cmd === 'me') return deliver(id,['|c| ' + app.user.get('name') + '|' + text]);
+    if (!['choose','undo','forfeit'].includes(cmd)) return;
+    const actor = cmd === 'undo' ? b.lastActor : b.actor;
+    if (!actor) return;
+    const result = await call('workspacePlay', b.key,cmd,actor,arg);
+    if (result.errors.length) {
+      deliver(id,result.errors);
+      return;
+    }
+    b.pending = !result.ended && result.turn === current(b.game).state.turn && cmd !== 'undo';
+    b.lastActor = actor;
+    deliver(id,result.lines);
+    promptActor(b,result);
+    const line = current(b.game);
+    if (result.turn !== line.state.turn || result.ended) {
+      commit(line,{ start:b.start, original:false, turn:result.turn, last:result.turn, log:result.inputLog,
+        position:result.inputLog, finished:result.ended, ended:result.ended });
+      await syncRng(b);
+      await persist(b);
+    }
   }
 
-  async function closed(b, side) {
-    b.closed.add(side);
-    if (SIDES.every(s => b.closed.has(s))) await dispose(b);
+  async function closed(b) {
+    branches.delete(b.n);
+    store.remove(STORE + b.n);
+    if (b.panel) await call('spreadPanelClose', b.panel.handle).catch(() => {});
+    await call('close', b.key).catch(() => {});
   }
 
   async function handle(text, room, match) {
@@ -335,7 +464,7 @@ import { installTeamEditor } from './team-editor.js';
     if (addressedHere) {
       const b = await ensure(n);
       if (!b) return deliver(match[0], ['|noinit|nonexistent|This Encoreable branch is gone - it lived in a tab that was closed.']);
-      return addressed(b, side, raw);
+      return queue(b,() => addressed(b, side, raw));
     }
 
     // Global commands that name a fake room.
@@ -351,8 +480,7 @@ import { installTeamEditor } from './team-editor.js';
         deliver(match[0], ['|noinit|nonexistent|This Encoreable branch is gone - it lived in a tab that was closed.'], { init: true });
         return;
       }
-      show(b, b.opened || await call('view', b.key), side);
-      delete b.opened;
+      if (app.rooms[roomId(b)]) app.focusRoom(roomId(b));
       return;
     }
     // `/cmd fullformat <room>` (Rematch) and anything else: never answered, never sent.
@@ -413,7 +541,8 @@ import { installTeamEditor } from './team-editor.js';
   });
 
   /** A team from this browser's teambuilder that is one side of the replay, Stat Points and all. */
-  function ownTeam(log) {
+  function ownTeams(log,date) {
+    const matches = [];
     const teams = (window.Storage && Array.isArray(Storage.teams)) ? Storage.teams : [];
     const sides = previewSpecies(log);
     for (const side of ['p1', 'p2']) {
@@ -423,10 +552,15 @@ import { installTeamEditor } from './team-editor.js';
         if (!t || !t.team || !/champions/.test(t.format || '')) continue;
         const have = packedSpecies(t.team);
         const fits = want.every(w => have.some(h => h === w || h.startsWith(w) || w.startsWith(h)));
-        if (fits && have.length === want.length) return { side, packed: t.team, name: t.name };
+        if (!fits || have.length !== want.length) continue;
+        const stamp = t.lastModified ?? t.updatedAt ?? t.timestamp;
+        const ms = Number(stamp) ? Number(stamp) * (Number(stamp) < 1e12 ? 1000 : 1) : Date.parse(stamp);
+        if (!matches.some(m => m.side === side && m.packed === t.team)) {
+          matches.push({ side, packed:t.team, prior:ms <= date ? ms : 0 });
+        }
       }
     }
-    return null;
+    return matches.sort((a,b) => b.prior - a.prior);
   }
 
   const replies = new Map();
@@ -488,45 +622,47 @@ import { installTeamEditor } from './team-editor.js';
    * Fetches a replay, rebuilds it into a recording in the Worker, keeps it, and
    * branches it, its Stat Points combined with the other games of its set.
    */
-  async function openReplay({ id }, turn) {
-    banner(`fetching replay ${id}...`);
-    const res = await fetch(`https://replay.pokemonshowdown.com/${encodeURIComponent(id)}.json`);
-    if (!res.ok) throw new Error(`replay ${id} is not on the replay server (HTTP ${res.status})`);
-    const replay = await res.json();
-    const mine = ownTeam(replay.log);
-    const teams = [null, null];
-    if (mine) teams[mine.side === 'p1' ? 0 : 1] = { packed: mine.packed };
-    const infer = mine ? (mine.side === 'p1' ? 'p2' : 'p1') : 'both';
-    const started = Date.now();
-    let phase = 'Reading teams and choices';
-    const progress = () => banner(`Rebuilding turn ${turn} · ${phase} · ${Math.floor((Date.now() - started) / 1000)}s`);
-    progress();
-    const timer = setInterval(progress, 1000);
-    let built;
-    try {
-      built = await call('reconstructReplay', {
-        source: { name: id, log: replay.log, replay: id }, teams, infer, threads: Math.min(4, navigator.hardwareConcurrency || 2),
-      }, line => {
-        const round = /^round (\d+).*?: (the whole log reproduces|reproduces through turn \d+)/.exec(line);
-        if (round) phase = `Pass ${round[1]} · ${round[2]}`;
-        else if (line.startsWith('closed')) phase = 'Checking hidden equipment';
-        else if (line.includes('evidence')) phase = 'Checking Stat Points';
-        progress();
-      });
-    } finally { clearInterval(timer); }
-    banner('Saving the replay and opening both sides…');
-    const rec = built.recording;
-    const name = `reconstructed-${id}`;
-    await saveRecording(name, rec, `replay.pokemonshowdown.com/${id}`).catch(err => log('could not save', err));
-    const reach = rec.complete ? rec.turns : rec.verifiedThroughTurn;
-    if (turn > reach) {
-      throw new Error(`${id} was rebuilt only through turn ${reach} of ${rec.turns}, so it cannot be branched at turn ${turn}. ` +
-        `It is saved as "${name}"; open it at turn ${reach} or earlier from the Encoreable recordings page.`);
+  async function openReplay({ id, resume = false }, turn, previous = null) {
+    const gameId = 'reconstructed-' + id;
+    if (!previous) {
+      const game = await readGame(gameId);
+      if (game) return enter(game, Math.min(turn,game.bases[game.latest].last), resume);
     }
-    const set = await withSet(name, rec);
-    const opened = await openBranch({ inputLog: rec.inputLog.join('\n'), turn, source: `replay ${id}`, inference: set.inference, teamEvidence: rec.teamEvidence });
-    banner([`${id}: rebuilt (${rec.complete ? 'matches the replay line for line' : `verified through turn ${reach}`}) and branched at turn ${opened.turn}.`,
-      ...set.said].join(' '), { done: true });
+    banner('Loading…');
+    const res = await fetch('https://replay.pokemonshowdown.com/' + encodeURIComponent(id) + '.json');
+    if (!res.ok) throw new Error('Replay unavailable (' + res.status + ')');
+    const replay = await res.json();
+    const date = Number(/^\|t:\|(\d+)/m.exec(replay.log)?.[1] || replay.uploadtime) * 1000;
+    const matches = ownTeams(replay.log,date);
+    let built;
+    for (const mine of [...matches,null]) {
+      const teams = [null,null];
+      if (mine) teams[mine.side === 'p1' ? 0 : 1] = { packed:mine.packed };
+      try {
+        built = await call('reconstructReplay', {
+          source:{name:id, log:replay.log, replay:id}, teams, infer:mine ? (mine.side === 'p1' ? 'p2' : 'p1') : 'both',
+          threads:Math.min(4,navigator.hardwareConcurrency || 2),
+        }, line => {
+          const round = /^round (\d+).*?: (the whole log reproduces|reproduces through turn \d+)/.exec(line);
+          if (round) banner('Pass ' + round[1] + (round[2].match(/\d+$/) ? ' · Turn ' + round[2].match(/\d+$/)[0] : ''));
+          else if (line.startsWith('closed')) banner('Checking equipment…');
+          else if (line.includes('evidence')) banner('Checking stats…');
+        });
+        if (built.ok || !mine) break;
+      } catch (error) {
+        if (!mine) throw error;
+        log('team did not reproduce replay',error);
+      }
+    }
+    const rec = built.recording;
+    if (!built.selfConsistent) throw new Error('The reconstructed battle did not replay consistently.');
+    const reach = rec.complete ? rec.turns : rec.verifiedThroughTurn;
+    if (!reach) throw new Error('No verified turn.');
+    const set = await withSet(gameId,rec);
+    const opened = await openBranch({ gameId, previous, replay:id, last:reach, inputLog:rec.inputLog.join('\n'),
+      turn:Math.min(turn,reach), source:'replay ' + id, inference:set.inference, teamEvidence:rec.teamEvidence });
+    await saveRecording(gameId,rec,'replay.pokemonshowdown.com/' + id).catch(err => log('could not save',err));
+    banner(rec.complete ? null : 'Verified through turn ' + reach + ' of ' + rec.turns);
     return opened;
   }
 
@@ -542,13 +678,16 @@ import { installTeamEditor } from './team-editor.js';
     await clientUp();
     if (request.error) throw new Error(request.error);
     if (request.recording) {
-      banner(`opening ${request.recording.name} at turn ${request.turn}...`);
+      const gameId = recordingId(request.recording.name);
+      const game = await readGame(gameId);
+      if (game) return enter(game,Number(request.turn),request.resume);
       const data = JSON.parse(request.recording.text);
       const inputLog = Array.isArray(data.inputLog) ? data.inputLog.join('\n') : String(data.inputLog);
       const set = await withSet(request.recording.name, data);
-      const opened = await openBranch({ inputLog, turn: request.turn, source: request.recording.name, inference: set.inference, teamEvidence: data.teamEvidence });
-      banner([`${request.recording.name} branched at turn ${opened.turn}.`, ...set.said].join(' '), { done: true });
-      return opened;
+      const last = data.complete === false ? data.verifiedThroughTurn : data.turns;
+      if (data.complete === false && !last) throw new Error('No verified turn.');
+      return openBranch({ gameId, inputLog, last, turn:Math.min(request.turn,last || request.turn), source:request.recording.name,
+        replay:request.recording.replay, inference:set.inference, teamEvidence:data.teamEvidence });
     }
     if (request.replay) return openReplay(request.replay, request.turn);
     return null;
@@ -608,14 +747,12 @@ import { installTeamEditor } from './team-editor.js';
       return teamEditor.open(b);
     },
     openReplay: (id, turn) => openReplay({ id }, Number(turn) || 1),
-    branches: () => [...branches.values()].map(b => ({
-      n: b.n, players: b.players, source: b.source, rooms: SIDES.map(s => roomId(b, s)), combined: b.inference?.combined || null,
-    })),
+    branches: () => [...branches.values()].filter(b => b.key).map(describe),
     exportLog: n => call('exportLog', branches.get(Number(n))?.key),
     rng: (n, target) => {
       const b = branches.get(Number(n));
       if (!b) throw new Error(`no branch ${n}`);
-      return call('rngCommand', b.key, target, SIDES.map(s => roomId(b, s)));
+      return call('rngCommand', b.key, target, [roomId(b)]);
     },
     call,
   };

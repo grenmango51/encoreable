@@ -93,7 +93,7 @@ export async function run({ root, dist, headful, verbose }) {
     await declineConsent(page);
 
     const opened = await page.evaluate(`encoreable.openBranch({ inputLog: ${JSON.stringify(original)}, turn: ${TURN}, source: 'rng check' })`);
-    const [p1, p2] = opened.rooms;
+    const [p1] = opened.rooms;
     await page.evaluate(`app.focusRoom(${JSON.stringify(p1)})`);
     await page.waitFor(`app.rooms[${JSON.stringify(p1)}].battle.atQueueEnd && document.querySelector('#room-${p1} button[name=chooseMove]')`, 20000);
     const scope = `#room-${p1}`;
@@ -121,10 +121,12 @@ export async function run({ root, dist, headful, verbose }) {
     console.log(`  ${armed} of ${rows} rows armed through the panel; the engine holds ${before.rules.length} rule(s); the controls badge says "${badge.trim()}"`);
 
     // Play the turn: each side's first move at its first target.
-    for (const room of [p1, p2]) {
+    for (const side of ['p1','p2']) {
+      const room = p1;
       await page.evaluate(`app.focusRoom(${JSON.stringify(room)})`);
       await sleep(400);
       for (let k = 0; k < 6; k++) {
+        if (await page.evaluate('encoreable.branches()[0].actor') !== side) break;
         const sel = `#room-${room} .battle-controls`;
         await stepOff(page);
         const hit = await click(page, `${sel} button[name=chooseMoveTarget]:not([disabled])`)
@@ -157,7 +159,7 @@ export async function run({ root, dist, headful, verbose }) {
     const pageRules = after.rules.map(fired);
     const nodeRules = node.rules.map(fired);
     const same = JSON.stringify(pageRules) === JSON.stringify(nodeRules) && after.forced === node.forced && after.draws === node.draws;
-    const firedCount = after.rules.filter(r => r.forced > 0).length;
+    const firedCount = after.forced - before.forced;
     console.log(`  turn ${played.turn}: ${firedCount} of ${after.rules.length} rules forced a draw, ${after.forced} draws forced of ${after.draws}`);
     console.log(`  Node, same input log: ${node.rules.filter(r => r.forced > 0).length} rules forced, ${node.forced} of ${node.draws} draws - ${same ? 'identical rule by rule' : 'DIFFERENT'}`);
     if (!same) {
@@ -176,7 +178,7 @@ export async function run({ root, dist, headful, verbose }) {
     const vanilla = await page.evaluate(`window.__rngPanelRooms('battle-gen9championsvgc2026regmb-2689618002') === false && window.__rngPanelRooms(${JSON.stringify(p1)}) === true`);
     console.log(`  panel serves fake rooms only: ${vanilla ? 'yes' : 'NO'}`);
 
-    ok = rows > 0 && armed === rows && before.rules.length === rows && rolls.every(Boolean) && same && firedCount > 0 && verdict.ok && vanilla;
+    ok = rows > 0 && armed === rows && before.rules.length === rows && rolls.every(Boolean) && same && firedCount > 0 && (!after.rules.length || played.turn === TURN) && verdict.ok && vanilla;
     page.close();
   } finally {
     await chrome.close();

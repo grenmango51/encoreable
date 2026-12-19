@@ -81,7 +81,7 @@ export async function run({ root, dist, headful }) {
     const slider = stat => '.enc-team-dialog [name=evslider-' + stat + ']';
     check(await set(slider('atk'), 10) === '0', 'a full budget refuses increases');
     await set(slider('hp'), 23);
-    check(await set(slider('atk'), 10) === '1' && await page.evaluate(`document.querySelector('.enc-head b').textContent === '0 SP left'`), 'reducing first frees only the released points');
+    check(await set(slider('atk'), 10) === '1' && await page.evaluate(`document.querySelector('.totalev').textContent === '0'`), 'reducing first frees only the released points');
     await action('reset');
     await action('io');
     const text = await page.waitFor(`document.querySelector('.enc-io textarea').value`);
@@ -98,14 +98,23 @@ export async function run({ root, dist, headful }) {
     await page.waitFor(`!document.querySelector('[data-action=apply]').disabled`, 30000);
     check(await page.evaluate(`document.querySelector('.enc-review').textContent.includes('Spirit Break → Play Rough')`), 'the proposed turn and changes can be reviewed');
     await action('apply');
-    const edited = await page.waitFor(`(() => {const b=encoreable.branches().find(b=>b.n!==${source.n});return !document.querySelector('.enc-team-dialog')&&b})()`, 30000);
+    const edited = await page.waitFor(`(() => {const b=encoreable.branches().find(b=>b.n===${source.n});return !document.querySelector('.enc-team-dialog')&&b})()`, 30000);
     const played = await page.evaluate(`encoreable.exportLog(${edited.n})`);
     // Read what the native room received, rather than assuming a worker session id.
     const request = await page.waitFor(`(() => {const r=app.rooms[${JSON.stringify(edited.rooms[0])}];return r?.request?.active&&r.request})()`, 10000);
     check(played.turn === 4 && request.active.some(slot => slot.moves?.some(m => m.id === 'playrough')),
-      'Apply and resume opens a new turn-4 branch whose native move buttons use the edited move');
+      'Apply updates the active turn-4 branch whose native move buttons use the edited move');
     check(played.inputLog.some(l => l.includes('32,1,18,,15,')), 'the branch input log contains the edited Stat Points');
-    check(JSON.stringify((await page.evaluate(`encoreable.exportLog(${source.n})`)).inputLog) === JSON.stringify(original.inputLog), 'successful edits also leave the original branch untouched');
+    const history = async key => {
+      await page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'${key}',ctrlKey:true,bubbles:true}))`);
+    };
+    check(edited.lines.length === 1, 'Apply did not clone a branch');
+    await history('z');
+    await page.waitFor(`encoreable.exportLog(${edited.n}).then(l=>l.inputLog.some(line=>line.includes('spiritbreak')))`);
+    check(JSON.stringify((await page.evaluate(`encoreable.exportLog(${source.n})`)).inputLog) === JSON.stringify(original.inputLog), 'undo restores the exact original');
+    await history('y');
+    await page.waitFor(`encoreable.exportLog(${edited.n}).then(l=>l.inputLog.some(line=>line.includes('playrough')))`);
+    check(JSON.stringify((await page.evaluate(`encoreable.exportLog(${source.n})`)).inputLog) === JSON.stringify(played.inputLog), 'redo restores the edited battle exactly');
     // A branch must replay from its own input log, with no hidden state patch.
     const stream = new BattleStream({ keepAlive: true });
     const drain = (async () => { for await (const chunk of stream) void chunk; })();

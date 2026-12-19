@@ -255,7 +255,7 @@ export async function run({ root, dist, headful, screenshotDir }) {
     const second = await openEditor(incomplete);
     await page.evaluate(`encoreable.editTeams(${second.n})`);
     await click(page, '.enc-team-dialog [data-id="p2:0"]');
-    assert(await page.evaluate(`document.querySelector('.enc-evidence').innerText.includes('incomplete') &&
+    assert(await page.evaluate(`document.querySelector('.enc-limited').innerText.includes('Verified through') &&
       document.querySelector('[name=evslider-hp]').max === '32' &&
       document.querySelector('[name=evslider-hp]').dataset.state !== 'excluded'`));
     await capture('incomplete');

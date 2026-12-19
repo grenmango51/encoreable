@@ -226,7 +226,6 @@ export function annotate(lines, b, side) {
       const t = Number(turn[1]);
       if (!placed) { out.push(summaryBlock(b, side)); placed = true; }
       if (t <= b.start) out.push(...said(t - 1));
-      if (t === b.start) out.push('|raw|<div class="sp-proof"><strong>Branch starts here</strong> · Later actions do not narrow the replay.</div>');
     }
     out.push(line);
   }

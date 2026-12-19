@@ -107,10 +107,16 @@ export async function run({ root, dist, headful }) {
       const b = encoreable.branches()[0];
       const before = (await encoreable.exportLog(b.n)).inputLog.length;
       // Both sides choose through the client's own send path, as its buttons do.
-      for (const id of o.rooms) {
+      for (const side of ['p1','p2']) {
+        const id = o.rooms[0];
         const room = app.rooms[id];
-        await new Promise(r => { const t = setInterval(() => { if (room.request) { clearInterval(t); r(); } }, 100); });
-        app.send('/choose default|' + room.request.rqid, id);
+        await new Promise(r => { const t = setInterval(() => { if (room.request?.side.id === side) { clearInterval(t); r(); } }, 100); });
+        const moves = room.request.active.map(slot => {
+          const index = slot.moves.findIndex(m => !m.disabled);
+          const target = slot.moves[index].target;
+          return 'move ' + (index + 1) + (['normal','adjacentFoe','any'].includes(target) ? ' +1' : '');
+        });
+        app.send('/choose ' + moves.join(', ') + '|' + room.request.rqid, id);
       }
       // A turn is played once both choices are committed to the input log;
       // a faint can leave the turn number where it was, waiting on a switch.
@@ -122,7 +128,7 @@ export async function run({ root, dist, headful }) {
       }
       return { from: o.turn, committed: log.inputLog.length - before, turn: log.turn, rooms: o.rooms.filter(r => !!app.rooms[r]).length };
     })()`);
-    loaded = !!chrome.extensionId && empty && played.rooms === 2 && played.from === 2 && played.committed >= 2 && localRequests.length === 0;
+    loaded = !!chrome.extensionId && empty && played.rooms === 1 && played.from === 2 && played.committed >= 2 && localRequests.length === 0;
     console.log(`  [${loaded ? 'PASS' : 'FAIL'}] loaded unpacked from ${copy} into a new profile as ${chrome.extensionId}: ` +
       `recordings page ${empty ? 'lists an empty store' : 'did NOT render'}; ${RECORDING} branched at turn ${played.from} ` +
       `in ${played.rooms} rooms, and turn ${played.from} was played (${played.committed} choices committed); ` +

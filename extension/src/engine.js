@@ -17,7 +17,7 @@ import { simRequire, SIM_ENTRY, RNG_COMMAND } from './cjs.js';
 import fs from './node/fs.js';
 import { usualSpreads } from '../../scripts/lib/inference/usage.mjs';
 import usage from '../../scripts/fixtures/usage-spreads.json' with { type: 'json' };
-import { truncateAtTurn, inputLogLines } from '../../scripts/lib/truncate.mjs';
+import { truncateAtTurn, inputLogLines, freshSeed } from '../../scripts/lib/truncate.mjs';
 import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
 import { reconstruct, unpackTeams } from '../../scripts/lib/reconstruct.mjs';
 import { combineGames, inferSpreads, inferenceRecord, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
@@ -230,6 +230,31 @@ export async function branch(inputLog, turn, { seed = true, source = null } = {}
   if (cut.errors.length) throw new Error(`the recording does not replay cleanly: ${cut.errors[0]}`);
   const result = await open(cut.inputLog);
   return { ...result, placeholders: projection.placeholders, from: { turn: cut.turn, seed: cut.seed, kept: cut.kept } };
+}
+
+// Keep both private requests, while the one visible battlefield receives
+// the simulator's full channel. A forced replacement can skip either player.
+function workspaceView(key, from = 0) {
+  const s = session(key);
+  return {
+    ...s.summary(),
+    actor: s.battle.ended ? null : SIDES.find(id => s.players[id].isWait === false),
+    requests: SIDES.map(id => s.request(id)),
+    lines: extractChannelMessages(s.log.slice(from).join('\n'), [-1])[-1],
+  };
+}
+
+async function workspacePlay(key, command, side, arg) {
+  const s = session(key);
+  const from = s.log.length, turn = s.battle.turn;
+  if (command === 'choose' && atDecision(s)) await s.write('>reseed ' + freshSeed());
+  const result = await ({ choose, undo, forfeit })[command](key, side, arg);
+  if (s.battle.turn !== turn && rng.snapshot(s.battle).rules.length) {
+    rng.clear(s.battle, 'all', '>rng clear all');
+  }
+  const state = workspaceView(key, from);
+  state.errors = result.frames[side].filter(line => line.startsWith('|error|'));
+  return state;
 }
 
 export async function choose(key, side, data) {
@@ -819,7 +844,7 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
 }
 
 export const methods = {
-  resim, open, branch, choose, undo, forfeit, view, exportLog, close, reconstructReplay, rngCommand,
+  workspaceView, workspacePlay, resim, open, branch, choose, undo, forfeit, view, exportLog, close, reconstructReplay, rngCommand,
   combineSet, spreadPanel, spreadMove, spreadPanelClose,
   teamEditor, editTeams, conditionReplay, draftModel, draftImport, draftExport, draftCheck, draftScan, draftSuggest, applyDraft,
 };
@@ -1178,11 +1203,11 @@ export async function draftSuggest(context, teams, id, locks, autocomplete = fal
   const { inference } = ctx;
   const source = inference?.source;
   const dex = Dex.forFormat(ctx.formatid);
-  const fits = (pid, evs) => legalSpread(evs) && (locks[pid] || []).every(k => slot(teams, pid).evs[k] === evs[k]);
+  const fits = (pid, evs) => legalSpread(evs) && (locks[pid] || []).every(k => !STAT_IDS.includes(k) || slot(teams, pid).evs[k] === (evs[k] || 0));
   const options = (pid, kn) => {
     const set = slot(teams, pid);
     return usualSpreads(usage.spreads, dex, set).filter(({ evs }) => fits(pid, evs) &&
-      (!kn || containsSpread(kn, evs, set.nature))).slice(0, 10).map(row => row.evs);
+      (!kn || containsSpread(kn, evs, set.nature))).sort((a,b) => Number(Object.values(b.evs).reduce((n,v) => n+v,0) === 66) - Number(Object.values(a.evs).reduce((n,v) => n+v,0) === 66)).slice(0, 10).map(row => row.evs);
   };
   const propose = async (changes, search) => {
     const next = structuredClone(teams);
