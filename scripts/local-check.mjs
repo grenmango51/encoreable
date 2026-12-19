@@ -17,7 +17,7 @@ import { combineGames, inferSpreads, inferenceRecord } from './lib/inference/inf
 import { applyJoints, applyStar, applyStarProofs, indexJoints, projectSharedAttacks, projectTeamConsistency } from './lib/inference/joints.mjs';
 import {
   BUDGET, FLAT, KEYED, KEYS, KEY_DEF, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, closestSpread, containsSpread, freshKnowledge, intersectKnowledge,
-  keyOf, newTie, packKnowledge, pinKnowledge, spreadsLeft, tieHas, tighten, unpackKnowledge,
+  STAT_IDS, keyOf, newTie, packKnowledge, pinKnowledge, restrictKnowledge, spreadReachable, spreadsLeft, tieHas, tighten, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
@@ -48,6 +48,34 @@ const { Dex: runtimeDex } = require(path.join(RUNTIME_DIR, 'dist', 'sim', 'dex.j
 const format = runtimeDex.formats.get('gen9championsvgc2026regmd');
 assert.ok(format.exists, 'Format gen9championsvgc2026regmd not found in the simulator.');
 const championsDex = runtimeDex.forFormat(format);
+
+// Compare the single scan of the slider priorities with six successive
+// restrictions, including holes in the domains and exact spending.
+function checkReach(kn, spread) {
+  const values = Object.fromEntries(STAT_IDS.map(s => [s, Array.from({ length: SPAN }, (_, i) => i)]));
+  const reach = spreadReachable(kn, values, spread);
+  for (const s of STAT_IDS) {
+    assert.deepEqual(reach[s], values[s].filter(v => containsSpread(kn, { ...spread, [s]: v })));
+  }
+}
+for (const spent of [false, true]) {
+  const kn = freshKnowledge({}, false, spent);
+  for (let k = 0; k < KEYS; k++) if (k % 7) kn.keys[k] = 0;
+  for (const stat of FLAT) for (let v = 0; v < SPAN; v++) if (v % 3 === 1) kn.dom[stat][v] = 0;
+  const stats = { hp: 80, atk: 90, def: 75, spa: 85, spd: 80, spe: 100 };
+  for (const order of [['spe', 'hp', 'def', 'atk', 'spd', 'spa'], ['spd', 'hp', 'atk', 'spe', 'def', 'spa']]) {
+    const expected = {};
+    let at = kn;
+    for (const stat of order) {
+      expected[stat] = aliveOf(valuesOfKnowledge(at).values[stat]).at(-1);
+      at = restrictKnowledge(at, stat, expected[stat]);
+    }
+    assert.deepEqual(typicalSpread(kn, stats, { plus: order[0], minus: 'spa' }), expected);
+    checkReach(kn, expected);
+  }
+  kn.keys.fill(0);
+  assert.equal(typicalSpread(kn, stats), null);
+}
 const { BATTLES, gradeBattleDate } = require('./fixtures/benchmark.js');
 const itemGains = require('./fixtures/item-gains.js');
 const falseFixtures = require('./fixtures/false.js');
@@ -609,6 +637,7 @@ function checkKeyedPairTies() {
   const partners = spreads(partnerKeys);
   const real = all.filter(a => partners.some(b => meets(a, b)));
   applyJoints(new Map([['p1:0', focal], ['p2:0', partner]]), indexJoints(joints), orders);
+  checkReach(focal, evs(real[0]));
   tighten(focal);
   assert.deepEqual(Object.keys(focal.ties[KEYED] || {}), ['atk|spe']);
   const unkeyed = { ...focal, ties: { ...focal.ties, [KEYED]: undefined } };

@@ -13,12 +13,55 @@
 
 import './node/globals.js';
 import { isMainThread } from './node/worker_threads.js';
-import { methods } from './engine.js';
+import { methods, rebuildEdit } from './engine.js';
+
+// A pin or a dice search can take seconds of synchronous simulator work.
+// Keep one separate worker per board, serialize its inference calls (the
+// simulator has module-level instrumentation), and release it when idle.
+const ANALYSIS = 'encoreable-analysis';
+let analysis;
+let idle;
+let tail = Promise.resolve();
+function analyse(method, args) {
+  const request = tail.then(() => new Promise((resolve, reject) => {
+    clearTimeout(idle);
+    analysis ||= new Worker(self.location.href, { name: ANALYSIS });
+    const worker = analysis;
+    const finish = () => {
+      worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      idle = setTimeout(() => {
+        worker.terminate();
+        analysis = null;
+      }, 60000);
+    };
+    worker.onmessage = ({ data }) => {
+      if (data.push) return;
+      finish();
+      if (data.error) reject(new Error(data.error));
+      else resolve(data.result);
+    };
+    worker.onerror = worker.onmessageerror = event => {
+      event.preventDefault();
+      worker.terminate();
+      analysis = null;
+      reject(new Error(event.message || 'The analysis worker failed.'));
+    };
+    worker.postMessage({ id: 1, method, args });
+  }));
+  tail = request.catch(() => {});
+  return request;
+}
 
 if (isMainThread) {
+  const api = self.name === ANALYSIS ? { conditionReplay: methods.conditionReplay, rebuildEdit } : {
+    ...methods,
+    conditionReplay: (...args) => analyse('conditionReplay', args),
+    editTeams: (key, teams, token, options) => methods.editTeams(key, teams, token, options,
+      search => analyse('rebuildEdit', [search])),
+  };
   self.onmessage = async (event) => {
     const { id, method, args = [] } = event.data || {};
-    const fn = methods[method];
+    const fn = Object.hasOwn(api, method) && api[method];
     if (!fn) {
       self.postMessage({ id, error: `unknown method "${method}"` });
       return;

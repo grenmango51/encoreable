@@ -1591,11 +1591,36 @@ export function containsSpread(kn, evs, nature = null) {
   }
   const e = fullEvs(evs);
   if (!legalSpread(e, kn.spent)) return false;
+  return allowedAt(kn, e, pairsOf(kn.ties), keyedOf(kn.ties));
+}
+
+function allowedAt(kn, e, pairs, keyed) {
   const k = keyOf(e.hp, e.def, e.spd);
   return kn.keys[k] === 1
     && FLAT.every(x => kn.dom[x][e[x]] === 1 && (!kn.ties?.[x] || tieHas(kn.ties[x], k, e[x])))
-    && pairsAllow(pairsOf(kn.ties), e)
-    && keyedAllow(keyedOf(kn.ties), k, e);
+    && pairsAllow(pairs, e)
+    && keyedAllow(keyed, k, e);
+}
+
+/** Like containsSpread for every slider stop, decoding the same ties just once. */
+export function spreadReachable(kn, values, spread) {
+  const e = fullEvs(spread);
+  const sum = STAT_IDS.reduce((n, stat) => n + e[stat], 0);
+  const tests = [...(kn.natures?.values() || [kn])].map(sub => ({
+    sub, pairs: pairsOf(sub.ties), keyed: keyedOf(sub.ties),
+  }));
+  const reach = {};
+  for (const stat of STAT_IDS) {
+    const prev = e[stat];
+    const room = BUDGET - sum + prev;
+    reach[stat] = values[stat].filter(v => {
+      if (v > room) return false;
+      e[stat] = v;
+      return tests.some(({ sub, pairs, keyed }) => (!sub.spent || v === room) && allowedAt(sub, e, pairs, keyed));
+    });
+    e[stat] = prev;
+  }
+  return reach;
 }
 
 /** A copy of `kn` with `stat` held at `value`, and the budget and ties pushed through. */
@@ -1646,22 +1671,53 @@ const OFFENSIVE = ['atk', 'spa', 'spe'];
  * stronger attacking stat. The other stats then take the most they can,
  * highest base stat first and the nature's lowered stat last.
  */
-export function typicalSpread(kn, baseStats, nature = {}) {
+export function typicalSpread(kn, baseStats, nature = {}, values = valuesOfKnowledge(kn).values) {
   const stronger = baseStats.atk >= baseStats.spa ? 'atk' : 'spa';
   const weaker = baseStats.def <= baseStats.spd ? 'def' : 'spd';
   const first = nature.plus || stronger;
   const order = [first, 'hp', OFFENSIVE.includes(first) ? weaker : stronger];
   const rest = STAT_IDS.filter(s => !order.includes(s))
     .sort((a, b) => (a === nature.minus) - (b === nature.minus) || baseStats[b] - baseStats[a]);
-  let at = kn;
-  const out = {};
-  for (const stat of [...order, ...rest]) {
-    const alive = aliveOf(valuesOfKnowledge(at).values[stat]);
-    if (!alive.length) return null;
-    out[stat] = alive[alive.length - 1];
-    at = restrictKnowledge(at, stat, out[stat]);
+  // The first stat's maximum is already known. HP comes second, so
+  // once one HP has a completion we never need a lower one. Compare the
+  // remaining priorities as base-SPAN digits (six digits fit exactly).
+  const priority = [...order, ...rest];
+  const weight = Object.fromEntries(priority.map((s, i) => [s, SPAN ** (priority.length - i - 1)]));
+  const top = values[first].lastIndexOf(1);
+  if (top < 0) return null;
+  let best = -1;
+  for (const sub of kn.natures?.values() || [kn]) {
+    const { dom, ties } = sub;
+    const rows = pairRows(pairsOf(ties));
+    const keyed = keyedOf(ties);
+    const words = FLAT.map(s => maskWords(dom[s]));
+    const free = FLAT.map(s => aliveOf(dom[s]));
+    if (FLAT.includes(first) && !dom[first][top]) continue;
+    const fixed = [top];
+    const memo = new Map();
+    for (let k = KEYS - 1; k >= 0; k--) {
+      if (best >= 0 && KEY_HP[k] < Math.floor(best / weight.hp) % SPAN) break;
+      if (!sub.keys[k] || KEY_SUM[k] > BUDGET || (first === 'def' && KEY_DEF[k] !== top)
+          || (first === 'spd' && KEY_SPD[k] !== top)) continue;
+      if (ties?.[first] && FLAT.includes(first) && !tieHas(ties[first], k, top)) continue;
+      const sig = sigFor(k, ties, words) + keyedSig(keyed, k);
+      let scores = memo.get(sig);
+      if (!scores) {
+        const { lists } = listsFor(k, dom, ties, words);
+        const vals = FLAT.map((s, j) => s === first ? fixed : lists[s] || free[j]);
+        scores = new Int32Array(BUDGET + 1).fill(-1);
+        eachTriple(vals, keyedRows(rows, keyed, k), (a, b, c) => {
+          const sum = a + b + c;
+          if (sum <= BUDGET) scores[sum] = Math.max(scores[sum], a * weight.atk + b * weight.spa + c * weight.spe);
+        });
+        if (!sub.spent) for (let i = 1; i <= BUDGET; i++) scores[i] = Math.max(scores[i], scores[i - 1]);
+        memo.set(sig, scores);
+      }
+      const flat = scores[BUDGET - KEY_SUM[k]];
+      if (flat >= 0) best = Math.max(best, flat + KEY_HP[k] * weight.hp + KEY_DEF[k] * weight.def + KEY_SPD[k] * weight.spd);
+    }
   }
-  return out;
+  return best < 0 ? null : Object.fromEntries(priority.map(s => [s, Math.floor(best / weight[s]) % SPAN]));
 }
 
 // ------------------------------------------------------------ in a recording
