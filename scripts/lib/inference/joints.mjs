@@ -2737,24 +2737,61 @@ function maskIntersects(a, b) {
   return false;
 }
 function maskAndInto(dst, src) {
-  let changed = false;
-  let any = false;
+  let changed = 0;
+  let any = 0;
   for (let i = 0; i < dst.length; i++) {
     const prev = dst[i];
-    const next = (prev & src[i]) >>> 0;
-    if (next !== prev) { dst[i] = next; changed = true; }
-    if (next) any = true;
+    const next = prev & src[i];
+    changed |= prev ^ next;
+    any |= next;
+    dst[i] = next;
   }
   return any ? (changed ? 1 : 0) : -1;
 }
 function maskOrInto(dst, src) {
-  let changed = false;
+  let changed = 0;
   for (let i = 0; i < dst.length; i++) {
     const prev = dst[i];
-    const next = (prev | src[i]) >>> 0;
-    if (next !== prev) { dst[i] = next; changed = true; }
+    const next = prev | src[i];
+    changed |= prev ^ next;
+    dst[i] = next;
   }
-  return changed;
+  return changed !== 0;
+}
+
+// Each query pins a different member of the team, but often asks
+// exactly the same question of a neighbour. Project the live words
+// through one immutable relation. The hash selects a slot only. Check
+// every word before reuse, and charge the same work either way.
+function maskProjection(from, to) {
+  const width = (from[0]?.length || 0) + (to[0]?.length || 0);
+  const slots = width * from.length >= 128 ? new Array(16) : null;
+  const verify = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
+  return (live, out) => {
+    let slot = 0;
+    let entry;
+    let hit = false;
+    if (slots) {
+      for (let i = 0; i < live.length; i++) slot = Math.imul(slot ^ live[i], 16777619);
+      slot = (slot ^ (slot >>> 16) ^ (slot >>> 8) ^ (slot >>> 24)) & 15;
+      entry = slots[slot];
+      if (entry) {
+        hit = true;
+        for (let i = 0; i < live.length; i++) if (entry.live[i] !== live[i]) { hit = false; break; }
+        if (hit && !verify) { out.set(entry.out); return; }
+      }
+    }
+    out.fill(0);
+    for (let i = 0; i < from.length; i++) {
+      if (maskIntersects(live, from[i])) maskOrInto(out, to[i]);
+    }
+    if (!slots) return;
+    if (!entry) slots[slot] = { live: live.slice(), out: out.slice() };
+    else if (!hit) { entry.live.set(live); entry.out.set(out); }
+    else for (let i = 0; i < out.length; i++) {
+      if (entry.out[i] !== out[i]) throw new Error('VERIFY_ROWS team projection differs');
+    }
+  };
 }
 function maskPopcount(a) {
   let n = 0;
@@ -3482,10 +3519,12 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     if ((setupWork.left -= indexCost) < 0) return capComponent('classes');
 
     // Precompute reverse class bitsets per outgoing uid, per cross id, and per speed class.
-    node.classOfOutUid = node.outEdges.map((e, ei) => {
+    node.outEdges.forEach((e, ei) => {
+      if (e.hasCross) return;
       const arr = Array.from({ length: e.masks.length }, () => new Uint32Array(node.Wc));
       for (const cls of classes) arr[cls.outUids[ei]][cls.id >>> 5] |= 1 << (cls.id & 31);
-      return arr;
+      e.toGroups = maskProjection(arr, e.masks);
+      e.toClasses = maskProjection(e.masks, arr);
     });
     node.classOfSpe = Array.from({ length: nSpeClasses }, () => new Uint32Array(node.Wc));
     for (const cls of classes) node.classOfSpe[cls.speClass][cls.id >>> 5] |= 1 << (cls.id & 31);
@@ -3507,7 +3546,10 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       byOwn[id][cls.id >>> 5] |= 1 << (cls.id & 31);
     }
     node.uniqueOwnMasks = masks;
-    node.classOfOwnId = byOwn;
+    // Refuting a (class, group) pair changes this relation. Discard
+    // both projections with the old index.
+    node.toGroups = maskProjection(byOwn, masks);
+    node.toClasses = maskProjection(masks, byOwn);
   };
   for (const node of nodes) rebuildOwnIndex(node);
 
@@ -3527,6 +3569,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       }
       return byOtherSpe;
     });
+    node.fromSpeeds = node.speedNbrs.map(({ other }, si) =>
+      maskProjection(nodes[other].classOfSpe, node.speedCompat[si]));
   }
 
   // Lazy cross mask builder: edgeMask(e, cA, cB) -> Uint32Array(Wb), or null when building it
@@ -3663,18 +3707,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         } else {
           // 1. Intersect liveG[i] with union of unique OwnMasks over active C_i.
           const uG = tmpG[i];
-          uG.fill(0);
           const uMasks = node.uniqueOwnMasks;
-          const byOwn = node.classOfOwnId;
-          let anyOwn = false;
-          for (let oi = 0; oi < uMasks.length; oi++) {
-            if (maskIntersects(cMask, byOwn[oi])) {
-              maskOrInto(uG, uMasks[oi]);
-              anyOwn = true;
-            }
-          }
           if ((budget.left -= uMasks.length * node.Wg + node.Wg) < 0) return null;
-          if (!anyOwn) return false;
+          node.toGroups(cMask, uG);
           const gRes = maskAndInto(gMask, uG);
           if (gRes < 0) return false;
           if (gRes > 0) { if (!qG[i] && !qC[i]) queue.push(i); qG[i] = 1; }
@@ -3684,14 +3719,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
             const e = node.outEdges[ei];
             const bNode = nodes[e.b];
             const bTmp = tmpG[e.b];
-            bTmp.fill(0);
-            const byUid = node.classOfOutUid[ei];
             if (!e.hasCross) {
-              for (let uid = 0; uid < byUid.length; uid++) {
-                if (maskIntersects(cMask, byUid[uid])) maskOrInto(bTmp, e.masks[uid]);
-              }
-              if ((budget.left -= byUid.length * bNode.Wg) < 0) return null;
+              if ((budget.left -= e.masks.length * bNode.Wg) < 0) return null;
+              e.toGroups(cMask, bTmp);
             } else {
+              bTmp.fill(0);
               // Refine over active (outUid, aCid) × bCid pairs for cross edge.
               const bC = liveC[e.b];
               const bEdgeIdx = bNode.inEdges.indexOf(e);
@@ -3741,13 +3773,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
             const other = node.speedNbrs[si].other;
             const oNode = nodes[other];
             const oTmp = tmpC[other];
-            oTmp.fill(0);
             const oNbrIdx = oNode.speedNbrs.findIndex(x => x.other === i);
-            const compatByMySpe = oNode.speedCompat[oNbrIdx];
-            for (let sc = 0; sc < node.nSpeClasses; sc++) {
-              if (maskIntersects(cMask, node.classOfSpe[sc])) maskOrInto(oTmp, compatByMySpe[sc]);
-            }
             if ((budget.left -= node.nSpeClasses * oNode.Wc) < 0) return null;
+            oNode.fromSpeeds[oNbrIdx](cMask, oTmp);
             const oRes = maskAndInto(liveC[other], oTmp);
             if (oRes < 0) return false;
             if (oRes > 0) { if (!qC[other] && !qG[other]) queue.push(other); qC[other] = 1; }
@@ -3759,14 +3787,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         qG[i] = 0;
         // 1. Filter liveC[i] to classes whose ownMask intersects liveG[i] (via deduplicated uniqueOwnMasks).
         const uMasks = node.uniqueOwnMasks;
-        const byOwn = node.classOfOwnId;
         const cTmp = tmpC[i];
-        cTmp.fill(0);
-        for (let oi = 0; oi < uMasks.length; oi++) {
-          if (!maskIntersects(cMask, byOwn[oi])) continue;
-          if (maskIntersects(uMasks[oi], gMask)) maskOrInto(cTmp, byOwn[oi]);
-        }
         if ((budget.left -= uMasks.length * node.Wg + node.Wc) < 0) return null;
+        // Intersect with the live classes once, after projecting. A
+        // disjoint class in the union cannot contribute a live bit.
+        node.toClasses(gMask, cTmp);
         const cRes = maskAndInto(cMask, cTmp);
         if (cRes < 0) return false;
         if (cRes > 0) { if (!qC[i] && !qG[i]) queue.push(i); qC[i] = 1; }
@@ -3777,15 +3802,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           const aNode = nodes[e.a];
           const aEdgeIdx = aNode.outEdges.indexOf(e);
           const aTmp = tmpC[e.a];
-          aTmp.fill(0);
           if (!e.hasCross) {
-            const byUid = aNode.classOfOutUid[aEdgeIdx];
-            for (let uid = 0; uid < byUid.length; uid++) {
-              if (!maskIntersects(liveC[e.a], byUid[uid])) continue;
-              if (maskIntersects(e.masks[uid], gMask)) maskOrInto(aTmp, byUid[uid]);
-            }
-            if ((budget.left -= byUid.length * node.Wg) < 0) return null;
+            if ((budget.left -= e.masks.length * node.Wg) < 0) return null;
+            e.toClasses(gMask, aTmp);
           } else {
+            aTmp.fill(0);
             const aC = liveC[e.a];
             const bActive = [];
             for (let w = 0; w < cMask.length; w++) {
@@ -3844,6 +3865,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
   const provedG = nodes.map(n => new Uint32Array(n.Wg));
   const supG = nodes.map(n => Array.from({ length: n.nC }, () => new Uint32Array(n.Wg)));
   const deadGC = nodes.map(n => Array.from({ length: n.nC }, () => new Uint32Array(n.Wg)));
+  // Once coverage is indexed, only a new witness bit can change it.
+  const changedSupport = new Array(m);
 
   // Initial Bitset GAC.
   const initRes = propagate(rootC, rootG, totalWork);
@@ -3917,15 +3940,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         const e = node.outEdges[ei];
         const oEnv = otherEnvByEdge[e.id];
         const allowed = tmpC[i];
-        allowed.fill(0);
         if (!e.hasCross) {
-          const byUid = node.classOfOutUid[ei];
-          cost += byUid.length * (node.Wc + nodes[e.b].Wg);
-          for (let uid = 0; uid < byUid.length; uid++) {
-            if (!maskIntersects(compat, byUid[uid])) continue;
-            if (maskIntersects(e.masks[uid], oEnv)) maskOrInto(allowed, byUid[uid]);
-          }
+          cost += e.masks.length * (node.Wc + nodes[e.b].Wg);
+          e.toClasses(oEnv, allowed);
         } else {
+          allowed.fill(0);
           const bNode = nodes[e.b];
           cost += maskPopcount(compat) * bNode.Wg;
           const bEdgeIdx = bNode.inEdges.indexOf(e);
@@ -3974,7 +3993,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           if (ok) {
             provedC[i][w] |= lsb;
             maskOrInto(provedG[i], scratch);
-            maskOrInto(supG[i][cid], scratch);
+            if (maskOrInto(supG[i][cid], scratch)) changedSupport[i]?.add(cid);
           }
           word ^= lsb;
         }
@@ -3985,9 +4004,24 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
 
   let lastWitness = null;
   const branchCost = 8 + nodes.reduce((sum, n) => sum + n.Wc + n.Wg, 0);
+  // A branch pins at least one more node. No two live branches at
+  // the same depth overlap, and only the witness leaves the search.
+  const frames = [];
+  const copyMasks = (depth, c, g) => {
+    let frame = frames[depth];
+    if (!frame) {
+      frame = frames[depth] = { c: c.map(a => a.slice()), g: g.map(a => a.slice()) };
+    } else {
+      for (let i = 0; i < m; i++) {
+        frame.c[i].set(c[i]);
+        frame.g[i].set(g[i]);
+      }
+    }
+    return frame;
+  };
   // Recursive MRV search with bitset forward-checking and coverage-guided value ordering!
   let querySeq = 0;
-  const search = (liveC, liveG, budget, seeds, targetNode, targetG) => {
+  const search = (liveC, liveG, budget, seeds, targetNode, targetG, depth = 0) => {
     const pRes = propagate(liveC, liveG, budget, seeds);
     if (pRes === null) return TEAM_CAPPED;
     if (pRes === false) return TEAM_UNSAT;
@@ -4015,6 +4049,21 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         W[i] = maskFirstBit(liveC[i]);
       }
       return W;
+    }
+
+    const branch = cid => {
+      if ((budget.left -= branchCost) < 0) return TEAM_CAPPED;
+      const { c, g } = copyMasks(depth + 1, liveC, liveG);
+      c[pick].fill(0);
+      c[pick][cid >>> 5] = 1 << (cid & 31);
+      return search(c, g, budget, [[pick, 1, 0]], targetNode, targetG, depth + 1);
+    };
+    // The last witness already went first away from the pin. Try it
+    // before constructing and sorting the rest of the candidate list.
+    const preferred = lastWitness && pick !== targetNode ? lastWitness[pick] : -1;
+    if (preferred >= 0 && (liveC[pick][preferred >>> 5] & (1 << (preferred & 31)))) {
+      const ans = branch(preferred);
+      if (ans !== TEAM_UNSAT) return ans;
     }
 
     // Order candidates:
@@ -4065,22 +4114,12 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       if (shift) secondPass.push(...secondPass.splice(0, shift));
     }
     const order = firstPass.length ? firstPass.concat(secondPass) : secondPass;
-    // Away from the pinned Pokemon, try first the class the last witness gave it: the rest of a
-    // team that worked is the likeliest to work again.
-    if (lastWitness && pick !== targetNode) {
-      const at = order.indexOf(lastWitness[pick]);
-      if (at > 0) order.unshift(order.splice(at, 1)[0]);
-    }
+    // Keep the preferred class in the rotation above so the order of
+    // all remaining candidates stays the same.
     for (let oi = 0; oi < order.length; oi++) {
-      // A branch copies every node's live masks.
-      if ((budget.left -= branchCost) < 0) return TEAM_CAPPED;
       const cid = order[oi];
-      const nextC = liveC.map(a => a.slice());
-      const nextG = liveG.map(a => a.slice());
-      nextC[pick].fill(0);
-      nextC[pick][cid >>> 5] = 1 << (cid & 31);
-      const ans = search(nextC, nextG, budget, [[pick, 1, 0]], targetNode, targetG);
-      if (ans === TEAM_CAPPED) return TEAM_CAPPED;
+      if (cid === preferred) continue;
+      const ans = branch(cid);
       if (ans !== TEAM_UNSAT) return ans;
     }
     return TEAM_UNSAT;
@@ -4100,8 +4139,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     if (report) report.queries++;
     const cap = Math.min(totalWork.left, maxBudget);
     const qBudget = { left: cap };
-    const lc = rootC.map(a => a.slice());
-    const lg = rootG.map(a => a.slice());
+    const { c: lc, g: lg } = copyMasks(0, rootC, rootG);
     let seeds = [];
     if (pinNode >= 0) {
       if (pinC) lc[pinNode].set(pinC);
@@ -4293,6 +4331,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         if (rootC[i][cid >>> 5] & (1 << (cid & 31))) markCov(cid, supG[i][cid]);
       }
       covState[i] = { useCovSkip: true, nf, stride, gCov, markCov };
+      changedSupport[i] = new Set();
     }
 
     const nextCid = new Int32Array(m);
@@ -4361,9 +4400,10 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           const ask = (set) => {
             const res = runQuery(i, pinC, set, roundQuery(round));
             if (res === TEAM_SAT && st.useCovSkip) {
-              for (let c2 = 0; c2 < node.nC; c2++) {
+              for (const c2 of changedSupport[i]) {
                 if (rootC[i][c2 >>> 5] & (1 << (c2 & 31))) st.markCov(c2, supG[i][c2]);
               }
+              changedSupport[i].clear();
             }
             return res;
           };
