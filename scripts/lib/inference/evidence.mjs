@@ -1438,7 +1438,12 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
     for (let si = 0; si < masks.length; si++) {
       const members = change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]];
       if (!members?.length || members.some(m => m?.[0] == null)) return null;
-      for (const [M] of members) masks[si] = maskOr(masks[si], hpByMax.get(M) || 0);
+      for (const [M, h] of members) {
+        // A replay of this trace can start with fewer live source HPs.
+        // A different live member keeps the row, not every original HP.
+        if (change.liveSource && !change.liveSource.has(M * HP_BITS + h)) continue;
+        masks[si] = maskOr(masks[si], hpByMax.get(M) || 0);
+      }
     }
     return masks;
   };
@@ -2241,6 +2246,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         }
       }
     }
+    if (liveHpSet && change.sourceMembers) change.liveSource = liveHpSet;
     const gateSet = liveAtApply ? liveHpSet : (change.sourceGate?.allowSet || null);
     if (!gateSet && !exMasks.some(Boolean)) return null;
     const membersOf = si => (change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]]);
@@ -7762,14 +7768,30 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!support.has(g)) support.set(g, []);
       support.get(g).push([left, stats]);
     };
-    const nS = hit.sStates.length;
+    let sourceStates = hit.sStates;
+    let sourceMembers = hit.sMembers;
+    let nS = sourceStates.length;
     const hasBackMasks = !!(hit.backGroupMasks && hit.backGroupMasks.every(m => m > 0));
     const backMasks = hasBackMasks ? new Map() : null;
     rowRun = { restore: null };
     try {
     if (hit.classInfo && !hasBackMasks && !hit.alts && !ctx.preparedEvent) {
       const { nSC, nAC, nDC, tIdxOf, sIdxOf, aIdxOf, dIdxOf, classRows } = hit.classInfo;
-      const mcPrefix = `mc|${channel}|${hit.ord}${passKey}|${dealt}|${shown ? shown.join('\u0000') : '-'}|${hit.aVals.join(',')}|${hit.sStatesSig}`;
+      // The simulator has already merged source HPs with identical rows
+      // for every stat pair and target state. Carry one row per class
+      // through the HP walk. Gates, joint projections and exact paths
+      // still use the actual (maximum HP, current HP) of each member.
+      // The hit itself retains the original indexing for other consumers.
+      const byClass = hit.sourceHp && nSC < nS && !hit.extras?.length && !sourceMembers &&
+        !hit.natureUnion && !hiddenSlots.length && !(VERIFY_TRACE && !recordTrace);
+      if (byClass) {
+        sourceMembers = Array.from({ length: nSC }, () => []);
+        for (let i = 0; i < nS; i++) sourceMembers[sIdxOf[i]].push(sourceStates[i]);
+        sourceStates = sourceMembers.map(members => members[0]);
+        count('source HP rows shared', nS - nSC);
+        nS = nSC;
+      }
+      const mcPrefix = `mc|${channel}|${hit.ord}${passKey}|${dealt}|${shown ? shown.join('\u0000') : '-'}|${hit.aVals.join(',')}|${byClass ? 'class:' : ''}${hit.sStatesSig}`;
       let cap = 64;
       let pairs = new Int32Array(cap);
       let rs = new Uint8Array(cap);
@@ -7862,7 +7884,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const aIdx = aIdxOf[a];
             if (aIdx < 0) continue;
             for (let si = 0; si < nS; si++) {
-              const sIdx = sIdxOf[si];
+              const sIdx = byClass ? si : sIdxOf[si];
               const ci = aIdx * nSC + sIdx;
               let off = decStart[ci];
               if (off === -1) {
@@ -8225,8 +8247,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       unpinned: !!hit.natureUnion,
       via,
       dealtBy: S,
-      sourceStates: (hit.sourceHp || hit.extras?.length) && hit.sStates[0] !== null ? hit.sStates : null,
-      sourceMembers: hit.sMembers || null,
+      sourceStates: (hit.sourceHp || hit.extras?.length) && sourceStates[0] !== null ? sourceStates : null,
+      sourceMembers: sourceMembers || null,
       extras: hit.extras || [],
       uncertain: !!hit.backUncertain,
       backUncertain: !!hit.backUncertain,
@@ -13015,13 +13037,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (liveAtApply && change.sourceStates[0]?.[0] !== null) {
       const S = change.dealtBy;
       liveHpSet = new Set();
-      if (S.chain) {
+      if (S.chain instanceof KeyChain && S.chain.groups) {
+        for (const group of S.chain.groups) {
+          const M = maxHp(S, group.hp);
+          for (const h of group.val) liveHpSet.add(M * HP_BITS + h);
+        }
+      } else if (S.chain) {
         for (const k of S.chain.keys()) {
           const M = maxHp(S, KEY_HP[k]);
           for (const h of S.chain.get(k)) liveHpSet.add(M * HP_BITS + h);
         }
       }
     }
+    if (liveHpSet && change.sourceMembers) change.liveSource = liveHpSet;
     const gateSet = liveAtApply ? liveHpSet : (change.sourceGate?.allowSet || null);
     if (!gateSet && !exMasks.some(Boolean)) return null;
     const membersOf = si => (change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]]);
