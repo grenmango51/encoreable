@@ -6127,11 +6127,11 @@ async function inferOnce({
       }
     }
     const lentIds = new Set([...lent.entries()].flatMap(([k, ls]) => (ls.length ? [k, ...ls] : [])));
-    const unconstrained = id => spreadsLeft(knowledge.get(id)) === spreadsLeft(blank.get(id))
-      && !ordered.has(id) && !lentIds.has(id);
+    const unconstrained = new Set(order.map(([s, i]) => `p${s + 1}:${i}`).filter(id =>
+      !ordered.has(id) && !lentIds.has(id) && spreadsLeft(knowledge.get(id)) === spreadsLeft(blank.get(id))));
     const baseOrder = [
-      ...order.filter(([s, i]) => !unconstrained(`p${s + 1}:${i}`)),
-      ...order.filter(([s, i]) => unconstrained(`p${s + 1}:${i}`)),
+      ...order.filter(([s, i]) => !unconstrained.has(`p${s + 1}:${i}`)),
+      ...order.filter(([s, i]) => unconstrained.has(`p${s + 1}:${i}`)),
     ];
     const byHeld = list => (list.some(([s, i]) => hasHeldSpe(`p${s + 1}:${i}`))
       ? list.slice().sort((a, b) => Number(hasHeldSpe(`p${b[0] + 1}:${b[1]}`)) - Number(hasHeldSpe(`p${a[0] + 1}:${a[1]}`)))
@@ -6166,6 +6166,7 @@ async function inferOnce({
         : settle(built.inputLog, cond, cache, false, false, keep, beforeTurn, who, false, onePass)
     );
     let batch = false;
+    let reserve = 0;
     const choose = async (n, cond, beforeTurn = Infinity, preferPrev = null) => {
       if (n === seq.length) {
         tries--;
@@ -6298,7 +6299,7 @@ async function inferOnce({
         // Most guesses succeed on the first aim. The four others each
         // scan every HP / defence key, so form them only on backtracking.
         for (const goal of [...core, 0.25, 0.75, 0, 1]) {
-          if (batch && triedAims.length) return null;
+          if ((batch && triedAims.length) || (reserve && tries <= reserve)) return null;
           if (overBudget()) { markBudgetLimit(); return null; }
           const aim = withHeldAim(typeof goal === 'number' ? aimFor(curKn, picks[s][i], goal) : goal);
           if (triedAims.some(a => sameSpread(a, aim))) continue;
@@ -6311,7 +6312,7 @@ async function inferOnce({
           const cacheKey = `${activeHeld ? 'h' : 'f'}|${k}`;
           let entry = byKey.get(cacheKey);
           if (!entry) {
-            if (maskKeys(curKn.keys).length === 1 && !activeHeld) {
+            if (!activeHeld && curKn.keys.indexOf(1) === k && !curKn.keys.includes(1, k + 1)) {
               entry = { keyed: cond, pinned: curKn, flatFixed: FLAT.every(x => aliveOf(curKn.dom[x]).length === 1), blocked: false };
             } else {
               const keyed = cloneKnowledge(cond);
@@ -6337,7 +6338,7 @@ async function inferOnce({
               // blocked every time where one drawn from what the evidence
               // leaves under it is not.
               entry = { keyed, pinned, flatFixed: false, blocked: blocks(keyed, n) || isDead(keyed) };
-              if (settleKeys) await settleKey(entry);
+              if (!batch && settleKeys) await settleKey(entry);
             }
             byKey.set(cacheKey, entry);
           }
@@ -6384,7 +6385,28 @@ async function inferOnce({
       return cond;
     };
     const pickGuessesOnce = async (beforeTurn, preferPrev) => {
-      let found = await choose(0, within(beforeTurn), beforeTurn, preferPrev);
+      // Avoid spending every trial on the last few slots under one
+      // guess for the first. After two walks' worth of failed pins,
+      // put the most constrained Pokemon first and let its hits steer
+      // the rest. No pin survives a change of order.
+      const cond = within(beforeTurn);
+      if (openSheet && !oneSide && !partyLookahead && !wide && !widest && seq.length >= 3) {
+        reserve = Math.max(0, tries - Math.max(12, 2 * seq.length));
+      }
+      let found = await choose(0, cond, beforeTurn, preferPrev);
+      if (!found && reserve && tries <= reserve && tries > 0 && checks > 0 && !overBudget()) {
+        reserve = 0;
+        const weight = new Map(seq.map(([s, i]) => {
+          const id = `p${s + 1}:${i}`;
+          const size = spreadsLeft(cond.get(id));
+          return [id, size === 1 ? Infinity : size];
+        }));
+        seq.sort(([s, i], [p, j]) => weight.get(`p${s + 1}:${i}`) - weight.get(`p${p + 1}:${j}`));
+        blocked.clear();
+        found = await choose(0, within(beforeTurn), beforeTurn, preferPrev);
+        count(found ? 'picker reversed a block by spread count' : 'picker blocked after reordering by spread count');
+      }
+      reserve = 0;
       const moved = new Set();
       while (!found && tries > 0 && checks > 0 && !overBudget()) {
         const key = [...blocked].filter(([k]) => !moved.has(k)).sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -6413,7 +6435,7 @@ async function inferOnce({
     // once, and the leaf must pass the same exact evidence check. If the
     // choices did depend on one another, start the ordinary picker afresh.
     let proof = null;
-    if (openSheet && !oneSide && !settleKeys && !partyLookahead && seq.length >= 3) {
+    if (openSheet && !oneSide && !partyLookahead && seq.length >= 3) {
       batch = true;
       proof = await choose(0, within());
       batch = false;
