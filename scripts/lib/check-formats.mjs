@@ -424,6 +424,27 @@ assert(!fixedType.built.report.complete);
 assert.deepEqual(fixedType.sets[0][0].moves, changedType[0].moves);
 console.log('PASS: Gen 3 immediate leads, unrevealed bench and typed moves matched to imports.');
 
+// Turn one hides the duration. Turn two disagrees on the end of the
+// effect. Give the search just one retry before changing the first team.
+{
+  const teams = sides.map((side, i) => checkedTeam(adv, [{
+    species: 'Smeargle', ability: 'Own Tempo', gender: 'M', nature: 'Serious',
+    moves: i ? ['Splash'] : ['Spore', 'Splash'], evs: i ? { hp: 252 } : { spe: 252 },
+  }], side));
+  const battle = new Battle({ formatid: adv, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('move 1', 'move 1');
+  battle.makeChoices('move 2', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const replay = await searchReplay({
+    formatid: adv, known: [false, true], observed, channel: 0, sets: teams, playerNames: ['A', 'B'],
+    sampleSeed: 1, maxTrials: 2, maxProbes: 32,
+  });
+  assert(replay.built.report.complete, JSON.stringify(replay.built.report.diffs));
+  assert.equal(replay.work.dieBacktracks, 1);
+}
+
 // Rated metadata is absent from the simulator. The guarded candidates
 // still have to reproduce everything the real leads printed, even in a
 // format whose second player command immediately starts the battle.
