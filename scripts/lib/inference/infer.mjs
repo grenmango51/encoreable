@@ -3622,7 +3622,7 @@ async function inferOnce({
   start = 'default',
   wide = false,
   widest = false,
-  // The lookahead with both sides guessed too: the `ahead` start (`restarts`).
+  // The alternate spectator search uses the other choice of HP lookahead.
   readAhead = false,
   partyLookahead = false,
   noRestarts = false,
@@ -4434,13 +4434,11 @@ async function inferOnce({
   // only another HP figure (a lenient settle, `evidencePass`): what is still
   // possible narrowed further by the hits there, never kept. Null when the
   // round stopped on anything but an HP figure, or the reading added nothing.
-  // With one side's spreads guessed, or both in the `ahead` start: with both,
-  // every HP is a percentage and every hit a guess against a guess, and a pass
-  // over the longer log costs more than the rounds it saves in a search that
-  // rebuilds (2026-11-28, full tier: spectator rounds x0.81, events x1.07),
-  // but it rebuilds some that give up from every other start.
+  // Try reading past HP first for a spectator too. A separate start still
+  // guesses from the verified prefix alone if the lookahead led nowhere.
   const oneSide = sets.filter((_, s) => !known[s]).length === 1;
-  const readsAhead = oneSide || readAhead || partyLookahead;
+  const readsAhead = oneSide || partyLookahead ||
+    (openSheet && start === 'default' && !wide && !widest ? !readAhead : readAhead);
   const lookahead = async (diff) => {
     const log = built?.ahead?.inputLog || built?.inputLog;
     if (!readsAhead || !/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
@@ -6102,7 +6100,8 @@ async function inferOnce({
       if (known[s]) continue;
       for (const i of team.keys()) {
         const id = `p${s + 1}:${i}`;
-        if (seen.has(id) || ordered.has(id) || !containsSpread(knowledge.get(id), picks[s][i], picks[s][i].nature)) order.push([s, i]);
+        if (seen.has(id) || ordered.has(id) || !containsSpread(knowledge.get(id), picks[s][i], picks[s][i].nature)
+          || (openSheet && hint && !containsSpread(hint.get(id), picks[s][i]))) order.push([s, i]);
       }
     }
     const lentIds = new Set([...lent.entries()].flatMap(([k, ls]) => (ls.length ? [k, ...ls] : [])));
@@ -6116,7 +6115,8 @@ async function inferOnce({
       ? list.slice().sort((a, b) => Number(hasHeldSpe(`p${b[0] + 1}:${b[1]}`)) - Number(hasHeldSpe(`p${a[0] + 1}:${a[1]}`)))
       : list.slice());
     let next = picks.map(team => team.map(e => ({ ...e })));
-    const tryBudget = Math.max(32, 16 * order.length) * S * W;
+    const repeat = openSheet && !wide && !widest && !advanced && failed.has(markOf(diff));
+    const tryBudget = Math.max(32, (repeat ? 4 : 16) * order.length) * S * W;
     let tries = tryBudget;
     let checks = 128 * S * W;
     const hintCounts = partyLookahead && hint
@@ -6273,14 +6273,12 @@ async function inferOnce({
           return copy;
         };
         const core = preferPrev?.(id) ? [picks[s][i], mid] : [mid, picks[s][i]];
-        const aims = [
-          ...core,
-          aimFor(curKn, picks[s][i], 0.25), aimFor(curKn, picks[s][i], 0.75),
-          aimFor(curKn, picks[s][i], 0), aimFor(curKn, picks[s][i], 1),
-        ].map(withHeldAim);
-        for (const aim of aims) {
+        // Most guesses succeed on the first aim. The four others each
+        // scan every HP / defence key, so form them only on backtracking.
+        for (const goal of [...core, 0.25, 0.75, 0, 1]) {
           if (batch && triedAims.length) return null;
           if (overBudget()) { markBudgetLimit(); return null; }
+          const aim = withHeldAim(typeof goal === 'number' ? aimFor(curKn, picks[s][i], goal) : goal);
           if (triedAims.some(a => sameSpread(a, aim))) continue;
           triedAims.push(aim);
           if (tries <= 0 || checks <= 0) { limits.add('guessTries'); return null; }
@@ -6847,12 +6845,12 @@ async function inferOnce({
       key: 'wide', need: 0, note: `the search gave up; searching once more with ${WIDE} times the fallback's rebuilds and the joint guess tries`,
       options: { ...options, wide: true, spend: { rebuilds: FALLBACK_TOTAL * WIDE * budgetScale, fruitless: new Set() } },
     });
-    // With both sides guessed, the lookahead (`readsAhead`) as a start of its
-    // own: of the 18 spectator cases of the 2026-11-29 corpus that gave up
-    // from every start, it rebuilds 12, most sooner than the widest search.
+    // Both sides guessed: also try the opposite choice of HP lookahead.
     if (sets.filter((_, s) => !known[s]).length > 1) {
       list.push({
-        key: 'ahead', need: 0, note: 'the search gave up; searching again reading on past the HP figures it stops on',
+        key: 'ahead', need: 0, note: openSheet && !widest
+          ? 'the search gave up; searching again without reading past HP figures'
+          : 'the search gave up; searching again reading on past the HP figures it stops on',
         options: { ...options, readAhead: true, spend: { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() } },
       });
     }
