@@ -149,7 +149,9 @@ function invest(evs, stat, value, budget) {
 async function statHints(trial, slots, channel) {
   const d = trial.built.report.diffs[0];
   const want = String(d.expected || '').split('|');
-  const hp = hpRank(want[HP_FIELD[want[1]]]?.split(' ')[0], false);
+  // Two switch or residual-effect lines can show different actors. In
+  // that case keep the order reads, even though both lines contain HP.
+  const hp = Number.isFinite(trial.score[2]) && hpRank(want[HP_FIELD[want[1]]]?.split(' ')[0], false);
   const hits = [];
   const queries = [];
   const questions = new Map();
