@@ -6577,6 +6577,17 @@ async function inferOnce({
     lastMark = mark;
     const again = failed.has(mark);
     failed.add(mark);
+    // At an ambiguous switch, changing the incoming Pokemon can change
+    // which HP history the simulator displays. On a repeated mismatch
+    // try the other readings before more dice or spread searches. The
+    // verified prefix of this reading is still included in the union.
+    if (openSheet && readings && fixedReadings && again && !wide && !widest && start === 'default'
+      && /^\|(switch|drag)\|/.test(diff?.expected) && sameButHp(diff.expected, diff.actual)) {
+      const printed = String(diff.expected).split('|')[2];
+      const alternative = disguisableStays(formatid, packOf(picks), channel, observed, guessed)
+        .some(({ at, turn }) => turn === failTurn && !built.forced?.includes(at) && lines[at]?.split('|')[2] === printed);
+      if (alternative) { stop = 'switchReading'; break; }
+    }
     // Retry from the party-dependent prefix. If the next mismatch is visibly
     // different (such as an effect out of order), start with the whole guess
     // that reached it. Replacing stats can lose the earlier hits it matched.
@@ -6691,6 +6702,13 @@ async function inferOnce({
       if (!other.complete) continue;
       const plainImpossible = [...knowledge.values()].some(kn => !kn.known && emptied(kn));
       if (plainValid && !plainImpossible) {
+        // A fixed open reading has already contributed all its prefix
+        // constraints to the union below. Replaying a second search on
+        // the same reading cannot establish a second identity, and a
+        // failure cannot take any of that union away.
+        if (openSheet && fixedReadings) {
+          triedReadings.set([...given].sort((a, b) => a - b).join(','), { knowledge, orders: [...orders.values()] });
+        }
         other.joints = [];
         other.orders = commonOrders(other.orders, [...orders.values()]);
         for (const p of other.pokemon) {
