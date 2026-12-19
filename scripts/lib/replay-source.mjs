@@ -228,23 +228,25 @@ export function crossCheckSheet(sheet, packedTeam) {
 }
 
 /**
- * Every max-HP integer the observed log states outright, by ident.
- *
- * `|switch|p1a: Charizard|Charizard, L50, M|177/177` is a free, exact check on
- * the side whose HP is not percentages: max HP is `base + StatPoints + 75`, so a
- * team with the wrong spread is caught before anything else runs.
+ * The first exact max HP shown on entry, by ident. A later switch after a
+ * forme change can have a different maximum. A replacement can also name
+ * the real owner of the HP displayed on a disguised entrance.
  */
 export function maxHpFromLog(lines) {
   const found = new Map();
-  for (const line of lines) {
+  const entered = new Set();
+  for (const line of unmaskIllusion(lines).lines) {
     const parts = line.split('|');
     if (!['switch', 'drag', 'replace'].includes(parts[1])) continue;
     const hp = (parts[4] || '').trim().split(' ')[0];
     const max = Number(hp.split('/')[1]);
-    if (!max || max === 100) continue; // a percentage side says nothing
-    const name = (parts[2] || '').split(': ')[1];
+    if (!max) continue;
+    const name = (parts[2] || '').split(': ').slice(1).join(': ');
     const side = (parts[2] || '').slice(0, 2);
-    if (name) found.set(`${side} ${name}`, Number(max));
+    const key = `${side} ${name}`;
+    if (!name || entered.has(key)) continue;
+    entered.add(key);
+    if (max !== 100) found.set(key, max); // indistinguishable from a percentage
   }
   return found;
 }

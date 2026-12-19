@@ -17,13 +17,13 @@ import { simRequire, SIM_ENTRY, RNG_COMMAND } from './cjs.js';
 import fs from './node/fs.js';
 import { truncateAtTurn, inputLogLines } from '../../scripts/lib/truncate.mjs';
 import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
-import { reconstruct, unpackTeams, verifiedReplay } from '../../scripts/lib/reconstruct.mjs';
+import { reconstruct, suppliedHpProblems, unpackTeams, verifiedReplay } from '../../scripts/lib/reconstruct.mjs';
 import { combineGames, inferSpreads, inferenceRecord, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
 import {
   STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
   spreadAt, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
-import { suppliedHp, trainingFor } from '../../scripts/lib/replay-teams.mjs';
+import { trainingFor } from '../../scripts/lib/replay-teams.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, intersectEVs, moveEV } from '../../scripts/lib/inference/evs.mjs';
 import {
   alignedTeam, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
@@ -403,16 +403,8 @@ export async function reconstructReplay({ source: input, teams = [null, null], e
       for (const p of found) problems.push(`p${i + 1} ${p}`);
     }
     const statedMax = maxHpFromLog(observed);
-    if (statedMax.size) {
-      for (const [i, packed] of packedTeams.entries()) {
-        if (!supplied(i) || !packed) continue;
-        for (const set of Teams.unpack(packed)) {
-          const key = `p${i + 1} ${set.name || set.species}`;
-          if (!statedMax.has(key)) continue;
-          const mine = suppliedHp(source.formatid, set);
-          if (mine !== statedMax.get(key)) problems.push(`p${i + 1} ${set.species || set.name}: log says max HP ${statedMax.get(key)}, the team gives ${mine}`);
-        }
-      }
+    for (const [i, packed] of packedTeams.entries()) {
+      if (supplied(i) && packed) problems.push(...suppliedHpProblems(source.formatid, packed, `p${i + 1}`, statedMax));
     }
     if (problems.length) throw new Error(`the team does not match the replay:\n${problems.join('\n')}`);
 

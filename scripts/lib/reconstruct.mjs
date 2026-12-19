@@ -75,6 +75,30 @@ export const setsIllusion = (dex, ability) => /\.illusion\s*=/.test(String(dex.a
 export const couldDisguise = (dex, set) => setsIllusion(dex, set.ability)
   || (set.boxes?.ability === 'assumed' && shownAbilities(dex, set.species).some(a => setsIllusion(dex, a)));
 
+/**
+ * A quick check before trying the supplied teams in the simulator. The log
+ * may still be showing a teammate's name. Leave ambiguous entries for replay.
+ */
+export function suppliedHpProblems(formatid, packed, side, maxima) {
+  if (!maxima.size) return [];
+  const team = Teams.unpack(packed);
+  const dex = Dex.forFormat(formatid);
+  if (team.some(set => couldDisguise(dex, set))) return [];
+  const keys = team.map(set => `${side} ${set.name || set.species}`);
+  const battle = new Battle({ formatid, p1: { name: side, team: packed } });
+  const problems = [];
+  try {
+    for (const [i, key] of keys.entries()) {
+      if (!maxima.has(key) || keys.indexOf(key) !== keys.lastIndexOf(key)) continue;
+      const mine = battle.p1.pokemon[i].maxhp;
+      if (mine !== maxima.get(key)) {
+        problems.push(`${side} ${team[i].species || team[i].name}: log says max HP ${maxima.get(key)}, supplied spread gives ${mine}`);
+      }
+    }
+  } finally { battle.destroy(); }
+  return problems;
+}
+
 /** Tags on a protocol line, as `{ from: 'lockedmove', spread: 'p1a,p1b', ... }`. */
 export function tagsOf(line) {
   const tags = {};

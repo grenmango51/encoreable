@@ -10,9 +10,9 @@ import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
-import { alignedTeam, crossCheckLog, formatFromTier, loadSource, setsFromLog, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { alignedTeam, crossCheckLog, formatFromTier, loadSource, maxHpFromLog, setsFromLog, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
-import { reconstruct, verifiedReplay } from './reconstruct.mjs';
+import { reconstruct, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, parseSpec, snapshot } from './rng-control.mjs';
 import { battleLines } from './protocol.mjs';
@@ -26,6 +26,24 @@ assert(!replayFormat('gen9randombattle'));
 assert(!replayFormat('gen9vgc2026regi'));
 assert(!replayFormat('gen9championscustomgame'));
 assert.equal(replayFormatId('server-gen9championsbssregmd-123-123abcpw'), 'gen9championsbssregmd');
+assert.deepEqual([...maxHpFromLog([
+  '|switch|p1a: Teammate|Regigigas|205/205',
+  '|replace|p1a: Disguised|Zoroark-Hisui',
+  '|switch|p1a: Changing|Terapagos|280/280',
+  '|detailschange|p1a: Changing|Terapagos-Terastal',
+  '|switch|p1a: Changing|Terapagos-Terastal|290/330',
+  '|switch|p2a: Public|Talonflame|100/100',
+])], [['p1 Disguised', 205], ['p1 Changing', 280]]);
+
+{
+  const hp = new Map([['p1 Lead', 205]]);
+  const lead = { name: 'Lead', species: 'Regigigas', ability: 'Slow Start', moves: ['Protect'] };
+  const mask = { species: 'Zoroark-Hisui', ability: 'Illusion', moves: ['Protect'] };
+  const check = team => suppliedHpProblems('gen9ou', Teams.pack(team), 'p1', hp);
+  assert.match(check([lead])[0], /log says max HP 205/);
+  assert.deepEqual(check([lead, mask]), []);
+  assert.deepEqual(check([lead, { ...mask, ability: 'Pressure', name: 'Lead' }]), []);
+}
 
 const ou = TeamValidator.get('gen9championsou');
 assert(replayFormat(ou.format.id));

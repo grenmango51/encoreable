@@ -218,9 +218,3 @@ export function guessTeam(formatid, sets, date, { trial = false } = {}) {
     throw new Error(`No legal starting set found for ${species.name} in ${validator.format.name}. The replay may hide a forme or a move.`);
   });
 }
-
-/** Max HP in the actual replay format, including its level adjustment. */
-export function suppliedHp(formatid, set) {
-  const battle = new Battle({ formatid, p1: { name: 'P1', team: Teams.pack([set]) } });
-  try { return battle.p1.pokemon[0].maxhp; } finally { battle.destroy(); }
-}

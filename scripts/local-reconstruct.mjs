@@ -86,8 +86,7 @@ import { containsSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
 import { expandedFormat } from './lib/formats.mjs';
 import { closedPlayerView, closedUsageFor, formatGuesses, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
-import { reconstruct, unpackTeams, verifiedReplay } from './lib/reconstruct.mjs';
-import { suppliedHp } from './lib/replay-teams.mjs';
+import { reconstruct, suppliedHpProblems, unpackTeams, verifiedReplay } from './lib/reconstruct.mjs';
 import {
   alignedTeam, bestOfFromLog, chosenMovesMissing, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
   playerOptionsFromInputLog, teamEvidence, teamsForSides, unreplayableChoices, withLogIdentity,
@@ -374,18 +373,8 @@ async function runOne({
     }
   }
   const statedMax = maxHpFromLog(observed);
-  if (statedMax.size) {
-    for (const [i, packed] of packedTeams.entries()) {
-      if (!supplied(i)) continue;
-      for (const set of Teams.unpack(packed)) {
-        const key = `p${i + 1} ${set.name || set.species}`;
-        if (!statedMax.has(key)) continue;
-        const mine = suppliedHp(source.formatid, set);
-        if (mine !== statedMax.get(key)) {
-          problems.push(`p${i + 1} ${set.species || set.name}: log says max HP ${statedMax.get(key)}, supplied spread gives ${mine}`);
-        }
-      }
-    }
+  for (const [i, packed] of packedTeams.entries()) {
+    if (supplied(i) && packed) problems.push(...suppliedHpProblems(source.formatid, packed, `p${i + 1}`, statedMax));
   }
   if (problems.length) {
     say(`  team check FAILED for ${label}:`);
