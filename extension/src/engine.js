@@ -696,7 +696,7 @@ function parseEditedTeam(text, original, side, replaceable = []) {
         if (stats.some(s => !/^\d+\s+(HP|Atk|Def|SpA|SpD|Spe)$/i.test(s.trim()))) {
           throw new Error(`${side}: choose exact stat values in Sets to test. Ranges belong in Replay evidence.`);
         }
-      } else if (!/^(Ability: .+|Level: \d+|Shiny: Yes|Happiness: \d+|Pokeball: .+|Tera Type: .+|[A-Za-z]+ Nature|- .+)$/.test(line)) {
+      } else if (!/^((Ability|Pokeball|Hidden Power|Tera Type): .+|Level: \d+|Shiny: Yes|Happiness: \d+|[A-Za-z]+ Nature|- .+)$/.test(line)) {
         throw new Error(`${side}: unrecognised team line: ${line}`);
       }
       if (/^(Ability: Unknown|Unknown Nature|- Unknown)$/i.test(line)) {
