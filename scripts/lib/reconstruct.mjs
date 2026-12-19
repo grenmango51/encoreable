@@ -4721,7 +4721,12 @@ async function reconstructOnce({
     const pending = [];
     for (let j = run.trace.length - 1; j >= 0; j--) {
       const d = run.trace[j];
-      if ((!names.has(d.effect) && !names.has(d.move)) || d.noop || d.mark >= t || !(d.mark >= 0)) continue;
+      if (d.noop || d.mark >= t || !(d.mark >= 0)) continue;
+      // When one effect expires it may announce a different one. A short
+      // interval drawn for the same holder is worth replaying too. Keep
+      // bare dice (including damage rolls) out of this wider search.
+      const interval = d.holder && holders.has(d.holder) && d.from > 0 && d.to > d.from && d.to - d.from <= 8;
+      if (!interval && !names.has(d.effect) && !names.has(d.move)) continue;
       const key = `${t}|${diff.index}|${d.i}|${d.effect}|${variants[t]}`;
       if (checkedEffects.has(key)) continue;
       checkedEffects.add(key);
