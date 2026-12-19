@@ -251,7 +251,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
 - **EVs and IVs:** `scripts/lib/inference/evs.mjs` keeps IVs per EV investment and projects
   Showdown HP displays and the shared Speed reader's orders over them. It counts EV vectors
   under the format's total EV limit. Ranges can include combinations without a witness.
-  The replay search uses damage to find a branch. The EV reader sets damage rolls aside.
+  The EV reader uses the shared simulator damage rows for direct nonlethal hits that
+  read one unresolved stored stat. Pair the rolls with all HP losses the two displays
+  allow. A changed form, unresolved active equipment, another stat, an unknown HP
+  dependency or an incomplete calculation leaves the hit out.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
   protocol. A Z-Move's displayed name can match multiple base moves. Check Showdown's
   `canZMove` options and keep unobserved bases as guesses. Turn boundaries cannot be

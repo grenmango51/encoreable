@@ -151,12 +151,13 @@ function project(rec, stat, space, alive) {
   const combined = Array(kn.cap + 1).fill(0);
   const conditional = [];
   for (const { natures, byPair } of space.sets) {
+    const previous = kn.conditional[stat]?.find(g => g.natures.includes(natures[0]))?.pairs || kn.pairs[stat];
     const pairs = [];
     let index = 0;
     for (let ev = 0; ev <= kn.cap; ev++) {
       let mask = 0;
       for (let iv = 0; iv <= kn.ivCap; iv++) if (alive[byPair[index++]]) mask |= bit(iv);
-      mask &= kn.pairs[stat]?.[ev] ?? allIVs;
+      mask &= previous?.[ev] ?? allIVs;
       pairs.push(mask >>> 0);
       combined[ev] = (combined[ev] | mask) >>> 0;
     }
@@ -166,10 +167,27 @@ function project(rec, stat, space, alive) {
   if (conditional.length > 1) kn.conditional[stat] = conditional;
 }
 
+// Invert Showdown's own display. For any one maximum, a percentage can
+// describe more than one HP value. Keep them all, including at 100%.
+function healthDisplays(mon, exact, max) {
+  const displays = new Map();
+  const saved = { hp: mon.hp, maxhp: mon.maxhp };
+  try {
+    mon.maxhp = max;
+    for (mon.hp = 1; mon.hp <= max; mon.hp++) {
+      const health = mon.getHealth();
+      const token = (exact ? health.secret : health.shared).split(' ')[0];
+      if (!displays.has(token)) displays.set(token, []);
+      displays.get(token).push(mon.hp);
+    }
+    return displays;
+  } finally { Object.assign(mon, saved); }
+}
+
 // A percentage, exact fraction or pixel bar is evidence only when the
 // simulator can print that token. Do not assign a display to a guessed
 // identity, or assume the initial maximum after an unresolved forme change.
-function readHP({ battle, view, recs, byIdent, hpLine, events }) {
+function readHP({ view, recs, byIdent, hpLine, events }, spaceOf, displaysFor) {
   const displays = new Map();
   const changed = new Set();
   let turn = 0;
@@ -186,40 +204,89 @@ function readHP({ battle, view, recs, byIdent, hpLine, events }) {
     const seen = displays.get(rec);
     if (!seen.has(hp.token)) seen.set(hp.token, turn);
   }
-  const cache = new Map();
   for (const rec of recs) {
     const seen = displays.get(rec);
     if (!seen?.size) continue;
-    const mon = rec.pokemon;
-    const space = inputSpace(battle, rec, 'hp');
-    const original = { hp: mon.hp, maxhp: mon.maxhp };
-    const possible = max => {
-      const key = `${rec.exact}|${max}`;
-      if (!cache.has(key)) {
-        const tokens = new Set();
-        mon.maxhp = max;
-        for (mon.hp = 1; mon.hp <= max; mon.hp++) {
-          const health = mon.getHealth();
-          tokens.add((rec.exact ? health.secret : health.shared).split(' ')[0]);
-        }
-        cache.set(key, tokens);
+    const space = spaceOf(rec, 'hp');
+    const alive = new Uint8Array(space.values.length).fill(1);
+    for (const [token, at] of seen) {
+      let moved = false;
+      for (const [i, max] of space.values.entries()) {
+        if (alive[i] && !displaysFor(rec, max).has(token)) { alive[i] = 0; moved = true; }
       }
-      return cache.get(key);
-    };
-    try {
-      const alive = new Uint8Array(space.values.length).fill(1);
-      for (const [token, at] of seen) {
-        let moved = false;
-        for (const [i, max] of space.values.entries()) {
-          if (alive[i] && !possible(max).has(token)) { alive[i] = 0; moved = true; }
-        }
-        if (!moved) continue;
-        const before = evSummary(rec.kn);
-        project(rec, 'hp', space, alive);
-        events.push({ turn: at, what: `${rec.name}'s HP display`, shown: token, cuts: [cut(rec, before)] });
-      }
-    } finally { Object.assign(mon, original); }
+      if (!moved) continue;
+      const before = evSummary(rec.kn);
+      project(rec, 'hp', space, alive);
+      events.push({ turn: at, what: `${rec.name}'s HP display`, shown: token, cuts: [cut(rec, before)] });
+    }
   }
+}
+
+// A direct nonlethal hit that read one unknown stored stat. Pair the
+// simulator's damage rows with every loss the two HP displays can mean.
+// The event reader rejects modified damage, uncertain equipment, a second
+// stat, HP-dependent calculations and incomplete rows before any projection.
+function damageReader(context, spaceOf, displaysFor) {
+  const { battle, view, byPokemon, hpLine, events, tainted } = context;
+  const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
+  let remaining = 5000;
+  return (hit, rec, stat, ask) => {
+    const target = byPokemon.get(hit.target);
+    if (tainted() || !unchanged(rec) || !unchanged(target) || rec.unmapped.has(stat) || rec.deps[stat]) return;
+    if (rec.pokemon.storedStats[stat] !== battle.statModify(rec.startSpecies.baseStats, rec.pokemon.set, stat)) return;
+    const space = spaceOf(rec, stat);
+    if (remaining < space.values.length) return;
+    remaining -= space.values.length;
+    const rows = [];
+    for (const value of space.values) {
+      const row = ask(value);
+      if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
+      rows.push(row);
+    }
+    const maxHP = target.kn.known ? null : spaceOf(target, 'hp');
+    const maxima = maxHP?.values || [target.pokemon.maxhp];
+    return (start, end) => {
+      if (tainted()) return;
+      let previous, current;
+      for (const { line, at } of view) {
+        if (at >= end) break;
+        const hp = hpLine(line);
+        if (!hp || hp.side !== target.side || hp.name !== target.name) continue;
+        if (at < start) previous = hp;
+        else { current = hp; break; }
+      }
+      if (current?.kind !== '-damage' || !previous?.token.includes('/') || !current.token.includes('/')) return;
+      const losses = new Map();
+      for (const [i, max] of maxima.entries()) {
+        const displays = displaysFor(target, max);
+        for (const first of displays.get(previous.token) || []) {
+          for (const last of displays.get(current.token) || []) {
+            const loss = first - last;
+            if (!losses.has(loss)) losses.set(loss, []);
+            losses.get(loss).push(i);
+          }
+        }
+      }
+      const alive = new Uint8Array(rows.length);
+      const hpAlive = new Uint8Array(maxima.length);
+      for (const [i, row] of rows.entries()) {
+        for (const n of row) {
+          for (const j of losses.get(n) || []) alive[i] = hpAlive[j] = 1;
+        }
+      }
+      const own = space.values.indexOf(rec.pokemon.storedStats[stat]);
+      if (!alive[own] || !hpAlive[maxima.indexOf(hit.target.maxhp)]) return;
+      const before = evSummary(rec.kn);
+      const other = maxHP && rec !== target ? evSummary(target.kn) : null;
+      project(rec, stat, space, alive);
+      if (maxHP) project(target, 'hp', maxHP, hpAlive);
+      events.push({
+        turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
+        shown: `${previous.token} → ${current.token}`, damage: true,
+        cuts: [cut(rec, before), ...(other ? [cut(target, other)] : [])],
+      });
+    };
+  };
 }
 
 /** Called within evidence.mjs's instrumented replay. Unknown or remapped
@@ -228,7 +295,19 @@ function readHP({ battle, view, recs, byIdent, hpLine, events }) {
  * uncertain priorities and the union over hidden equipment. */
 function readTraining(context) {
   const { battle, recs, state, events, checks, tainted } = context;
-  readHP(context);
+  const inputs = new Map();
+  const spaceOf = (rec, stat) => {
+    const key = rec.id + '|' + stat;
+    if (!inputs.has(key)) inputs.set(key, inputSpace(battle, rec, stat));
+    return inputs.get(key);
+  };
+  const displays = new Map();
+  const displaysFor = (rec, max) => {
+    const key = `${rec.exact}|${max}`;
+    if (!displays.has(key)) displays.set(key, healthDisplays(rec.pokemon, rec.exact, max));
+    return displays.get(key);
+  };
+  readHP(context, spaceOf, displaysFor);
   const spaces = new Map();
   const speedInputs = (rec, read, real) => {
     const p = rec.pokemon;
@@ -236,7 +315,7 @@ function readTraining(context) {
     if (p.storedStats.spe !== battle.statModify(p.species.baseStats, p.set, 'spe')) return null;
     if (rec.kn.known) return { owner: rec.id, table: Float64Array.of(real), ownSpeed: real };
     if (!spaces.has(rec)) {
-      const space = inputSpace(battle, rec, 'spe');
+      const space = spaceOf(rec, 'spe');
       spaces.set(rec, space);
       rec.flat.spe = new Uint8Array(space.values.length);
       for (const { byPair } of space.sets) {
@@ -274,6 +353,7 @@ function readTraining(context) {
   });
   return {
     state,
+    damage: damageReader(context, spaceOf, displaysFor),
     finish() {
       state.ended = true;
       const rules = speed.rules();
@@ -380,8 +460,9 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     for (const { kn } of units) Object.assign(kn, evKnowledge(training, kn.known));
   }
   for (const warning of issues) uncertain(0, 'Evidence', warning);
-  if (observed.some(line => line.startsWith('|-damage|'))) {
-    uncertain(0, 'Damage', 'HP displays are checked separately. Individual damage rolls were not used to exclude EVs or IVs.');
+  const skipped = observed.filter(line => line.startsWith('|-damage|')).length - events.filter(e => e.damage).length;
+  if (skipped > 0) {
+    uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' was' : 'es were'} left out of the damage calculation. Only direct hits with one unresolved stat and complete simulator rows qualify.`);
   }
   const pokemon = units.map(({ s, i, id, side, name, set, kn }) => ({
     id, side, name, known: kn.known, species: set.boxes?.species === 'assumed' ? null : set.species,

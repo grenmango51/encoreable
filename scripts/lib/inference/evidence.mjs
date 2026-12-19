@@ -5394,12 +5394,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     independent,
   };
 
-  if (readTraining) {
-    return readTraining({
-      battle, state, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label, note, checks, hpLine,
-      hidden: hiddenForSpeed, couldBeDisguised, tainted: () => hiddenTaint,
-    });
-  }
+  const training = readTraining?.({
+    battle, state, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label, note, checks, hpLine,
+    hidden: hiddenForSpeed, couldBeDisguised, tainted: () => hiddenTaint,
+  });
 
   /**
    * What a dry calculation keeps of the hit data the real one ran with: that
@@ -10363,9 +10361,62 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   // ------------------------------------------------------------ the hooks
 
+  // The main-series reader consumes the very same simulator rows as the
+  // Stat Point reader. Watch stored stats directly, including reads from
+  // callbacks. A second unknown input, a hidden HP dependence or another
+  // random draw leaves the entire question unanswered.
+  function trainingRows(hit) {
+    const { source, target, move, clone, draws, real } = hit;
+    const faces = draws.filter(d => d.from === ROLLS && d.to === -1);
+    if (faces.length !== 1 || faces[0].i !== hit.rollAt || liveSlots().length || hit.blockedBySub || source === target ||
+        move.isZ || move.isMax || move.multihit || move.noFaint || move.spreadHit ||
+        move.basePowerCallback || move.damageCallback || move.damage || move.ohko ||
+        move.onModifyMove || move.onModifyType || move.onBasePower || move.onDamage ||
+        battle.findEventHandlers(target, 'Damage', source).length) return;
+    const undo = [];
+    let dependent = false;
+    let reader = null;
+    const watch = (obj, prop, fn) => {
+      const restore = watchProp(obj, prop, () => { if (calculating) fn(); });
+      if (restore) undo.push(restore);
+    };
+    const uncertain = () => { dependent = true; };
+    const random = battle.prng.random;
+    undo.push(override(battle.prng, 'random', function (from, to) {
+      if (calculating && !(from === ROLLS && to === undefined)) dependent = true;
+      return random.call(this, from, to);
+    }));
+    try {
+      for (const rec of recs) {
+        const p = rec.pokemon;
+        if (!rec.kn.known || !rec.exact) {
+          for (const k of ['hp', 'maxhp', 'baseMaxhp']) watch(p, k, () => { if (!livenessDepth) uncertain(); });
+        }
+        if (rec.kn.known) continue;
+        for (const k of ['ivs', 'evs', 'nature', 'moves', 'happiness', 'hpType']) watch(p.set, k, uncertain);
+        for (const k of ['hpType', 'hpPower', 'moveSlots', 'baseMoveSlots']) watch(p, k, uncertain);
+        for (const stat of Object.keys(p.storedStats)) watch(p.storedStats, stat, () => {
+          if (!reader) reader = { rec, stat };
+          if (reader.rec !== rec || reader.stat !== stat) uncertain();
+        });
+      }
+      clone.willCrit = hit.crit;
+      hit.hitData = carriedHitData(move, target);
+      const check = dryRow(hit, [], new Map());
+      if (dependent || !reader || check[faces[0].value] !== real) return;
+      const { rec, stat } = reader;
+      if (rec.pokemon !== source && rec.pokemon !== target) return;
+      return training.damage(hit, rec, stat, value => {
+        const row = dryRow(hit, [{ pokemon: rec.pokemon, stats: { [stat]: value } }], new Map());
+        return dependent ? null : row;
+      });
+    } finally { for (const restore of undo.reverse()) restore(); }
+  }
+
   // The ordinal of the draw a real hit's damage roll took, so the roll an
   // evidence path chose for it can be written back as a pin.
   let rollDraws = null;
+  let subCall = null;
   let unprovedAt = Infinity;
   const origRandomizer = battle.randomizer;
   battle.randomizer = function (base) {
@@ -10379,7 +10430,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       || !byPokemon.has(source) || !byPokemon.has(target)) {
       return origGetDamage.call(this, source, target, move, suppress);
     }
-    sync();
+    if (!training) sync();
     if (state.ended || critAwait) return origGetDamage.call(this, source, target, move, suppress);
     // What readied the move, up to its first damage calculation.
     if (prepLooked) {
@@ -10407,6 +10458,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const crit = !!target.getMoveHitData(move).crit;
     const sub = target.volatiles.substitute;
     const blockedBySub = !!(sub && source !== target && !move.flags?.bypasssub && !move.infiltrates);
+    if (training) {
+      pendingHits.set(target, {
+        source, target, move, clone, crit, real, items: pre, getDamage: origGetDamage, draws: thrown, blockedBySub,
+        rollAt: draws.length === 1 ? draws[0] : null,
+      });
+      return real;
+    }
     const post = snapItems([source, target]);
     try {
       const nonCrit = crit && !blockedBySub ? cutoffNonCrit(target, from, battle.log.length) : null;
@@ -10493,7 +10551,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const origConfusion = actions.getConfusionDamage;
   actions.getConfusionDamage = function (pokemon, basePower) {
     const rec = byPokemon.get(pokemon);
-    if (state.dry || state.ended || !rec || rec.kn.known) return origConfusion.call(this, pokemon, basePower);
+    if (training || state.dry || state.ended || !rec || rec.kn.known) return origConfusion.call(this, pokemon, basePower);
     sync();
     const pre = snapItems([pokemon]);
     const draws = [];
@@ -10515,6 +10573,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   const origSpread = battle.spreadDamage;
   battle.spreadDamage = function (damage, targetArray, source, effect, instafaint) {
+    if (training && !state.dry && targetArray?.length === 1) {
+      const target = targetArray[0];
+      const hit = pendingHits.get(target);
+      if (hit && hit.source === source && hit.move === effect && hit.real === damage[0]) {
+        pendingHits.delete(target);
+        const apply = independent(() => trainingRows(hit), null);
+        const before = target.hp;
+        const start = battle.log.length;
+        const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
+        if (apply && result[0] === hit.real && before - target.hp === hit.real && target.hp > 0) {
+          apply(start, battle.log.length);
+        }
+        return result;
+      }
+    }
     if (!state.dry && !state.ended && targetArray) {
       if (prepLooked) prepLooked.spreads++;
       for (const [i, t] of targetArray.entries()) {
@@ -10526,13 +10599,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     return origSpread.call(this, damage, targetArray, source, effect, instafaint);
   };
+  if (training) return training;
 
   // What the simulator hands `applyRecoilDamage`: everything the move dealt,
   // over every hit and every target, or inside a Substitute's `onTryPrimaryHit`
   // what that fresh Substitute took (`subHit`).
   let recoilCall = null;
   // The same, kept past the call for the drain the Substitute heals next.
-  let subCall = null;
   const origRecoil = actions.applyRecoilDamage;
   actions.applyRecoilDamage = function (damageDealt, move, pokemon) {
     if (state.dry || state.ended) return origRecoil.call(this, damageDealt, move, pokemon);

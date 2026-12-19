@@ -186,6 +186,35 @@ const adjusted = moveEV(effort.knowledge, values, trained.picks[0][0], 'hp', eff
 assert(acceptsEVs(effort.knowledge, adjusted.spread));
 console.log('PASS: Showdown HP and Speed projections, serialized EV/IV pairs and linked EV sliders.');
 
+// Damage on a player's screen gives a range of possible stored stats.
+// The same public hit must not be used as if a hidden item were known.
+const damageTeams = [
+  { ...runner, nature: 'Modest', moves: ['Shadow Ball'], teraType: undefined },
+  { ...rival, ability: 'Inner Focus', nature: 'Serious', item: 'Leftovers', moves: ['Dragon Dance'],
+    evs: { hp: 252, atk: 252, def: 4 } },
+].map((set, i) => checkedTeam(sv, [set], sides[i]));
+const damageBattle = new Battle({ formatid: sv, seed: '1,2,3,4',
+  p1: { name: 'A', team: Teams.pack(damageTeams[0]) }, p2: { name: 'B', team: Teams.pack(damageTeams[1]) } });
+damageBattle.makeChoices('team 1', 'team 1');
+damageBattle.makeChoices('move 1', 'move 1');
+const defenderLog = extractChannelMessages(damageBattle.log.join('\n'), [2])[2];
+damageBattle.destroy();
+const inferHit = set => inferSpreads({ formatid: sv, observed: defenderLog, playerNames: ['A', 'B'], channel: 2,
+  sets: [[set], damageTeams[1]], known: [false, true], threads: 1, battleDate: '2026-12-19' });
+const plantedHit = damageTeams[0][0];
+const measuredHit = await inferHit({ ...plantedHit, nature: '', evs: {}, ivs: undefined });
+assert(measuredHit.complete);
+assert(measuredHit.events.some(e => e.damage));
+const attack = measuredHit.pokemon[0];
+assert(attack.stats.spa.min > 0);
+assert(attack.contains(plantedHit.evs, plantedHit.nature, plantedHit.ivs));
+const unknownHit = await inferHit(setsFromLog(defenderLog, 'p1', sv, { standIn: true, channel: 2 }).sets[0]);
+assert(unknownHit.complete);
+assert(unknownHit.equipment.get('p1:0').items.length > 1);
+assert(!unknownHit.events.some(e => e.damage));
+assert.equal(unknownHit.pokemon[0].stats.spa.min, 0);
+console.log('PASS: damage projects a stored stat back to EVs and IVs and leaves unresolved equipment open.');
+
 // Two slots offer the same public Z-Move. Only the second produces this
 // damage. The status request names the base move, the attack does not.
 const nd = 'gen9nationaldex';
