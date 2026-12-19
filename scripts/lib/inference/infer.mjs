@@ -38,6 +38,7 @@ import {
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatGuesses, orderedNatures, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
+import { searchReplay } from './replay-search.mjs';
 import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
@@ -2564,7 +2565,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const { itemClause } = formatItems(formatid);
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
 
-  let currentSets = cloneTeamsWithBoxes(options.sets);
+  // With no equipment cut, try validated whole teams before reading any
+  // evidence. A failed trial is never a reason to drop a hidden value.
+  const playback = expandedFormat(formatid) ? await searchReplay(options) : null;
+  let currentSets = cloneTeamsWithBoxes(playback?.sets || options.sets);
   const fielded = [];
   const ruled = new Map();
   for (const [s, team] of currentSets.entries()) {
@@ -2737,7 +2741,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     !known?.[s] && set.boxes?.item === 'assumed' ? select(set, 'item', candidatesFor(s, i, 'item')) : {}
   )) : currentSets);
   let best;
-  for (;;) {
+  if (playback) {
+    best = absorb(await inferSpreads({
+      ...options, sets: bestSets, playback, hypotheses: false, noRestarts: true, readings: false,
+      finalIfRebuilt: true, hidden: hiddenOf(bestSets), joints: false,
+    }));
+  }
+  while (!playback) {
     bestSets = cloneTeamsWithBoxes(bestSets, (s, i, set) => {
       if (known?.[s] || set.boxes?.ability !== 'assumed') return {};
       const abilities = searchAbilities(s, i);
@@ -2773,7 +2783,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   };
   // Promising changes a step left unbuilt when it stopped early.
   const skipped = [];
-  const climbSteps = 4;
+  const climbSteps = playback ? 0 : 4;
   for (let step = 0; !exhausted && !best.complete && step < climbSteps && Date.now() < deadline; step++) {
     const baseLines = battleLines(best.built.rawLog || []);
     const baseReach = reachOf(best.built.rawLog || [], observed, channel);
@@ -3042,7 +3052,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
   }
 
-  if (!exhausted && !best.complete && !wide && start === 'default' && Date.now() < deadline) {
+  if (!playback && !exhausted && !best.complete && !wide && start === 'default' && Date.now() < deadline) {
     const full = await runHypothesis(bestSets, { noRestarts: false });
     if (furtherReach(full, best)) best = full;
   }
@@ -3736,6 +3746,7 @@ async function inferOnce({
   // already ruled out beside its partner.
   joints = 'final',
   hypotheses = true,
+  playback = null,
   // One inferred Pokémon's fixed Stat Points. Its nature is still read from
   // the set or inferred, just as it would be without the pin.
   pin = null,
@@ -3871,7 +3882,7 @@ async function inferOnce({
     }
     return usual ? { ...usual.evs } : defaultSpread(dex, set, hp);
   }));
-  let picks = firstGuesses(start);
+  let picks = playback?.picks || firstGuesses(start);
   const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !partyLookahead && !noRestarts
     ? parallel.ahead(restarts()) : null;
 
@@ -4306,7 +4317,7 @@ async function inferOnce({
 
   const knowledge = cloneKnowledge(blank);
   watched = knowledge;
-  let built = null;
+  let built = playback?.built || null;
   // Per Pokemon, the others whose Stat Points moved one of its stats, from the
   // last round's evidence.
   let lent = new Map();
@@ -6043,7 +6054,12 @@ async function inferOnce({
     }
     return best;
   };
-  while (stalled < maxRounds && rounds < 4 * maxRounds && (!rounds || !overBudget())) {
+  if (playback) {
+    Object.assign(work, playback.work);
+    for (const limit of built.cost.limits) limits.add(limit);
+    if (!built.report.complete) stop = playback.capped ? 'trialTeams' : 'searches';
+  }
+  while (!playback && stalled < maxRounds && rounds < 4 * maxRounds && (!rounds || !overBudget())) {
     rounds++;
     work.rounds++;
     visited.add(signature(picks));

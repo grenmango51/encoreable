@@ -1,0 +1,234 @@
+/**
+ * Find one playable completion of a closed replay. The order and size of
+ * this search affect the branch we find, never the possibilities we keep.
+ * Every trial plays the choices and dice through Showdown. Reuse an earlier
+ * trial's pins only as a starting point for the next replay.
+ */
+import { createRequire } from 'module';
+import { battleLines } from '../protocol.mjs';
+import { hpRank, reconstruct, splitTurns } from '../reconstruct.mjs';
+import { maxHpFromLog } from '../replay-source.mjs';
+import { checkedTeam } from '../replay-teams.mjs';
+import { broughtSpecies, formatGuesses, shownAbilities, usualSpreads } from './usage.mjs';
+import { BUDGET, SPAN, STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
+
+const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
+
+const better = (x, y) => {
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
+};
+
+function score(built, channel) {
+  if (built.report.complete) return [Infinity, Infinity, 0];
+  const d = built.report.diffs[0];
+  const at = [d.turn, d.index < 0 ? d.prefix ?? 0 : d.index];
+  const want = String(d.expected || '').split('|');
+  const got = String(d.actual || '').split('|');
+  if (want[2] && want[2] === got[2] && want[1] === got[1]) {
+    const exact = channel === -1 || want[2].startsWith(`p${channel}`);
+    const value = p => hpRank((p[3] || '').split(' ')[0], exact);
+    const a = value(want), b = value(got);
+    if (a && b) return [...at, -Math.abs(a.rank - b.rank)];
+  }
+  return [...at, -Infinity];
+}
+
+// Try the subjects of the differing lines, then the participants of the
+// preceding action. A mismatch orders experiments, it never blames a set.
+function focus(diff, turns, slots) {
+  const found = new Set();
+  const read = line => {
+    for (const [, side, name] of String(line || '').matchAll(/(p[12])[a-d]?: ([^|]+)/g)) {
+      const slot = slots.find(x => x.side === side && x.name === name);
+      if (slot) found.add(slot);
+    }
+  };
+  read(diff.expected);
+  read(diff.actual);
+  const recent = turns[diff.turn].slice(0, diff.index < 0 ? diff.prefix : diff.index).reverse();
+  for (const line of recent) {
+    read(line);
+    if (line.startsWith('|move|')) break;
+  }
+  if (found.size < 2) {
+    for (const line of turns.slice(0, diff.turn + 1).flat().reverse()) {
+      if (/^\|(switch|drag|move)\|/.test(line)) read(line);
+      if (found.size >= 3) break;
+    }
+  }
+  return [...found];
+}
+
+function withBoxes(set, patch) {
+  const next = { ...set, ...patch };
+  if (set.boxes) Object.defineProperty(next, 'boxes', { value: set.boxes });
+  return next;
+}
+
+/** Move investment into one stat without assuming every point was spent. */
+function invest(evs, stat, value, budget) {
+  const next = { ...evs, [stat]: value };
+  let excess = STAT_IDS.reduce((sum, s) => sum + next[s], -budget);
+  for (const s of STAT_IDS.filter(s => s !== stat).sort((a, b) => next[b] - next[a])) {
+    if (excess <= 0) break;
+    const take = Math.min(excess, next[s]);
+    next[s] -= take;
+    excess -= take;
+  }
+  return next;
+}
+
+function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
+  const dex = Dex.forFormat(formatid);
+  const usage = formatGuesses(formatid, battleDate);
+  const maxima = maxHpFromLog(observed);
+  const model = new Battle({ formatid });
+  const current = TeamValidator.get(formatid);
+  const old = usage && usage.format !== formatid ? TeamValidator.get(usage.format) : null;
+  const slots = [];
+  const teams = sets.map((team, s) => team.map((set, i) => {
+    if (known[s]) return set;
+    const side = `p${s + 1}`;
+    const name = set.name || set.species;
+    const pinned = pin?.id === `${side}:${i}`;
+    const prior = usage?.sets[broughtSpecies(dex, set.species)];
+    const species = dex.species.get(set.species);
+    const max = maxima.get(`${side} ${name}`);
+    const usual = usualSpreads(usage?.spreads, dex, set);
+    const spreads = pinned ? [{ evs: pin.evs }] : [...usual, { evs: defaultSpread(dex, set) }];
+    if (max && !pinned) {
+      // As elsewhere in the search, a printed maximum only seeds a guess.
+      const values = Array.from({ length: SPAN }, (_, hp) => hp).filter(hp =>
+        model.statModify(species.baseStats, { ...set, evs: { ...set.evs, hp } }, 'hp') === max);
+      if (values.length) for (const u of spreads) u.evs = invest(u.evs, 'hp', values[0], BUDGET);
+    }
+    // A previous regulation has no meaningful ranking for newly legal items.
+    const extra = old && set.boxes?.item === 'assumed' ? dex.items.all().filter(item =>
+      (!item.megaStone || item.megaStone[species.baseSpecies]) &&
+      !current.checkItem({ ...set, item: item.name }, item, {}) &&
+      old.checkItem({ ...set, item: item.name }, old.dex.items.get(item.id), {})).map(it => it.name) : [];
+    const items = set.boxes?.item === 'assumed'
+      ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))] : [];
+    const abilities = set.boxes?.ability === 'assumed' ? shownAbilities(dex, set.species) : [];
+    const guesses = spreads.map(({ evs, nature }) => ({ evs: fullEvs(evs), nature: set.nature || nature || 'Serious' }));
+    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max });
+    return withBoxes(set, guesses[0]);
+  }));
+  model.destroy();
+  return { teams, slots };
+}
+
+/** A limit here bounds trial teams, not the domain used for evidence. */
+export async function searchReplay(options) {
+  const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
+    maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
+  const { teams, slots } = hypotheses(options);
+  const validator = TeamValidator.get(formatid);
+  const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
+  const turns = splitTurns(battleLines(observed));
+  const tried = new Set();
+  const work = { rebuilds: 0, probes: 0, backtracks: 0, dieBacktracks: 0 };
+  const maxTrials = (options.maxTrials ?? Math.min(640, 90 + turns.length * 22)) * budgetScale;
+  const done = () => work.rebuilds >= maxTrials || Date.now() >= deadline;
+  const valid = new Map();
+  const pack = (team, s) => {
+    const key = Teams.pack(team);
+    if (!valid.has(key)) {
+      try { valid.set(key, Teams.pack(checkedTeam(formatid, team, `p${s + 1}`))); }
+      catch (err) {
+        if (!err.message.includes(' is not legal in ')) throw err;
+        valid.set(key, null);
+      }
+    }
+    return valid.get(key);
+  };
+  const test = async (sets, base, full = false) => {
+    const packedTeams = sets.map(pack);
+    if (packedTeams.some(x => !x)) {
+      if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`));
+      return;
+    }
+    const key = packedTeams.join('\n');
+    if (!full && tried.has(key)) return;
+    tried.add(key);
+    const built = await reconstruct({
+      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, threads: 1,
+      guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
+      ...(full ? { maxProbes } : {
+        maxProbes: Math.min(32, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
+        maxVariants: 4, stopAtMismatch: true, fixedReadings: true,
+      }),
+      pins: base?.built.pins,
+    });
+    work.rebuilds++;
+    for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
+    return { sets, built, score: score(built, channel) };
+  };
+  // Move an assumed item off another slot if the validator's clause requires
+  // it. Fixed equipment never moves. The whole changed team is revalidated.
+  const replace = (current, slot, patch) => {
+    const { s, i } = slot;
+    const next = current.slice();
+    const team = next[s] = current[s].slice();
+    team[i] = withBoxes(team[i], patch);
+    if (patch.item && clause) {
+      for (const [j, other] of team.entries()) {
+        if (j === i || other.boxes?.item !== 'assumed' || toID(other.item) !== toID(patch.item)) continue;
+        if (clause.call(validator, [team[i], other], validator.format, {})?.length) team[j] = withBoxes(other, { item: '' });
+      }
+    }
+    return next;
+  };
+  let best = await test(teams);
+  while (!best.built.report.complete && !done()) {
+    const diff = best.built.report.diffs[0];
+    const relevant = focus(diff, turns, slots);
+    onProgress(`trial ${work.rebuilds}: turn ${diff.turn}, line ${diff.index}: ${diff.expected} / ${diff.actual}`);
+    let next = best;
+    const tryChange = async (slot, patch) => {
+      if (done()) return true;
+      const trial = await test(replace(best.sets, slot, patch), best);
+      if (trial && better(trial.score, next.score)) next = trial;
+      return next.score[0] > best.score[0] || next.score[1] > best.score[1];
+    };
+    experiments: {
+      for (const slot of relevant) {
+        for (const item of slot.items) if (await tryChange(slot, { item })) break experiments;
+        for (const ability of slot.abilities) if (await tryChange(slot, { ability })) break experiments;
+      }
+      for (const slot of relevant) {
+        for (const spread of slot.guesses) if (await tryChange(slot, spread)) break experiments;
+      }
+      for (const slot of relevant) {
+        for (const item of slot.items) {
+          for (const spread of slot.guesses.slice(0, 3)) if (await tryChange(slot, { item, ...spread })) break experiments;
+        }
+      }
+      for (const slot of relevant) {
+        if (slot.pinned) continue;
+        const { evs } = best.sets[slot.s][slot.i];
+        for (const value of [0, SPAN - 1, SPAN >> 1, SPAN >> 2]) {
+          for (const stat of STAT_IDS) {
+            if (stat === 'hp' && slot.max) continue;
+            if (await tryChange(slot, { evs: invest(evs, stat, value, BUDGET) })) break experiments;
+          }
+        }
+      }
+    }
+    if (next === best && !done()) {
+      const full = await test(best.sets, best, true);
+      if (better(full.score, best.score)) next = full;
+    }
+    if (next === best) break;
+    best = next;
+  }
+  const sets = best.sets.map((team, s) => team.map((set, i) => withBoxes(set, {
+    nature: options.sets[s][i].nature, evs: options.sets[s][i].evs,
+  })));
+  const picks = best.sets.map((team, s) => team.map((set, i) => ({
+    ...fullEvs(set.evs), ...(!sets[s][i].nature ? { nature: set.nature } : {}),
+  })));
+  onProgress(`${work.rebuilds} trial teams: ${best.built.report.complete ? 'rebuilt' : 'stopped at turn ' + best.score[0]}`);
+  return { sets, picks, built: best.built, work, capped: done() };
+}

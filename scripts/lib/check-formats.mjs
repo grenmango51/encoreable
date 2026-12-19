@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { replayFormat, replayFormatId } from './formats.mjs';
+import { searchReplay } from './inference/replay-search.mjs';
 import { closedPlayerView, closedUsageFor, formatGuesses } from './inference/usage.mjs';
 import { alignedTeam, loadSource, setsFromLog, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam } from './replay-teams.mjs';
@@ -71,3 +72,19 @@ assert(live.getDebugLog().includes('|-crit|'));
 assert(snapshot(live).draws > 0);
 stream.destroy();
 console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut and controlled continuation.');
+
+// Public replay, no fixture teams, seed or choices. A fresh stream has
+// to agree with the replay at the requested turn and at the end.
+const hidden = await searchReplay({
+  formatid: bss.formatid, sets: sides.map(side => setsFromLog(bss.lines, side, bss.formatid, { standIn: true }).sets),
+  known: [false, false], playerNames: bss.players, observed: bss.lines, channel: 0, battleDate: bss.battleDate,
+});
+assert(hidden.built.report.complete, JSON.stringify(hidden.built.report.diffs));
+const replay = new BattleStream({ keepAlive: true });
+for (const line of hidden.built.inputLog) await replay.write(line);
+assert.equal(replay.battle.turn, 5);
+for (const side of replay.battle.sides) checkedTeam(bss.formatid, side.team, side.id);
+const afterStart = lines => battleLines(lines).slice(battleLines(lines).indexOf('|start'));
+assert.deepEqual(afterStart(extractChannelMessages(replay.battle.log.join('\n'), [0])[0]), afterStart(bss.lines));
+replay.destroy();
+console.log('PASS: both hidden BSS teams replay all five turns in a fresh simulator.');

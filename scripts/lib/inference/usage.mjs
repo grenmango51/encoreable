@@ -23,7 +23,7 @@ export function formatGuesses(formatid, battleDate) {
   const month = new Date(battleDate).toISOString().slice(0, 7);
   for (const id of REPLAY_FORMATS[formatid]) {
     const row = guesses[id];
-    if (row && row.month < month) return row;
+    if (row && row.month < month) return { ...row, format: id };
   }
 }
 

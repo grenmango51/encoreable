@@ -4397,6 +4397,7 @@ async function reconstructOnce({
   observed,
   forced = null,
   throughTurn = null,
+  stopAtMismatch = false,
   channel = -1,
   seed = null,
   seedPlan = null,
@@ -5254,7 +5255,7 @@ async function reconstructOnce({
     Object.keys(subs).forEach(key => delete subs[key]);
     Object.assign(subs, best.subs);
     best.variants.forEach((v, i) => { variants[i] = v; });
-    run = await playThrough({ ...common, why: 'the best effort at the end', subs, tolerant: true });
+    run = await playThrough({ ...common, why: 'the best effort at the end', subs, tolerant: !stopAtMismatch });
   }
 
   // A rebuild that stops on an HP figure can read on: from that turn, a line
