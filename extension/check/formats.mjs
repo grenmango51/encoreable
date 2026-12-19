@@ -11,7 +11,7 @@ import examples from '../../scripts/fixtures/replay-examples.js';
 import { checkedTeam } from '../../scripts/lib/replay-teams.mjs';
 
 const require = createRequire(import.meta.url);
-const { BattleStream } = require('pokemon-showdown');
+const { BattleStream, Teams } = require('pokemon-showdown');
 require('../../scripts/server/rng-command.js').teachStream(BattleStream);
 
 async function screenshot(page, name) {
@@ -57,6 +57,85 @@ async function play(page, opened, active) {
   } finally { stream.destroy(); }
 }
 
+async function checkPin(page, format) {
+  assert(await click(page, '.enc-team-dialog [data-view=pin]'));
+  const panel = 'document.querySelector(".enc-pin-panel")';
+  assert.equal(await page.evaluate(`${panel}.querySelector('[data-pin-mode]').selectedOptions[0].text`), 'EVs');
+  assert.equal(await page.evaluate(`${panel}.querySelectorAll('[data-stat]').length`), 6);
+  for (const mode of ['spread', 'set']) {
+    await page.evaluate(`(() => {
+      const el = ${panel}.querySelector('[data-pin-mode]');
+      el.value = '${mode}';
+      el.dispatchEvent(new Event('change'));
+    })()`);
+    assert(await click(page, '.enc-pin-panel [data-pin-run]'));
+    const outcome = await page.waitFor(`!${panel}.querySelector('[data-pin-run]').disabled &&
+      ${panel}.querySelector('[role=status]').textContent`, 90000);
+    assert.match(outcome, /^Replay witness found/);
+    assert(await page.evaluate(`${panel}.querySelector('table').textContent.includes('With pin')`));
+    if (mode === 'spread') await screenshot(page, format + '-pin');
+    assert(await click(page, '.enc-pin-panel [data-pin-clear]'));
+  }
+}
+
+async function replaceUnseen(page, opened) {
+  const before = await page.evaluate(`encoreable.exportLog(${opened.n})`);
+  assert(await click(page, '.enc-team-dialog [data-view=sets]'));
+  const replacement = 'Kangaskhan @ Leftovers\nAbility: Early Bird\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Earthquake';
+  const changed = await page.evaluate(`(() => {
+    const area = document.querySelector('.enc-team-panes textarea');
+    const team = area.value.split(/\\n\\s*\\n/);
+    const index = team.findIndex(block => block.startsWith('Unseen '));
+    if (index < 0) return false;
+    team[index] = ${JSON.stringify(replacement)};
+    area.value = team.join('\\n\\n');
+    return true;
+  })()`);
+  assert(changed, 'a guessed roster member can be edited');
+  assert(await click(page, '.enc-team-dialog [data-action=apply]'));
+  const result = await page.waitFor(`document.querySelector('.enc-team-dialog .enc-team-error')?.textContent ||
+    (!document.querySelector('.enc-team-dialog') && encoreable.branches().at(-1))`);
+  assert(result.n && result.n !== opened.n, JSON.stringify(result));
+  const edited = await page.evaluate(`encoreable.exportLog(${result.n})`);
+  assert(edited.inputLog.some(line => line.startsWith('>player p1 ') && line.includes('Kangaskhan')));
+  assert.deepEqual(battleLines(edited.log), battleLines(before.log));
+  assert.deepEqual((await page.evaluate(`encoreable.exportLog(${opened.n})`)).inputLog, before.inputLog);
+  await screenshot(page, 'gen3ou-replaced');
+}
+
+// Use the throwaway client's own team list. Only the matching format
+// should appear, and the empty second pane must still trigger inference.
+async function onePlayer(page, id, turn, text) {
+  const team = Teams.pack(Teams.import(text));
+  await page.evaluate(`window.__priorTeams = Storage.teams;
+    Storage.teams = [
+      { format: 'gen9ou', team: ${JSON.stringify(team)}, name: 'My OU team' },
+      { format: 'gen9doublesou', team: ${JSON.stringify(team)}, name: 'Doubles' },
+    ]; void (window.__testImport = encoreable.openReplay(${JSON.stringify(id)}, ${turn}, true))`);
+  try {
+    await page.waitFor('document.querySelector(".enc-import-dialog")?.open');
+    const selected = await page.evaluate(`(() => {
+      const select = document.querySelector('.enc-import-dialog select');
+      select.selectedIndex = 1;
+      select.dispatchEvent(new Event('change'));
+      return [...select.options].map(o => o.text);
+    })()`);
+    assert.deepEqual(selected, ['Paste an export or infer', 'My OU team']);
+    await screenshot(page, 'gen9ou-one-player');
+    assert(await click(page, '.enc-import-dialog [data-action=import]'));
+    const outcome = await page.waitFor(`document.querySelector('.enc-import-dialog .enc-team-error')?.textContent ||
+      (!document.querySelector('.enc-import-dialog') && 'done')`, 90000);
+    assert.equal(outcome, 'done');
+    const opened = await page.evaluate('window.__testImport');
+    assert.equal(opened.turn, turn);
+    assert(await click(page, '.enc-team-dialog [data-view=evidence]'));
+    const unknown = await page.evaluate(`Array.from(document.querySelectorAll('.enc-team-panes textarea'),
+      a => a.value.includes('Unknown Nature'))`);
+    assert.deepEqual(unknown, [false, true], 'only the other player has hidden sets');
+    assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
+  } finally { await page.evaluate('Storage.teams = window.__priorTeams; delete window.__priorTeams'); }
+}
+
 // The public URL may disappear. Replay its saved response to the real
 // extension import code and choose the two concrete sets it just produced.
 async function testImport(page, id, log, turn, teams) {
@@ -95,6 +174,8 @@ async function testImport(page, id, log, turn, teams) {
   const second = await page.evaluate('window.__testImport');
   assert.equal(second.turn, turn);
   assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
+  await page.waitFor('!document.querySelector(".enc-team-dialog")');
+  if (format === 'gen9ou') await onePlayer(page, id, turn, teams[0]);
   await page.send('Fetch.disable');
 }
 
@@ -140,7 +221,9 @@ export async function run({ root, dist, headful }) {
       await screenshot(page, id.split('-')[0] + '-evidence');
       const evidence = await page.evaluate(`${areas}.map(a => a.readOnly && a.value.includes('Unknown') && a.value.includes(' Nature'))`);
       assert.deepEqual(evidence, [true, true], 'both evidence panes distinguish unobserved values');
-      assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
+      if (id.startsWith('gen9ou-')) await checkPin(page, 'gen9ou');
+      if (id.startsWith('gen3ou-')) await replaceUnseen(page, built.opened);
+      else assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
       await play(page, built.opened, active);
       await testImport(page, id, log, turn, exports);
       console.log(`  [PASS] ${id} rebuilt in ${built.seconds}s, both native rooms at turn ${turn}, RNG and branch replay.`);
