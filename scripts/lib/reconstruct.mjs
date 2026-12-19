@@ -164,7 +164,10 @@ function planSegment(segment, dex) {
       const side = identSide(parts[2]);
       const from = identSlot(parts[2]);
       const to = Number(parts[3]);
-      if (startOf[side] && from >= 0 && to >= 0) [startOf[side][from], startOf[side][to]] = [startOf[side][to], startOf[side][from]];
+      if (startOf[side] && from >= 0 && to >= 0) {
+        [startOf[side][from], startOf[side][to]] = [startOf[side][to], startOf[side][from]];
+        plan.startOf = startOf;
+      }
       continue;
     }
 
@@ -274,12 +277,17 @@ function recoverChargeTargets(plans) {
     for (const side of ['p1', 'p2']) {
       for (const [slot, action] of plan.actions[side].entries()) {
         if (!action || action.target || !action.needsTarget) continue;
-        for (const later of plans.slice(k + 1)) {
-          const match = later.actions[side][slot];
+        // The stored choice follows its user through position swaps. The
+        // next request names the slot it occupied at the end of this turn.
+        let current = slot;
+        for (let j = k + 1; j < plans.length; j++) {
+          const slots = plans[j - 1].startOf?.[side];
+          if (slots) current = slots.indexOf(current);
+          const match = plans[j].actions[side][current];
           if (match?.moveid === action.moveid && match.target) {
             action.target = match.target;
             action.recovered = true;
-            action.landsOn = plans.indexOf(later);
+            action.landsOn = j;
             break;
           }
         }

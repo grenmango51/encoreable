@@ -4996,7 +4996,14 @@ async function inferOnce({
       const me = dex.moves.get(String(diff.expected).split('|')[3]);
       return ma.exists && me.exists && ma.priority !== me.priority && !ma.onModifyPriority && !me.onModifyPriority && !priorityShifter;
     })();
-    const order = !crossPriority && isOrder(diff.actual, diff.expected);
+    // The simulator can announce a move before it prints the move line.
+    // Such an announcement against another actor's move is worth trying
+    // as an order discrepancy too. This only ranks guesses in the fallback.
+    const following = openSheet && !opensAction(diff.expected) && opensAction(diff.actual)
+      ? battleLines(segment)[diff.index + 1] : null;
+    const announcesAction = !!following && kind(following) === 'move' && who(following) === who(diff.expected)
+      && isOrder(diff.actual, following);
+    const order = !crossPriority && (isOrder(diff.actual, diff.expected) || announcesAction);
     const hpDiff = ['-damage', '-heal', '-sethp'].includes(kind(diff.expected));
     const statOrder = !order && !hpDiff ? ['spe', 'hp', 'def', 'spd', 'atk', 'spa'] : STAT_IDS;
     const hasCategory = (u, cat) => (sets[u.s][u.i].moves || []).some(m => dex.moves.get(m).category === cat);
@@ -5432,7 +5439,7 @@ async function inferOnce({
         .filter(db => da && db && da.id !== db.id && da.alive.length && db.alive.length)
         .map(db => [da, db]);
     })();
-    if (orderPairs.length && disputed.size && !found && !ahead) {
+    if (orderPairs.length && (disputed.size || announcesAction) && !found && !ahead) {
       for (const [da, db] of orderPairs) {
         const top = d => d.alive[d.alive.length - 1];
         for (const [va, vb] of [[top(da), db.alive[0]], [da.alive[0], top(db)], [da.alive[0], db.alive[0]], [top(da), top(db)]]) {
@@ -6992,7 +6999,7 @@ async function inferOnce({
    * The starts a search that gives up runs next, in order, each run only while
    * none before it rebuilt the log (above): from bulk and the stat each nature
    * boosts, where that is another start; the fallback and the joint guesses wider;
-   * reading on past HP figures, with both sides guessed; every limit wider. `need` is how many starts each runs next in turn.
+   * the opposite HP lookahead setting with both sides guessed; every limit wider. `need` is how many starts each runs next in turn.
    */
   function restarts(partyStop = false) {
     const from = { first: firstGuesses('default'), plain: firstGuesses('plain') };
