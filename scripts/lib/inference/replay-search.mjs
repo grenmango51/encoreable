@@ -9,7 +9,7 @@ import { battleLines } from '../protocol.mjs';
 import { HP_FIELD, hpRank, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { checkedTeam, hpGuess, legalSet, trainingFor } from '../replay-teams.mjs';
+import { checkedTeam, hpAt, hpGuess, legalSet, trainingFor } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import { STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
 
@@ -141,6 +141,37 @@ function invest(evs, stat, value, budget) {
     excess -= take;
   }
   return next;
+}
+
+// Two teams can agree on every displayed hit and then disagree by a
+// single point on the next heal. Try distinct nearby maxima, even when
+// the spread already has zero HP investment. The ordinary validator and
+// replay still decide whether the entire change works.
+function nearbyHp(formatid, set, training) {
+  const model = new Battle({ formatid });
+  try {
+    const species = model.dex.species.get(set.species);
+    const investment = set.evs.hp;
+    const original = hpAt(model, species, set, investment);
+    const candidates = new Map();
+    const add = (value, patch, cost) => {
+      if (value === original || candidates.get(value)?.cost <= cost) return;
+      candidates.set(value, { patch, cost, distance: Math.abs(value - original) });
+    };
+    for (let hp = 0; hp <= training.cap; hp++) {
+      const evs = invest(set.evs, 'hp', hp, training.budget);
+      const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0);
+      add(hpAt(model, species, set, hp), { evs }, cost);
+    }
+    if (training.evs) {
+      for (let hp = 0; hp <= training.ivCap; hp++) {
+        const ivs = { ...set.ivs, hp };
+        add(hpAt(model, species, set, investment, hp), { ivs }, 1 + Math.abs(hp - (set.ivs?.hp ?? training.ivCap)));
+      }
+    }
+    return [...candidates.values()].sort((a, b) => a.distance - b.distance || a.cost - b.cost)
+      .slice(0, 16).map(entry => entry.patch);
+  } finally { model.destroy(); }
 }
 
 /** Ask the simulator which stats this trial used just before the difference.
@@ -487,6 +518,15 @@ export async function searchReplay(options) {
     };
     experiments: {
       if (await tryOrder(best)) break experiments;
+      if (best.score[2] >= -2 && best.score[2] < 0) {
+        const [, kind, who] = diff.expected.split('|');
+        const slot = relevant.find(x => x.side === who.slice(0, 2) && x.name === who.slice(5));
+        if (HP_FIELD[kind] && slot && !slot.pinned && !slot.max) {
+          for (const patch of nearbyHp(formatid, best.sets[slot.s][slot.i], training)) {
+            if (await tryChange(slot, patch)) break experiments;
+          }
+        }
+      }
       // Changing the item on a slot whose choice Showdown refused can
       // disturb a previous turn. Repair that earlier order or hit while
       // the new item is still in place. None of this is an exclusion.
