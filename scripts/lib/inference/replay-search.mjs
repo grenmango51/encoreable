@@ -81,7 +81,7 @@ function withBoxes(set, patch) {
   const next = { ...set, ...patch };
   if (set.boxes) {
     const boxes = patch.moves ? { ...set.boxes, standIns: patch.moves.filter((m, j) =>
-      m !== set.moves[j] || set.boxes.standIns?.includes(m)) } : set.boxes;
+      set.boxes.standIns?.includes(set.moves[j])) } : set.boxes;
     Object.defineProperty(next, 'boxes', { value: boxes });
   }
   return next;
@@ -97,6 +97,24 @@ function* alternateBases(set) {
   for (const move of bases) {
     if (!set.moves.includes(move)) yield { moves: set.moves.with(at, move) };
   }
+}
+
+// For example, Hidden Power is logged under its shared id. The Dex
+// lists its typed variants separately. Try them as team inputs and let
+// TeamValidator decide which IVs they require and which sets are legal.
+function moveVariants(dex, set, prior) {
+  if (!set.boxes) return [];
+  const variants = [];
+  for (const [j, name] of set.moves.entries()) {
+    if (set.boxes.standIns?.includes(name)) continue;
+    const move = dex.moves.get(name);
+    for (const other of dex.moves.all()) {
+      if (other.id !== move.id || other.name === name || toID(other.name) === move.id) continue;
+      const rank = prior?.moves.indexOf(toID(other.name)) ?? -1;
+      variants.push({ j, name: other.name, rank: rank < 0 ? Infinity : rank });
+    }
+  }
+  return variants.sort((a, b) => a.rank - b.rank);
 }
 
 /** Move investment into one stat without assuming every point was spent. */
@@ -288,7 +306,8 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
         .sort((a, b) => a.rank - b.rank || (popular.get(b.item.id) || 0) - (popular.get(a.item.id) || 0))
         .map(x => x.item.name);
     };
-    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems });
+    const variants = training.evs ? moveVariants(dex, set, prior) : [];
+    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants });
     return withBoxes(set, guesses[0]);
   }));
   model.destroy();
@@ -374,6 +393,9 @@ export async function searchReplay(options) {
         const { s, i } = slot;
         for (const patch of namedStatTrials(diff, slot, best.sets[s][i], validator.dex, options.sets[s][i].nature, training)) {
           if (await tryChange(slot, patch)) break experiments;
+        }
+        for (const { j, name } of slot.variants) {
+          if (await tryChange(slot, { moves: best.sets[s][i].moves.with(j, name) })) break experiments;
         }
         for (const patch of alternateBases(best.sets[slot.s][slot.i])) if (await tryChange(slot, patch)) break experiments;
       }

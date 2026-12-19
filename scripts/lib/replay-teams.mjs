@@ -101,9 +101,44 @@ export function teamInLogOrder(formatid, packed, seen, side) {
   return Teams.pack([...ordered, ...left]);
 }
 
+// No team preview: the starting roster size is public but some Pokémon
+// never appear. Fill only a trial team. A slot's name and evidence both
+// flag that even its species is a guess. No species usage cut applies.
+export function completeRoster(formatid, seen, size, date) {
+  const validator = TeamValidator.get(formatid);
+  const { dex, ruleTable } = validator;
+  if (!Number.isInteger(size) || size < seen.length || size > ruleTable.maxTeamSize) {
+    throw new Error(`The announced roster size ${size} is inconsistent with the replay.`);
+  }
+  const team = seen.slice();
+  const usage = formatGuesses(formatid, date);
+  const ranks = new Map(Object.entries(usage?.spreads || {}).map(([name, rows]) =>
+    [name, rows.reduce((sum, row) => sum + row[2], 0)]));
+  const pool = dex.species.all().filter(sp => sp.exists && !sp.isNonstandard && !sp.battleOnly)
+    .sort((a, b) => (ranks.get(b.name) || 0) - (ranks.get(a.name) || 0));
+  for (const species of pool) {
+    if (team.length >= size) break;
+    if (team.some(m => dex.species.get(m.species).baseSpecies === species.baseSpecies)) continue;
+    const name = `Unseen ${team.length + 1}`;
+    const blank = {
+      name, species: species.name, level: ruleTable.defaultLevel, moves: [], item: '', ability: '',
+      nature: '', dynamaxLevel: 0,
+    };
+    Object.defineProperty(blank, 'boxes', {
+      value: { species: 'assumed', item: 'assumed', ability: 'assumed', nature: 'unknown' },
+    });
+    const [set] = guessTeam(formatid, [blank], date, { trial: true });
+    if (!set) continue;
+    const probe = [...team, set].map(m => ({ ...m, nature: 'Serious', evs: { hp: 1 } }));
+    if (checkedTeam(formatid, probe, 'trial', { trial: true })) team.push(set);
+  }
+  if (team.length !== size) throw new Error('No legal completion of the hidden roster was found. Supply the team to try another.');
+  return team;
+}
+
 /** A search move is never evidence. In particular, Showdown must accept
  * the complete movepool on the witness, including moves it never used. */
-export function guessTeam(formatid, sets, date) {
+export function guessTeam(formatid, sets, date, { trial = false } = {}) {
   const validator = TeamValidator.get(formatid);
   const { dex, ruleTable } = validator;
   const usage = formatGuesses(formatid, date);
@@ -116,7 +151,14 @@ export function guessTeam(formatid, sets, date) {
     const tera = set.teraType || species.requiredTeraType || (!ruleTable.has('terastalclause') && prior?.tera?.[0]);
     const teraType = tera && dex.types.get(tera);
     const filler = new Set((boxes.standIns || []).map(toID));
-    const moves = set.moves.filter(m => !filler.has(toID(m)));
+    const moves = set.moves.filter(m => !filler.has(toID(m))).map(name => {
+      const move = dex.moves.get(name);
+      // Some distinct Showdown moves share one public ID. A typed
+      // variant from usage is just a first guess for this slot.
+      if (move.id !== toID(name)) return name;
+      const preferred = prior?.moves.find(m => dex.moves.get(m).id === move.id);
+      return preferred ? dex.moves.get(preferred).name : name;
+    });
     if (species.requiredMove && !moves.some(m => toID(m) === toID(species.requiredMove))) moves.push(species.requiredMove);
     const couldHold = item => !clause || !clause.call(validator, [...held, { ...set, item }], validator.format, {})?.length;
     const allowed = formatAbilities(validator, set);
@@ -129,7 +171,7 @@ export function guessTeam(formatid, sets, date) {
     ]).filter(couldHold);
     const guesses = unique([...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
       ...(replayMovePool(dex, formatid, species.id) || [])].filter(Boolean))
-      .map(m => dex.moves.get(m)).filter(m => m.exists && !moves.some(shown => toID(shown) === m.id));
+      .map(m => dex.moves.get(m)).filter(m => m.exists && !moves.some(shown => dex.moves.get(shown).id === m.id));
     // The test spread is incidental. Stat inference supplies the witness's
     // own investment, which is checked again on the whole team.
     const legal = (candidate, offered) =>
@@ -149,7 +191,7 @@ export function guessTeam(formatid, sets, date) {
         }
         for (const move of guesses) {
           if (candidate.moves.length >= ruleTable.maxMoveCount) break;
-          if (candidate.moves.includes(move.name)) continue;
+          if (candidate.moves.some(m => dex.moves.get(m).id === move.id)) continue;
           if (legal(candidate, [...candidate.moves, move.name])) candidate.moves.push(move.name);
         }
         if (!candidate.moves.length) continue;
@@ -160,6 +202,7 @@ export function guessTeam(formatid, sets, date) {
         return candidate;
       }
     }
+    if (trial) return null;
     throw new Error(`No legal starting set found for ${species.name} in ${validator.format.name}. The replay may hide a forme or a move.`);
   });
 }

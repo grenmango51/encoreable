@@ -326,7 +326,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       names.add(name);
       knowledge.set(id, kn);
       units.push({ s, i, id, side, name, set, kn, used: witness[s][i] });
-      if (known[s]) continue;
+      if (known[s] || set.boxes?.species === 'assumed') continue;
       const items = candidatesFor(s, i, 'item', sets);
       const abilities = candidatesFor(s, i, 'ability', sets);
       if (abilities.some(a => couldDisguise(dex, { ...set, ability: a }))) disguised = true;
@@ -348,7 +348,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   }
   const hidden = {};
   for (const { id, set, used, s, i, kn } of units) {
-    if (kn.known) continue;
+    if (kn.known || set.boxes?.species === 'assumed') continue;
     const items = survivingItems.get(id);
     const abilities = survivingAbilities.get(id);
     // A replay witness is itself a possibility. Never use a contradictory
@@ -384,7 +384,8 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     uncertain(0, 'Damage', 'HP displays are checked separately. Individual damage rolls were not used to exclude EVs or IVs.');
   }
   const pokemon = units.map(({ s, i, id, side, name, set, kn }) => ({
-    id, side, name, known: kn.known, species: set.species, seen: kn.known || seen.has(id), used: picks[s][i],
+    id, side, name, known: kn.known, species: set.boxes?.species === 'assumed' ? null : set.species,
+    seen: kn.known || seen.has(id), used: picks[s][i],
     from, ...evSummary(kn), teraTypes: possibleTeraTypes(validator, set),
     contains: (evs, nature, ivs) => acceptsEVs(kn, evs, nature, ivs),
   }));

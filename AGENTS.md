@@ -18,8 +18,8 @@ stay in the recordings and the corpus; those played before that day ran on the n
 December balance patch changed, which no Showdown mod keeps. Replay analysis also targets Champions BSS Reg M-D
 (`gen9championsbssregmd`), Champions OU (`gen9championsou`), Champions Doubles OU
 (`gen9championsdoublesou`), Champions National Dex (`gen9championsnationaldex`),
-Scarlet/Violet OU (`gen9ou`), Gen 9 National Dex (`gen9nationaldex`) and
-Gen 9 Doubles OU (`gen9doublesou`).
+Scarlet/Violet OU (`gen9ou`), Gen 9 National Dex (`gen9nationaldex`),
+Gen 9 Doubles OU (`gen9doublesou`) and Gen 3 OU (`gen3ou`).
 The replay entry points and the order of starting guesses are in
 `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
@@ -261,6 +261,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
 - **Bundled mods:** include the generations the validator consults in `BUNDLED_MODS`.
   Gen 9 National Dex checks older items against their past generations and follows
   learnsets across games. A missing mod can silently change the validator's answers.
+- **No team preview:** Gen 3 OU starts on the first switch. Order the roster by first
+  sighting. Fill to the announced team size with replaceable legal guesses named
+  Unseen. Their species and sets stay unknown in the evidence. A public move ID
+  can have several typed variants. Ask the Dex and validator for the names and IVs.
 - **Never send `/choose default`:** it records a move without its target, and the input log
   cannot be replayed. A hidden disable can force Struggle, recorded as `move struggle`, which no
   request offered.

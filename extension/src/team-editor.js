@@ -306,7 +306,8 @@ export function installTeamEditor({ call, apply }) {
       dialog.querySelectorAll('[data-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === view)));
       dialog.querySelector('.enc-team-help').textContent = view === 'sets'
         ? (model.training.evs ? 'Edit EVs, IVs and natures in Showdown format. ' : 'EVs are Champions Stat Points. IVs stay at 31. ') +
-          'Apply opens a new branch after verifying the visible history. Inferred sets include guesses.'
+          'Apply opens a new branch after verifying the visible history. ' +
+          (model.hiddenRoster ? 'Unseen slots are guesses. You can replace their species.' : 'Inferred sets include guesses.')
         : view === 'pin' ? 'Hold one Pokémon fixed and check what the replay leaves possible for the others.'
           : 'Ranges include possibilities the replay could not rule out. Some combinations may still be impossible. Testing a set keeps this evidence unchanged.';
       applyButton.disabled = view !== 'sets' || busy;

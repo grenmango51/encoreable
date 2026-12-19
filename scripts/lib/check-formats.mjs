@@ -10,7 +10,7 @@ import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
 import { acceptsEVs, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
-import { alignedTeam, loadSource, setsFromLog, unreplayableChoices } from './replay-source.mjs';
+import { alignedTeam, crossCheckLog, loadSource, setsFromLog, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
 import { reconstruct, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
@@ -217,6 +217,38 @@ assert(zBuilt.report.complete, JSON.stringify(zBuilt.report.diffs));
 assert(zBuilt.inputLog.includes('>p1 move dragonclaw zmove'));
 console.log('PASS: National Dex damaging and status Z-Moves, ambiguous base moves and legal requests.');
 
+// No preview request. A move whose typed variant the log did not reveal
+// still has to match an import, including Showdown's corresponding IVs.
+const adv = 'gen3ou';
+assert(replayFormat(adv));
+assert(!TeamValidator.get(adv).ruleTable.has('teampreview'));
+const advTeams = [
+  [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'] }],
+  [{ species: 'Swampert', ability: 'Torrent', moves: ['Earthquake'], gender: 'M' },
+    { species: 'Blissey', ability: 'Natural Cure', moves: ['Soft-Boiled'], gender: 'F' }],
+].map((team, i) => Teams.pack(checkedTeam(adv, team.map(set => ({
+  ...set, nature: 'Serious', evs: { hp: 252 }, item: 'Leftovers',
+})), sides[i])));
+const oldBattle = new Battle({ formatid: adv, seed: '1,2,3,4',
+  p1: { name: 'A', team: advTeams[0] }, p2: { name: 'B', team: advTeams[1] } });
+assert.equal(oldBattle.turn, 1);
+oldBattle.makeChoices('move 1', 'move 1');
+const publicAdv = extractChannelMessages(oldBattle.log.join('\n'), [0])[0];
+oldBattle.destroy();
+assert(publicAdv.some(line => line.includes('|Hidden Power|')));
+assert.deepEqual(crossCheckLog(publicAdv, 'p1', adv, advTeams[0]), []);
+assert.deepEqual(teamsForSides(publicAdv, [...advTeams].reverse()), advTeams);
+const advSeen = teamEvidence({ lines: publicAdv, formatid: adv }, advTeams, [false, false], 0);
+assert.deepEqual(advSeen[0][0].moves, ['Hidden Power']);
+assert.equal(advSeen[1][1].species, null);
+assert.equal(advSeen[1][1].ability, null);
+const advBuilt = await reconstruct({
+  formatid: adv, packedTeams: advTeams, playerNames: ['A', 'B'], observed: publicAdv, channel: 0, threads: 1,
+});
+assert(advBuilt.report.complete, JSON.stringify(advBuilt.report.diffs));
+assert(!advBuilt.inputLog.some(line => /^>p[12] team /.test(line)));
+console.log('PASS: Gen 3 immediate leads, unrevealed bench and typed moves matched to imports.');
+
 // Public replays, no fixture teams, seed or choices. A fresh stream has
 // to agree on the original channel at the requested turn and at the end.
 async function checkReplay(example) {
@@ -232,6 +264,7 @@ async function checkReplay(example) {
   };
   const hidden = await searchReplay(options);
   const { built } = hidden;
+  assert.deepEqual(battleLines(['|badge|p2|bronze|gen9doublesou|100-11', '|start']), ['|start']);
   assert(built.report.complete, `${id} ${JSON.stringify(built.report.diffs)}`);
   const replay = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of replay) void chunk; })();
@@ -268,6 +301,11 @@ async function checkReplay(example) {
         const i = Number(p.id.split(':')[1]);
         const planted = truth[2 - channel][i];
         const stored = saved.pokemon.find(o => o.id === p.id);
+        if (sets[2 - channel][i].boxes?.species === 'assumed') {
+          assert.equal(stored.species, null);
+          assert.equal(stored.abilities, undefined);
+          assert.equal(stored.items, undefined);
+        }
         assert(p.contains(planted.evs, planted.nature, planted.ivs), `${id} p${channel} lost ${p.id}'s spread`);
         for (const [field, values] of [['item', stored.items], ['ability', stored.abilities]]) {
           if (values) assert(values.map(toID).includes(toID(planted[field])), `${id} p${channel} lost ${p.id}'s ${field}`);

@@ -234,7 +234,8 @@ import { importTeams, installTeamEditor } from './team-editor.js';
   const teamEditor = installTeamEditor({
     call,
     apply: async (b, teams, token) => {
-      const result = await call('editTeams', b.key, teams, token);
+      const replaceable = b.inference?.pokemon.filter(p => p.species === null).map(p => p.id) || [];
+      const result = await call('editTeams', b.key, teams, token, { replaceable });
       if (!result.ok) return result;
       const opened = await registerBranch(result.opened, {
         source: `${b.source || 'Analysis'} · edited from branch ${b.n}`,
@@ -373,13 +374,18 @@ import { importTeams, installTeamEditor } from './team-editor.js';
 
   const toId = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 
-  /** The species each side showed at team preview. */
+  /** Show the visible roster. Without team preview the first sightings
+   * tell us only the members that actually entered the battle. */
   function previewSpecies(log) {
     const out = { p1: [], p2: [] };
+    const entered = { p1: new Set(), p2: new Set() };
     for (const line of String(log).split('\n')) {
       const m = /^\|poke\|(p[12])\|([^,|]+)/.exec(line);
       if (m) out[m[1]].push(m[2]);
+      const lead = /^\|(?:switch|drag)\|(p[12])[a-d]?: [^|]+\|([^,|]+)/.exec(line);
+      if (lead) entered[lead[1]].add(lead[2]);
     }
+    for (const s of ['p1', 'p2']) if (!out[s].length) out[s] = [...entered[s]];
     return out;
   }
 
@@ -397,6 +403,7 @@ import { importTeams, installTeamEditor } from './team-editor.js';
     for (const side of ['p1', 'p2']) {
       const want = sides[side].map(toId).sort();
       if (!want.length) continue;
+      if (!log.includes(`|poke|${side}|`) && !log.includes(`|teamsize|${side}|${want.length}\n`)) continue;
       for (const t of teams) {
         if (!t?.team || !(t.format === formatid || (VGC.test(formatid) && VGC.test(t.format)))) continue;
         const have = packedSpecies(t.team).sort();

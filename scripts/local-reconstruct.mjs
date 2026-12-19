@@ -228,6 +228,10 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
       return `truth ${theirs || 'none'}  WRONG`;
     };
     const branch = inference?.sets?.[Number(side[1]) - 1]?.[j] || set;
+    if (boxes.species === 'assumed') {
+      row(name(), 'species', 'assumed', branch.species, 'never sent out, entire set unknown');
+      continue;
+    }
     const equipment = inference?.equipment?.get(`${side}:${j}`);
     row(name(), 'item', boxes.item, branch.item || 'none',
       verdict('item', branch.item || 'none', real?.item && dex.items.get(real.item).name, toID(branch.item) === toID(real?.item)));

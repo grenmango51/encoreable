@@ -633,6 +633,9 @@ function evidenceText(teams, inference, read, training) {
     const p = inference?.pokemon?.find(p => p.id === `p${side + 1}:${i}`);
     const inferred = inference?.inferred?.includes(`p${side + 1}`);
     const known = read?.[side]?.[i];
+    if (known?.species === null || p?.species === null) {
+      return `Unseen ${i + 1} · Unknown species\nNever sent out. The entire set is unknown.`;
+    }
     const ranges = p?.knowledge?.kind === 'evs' ? p.stats
       : p?.knowledge ? rangesOfValues(valuesOfKnowledge(unpackKnowledge(p.knowledge)).values) : null;
     const name = set.name && set.name !== set.species ? `${set.name} (${set.species})` : set.species;
@@ -671,12 +674,13 @@ export function teamEditor(key, inference = null, evidence = null, read = null) 
     turn: s.battle.turn, players: s.battle.sides.map(side => side.name), formatid: s.battle.format.id,
     token: s.battle.inputLog.join('\n'), teams: teams.map(teamText),
     ...(inference?.source ? { sets: teams.map(team => team.map(set => teamText([set]))) } : {}),
-    training, evidence: evidence || evidenceText(teams, inference, read, training),
+    training, hiddenRoster: inference?.pokemon.some(p => p.species === null),
+    evidence: evidence || evidenceText(teams, inference, read, training),
   };
 }
 
 /** Reject range syntax before Teams.import can silently truncate it with parseInt. */
-function parseEditedTeam(text, original, side) {
+function parseEditedTeam(text, original, side, replaceable = []) {
   // Teams.import splits a stat on one literal space and expects ': '. Give it
   // exactly that syntax after accepting user whitespace, never a lossy variant.
   const normalized = String(text).replace(/\r/g, '').split('\n').map(raw => {
@@ -705,14 +709,15 @@ function parseEditedTeam(text, original, side) {
   }
   const team = Teams.import(normalized);
   if (!team || team.length !== original.length || team.some((set, i) =>
-    set.species !== original[i].species || (set.name || set.species) !== (original[i].name || original[i].species))) {
+    !replaceable.includes(`${side}:${i}`) && (set.species !== original[i].species ||
+      (set.name || set.species) !== (original[i].name || original[i].species)))) {
     throw new Error(`${side}: keep the same Pokémon, nicknames and team order; edit their sets.`);
   }
   return team;
 }
 
-function editedTeam(text, original, formatid, side) {
-  const team = parseEditedTeam(text, original, side);
+function editedTeam(text, original, formatid, side, replaceable) {
+  const team = parseEditedTeam(text, original, side, replaceable);
   const problems = new TeamValidator(formatid).validateTeam(team);
   if (problems?.length) throw new Error(`${side}: ${problems.join('\n')}`);
   return Teams.pack(team);
@@ -733,7 +738,7 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
   let nature = null;
   let ivs = null;
   if (text !== undefined) {
-    const [set] = parseEditedTeam(text, [original], side);
+    const [set] = parseEditedTeam(text, [original], side, original.boxes?.species === 'assumed' ? [`${side}:0`] : []);
     const problems = new TeamValidator(formatid).validateSet(set, {});
     if (problems?.length) throw new Error(problems.join('\n'));
     evs = fullEvs(set.evs);
@@ -741,13 +746,15 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
     ivs = set.ivs;
     const boxes = original.boxes;
     const certainMoves = original.moves.filter(m => ![...(boxes?.standIns || []), ...(boxes?.assumedMoves || [])].some(x => Dex.toID(x) === Dex.toID(m)));
-    const moves = new Set(set.moves.map(Dex.toID));
+    const dex = Dex.forFormat(formatid);
+    const moveId = m => dex.moves.get(m).id || Dex.toID(m);
+    const moves = new Set(set.moves.map(moveId));
     const differs = stat => Dex.toID(set[stat]) !== Dex.toID(original[stat]);
     if (((!boxes || boxes.item === 'read') && differs('item')) ||
       ((!boxes || boxes.ability !== 'assumed') && differs('ability')) ||
       (boxes?.teraType === 'read' && differs('teraType')) ||
       (original.nature && nature !== canonicalNatureName(original.nature)) ||
-      certainMoves.some(m => !moves.has(Dex.toID(m))) || (!boxes && moves.size !== certainMoves.length)) {
+      certainMoves.some(m => !moves.has(moveId(m))) || (!boxes && moves.size !== certainMoves.length)) {
       return contradicted('The set conflicts with the original team evidence.');
     }
     const fixed = sets[s].filter((other, j) => i !== j && other.boxes?.item !== 'assumed');
@@ -803,7 +810,7 @@ const historyLines = log => battleLines(log).filter(l => !l.startsWith('|showtea
  * First try its recorded dice. If they no longer fit, ask the existing rebuild
  * to settle dice against the public history. An incomplete search proves nothing.
  */
-export async function editTeams(key, texts, token, { threads = 2, maxProbes = 4000 } = {}) {
+export async function editTeams(key, texts, token, { threads = 2, maxProbes = 4000, replaceable = [] } = {}) {
   const s = session(key);
   const battle = s.battle;
   const unchanged = () => !battle.ended && battle.inputLog.join('\n') === token;
@@ -813,7 +820,8 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
   }
   if (!Array.isArray(texts) || texts.length !== 2) throw new Error('Both teams are required.');
   const original = battle.sides.map(side => side.team);
-  const packedTeams = texts.map((text, i) => editedTeam(text, original[i], battle.format.id, `p${i + 1}`));
+  const flexible = battle.ruleTable.has('teampreview') ? [] : replaceable;
+  const packedTeams = texts.map((text, i) => editedTeam(text, original[i], battle.format.id, `p${i + 1}`, flexible));
   const changed = packedTeams.some((packed, i) => teamText(Teams.unpack(packed)) !== teamText(original[i]));
   const edited = inputLogLines(token).map(line => {
     const m = /^>player (p[12]) (\{.*\})$/.exec(line);

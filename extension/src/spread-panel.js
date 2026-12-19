@@ -148,6 +148,9 @@ function summaryBlock(b, side) {
   const cell = 'white-space:nowrap;padding:0 3px;text-align:right';
   let html = `<div class="infobox sp-summary"><strong>${inf.training?.evs ? 'EVs' : 'Stat Points'} ${readFrom(inf)} allow${inf.combined ? '' : 's'}</strong>`;
   if (inf.training?.evs) html += `<div><small>See Replay evidence for IVs${inf.training.tera ? ' and Tera types' : ''}. Ranges can include unverified combinations.</small></div>`;
+  if (inf.pokemon?.some(p => p.species === null)) {
+    html += '<div><small>Unseen slots use guessed species. Replace them in Edit teams.</small></div>';
+  }
   for (const own of [false, true]) {
     const team = inferred.filter(p => (p.side === side) === own);
     if (!team.length) continue;

@@ -24,7 +24,7 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
+import { completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -963,13 +963,18 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const dex = Dex.forFormat(formatid);
   const trackItemOrigins = expandedFormat(formatid) || closedPlayerView(formatid, channel);
   const mons = [];
+  const member = details => ({
+    ...parseDetails(details), name: null, moves: [], assumedMoves: [], refusedBy: [],
+    item: null, assumedItems: new Set(), ability: null,
+  });
+  let teamSize;
   for (const line of lines) {
     const p = line.split('|');
-    if (p[1] === 'poke' && p[2] === side) {
-      const d = parseDetails(p[3]);
-      mons.push({ ...d, name: null, moves: [], assumedMoves: [], refusedBy: [], item: null, assumedItems: new Set(), ability: null });
-    }
+    if (p[1] === 'poke' && p[2] === side) mons.push(member(p[3]));
+    if (p[1] === 'teamsize' && p[2] === side) teamSize = Number(p[3]);
   }
+  const hiddenRoster = !mons.length && expandedFormat(formatid) &&
+    !dex.formats.getRuleTable(dex.formats.get(formatid)).has('teampreview');
   const baseOf = species => toID(dex.species.get(species).baseSpecies || species);
   const byName = new Map();
   const canHave = (mon, ability) => shownAbilities(dex, mon.species)
@@ -984,6 +989,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (!['switch', 'drag', 'replace'].includes(p[1])) continue;
     const who = identOf(p[2]);
     if (!who || who.side !== side || byName.has(who.name)) continue;
+    // With no team preview the simulator immediately sends out the
+    // first member. Keep first sightings in order, led by that switch.
+    if (hiddenRoster) mons.push(member(p[3]));
     // A preview hides some formes (`Urshifu-*`); the Pokemon sent in shows it.
     const d = parseDetails(p[3]);
     const mon = mons.find(m => !m.name && baseOf(m.species.replace(/-\*$/, '')) === baseOf(d.species));
@@ -1493,12 +1501,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     assumed.push({ name, notes });
   }
   if (standIn && expandedFormat(formatid)) {
-    const guessed = guessTeam(formatid, sets, battleDateOf(lines));
+    const date = battleDateOf(lines);
+    const seen = guessTeam(formatid, sets, date);
+    const guessed = hiddenRoster && teamSize > seen.length ? completeRoster(formatid, seen, teamSize, date) : seen;
     return {
       sets: guessed, boxes: guessed.map(set => set.boxes),
       assumed: guessed.map((set, i) => ({
         name: set.name, notes: [
-          ...assumed[i].notes.filter(note => /move(s)? seen|possible Illusion|nature/.test(note)),
+          ...(assumed[i]?.notes || []).filter(note => /move(s)? seen|possible Illusion|nature/.test(note)),
+          ...(set.boxes.species === 'assumed' ? [`species ${set.species} (never sent out)`] : []),
           ...(set.boxes.item === 'assumed' ? [`item ${set.item || '(none)'}`] : []),
           ...(set.boxes.ability === 'assumed' ? [`ability ${set.ability}`] : []),
           ...(set.boxes.standIns.length ? [`unseen moves guessed: ${set.boxes.standIns.join(', ')}`] : []),
@@ -1585,13 +1596,15 @@ export function crossCheckLog(lines, side, formatid, packedTeam) {
   const { sets, boxes } = setsFromLog(lines, side, formatid);
   const mine = Teams.unpack(packedTeam);
   const problems = [];
+  const dex = Dex.forFormat(formatid);
+  const moveId = m => dex.moves.get(m).id || toID(m);
   for (const [j, seen] of sets.entries()) {
     const got = mine.find(s => sameSpecies(s.species || s.name, seen.species));
     if (!got) { problems.push(`${seen.species} appears in the log but not in the supplied team`); continue; }
     const assumed = new Set([...(boxes[j]?.standIns || []), ...(boxes[j]?.assumedMoves || [])].filter(Boolean).map(toID));
-    const moves = (got.moves || []).map(toID);
+    const moves = (got.moves || []).map(moveId);
     for (const move of seen.moves) {
-      if (!assumed.has(toID(move)) && !moves.includes(toID(move))) {
+      if (!assumed.has(toID(move)) && !moves.includes(moveId(move))) {
         problems.push(`${seen.species} used ${move}, which the supplied set lacks`);
       }
     }
@@ -1606,12 +1619,17 @@ export function teamEvidence(source, teams, known, channel) {
     if (known[i]) return Teams.unpack(packed);
     if (source.sheets?.[i]) return setsFromSheet(source.sheets[i]);
     const read = setsFromLog(source.lines, `p${i + 1}`, source.formatid, { channel });
-    return read.sets.map((set, j) => ({
+    const evidence = read.sets.map((set, j) => ({
       ...set, nature: null, evs: null, ivs: null,
       moves: set.moves.filter(m => !read.boxes[j].assumedMoves?.includes(m)),
       item: read.boxes[j].item === 'assumed' ? null : set.item,
       ability: read.boxes[j].ability === 'assumed' ? null : set.ability,
     }));
+    const size = Teams.unpack(packed).length;
+    while (evidence.length < size) {
+      evidence.push({ species: null, name: null, item: null, ability: null, moves: [], nature: null, evs: null, ivs: null });
+    }
+    return evidence;
   });
 }
 
@@ -1620,6 +1638,10 @@ export function alignedTeam(source, packed, i, supplied = true) {
   if (!expandedFormat(source.formatid)) return alignSpeciesToSheet(packed, source.sheets?.[i]);
   if (!supplied) return packed;
   const side = `p${i + 1}`;
+  const size = source.lines.find(l => l.startsWith(`|teamsize|${side}|`));
+  if (size && !source.lines.some(l => l.startsWith(`|poke|${side}|`)) && Teams.unpack(packed).length !== Number(size.split('|')[3])) {
+    throw new Error(`${side}: the replay announces a team of ${size.split('|')[3]} Pokémon. Supply the entire roster.`);
+  }
   return teamInLogOrder(source.formatid, packed, setsFromLog(source.lines, side, source.formatid).sets, side);
 }
 
@@ -1629,9 +1651,11 @@ export function alignedTeam(source, packed, i, supplied = true) {
  * replay.
  */
 export function teamsForSides(lines, teams) {
-  const previewed = ['p1', 'p2'].map(side => lines
-    .filter(l => l.startsWith(`|poke|${side}|`))
-    .map(l => toID(parseDetails(l.split('|')[3]).species)));
+  const previewed = ['p1', 'p2'].map(side => {
+    const preview = lines.filter(l => l.startsWith(`|poke|${side}|`));
+    const entries = preview.length ? preview : lines.filter(l => l.startsWith(`|switch|${side}`) || l.startsWith(`|drag|${side}`));
+    return entries.map(l => toID(parseDetails(l.split('|')[3]).species));
+  });
   const overlap = (packed, i) => (packed ? Teams.unpack(packed) : [])
     .filter(s => previewed[i].some(sp => sameSpecies(sp, s.species || s.name))).length;
   const straight = overlap(teams[0], 0) + overlap(teams[1], 1);
