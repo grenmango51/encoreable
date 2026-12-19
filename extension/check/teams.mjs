@@ -98,6 +98,11 @@ export async function run({ root, dist, headful }) {
     await set(slider('atk'), 1);
     check(await page.evaluate(`document.querySelector('[data-action=apply]').disabled`), 'edits immediately invalidate previous verification');
     await page.waitFor(`!document.querySelector('[data-action=apply]').disabled`, 30000);
+    await set('[name=stat-atk]', '');
+    await set('[name=stat-atk]', '1');
+    await page.waitFor(`!document.querySelector('[data-action=apply]').disabled`, 30000);
+    check(await page.evaluate(`!document.querySelector('.enc-team-dialog[aria-busy=true]') && !document.querySelector('[data-action=auto]').disabled`),
+      'retyping the same stat rechecks the draft and releases Autocomplete');
     check(await page.evaluate(`document.querySelector('.enc-review').textContent.includes('Spirit Break → Play Rough')`), 'the proposed turn and changes can be reviewed');
     await action('apply');
     const edited = await page.waitFor(`(() => {const b=encoreable.branches().find(b=>b.n===${source.n});return !document.querySelector('.enc-team-dialog')&&b})()`, 30000);

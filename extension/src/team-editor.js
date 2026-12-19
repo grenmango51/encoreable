@@ -17,7 +17,9 @@ const CSS = `
 .enc-team-dialog * { box-sizing:border-box }
 .enc-team-dialog button { cursor:pointer; font:inherit }
 .enc-team-dialog button:disabled { cursor:default; opacity:.6 }
-.enc-team-dialog header, .enc-legend, .enc-head, .enc-actions { display:flex; align-items:center; flex-wrap:wrap; gap:7px }
+.enc-team-dialog header, .enc-head, .enc-actions { display:flex; align-items:center; flex-wrap:wrap; gap:7px }
+.enc-team-dialog header .fa-spinner { visibility:hidden }
+.enc-team-dialog[aria-busy=true] header .fa-spinner { visibility:visible }
 .enc-team-dialog header { padding:10px 12px; background:linear-gradient(white,#e4e9ef); border-bottom:1px solid #bbc6d1; flex:none }
 .enc-team-dialog .button { padding:5px 9px; font-size:12px }
 .enc-team-dialog .enc-apply { background:#2e659c; color:white; text-shadow:none; border-color:#214b77; font-weight:bold }
@@ -72,8 +74,6 @@ const CSS = `
 .enc-team-dialog .enc-status[data-state=rewind],.enc-team-dialog .enc-status[data-state=error] { color:#993c0a; background:#fff0e5 }
 .enc-team-dialog .enc-status[data-state=linked] { background:#fff1be; color:#624000 }
 .enc-team-dialog .enc-status[data-state=fit] { background:#e2f6ec; color:#1e6345 }
-.enc-legend { padding:8px 12px; background:#f8fafc; border-top:1px solid #c1ccda; color:#34506d; font-size:11px; gap:6px 12px; flex:none }
-.enc-legend i { width:10px; height:10px; display:inline-block; border-radius:50%; margin-right:4px }
 .enc-team-dialog .enc-io { padding:12px; background:white }
 .enc-team-dialog textarea { height:200px; margin:6px 0; font-family:monospace }
 .enc-team-dialog pre { white-space:pre-wrap; font-size:12px; color:#34506d }
@@ -89,11 +89,10 @@ const CSS = `
   .enc-team-dialog header [data-action=io] { font-size:0 !important }
   .enc-team-dialog header [data-action=io]::after { content:'Team text'; font-size:11px }
   .enc-team-dialog header span[style] { display:none }
-  .enc-team-dialog .enc-legend { font-size:10px }
   .enc-team-dialog article { width:calc(100vw - 37px); padding:8px }
   .enc-team-dialog .statform .graphcol,.enc-team-dialog .statform .basestatscol { display:none }
   .enc-team-dialog .statform .evslidercol,.enc-team-dialog .statform .evslider { width:calc(100vw - 245px) }
-  .enc-team-dialog header,.enc-legend { padding:6px; gap:5px }
+  .enc-team-dialog header { padding:6px; gap:5px }
   .enc-team-dialog header .button { padding:4px 6px; font-size:11px }
 }
 `;
@@ -153,6 +152,7 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
     let primary = side + ':0';
     let selected = primary;
     let version = 0;
+    let linking = false, autoRequested = false;
     let lastStat = 'hp';
     let timer, scanTimer, running, worker, verified, proposal, impact, useBounds, blocked, busy = false;
     const locks = structuredClone(b.locks || {}), edges = new Map(), scans = new Map();
@@ -164,6 +164,7 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
         <span class="enc-apply-wrap" tabindex="0" aria-describedby="enc-review"><button class="button enc-apply" data-action="apply" disabled>Apply changes</button><span class="enc-review" id="enc-review"></span></span>
         <button class="button" data-action="auto">Autocomplete</button>
         <button class="button" data-action="io">Import / export</button>
+        <i class="fa fa-spinner fa-spin" aria-hidden="true"></i>
         <span style="flex:1"></span>
         <button class="button" data-action="reset">Reset</button>
         <button class="button" data-action="cancel">Cancel</button>
@@ -330,11 +331,17 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
         $('nav [aria-pressed=true]').scrollIntoView({ block: 'nearest', inline: 'center' });
       }
     }
+    function finishCheck() {
+      running = linking = autoRequested = false;
+      dialog.removeAttribute('aria-busy');
+      button('auto').disabled = false;
+    }
     function cancelJobs() {
       version++;
       clearTimeout(timer);
       clearTimeout(scanTimer);
-      if (running) { worker?.stop(); worker = null; running = false; }
+      if (running) { worker?.stop(); worker = null; }
+      finishCheck();
       for (const el of dialog.querySelectorAll('[data-blocked]')) {
         delete el.dataset.blocked;
         el.removeAttribute('title');
@@ -360,6 +367,8 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
     }
     async function check(v, auto) {
       running = true;
+      dialog.setAttribute('aria-busy','true');
+      button('auto').disabled = auto;
       const id = selected;
       try {
         let result;
@@ -368,11 +377,20 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
           if (v !== version) return;
           report(result);
           if (verified || result.state === 'excluded' || !b.inference?.complete || !b.inference.source || !locks[id]?.length) return;
-          status('…');
+          linking = true;
+          status('');
         }
-        const found = await run('draftSuggest', context, teams, id, locks, auto,
-          get(model.tables,id), b.teamEvidence?.[+id[1]-1]?.[+id.slice(3)]);
+        const suggest = (fill, skipLinks) => run('draftSuggest', context, teams, id, locks, fill,
+          get(model.tables,id), b.teamEvidence?.[+id[1]-1]?.[+id.slice(3)], skipLinks);
+        let found = await suggest(auto, false);
         if (v !== version) return;
+        // A click during the pin uses its verified result. If it found
+        // nothing, still try this Pokémon alone without repeating the pin.
+        if (autoRequested) {
+          auto = true;
+          if (!found.proposal) found = await suggest(true, true);
+          if (v !== version) return;
+        }
         if (found.blocked) {
           blocked = found.blocked;
           const el = card(blocked.id)?.querySelector('[data-key="' + blocked.key + '"]');
@@ -409,7 +427,7 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
         }
       } catch (err) {
         if (v === version) status(formatError(err), 'error');
-      } finally { if (v === version) running = false; }
+      } finally { if (v === version) finishCheck(); }
     }
     function changed(id, stat) {
       selected = id;
@@ -480,7 +498,11 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
           if (!raw) { cancelJobs(); summary(); return; }
           if (!/^\d+$/.test(raw)) { paint(id); return; }
           const value = Math.min(32, set.evs[stat] + remaining(set), Number(raw));
-          if (set.evs[stat] === value) { paint(id); return; }
+          if (set.evs[stat] === value) {
+            paint(id);
+            if (!verified && !running && !proposal) changed(id);
+            return;
+          }
           set.evs[stat] = value;
         }
       } else {
@@ -538,6 +560,11 @@ export function installTeamEditor({ call, analyst, apply, prepare }) {
           render(); changed(primary);
         } else if (action === 'auto') {
           io.hidden = true;
+          if (linking) {
+            autoRequested = true;
+            button('auto').disabled = true;
+            return;
+          }
           const found = proposal;
           const before = verified;
           cancelJobs(); summary();

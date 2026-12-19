@@ -1278,7 +1278,7 @@ async function completeSet(ctx, teams, id, locks, table, revealed) {
 
 // A failed replay is never a conflict. For a linked explanation require both
 // an exclusion under a completed pin and a verified whole-team replacement.
-export async function draftSuggest(context, teams, id, locks, autocomplete = false, table, revealed) {
+export async function draftSuggest(context, teams, id, locks, autocomplete = false, table, revealed, skipLinks = false) {
   const ctx = await reference(context);
   const { inference } = ctx;
   const source = inference?.source;
@@ -1301,7 +1301,7 @@ export async function draftSuggest(context, teams, id, locks, autocomplete = fal
   const current = slot(teams, id);
   if (autocomplete) {
     const found = await completeSet(ctx, teams, id, locks, table, revealed);
-    if (found.proposal || found.blocked) return found;
+    if (skipLinks || found.proposal || found.blocked) return found;
   }
   if (!source || !inference.complete || !ctx.knowledge.has(id)) return {};
   // The condition must describe this exact hypothesis. Do not infer a
