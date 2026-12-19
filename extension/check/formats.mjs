@@ -7,15 +7,12 @@ import { createRequire } from 'node:module';
 import { click, connect, declineConsent, launchChrome, sleep, stepOff } from './harness.mjs';
 import { focus, nextButton } from './room.mjs';
 import { battleLines } from '../../scripts/lib/protocol.mjs';
+import examples from '../../scripts/fixtures/replay-examples.js';
 import { checkedTeam } from '../../scripts/lib/replay-teams.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream } = require('pokemon-showdown');
 require('../../scripts/server/rng-command.js').teachStream(BattleStream);
-
-const examples = [
-  ['gen9championsbssregmd-2731460388', 2, 1],
-];
 
 async function screenshot(page, name) {
   const dir = process.env.ENCOREABLE_UI_DIR;
@@ -85,7 +82,11 @@ async function testImport(page, id, log, turn, teams) {
   assert(await click(page, '.enc-import-dialog [data-action=import]'));
   await page.waitFor('document.querySelector(".enc-import-dialog .enc-team-error")');
   assert.equal(await page.evaluate('document.getElementById("enc-import-p1").value'), 'No such species');
-  await page.evaluate(`${JSON.stringify(teams)}.forEach((text, i) => document.getElementById("enc-import-p" + (i + 1)).value = text)`);
+  await page.evaluate(`${JSON.stringify(teams)}.forEach((text, i) => {
+    const area = document.getElementById("enc-import-p" + (i + 1));
+    area.value = text;
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  })`);
   await screenshot(page, format + '-import');
   assert(await click(page, '.enc-import-dialog [data-action=import]'));
   const outcome = await page.waitFor(`document.querySelector('.enc-import-dialog .enc-team-error')?.textContent ||
@@ -111,7 +112,7 @@ export async function run({ root, dist, headful }) {
     await page.send('Page.navigate', { url: 'https://play.pokemonshowdown.com/' });
     await page.waitFor('window.app && window.encoreable && app.__encoreableHooked', 45000);
     await declineConsent(page);
-    for (const [id, turn, active] of examples) {
+    for (const { id, turn, active } of examples) {
       if (process.env.ENCOREABLE_EXAMPLE && !id.startsWith(process.env.ENCOREABLE_EXAMPLE)) continue;
       const { log } = JSON.parse(fs.readFileSync(path.join(root, 'recordings/showdown/others-closed', id + '.json')));
       console.log('  rebuilding ' + id);
@@ -133,6 +134,7 @@ export async function run({ root, dist, headful }) {
       assert(built.count > 0);
       const areas = 'Array.from(document.querySelectorAll(".enc-team-dialog .enc-team-panes textarea"))';
       const exports = await page.evaluate(`${areas}.map(a => a.value)`);
+      assert(exports.every(t => !t.includes('Dynamax Level: 0')), 'internal move marker in the team editor');
       assert(await click(page, '.enc-team-dialog [data-view=evidence]'), 'replay evidence tab');
       await screenshot(page, id.split('-')[0] + '-evidence');
       const evidence = await page.evaluate(`${areas}.map(a => a.readOnly && a.value.includes('Unknown') && a.value.includes(' Nature'))`);

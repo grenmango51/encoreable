@@ -167,11 +167,17 @@ function summaryBlock(b, side) {
     }
     html += '</table>';
   }
-  for (const c of inf.checks || []) {
-    html += `<div><small style="color:#888">Not used, ${seenAt(c).toLowerCase()}: ${escapeHtml(described(c, side))} - ${escapeHtml(c.reason)}</small></div>`;
+  const checks = [...new Set((inf.checks || []).map(c =>
+    `${seenAt(c)} · ${described(c, side)} — ${c.reason}`))];
+  if (checks.length) {
+    html += `<details><summary>${checks.length} observations left out of the ranges</summary>`;
+    for (const check of checks) html += `<div><small>${escapeHtml(check)}</small></div>`;
+    html += '</details>';
   }
-  html += '<div><small style="color:#888">Hover a range or a name to see where it came from; click to keep it open. ' +
-    'Hover a Pok&eacute;mon on the field for its sliders.</small></div></div>';
+  if (inf.complete === false) html += '<div><strong>Partial replay. Only the matching turns are verified.</strong></div>';
+  if (inf.pokemon?.every(p => p.spreads === p.from)) html += '<div>No spreads were ruled out.</div>';
+  html += '<div><small>Hover over a range or name for evidence. Click to keep it open. ' +
+    'Hover over a Pok&eacute;mon on the field for its sliders.</small></div></div>';
   return `|raw|${html}`;
 }
 

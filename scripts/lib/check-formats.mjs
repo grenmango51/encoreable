@@ -1,8 +1,12 @@
 /** Replay regressions run separately so loading another mod cannot disturb
- * the oracle's audit of the VGC simulator. */
+ * the oracle's audit of the VGC simulator.
+ * node scripts/lib/check-formats.mjs [--players] [--format=<id>]
+ * --players also infers both exact player views of each witness. */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { replayFormat, replayFormatId } from './formats.mjs';
+import examples from '../fixtures/replay-examples.js';
+import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
+import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
 import { closedPlayerView, closedUsageFor, formatGuesses } from './inference/usage.mjs';
 import { alignedTeam, loadSource, setsFromLog, unreplayableChoices } from './replay-source.mjs';
@@ -13,7 +17,7 @@ import { armLine, parseSpec, snapshot } from './rng-control.mjs';
 import { battleLines } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
-const { Battle, BattleStream, Teams, TeamValidator } = require('pokemon-showdown');
+const { Battle, BattleStream, Teams, TeamValidator, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const sides = ['p1', 'p2'];
 
@@ -85,18 +89,66 @@ assert(snapshot(live).draws > 0);
 stream.destroy();
 console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut and controlled continuation.');
 
-// Public replay, no fixture teams, seed or choices. A fresh stream has
-// to agree with the replay at the requested turn and at the end.
-const hidden = await searchReplay({
-  formatid: bss.formatid, sets: sides.map(side => setsFromLog(bss.lines, side, bss.formatid, { standIn: true }).sets),
-  known: [false, false], playerNames: bss.players, observed: bss.lines, channel: 0, battleDate: bss.battleDate,
-});
-assert(hidden.built.report.complete, JSON.stringify(hidden.built.report.diffs));
-const replay = new BattleStream({ keepAlive: true });
-for (const line of hidden.built.inputLog) await replay.write(line);
-assert.equal(replay.battle.turn, 5);
-for (const side of replay.battle.sides) checkedTeam(bss.formatid, side.team, side.id);
-const afterStart = lines => battleLines(lines).slice(battleLines(lines).indexOf('|start'));
-assert.deepEqual(afterStart(extractChannelMessages(replay.battle.log.join('\n'), [0])[0]), afterStart(bss.lines));
-replay.destroy();
-console.log('PASS: both hidden BSS teams replay all five turns in a fresh simulator.');
+// Public replays, no fixture teams, seed or choices. A fresh stream has
+// to agree on the original channel at the requested turn and at the end.
+async function checkReplay(example) {
+  const { id, turn, active, brought } = example;
+  const src = loadSource(`recordings/showdown/others-closed/${id}.json`);
+  const { lines, formatid, players, battleDate } = src;
+  assert.equal(replayFormatId(id), formatid);
+  assert(replayFormat(formatid));
+  const read = (log, channel) => sides.map(side => setsFromLog(log, side, formatid, { standIn: true, channel }).sets);
+  const options = {
+    formatid, sets: read(lines, 0), playerNames: players, known: [false, false], observed: lines, channel: 0, battleDate,
+    threads: 1, sampleSeed: 1,
+  };
+  const hidden = await searchReplay(options);
+  const { built } = hidden;
+  assert(built.report.complete, `${id} ${JSON.stringify(built.report.diffs)}`);
+  const replay = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of replay) void chunk; })();
+  try {
+    for (const line of built.inputLog) await replay.write(line);
+    const views = extractChannelMessages(replay.battle.log.join('\n'), [0, 1, 2]);
+    assert.deepEqual(verifiedReplay(lines, views[0]), { match: true, opening: replay.battle.turn });
+    const cut = await truncateAtTurn(built.inputLog, turn);
+    assert(cut.awaitingChoice && !cut.errors.length && cut.turn === turn, id);
+    const truth = replay.battle.sides.map((side, i) => {
+      assert.equal(side.active.length, active);
+      assert.equal(side.pokemon.length, brought);
+      const team = Teams.unpack(Teams.pack(side.team));
+      checkedTeam(formatid, team, side.id);
+      const mine = alignedTeam(src, Teams.pack([...team].reverse()), i);
+      assert.deepEqual(Teams.unpack(mine).slice(0, 1).map(s => s.species), [team[0].species]);
+      return team;
+    });
+    console.log(`PASS: ${id} reconstructed with both teams hidden, ${replay.battle.turn} turns, legal teams, turn ${turn} cut.`);
+    if (process.argv.includes('--players')) {
+      for (const channel of [1, 2]) {
+        const observed = views[channel];
+        const sets = read(observed, channel);
+        const known = [channel === 1, channel === 2];
+        sets[channel - 1] = truth[channel - 1];
+        const inputs = { ...options, observed, sets, known, channel };
+        const result = await inferSpreads(inputs);
+        const saved = inferenceRecord(result, [sides[2 - channel]], null, inputs);
+        for (const p of result.pokemon) {
+          if (p.known) continue;
+          const i = Number(p.id.split(':')[1]);
+          const planted = truth[2 - channel][i];
+          const stored = saved.pokemon.find(o => o.id === p.id);
+          assert(p.contains(planted.evs, planted.nature, planted.ivs), `${id} p${channel} lost ${p.id}'s spread`);
+          for (const [field, values] of [['item', stored.items], ['ability', stored.abilities]]) {
+            if (values) assert(values.map(toID).includes(toID(planted[field])), `${id} p${channel} lost ${p.id}'s ${field}`);
+          }
+        }
+        console.log(`PASS: ${id} as p${channel}, planted sets retained (${result.complete ? 'full' : 'partial'} replay).`);
+      }
+    }
+  } finally { replay.destroy(); await drain; }
+}
+const selection = process.argv.find(a => a.startsWith('--format='))?.split('=')[1];
+assert.deepEqual(new Set(examples.map(({ id }) => replayFormatId(id))), new Set(Object.keys(REPLAY_FORMATS)));
+const chosen = examples.filter(e => !selection || replayFormatId(e.id) === selection);
+assert(chosen.length, 'no example matched the selected format');
+for (const example of chosen) await checkReplay(example);

@@ -7086,7 +7086,13 @@ export function inferenceRecord(inf, inferred, certified = null, source = null) 
     complete: inf.complete,
     rounds: inf.rounds,
     pokemon: inf.pokemon.filter(p => !p.known)
-      .map(({ contains, known, ...rest }) => ({ ...rest, knowledge: packKnowledge(inf.knowledge.get(rest.id)) })),
+      .map(({ contains, known, ...rest }) => {
+        const equipment = inf.equipment?.get(rest.id);
+        return {
+          ...rest, knowledge: packKnowledge(inf.knowledge.get(rest.id)),
+          ...(equipment ? { items: equipment.items, abilities: equipment.abilities } : {}),
+        };
+      }),
     events: inf.events,
     checks: inf.checks,
     ...(certified ? { certified } : {}),

@@ -224,6 +224,9 @@ export function importTeams({ id, turn, players, preview, choices, build }) {
     let busy = false;
     dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
     dialog.addEventListener('close', () => { dialog.remove(); resolve(null); }, { once: true });
+    dialog.addEventListener('input', () => {
+      if (!busy) { status.textContent = ''; status.classList.remove('enc-team-error'); }
+    });
     dialog.querySelector('[data-action=cancel]').onclick = () => dialog.close();
     dialog.querySelector('[data-action=import]').onclick = async () => {
       if (busy) return;
@@ -302,9 +305,9 @@ export function installTeamEditor({ call, apply }) {
       areas.forEach((area, i) => { area.value = (view === 'sets' ? edited : model.evidence)[i]; area.readOnly = view !== 'sets'; area.wrap = view === 'sets' ? 'off' : 'soft'; });
       dialog.querySelectorAll('[data-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === view)));
       dialog.querySelector('.enc-team-help').textContent = view === 'sets'
-        ? 'Edit stats, moves, item, ability or nature in Showdown export format. EVs are Champions Stat Points; IVs stay 31. Apply opens a new branch with the same visible history.'
+        ? 'EVs are Champions Stat Points. IVs stay at 31. Apply opens a new branch after verifying the visible history. Inferred sets include guesses.'
         : view === 'pin' ? 'Hold one Pokémon fixed and check what the replay leaves possible for the others.'
-          : 'Original replay evidence. Ranges assume its original items, abilities and natures; not every combination fits. Unknown stays unknown when you test a set.';
+          : 'Ranges include possibilities the replay could not rule out. Some combinations may still be impossible. Testing a set keeps this evidence unchanged.';
       applyButton.disabled = view !== 'sets' || busy;
       resetButton.disabled = view !== 'sets' || busy;
       status.hidden = applyButton.hidden = resetButton.hidden = view === 'pin';

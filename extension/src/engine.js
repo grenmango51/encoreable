@@ -601,7 +601,7 @@ const STAT_LABELS = ['HP', 'Atk', 'Def', 'SpA', 'SpD', 'Spe'];
 
 /** Ordinary Showdown exports, with all six Stat Points explicit. */
 function teamText(team) {
-  return team.map(set => Teams.exportSet({ ...set, nature: set.nature || 'Serious' })
+  return team.map(set => Teams.exportSet({ ...set, nature: set.nature || 'Serious', dynamaxLevel: undefined })
     .replace(/^EVs:.*\n/gm, '')
     .replace(/^[A-Za-z]+ Nature/m, `EVs: ${STAT_IDS.map((s, i) => `${set.evs?.[s] || 0} ${STAT_LABELS[i]}`).join(' / ')}\n$&`))
     .join('\n').trim();
@@ -628,9 +628,16 @@ function evidenceText(teams, inference, read = null) {
     const ability = known ? known.ability : inferred ? null : set.ability;
     const nature = known ? known.nature : inferred ? null : set.nature;
     const moves = known ? known.moves : inferred ? [] : set.moves;
+    const show = (table, field, choices) => {
+      if (field != null) return named(table, field) || 'None';
+      if (!choices?.length) return 'Unknown';
+      const options = choices.length > 6 ? `${choices.length} candidates`
+        : choices.map(v => named(table, v) || 'None').join(' / ');
+      return choices.length === 1 ? `${options} (inferred)` : `Unknown (${options})`;
+    };
     return [
-      `${name} @ ${item === null || item === undefined ? 'Unknown' : named('items', item) || 'None'}`,
-      `Ability: ${named('abilities', ability) || 'Unknown'}`, ...(set.shiny ? ['Shiny: Yes'] : []),
+      `${name} @ ${show('items', item, p?.items)}`,
+      `Ability: ${show('abilities', ability, p?.abilities)}`, ...(set.shiny ? ['Shiny: Yes'] : []),
       `Stat Points: ${STAT_IDS.map((s, i) => `${stat(s)} ${STAT_LABELS[i]}`).join(' / ')}`,
       `${named('natures', nature) || 'Unknown'} Nature`, ...Array.from({ length: 4 }, (_, j) => `- ${named('moves', moves?.[j]) || 'Unknown'}`),
     ].join('\n');

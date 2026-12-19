@@ -82,7 +82,8 @@ import { battleLines } from './lib/protocol.mjs';
 import { listLogFiles, newestLogFile, posix as toPosix } from './lib/recordings.mjs';
 import { certifyRanges, combineGames, inferSpreads, inferenceRecord } from './lib/inference/infer.mjs';
 import { containsSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
-import { closedPlayerView, closedUsageFor, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
+import { expandedFormat } from './lib/formats.mjs';
+import { closedPlayerView, closedUsageFor, formatGuesses, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
 import { reconstruct, unpackTeams, verifiedReplay } from './lib/reconstruct.mjs';
 import { suppliedHp } from './lib/replay-teams.mjs';
@@ -226,10 +227,17 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
       wrong.push({ side, pokemon: set.name, species: set.species, box, how: boxes[box] || 'read', mine, truth: theirs || 'none' });
       return `truth ${theirs || 'none'}  WRONG`;
     };
-    row(name(), 'item', boxes.item, set.item || 'none',
-      verdict('item', set.item || 'none', real?.item && dex.items.get(real.item).name, toID(set.item) === toID(real?.item)));
-    row(name(), 'ability', boxes.ability === 'only' ? 'only one' : boxes.ability, set.ability,
-      verdict('ability', set.ability, real?.ability && dex.abilities.get(real.ability).name, toID(set.ability) === toID(real?.ability)));
+    const branch = inference?.sets?.[Number(side[1]) - 1]?.[j] || set;
+    const equipment = inference?.equipment?.get(`${side}:${j}`);
+    row(name(), 'item', boxes.item, branch.item || 'none',
+      verdict('item', branch.item || 'none', real?.item && dex.items.get(real.item).name, toID(branch.item) === toID(real?.item)));
+    row(name(), 'ability', boxes.ability === 'only' ? 'only one' : boxes.ability, branch.ability,
+      verdict('ability', branch.ability, real?.ability && dex.abilities.get(real.ability).name, toID(branch.ability) === toID(real?.ability)));
+    if (equipment) {
+      if (boxes.item === 'assumed') row(name(), 'item', 'possible', equipment.items.length > 6
+        ? `${equipment.items.length} candidates` : equipment.items.map(item => item || 'none').join(' / '), '');
+      if (boxes.ability === 'assumed') row(name(), 'ability', 'possible', equipment.abilities.join(' / '), '');
+    }
     const natureOf = n => (isNeutral(dex, n) ? 'neutral' : dex.natures.get(n).name);
     const kn = inference?.knowledge?.get(`${side}:${j}`);
     if (kn?.natures) {
@@ -258,7 +266,7 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
       const has = realMoves.some(m => toID(m) === toID(move));
       row(name(), 'move', 'read', move, real ? (has ? 'truth has it' : verdict('move', move, realMoves.join(', '), false)) : '');
     }
-    const finalSet = inference?.sets?.[Number(side[1]) - 1]?.[j] || set;
+    const finalSet = branch;
     const missing = real && gradeLog ? chosenMovesMissing(gradeLog, side, real, finalSet, dex, set) : [];
     for (const move of missing) row(name(), 'move', 'missing', move, verdict('move', 'not read', move, false));
     const unseen = realMoves.filter(m => !missing.includes(m) && !set.moves.some(s => !assumedMoves.has(s) && toID(s) === toID(m)));
@@ -587,7 +595,8 @@ async function runOne({
           gradeSpread(p, p.contains));
       for (const [s, c] of wrong) say(`         a spread with ${s} ${c.outside.join(' or ')}, outside the range, rebuilds the log: a possible spread was removed`);
       // The likeliest of what is left, by what people run: an order, not evidence.
-      const usual = usualSpreads(usageSpreads()?.spreads, dex, inferSets?.[side]?.[Number(p.id.split(':')[1])] || { species: p.species });
+      const prior = expandedFormat(source.formatid) ? formatGuesses(source.formatid, source.battleDate) : usageSpreads();
+      const usual = usualSpreads(prior?.spreads, dex, inferSets?.[side]?.[Number(p.id.split(':')[1])] || { species: p.species });
       const { likely, covered } = likelySpreads(usual, p.contains);
       if (likely.length) {
         const top = likely.slice(0, 3).map(l => `${l.nature ? `${l.nature} ` : ''}${['hp', 'atk', 'def', 'spa', 'spd', 'spe'].map(x => l.evs[x]).join('/')} ${Math.round(100 * l.share)}%`).join(', ');

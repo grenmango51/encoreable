@@ -105,7 +105,7 @@ Random battles and Gen 9 VGC are out of scope.
 
 | Command | What it does |
 |---|---|
-| `npm run check` | Checks the loopback binding, format loading, queued action kinds, damage-star cutoffs, the oracle's reviewed Showdown request and parser sources, and the oracle's item swaps, custom rules, reference-shaped names and node-512 preview regressions. Rebuilds a public BSS replay with both sides hidden. Checks that an unshown move category and an ambiguous lead's switch order keep the real spreads. |
+| `npm run check` | Checks the loopback binding, format loading, queued action kinds, damage-star cutoffs, the oracle's reviewed Showdown request and parser sources, and the oracle's item swaps, custom rules, reference-shaped names and node-512 preview regressions. Rebuilds a public replay of each additional format with both sides hidden (`scripts/fixtures/replay-examples.js`). `node scripts/lib/check-formats.mjs --players` also grades both player views of the rebuilt teams. Checks that an unshown move category and an ambiguous lead's switch order keep the real spreads. |
 | `npm run replay` | The determinism proof: play the fixture (or `--from <log.json>`), re-simulate, diff, and render a replay page. Showdown serializes choices before the round-trip comparison. Any failed check exits nonzero. `--force` with `--at` and `--seed` replays with named dice forced, checking the accepted prefix when a continuation is rejected |
 | `npm run live -- --at <turn>` | Restore a recording at a turn, playable from both sides in two windows |
 | `npm run battle` | Record a new battle in two windows |
