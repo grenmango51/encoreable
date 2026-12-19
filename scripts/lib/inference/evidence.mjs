@@ -10147,7 +10147,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
     const priorRem = track?.remByKey ?? null;
     if (track) track.dims.add(hit.def);
-    const byKey = priorRem !== null;
+    // A previous hit can distinguish two keys with the same HP and
+    // defence. For this hit it only changes the threshold used by
+    // evalGroup. Use ordinary grouped damage rows when every key in
+    // each group has the same threshold (including an absent row).
+    let byKey = priorRem !== null;
+    if (byKey && !VERIFY_ROWS) {
+      const thresholds = new Map();
+      byKey = false;
+      for (const k of T.chain.keys()) {
+        const group = KEY_HP[k] * SPAN + KEY_DIM[hit.def][k];
+        const rems = priorRem.get(k);
+        const threshold = rems?.length ? rems[broke ? 0 : rems.length - 1] : null;
+        if (thresholds.has(group) && thresholds.get(group) !== threshold) { byKey = true; break; }
+        thresholds.set(group, threshold);
+      }
+      if (!byKey) count('substitute steps sharing defence rows');
+    }
     const table = new Map();
     const rolls = new Map();
     const subDealt = new Map();
@@ -13989,9 +14005,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (covered) joint = { via: steps[first].change.via, live, unread: live - covered, tracked, masks: new Map() };
         }
       }
-      const jointCache = joint ? new Map() : null;
-      const def = joint && track.dims.has('def') ? KEY_DIM.def : null;
-      const spd = joint && track.dims.has('spd') ? KEY_DIM.spd : null;
+      // When all step pairs are cached by defence, the forward and reverse
+      // walks depend only on those defences and the initial remainder. Their
+      // contribution to each okVia is a union, so one walk covers the whole
+      // group. Still project its verdict and any joint mask to every key.
+      const byRemainder = steps.every(({ hit }, q) => !hit.targetHp && !meta[q].heldTie && !meta[q].heldExtra)
+        ? new Map() : null;
+      const def = track.dims.has('def') ? KEY_DIM.def : null;
+      const spd = track.dims.has('spd') ? KEY_DIM.spd : null;
       let jointWork = MAX_SUB_JOINT_WORK;
       const stepPairs = (q, k, hp) => {
         const st = steps[q];
@@ -14032,6 +14053,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const hp = KEY_HP[k];
         const s0 = track.hold.owner ? track.hold.at(hp) : track.hold.start;
         if (!(s0 > 0)) { T.chain.delete(k); cutRecs.add(T); moved = true; continue; }
+        const key = (s0 * SPAN + (def?.[k] ?? 0)) * SPAN + (spd?.[k] ?? 0);
+        const earlier = byRemainder?.get(key);
+        if (earlier !== undefined && !VERIFY_ROWS) {
+          if (earlier === -1) { T.chain.delete(k); cutRecs.add(T); moved = true; }
+          else if (joint?.masks.has(earlier)) joint.masks.set(k, joint.masks.get(earlier));
+          continue;
+        }
         const reach = new Array(m);
         reach[0] = [s0];
         const pairsAt = new Array(m);
@@ -14062,6 +14090,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (!pairs.some(([, x]) => ((x !== null && x >= thresh) === broke))) dead = true;
           }
         }
+        if (earlier === undefined) byRemainder?.set(key, dead ? -1 : k);
+        else if ((earlier === -1) !== dead) throw new Error('VERIFY_ROWS: substitute path differs within a defence group');
         if (dead) {
           T.chain.delete(k);
           cutRecs.add(T);
@@ -14069,9 +14099,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           continue;
         }
         if (joint && covered) {
-          const key = (s0 * SPAN + (def?.[k] ?? 0)) * SPAN + (spd?.[k] ?? 0);
-          let mask = jointCache.get(key);
-          if (mask === undefined && jointWork > 0) {
+          let mask = earlier === undefined ? undefined : joint.masks.get(earlier);
+          if (earlier === undefined && jointWork > 0) {
             const groupedAt = pairsAt.map((pairs, q) => {
               const byDamage = new Map();
               for (const [v, damage] of pairs) {
@@ -14083,7 +14112,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             jointWork -= groupedAt.reduce((cost, pairs, q) => cost + pairs.length * reach[q].length, 0);
             if (jointWork >= 0) {
               mask = maskOr(joint.unread, repeatedSubSupport(groupedAt, reach, steps[m - 1].broke, s0));
-              jointCache.set(key, mask);
             }
           }
           if (mask !== undefined && mask !== joint.live) joint.masks.set(k, mask);

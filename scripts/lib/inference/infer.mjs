@@ -4268,6 +4268,10 @@ async function inferOnce({
   // guesses while the rest of its spread stays free to move and released once
   // later evidence overrides it or a downstream stall contradicts it.
   const gaps = new Map();
+  // A stalled guess can ask the same fallback again on a later round.
+  // Keep the search allowance and its limits identical on a cache hit.
+  // An exact reading has a separate scaffold and is never shared here.
+  const recentFallbacks = new Map();
   const gap = (mark, entry, found = false, verify = null) => gaps.set(mark, { entry, at: mark.split('|').slice(0, 2).map(Number), found, verify });
   const searched = new Map();
   // The fixes the fallback took at each failing line, by how often: one the
@@ -4585,10 +4589,22 @@ async function inferOnce({
     const rebuild = async (chosen, budget, { upToTurn = throughTurn, given = handed, exact: ex = null, resample: rs = 0 } = {}) => {
       spent++;
       spend.rebuilds--;
-      return counted(await reconstruct({
-        formatid, packedTeams: packOf(chosen), playerNames, observed, throughTurn: upToTurn, channel, exact: ex, forced: built.forced,
-        seed: roundSeed, pins: given, sampleSeed: roundSample + rs, maxProbes: budget.maxProbes, maxBacktracks: budget.maxBacktracks, threads, deadline, ...searchAt(budget),
-      }), true, ex);
+      const request = {
+        packedTeams: packOf(chosen), throughTurn: upToTurn, forced: built.forced,
+        seed: roundSeed, pins: given, sampleSeed: roundSample + rs,
+        maxProbes: budget.maxProbes, maxBacktracks: budget.maxBacktracks, ...searchAt(budget),
+      };
+      const key = openSheet && !ex && !given?.proof && !overBudget() ? JSON.stringify(request) : null;
+      let out = key && recentFallbacks.get(key);
+      if (out) count('duplicate fallback rebuilds reused');
+      else {
+        out = await reconstruct({ formatid, playerNames, observed, channel, exact: ex, threads, deadline, ...request });
+        if (key && !out.cost.limits.includes('deadline')) {
+          if (recentFallbacks.size >= 48) recentFallbacks.delete(recentFallbacks.keys().next().value);
+          recentFallbacks.set(key, out);
+        }
+      }
+      return counted(out, true, ex);
     };
     const maxNonResample = budgets.findLastIndex(b => !b.resample);
     const levelOf = bgt => (bgt === budgets[0] ? 0 : bgt.maxBacktracks <= budgets[1].maxBacktracks ? 1 : maxNonResample);
