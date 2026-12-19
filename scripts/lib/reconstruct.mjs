@@ -2622,6 +2622,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // An effect can reveal a random interval or a sample several turns
     // later. Its id only orders probes, never decides a die.
     effect: row.chance ? undefined : battle.effect?.id,
+    holder: !row.chance && battle.effect?.id ? battle.effectState?.target?.fullname : undefined,
     move: row.chance || row.to < 0 ? undefined : battle.activeMove?.id,
   });
   if (!from && subs && Object.keys(subs).length) await stream.write(atLine(subs));
@@ -4670,13 +4671,22 @@ async function reconstructOnce({
   const retryEffect = async (t, diff = run.diffs[0]) => {
     if (!openSheet || t < 2) return false;
     if (!diff || diff.index < 0 || sameButHp(diff.expected, diff.actual)) return false;
+    // Two different actors are often a matter of unseen priority. Give
+    // those choices a chance before spending the earlier-draw allowance.
+    // A later discrepancy under the better choice may name the same
+    // effect on a different Pokemon.
+    const acting = line => /^\|(?:move|cant)\|(p[12][a-d]):/.exec(line)?.[1];
+    const a = acting(diff.expected), b = acting(diff.actual);
+    if (a && b && a !== b) return false;
+    const holders = new Set([diff.expected, diff.actual].map(l => String(l || '').split('|')[2]?.replace(/^(p[12])[a-d]:/, '$1:')));
     const names = new Set([diff.expected, diff.actual].flatMap(l => String(l || '').split('|').slice(3)
       .map(x => toID(x.replace(/^\[from\] /, '').replace(/^(?:move|ability|item): /, '')))));
+    names.delete('');
     const pending = [];
     for (let j = run.trace.length - 1; j >= 0; j--) {
       const d = run.trace[j];
       if ((!names.has(d.effect) && !names.has(d.move)) || d.noop || d.mark >= t || !(d.mark >= 0)) continue;
-      const key = `${t}|${diff.index}|${d.i}|${d.effect}`;
+      const key = `${t}|${diff.index}|${d.i}|${d.effect}|${variants[t]}`;
       if (checkedEffects.has(key)) continue;
       checkedEffects.add(key);
       const draw = drawsOf([d], d.mark)[0];
@@ -4684,7 +4694,8 @@ async function reconstructOnce({
     }
     // Test small choices first. One effect can also request a large
     // roll for an amount already fixed by a previous line.
-    pending.sort((a, b) => (a.draw.hi - a.draw.lo) - (b.draw.hi - b.draw.lo));
+    const relevance = ({ d }) => (names.has(d.effect) ? 2 : 0) + (d.holder && holders.has(d.holder) ? 1 : 0);
+    pending.sort((a, b) => relevance(b) - relevance(a) || (a.draw.hi - a.draw.lo) - (b.draw.hi - b.draw.lo));
     for (const { d, draw } of pending) {
       for (const value of candidates(draw)) {
         if (effectProbes[t] >= Math.min(8, maxProbes)) { common.limits.add('effectProbes'); return false; }
