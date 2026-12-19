@@ -165,11 +165,11 @@ export async function run({ root, dist, headful }) {
     })()`);
     check(fork.turn === 2 && fork.fit.state === 'fit' && fork.fit.turn === 2 &&
       fork.fit.inputLog.includes('>rng force') && fork.fit.inputLog.includes('>reseed'), 'verified draft retains played choices, reseed and RNG force rules');
-    check(fork.fit.hp?.turn === 1 && fork.fit.hp.expected !== fork.fit.hp.actual, 'numerical HP differences carry forward without a rewind');
+    check(fork.fit.hp?.turn === 1 && fork.fit.hp.expected !== fork.fit.hp.actual && !fork.fit.hp.message.includes('|'), 'numerical HP differences carry forward without a rewind');
     check(fork.scopes, 'changing a supplied set puts its conditional stat proofs aside and verifies the new battle');
     check(fork.rewind.state === 'rewind' && fork.rewind.turn === 1 && !fork.rewind.causes.length && fork.alternative === 2, 'a refused continuation choice returns to the affected turn with another choice playable');
-    check(fork.ko.turn === 1 && fork.ko.state === 'rewind' && fork.ko.message.includes('0 fnt'), 'a lost KO is shown before the later refused replacement');
-    check(fork.order.turn === 1 && fork.order.state === 'rewind' && fork.order.message.includes('|move|'), 'a changed action order returns to the first changed turn');
+    check(fork.ko.turn === 1 && fork.ko.state === 'rewind' && fork.ko.message.includes('fainted') && !fork.ko.message.includes('|'), 'a lost KO is shown before the later refused replacement');
+    check(fork.order.turn === 1 && fork.order.state === 'rewind' && fork.order.message.includes('Garchomp used Earthquake') && fork.order.message.includes('Charizard used Heat Wave') && !fork.order.message.includes('|'), 'a changed action order returns to the first changed turn');
     check(fork.stale, 'a pending choice invalidates the Apply token even before the input log changes');
     check(leaks.length === 0, 'team editing sends no analysis-room messages to Showdown');
     page.close();

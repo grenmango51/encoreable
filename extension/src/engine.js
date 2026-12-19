@@ -1015,6 +1015,26 @@ function evidenceConflict(ctx, teams) {
   }
 }
 
+// Presentation only. Compare the original lines before shortening the
+// difference for the editor, since two events can share a display name.
+function branchChange(before, after) {
+  function describe(line) {
+    if (!line) return 'End of turn';
+    const [, kind, actor, value, target] = line.split('|');
+    const name = field => field?.replace(/^p[12][a-d]?: /, '');
+    const who = name(actor);
+    if (kind === 'move') return who + ' used ' + value + (target ? ' on ' + name(target) : '');
+    if (kind === 'faint') return who + ' fainted';
+    if (kind === 'turn') return 'Turn ' + actor;
+    const health = ['switch', 'drag', 'replace'].includes(kind) ? target : value;
+    if (/^0 fnt$/.test(health)) return who + ' fainted';
+    if (/^\d+\/\d+/.test(health)) return who + ' at ' + health.split(' ')[0] + ' HP';
+    return [who, kind.replace(/^-/, ''), value].filter(Boolean).join(' · ');
+  }
+  const a = describe(before), b = describe(after);
+  return a === b ? 'Changed event · ' + a : a + ' → ' + b;
+}
+
 async function continuation(ctx, s) {
   const delta = rng.snapshot(s.battle).draws - ctx.draws;
   const fit = turn => ({ state: 'fit', turn, inputLog: s.battle.inputLog.join('\n') });
@@ -1052,13 +1072,13 @@ async function continuation(ctx, s) {
       }
       // A refused replacement can be the consequence of an earlier KO or
       // action-order change. Show the first changed event in that case.
-      const reason = refused && (!diff || !actual[diff.index]) ? 'Choice unavailable · ' + refused.slice(1) :
-        (log[diff.index] || 'End of turn') + ' → ' + (actual[diff.index] || 'End of turn');
+      const reason = refused && (!diff || !actual[diff.index]) ? ctx.players[Number(refused[2]) - 1] + ' must choose again.' :
+        branchChange(log[diff.index], actual[diff.index]);
       return { ...before, state: 'rewind', message: reason };
     }
     if (mismatch >= 0 || trace.length !== group.trace.length) return uncertain();
     const changed = firstDivergence(log, actual);
-    if (!hp && changed) hp = { turn, ...changed };
+    if (!hp && changed) hp = { turn, ...changed, message: branchChange(changed.expected, changed.actual) };
   }
   if (s.battle.turn !== ctx.turn || !atDecision(s)) return uncertain();
   return { ...fit(ctx.turn), hp };

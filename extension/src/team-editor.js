@@ -319,7 +319,7 @@ export function installTeamEditor({ call, analyst, apply }) {
       useBounds = result.originalBounds;
       verified = ['fit', 'rewind'].includes(result.state) ? result : null;
       impact = result.state === 'rewind' ? 'Turn ' + result.turn + ' · ' + result.message :
-        result.hp ? 'Turn ' + result.hp.turn + ' · ' + result.hp.expected + ' → ' + result.hp.actual : null;
+        result.hp ? 'Turn ' + result.hp.turn + ' · ' + result.hp.message : null;
       const changedSheet = b.inference?.complete && !useBounds;
       status(result.state === 'fit' ? (changedSheet ? 'Changed team · original ranges set aside. ' : '') +
         'Verified through turn ' + result.turn + (impact ? ' · HP changes carry forward.' : ' · Original branch kept.') :

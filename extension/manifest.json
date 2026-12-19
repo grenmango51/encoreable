@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "Encoreable",
   "version": "0.1.0",
+  "version_name": "0.1.0 linked editor draft",
   "description": "Replay the position, not the video: restore a Showdown battle to any turn and play it forward, both sides, in the real battle UI.",
   "minimum_chrome_version": "111",
   "permissions": ["storage"],
