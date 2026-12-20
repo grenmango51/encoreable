@@ -4284,7 +4284,7 @@ async function inferOnce({
   };
   const lastProbes = openSheet ? Math.min(maxProbes, (playerSheet ? 144 : 96) * S) : maxProbes;
   const budgets = [
-    { maxProbes: Math.min(maxProbes, (playerSheet ? 10 : openSheet ? 8 : 150) * S), maxBacktracks: 0 },
+    { maxProbes: Math.min(maxProbes, (playerSheet ? 10 : openSheet ? 12 : 150) * S), maxBacktracks: 0 },
     { maxProbes: Math.min(maxProbes, (playerSheet ? 48 : openSheet ? 32 : 600) * S), maxBacktracks: 2 * S },
     { maxProbes: lastProbes, maxBacktracks: 6 * S },
     { maxProbes: lastProbes, maxBacktracks: 6 * S, resample: 1 },
