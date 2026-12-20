@@ -5463,6 +5463,19 @@ async function inferOnce({
             const changes = accompany([{ ...d, value }]);
             const got = await probe(changes);
             if (got?.b && !got.cached) judge(changes, got);
+            // Paying for Speed can change the damage the preceding
+            // move dealt. If that hid the order we were testing, try
+            // the same Speed once with its attacking stats held.
+            if (!found && !ahead && got?.b && sideOf(got) === 'early' && affordable()) {
+              const stop = got.b.report.diffs[0];
+              if (!stop || !sameButHp(stop.expected, stop.actual)) continue;
+              const before = start[d.s][d.i];
+              const keep = ['atk', 'spa'].filter(stat => got.chosen[d.s][d.i][stat] !== before[stat]);
+              if (!keep.length) continue;
+              const together = changes.concat(keep.map(stat => ({ ...dimOf(d, stat), value: before[stat] })));
+              const retry = await probe(together);
+              if (retry?.b && !retry.cached) judge(together, retry);
+            }
           }
         }
       }
