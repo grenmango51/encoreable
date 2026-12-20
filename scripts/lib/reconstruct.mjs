@@ -268,7 +268,11 @@ function planSegment(segment, dex, readAnnouncements) {
     if (kind === 'cant') {
       const side = identSide(parts[2]);
       const orig = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
-      if (left[side] && orig >= 0 && !left[side].has(orig)) plan.order.push({ side, slot: orig, kind: 'cant' });
+      if (left[side] && orig >= 0 && !left[side].has(orig)) {
+        // A refusal can name the move the player tried to use. Treat
+        // this only as a hint among choices offered by this request.
+        plan.order.push({ side, slot: orig, kind: 'cant', tried: toID(parts[4] || '') });
+      }
       continue;
     }
 
@@ -1201,7 +1205,7 @@ function choiceFor(side, plan, state, notes) {
       // Keep every other legal move and target in the radix.
       const shown = action?.recovered || (state.openSheet && action?.target);
       const loc = shown && action.target ? targetLoc(sideId, action.target) : null;
-      const hint = plan.hints?.[sideId][i];
+      const hint = plan.hints?.[sideId][i] || (state.openSheet && order[at]?.tried);
       const usable = slot.moves
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
@@ -4939,7 +4943,7 @@ async function reconstructOnce({
   // An earlier draw may not be visible until the turn's last line,
   // after rolling the current turn exhausted its own probe allowance.
   const effectProbes = new Uint8Array(segments.length);
-  const retryEffect = async (t, diff = run.diffs[0]) => {
+  const retryEffect = async (t, diff = run.diffs[0], settled = false) => {
     if (!openSheet || t < 2) return false;
     if (!diff || diff.index < 0 || sameButHp(diff.expected, diff.actual)) return false;
     // Two different actors are often a matter of unseen priority. Give
@@ -4951,7 +4955,7 @@ async function reconstructOnce({
     // is announced. Its hidden choice can still change its priority.
     const actor = line => opensMoveAct(line) ? line.split('|')[2]?.slice(0, 3) : acting(line);
     const a = actor(diff.expected), b = actor(diff.actual);
-    if (a && b && a !== b) return false;
+    if (a && b && a !== b && (!settled || (acting(diff.expected) && acting(diff.actual)))) return false;
     const holders = new Set([diff.expected, diff.actual].map(l => String(l || '').split('|')[2]?.replace(/^(p[12])[a-d]:/, '$1:')));
     const names = new Set([diff.expected, diff.actual].flatMap(l => String(l || '').split('|').slice(3)
       .map(x => toID(x.replace(/^\[from\] /, '').replace(/^(?:move|ability|item): /, '')))));
@@ -5157,7 +5161,11 @@ async function reconstructOnce({
     // guessed spreads are the likeliest cause, and
     // the evidence pass settles them next. The turn is searched as it was
     // played and the other choices walked only when a round gets no further.
-    const hpMismatch = diff => /^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || ''))
+    // A hidden choice can make the simulator announce a different
+    // effect instead of the expected HP change. Walk those choices
+    // under the settled dice before blaming the guessed spreads.
+    const hpMismatch = diff => ((!openSheet || !hasHidden || /^\|-(damage|heal|sethp)\|/.test(diff?.actual)) &&
+        /^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')))
       || (openSheet && diff && sameButHp(diff.expected, diff.actual));
     // Two switches in the opposite order can also be the first hint
     // that a spread needs changing. Let the picker try the order before
@@ -5275,7 +5283,7 @@ async function reconstructOnce({
         if (w) w.searched = got.score;
         if (got.solved) solved = true;
         else {
-          if (await retryEffect(t, got.diff)) continue;
+          if (await retryEffect(t, got.diff, !hasHidden)) continue;
           consider(got.score, first.v, got.tried, got.clean);
           noteDeadResolved(first.v, got, Math.min(rem, cap), fromEmpty);
         }
@@ -5557,7 +5565,7 @@ async function reconstructOnce({
       }
       run = await playThrough({ ...common, why: 'after a carried choice partial', subs });
       remember();
-      if (run.badTurn === t && await retryEffect(t)) continue;
+      if (run.badTurn === t && await retryEffect(t, run.diffs[0], true)) continue;
     }
 
     // A choice an earlier turn made and this one carried out - a charging
