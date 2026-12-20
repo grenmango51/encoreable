@@ -4904,7 +4904,10 @@ async function reconstructOnce({
     // A later discrepancy under the better choice may name the same
     // effect on a different Pokemon.
     const acting = line => /^\|(?:move|cant)\|(p[12][a-d]):/.exec(line)?.[1];
-    const a = acting(diff.expected), b = acting(diff.actual);
+    // Include a line that starts a Pokémon's action before its move
+    // is announced. Its hidden choice can still change its priority.
+    const actor = line => opensMoveAct(line) ? line.split('|')[2]?.slice(0, 3) : acting(line);
+    const a = actor(diff.expected), b = actor(diff.actual);
     if (a && b && a !== b) return false;
     const holders = new Set([diff.expected, diff.actual].map(l => String(l || '').split('|')[2]?.replace(/^(p[12])[a-d]:/, '$1:')));
     const names = new Set([diff.expected, diff.actual].flatMap(l => String(l || '').split('|').slice(3)
@@ -5384,10 +5387,11 @@ async function reconstructOnce({
           const sk = slotKeyOf(firstStopDiff.actual);
           if (sk && basePrio.has(sk)) prioDir.set(sk, -1);
         }
-        // The expected actor's refused choice is hidden even when the
+        // The expected actor's choice can be hidden even when the
         // move we got belongs to a visible slot. A choice that moved it
         // *too* early on the initial dice may match after settling a tie.
-        if (openSheet && expParts[1] === 'cant' && actParts[1] === 'move' && actParts[2] !== expParts[2]) {
+        if (openSheet && (expParts[1] === 'cant' || opensMoveAct(firstStopDiff.expected)) &&
+            actParts[1] === 'move' && actParts[2] !== expParts[2]) {
           const sk = slotKeyOf(firstStopDiff.expected);
           if (sk && basePrio.has(sk)) prioDir.set(sk, 1);
         }
