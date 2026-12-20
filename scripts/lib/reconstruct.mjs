@@ -1623,7 +1623,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
  * cannot be placed - the turn already disagrees, a Substitute took it, a roll
  * the dry run cannot answer - gets no entry and is searched in full.
  */
-function steerDice(battle, { at, turn, compare, channel, out }) {
+function steerDice(battle, { at, turn, compare, channel, out, openSheet }) {
   const st = battle.__rng;
   const actions = battle.actions;
   let draws = null;
@@ -1706,7 +1706,7 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
    * Where the observed turn stands when a hit starts: whether the hit's target
    * is shown a crit and which line is its HP line, before the next action.
    */
-  function expect(target) {
+  function expect(target, from = null) {
     const now = standing();
     if (!now) return null;
     const ident = String(target);
@@ -1718,7 +1718,7 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
       if (parts[1] === '-crit') crit = true;
       if ((parts[1] === '-end' && parts[3] === 'Substitute')
         || (parts[1] === '-activate' && parts[3] === 'move: Substitute' && parts[4] === '[damage]')) break;
-      if (parts[1] === '-damage' && parts.length === 4) line = i;
+      if (parts[1] === '-damage' && (from ? tagsOf(now.wantHard[i]).from === from : parts.length === 4)) line = i;
     }
     return { ...now, crit, line };
   }
@@ -1740,7 +1740,7 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
 
   const none = wrong => ({ reps: [], groups: new Map(), wrong });
 
-  function bracket(source, target, move, clone, items, seen, current, real, thrown) {
+  function bracket(source, target, move, clone, items, seen, current, real, thrown, selfHit = null) {
     // No HP line for this target before the next action: the hit landed on
     // nothing the log shows, and its roll has nothing to fix - unless a
     // Substitute took it, whose breaking the roll does decide.
@@ -1767,6 +1767,7 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
         // A fresh copy each time, so no dry run sees another's changes.
         let x = dry(() => {
           restoreItems(items);
+          if (selfHit) return selfHit();
           const copy = cloneMove(clone);
           copy.moveHitData = through;
           return origGetDamage.call(actions, source, target, copy, true);
@@ -2031,6 +2032,48 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
   };
 
   const origGetDamage = actions.getDamage;
+  if (openSheet) {
+    // A self-hit takes its roll outside getDamage. Read it when the
+    // simulator hands the result to damage, so the dry calculation
+    // uses the same event source and effect as the real hit.
+    const self = actions.getConfusionDamage;
+    const damage = battle.damage;
+    let pending = null;
+    actions.getConfusionDamage = function (pokemon, power) {
+      if (at.k !== turn || st.dry || draws) return self.call(this, pokemon, power);
+      const seen = expect(pokemon, battle.effect?.id);
+      if (!seen || seen.line < 0) return self.call(this, pokemon, power);
+      const items = snapItems([pokemon]);
+      const calc = () => self.call(this, pokemon, power);
+      const got = [];
+      draws = got;
+      try {
+        const { value, thrown } = withDice(st, calc);
+        if (got.length === 1 && typeof value === 'number') {
+          pending = { pokemon, value, seen, items, calc, thrown, i: got[0] };
+        }
+        return value;
+      } finally {
+        draws = null;
+      }
+    };
+    battle.damage = function (value, target, source, effect) {
+      const hit = pending;
+      pending = null;
+      if (hit && at.k === turn && !st.dry && target === hit.pokemon && source === target &&
+          value === hit.value && effect && typeof effect === 'object') {
+        const current = faceOf(hit.i);
+        if (current !== undefined) {
+          const fits = bracket(source, target, effect, null, hit.items, hit.seen, current, value, hit.thrown, hit.calc);
+          if (fits) {
+            out.set(hit.i, fits);
+            count('self-hit rolls read from the simulator');
+          }
+        }
+      }
+      return damage.apply(this, arguments);
+    };
+  }
   actions.getDamage = function (source, target, move, suppress) {
     if (at.k !== turn || st.dry || draws || typeof move !== 'object' || !move || move.category === 'Status') {
       return origGetDamage.call(this, source, target, move, suppress);
@@ -2938,7 +2981,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     return origEachRunEvent.call(this, eventid, target, source, sourceEffect, relayVar, onEffect, fastExit);
   };
   const steered = steer === null ? null : new Map();
-  if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered });
+  if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered, openSheet: state0.openSheet });
   if (!from) await stream.write(header.slice(1).join('\n'));
 
   const notes = from ? from.notes.slice() : [];
@@ -4963,6 +5006,10 @@ async function reconstructOnce({
         continue;
       }
       count('stops passed by ' + why);
+      // The newly reached action can throw more dice. As for a
+      // carried choice, let it search them even if the earlier stop
+      // spent the turn's last probe. The effect limit still applies.
+      spent[t] = 0;
       if (subs[d.i] === undefined) forcedDraws++;
       subs[d.i] = value;
       subTurn[d.i] = d.mark;
