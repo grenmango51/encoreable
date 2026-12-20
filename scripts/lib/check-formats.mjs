@@ -3,6 +3,10 @@
  * node scripts/lib/check-formats.mjs [--players] [--format=<id>]
  * --players also infers both exact player views of each witness. */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { collectPanel, readRows } from './replay-corpus.mjs';
 import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
@@ -21,6 +25,39 @@ const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Teams, TeamValidator, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const sides = ['p1', 'p2'];
+
+// Public samples persist the ordering and do not refetch a completed
+// batch, even when extending from a non-multiple of the batch size.
+{
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-panel-'));
+  try {
+    let calls = 0;
+    const ids = [], sample = limit => collectPanel({
+      out, limit, formats: ['gen9championsbssregmd'], days: 2, windows: 1, until: '2026-12-01',
+      search: async (format, before) => {
+        calls++;
+        return [...Array.from({ length: 10 }, (_, i) => ({ id: format + '-' + (before - i), uploadtime: before - 1 })),
+          { id: format + '-1', password: 'private', uploadtime: before - 1 }];
+      },
+      download: async id => { ids.push(id); return ids.length === 2 ? null : { id, log: '|start' }; },
+      log() {},
+    });
+    await sample(5);
+    await sample(5);
+    assert.equal(ids.length, 5);
+    await sample(24);
+    assert.equal(calls, 2);
+    assert.equal(ids.length, 20);
+    assert.equal(new Set(ids).size, 20);
+    assert(!ids.some(id => id.endsWith('-1')));
+    const dir = path.join(out, 'panel-2026-12-01-2d-1w', 'gen9championsbssregmd');
+    const first = readRows(path.join(dir, '00000000.jsonl.gz'));
+    assert.equal(first[1].unavailable, 'not found');
+    assert.notEqual(first[0].uploadtime, first[1].uploadtime);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'index.json'))).privateRows, 2);
+  } finally { fs.rmSync(out, { recursive: true, force: true }); }
+}
+console.log('PASS: replay sample resumption, withheld links, unavailable entries and day balance.');
 
 assert(!replayFormat('gen9randombattle'));
 assert(!replayFormat('gen9vgc2026regi'));

@@ -176,6 +176,12 @@ reproduced prefix. When an HP figure still differs, the search can pay for an
 investment from different stats. A failed trial with identical packed teams and
 input pins can guide another edit. Only a fresh simulation can supply a witness.
 
+`npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>`
+samples each extra format from four search windows per UTC day before the end
+date. `scripts/lib/replay-corpus.mjs` caches search pages, fixes the order by date
+and replay ID and saves small gzip batches, including withdrawn games as unavailable.
+Repeat with the same dates to resume. A busy ladder's search windows are a sample.
+
 In closed-sheet player views, after a rebuild (an incomplete one up to the lines it shares with
 the replay), each unshown item and ability that bears on the replay is played in the rebuild in
 place of the guess. One that makes a visible line differ is ruled out, unless a die, a stat, an

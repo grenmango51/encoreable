@@ -4,6 +4,9 @@
  *
  *   npm run crawl                                 the last 2 days of Reg M-D and M-C replays, Bo1 and Bo3, into .cache/crawl/
  *   npm run crawl -- --days 30 --out <dir>        reach back 30 days (the search keeps about a month)
+ *   npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>
+ *       freeze a replay panel for each additional ladder, before a UTC date.
+ *       Repeat the same command to resume, raise the sample to extend it.
  *   npm run crawl -- --usage 2026-09              rewrite scripts/fixtures/usage-spreads.json from that month's stats
  *   npm run crawl -- --usage-formats 2026-11 --formats gen9championsbssregmc  refresh replay search guesses
  *   npm run crawl -- --usage-equipment 2026-10,2026-11  update the closed-sheet equipment snapshots
@@ -42,6 +45,7 @@ import { createRequire } from 'module';
 
 import { MIMIC_DIR, USAGE_FILE, mimicRecipe, playMimic } from './lib/mimic.mjs';
 import { REPLAY_FORMATS } from './lib/formats.mjs';
+import { collectPanel } from './lib/replay-corpus.mjs';
 import { EQUIPMENT_USAGE_FILE, FORMAT_USAGE_FILE, broughtSpecies, equipmentUsage } from './lib/inference/usage.mjs';
 import { loadSource } from './lib/replay-source.mjs';
 
@@ -77,9 +81,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function getJson(url) {
   for (let attempt = 1; ; attempt++) {
     try {
-      const res = await fetch(url, { headers: { 'user-agent': 'encoreable-crawl (github.com/grenmango51/encoreable)' } });
+      const res = await fetch(url, { signal: AbortSignal.timeout(45000),
+        headers: { 'user-agent': 'encoreable-crawl (github.com/grenmango51/encoreable)' } });
       if (res.status === 404) return null;
       if (res.ok) return await res.json();
+      if (res.status === 429) {
+        const delay = res.headers.get('retry-after');
+        const wait = Number(delay) * 1000 || Date.parse(delay) - Date.now();
+        if (wait > 0) await sleep(wait);
+      }
       if (attempt >= 6 || (res.status < 500 && res.status !== 429)) throw new Error(`${url}: HTTP ${res.status}`);
     } catch (err) {
       if (attempt >= 6) throw err;
@@ -376,7 +386,19 @@ async function pick({ out, n, day, to = path.join(ROOT, MIMIC_DIR), format = PIC
 // ------------------------------------------------------------------ main
 
 const out = path.resolve(flag('out', path.join(ROOT, '.cache/crawl')));
-if (flag('usage-formats')) await refreshGuesses(flag('usage-formats'), flag('formats')?.split(',') || [...new Set(Object.values(REPLAY_FORMATS).flat())]);
+if (flag('sample')) {
+  fs.mkdirSync(out, { recursive: true });
+  if (!lock(out)) throw new Error(`another crawl holds ${out}`);
+  const delay = Number(flag('delay', 1000));
+  if (!Number.isFinite(delay) || delay < 1000) throw new Error('use at least one second between panel requests');
+  const request = async url => { await sleep(delay); return getJson(url); };
+  await collectPanel({
+    out, formats: flag('formats')?.split(',') || Object.keys(REPLAY_FORMATS), days: Number(flag('days', 35)),
+    until: flag('until'), windows: Number(flag('windows', 4)), limit: Number(flag('sample')),
+    search: (format, before) => request(`${SEARCH}?format=${format}&before=${before}`),
+    download: id => request(`${REPLAY}/${id}.json`),
+  });
+} else if (flag('usage-formats')) await refreshGuesses(flag('usage-formats'), flag('formats')?.split(',') || [...new Set(Object.values(REPLAY_FORMATS).flat())]);
 else if (flag('usage')) await usage(flag('usage'));
 else if (flag('usage-equipment')) await refreshEquipmentUsage(flag('usage-equipment'));
 else if (flag('pick')) {
