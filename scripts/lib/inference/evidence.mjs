@@ -82,6 +82,10 @@ function transitionCache(cache) {
 // optional expansion separately from HP transitions, since each answer
 // can hold the rolls for several different equipment assignments.
 const alternativeCaches = new WeakMap();
+// Work represented by a cache hit, estimated at the cost of the
+// original query. Only for sizing subsequent closed-sheet searches.
+// The event meter and grade still count actual dispatches only.
+export let reusedRowEvents = 0;
 function alternativeRows(cache, signature) {
   let state = alternativeCaches.get(cache);
   if (!state) {
@@ -6495,18 +6499,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const alternativeRow = (patches, posts) => {
         if (!shared?.rows || hiddenTaint || checkingHidden) return readAltRow(patches, posts);
         const key = JSON.stringify(patches.map(p => [p.stats, p.maxhp, p.hp]));
-        const earlier = shared.rows.get(key);
+        const cached = shared.rows.get(key);
+        const earlier = cached?.row;
         if (earlier && !VERIFY_ROWS) {
           count('hidden class rows reused');
+          reusedRowEvents += cached.events;
           return earlier;
         }
+        const from = eventsNow();
         const row = readAltRow(patches, earlier ? hit.alts.map(() => new Map()) : posts);
         if (earlier && (earlier.length !== row.length || earlier.some((v, i) => row[i] !== v))) {
           throw new Error(`VERIFY_ROWS: hidden class row changed for ${what}`);
         }
         if (!earlier && !hiddenTaint && shared.state.remaining > 0) {
-          shared.state.remaining -= 160 + 2 * key.length + 16 * row.length;
-          shared.rows.set(key, row);
+          shared.state.remaining -= 216 + 2 * key.length + 16 * row.length;
+          shared.rows.set(key, { row, events: eventsNow() - from });
         }
         return row;
       };

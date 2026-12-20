@@ -293,10 +293,12 @@ swapped log replays), and never rebuilt: one that shows otherwise keeps what its
 settle after Stage 2A refutes something, and a class read again, read the same way. A class of one item keeps it off its teammates' hidden lists (Item
 Clause), so its Speed orders do not union their speeds over it. A class read before a teammate's
 item was ruled out is read again on the narrower lists. Each class keeps its own knowledge and
-orders, clamped to the knowledge before the split. Both stages' budgets grow with the question,
-up to the events of the inference whose rebuild they read, whatever the climb spent finding it:
-Stage 2A a base replay per value to try, each slot its share; Stage 2B the classes to read at their
-average cost so far.
+orders, clamped to the knowledge before the split. Both stages' budgets grow with the cost
+of reading the rebuild, independent of the search for it. A reused hidden equipment row
+contributes the cost of its original simulator query to this estimate. Stage 2A budgets a
+base replay per value, each slot its share. Stage 2B budgets the classes at their average
+cost so far and can spend the first reading's estimated savings too. The grade counts
+only the simulator events actually dispatched.
 
 The evidence probe for a heal calls the same simulator method as the original.
 A direct Pokémon heal must stay direct even when battle-level healing is blocked.

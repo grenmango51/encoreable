@@ -42,7 +42,7 @@ import {
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
-import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
+import { SURVIVAL, evidencePass as readEvidence, reusedRowEvents } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
@@ -2452,11 +2452,14 @@ async function settleClosedFocus({
 
 // Every closed Stage 2 budget, times this.
 const STAGE2_SCALE = 1;
-// Stage 2's budgets grow with the question: the events of the inference whose
-// rebuild it reads, times this, whatever the climb spent finding that rebuild.
+// Stage 2's budgets grow with the question, independently of the climb
+// to the witness. Include the measured cost of repeated equipment rows
+// so sharing the work across natures does not starve the later proofs.
 const STAGE2_QUESTION = 2;
+const rowSavings = new WeakMap();
 const stage2Question = (best) => {
-  const events = Math.max(1, STAGE2_QUESTION * (best?.work?.events || 0));
+  const prior = (best?.work?.events || 0) + (rowSavings.get(best) || 0);
+  const events = Math.max(1, STAGE2_QUESTION * prior);
   count('closed stage 2 budget basis', events);
   return events;
 };
@@ -3231,13 +3234,17 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     };
     const partitions = fielded.map(({ s, i }) => partitionOf(s, i));
     // Stage 2B's budget grows with its question: the classes to read, each
-    // at what the reads so far cost on average, up to half of the work
-    // before Stage 2 (and never below the flat cap).
+    // at what the reads so far cost on average. Never reduce the
+    // initial budget.
     const classReads = partitions.reduce((n, p) => n + (!p.trivial && p.rawClasses.length > 1
       ? p.rawClasses.filter(c => !c.unread).length : 0), 0);
     let classReadsDone = 0;
     let classReadEvents = 0;
-    const stage2bMax = STAGE2_SCALE * Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
+    // The first reading and this class search each get a share of
+    // the same work. Let the class search spend the first reading's
+    // savings as well as keeping its own share.
+    const share = Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
+    const stage2bMax = STAGE2_SCALE * (share + (rowSavings.get(best) || 0));
     const classRead = async (fn) => {
       const from = eventsNow();
       try { return await fn(); } finally {
@@ -7181,7 +7188,7 @@ export async function inferSpreads(options) {
   if (expandedFormat(options.formatid) && !options.deferSharedAttacks) {
     options = { ...options, usage: formatGuesses(options.formatid, options.battleDate)?.spreads || null };
   }
-  const from = meter();
+  const from = meter(), reused = reusedRowEvents;
   // The census counts the outermost inference on this thread, the ones it
   // runs inside included.
   if (!inferring++) clearCensus();
@@ -7199,6 +7206,7 @@ export async function inferSpreads(options) {
   } finally { inferring--; }
   const used = since(from);
   if (res?.work) res.work.events = used.events;
+  if (res && reusedRowEvents > reused) rowSavings.set(res, reusedRowEvents - reused);
   if (res) res.cpu = used.cpu === null ? null : Number(used.cpu.toFixed(2));
   if (res && !inferring) res.census = takeCensus();
   return res;
