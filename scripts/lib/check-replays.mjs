@@ -13,7 +13,8 @@
  * --coverage --dir <history> --regressions <root> [--runs @paths]
  *   Account for all published ids. --units adds pending commands on stdout.
  *   --runs takes audit directories oldest first, comma-separated or one per
- *   line in @paths. --commit <sha> limits credited results to that revision.
+ *   line in @paths. --units --pack 32 --stage <dir> packs independent
+ *   grades into resumable audit commands. --commit <sha> limits credited results to that revision.
  * Run units with audit.sh, then --report <background-run-dir> [--compare <prior-run-dir>].
  * One --case from the units file also runs alone, with an optional --trace.
  */
@@ -22,13 +23,12 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { REPLAY_FORMATS, expandedFormat, replayFormat } from './formats.mjs';
 import { corpusRows, gzipRows, hash, historyFormats, historyStatus, readRows, regressionRows, saveOnce, splitPanel } from './replay-corpus.mjs';
+import { caseKey, decode, encode, historyGrades, packCases, readAudit, runBatch } from './replay-batches.mjs';
 
-const opts = Object.fromEntries('dir regressions format kind fold count views until stage case report compare timeout only first audit runs commit'.split(' ').map(k => [k, { type: 'string' }]));
+const opts = Object.fromEntries('pack batch dir regressions format kind fold count views until stage case report compare timeout only first audit runs commit'.split(' ').map(k => [k, { type: 'string' }]));
 const { values: flags } = parseArgs({ options: {
   ...opts, units: { type: 'boolean' }, trace: { type: 'boolean' }, failures: { type: 'boolean' }, coverage: { type: 'boolean' },
 } });
-const encode = spec => Buffer.from(JSON.stringify(spec)).toString('base64url');
-const decode = arg => JSON.parse(Buffer.from(arg, 'base64url'));
 const countBy = (rows, field) => Object.fromEntries(Object.entries(Object.groupBy(rows, r => r[field])).map(([k, v]) => [k, v.length]));
 
 // Daily files can contain thousands of battles. Stage selected logs once
@@ -122,33 +122,6 @@ function interval(hits, n) {
   return [p, centre - margin, centre + margin].map(x => +x.toFixed(5));
 }
 
-const caseKey = r => [r.format, r.kind, r.fold, r.channel, r.id].join('/');
-
-function readAudit(dir) {
-  const spec = JSON.parse(fs.readFileSync(path.join(dir, 'spec.json')));
-  const log = path.join(dir, 'records.jsonl');
-  let saved = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
-  if (!fs.existsSync(path.join(dir, 'done'))) saved = saved.slice(0, saved.lastIndexOf('\n') + 1);
-  const units = saved.trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
-  const results = new Map(units.map(r => [r.unit, r]));
-  if (!spec.cases.length || results.size !== units.length || units.some(r => spec.cases[r.unit - 1]?.unit !== r.unit)) {
-    throw new Error('empty panel, duplicate or unrequested case');
-  }
-  const rows = spec.cases.map(({ command, unit }) => {
-    const entry = decode(/ --case ([\w-]+)$/.exec(command)[1]);
-    const record = results.get(unit);
-    if (!record) return { ...entry, result: 'MISSING' };
-    if (record.error || record.records?.length !== 1) return { ...entry, result: 'CRASH', error: record.error || 'no record' };
-    const [row] = record.records;
-    for (const field of ['format', 'id', 'kind', 'channel', 'sha256', 'fold', 'audit', 'excluded']) {
-      if (row[field] !== entry[field]) throw new Error(`unit ${unit} changed ${field}`);
-    }
-    return row;
-  });
-  if (new Set(rows.map(caseKey)).size !== rows.length) throw new Error('duplicate case');
-  return { rows, commit: spec.commit };
-}
-
 function report(dir) {
   const { rows, commit } = readAudit(dir);
   const old = flags.compare && readAudit(flags.compare);
@@ -201,7 +174,8 @@ function report(dir) {
   if (rows.some(r => r.result !== 'PASS' && (r.kind === 'regression' || r.result !== 'EXCLUDED'))) process.exitCode = 1;
 }
 
-if (flags.coverage) coverage();
+if (flags.batch) runBatch(decode(flags.batch));
+else if (flags.coverage) await coverage();
 else if (flags.units) units();
 else if (flags.case) {
   const { gradeReplay } = await import('./replay-grade.mjs');
@@ -217,45 +191,30 @@ else throw new Error('choose --units, --case or --report');
 // A queue may be interrupted or still running. Credit exactly the latest
 // completed grade of this log in the supplied runs, including crashes and
 // regressions. Never call a pending command a failure or a success.
-function coverage() {
+async function coverage() {
   const formats = flags.format ? flags.format.split(',') : historyFormats;
   const kind = flags.kind || 'public';
   const views = (flags.views || (kind === 'public' ? '0' : '1,2,0')).split(',').map(Number);
   const folds = (flags.fold || 'dev,a,b,c,d').split(',');
   const timeout = Number(flags.timeout || 1800), audit = Number(flags.audit || 0);
+  const pack = flags.pack === undefined ? 0 : Number(flags.pack);
   if (!['public', 'mimic'].includes(kind) || !formats.every(f => historyFormats.includes(f)) ||
     !views.every(v => v === 0 || kind === 'mimic' && [1, 2].includes(v)) ||
     !folds.every(f => ['dev', 'a', 'b', 'c', 'd'].includes(f)) ||
     [formats, views, folds].some(a => new Set(a).size !== a.length) ||
     !Number.isSafeInteger(timeout) || timeout <= 0 || !Number.isSafeInteger(audit) || audit < 0 ||
-    audit && kind !== 'mimic' || flags.count || flags.only || flags.stage || flags.until || flags.first ||
+    audit && kind !== 'mimic' || flags.count || flags.only || flags.until || flags.first ||
+    (flags.pack === undefined ? flags.stage : !flags.units || !flags.stage || !Number.isSafeInteger(pack) || pack < 1) ||
     flags.commit && !/^[0-9a-f]{7,40}$/.test(flags.commit)) throw new Error('invalid history selection');
   const runs = !flags.runs ? [] : flags.runs.startsWith('@') ?
     fs.readFileSync(flags.runs.slice(1), 'utf8').trim().split(/\r?\n/).filter(Boolean) : flags.runs.split(',');
-  const keyOf = ({ id, channel, sha256 }) => `${id}/${channel}/${sha256}`;
-  const grades = new Map(), waiting = new Set();
-  for (const dir of runs) {
-    const { rows, commit } = readAudit(dir);
-    if (flags.commit && !commit.startsWith(flags.commit) && !flags.commit.startsWith(commit)) continue;
-    const active = !['done', 'cancel'].some(name => fs.existsSync(path.join(dir, name)));
-    for (const row of rows) {
-      if (!(row.kind === kind || kind === 'public' && row.kind === 'regression') || (row.audit || 0) !== audit ||
-        !formats.includes(row.format) || !views.includes(row.channel) || row.excluded) continue;
-      const key = keyOf(row);
-      if (row.result === 'MISSING') {
-        if (active) waiting.add(key);
-        continue;
-      }
-      const prior = grades.get(key);
-      grades.set(key, {
-        commit, result: row.result, complete: !!row.complete, events: row.events,
-        turns: row.turns, opening: row.opening, error: row.error?.slice(0, 400), diff: row.diff,
-        removed: row.removed?.length || row.misread?.length || row.invalid?.length || 0,
-        broken: row.broken || 0, prior: (prior?.prior || 0) + Number(!!prior),
-        lost: !!prior && (prior.lost || prior.result === 'PASS') && row.result !== 'PASS',
-      });
-    }
-  }
+  const lookup = await historyGrades(runs, { revision: flags.commit, formats, kind, audit, views });
+  const pending = [];
+  const flush = () => {
+    if (!pending.length) return;
+    for (const command of packCases(pending, { stage: flags.stage, pack, timeout })) console.log(command);
+    pending.length = 0;
+  };
   const increment = (obj, key, n = 1) => { obj[key] = (obj[key] || 0) + n; };
   const emit = summary => (flags.units ? console.error : console.log)(JSON.stringify(summary));
   for (const format of formats) {
@@ -296,15 +255,17 @@ function coverage() {
           ...entry, kind: 'regression', fold: 'regression', baseline: original.baseline,
         } : { ...entry, kind };
         const spec = { ...info, format, channel, audit };
-        const key = keyOf(spec);
-        const grade = grades.get(key);
-        const result = grade?.result || (waiting.has(key) ? 'QUEUED' : 'PENDING');
+        const { grade, waiting } = lookup(spec);
+        const result = grade?.result || (waiting ? 'QUEUED' : 'PENDING');
         increment(totals.result, result);
         increment(totals.byMonth[month] ||= {}, result);
         if (!grade) {
           totals.pending++;
-          if (waiting.has(key)) totals.queued++;
-          else if (flags.units) console.log(`timeout -k 15 ${timeout} node scripts/lib/check-replays.mjs --case ${encode(spec)}`);
+          if (waiting) totals.queued++;
+          else if (pack) {
+            if (pending.length && pending[0].file !== spec.file) flush();
+            pending.push(spec);
+          } else if (flags.units) console.log(`timeout -k 15 ${timeout} node scripts/lib/check-replays.mjs --case ${encode(spec)}`);
           continue;
         }
         totals.graded++;
@@ -320,6 +281,7 @@ function coverage() {
         if (flags.failures && result !== 'PASS') emit({ id: entry.id, channel, ...grade });
       }
     }
+    flush();
     if (intake !== status.unique) throw new Error(`${format}: history changed during the scan, retry`);
     emit(summary);
     if (!flags.units && (status.windows.some(w => w.before) || !status.windows.length || status.unknown ||

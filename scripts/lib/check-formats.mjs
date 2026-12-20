@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { decode, readAudit, unitRows } from './replay-batches.mjs';
 import { collectHistory, collectPanel, corpusRows, gzipRows, historyBlocks, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
 import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
@@ -180,7 +181,60 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     await read('2026-12-01T00:00:02Z');
     assert.equal(historyStatus(out, format).unavailable, 0);
     assert.equal([...corpusRows(out, format)].length, rows.length);
-    assert.equal(pending().commands.length, rows.length);
+    const all = pending().commands;
+    assert.equal(all.length, rows.length);
+    // The full grade must credit each case, even after a preemption.
+    // Compare with single commands and exercise an unfinished JSONL tail.
+    const stage = path.join(out, 'packed');
+    const packed = pending('--pack', '2', '--stage', stage);
+    assert(packed.commands.length < rows.length);
+    const command = packed.commands[1];
+    const token = command.split(' ').at(-1);
+    const batch = decode(token);
+    const entries = readRows(batch.manifest, batch.span);
+    assert.deepEqual(entries, all.slice(1, 3).map(c => decode(c.split(' ').at(-1))));
+    const packedOutput = path.join(stage, 'results');
+    const execute = () => spawnSync(process.execPath, ['scripts/lib/check-replays.mjs', '--batch', token], {
+      encoding: 'utf8', env: { ...process.env, ENCOREABLE_OUT: packedOutput },
+    });
+    const executed = execute();
+    assert.equal(executed.status, 0, executed.stderr);
+    const bundle = JSON.parse(fs.readFileSync(packedOutput));
+    const { commit } = bundle;
+    const record = { unit: 2, records: [bundle] };
+    const results = unitRows(command, commit, record);
+    assert.deepEqual(results.map(r => r.id), entries.map(r => r.id));
+    assert(results.every(r => !r.complete && r.result !== 'PASS' && r.result !== 'MISSING'));
+    assert.throws(() => unitRows(command, commit, { records: [{ ...bundle, key: 'wrong' }] }), /wrong history batch/);
+    const packedCases = packed.commands.map((command, i) => ({ unit: i + 1, command }));
+    fs.writeFileSync(path.join(stage, 'spec.json'), JSON.stringify({ cases: packedCases, commit }));
+    const partial = path.join(stage, commit, bundle.key + '.progress');
+    fs.writeFileSync(partial, gzipRows(results.slice(0, 1)));
+    const interrupted = pending('--runs', stage).summary.channels[0];
+    assert.equal(interrupted.graded, 1);
+    assert.equal(interrupted.queued, rows.length - 1);
+    fs.writeFileSync(partial, gzipRows([results[1]]));
+    assert.throws(() => readAudit(stage), /changed id/);
+    fs.writeFileSync(partial, gzipRows(results));
+    const resumed = execute();
+    assert.equal(resumed.status, 0, resumed.stderr);
+    assert.deepEqual(fs.readFileSync(packedOutput, 'utf8').trim().split('\n').map(l => JSON.parse(l)), [bundle, bundle]);
+    fs.writeFileSync(path.join(stage, 'records.jsonl'), JSON.stringify(record) + '\n{"unit":');
+    const credited = pending('--runs', stage).summary.channels[0];
+    assert.equal(credited.graded, entries.length);
+    assert.equal(credited.queued, rows.length - entries.length);
+    assert.equal(credited.full, 0);
+    assert.deepEqual(readAudit(stage).rows.slice(1, 3), results);
+    fs.writeFileSync(path.join(stage, 'cancel'), '');
+    assert.deepEqual(pending('--runs', stage).commands, [all[0], ...all.slice(3)]);
+    assert.deepEqual(pending('--runs', stage, '--commit', '0000000').commands, all);
+    fs.writeFileSync(path.join(out, 'records.jsonl'), JSON.stringify({
+      unit: 2, records: [{ ...entries[0], result: 'PASS', complete: true }],
+    }) + '\n');
+    const combined = pending('--runs', out + ',' + stage).summary.channels[0];
+    assert.equal(combined.earlierGrades, 1);
+    assert.equal(combined.graded, 2);
+    assert.equal(combined.lost, 1);
     // The compressed first pass shares the same membership, including
     // recovered rows. An unreadable log cannot count as a witness.
     const scan = (...extra) => {

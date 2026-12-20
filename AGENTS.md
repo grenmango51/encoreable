@@ -221,6 +221,11 @@ and shows grades by view, month and commit. Use `--commit <sha>` to credit
 one revision. With `--units` it emits only unsubmitted commands, resuming
 canceled runs and leaving active ones alone. Without `--fold` this mode
 covers every fold. Use `--kind mimic` separately for planted truth.
+Add `--pack 32 --stage <dir>` to `--coverage --units` to group cases of a
+history block for the shared queue. Keep the staged manifests with the
+runs. Each case still gets a fresh process and its own timeout. A
+preempted unit can resume its finished cases on the same commit, and
+coverage reads the compressed results one history block at a time.
 
 `node scripts/lib/replay-screen.mjs --dir <history> --regressions <root>
 --units` emits compressed public audit jobs over every downloaded game.
