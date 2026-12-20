@@ -901,7 +901,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   let best, earlyTrial;
   let capped = false;
   const orders = options.maxTrials == null ?
-    ['guided', 'stats', 'finish', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'fit'] : ['usage'];
+    ['guided', 'recover', 'stats', 'finish', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'fit'] : ['usage'];
   let retrace = true;
   for (const order of orders) {
     if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
@@ -911,13 +911,23 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (order === 'finish' && (!start.training.evs || best.resume.score[0] < 6 ||
         best.resume.score[0] < start.turns.length - 4)) continue;
     if ((order === 'fit' || order === 'joint') && start.training.evs) continue;
+    // A knockout gives little guidance on how far off a hit was.
+    // First check whether another ability fits with an earlier hit.
+    if (order === 'recover') {
+      if (start.training.evs || options.known.some(Boolean) || best.resume.score[0] < 3 ||
+          !Number.isFinite(best.resume.score[2])) continue;
+      const { expected, actual } = best.built.report.diffs[0];
+      if (!/\|0 fnt(?:\||$)/.test(actual) && !/\|0 fnt(?:\||$)/.test(expected)) continue;
+    }
     // Before changing a locally good explanation of a close display
     // or a different actor, try the interacting spreads together. Keep
     // the earlier start if that route stalls.
     if (order === 'joint') {
       const { score, built } = best.resume;
       if (score[0] < 3) continue;
-      if (score[2] < -2) {
+      // Public HP ranks leave a step between adjacent percentages
+      // for coloured bars. Include two percentage points either way.
+      if (score[2] < -4) {
         const { expected, actual } = built.report.diffs[0];
         const actors = [expected, actual].map(line => /^\|(?:move|cant)\|(p[12][a-d]): /.exec(line)?.[1]);
         if (!actors.every(Boolean) || actors[0] === actors[1]) continue;
@@ -938,6 +948,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (!teams) continue;
     if (best) {
       const starts = { usage: 'common sets', stats: 'stat changes', trade: 'different investment trades',
+        recover: 'abilities that change an earlier hit',
         finish: 'a repair of the last few turns', joint: 'a joint fit to the earlier hits',
         local: 'smaller edits', empty: 'empty hidden item slots',
         repair: 'paired changes to the longest matching replay',
@@ -947,7 +958,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     // A proposal can advance through several hits at once, committing
     // to a spread that cannot explain a later one. Also fit from the
     // earlier disagreement so those hits can be solved together.
-    const early = order === 'joint' || order === 'finish';
+    const early = order === 'recover' || order === 'joint' || order === 'finish';
     const resumes = early || order === 'repair' || order === 'fit' ? [best.resume] : [null];
     if (order === 'fit' && best.beforeProposal) resumes.push(best.beforeProposal);
     for (const resume of resumes) {
@@ -955,14 +966,14 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       // paired edits first. The earlier fit is still available below.
       const paired = order === 'fit' && !Number.isFinite(resume.score[2]);
       const search = { ...options, sampleSeed: resume?.sampleSeed ?? sampleSeed };
+      const suggest = order === 'recover' || order === (options.known.some(Boolean) ? 'guided' : 'repair');
       const trial = await searchOrder(search, { ...start, teams },
-        paired ? 'repair' : order, resume,
-        order === (options.known.some(Boolean) ? 'guided' : 'repair') ? propose : null);
+        paired ? 'repair' : order, resume, suggest ? propose : null);
       if (order === 'guided') retrace = trial.redirected || trial.capped;
       for (const key of Object.keys(work)) work[key] += trial.work[key];
       capped ||= trial.capped;
       if (early && !trial.built.report.complete) {
-        earlyTrial = trial;
+        if (!earlyTrial || better(trial.resume.score, earlyTrial.resume.score)) earlyTrial = trial;
         continue;
       }
       if (!best || better(trial.resume.score, best.resume.score)) best = trial;
@@ -1133,6 +1144,35 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       }
       return next.score[0] > best.score[0] || next.score[1] > best.score[1];
     };
+    // An ability change can undo a prior hit on a different
+    // opponent. Try both ends of that opponent's investment before
+    // the larger search over items on the current turn.
+    if (order === 'recover') {
+      candidates: {
+        const reads = await inspectStats(best);
+        for (const changed of new Set(reads.hints.map(h => h.slot))) {
+          if (changed.pinned) continue;
+          for (const ability of changed.abilities) {
+            if (done()) break candidates;
+            if (toID(ability) === toID(best.sets[changed.s][changed.i].ability)) continue;
+            const trial = await test(replace(best.sets, changed, { ability }), best);
+            if (!trial) continue;
+            if (better(trial.score, next.score)) { next = trial; break candidates; }
+            if (trial.score[0] >= best.score[0] || !Number.isFinite(trial.score[2])) continue;
+            for (const { slot, stat } of (await inspectStats(trial)).hints) {
+              if (slot === changed || stat === 'hp') continue;
+              const fixed = options.sets[slot.s][slot.i].nature;
+              const ends = extremes(slot, trial.sets[slot.s][slot.i], stat, validator.dex, fixed, training);
+              for (const patch of [...slot.guesses.slice(0, 3), ...ends]) {
+                if (await tryChange(slot, patch, trial)) break candidates;
+              }
+            }
+          }
+        }
+      }
+      best = next;
+      break search;
+    }
     // Two actors printed the same kind of line in the opposite order.
     // Ask about their common spreads and both extremes together before
     // trying equipment that could also disturb the following request.
@@ -1866,7 +1906,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     nature: options.sets[s][i].nature, evs: options.sets[s][i].evs,
   })));
   let beforeProposal;
-  if (propose && !best.built.report.complete && Number.isFinite(best.score[2]) && Date.now() < deadline) {
+  if (propose && (order !== 'recover' || best !== resume) && !best.built.report.complete &&
+      Number.isFinite(best.score[2]) && Date.now() < deadline) {
     onProgress('Trying the simulator’s stat constraints under the current equipment guesses.');
     // Two hidden parties make a joint nature search expensive. Use
     // their trial natures as a starting hypothesis for this pass only.

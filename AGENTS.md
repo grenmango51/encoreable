@@ -179,6 +179,9 @@ optional hidden items empty. A failed trial with identical packed teams and
 input pins can guide another edit. A retry from the longest match can change
 both participants in consecutive HP lines or repair a refused choice and an
 earlier hit together, including a different ability on the other participant.
+When a Champions spectator sees a different knockout, the search can
+try another ability and adjust the earlier opponent's investment before
+asking for new spreads under the proposed equipment.
 A Speed edit can also require a second change to preserve a previous
 order. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment

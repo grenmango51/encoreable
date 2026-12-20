@@ -1456,7 +1456,9 @@ if (process.argv.includes('--players') && (!selection || selection === bss.forma
   // refused choice together without either player's equipment.
   // A later pair of HP figures can require changing an item from an
   // earlier hit and refitting several spreads under that item.
-  for (const [n, channel] of [[28, 1], [67, 1], [67, 0], [69, 0], [22, 0]]) {
+  // A guessed knockout can need an ability change and a new spread
+  // on the opponent that took an earlier hit.
+  for (const [n, channel] of [[28, 1], [67, 1], [67, 0], [69, 0], [22, 0], [44, 0]]) {
     const row = await gradeReplay({
       id: `fuzz:${bss.formatid}:dev:${n}`, kind: 'fuzz', fold: 'dev', format: bss.formatid,
       channel, cap: 12, audit: 2,
