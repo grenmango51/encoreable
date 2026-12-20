@@ -1059,7 +1059,7 @@ async function checkReplay(example) {
     formatid, sets: read(lines, 0), playerNames: players, known: [false, false], observed: lines, channel: 0, battleDate,
     threads: 1, sampleSeed: 1,
   };
-  const hidden = await searchReplay(options);
+  const hidden = example.inference ? await inferSpreads(options) : await searchReplay(options);
   const { built } = hidden;
   assert.deepEqual(battleLines(['|badge|p2|bronze|gen9doublesou|100-11', '|start']), ['|start']);
   assert(built.report.complete, `${id} ${JSON.stringify(built.report.diffs)}`);
@@ -1119,6 +1119,9 @@ assert.deepEqual(new Set(examples.map(({ id }) => replayFormatId(id))), new Set(
 const chosen = examples.filter(e => !selection || replayFormatId(e.id) === selection);
 assert(chosen.length, 'no example matched the selected format');
 if (process.argv.includes('--players') && (!selection || selection === bss.formatid)) {
+  // A proposal matching four more turns can commit to the wrong
+  // investments. Refitting from the earlier hit must remain possible.
+  await checkReplay({ id: 'gen9championsbssregmd-2725283986', turn: 10, active: 1, brought: 3, inference: true });
   // One hit needs an item and a different investment together. In
   // the other battle reversing the order can undo two earlier hits.
   for (const n of [28, 67]) {

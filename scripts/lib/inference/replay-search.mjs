@@ -709,15 +709,23 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
         fit: 'spreads that fit the earlier hits under the current equipment' };
       options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
     }
-    const trial = await searchOrder(options, { ...start, teams }, order, ['repair', 'fit'].includes(order) ? best.resume : null,
-      order === (options.known.some(Boolean) ? 'guided' : 'repair') ? propose : null);
-    if (order === 'guided') retrace = trial.redirected || trial.capped;
-    for (const key of Object.keys(work)) work[key] += trial.work[key];
-    capped ||= trial.capped;
-    if (!best || better(score(trial.built, options.channel), score(best.built, options.channel))) best = trial;
+    // A proposal can advance through several hits at once, committing
+    // to a spread that cannot explain a later one. Also fit from the
+    // earlier disagreement so those hits can be solved together.
+    const resumes = order === 'repair' || order === 'fit' ? [best.resume] : [null];
+    if (order === 'fit' && best.beforeProposal) resumes.push(best.beforeProposal);
+    for (const resume of resumes) {
+      const trial = await searchOrder(options, { ...start, teams }, order, resume,
+        order === (options.known.some(Boolean) ? 'guided' : 'repair') ? propose : null);
+      if (order === 'guided') retrace = trial.redirected || trial.capped;
+      for (const key of Object.keys(work)) work[key] += trial.work[key];
+      capped ||= trial.capped;
+      if (!best || better(score(trial.built, options.channel), score(best.built, options.channel))) best = trial;
+      if (best.built.report.complete || Date.now() >= (options.deadline ?? Infinity)) break;
+    }
     if (best.built.report.complete) break;
   }
-  const { resume, ...result } = best;
+  const { resume, beforeProposal, ...result } = best;
   return { ...result, work, capped };
 }
 
@@ -1304,6 +1312,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   const unknownSpreads = sets => sets.map((team, s) => team.map((set, i) => withBoxes(set, {
     nature: options.sets[s][i].nature, evs: options.sets[s][i].evs,
   })));
+  let beforeProposal;
   if (propose && !best.built.report.complete && Number.isFinite(best.score[2]) && Date.now() < deadline) {
     onProgress('Trying the simulator’s stat constraints under the current equipment guesses.');
     // Two hidden parties make a joint nature search expensive. Use
@@ -1322,7 +1331,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       // format validator see the whole team, then try the candidate's
       // dice with no inherited proofs or exact lines.
       const fresh = await test(proposed, candidate, 'redraw');
-      if (fresh && better(fresh.score, best.score)) { best = fresh; redirected = true; }
+      if (fresh && better(fresh.score, best.score)) {
+        if (fresh.score[0] > best.score[0] || fresh.score[1] > best.score[1]) beforeProposal = best;
+        best = fresh;
+        redirected = true;
+      }
     }
   }
   const sets = unknownSpreads(best.sets);
@@ -1330,5 +1343,5 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     ...fullEvs(set.evs), ...(!sets[s][i].nature ? { nature: set.nature } : {}),
   })));
   onProgress(`${trials()} trial teams: ${best.built.report.complete ? 'rebuilt' : 'stopped at turn ' + best.score[0]}`);
-  return { sets, picks, built: best.built, work, capped: done(), redirected, resume: best };
+  return { sets, picks, built: best.built, work, capped: done(), redirected, resume: best, beforeProposal };
 }
