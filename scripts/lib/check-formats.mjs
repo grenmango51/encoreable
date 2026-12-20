@@ -1506,6 +1506,49 @@ console.log('PASS: moves gained in battle stay out of the original set, includin
   assert(hp.min <= max && max <= hp.max && hp.count < hp.max - hp.min + 1);
 }
 console.log('PASS: successive weather losses constrain HP across an item activation.');
+
+// A Pokémon takes damage on entry or between turns. A callback that
+// reads a hidden layer count cannot supply this proof.
+for (const effect of ['Stealth Rock', 'Spikes', 'Salt Cure']) {
+  const endOfTurn = effect === 'Salt Cure';
+  const teams = [
+    [effect === 'Spikes' ?
+      { species: 'Garchomp', ability: 'Rough Skin', moves: ['Spikes', 'Swords Dance', 'Protect'] } :
+      { species: 'Garganacl', ability: 'Purifying Salt', moves: ['Stealth Rock', 'Salt Cure', 'Iron Defense'] }],
+    [{ species: 'Dragonite', ability: 'Multiscale', moves: ['Dragon Dance'] }, endOfTurn ?
+      { species: 'Umbreon', ability: 'Synchronize', moves: ['Calm Mind'], item: 'Leftovers', evs: { hp: 252, def: 100 } } :
+      { species: 'Great Tusk', ability: 'Protosynthesis', moves: ['Rapid Spin'], item: 'Booster Energy',
+        gender: 'N', evs: { hp: 252, atk: 252 } }],
+  ].map((team, i) => checkedTeam(sv, team.map(set => ({
+    gender: 'M', nature: 'Serious', evs: { hp: 4 }, ...set,
+  })), sides[i]));
+  const battle = new Battle({ formatid: sv, seed: '1,2,3,4', p1: { name: 'A', team: Teams.pack(teams[0]) },
+    p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 1', 'team 12');
+  battle.makeChoices('move 1', 'move 1');
+  battle.makeChoices('move 3', 'switch 2');
+  if (endOfTurn) {
+    battle.makeChoices('move 2', 'move 1');
+    for (let i = 0; i < 3; i++) battle.makeChoices('move 3', 'move 1');
+  }
+  const observed = extractChannelMessages(battle.log.join('\n'), [1])[1];
+  battle.destroy();
+  assert(observed.some(l => l.startsWith('|-damage|') && l.includes('|[from] ' + effect)));
+  const read = setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 });
+  const result = await inferSpreads({ formatid: sv, observed, playerNames: ['A', 'B'], channel: 1,
+    sets: [teams[0], read.sets], known: [true, false], threads: 1, battleDate: '2026-12-19', maxTrials: 420 });
+  assert(result.complete);
+  const p = result.pokemon.find(mon => mon.id === 'p2:1');
+  const real = teams[1][1];
+  assert(p.contains(real.evs, real.nature, real.ivs));
+  const hits = result.events.filter(e => e.residual === '-damage' && e.what.endsWith(effect));
+  if (effect === 'Spikes') assert.equal(hits.length, 0);
+  else {
+    assert(hits.length >= (endOfTurn ? 2 : 1));
+    assert(p.initialStats.hp.count < 64);
+  }
+}
+console.log('PASS: HP follows side and volatile conditions without assuming their hidden counters.');
 // On this hit Showdown throws two dice with sixteen faces. Only the
 // one thrown by randomizer is the damage roll. A revealed item permits
 // an investment reading. The same move with an unshown item does not.

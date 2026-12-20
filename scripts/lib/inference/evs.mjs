@@ -550,16 +550,18 @@ function healthPath(chains, rec, maximum, previous, at, input) {
   };
 }
 
-// A visible change from a held item, ability, status or weather can distinguish two maxima
+// A visible change from a held item, ability, status, weather or
+// condition on a Pokémon or side can distinguish two maxima
 // that both print the same percentages. Run its handler for every HP
 // those displays can mean. Only chain consecutive displays of this
 // Pokémon, and only after the actual callback printed the expected line.
 function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, displaysFor, chains) {
   // Extra post-move questions must leave the end-of-turn budget intact.
-  const remaining = { residual: 4800, move: 4800, weather: 4800 };
+  const remaining = { residual: 4800, move: 4800, weather: 4800, condition: 4800 };
   return (rec, effect, ask, afterMove) => {
     const weather = effect.effectType === 'Weather';
-    const budget = weather ? 'weather' : afterMove ? 'move' : 'residual';
+    const condition = effect.effectType === 'Condition';
+    const budget = condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
         p.baseMaxhp !== p.maxhp || !remaining[budget]) return;
@@ -570,7 +572,8 @@ function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, disp
     const after = hpLine(line);
     if (!after || !['-heal', '-damage'].includes(after.kind) || after.side !== rec.side || after.name !== rec.name ||
         !after.token.includes('/')) return;
-    const from = effect.effectType === 'Status' ? effect.id : weather ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
+    const from = effect.effectType === 'Status' ? effect.id :
+      weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
     const tags = tagsOf(line);
     if (tags.from !== from || tags.of || afterMove && after.kind !== '-damage') return;
     let before, previous;
@@ -1021,7 +1024,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   const skipped = observed.filter(line => line.startsWith('|-damage|')).length -
     events.filter(e => e.damage || e.residual === '-damage').length;
   if (skipped > 0) {
-    uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' did' : 'es did'} not narrow these ranges. Only fully evaluated direct hits and visible item, ability, status or weather effects qualify.`);
+    uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' did' : 'es did'} not narrow these ranges. The ranges use direct hits and visible effects only when the simulator can check all relevant possibilities.`);
   }
   const pokemon = units.map(({ s, i, id, side, name, set, kn, used }) => ({
     id, side, name, known: kn.known, species: set.boxes?.species === 'assumed' ? null : set.species,

@@ -10865,8 +10865,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const { effect, effectHolder, callback } = handler;
       const afterMove = callbackName === 'onAfterMoveSecondarySelf' && effect?.effectType === 'Item';
       const weather = callbackName === 'onWeather' && effect?.effectType === 'Weather' && effectHolder === battle.field;
+      const condition = effect?.effectType === 'Condition' &&
+        (callbackName === 'onResidual' || callbackName === 'onSwitchIn');
       if (state.dry || state.ended || typeof callback !== 'function' ||
-          !weather && ((!afterMove && callbackName !== 'onResidual') ||
+          !weather && !condition && ((!afterMove && callbackName !== 'onResidual') ||
             !['Item', 'Ability', 'Status'].includes(effect?.effectType) || !byPokemon.has(effectHolder))) return handler;
       const status = effect.effectType === 'Status';
       handler.callback = function (...args) {
@@ -10878,6 +10880,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (state.dry || state.ended || !rec) return run();
         if (weather) {
           if (handler.state !== battle.field.weatherState || handler.state.id !== effect.id) return run();
+        } else if (condition) {
+          // A side condition on entry can be dispatched with the
+          // incoming Pokémon as the holder. Require the actual state
+          // from this Pokémon or its side, never just a matching id.
+          const owner = handler.state?.target;
+          const holderState = owner === p ? p.volatiles : owner === p.side ? p.side.sideConditions : null;
+          if (!holderState || handler.state !== holderState[effect.id] ||
+              effectHolder !== owner && effectHolder !== p) return run();
         } else if (p !== effectHolder) return run();
         else if (status) {
           if (p.status !== effect.id || handler.state !== p.statusState || p.statusState.target !== p ||
@@ -10900,9 +10910,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 if (restore) undo.push(restore);
               }
             }
-            if (status || weather) {
-              // A weather announcement names the effect, not its source,
-              // duration or any counters the callback might consult.
+            if (status || weather || condition) {
+              // A visible announcement identifies the effect. Its source,
+              // duration and counters can still be unknown.
               for (const key of Reflect.ownKeys(handler.state)) {
                 if (key === 'id' || key === 'target') continue;
                 const restore = watchProp(handler.state, key, () => { if (calculating) uncertain(); });
