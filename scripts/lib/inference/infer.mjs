@@ -4285,7 +4285,16 @@ async function inferOnce({
   // This is a search hint only. The log still has to match in full.
   const switchReading = (diff, witness = built) => {
     if (!openSheet || !(readings || alternativeReading) || !fixedReadings || wide || widest || start !== 'default'
-      || !/^\|(switch|drag)\|/.test(diff?.expected)) return false;
+      || !diff) return false;
+    if (!/^\|(switch|drag)\|/.test(diff.expected)) {
+      // We already have a complete witness. A different entrant can
+      // change an announcement immediately after the switch, too. On
+      // a repeated stop there keep this reading's verified prefix in
+      // the union, even if a wider dice search might play further.
+      if (!alternativeReading || diff.turn !== prior?.turn) return false;
+      const { action } = locate(splitTurns(lines)[diff.turn] || [], diff);
+      return action.length > 1 && /^\|(switch|drag)\|/.test(action[0]);
+    }
     const expected = diff.expected.split('|');
     const actual = String(diff.actual || '').split('|');
     if (expected.length !== actual.length || !expected.every((v, i) => i === 4 || actual[i] === v)) return false;
@@ -4459,6 +4468,7 @@ async function inferOnce({
     const witness = result?.complete ? result : null;
     if (!witness && turn < 3) return null;
     return {
+      turn,
       picks: (witness?.picks ?? picks).map(team => team.map(p => ({ ...p }))),
       pins: prefixPins((witness?.built ?? built).pins, witness ? Infinity : turn - 1),
     };
@@ -4625,24 +4635,28 @@ async function inferOnce({
     }
     // The forward read can leave independently plausible values whose
     // rolls do not fit one HP history. Walk the recorded rows backwards
-    // before trying other points in the surviving ranges. With the
-    // other team known, also try each constrained attack at its ends
-    // while staying close to the original bulk. No new simulation is
-    // needed until one of these guesses has a complete path of rolls.
+    // before trying other points in the surviving ranges. On a run of
+    // hits the same attack has to fit every roll. Try the ends of its
+    // range while staying close to the original bulk. When guessing
+    // both teams, try the cheaper quantiles first and condition each
+    // side on the other's attack. These are all reads of stored rows.
     if (!rolls && read.guideGuess && !overBudget()) {
       const recs = read.guideGuess(cond, false);
       if (recs && narrow(cond, recs)) {
-        if (oneSide) {
+        const tryEnds = async () => {
           for (const end of [['atk', -1], ['spa', -1], ['atk', 0], ['spa', 0]]) {
             if (rolls || overBudget()) break;
-            rolls = await retry(first, { end });
+            if (!oneSide) rolls = await retry(1, { end });
+            if (!rolls && !overBudget()) rolls = await retry(first, { end });
           }
-        }
+        };
+        if (oneSide) await tryEnds();
         for (const quantile of [0.5, 0.125, 0.875]) {
           if (rolls || overBudget()) break;
           rolls = await retry(first, { quantile });
           if (!rolls && !oneSide && !overBudget()) rolls = await retry(1, { quantile });
         }
+        if (!oneSide && !rolls) await tryEnds();
         count(rolls ? 'lookaheads recovered by varying the spread' : 'lookaheads still missing rolls after varying the spread');
       }
     }

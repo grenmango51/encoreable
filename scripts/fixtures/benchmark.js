@@ -414,6 +414,10 @@ const PLANTED = [
 // and named with what it exposed.
 const SWEPT = [
   // Keep the slow outliers separate from December's independent sample.
+  'mimic:gen9championsvgc2026regmcbo3-2701363921', // an ally heals as the last replacement enters
+  'mimic:gen9championsvgc2026regmcbo3-2720543885', // the same pair of spreads must fit hits on consecutive turns
+  'mimic:gen9championsvgc2026regmdbo3-2726604383', // recoil on consecutive hits against a Substitute
+  'mimic:gen9championsvgc2026regmdbo3-2728031168', // drain depends on what an earlier hit left
   'mimic:gen9championsvgc2026regmcbo3-2696385809', // mirrored trapping effects and repeated order shuffles
   'mimic:gen9championsvgc2026regmcbo3-2709604032', // an action tie and a named refusal
   'mimic:gen9championsvgc2026regmdbo3-2730996458', // a disguised lead and a drain from a transformed target
