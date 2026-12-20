@@ -8,7 +8,7 @@ import zlib from 'node:zlib';
 import { battleLines } from './protocol.mjs';
 import { customRules } from './replay-source.mjs';
 import regressions from '../fixtures/replay-regressions.json' with { type: 'json' };
-import { replayFormat, replayFormatId } from './formats.mjs';
+import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 
 export const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const seconds = 86400;
@@ -30,7 +30,22 @@ export function saveOnce(file, data) {
 }
 
 export const gzipRows = rows => zlib.gzipSync(rows.map(row => JSON.stringify(row) + '\n').join(''));
-export const readRows = file => zlib.gunzipSync(fs.readFileSync(file)).toString().split('\n').filter(Boolean).map(l => JSON.parse(l));
+export function readRows(file, span) {
+  let bytes;
+  if (span) {
+    const [offset, length] = span;
+    const fd = fs.openSync(file, 'r');
+    try {
+      bytes = Buffer.alloc(length);
+      for (let at = 0; at < length;) {
+        const n = fs.readSync(fd, bytes, at, length - at, offset + at);
+        if (!n) throw new Error(`truncated replay member in ${file}`);
+        at += n;
+      }
+    } finally { fs.closeSync(fd); }
+  } else bytes = fs.readFileSync(file);
+  return zlib.gunzipSync(bytes).toString().split('\n').filter(Boolean).map(l => JSON.parse(l));
+}
 
 /** Balance dates, and order within a date independently of team, player,
  * result and game length. Ratings, including the unrated, are stratified
@@ -246,6 +261,32 @@ export function replayIndex(row) {
 export function* corpusRows(root, format, until) {
   if (!replayFormat(format)) throw new Error(`unsupported panel: ${format}`);
   const dir = path.join(root, format);
+  const blocks = bundles(dir);
+  if (blocks.length) {
+    const seen = new Set();
+    const missing = new Map();
+    for (const { members, file } of historyBlocks(root, format)) {
+      for (const { span, ids } of members) {
+        if (!ids.length) continue;
+        const rows = readRows(file, span);
+        if (rows.length !== ids.length) throw new Error(`${file}: invalid member length`);
+        for (const [index, row] of rows.entries()) {
+          if (ids[index] !== row.id || !publicId(row.id, format)) throw new Error(`${file}: unexpected ${row.id}`);
+          if (seen.has(row.id) || until && row.uploadtime >= stamp(until)) continue;
+          const entry = { ...replayIndex(row), file, span, index };
+          if (row.unavailable) {
+            missing.set(row.id, entry);
+          } else {
+            seen.add(row.id);
+            missing.delete(row.id);
+            yield entry;
+          }
+        }
+      }
+    }
+    yield* missing.values();
+    return;
+  }
   for (const name of fs.readdirSync(dir).sort()) {
     if (!/^(?:\d{8}|\d{4}-\d\d-\d\d)\.jsonl\.gz$/.test(name) || (until && name >= until && name[4] === '-')) continue;
     const file = path.resolve(dir, name);
@@ -294,4 +335,256 @@ export function splitPanel(rows, previous = []) {
   }
   return panel.sort((a, b) => a.rank - b.rank || a.order.localeCompare(b.order))
     .map(({ rank, order, ...entry }) => entry);
+}
+
+// The public API returns at most 51 uploads, strictly before a timestamp.
+// "page" and "before" cannot be combined. Ask again from one second past
+// the last timestamp to collect the whole boundary, including the oldest
+// game's peers. Only a *full* page in one second can leave a blind spot.
+export const historyFormats = [...Object.keys(REPLAY_FORMATS), 'gen9championsvgc2026regmd', 'gen9championsvgc2026regmdbo3'];
+const pageSize = 51;
+const blockPages = 32;
+const publicId = (id, format) => typeof id === 'string' && !/-[a-z0-9]+pw$/i.test(id) && replayFormatId(id) === format;
+const timestamp = value => new Date(value * 1000).toISOString();
+const bundles = dir => fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => /^\d{8}\.bundle$/.test(name)).sort() : [];
+
+// Each atomically published directory holds many independently readable
+// gzip members. A single worker reads only its page, a restart reads only
+// the manifests, and a long history doesn't use an inode per replay.
+export function* historyBlocks(root, format) {
+  const dir = path.resolve(root, format);
+  for (const [i, name] of bundles(dir).entries()) {
+    const file = path.join(dir, name, 'games.jsonl.gz');
+    const [header, ...members] = readRows(path.join(dir, name, 'index.jsonl.gz'));
+    if (header.format !== format || header.block !== i || header.bytes !== fs.statSync(file).size) {
+      throw new Error(`inconsistent replay history block ${file}`);
+    }
+    yield { ...header, members, file };
+  }
+}
+
+function remember(state, member) {
+  for (const id of member.ids) state.ids.add(id);
+  for (const [id, problem] of member.unavailable) state.missing.set(id, problem);
+  if (member.recovered) for (const id of member.recovered) state.missing.delete(id);
+}
+
+function commitBlock(state, pages, header) {
+  if (!pages.length) return;
+  const { dir, format } = state;
+  const block = state.blocks;
+  const tmp = fs.mkdtempSync(path.join(dir, '.writing-'));
+  const members = [], data = [];
+  let bytes = 0;
+  for (const { games, ...search } of pages) {
+    const packed = gzipRows(games);
+    members.push({
+      ...search, span: [bytes, packed.length], ids: games.map(r => r.id),
+      unavailable: games.filter(r => r.unavailable).map(r => [r.id, r.unavailable]),
+    });
+    bytes += packed.length;
+    data.push(packed);
+  }
+  fs.writeFileSync(path.join(tmp, 'games.jsonl.gz'), Buffer.concat(data));
+  fs.writeFileSync(path.join(tmp, 'index.jsonl.gz'), gzipRows([{ format, block, bytes, ...header }, ...members]));
+  fs.renameSync(tmp, path.join(dir, String(block).padStart(8, '0') + '.bundle'));
+  state.blocks++;
+  for (const member of members) remember(state, member);
+}
+
+function openHistory(root, format) {
+  const dir = path.resolve(root, format);
+  fs.mkdirSync(dir, { recursive: true });
+  const state = {
+    format, dir, blocks: 0, ids: new Set(), missing: new Map(), windows: new Map(),
+    oldest: Infinity, newest: 0, pages: 0, privateRows: 0, unknown: 0, ties: [], cached: new Map(),
+  };
+  for (const { members, window } of historyBlocks(root, format)) {
+    state.blocks++;
+    for (const member of members) {
+      remember(state, member);
+      if (member.before) trackPage(state, member);
+    }
+    if (window) state.windows.set(window.end, window);
+  }
+  return state;
+}
+
+function trackPage(state, page) {
+  state.pages++;
+  state.privateRows += page.privateRows;
+  state.unknown += page.unknown;
+  if (page.oldest != null) state.oldest = Math.min(state.oldest, page.oldest);
+  if (page.newest != null) state.newest = Math.max(state.newest, page.newest);
+  if (page.tie) state.ties.push(page.oldest);
+}
+
+function progress(s) {
+  return {
+    format: s.format, unique: s.ids.size, downloaded: s.ids.size - s.missing.size, unavailable: s.missing.size,
+    olderCachedIdsPending: s.cached.size, blocks: s.blocks, pages: s.pages, privateRows: s.privateRows,
+    unknown: s.unknown, saturatedSeconds: s.ties, oldest: isFinite(s.oldest) ? timestamp(s.oldest) : null,
+    newest: s.newest ? timestamp(s.newest) : null, windows: [...s.windows.values()],
+  };
+}
+
+export const historyStatus = (root, format) => progress(openHistory(root, format));
+
+function publicGame(format, entry, row) {
+  const { id, uploadtime, rating } = entry;
+  const unavailable = !row ? 'not found' : !row.log ? 'no log' : row.password || row.private ? 'private' :
+    row.id !== id || row.formatid && row.formatid !== format ? 'identity changed' : null;
+  if (unavailable) return { id, uploadtime, rating, formatid: format, unavailable };
+  return {
+    id, formatid: format, format: row.format, players: row.players, log: row.log,
+    uploadtime: row.uploadtime ?? uploadtime, rating: row.rating ?? rating ?? null,
+  };
+}
+
+// Read the existing daily Aalto corpus, earlier sample panels, and
+// directories of saved replay JSON without writing any of them. A public
+// id only seen in a search cache is still a lead if it has since vanished.
+function importHistory(state, sources, end) {
+  const { format, ids, missing, cached } = state;
+  const offer = row => {
+    if (!row || row.password || row.private || !publicId(row.id, format) || row.uploadtime >= end) return;
+    if (!ids.has(row.id)) cached.set(row.id, {
+      id: row.id, uploadtime: row.uploadtime, rating: row.rating ?? null,
+    });
+  };
+  for (const source of sources) {
+    const dir = fs.existsSync(path.join(source, format)) ? path.join(source, format) : source;
+    const pages = [];
+    let page = [];
+    const publish = () => {
+      if (page.length) pages.push({ games: page, recovered: page.filter(r => missing.has(r.id)).map(r => r.id) });
+      page = [];
+      if (pages.length === blockPages) commitBlock(state, pages.splice(0), { source: path.resolve(dir) });
+    };
+    const seen = new Set();
+    function take(row) {
+      if (!publicId(row.id, format) || row.password || row.private || row.uploadtime >= end ||
+        seen.has(row.id) || ids.has(row.id) && !missing.has(row.id)) return;
+      const game = publicGame(format, row, row);
+      if (game.unavailable) { offer(row); return; }
+      page.push(game);
+      seen.add(row.id);
+      if (page.length === pageSize) publish();
+    }
+    for (const name of fs.readdirSync(dir).sort()) {
+      const file = path.join(dir, name);
+      if (/^(?:\d{8}|\d{4}-\d\d-\d\d)\.jsonl\.gz$/.test(name)) {
+        for (const row of readRows(file)) take(row);
+      } else if (name.endsWith('.json') && publicId(name.slice(0, -5), format)) {
+        take(read(file));
+      } else if (name === 'ids.txt') {
+        for (const id of fs.readFileSync(file, 'utf8').split(/\r?\n/)) offer({ id });
+      } else if (name === 'search') {
+        for (const f of fs.readdirSync(file)) if (/^\d+\.json$/.test(f)) {
+          for (const row of read(path.join(file, f))) offer(row);
+        }
+      }
+    }
+    publish();
+    commitBlock(state, pages, { source: path.resolve(dir) });
+    for (const id of seen) cached.delete(id);
+  }
+}
+
+async function getGames(format, candidates, batch) {
+  if (!candidates.length) return [];
+  const ids = new Set(candidates.map(r => r.id));
+  const results = await batch([...ids]);
+  if (!Array.isArray(results) || results.some(r => !ids.has(r.id)) ||
+    new Set(results.map(r => r.id)).size !== results.length) throw new Error(`${format}: invalid batch response`);
+  const games = new Map(results.map(r => [r.id, r]));
+  return candidates.map(r => publicGame(format, r, games.get(r.id)));
+}
+
+async function advance(state, window, search, batch) {
+  const { format, ids, cached } = state;
+  const pages = [];
+  const pending = new Set();
+  try {
+    while (pages.length < blockPages && window.before) {
+      const { before, start } = window;
+      const results = await search(format, before);
+      if (!Array.isArray(results) || results.length > pageSize) throw new Error(`${format}: invalid search at ${before}`);
+      const page = { before, size: results.length, privateRows: 0, unknown: 0, duplicates: 0 };
+      const entries = [];
+      for (const r of results) {
+        if (!Number.isSafeInteger(r.uploadtime) || r.uploadtime <= 0 || r.uploadtime >= before) {
+          throw new Error(`${format}: invalid cursor at ${before}`);
+        }
+        page.oldest = Math.min(page.oldest ?? Infinity, r.uploadtime);
+        page.newest = Math.max(page.newest ?? 0, r.uploadtime);
+        if (r.private || r.password || /-[a-z0-9]+pw$/i.test(r.id)) { page.privateRows++; continue; }
+        if (!publicId(r.id, format)) { page.unknown++; continue; }
+        if (ids.has(r.id) || pending.has(r.id)) { page.duplicates++; continue; }
+        pending.add(r.id);
+        entries.push({ id: r.id, uploadtime: r.uploadtime, rating: r.rating ?? null });
+      }
+      page.games = await getGames(format, entries, batch);
+      if (!results.length || page.oldest < start) {
+        window.reason = results.length ? 'overlap' : 'empty';
+        window.before = null;
+      } else if (page.oldest + 1 < before) {
+        window.before = page.oldest + 1;
+      } else {
+        page.tie = results.length === pageSize;
+        window.before = page.oldest;
+      }
+      for (const r of entries) cached.delete(r.id);
+      pages.push(page);
+      trackPage(state, page);
+    }
+  } finally { commitBlock(state, pages, { window }); }
+}
+
+// A later cutoff first closes the gap to the last cutoff. The interrupted
+// older walk then continues from exactly its last committed cursor. Never
+// stop just because a whole page was already in the corpus.
+export async function collectHistory({ out, formats = historyFormats, until, sources = [], search, batch, log = console.log }) {
+  const end = Date.parse(until?.length === 10 ? until + 'T00:00:00Z' : until) / 1000;
+  if (!Number.isSafeInteger(end) || end <= 0 || end > Date.now() / 1000 || !/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\dZ)?$/.test(until) ||
+    !formats.length || !formats.every(f => historyFormats.includes(f)) || new Set(formats).size !== formats.length) {
+    throw new Error('expected distinct history formats and an exclusive UTC cutoff (YYYY-MM-DD or YYYY-MM-DDTHH:mm:ssZ)');
+  }
+  const states = formats.map(f => openHistory(out, f));
+  for (const state of states) {
+    const last = Math.max(0, ...state.windows.keys());
+    if (end < last) throw new Error(`${state.format}: latest cutoff is ${timestamp(last)}`);
+    if (end > last) state.windows.set(end, { end, start: last, before: end });
+    importHistory(state, sources, end);
+    log(JSON.stringify(progress(state)));
+  }
+  let pending;
+  do {
+    pending = false;
+    for (const state of states) {
+      const { format, cached, windows } = state;
+      const window = [...windows.values()].reverse().find(w => w.before);
+      if (window) {
+        await advance(state, window, search, batch);
+        log(JSON.stringify(progress(state)));
+      } else if (cached.size) {
+        const pages = [];
+        try {
+          while (pages.length < blockPages && cached.size) {
+            const entries = [];
+            for (const row of cached.values()) {
+              entries.push(row);
+              if (entries.length === pageSize) break;
+            }
+            const games = await getGames(format, entries, batch);
+            pages.push({ games, recovered: games.filter(r => !r.unavailable && state.missing.has(r.id)).map(r => r.id) });
+            for (const r of entries) cached.delete(r.id);
+          }
+        } finally { commitBlock(state, pages, { source: 'cached search' }); }
+        log(JSON.stringify(progress(state)));
+      }
+      if (cached.size || [...windows.values()].some(w => w.before)) pending = true;
+    }
+  } while (pending);
+  return states.map(progress);
 }

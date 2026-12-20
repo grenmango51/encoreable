@@ -184,6 +184,16 @@ investments under guessed equipment and, in spectator views, guessed natures.
 Only the proposed spreads and dice go to the validator and replay. No
 conditional ranges are kept.
 
+`npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
+eight ladders and Reg M-D including Bo3, each to an empty public search page.
+Use an exclusive UTC date or a timestamp ending in Z. Repeat to resume or
+advance the cutoff to catch up. The optional comma-separated input roots
+hold earlier panels, daily bundles or saved replay JSON. Each history block
+publishes its cursor and independently readable gzip members together.
+The search overlaps the oldest second and records a full page in one
+second as a possible gap. Private links stay out. `--kind public` hides
+published sheets too. The history root works as `--dir` for the grade.
+
 `npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>`
 samples each extra format from four search windows per UTC day before the end
 date. `scripts/lib/replay-corpus.mjs` caches search pages, fixes the order by date

@@ -107,7 +107,7 @@ async function reduceControl(inputs, original, inputLog) {
 }
 
 export function sourceGame(spec) {
-  const row = spec.index == null ? JSON.parse(fs.readFileSync(spec.file, 'utf8')) : readRows(spec.file)[spec.index];
+  const row = spec.index == null ? JSON.parse(fs.readFileSync(spec.file, 'utf8')) : readRows(spec.file, spec.span)[spec.index];
   if (row.id !== spec.id || hash(row.log) !== spec.sha256) throw new Error('source changed since selection');
   const source = replaySource(row);
   if (source.formatid !== spec.format.replace(/bo3$/, '')) throw new Error(`unexpected tier ${source.formatid}`);
@@ -352,7 +352,7 @@ async function alternatives(inf, inputs, truth, played, inputLog, limit, seed) {
 
 export async function gradeReplay(spec, trace = false) {
   const start = Date.now();
-  const { file, index, ...fields } = spec;
+  const { file, index, span, ...fields } = spec;
   const row = { ...fields, simulator, complete: false };
   if (spec.excluded) return { ...row, result: 'EXCLUDED' };
   try {

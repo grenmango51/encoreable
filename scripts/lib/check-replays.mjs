@@ -29,7 +29,7 @@ const countBy = (rows, field) => Object.fromEntries(Object.entries(Object.groupB
 // Daily files can contain thousands of battles. Stage selected logs once
 // in smaller batches so a worker only reads its own small part of the day.
 function compact(rows, dir) {
-  const sources = Object.groupBy(rows, r => r.file);
+  const sources = Object.groupBy(rows.filter(r => !r.span), r => r.file);
   for (const [file, entries] of Object.entries(sources)) {
     const data = readRows(file);
     for (let n = 0; n < entries.length; n += 16) {
@@ -60,8 +60,10 @@ function select(format, kind) {
   const panel = splitPanel(corpusRows(flags.dir, format, flags.until), fixed);
   const folds = new Set((flags.fold || 'dev').split(','));
   if (![...folds].every(f => ['dev', 'a', 'b', 'c', 'd'].includes(f))) throw new Error('invalid fold');
+  // Grade the recorded channel with both sheets hidden even when the
+  // published link contains teams. Only VGC mimic generation needs them.
   const eligible = panel.filter(r => folds.has(r.fold) && (expandedFormat(format) ||
-    (kind === 'mimic' ? r.sheets === 2 : !r.sheets)));
+    kind !== 'mimic' || r.sheets === 2));
   console.error(JSON.stringify({
     format, kind, intake: panel.length, folds: countBy(panel, 'fold'), sheets: countBy(panel, 'sheets'),
     excluded: countBy(panel.filter(r => r.excluded), 'excluded'), selected: eligible.length,

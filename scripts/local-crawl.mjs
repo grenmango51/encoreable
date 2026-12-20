@@ -3,7 +3,10 @@
  * and the spreads people run from Smogon's usage stats.
  *
  *   npm run crawl                                 the last 2 days of Reg M-D and M-C replays, Bo1 and Bo3, into .cache/crawl/
- *   npm run crawl -- --days 30 --out <dir>        reach back 30 days (the search keeps about a month)
+ *   npm run crawl -- --days 30 --out <dir>        reach back 30 days
+ *   npm run crawl -- --history --until <UTC> --out <dir> [--from dir1,dir2,...] [--formats ids]
+ *       Walk all available history, including Reg M-D and Bo3. Reuse earlier panels,
+ *       daily stores or saved JSON. Repeat to resume or set a newer cutoff to catch up.
  *   npm run crawl -- --regressions --out <dir> [--from <dir>]   verify the original replay panel
  *   npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>
  *       freeze a replay panel for each additional ladder, before a UTC date.
@@ -47,7 +50,7 @@ import { createRequire } from 'module';
 
 import { MIMIC_DIR, USAGE_FILE, mimicRecipe, playMimic } from './lib/mimic.mjs';
 import { REPLAY_FORMATS } from './lib/formats.mjs';
-import { collectPanel, collectRegressions } from './lib/replay-corpus.mjs';
+import { collectHistory, collectPanel, collectRegressions } from './lib/replay-corpus.mjs';
 import { EQUIPMENT_USAGE_FILE, FORMAT_USAGE_FILE, broughtSpecies, equipmentUsage } from './lib/inference/usage.mjs';
 import { loadSource } from './lib/replay-source.mjs';
 
@@ -80,13 +83,17 @@ function flag(name, fallback = null) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** A URL's JSON, retried with a growing wait on a refusal or a server error; null on a 404. */
-async function getJson(url) {
+async function getJson(url, batch = false) {
   for (let attempt = 1; ; attempt++) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(45000),
         headers: { 'user-agent': 'encoreable-crawl (github.com/grenmango51/encoreable)' } });
       if (res.status === 404) return null;
-      if (res.ok) return await res.json();
+      if (res.ok) {
+        // The public batch action uses Showdown's JSON dispatch prefix.
+        if (batch) return JSON.parse((await res.text()).replace(/^\]/, ''));
+        return await res.json();
+      }
       if (res.status === 429) {
         const delay = res.headers.get('retry-after');
         const wait = Number(delay) * 1000 || Date.parse(delay) - Date.now();
@@ -388,13 +395,18 @@ async function pick({ out, n, day, to = path.join(ROOT, MIMIC_DIR), format = PIC
 // ------------------------------------------------------------------ main
 
 const out = path.resolve(flag('out', path.join(ROOT, '.cache/crawl')));
-if (flag('sample') || process.argv.includes('--regressions')) {
+if (flag('sample') || process.argv.includes('--regressions') || process.argv.includes('--history')) {
   fs.mkdirSync(out, { recursive: true });
   if (!lock(out)) throw new Error(`another crawl holds ${out}`);
   const delay = Number(flag('delay', 1000));
   if (!Number.isFinite(delay) || delay < 1000) throw new Error('use at least one second between panel requests');
-  const request = async url => { await sleep(delay); return getJson(url); };
-  if (process.argv.includes('--regressions')) await collectRegressions({
+  const request = async (url, batch) => { await sleep(delay); return getJson(url, batch); };
+  if (process.argv.includes('--history')) await collectHistory({
+    out, formats: flag('formats')?.split(','), until: flag('until'), sources: flag('from')?.split(','),
+    search: (format, before) => request(`${SEARCH}?format=${format}&before=${before}`),
+    batch: ids => request(`${REPLAY}/api/replays/batch?ids=${ids.join(',')}`, true),
+  });
+  else if (process.argv.includes('--regressions')) await collectRegressions({
     out, from: flag('from'), download: id => request(`${REPLAY}/${id}.json`),
   });
   else await collectPanel({

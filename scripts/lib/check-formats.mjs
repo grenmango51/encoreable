@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { collectPanel, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
+import { collectHistory, collectPanel, corpusRows, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
 import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
@@ -96,6 +96,60 @@ const sides = ['p1', 'p2'];
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 }
 console.log('PASS: replay sample resumption, tied cursors, withheld links, unavailable entries and day balance.');
+
+{
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-history-'));
+  try {
+    const format = 'gen9ou', until = '2026-12-01', end = Date.parse(until) / 1000;
+    const pool = Array.from({ length: 166 }, (_, i) => ({
+      id: format + '-' + (1000 + i), uploadtime: end - (i < 52 ? 1 : i < 104 ? 100 : i * 86400),
+      ...(i === 114 ? { password: 'withheld' } : i === 115 ? { private: true } : {}),
+    }));
+    // At 51 uploads with the exact same time the server cannot show
+    // whether more exist. Hide one additional id in a prior saved cache.
+    const dir = path.join(out, 'prior');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, pool[51].id + '.json'), JSON.stringify({ ...pool[51], log: '|turn|1' }));
+    const requested = [], cursors = [];
+    let fail = true;
+    const read = cutoff => collectHistory({
+      out, formats: [format], until: cutoff, sources: [dir], log() {},
+      search: async (_, before) => {
+        cursors.push(before);
+        return pool.filter(r => r.uploadtime < before).slice(0, 51);
+      },
+      batch: async ids => {
+        assert(ids.length <= 51);
+        if (fail && requested.length) { fail = false; throw new Error('test interruption'); }
+        requested.push(...ids);
+        return ids.filter(id => id !== pool[113].id).reverse().map(id => ({ id, log: '|turn|1\n|win|' + id }));
+      },
+    });
+    await assert.rejects(read(until), /test interruption/);
+    assert.equal(historyStatus(out, format).unique, 52);
+    await read(until);
+    const reached = historyStatus(out, format);
+    assert.deepEqual(reached.saturatedSeconds, [end - 1, end - 100]);
+    assert.equal(reached.unique, 163);
+    assert.equal(reached.unavailable, 1);
+    assert.equal(reached.windows[0].reason, 'empty');
+    assert.equal(reached.privateRows, 2);
+    assert(!requested.includes(pool[51].id) && !requested.includes(pool[114].id) && !requested.includes(pool[115].id));
+    const queries = cursors.length;
+    await read(until);
+    assert.equal(cursors.length, queries);
+    pool.unshift({ id: format + '-999', uploadtime: end + 1 });
+    await read('2026-12-01T00:00:02Z');
+    assert.equal(cursors.length, queries + 1);
+    assert.equal(requested.length, new Set(requested).size);
+    const rows = [...corpusRows(out, format)];
+    assert.equal(rows.length, 164);
+    assert.equal(rows.filter(r => r.excluded === 'not found').length, 1);
+    for (const { id, file, span, index } of rows) assert.equal(readRows(file, span)[index].id, id);
+    assert.equal(historyStatus(out, format).windows.at(-1).reason, 'overlap');
+  } finally { fs.rmSync(out, { recursive: true, force: true }); }
+}
+console.log('PASS: full history resumes, records saturated timestamps, catches up and reads exact batch members.');
 
 {
   const log = '|poke|p1|Talonflame, F|\n|poke|p2|Garchomp, M|\n|turn|1\n|win|A';
