@@ -86,8 +86,7 @@ async function s4(page, root) {
   return ok;
 }
 
-async function openSpectator(page, root) {
-  const id = 'gen9championsvgc2026regmd-2729029399';
+async function openSpectator(page, root, id) {
   const file = path.join(root, 'recordings', 'showdown', 'others-open', id + '.json');
   const { log } = JSON.parse(fs.readFileSync(file, 'utf8'));
   const node = nodeReconstruct(root, file, ['--infer', 'both', '--threads', '1']).data;
@@ -346,7 +345,9 @@ export async function run({ root, dist, headful }) {
     if (!await bestOfSet(chrome, page, root)) ok = false;
 
     console.log('\n  Open sheets from a spectator replay\n');
-    if (!await openSpectator(page, root)) ok = false;
+    if (!await openSpectator(page, root, 'gen9championsvgc2026regmd-2729029399')) ok = false;
+    // The target on turn seven is a fainted ally, named without its slot.
+    if (!await openSpectator(page, root, 'gen9championsvgc2026regmc-2717888122')) ok = false;
 
     console.log('\n  Ways in\n');
     if (!await recordingsPage(chrome, root)) ok = false;

@@ -910,11 +910,15 @@ export function sampler(sampleSeed) {
 // ----------------------------------------------------------------- the driver
 
 /** Relative target location: positive for a foe, negative for an ally. */
-function targetLoc(actorSide, targetIdent) {
-  const side = identSide(targetIdent);
+function targetLoc(side, targetIdent) {
+  const ally = identSide(targetIdent) === side.id;
   const slot = identSlot(targetIdent);
-  if (slot < 0) return null;
-  return side === actorSide ? -(slot + 1) : slot + 1;
+  if (slot >= 0) return ally ? -(slot + 1) : slot + 1;
+  // A fainted ally can still occupy a slot in the request. Showdown
+  // prints its name without the slot on a [notarget] move. Offer that
+  // location to validTargetLoc first and keep the other choices.
+  const at = ally ? side.active.findIndex(p => p?.fainted && p.fullname === targetIdent) : -1;
+  return at < 0 ? null : -(at + 1);
 }
 
 /**
@@ -1204,7 +1208,7 @@ function choiceFor(side, plan, state, notes) {
       // replay names and the position it hit are still good first tries.
       // Keep every other legal move and target in the radix.
       const shown = action?.recovered || (state.openSheet && action?.target);
-      const loc = shown && action.target ? targetLoc(sideId, action.target) : null;
+      const loc = shown && action.target ? targetLoc(side, action.target) : null;
       const hint = plan.hints?.[sideId][i] || (state.openSheet && order[at]?.tried);
       const usable = slot.moves
         .map((m, j) => {
@@ -1252,11 +1256,9 @@ function choiceFor(side, plan, state, notes) {
     const moveTarget = offered[at].target;
     let suffix = '';
     if (moveTarget && CHOOSABLE_TARGETS.has(moveTarget)) {
-      // `|move|…|Shadow Ball|p2: Glalie|[notarget]` names a *side*, not a slot -
-      // the chosen target had already left the field, so there is no slot to
-      // read. Where the log does name a slot, that is only where the move
-      // *landed*, which is the best guess and not a fact.
-      const loc = action.target ? targetLoc(sideId, action.target) : null;
+      // The target shown is where the move landed. Redirection can
+      // make the player's choice different, so try that slot first.
+      const loc = action.target ? targetLoc(side, action.target) : null;
       const options = targetOptions(side, i, moveTarget, loc);
       const specOpts = options.length > 1
         ? options.map(s => ({ str: `move ${at + 1}${s}${transform}`, base: `move ${at + 1}${transform}`, target: s && /^ [+-]\d+$/.test(s) ? s : null }))
