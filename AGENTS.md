@@ -189,7 +189,8 @@ give way to a lower-priority alternative from the species' move pool.
 For a field effect the search can revisit
 the item Showdown checked earlier and refit the holder's hit under that item.
 On simultaneous switches it also tries changes to the Pokémon occupying
-those positions when Showdown asked for the choices. When a later replacement identifies a disguised
+those positions when Showdown asked for the choices, including an HP
+change to preserve a previous hit. When a later replacement identifies a disguised
 actor, the trial edits follow that identity back to the earlier lines.
 At a hit it can try an item with a different investment in a stat
 Showdown read. It can fit a new Speed investment to the earlier hits
@@ -204,9 +205,15 @@ one or two participants against their earlier hits under trial equipment.
 Earlier move targets can suggest partners to try together. A wider trial
 uses the simulator's hit links and Speed orders to adjust the investments
 of a group, choosing one spread at a time under the guessed natures.
+With few possible maxima it tries a maximum and a defence together
+before choosing spreads. A repeated hit can suggest a different nature
+and an earlier roll. A close HP display or a different actor can trigger
+a short early attempt at fitting the group. When a trial tie leaves a
+third actor ahead, it also tries moving that actor.
 When changing an item consulted during an earlier hit, the trial can
 read past differing HP figures and refit the group's spreads under
-that item. These provisional readings only suggest teams to replay.
+that item, following earlier hits to other participants. These
+provisional readings only suggest teams to replay.
 It can also ask the VGC inference rounds for
 investments under guessed equipment and, in spectator views, guessed natures.
 Only the proposed spreads and dice go to the validator and replay. No

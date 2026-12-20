@@ -13,7 +13,7 @@ import { checkedTeam, guessTeam, hpAt, hpGuess, legalSet, replayMovePool, traini
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, cloneKnowledge, closestSpread, defaultSpread, freshKnowledge, fullEvs,
-  intersectKnowledge, orderSpeeds, pinKnowledge, spreadAt, tighten, valuesOfKnowledge,
+  intersectKnowledge, orderSpeeds, pinKnowledge, restrictKnowledge, spreadAt, tighten, valuesOfKnowledge,
 } from './knowledge.mjs';
 import { applyJoints, indexJoints } from './joints.mjs';
 import { evidencePass } from './evidence.mjs';
@@ -304,6 +304,17 @@ async function* fitTogether(trial, targets, slots, options, work, finished, refi
       if (variable.has(slow)) actors.add(slow);
     }
   }
+  // A changed item can disturb a hit several turns before a
+  // disagreement. Also allow the participants of those hits to move.
+  if (refit) {
+    for (let old; actors.size !== old;) {
+      old = actors.size;
+      for (const { attacker, defender } of links) if (actors.has(attacker) || actors.has(defender)) {
+        if (variable.has(attacker)) actors.add(attacker);
+        if (variable.has(defender)) actors.add(defender);
+      }
+    }
+  }
   // Make the most constrained choice first. After each choice the
   // remaining spreads must still agree with its damage and order.
   const maxima = new Map();
@@ -313,25 +324,57 @@ async function* fitTogether(trial, targets, slots, options, work, finished, refi
     maxima.set(id, hp);
   }
   const priority = [...actors].sort((a, b) => maxima.get(a).length - maxima.get(b).length);
-  for (const first of priority) {
-    const aims = refit ? maxima.get(first) : [null, 0, cap >> 1, cap];
-    for (const value of aims) {
-      if (finished()) return;
-      const map = cloneKnowledge(knowledge);
-      const edits = [];
-      for (const id of new Set([first, ...priority])) {
-        const slot = variable.get(id);
-        const kn = map.get(id);
-        const prev = fullEvs(sets[slot.s][slot.i].evs);
-        const evs = value == null || id !== first ? closestSpread(kn, prev) :
-          refit ? spreadAt(kn, 'hp', value, prev) : closestSpread(kn, { ...prev, spe: value });
-        if (!evs) { edits.length = 0; break; }
-        if (STAT_IDS.some(k => prev[k] !== evs[k])) edits.push({ slot, patch: { evs } });
-        pinKnowledge(kn, evs);
-        kn.known = true;
-        settle(map);
+  const propose = (first, value, range = null) => {
+    const map = cloneKnowledge(knowledge);
+    if (range) {
+      map.set(first, range);
+      settle(map);
+    }
+    const edits = [];
+    for (const id of new Set([first, ...priority])) {
+      const slot = variable.get(id);
+      const kn = map.get(id);
+      const prev = fullEvs(sets[slot.s][slot.i].evs);
+      const evs = value == null || id !== first ? closestSpread(kn, prev) :
+        refit ? spreadAt(kn, 'hp', value, prev) : closestSpread(kn, { ...prev, spe: value });
+      if (!evs) return;
+      if (STAT_IDS.some(k => prev[k] !== evs[k])) edits.push({ slot, patch: { evs } });
+      pinKnowledge(kn, evs);
+      kn.known = true;
+      settle(map);
+    }
+    if (edits.length) return edits;
+  };
+  // Several consecutive HP displays may leave few maxima. Each can
+  // still require changes to both defence and earlier attacks.
+  // Propagate the pair before choosing a whole spread for anyone.
+  const first = keyOf(targets[0]);
+  if (!refit && maxima.get(first)?.length <= 8 && links.some(j => j.defender === first)) {
+    const prev = sets[targets[0].s][targets[0].i].evs;
+    let remaining = 24;
+    for (const hp of maxima.get(first)) {
+      const range = restrictKnowledge(knowledge.get(first), 'hp', hp);
+      const { values } = valuesOfKnowledge(range);
+      const axes = ['def', 'spd'].map(stat => ({ stat, choices: aliveOf(values[stat]) }));
+      for (const { stat, choices } of axes.sort((a, b) => a.choices.length - b.choices.length)) {
+        if (choices.length === 1 || choices.length > 12) continue;
+        choices.sort((a, b) => Math.abs(a - prev[stat]) - Math.abs(b - prev[stat]));
+        for (const v of choices.slice(0, 3)) {
+          if (finished()) return;
+          const edits = propose(first, null, restrictKnowledge(range, stat, v));
+          if (edits) yield edits;
+          if (!--remaining) break;
+        }
+        if (!remaining) break;
       }
-      if (edits.length) yield edits;
+      if (!remaining) break;
+    }
+  }
+  for (const id of priority) {
+    for (const value of refit ? maxima.get(id) : [null, 0, cap >> 1, cap]) {
+      if (finished()) return;
+      const edits = propose(id, value);
+      if (edits) yield edits;
     }
   }
 }
@@ -855,14 +898,26 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const start = { ...hypotheses(options), valid: new Map(), misses: new Map() };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
-  let best;
+  let best, firstFit;
   let capped = false;
-  const orders = options.maxTrials == null ? ['guided', 'stats', 'usage', 'local', 'trade', 'empty', 'repair', 'fit'] : ['usage'];
+  const orders = options.maxTrials == null ? ['guided', 'stats', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'fit'] : ['usage'];
   let retrace = true;
   for (const order of orders) {
     if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
     if (order === 'usage' && !retrace) continue;
-    if (order === 'fit' && start.training.evs) continue;
+    if ((order === 'fit' || order === 'joint') && start.training.evs) continue;
+    // Before changing a locally good explanation of a close display
+    // or a different actor, try the interacting spreads together. Keep
+    // the earlier start if that route stalls.
+    if (order === 'joint') {
+      const { score, built } = best.resume;
+      if (score[0] < 3) continue;
+      if (score[2] < -2) {
+        const { expected, actual } = built.report.diffs[0];
+        const actors = [expected, actual].map(line => /^\|(?:move|cant)\|(p[12][a-d]): /.exec(line)?.[1]);
+        if (!actors.every(Boolean) || actors[0] === actors[1]) continue;
+      }
+    }
     // A chance announcement can hide the HP difference that would
     // guide an investment trade. In that case retry from another
     // reproducible seed. Keep misses separate between seed searches.
@@ -878,14 +933,15 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (!teams) continue;
     if (best) {
       const starts = { usage: 'common sets', stats: 'stat changes', trade: 'different investment trades',
-        local: 'smaller edits', empty: 'empty hidden item slots', repair: 'paired changes to the longest matching replay',
+        joint: 'a joint fit to the earlier hits', local: 'smaller edits', empty: 'empty hidden item slots',
+        repair: 'paired changes to the longest matching replay',
         fit: 'spreads that fit the earlier hits under the current equipment' };
       options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
     }
     // A proposal can advance through several hits at once, committing
     // to a spread that cannot explain a later one. Also fit from the
     // earlier disagreement so those hits can be solved together.
-    const resumes = order === 'repair' || order === 'fit' ? [best.resume] : [null];
+    const resumes = order === 'repair' || order === 'fit' || order === 'joint' ? [best.resume] : [null];
     if (order === 'fit' && best.beforeProposal) resumes.push(best.beforeProposal);
     for (const resume of resumes) {
       // A new announcement or rejected request after a proposal needs
@@ -898,11 +954,16 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       if (order === 'guided') retrace = trial.redirected || trial.capped;
       for (const key of Object.keys(work)) work[key] += trial.work[key];
       capped ||= trial.capped;
-      if (!best || better(score(trial.built, options.channel), score(best.built, options.channel))) best = trial;
+      if (order === 'joint' && !trial.built.report.complete) {
+        firstFit = trial;
+        continue;
+      }
+      if (!best || better(trial.resume.score, best.resume.score)) best = trial;
       if (best.built.report.complete || Date.now() >= (options.deadline ?? Infinity)) break;
     }
     if (best.built.report.complete) break;
   }
+  if (firstFit && better(firstFit.resume.score, best.resume.score)) best = firstFit;
   const { resume, beforeProposal, ...result } = best;
   return { ...result, work, capped };
 }
@@ -920,7 +981,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   const work = searchWork();
   // Don't commit the whole first pass to a local HP improvement.
   // Change to stat edits promptly and keep the original orders available.
-  const ceiling = order === 'guided' ? 192 : 740;
+  const ceiling = order === 'joint' ? 128 : order === 'guided' ? 192 : 740;
   const maxTrials = (options.maxTrials ?? Math.min(ceiling, 140 + turns.length * 28)) * budgetScale;
   const trials = () => work.rebuilds + work.reused;
   const done = () => trials() >= maxTrials || Date.now() >= deadline;
@@ -995,7 +1056,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   let best = resume || await test(teams);
   const redrawn = new Set();
   const fitted = new Set();
+  const fitting = order === 'fit' || order === 'joint';
   search: while (!best.built.report.complete && !done()) {
+    // A fitted group can reach a later choice in the wrong order.
+    // Retry that order before returning to the next hit.
+    if (fitting) order = Number.isFinite(best.score[2]) ? 'fit' : 'repair';
     const diff = difference(best);
     const relevant = focus(diff, turns, slots);
     const raw = best.built.report.diffs[0];
@@ -1036,19 +1101,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     }
     let next = best;
     const retreats = [];
-    const tryChange = async (slot, patch, base = best, other = null, align = false) => {
+    const tryChange = async (slot, patch, base = best, other = null, tiedOrders = null) => {
       if (done()) return true;
       let sets = replace(base.sets, slot, patch);
       if (other) {
         for (const edit of Array.isArray(other) ? other : [other]) sets = replace(sets, edit.slot, edit.patch);
       }
       let trial = await test(sets, base);
-      if (align && trial && !done() && trial.score[0] < base.score[0]) {
+      if (tiedOrders && trial && !done() && trial.score[0] < base.score[0]) {
         const pins = rejoinPins(base.built, trial.built);
         if (pins) {
           const again = await test(sets, { built: { ...base.built, pins } }, 'align');
           if (again && better(again.score, trial.score)) trial = again;
         }
+      }
+      if (tiedOrders && trial && base === best && trial.score[0] === best.score[0] && trial.score[1] === best.score[1]) {
+        tiedOrders.push(trial);
       }
       if (trial && better(trial.score, next.score)) next = trial;
       else if (trial && base === best && Number.isFinite(trial.score[2]) &&
@@ -1128,9 +1196,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         }
       }
       if ((base === best || refused) && order === 'repair' && !done() && actions) {
+        const tiedOrders = [];
         const tied = await tiedInvestments(base, actors, d.turn, training);
         for (const { changes: [edit, other] } of tied.slice(0, 12)) {
-          if (await tryChange(edit.slot, edit.patch, base, other, true)) return true;
+          if (await tryChange(edit.slot, edit.patch, base, other, tiedOrders)) return true;
+        }
+        // A tie that removes one overtaking actor can expose another
+        // on the same line. Try moving that actor without undoing
+        // the first change or disturbing other investments.
+        for (const trial of tiedOrders) {
+          const p = String(difference(trial).actual).split('|');
+          if (!['move', 'cant'].includes(p[1]) || !p[2] || lines.some(l => l[2] === p[2])) continue;
+          const slot = slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5));
+          if (!slot || slot.pinned) continue;
+          const set = trial.sets[slot.s][slot.i];
+          for (const value of [0, training.cap]) {
+            const evs = invest(set.evs, 'spe', value, training.budget);
+            if (await tryChange(slot, { evs }, trial)) return true;
+          }
         }
       }
       const edits = actors.map(slot => slot ? extremes(slot, base.sets[slot.s][slot.i], 'spe', validator.dex,
@@ -1146,6 +1229,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
             if (!changed) continue;
             if (better(changed.score, next.score)) { next = changed; return true; }
             if (changed.score[0] < best.score[0] && await tryOrder(changed)) return true;
+          }
+        }
+      }
+      // An earlier hit or recoil can depend on the HP investment
+      // of the outgoing Pokémon. Pair the proposed change of Speed
+      // with another maximum before giving up on the switch order.
+      if (switching && base === best && order === 'repair' && !done()) {
+        for (const [i, slot] of actors.entries()) {
+          if (!slot || slot.pinned || slot.max) continue;
+          for (const speed of edits[i]) {
+            const set = withBoxes(base.sets[slot.s][slot.i], speed);
+            for (const patch of nearbyHp(formatid, set, training).slice(0, 8)) {
+              if (await tryChange(slot, { ...speed, ...patch })) return true;
+            }
           }
         }
       }
@@ -1342,6 +1439,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
       }
+      // At a repeat hit an investment can need both a new nature
+      // and an earlier roll giving the same display. Try the extremes
+      // of the stat Showdown read, paying from another stat before HP.
+      if (order === 'fit' && want[1] === '-damage' && !fitted.has(position) &&
+        turns.slice(1, diff.turn).filter(turn => turn.some(line => line.startsWith(`|-damage|${want[2]}|`))).length >= 2) {
+        reads ??= await inspectStats(best);
+        for (const { slot, stat } of reads.hints) {
+          if (stat === 'hp' || slot.pinned || slot.side !== want[2].slice(0, 2) || slot.name !== want[2].slice(5)) continue;
+          const set = best.sets[slot.s][slot.i];
+          const pay = STAT_IDS.filter(k => k !== stat && k !== 'hp').sort((a, b) => set.evs[b] - set.evs[a])[0];
+          const fixed = options.sets[slot.s][slot.i].nature;
+          for (const patch of extremes(slot, set, stat, validator.dex, fixed, training)) {
+            if (done()) break;
+            const evs = invest(set.evs, stat, patch.evs[stat], training.budget, pay);
+            if (patch.nature === set.nature && evs[stat] === set.evs[stat]) continue;
+            const trial = await test(replace(best.sets, slot, { ...patch, evs }), best, 'redraw');
+            if (trial && better(trial.score, next.score)) { next = trial; break experiments; }
+          }
+        }
+      }
       if (order === 'fit' && Number.isFinite(best.score[2]) && !fitted.has(position)) {
         fitted.add(position);
         const first = [relevant[0], ...relatedHealth(diff, turns, slots)].filter(Boolean);
@@ -1350,8 +1467,43 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         // earlier lines. Keep the combined work bounded on long logs.
         const limit = 96 + 48 * Math.min(fitted.size - 1, 4);
         const stop = () => done() || work.passes >= limit * budgetScale;
+        const changeTeam = (slot, patch) => {
+          const sets = replace(best.sets, slot, patch);
+          const team = pack(sets[slot.s], slot.s);
+          if (!team) return;
+          const prefix = `>player ${slot.side} `;
+          const inputLog = best.built.inputLog.map(line => !line.startsWith(prefix) ? line :
+            prefix + JSON.stringify({ ...JSON.parse(line.slice(prefix.length)), team }));
+          return { sets, built: { inputLog } };
+        };
         for await (const [edit, ...others] of fitTogether(best, targets, slots, options, work, stop)) {
           if (await tryChange(edit.slot, edit.patch, best, others)) break experiments;
+        }
+        // Changing the recipient's item may make the earlier hit it
+        // dealt impossible at the old spreads. Use the queries closest
+        // to the current hit first. Only the ordinary replay verifies it.
+        if (!stop() && want[1] === '-damage') {
+          reads ??= await inspectStats(best);
+          const holder = reads.hints.find(h => h.stat === 'hp')?.slot;
+          const gear = holder && reads.equipment.get(`${holder.side}:${holder.i}`);
+          if (gear && holder.items.length) {
+            const set = best.sets[holder.s][holder.i];
+            const touched = [...gear.values()].reverse();
+            const items = [...holder.items, ...holder.extraItems(gear)]
+              .filter(x => x && x !== set.item)
+              .map(item => ({ item, rank: touched.findIndex(seen => effectMatchesLooked(validator.dex, 'item', item, seen)) }))
+              .filter(x => x.rank !== -1).sort((a, b) => a.rank - b.rank);
+            const first = trials();
+            const enough = () => stop() || trials() - first >= 56;
+            for (const { item } of items.slice(0, 5)) {
+              if (enough()) break;
+              const trial = changeTeam(holder, { item });
+              if (!trial) continue;
+              for await (const edits of fitTogether(trial, [holder, ...targets], slots, options, work, enough, true)) {
+                if (await tryChange(holder, { item }, best, edits)) break experiments;
+              }
+            }
+          }
         }
         // An earlier hit can need both a different item and a different
         // spread. Ask which items the simulator consulted there, then
@@ -1374,13 +1526,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
               for (const stat of stats) {
                 if (enough()) break;
                 const patch = { item, evs: invest(set.evs, stat, 0, training.budget) };
-                const sets = replace(best.sets, slot, patch);
-                const team = pack(sets[slot.s], slot.s);
-                if (!team) continue;
-                const prefix = `>player ${slot.side} `;
-                const inputLog = best.built.inputLog.map(line => !line.startsWith(prefix) ? line :
-                  prefix + JSON.stringify({ ...JSON.parse(line.slice(prefix.length)), team }));
-                const trial = { sets, built: { inputLog } };
+                const trial = changeTeam(slot, patch);
+                if (!trial) continue;
                 for await (const edits of fitTogether(trial, targets, slots, options, work, enough, true)) {
                   if (await tryChange(slot, patch, best, edits)) break experiments;
                 }
