@@ -20,8 +20,9 @@
  *
  * Nothing addressed to a fake room is ever sent. Everything else is untouched.
  */
+import { VGC, replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
 import { annotate, install as installSpreads, loadPanel } from './spread-panel.js';
-import { installTeamEditor } from './team-editor.js';
+import { importTeams, installTeamEditor } from './team-editor.js';
 
 (() => {
   'use strict';
@@ -233,7 +234,8 @@ import { installTeamEditor } from './team-editor.js';
   const teamEditor = installTeamEditor({
     call,
     apply: async (b, teams, token) => {
-      const result = await call('editTeams', b.key, teams, token);
+      const replaceable = b.inference?.pokemon.filter(p => p.species === null).map(p => p.id) || [];
+      const result = await call('editTeams', b.key, teams, token, { replaceable });
       if (!result.ok) return result;
       const opened = await registerBranch(result.opened, {
         source: `${b.source || 'Analysis'} · edited from branch ${b.n}`,
@@ -372,13 +374,18 @@ import { installTeamEditor } from './team-editor.js';
 
   const toId = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 
-  /** The species each side showed at team preview. */
+  /** Show the visible roster. Without team preview the first sightings
+   * tell us only the members that actually entered the battle. */
   function previewSpecies(log) {
     const out = { p1: [], p2: [] };
+    const entered = { p1: new Set(), p2: new Set() };
     for (const line of String(log).split('\n')) {
       const m = /^\|poke\|(p[12])\|([^,|]+)/.exec(line);
-      if (m) out[m[1]].push(toId(m[2].replace(/-\*$/, '')));
+      if (m) out[m[1]].push(m[2]);
+      const lead = /^\|(?:switch|drag)\|(p[12])[a-d]?: [^|]+\|([^,|]+)/.exec(line);
+      if (lead) entered[lead[1]].add(lead[2]);
     }
+    for (const s of ['p1', 'p2']) if (!out[s].length) out[s] = [...entered[s]];
     return out;
   }
 
@@ -389,20 +396,25 @@ import { installTeamEditor } from './team-editor.js';
   });
 
   /** A team from this browser's teambuilder that is one side of the replay, Stat Points and all. */
-  function ownTeam(log) {
+  function ownTeam(log, formatid) {
     const teams = (window.Storage && Array.isArray(Storage.teams)) ? Storage.teams : [];
     const sides = previewSpecies(log);
+    const matches = [];
     for (const side of ['p1', 'p2']) {
-      const want = sides[side];
+      const want = sides[side].map(toId).sort();
       if (!want.length) continue;
+      if (!log.includes(`|poke|${side}|`) && !log.includes(`|teamsize|${side}|${want.length}\n`)) continue;
       for (const t of teams) {
-        if (!t || !t.team || !/champions/.test(t.format || '')) continue;
-        const have = packedSpecies(t.team);
-        const fits = want.every(w => have.some(h => h === w || h.startsWith(w) || w.startsWith(h)));
-        if (fits && have.length === want.length) return { side, packed: t.team, name: t.name };
+        if (!t?.team || !(t.format === formatid || (VGC.test(formatid) && VGC.test(t.format)))) continue;
+        const have = packedSpecies(t.team).sort();
+        if (have.length !== want.length) continue;
+        const found = { side, packed: t.team, name: t.name };
+        if (VGC.test(formatid)) {
+          if (want.every(w => have.some(h => h === w || h.startsWith(w) || w.startsWith(h)))) return found;
+        } else if (want.every((w, j) => w === have[j])) matches.push(found);
       }
     }
-    return null;
+    return matches.length === 1 ? matches[0] : null;
   }
 
   const replies = new Map();
@@ -464,32 +476,73 @@ import { installTeamEditor } from './team-editor.js';
    * Fetches a replay, rebuilds it into a recording in the Worker, keeps it, and
    * branches it, its Stat Points combined with the other games of its set.
    */
-  async function openReplay({ id }, turn) {
+  async function openReplay({ id, importTeams: ask }, turn) {
     banner(`fetching replay ${id}...`);
     const res = await fetch(`https://replay.pokemonshowdown.com/${encodeURIComponent(id)}.json`);
     if (!res.ok) throw new Error(`replay ${id} is not on the replay server (HTTP ${res.status})`);
     const replay = await res.json();
-    const mine = ownTeam(replay.log);
-    const teams = [null, null];
-    if (mine) teams[mine.side === 'p1' ? 0 : 1] = { packed: mine.packed };
-    const infer = mine ? (mine.side === 'p1' ? 'p2' : 'p1') : 'both';
-    banner(`rebuilding ${id} from the replay` + (mine
-      ? ` with your team "${mine.name}" as ${mine.side} - working out the other side's Stat Points...`
-      : ' - neither team is in your teambuilder, so both sides\' Stat Points are worked out; this can take a while...'));
-    const built = await call('reconstructReplay', {
-      source: { name: id, log: replay.log, replay: id }, teams, infer, threads: navigator.hardwareConcurrency || 4,
+    const formatid = replay.formatid || replayFormatId(id);
+    if (!replayFormat(formatid)) throw new Error('This format has no replay reader yet.');
+    const build = teams => call('reconstructReplay', {
+      source: { name: id, log: replay.log, replay: id }, teams, explicitSides: true,
+      infer: teams[0] ? teams[1] ? null : 'p2' : teams[1] ? 'p1' : 'both',
+      threads: navigator.hardwareConcurrency || 4,
     });
+    let built;
+    let teamNote;
+    if (ask) {
+      banner(null);
+      built = await importTeams({
+        id, turn, build, players: replay.players || [], preview: previewSpecies(replay.log),
+        choices: (window.Storage?.teams || []).filter(t => t.team && t.format === formatid),
+      });
+      if (!built) return null;
+    } else {
+      const mine = ownTeam(replay.log, formatid);
+      const teams = [null, null];
+      if (mine) teams[mine.side === 'p1' ? 0 : 1] = { packed: mine.packed };
+      banner(`Rebuilding ${id}. ` + (mine
+        ? `Using "${mine.name}" as ${mine.side} and inferring the other team…`
+        : 'Inferring both teams from the replay…'));
+      if (!mine || VGC.test(formatid)) {
+        built = await build(teams);
+      } else {
+        // Even a unique species match can be a different version of
+        // the team. Only the automatic path may fall back to both hidden.
+        let error;
+        try { built = await build(teams); } catch (e) { error = e; }
+        teamNote = `Used "${mine.name}" for ${mine.side} from your teambuilder.`;
+        if (!built || built.report.verifiedOpening < turn) {
+          banner(`Could not reach turn ${turn} with "${mine.name}". Inferring both teams…`);
+          try {
+            const hidden = await build([null, null]);
+            if (!built || hidden.report.verifiedOpening > built.report.verifiedOpening) {
+              built = hidden;
+              teamNote = `Inferred both teams after "${mine.name}" did not reach turn ${turn}.`;
+            }
+          } catch (other) {
+            if (!built) throw new Error(`${error.message}\nWith both teams hidden, ${other.message}`);
+          }
+        }
+      }
+    }
     const rec = built.recording;
-    const name = `reconstructed-${id}`;
-    await saveRecording(name, rec, `replay.pokemonshowdown.com/${id}`).catch(err => log('could not save', err));
-    const reach = rec.complete ? rec.turns : rec.verifiedThroughTurn;
+    const base = `reconstructed-${id}`;
+    const saved = await saveRecording(base, rec, `replay.pokemonshowdown.com/${id}`).catch(err => log('could not save', err));
+    const name = saved?.id || base;
+    const reach = rec.verifiedOpening ?? (rec.complete ? rec.turns : rec.verifiedThroughTurn);
     if (turn > reach) {
-      throw new Error(`${id} was rebuilt only through turn ${reach} of ${rec.turns}, so it cannot be branched at turn ${turn}. ` +
-        `It is saved as "${name}"; open it at turn ${reach} or earlier from the Encoreable recordings page.`);
+      const earlier = saved ? `Open "${name}" at turn ${reach} or earlier from Recordings.`
+        : `The recording could not be saved. Try turn ${reach} or earlier on the replay page.`;
+      throw new Error(reach
+        ? `${id} matched up to the start of turn ${reach} of ${rec.turns}. ${earlier}`
+        : `${id} did not match the opening position. No turn could be verified.`);
     }
     const set = await withSet(name, rec);
     const opened = await openBranch({ inputLog: rec.inputLog.join('\n'), turn, source: `replay ${id}`, inference: set.inference, teamEvidence: rec.teamEvidence, setup: true });
-    banner([`${id}: rebuilt (${rec.complete ? 'matches the replay line for line' : `verified through turn ${reach}`}) and branched at turn ${opened.turn}.`,
+    banner([`${id}: rebuilt (${rec.complete ? 'matches the replay line for line' : `verified to the start of turn ${reach}`}) and branched at turn ${opened.turn}.`,
+      ...(teamNote ? [teamNote] : []),
+      ...(!saved ? ['The recording could not be saved.'] : name !== base ? [`Saved as "${name}".`] : []),
       ...set.said].join(' '), { done: true });
     return opened;
   }
@@ -508,6 +561,10 @@ import { installTeamEditor } from './team-editor.js';
     if (request.recording) {
       banner(`opening ${request.recording.name} at turn ${request.turn}...`);
       const data = JSON.parse(request.recording.text);
+      const reach = data.verifiedOpening ?? (data.complete === false ? data.verifiedThroughTurn : data.turns);
+      if (data.reconstructed && request.turn > reach) throw new Error(reach
+        ? `This replay matched up to the start of turn ${reach}. Choose that turn or earlier.`
+        : 'No playable turn was verified for this replay.');
       const inputLog = Array.isArray(data.inputLog) ? data.inputLog.join('\n') : String(data.inputLog);
       const set = await withSet(request.recording.name, data);
       const opened = await openBranch({ inputLog, turn: request.turn, source: request.recording.name, inference: set.inference, teamEvidence: data.teamEvidence, setup: true });
@@ -572,7 +629,7 @@ import { installTeamEditor } from './team-editor.js';
       if (!b) throw new Error(`no branch ${n}`);
       return teamEditor.open(b);
     },
-    openReplay: (id, turn) => openReplay({ id }, Number(turn) || 1),
+    openReplay: (id, turn, importTeams = false) => openReplay({ id, importTeams }, Number(turn) || 1),
     branches: () => [...branches.values()].map(b => ({
       n: b.n, players: b.players, source: b.source, rooms: SIDES.map(s => roomId(b, s)), combined: b.inference?.combined || null,
     })),

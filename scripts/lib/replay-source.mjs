@@ -23,8 +23,10 @@ import fs from 'fs';
 
 import { createRequire } from 'module';
 
+import { expandedFormat } from './formats.mjs';
+import { completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
-import { illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
+import { announcedMove, illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, Dex, Teams, toID } = require('pokemon-showdown');
@@ -47,11 +49,19 @@ function logFromReplayHtml(html) {
 }
 
 /** `|tier|[Gen 9 Champions] VGC 2026 Reg M-B (Bo3)` -> `gen9championsvgc2026regmb` */
-function formatFromTier(lines) {
+export function formatFromTier(lines) {
   const tier = lines.find(l => l.startsWith('|tier|'));
   if (!tier) throw new Error('replay has no |tier| line, so the format is unknown');
   const name = tier.slice('|tier|'.length).replace(/\s*\(Bo\d+\)\s*$/, '');
-  return toID(name);
+  const formatid = toID(name);
+  // Showdown keeps the ladder's tier label even when a tournament
+  // changes its bans or clauses. Never run those teams under the base
+  // rules and never execute format instructions taken from a saved page.
+  if (expandedFormat(formatid) && lines.some(line =>
+    /^\|raw\|<div class="infobox"><details[^>]*><summary><strong>\d+ custom rules?:<\/strong>/.test(line))) {
+    throw new Error(`This battle changed the rules of ${name}. Only the standard format is supported. Choose a replay without custom rules.`);
+  }
+  return formatid;
 }
 
 /** The `|player|pN|name|...` names, in slot order. */
@@ -218,23 +228,25 @@ export function crossCheckSheet(sheet, packedTeam) {
 }
 
 /**
- * Every max-HP integer the observed log states outright, by ident.
- *
- * `|switch|p1a: Charizard|Charizard, L50, M|177/177` is a free, exact check on
- * the side whose HP is not percentages: max HP is `base + StatPoints + 75`, so a
- * team with the wrong spread is caught before anything else runs.
+ * The first exact max HP shown on entry, by ident. A later switch after a
+ * forme change can have a different maximum. A replacement can also name
+ * the real owner of the HP displayed on a disguised entrance.
  */
 export function maxHpFromLog(lines) {
   const found = new Map();
-  for (const line of lines) {
+  const entered = new Set();
+  for (const line of unmaskIllusion(lines).lines) {
     const parts = line.split('|');
     if (!['switch', 'drag', 'replace'].includes(parts[1])) continue;
     const hp = (parts[4] || '').trim().split(' ')[0];
     const max = Number(hp.split('/')[1]);
-    if (!max || max === 100) continue; // a percentage side says nothing
-    const name = (parts[2] || '').split(': ')[1];
+    if (!max) continue;
+    const name = (parts[2] || '').split(': ').slice(1).join(': ');
     const side = (parts[2] || '').slice(0, 2);
-    if (name) found.set(`${side} ${name}`, Number(max));
+    const key = `${side} ${name}`;
+    if (!name || entered.has(key)) continue;
+    entered.add(key);
+    if (max !== 100) found.set(key, max); // indistinguishable from a percentage
   }
   return found;
 }
@@ -246,7 +258,7 @@ export function maxHpFromLog(lines) {
  * first sets the team, and a later one updates only the avatar when a browser
  * window takes the slot. Only the line that carries the team is the team.
  */
-function playerOptionsFromInputLog(lines) {
+export function playerOptionsFromInputLog(lines) {
   const bySlot = [];
   for (const line of lines) {
     const m = /^>player (p[12]) /.exec(line);
@@ -323,9 +335,9 @@ function parseDetails(details) {
  * Pokemon so no target is drawn, and damaging and not sound-, heal-, charge- or
  * Gravity-bound so Taunt, Throat Chop, Heal Block and Gravity leave it usable.
  */
-function standInMove(dex, species) {
+function standInMove(dex, species, formatid) {
   for (const id of [species.id, toID(species.baseSpecies)]) {
-    const pool = [...(dex.species.getMovePool(id) || [])].sort();
+    const pool = [...(replayMovePool(dex, formatid, id) || [])].sort();
     const valid = pool.map(m => dex.moves.get(m)).filter(m => m.exists && !m.isNonstandard);
     const move = valid.find(m => m.category !== 'Status'
       && m.priority === 0 && m.target === 'normal' && !m.selfSwitch && !m.onDisableMove
@@ -421,8 +433,8 @@ function damagingStandIn(move) {
 }
 
 /** The movepool the extra stand-ins are drawn from: the species' own when it has a non-zero priority, otherwise its base forme, priority 0 included so a hook can lift one. */
-function standInPool(dex, species) {
-  const load = (id) => [...(dex.species.getMovePool(id) || [])].sort()
+function standInPool(dex, species, formatid) {
+  const load = (id) => [...(replayMovePool(dex, formatid, id) || [])].sort()
     .map(m => dex.moves.get(m)).filter(standInCandidate);
   for (const id of [species.id, toID(species.baseSpecies)]) {
     const pool = load(id);
@@ -527,8 +539,10 @@ function priorityProbe(formatid, species, foeMoves = ['Splash']) {
   });
   try {
     if (battle.requestState === 'teampreview') {
-      battle.choose('p1', 'team 1234');
-      battle.choose('p2', 'team 1234');
+      for (const side of battle.sides) {
+        const order = side.activeRequest.side.pokemon.slice(0, side.pickedTeamSize()).map((_, i) => i + 1);
+        battle.choose(side.id, `team ${order.join(', ')}`);
+      }
     }
   } catch {
     // A forme the preview rejects is still asked below.
@@ -562,7 +576,7 @@ function standInPriorities(dex, species, formatid, moves) {
   }
   if (!pending.length) return table;
   const abilities = priorityAbilities(dex, species);
-  const { facts, hooked } = hookFactsFor(abilities, [...standInPool(dex, species), ...pending]);
+  const { facts, hooked } = hookFactsFor(abilities, [...standInPool(dex, species, formatid), ...pending]);
   if (!hooked) {
     for (const move of pending) table.set(move.id, { prios: [move.priority], hits: new Map([[move.priority, 1]]) });
     return table;
@@ -608,7 +622,7 @@ function refusedStandIn(dex, species, formatid, effect, shown) {
   if (!isStatus && condition.effectType !== 'Condition') return null;
   let learnable = [];
   for (const id of [species.id, toID(species.baseSpecies)]) {
-    learnable = [...(dex.species.getMovePool(id) || [])].sort().map(m => dex.moves.get(m))
+    learnable = [...(replayMovePool(dex, formatid, id) || [])].sort().map(m => dex.moves.get(m))
       .filter(m => m.exists && !m.isNonstandard && !['randomNormal', 'scripted'].includes(m.target)
         && !m.selfSwitch && !m.flags.charge && !m.flags.recharge);
     if (learnable.length) break;
@@ -738,7 +752,7 @@ function callerNeedsOwnMove(dex, formatid, callerName, moveName) {
 function standInMoves(dex, species, count, formatid, shown = [], refusedBy = []) {
   if (!(count > 0)) return [];
   const shownIds = new Set(shown.map(m => toID(m)));
-  const pool = standInPool(dex, species);
+  const pool = standInPool(dex, species, formatid);
   const shownMoves = shown.map(name => dex.moves.get(name)).filter(move => move.exists);
   const table = standInPriorities(dex, species, formatid, [...pool, ...shownMoves]);
   // A bracket is covered in a world when a held move takes that priority there.
@@ -781,7 +795,7 @@ function standInMoves(dex, species, count, formatid, shown = [], refusedBy = [])
     out.push(move.name);
     picked.add(move.id);
   }
-  if (worlds.some(w => !covered.get(0)?.has(w))) add(standInMove(dex, species));
+  if (worlds.some(w => !covered.get(0)?.has(w))) add(standInMove(dex, species, formatid));
   while (out.length < count) {
     let best = null;
     for (const move of pool) {
@@ -862,7 +876,7 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
         e.moves = new Set();
         for (const form of forms) {
           if (!form.exists) return {};
-          const moves = dex.species.getMovePool(form.id);
+          const moves = replayMovePool(dex, formatid, form.id);
           if (!moves?.size) return {};
           for (const move of moves) e.moves.add(move);
         }
@@ -870,6 +884,7 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
       }
     }
     const dummy = Teams.pack([{ name: 'Snorlax', species: 'Snorlax', ability: 'Immunity', moves: ['Splash'], level: 50 }]);
+    const { cap, evs, ivCap } = trainingFor(formatid);
     const makeBattle = hpEv => new Battle({
       formatid,
       p1: {
@@ -878,12 +893,13 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
           name: e.rawName, species: e.sp.name, ability: Object.values(e.sp.abilities || {})[0] || '',
           moves: ['Splash'], nature: 'Serious', level: e.mon.level || 50,
           evs: { hp: hpEv, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+          ...(evs && { ivs: { hp: hpEv ? ivCap : 0 } }),
         }))),
       },
       p2: { name: 'p2', team: dummy },
     });
     const b0 = makeBattle(0);
-    const b32 = makeBattle(32);
+    const highest = makeBattle(cap);
     const items = Object.values(b0.dex.data.Items);
     out[side] = {
       exact,
@@ -893,7 +909,7 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
         abilities: new Set(e.abilities),
         canMega: items.some(it => !!it?.megaStone?.[e.sp.baseSpecies]),
         maxhp: b0.sides[0].pokemon[i].maxhp,
-        hpSpan: [b0.sides[0].pokemon[i].maxhp, b32.sides[0].pokemon[i].maxhp],
+        hpSpan: [b0.sides[0].pokemon[i].maxhp, highest.sides[0].pokemon[i].maxhp],
         illusion: e.illusion,
       })),
     };
@@ -955,15 +971,20 @@ export function previewDisguiseRuledOut(lines, formatid, side, index) {
  */
 export function setsFromLog(lines, side, formatid, { standIn = false, channel = 0 } = {}) {
   const dex = Dex.forFormat(formatid);
-  const trackItemOrigins = closedPlayerView(formatid, channel);
+  const trackItemOrigins = expandedFormat(formatid) || closedPlayerView(formatid, channel);
   const mons = [];
+  const member = details => ({
+    ...parseDetails(details), name: null, moves: [], assumedMoves: [], refusedBy: [],
+    item: null, assumedItems: new Set(), ability: null,
+  });
+  let teamSize;
   for (const line of lines) {
     const p = line.split('|');
-    if (p[1] === 'poke' && p[2] === side) {
-      const d = parseDetails(p[3]);
-      mons.push({ ...d, name: null, moves: [], assumedMoves: [], refusedBy: [], item: null, assumedItems: new Set(), ability: null });
-    }
+    if (p[1] === 'poke' && p[2] === side) mons.push(member(p[3]));
+    if (p[1] === 'teamsize' && p[2] === side) teamSize = Number(p[3]);
   }
+  const hiddenRoster = !mons.length && expandedFormat(formatid) &&
+    !dex.formats.getRuleTable(dex.formats.get(formatid)).has('teampreview');
   const baseOf = species => toID(dex.species.get(species).baseSpecies || species);
   const byName = new Map();
   const canHave = (mon, ability) => shownAbilities(dex, mon.species)
@@ -978,12 +999,20 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (!['switch', 'drag', 'replace'].includes(p[1])) continue;
     const who = identOf(p[2]);
     if (!who || who.side !== side || byName.has(who.name)) continue;
+    // With no team preview the simulator immediately sends out the
+    // first member. Keep first sightings in order, led by that switch.
+    if (hiddenRoster) mons.push(member(p[3]));
     // A preview hides some formes (`Urshifu-*`); the Pokemon sent in shows it.
     const d = parseDetails(p[3]);
     const mon = mons.find(m => !m.name && baseOf(m.species.replace(/-\*$/, '')) === baseOf(d.species));
     if (!mon) continue;
     mon.name = who.name;
     if (mon.species.endsWith('-*')) mon.species = d.species;
+    // Some previews hide shininess until the first entrance.
+    if (expandedFormat(formatid)) {
+      mon.shiny = d.shiny;
+      mon.gender = d.gender || mon.gender;
+    }
     byName.set(who.name, mon);
   }
   for (const mon of mons) {
@@ -1121,11 +1150,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (!movesets.has(key)) movesets.set(key, { origin: key });
     return movesets.get(key);
   };
-  const addMove = (ms, name) => {
+  const addMove = (ms, name, assumed = false) => {
     const move = dex.moves.get(name);
     if (!ms?.origin || !move.exists || move.id === 'struggle') return;
-    if (ms.ambiguous) {
-      for (const key of [ms.origin, ms.ambiguous]) {
+    if (ms.ambiguous || assumed) {
+      for (const key of [ms.origin, ms.ambiguous].filter(Boolean)) {
         const mon = monOf(key);
         if (mon && !mon.moves.includes(move.name) && !mon.assumedMoves.includes(move.name)) {
           mon.assumedMoves.push(move.name);
@@ -1160,6 +1189,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   let transit = null;
   const eating = new Map();
   const ateOwn = new Set();
+  const powering = new Set();
 
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
@@ -1198,9 +1228,31 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       abilities.set(sKey, switchedIn.get(sKey));
     }
 
+    if (kind === '-terastallize' && !ambiguousStay.has(sKey)) {
+      const mon = monOf(sKey);
+      if (mon) mon.teraType = p[3];
+    }
+    if (kind === '-zpower' && sKey) powering.add(sKey);
+    if (expandedFormat(formatid) && sKey) {
+      const announced = announcedMove(dex, p, from);
+      if (announced) addMove(movesetOf(sKey), announced.name, true);
+    }
     if (kind === 'move') {
       lastMover = sKey;
-      if (!from || from === 'lockedmove') addMove(movesetOf(sKey), p[3]);
+      if (powering.delete(sKey)) {
+        const ms = movesetOf(sKey);
+        const mon = ms?.origin && monOf(ms.origin);
+        if (mon && !ms.ambiguous && ms.origin === sKey) {
+          const options = zMoveOptions(formatid, mon.species, p[3]);
+          const items = new Set(options.map(o => o.item));
+          const moves = new Set(options.map(o => o.move));
+          if (items.size === 1) nameItem(holding(sKey), options[0].item);
+          if (moves.size === 1) addMove(ms, options[0].move);
+          if (options.length) mon.zOptions = options;
+        }
+        // A status Z-Move also names the underlying move in the log.
+        if (tags.anim) addMove(ms, tags.anim);
+      } else if (!from || from === 'lockedmove') addMove(movesetOf(sKey), p[3]);
       // A move another one called from its user's own slots (Sleep Talk's).
       else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
         addMove(movesetOf(sKey), p[3]);
@@ -1404,7 +1456,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const name = mon.name || species.name;
     const extraMoves = mon.assumedMoves.filter(m => !mon.moves.includes(m)).slice(0, Math.max(0, 4 - mon.moves.length));
     let moves = [...mon.moves, ...extraMoves];
-    const fallbackMove = !moves.length ? standInMove(dex, species) : null;
+    const fallbackMove = !moves.length ? standInMove(dex, species, formatid) : null;
     // A choice that never ran may have been a move the log never showed, of
     // any priority, including one only a hook gives. Every bracket the shown
     // moves do not already cover gets one: the unseen moves can be any of
@@ -1421,6 +1473,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       item: mon.item === null ? 'assumed' : 'read',
       ability: ability ? 'read' : abilities.length === 1 ? 'only' : 'assumed',
       nature: 'unknown',
+      teraType: mon.teraType ? 'read' : 'assumed',
+      ...(expandedFormat(formatid) && {
+        shownMoves: mon.moves.slice(), entered: !!mon.name,
+        ...(mon.species.endsWith('-*') && { maskedForm: mon.species }),
+      }),
+      ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
@@ -1434,7 +1492,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (mon.item === null) notes.push(assumedItem ? `item ${assumedItem} (under a possible Illusion)` : 'no item');
     notes.push('any nature');
     if (mon.moves.length < 4) notes.push(`${mon.moves.length} move${mon.moves.length === 1 ? '' : 's'} seen`);
-    if (extraMoves.length) notes.push(`${extraMoves.join(', ')} seen under a possible Illusion`);
+    if (extraMoves.length) notes.push(expandedFormat(formatid)
+      ? `${extraMoves.join(', ')} suggested by the log`
+      : `${extraMoves.join(', ')} seen under a possible Illusion`);
     if (standIns.length) notes.push(`${standIns.join(', ')}, which it never used, for moves it never showed`);
     const set = {
       name,
@@ -1446,6 +1506,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       gender: mon.gender,
       shiny: mon.shiny,
       level: mon.level || 50,
+      ...(mon.teraType && { teraType: mon.teraType }),
       evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
       // Champions does not dynamax, and this level is packed with the set.
       // It marks a movepool the log did not fill: an action that never showed
@@ -1458,6 +1519,23 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     });
     sets.push(set);
     assumed.push({ name, notes });
+  }
+  if (standIn && expandedFormat(formatid)) {
+    const date = battleDateOf(lines);
+    const seen = guessTeam(formatid, sets, date);
+    const guessed = hiddenRoster && teamSize > seen.length ? completeRoster(formatid, seen, teamSize, date) : seen;
+    return {
+      sets: guessed, boxes: guessed.map(set => set.boxes),
+      assumed: guessed.map((set, i) => ({
+        name: set.name, notes: [
+          ...(assumed[i]?.notes || []).filter(note => /move(s)? seen|suggested by the log|nature/.test(note)),
+          ...(set.boxes.species === 'assumed' ? [`species ${set.species} (never sent out)`] : []),
+          ...(set.boxes.item === 'assumed' ? [`item ${set.item || '(none)'}`] : []),
+          ...(set.boxes.ability === 'assumed' ? [`ability ${set.ability}`] : []),
+          ...(set.boxes.standIns.length ? [`unseen moves guessed: ${set.boxes.standIns.join(', ')}`] : []),
+        ],
+      })),
+    };
   }
   return { sets, assumed, boxes };
 }
@@ -1538,18 +1616,54 @@ export function crossCheckLog(lines, side, formatid, packedTeam) {
   const { sets, boxes } = setsFromLog(lines, side, formatid);
   const mine = Teams.unpack(packedTeam);
   const problems = [];
+  const dex = Dex.forFormat(formatid);
+  const moveId = m => dex.moves.get(m).id || toID(m);
   for (const [j, seen] of sets.entries()) {
     const got = mine.find(s => sameSpecies(s.species || s.name, seen.species));
     if (!got) { problems.push(`${seen.species} appears in the log but not in the supplied team`); continue; }
     const assumed = new Set([...(boxes[j]?.standIns || []), ...(boxes[j]?.assumedMoves || [])].filter(Boolean).map(toID));
-    const moves = (got.moves || []).map(toID);
+    const moves = (got.moves || []).map(moveId);
     for (const move of seen.moves) {
-      if (!assumed.has(toID(move)) && !moves.includes(toID(move))) {
+      if (!assumed.has(toID(move)) && !moves.includes(moveId(move))) {
         problems.push(`${seen.species} used ${move}, which the supplied set lacks`);
       }
     }
   }
   return problems;
+}
+
+/** Keep a concrete imported team, a published sheet or only the fields
+ * attributed by the replay, separately from any playable completion. */
+export function teamEvidence(source, teams, known, channel) {
+  return teams.map((packed, i) => {
+    if (known[i]) return Teams.unpack(packed);
+    if (source.sheets?.[i]) return setsFromSheet(source.sheets[i]);
+    const read = setsFromLog(source.lines, `p${i + 1}`, source.formatid, { channel });
+    const evidence = read.sets.map((set, j) => ({
+      ...set, nature: null, evs: null, ivs: null,
+      ...(read.boxes[j].maskedForm && { maskedForm: read.boxes[j].maskedForm }),
+      moves: set.moves.filter(m => !read.boxes[j].assumedMoves?.includes(m)),
+      item: read.boxes[j].item === 'assumed' ? null : set.item,
+      ability: read.boxes[j].ability === 'assumed' ? null : set.ability,
+    }));
+    const size = Teams.unpack(packed).length;
+    while (evidence.length < size) {
+      evidence.push({ species: null, name: null, item: null, ability: null, moves: [], nature: null, evs: null, ivs: null });
+    }
+    return evidence;
+  });
+}
+
+export function alignedTeam(source, packed, i, supplied = true) {
+  if (!packed) return null;
+  if (!expandedFormat(source.formatid)) return alignSpeciesToSheet(packed, source.sheets?.[i]);
+  if (!supplied) return packed;
+  const side = `p${i + 1}`;
+  const size = source.lines.find(l => l.startsWith(`|teamsize|${side}|`));
+  if (size && !source.lines.some(l => l.startsWith(`|poke|${side}|`)) && Teams.unpack(packed).length !== Number(size.split('|')[3])) {
+    throw new Error(`${side}: the replay announces a team of ${size.split('|')[3]} Pokémon. Supply the entire roster.`);
+  }
+  return teamInLogOrder(source.formatid, packed, setsFromLog(source.lines, side, source.formatid).sets, side);
 }
 
 /**
@@ -1558,9 +1672,11 @@ export function crossCheckLog(lines, side, formatid, packedTeam) {
  * replay.
  */
 export function teamsForSides(lines, teams) {
-  const previewed = ['p1', 'p2'].map(side => lines
-    .filter(l => l.startsWith(`|poke|${side}|`))
-    .map(l => toID(parseDetails(l.split('|')[3]).species)));
+  const previewed = ['p1', 'p2'].map(side => {
+    const preview = lines.filter(l => l.startsWith(`|poke|${side}|`));
+    const entries = preview.length ? preview : lines.filter(l => l.startsWith(`|switch|${side}`) || l.startsWith(`|drag|${side}`));
+    return entries.map(l => toID(parseDetails(l.split('|')[3]).species));
+  });
   const overlap = (packed, i) => (packed ? Teams.unpack(packed) : [])
     .filter(s => previewed[i].some(sp => sameSpecies(sp, s.species || s.name))).length;
   const straight = overlap(teams[0], 0) + overlap(teams[1], 1);
@@ -1580,7 +1696,8 @@ export function teamsForSides(lines, teams) {
  * Worth naming out loud: a source with any of these cannot be reproduced
  * exactly, because the choice that was really made cannot be expressed.
  */
-export function unreplayableChoices(inputLog, dex) {
+export function unreplayableChoices(inputLog, dex, formatid) {
+  if (formatid && Dex.formats.get(formatid).gameType === 'singles') return [];
   const choosable = new Set(['normal', 'any', 'adjacentFoe', 'adjacentAlly', 'adjacentAllyOrSelf']);
   const found = new Set();
   for (const line of inputLog || []) {

@@ -105,7 +105,7 @@ async function main() {
   console.log(`Battle log: ${path.relative(ROOT, logFile)}`);
   const banner = reconstructedBanner(logFile);
   if (banner) console.log(banner);
-  const original = readInputLog(logFile);
+  const original = readInputLog(logFile, target);
 
   // --- 1. truncate ---------------------------------------------------------
   const cut = await prepareBranch(original, target);

@@ -24,11 +24,14 @@
 
 import { createRequire } from 'module';
 
+import { expandedFormat } from '../formats.mjs';
+import { checkedTeam, hpGuess, trainingFor } from '../replay-teams.mjs';
+import { evValues, inferEVs, moveEV } from './evs.mjs';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
   ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
-  identName, identSide, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises,
+  identName, identSide, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
 import { previewDisguiseRuledOut, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
@@ -36,13 +39,15 @@ import {
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
-import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, orderedNatures, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
+import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
+import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
+import { searchReplay } from './replay-search.mjs';
 import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
 const require = createRequire(import.meta.url);
-const { BattleStream, Dex, TeamValidator, Teams, toID } = require('pokemon-showdown');
+const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 // What an inference costs, the same on every machine: every event the
@@ -877,13 +882,14 @@ function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
       const holders = team.filter((m, j) => j !== i && m.boxes?.item !== 'assumed' && toID(m.item) === item);
       if (itemClauseProblems(formatid, [...holders, pinned])?.length) taken.add(item);
     }
-    return ['', ...legalItems.get(sp.id).filter(item => !taken.has(toID(item)))];
+    const required = expandedFormat(formatid) && requiredItems(validator, sp.name);
+    return ['', ...legalItems.get(sp.id)].filter(item => !taken.has(toID(item)) && (!required || required.has(item)));
   };
   return (s, i, field, teams) => {
     const set = teams[s][i];
     if (set.boxes?.[field] !== 'assumed') return [set[field] || ''];
     const legal = field === 'item' ? availableItems(teams[s], s, i)
-      : shownAbilities(dex, set.species);
+      : expandedFormat(formatid) ? formatAbilities(validator, set) : shownAbilities(dex, set.species);
     return legal.filter(value => withinUsageCut(usage, dex, sets[s][i], field, value));
   };
 }
@@ -892,12 +898,6 @@ function hasIneligibleEquipment(teams, known, candidatesFor) {
   return teams.some((team, s) => !known?.[s] && team.some((set, i) =>
     ['item', 'ability'].some(field => set.boxes?.[field] === 'assumed'
       && !candidatesFor(s, i, field, teams).some(value => toID(value) === toID(set[field])))));
-}
-
-function rosterIndexOf(pokemon) {
-  if (!pokemon?.side) return -1;
-  const idx = pokemon.side.team?.indexOf(pokemon.set);
-  return idx >= 0 ? idx : pokemon.side.pokemon.indexOf(pokemon);
 }
 
 const isEmptiedKn = kn => !kn || !kn.keys.includes(1) || FLAT.some(x => !kn.dom[x].includes(1));
@@ -1022,115 +1022,16 @@ function observedChoicesOf(observed, sets, known) {
   return out;
 }
 
-function effectMatchesLooked(dex, field, val, looked) {
-  if (!looked || !looked.size) return false;
-  if (!val) return true;
-  const eff = field === 'item' ? dex.items.get(val) : dex.abilities.get(val);
-  if (!eff?.exists) return false;
-  const id = eff.id;
-  if (looked.has(`#${field}:${id}`) || looked.has(`#${field}:*`)) return true;
-  // Groundedness reads items and abilities in ways no handler name shows:
-  // every one is then run, never set aside unasked.
-  if (looked.has('#grounded')) return true;
-  const checkObj = (obj) => {
-    if (!obj) return false;
-    for (const k of Object.keys(obj)) {
-      if (!k.startsWith('on') || k.length <= 2) continue;
-      const ev = k.slice(2);
-      if (looked.has(ev)) return true;
-    }
-    return false;
+// Without team preview the final >player command runs the opening
+// switches itself. Attach guards after both rosters exist, before that
+// first switch. With preview, the first >p1/2 choice is still to come.
+function beforeImmediateLeads(battle, attach) {
+  if (!expandedFormat(battle.format.id) || battle.ruleTable.has('teampreview')) return;
+  const start = battle.start;
+  battle.start = function (...args) {
+    attach();
+    return start.apply(this, args);
   };
-  return checkObj(eff) || checkObj(eff.condition);
-}
-
-/**
- * What Showdown asks each Pokemon's equipment for, recorded through `sink(pid,
- * name)`: every handler looked up for it (by event), every singleEvent on it,
- * `hasItem`/`hasAbility` asks (`#item:<id>`, `#item:*`), groundedness, and a
- * direct read of its item while a move runs outside handler dispatch. One
- * instrumentation for every closed run that reads it: install it on the battle
- * at its start, then hook each Pokemon once the teams are in.
- */
-function installClosedLookups(battle, sink) {
-  let inMove = 0;
-  let dispatching = 0;
-  const wrapDispatch = fn => function (...args) {
-    dispatching++;
-    try { return fn.apply(this, args); } finally { dispatching--; }
-  };
-  const origUseMove = battle.actions.useMove;
-  battle.actions.useMove = function (...args) {
-    inMove++;
-    try { return origUseMove.apply(this, args); } finally { inMove--; }
-  };
-  const origFind = battle.findPokemonEventHandlers;
-  battle.findPokemonEventHandlers = function (pokemon, callbackName, getKey) {
-    if (pokemon?.side) {
-      const idx = rosterIndexOf(pokemon);
-      if (idx >= 0) {
-        const pid = `${pokemon.side.id}:${idx}`;
-        const ev = String(callbackName || '').startsWith('on') ? callbackName.slice(2) : String(callbackName || '');
-        sink(pid, ev);
-        if (callbackName === 'onSwitchIn') sink(pid, 'Start');
-      }
-    }
-    dispatching++;
-    try { return origFind.call(this, pokemon, callbackName, getKey); } finally { dispatching--; }
-  };
-  battle.getCallback = wrapDispatch(battle.getCallback);
-  const origSingle = battle.singleEvent;
-  battle.singleEvent = function (eventid, effect, ...rest) {
-    const holder = rest[1]?.side ? rest[1] : rest[0]?.target;
-    if (holder?.side) {
-      const idx = rosterIndexOf(holder);
-      if (idx >= 0) sink(`${holder.side.id}:${idx}`, eventid);
-    }
-    return origSingle.call(this, eventid, effect, ...rest);
-  };
-  const hookMon = (mon, pid) => {
-    mon.ignoringItem = wrapDispatch(mon.ignoringItem);
-    const origHasItem = mon.hasItem;
-    mon.hasItem = function (item) {
-      if (Array.isArray(item)) for (const x of item) sink(pid, `#item:${toID(x)}`);
-      else if (item) sink(pid, `#item:${toID(item)}`);
-      else sink(pid, '#item:*');
-      dispatching++;
-      try { return origHasItem.call(this, item); } finally { dispatching--; }
-    };
-    const origHasAbil = mon.hasAbility;
-    mon.hasAbility = function (ability) {
-      if (Array.isArray(ability)) for (const x of ability) sink(pid, `#ability:${toID(x)}`);
-      else if (ability) sink(pid, `#ability:${toID(ability)}`);
-      else sink(pid, '#ability:*');
-      dispatching++;
-      try { return origHasAbil.call(this, ability); } finally { dispatching--; }
-    };
-    const origGrounded = mon.isGrounded;
-    mon.isGrounded = function (neg = false) {
-      sink(pid, '#grounded');
-      dispatching++;
-      try { return origGrounded.call(this, neg); } finally { dispatching--; }
-    };
-    const itemDesc = Object.getOwnPropertyDescriptor(mon, 'item');
-    if (itemDesc && 'value' in itemDesc) {
-      let curItem = itemDesc.value;
-      Object.defineProperty(mon, 'item', {
-        configurable: true, enumerable: itemDesc.enumerable,
-        get() {
-          if (inMove > 0 && dispatching === 0) sink(pid, '#item:*');
-          return curItem;
-        },
-        set(v) { curItem = v; },
-      });
-    }
-  };
-  // A read of the closed run's own, which Showdown did not ask for.
-  const quietly = fn => {
-    dispatching++;
-    try { return fn(); } finally { dispatching--; }
-  };
-  return { hookMon, quietly };
 }
 
 function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
@@ -1149,6 +1050,16 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
   const rosterMons = new Map();
   let hooked = false;
   let lookups = null;
+  const attach = () => {
+    hooked = true;
+    for (const side of stream.battle.sides) {
+      for (const [idx, mon] of side.pokemon.entries()) {
+        const pid = `${side.id}:${idx}`;
+        rosterMons.set(pid, mon);
+        lookups.hookMon(mon, pid);
+      }
+    }
+  };
   const cmdRawStart = [];
   for (let ci = 0; ci < rawInput.length; ci++) {
     const line = rawInput[ci];
@@ -1158,17 +1069,9 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
       const battle = stream.battle;
       dice = traceDice(battle);
       lookups = installClosedLookups(battle, addLooked);
+      beforeImmediateLeads(battle, attach);
     }
-    if (!hooked && lookups && stream.battle?.sides?.every(s => s?.pokemon?.length)) {
-      hooked = true;
-      for (const side of stream.battle.sides) {
-        for (const [idx, mon] of side.pokemon.entries()) {
-          const pid = `${side.id}:${idx}`;
-          rosterMons.set(pid, mon);
-          lookups.hookMon(mon, pid);
-        }
-      }
-    }
+    if (!hooked && lookups && stream.battle?.sides?.every(s => s?.pokemon?.length)) attach();
   }
   rawLog = [...(stream.battle?.log || [])];
   const witnessCache = new Map();
@@ -1189,6 +1092,10 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
   const wantVis = battleLines(observed.filter(l => typeof l === 'string').map(l => (l.startsWith('|t:|') ? '|t:|' : l)));
   let trustedLen = 0;
   while (trustedLen < visLines.length && trustedLen < wantVis.length && visLines[trustedLen] === wantVis[trustedLen]) trustedLen++;
+  // A rated public replay and its simulator witness can differ in
+  // pre-turn metadata. Use the same complete comparison as the branch
+  // gate, retaining the witness log's indices for every guarded probe.
+  if (expandedFormat(formatid) && verifiedReplay(wantVis, visLines).match) trustedLen = visLines.length;
   const baseDice = dice.map(d => ({ ...d, purpose: diePurpose(d) }));
   const observedChoices = observedChoicesOf(observed, sets, known);
   const nameToPid = new Map();
@@ -1224,6 +1131,8 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
 }
 
 function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = true) {
+  // A Champions HP boundary cannot certify a refutation over unknown IVs.
+  if (trainingFor(battle.format.id).evs) return null;
   const hpSpecies = mon.species;
   const baseEvs = fullEvs(set.evs);
   const ms = [];
@@ -1469,6 +1378,100 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   let applyForced = null;
   let checkedVis = 0;
   let stoppedAt = -1;
+  const attach = () => {
+    hookedMons = true;
+    const battle = stream.battle;
+    capturedMon = battle.sides[targetSide]?.pokemon?.[targetIdx] || null;
+    for (const [sIdx, side] of battle.sides.entries()) {
+      const origAllies = side.allies;
+      side.allies = function (...a) {
+        aliveCheckDepth++;
+        try { return origAllies.apply(this, a); } finally { aliveCheckDepth--; }
+      };
+      const origFoes = side.foes;
+      side.foes = function (...a) {
+        aliveCheckDepth++;
+        try { return origFoes.apply(this, a); } finally { aliveCheckDepth--; }
+      };
+      const sideUnknown = !known?.[sIdx];
+      for (const [mIdx, p] of side.pokemon.entries()) {
+        const pid = `${side.id}:${mIdx}`;
+        const isTarget = p === capturedMon;
+        lookups.hookMon(p, pid);
+        const origHasItem = p.hasItem;
+        p.hasItem = function (item) {
+          const ids = Array.isArray(item) ? item.map(toID) : (item ? [toID(item)] : []);
+          if (isTarget && !isAbility && effectObj && ourDepth === 0 && ids.includes(effectObj.id)) markActed(battle);
+          return origHasItem.call(this, item);
+        };
+        const origHasAbil = p.hasAbility;
+        p.hasAbility = function (ability) {
+          const ids = Array.isArray(ability) ? ability.map(toID) : (ability ? [toID(ability)] : []);
+          if (isTarget && isAbility && effectObj && ids.includes(effectObj.id)) markActed(battle);
+          return origHasAbil.call(this, ability);
+        };
+        const origGrounded = p.isGrounded;
+        p.isGrounded = function (neg = false) {
+          const withVal = origGrounded.call(this, neg);
+          if (isTarget && effectObj && !isAbility) {
+            const withoutVal = lookups.quietly(() => {
+              const saved = this.item;
+              this.item = '';
+              try { return origGrounded.call(this, neg); } finally { this.item = saved; }
+            });
+            if (withVal !== withoutVal) markActed(battle);
+          }
+          return withVal;
+        };
+        for (const mName of ['addVolatile', 'removeVolatile', 'setStatus', 'cureStatus', 'clearStatus', 'eatItem', 'useItem', 'setItem', 'setAbility']) {
+          const origM = p[mName];
+          if (typeof origM !== 'function') continue;
+          p[mName] = function (...mArgs) {
+            aliveCheckDepth++;
+            try { return origM.apply(this, mArgs); } finally { aliveCheckDepth--; }
+          };
+        }
+        if (sideUnknown) {
+          for (const mName of ['calculateStat', 'getStat']) {
+            const origM = p[mName];
+            p[mName] = function (...mArgs) {
+              if (ourDepth > 0) xReadStat = true;
+              const value = origM.apply(this, mArgs);
+              if (ourDepth === 0) hiddenStatReads.push([battle.log.length, acted, toID(mArgs[0])]);
+              return value;
+            };
+          }
+          for (const hpProp of ['hp', 'maxhp', 'baseMaxhp']) {
+            const desc = Object.getOwnPropertyDescriptor(p, hpProp);
+            if (!desc || !('value' in desc)) continue;
+            let cur = desc.value;
+            Object.defineProperty(p, hpProp, {
+              configurable: true, enumerable: desc.enumerable,
+              get() {
+                if (ourDepth > 0 && aliveCheckDepth === 0) {
+                  xReadHp.add(pid);
+                  if (hpProp !== 'hp') xReadMaxHp.add(pid);
+                }
+                return cur;
+              },
+              set(v) { cur = v; },
+            });
+          }
+          if (!isTarget) {
+            const msDesc = Object.getOwnPropertyDescriptor(p, 'moveSlots');
+            if (msDesc && 'value' in msDesc) {
+              let msCur = msDesc.value;
+              Object.defineProperty(p, 'moveSlots', {
+                configurable: true, enumerable: msDesc.enumerable,
+                get() { if (ourDepth > 0) xReadUnknownMoves = true; return msCur; },
+                set(v) { msCur = v; },
+              });
+            }
+          }
+        }
+      }
+    }
+  };
   // Each move line Showdown stopped editing, with the log's length then; and
   // whether it took a line out, which moves every later index.
   const moveLineFinal = new Map();
@@ -1639,101 +1642,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
             aliveCheckDepth = savedAlive;
           }
         };
+        beforeImmediateLeads(battle, attach);
       }
-      if (!hookedMons && stream.battle?.sides?.every(s => s?.pokemon?.length)) {
-        hookedMons = true;
-        const battle = stream.battle;
-        capturedMon = battle.sides[targetSide]?.pokemon?.[targetIdx] || null;
-        for (const [sIdx, side] of battle.sides.entries()) {
-          const origAllies = side.allies;
-          side.allies = function (...a) {
-            aliveCheckDepth++;
-            try { return origAllies.apply(this, a); } finally { aliveCheckDepth--; }
-          };
-          const origFoes = side.foes;
-          side.foes = function (...a) {
-            aliveCheckDepth++;
-            try { return origFoes.apply(this, a); } finally { aliveCheckDepth--; }
-          };
-          const sideUnknown = !known?.[sIdx];
-          for (const [mIdx, p] of side.pokemon.entries()) {
-            const pid = `${side.id}:${mIdx}`;
-            const isTarget = p === capturedMon;
-            lookups.hookMon(p, pid);
-            const origHasItem = p.hasItem;
-            p.hasItem = function (item) {
-              const ids = Array.isArray(item) ? item.map(toID) : (item ? [toID(item)] : []);
-              if (isTarget && !isAbility && effectObj && ourDepth === 0 && ids.includes(effectObj.id)) markActed(battle);
-              return origHasItem.call(this, item);
-            };
-            const origHasAbil = p.hasAbility;
-            p.hasAbility = function (ability) {
-              const ids = Array.isArray(ability) ? ability.map(toID) : (ability ? [toID(ability)] : []);
-              if (isTarget && isAbility && effectObj && ids.includes(effectObj.id)) markActed(battle);
-              return origHasAbil.call(this, ability);
-            };
-            const origGrounded = p.isGrounded;
-            p.isGrounded = function (neg = false) {
-              const withVal = origGrounded.call(this, neg);
-              if (isTarget && effectObj && !isAbility) {
-                const withoutVal = lookups.quietly(() => {
-                  const saved = this.item;
-                  this.item = '';
-                  try { return origGrounded.call(this, neg); } finally { this.item = saved; }
-                });
-                if (withVal !== withoutVal) markActed(battle);
-              }
-              return withVal;
-            };
-            for (const mName of ['addVolatile', 'removeVolatile', 'setStatus', 'cureStatus', 'clearStatus', 'eatItem', 'useItem', 'setItem', 'setAbility']) {
-              const origM = p[mName];
-              if (typeof origM !== 'function') continue;
-              p[mName] = function (...mArgs) {
-                aliveCheckDepth++;
-                try { return origM.apply(this, mArgs); } finally { aliveCheckDepth--; }
-              };
-            }
-            if (sideUnknown) {
-              for (const mName of ['calculateStat', 'getStat']) {
-                const origM = p[mName];
-                p[mName] = function (...mArgs) {
-                  if (ourDepth > 0) xReadStat = true;
-                  const value = origM.apply(this, mArgs);
-                  if (ourDepth === 0) hiddenStatReads.push([battle.log.length, acted, toID(mArgs[0])]);
-                  return value;
-                };
-              }
-              for (const hpProp of ['hp', 'maxhp', 'baseMaxhp']) {
-                const desc = Object.getOwnPropertyDescriptor(p, hpProp);
-                if (!desc || !('value' in desc)) continue;
-                let cur = desc.value;
-                Object.defineProperty(p, hpProp, {
-                  configurable: true, enumerable: desc.enumerable,
-                  get() {
-                    if (ourDepth > 0 && aliveCheckDepth === 0) {
-                      xReadHp.add(pid);
-                      if (hpProp !== 'hp') xReadMaxHp.add(pid);
-                    }
-                    return cur;
-                  },
-                  set(v) { cur = v; },
-                });
-              }
-              if (!isTarget) {
-                const msDesc = Object.getOwnPropertyDescriptor(p, 'moveSlots');
-                if (msDesc && 'value' in msDesc) {
-                  let msCur = msDesc.value;
-                  Object.defineProperty(p, 'moveSlots', {
-                    configurable: true, enumerable: msDesc.enumerable,
-                    get() { if (ourDepth > 0) xReadUnknownMoves = true; return msCur; },
-                    set(v) { msCur = v; },
-                  });
-                }
-              }
-            }
-          }
-        }
-      }
+      if (!hookedMons && stream.battle?.sides?.every(s => s?.pokemon?.length)) attach();
       // Check for Unavailable choice right after submitting a choice command!
       if (chunks.length > chunksBefore) {
         const battle = stream.battle;
@@ -2135,10 +2046,10 @@ function refuteClosedEquipment({
   }
   const totalRuns = [...runsFor.values()].reduce((a, b) => a + b, 0);
   eventCap = Math.max(eventCap, Math.min(eventCapMax, Math.ceil(runCost * totalRuns * 1.25)));
-  if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+  if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
     process.stderr.write(`[closed 2A] budget ${eventCap} (a run ${runCost}, ${totalRuns} runs, at most ${eventCapMax})\n`);
   }
-  if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+  if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
     process.stderr.write(`[closed 2A] base replay shares ${base.trustedLen} of ${base.visLines.length} lines with the replay\n`);
   }
   const unprobedItems = new Map();
@@ -2151,7 +2062,7 @@ function refuteClosedEquipment({
     s.add(`${itemId}|${abilId}`);
   };
   let refutedCount = 0;
-  const debug = process.env.ENCOREABLE_CLOSED_DEBUG
+  const debug = globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG
     ? (pid, field, val, why) => process.stderr.write(`[closed 2A] ${pid} ${field} ${val || '(none)'}: ${why}\n`) : () => {};
 
   // Whether a contradiction `r0`, read with the candidate `val` (and the
@@ -2556,14 +2467,17 @@ const QUICK_READ = { maxPasses: 1, naturePasses: false };
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
-  const player = closedPlayerView(formatid, channel);
+  const player = expandedFormat(formatid) || closedPlayerView(formatid, channel);
   const usage = player ? closedUsageFor(formatid, options.battleDate, options.usageFormat) : null;
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
   const { itemClause } = formatItems(formatid);
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
 
-  let currentSets = cloneTeamsWithBoxes(options.sets);
+  // With no equipment cut, try validated whole teams before reading any
+  // evidence. A failed trial is never a reason to drop a hidden value.
+  const playback = expandedFormat(formatid) ? await searchReplay(options) : null;
+  let currentSets = cloneTeamsWithBoxes(playback?.sets || options.sets);
   const fielded = [];
   const ruled = new Map();
   for (const [s, team] of currentSets.entries()) {
@@ -2584,6 +2498,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
   const available = closedEquipmentCandidates(formatid, dex, usage, options.sets, options.pin);
   const candidatesFor = (s, i, field, teams = currentSets) => available(s, i, field, teams);
+  if (playback && trainingFor(formatid).evs) {
+    return inferEVs(options, playback, { candidatesFor, fielded, refute: refuteClosedEquipment, itemClause });
+  }
   // An ability a failed rebuild announced only affects the search order.
   const searchAbilities = (s, i) => {
     const allowed = candidatesFor(s, i, 'ability');
@@ -2736,7 +2653,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     !known?.[s] && set.boxes?.item === 'assumed' ? select(set, 'item', candidatesFor(s, i, 'item')) : {}
   )) : currentSets);
   let best;
-  for (;;) {
+  if (playback) {
+    best = absorb(await inferSpreads({
+      ...options, sets: bestSets, playback, hypotheses: false, noRestarts: true, readings: false,
+      finalIfRebuilt: true, hidden: hiddenOf(bestSets), joints: false,
+    }));
+  }
+  while (!playback) {
     bestSets = cloneTeamsWithBoxes(bestSets, (s, i, set) => {
       if (known?.[s] || set.boxes?.ability !== 'assumed') return {};
       const abilities = searchAbilities(s, i);
@@ -2772,7 +2695,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   };
   // Promising changes a step left unbuilt when it stopped early.
   const skipped = [];
-  const climbSteps = 4;
+  const climbSteps = playback ? 0 : 4;
   for (let step = 0; !exhausted && !best.complete && step < climbSteps && Date.now() < deadline; step++) {
     const baseLines = battleLines(best.built.rawLog || []);
     const baseReach = reachOf(best.built.rawLog || [], observed, channel);
@@ -3041,13 +2964,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
   }
 
-  if (!exhausted && !best.complete && !wide && start === 'default' && Date.now() < deadline) {
+  if (!playback && !exhausted && !best.complete && !wide && start === 'default' && Date.now() < deadline) {
     const full = await runHypothesis(bestSets, { noRestarts: false });
     if (furtherReach(full, best)) best = full;
   }
   // The guess the climb ends on without a rebuild is read once more with its
   // final reading, which the climb spared every guess that did not rebuild.
-  if (best.finalSkipped) {
+  if (!playback && best.finalSkipped) {
     best = await runHypothesis(bestSets, { final: true });
   }
 
@@ -3318,7 +3241,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         continue;
       }
 
-      if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+      if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
         process.stderr.write(`[closed 2B] ${pid} items ${items.length} (inert ${inertItems.length}) abilities ${abilities.length} (inert ${inertAbils.length}): ${rawClasses.length} classes, stage events left ${stage2EventDeadline - eventsNow()}\n`);
       }
       if (rawClasses.length <= 1 || !withinStage2()) {
@@ -3362,7 +3285,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const entry = { pid, items, abilities, beforeSp: spreadsLeft(prunedBaseKn.get(pid)), surviving: [], budgetHit: false, events: 0 };
       splitPokemon.push(entry);
       const { surviving } = entry;
-      const dbg2 = (cls, why) => process.env.ENCOREABLE_CLOSED_DEBUG
+      const dbg2 = (cls, why) => globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG
         && process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
       queued.push({ s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes: rawClasses });
     }
@@ -3569,7 +3492,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     refBase.close();
     count('closed stage 2B events', eventsNow() - stage2bStart);
-    if (process.env.ENCOREABLE_CLOSED_DEBUG) {
+    if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
       const { counts } = takeCensus();
       process.stderr.write(`[closed census] ${JSON.stringify(Object.fromEntries(Object.entries(counts).filter(([k]) => !k.endsWith(' events'))))}\n`);
     }
@@ -3735,6 +3658,7 @@ async function inferOnce({
   // already ruled out beside its partner.
   joints = 'final',
   hypotheses = true,
+  playback = null,
   // One inferred Pokémon's fixed Stat Points. Its nature is still read from
   // the set or inferred, just as it would be without the pin.
   pin = null,
@@ -3858,8 +3782,11 @@ async function inferOnce({
   const firstGuesses = from => sets.map((team, s) => team.map((set, i) => {
     if (known[s]) return fullEvs(set.evs);
     const max = exactHp.get(`p${s + 1}:${set.name || set.species}`);
-    const base = dex.species.get(set.species || set.name).baseStats.hp;
-    const hp = max ? max - base - 75 : undefined;
+    let hp;
+    if (max) {
+      const model = new Battle({ formatid });
+      try { hp = hpGuess(model, set, max); } finally { model.destroy(); }
+    }
     const usual = from !== 'plain' ? usualSpreads(usage, dex, set).find(u => hp === undefined || u.evs.hp === hp) : null;
     if (pin?.id === `p${s + 1}:${i}`) {
       return { ...pin.evs, ...(set.nature ? {} : { nature: canonicalNatureName(usual?.nature) }) };
@@ -3870,7 +3797,7 @@ async function inferOnce({
     }
     return usual ? { ...usual.evs } : defaultSpread(dex, set, hp);
   }));
-  let picks = firstGuesses(start);
+  let picks = playback?.picks || firstGuesses(start);
   const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !partyLookahead && !noRestarts
     ? parallel.ahead(restarts()) : null;
 
@@ -4305,7 +4232,7 @@ async function inferOnce({
 
   const knowledge = cloneKnowledge(blank);
   watched = knowledge;
-  let built = null;
+  let built = playback?.built || null;
   // Per Pokemon, the others whose Stat Points moved one of its stats, from the
   // last round's evidence.
   let lent = new Map();
@@ -6042,7 +5969,13 @@ async function inferOnce({
     }
     return best;
   };
-  while (stalled < maxRounds && rounds < 4 * maxRounds && (!rounds || !overBudget())) {
+  if (playback) {
+    Object.assign(work, playback.work);
+    rounds = work.rounds = 1;
+    for (const limit of built.cost.limits) limits.add(limit);
+    if (!built.report.complete) stop = playback.capped ? 'trialTeams' : 'searches';
+  }
+  while (!playback && stalled < maxRounds && rounds < 4 * maxRounds && (!rounds || !overBudget())) {
     rounds++;
     work.rounds++;
     visited.add(signature(picks));
@@ -6787,7 +6720,7 @@ async function inferOnce({
     return res;
   };
 
-  const itemConflict = built.report.complete && (pin || (closedPlayerView(formatid, channel) && sets.some(team => team.some(set => set?.boxes))))
+  const itemConflict = built.report.complete && (pin || ((expandedFormat(formatid) || closedPlayerView(formatid, channel)) && sets.some(team => team.some(set => set?.boxes))))
     && sets.some(team => itemClauseProblems(formatid, team)?.length);
   const plain = await spareDisguises({
     complete: built.report.complete && !itemConflict,
@@ -7065,10 +6998,17 @@ export function inferenceRecord(inf, inferred, certified = null, source = null) 
   }
   return {
     inferred,
+    ...(inf.training ? { training: inf.training } : {}),
     complete: inf.complete,
     rounds: inf.rounds,
     pokemon: inf.pokemon.filter(p => !p.known)
-      .map(({ contains, known, ...rest }) => ({ ...rest, knowledge: packKnowledge(inf.knowledge.get(rest.id)) })),
+      .map(({ contains, known, ...rest }) => {
+        const equipment = inf.equipment?.get(rest.id);
+        return {
+          ...rest, knowledge: inf.training?.evs ? inf.knowledge.get(rest.id) : packKnowledge(inf.knowledge.get(rest.id)),
+          ...(equipment ? { items: equipment.items, abilities: equipment.abilities } : {}),
+        };
+      }),
     events: inf.events,
     checks: inf.checks,
     ...(certified ? { certified } : {}),
@@ -7214,13 +7154,17 @@ export function combineGames(game, others) {
  */
 let inferring = 0;
 export async function inferSpreads(options) {
+  if (expandedFormat(options.formatid) && !options.deferSharedAttacks) {
+    options = { ...options, usage: formatGuesses(options.formatid, options.battleDate)?.spreads || null };
+  }
   const from = meter();
   // The census counts the outermost inference on this thread, the ones it
   // runs inside included.
   if (!inferring++) clearCensus();
   let res;
   try {
-    res = await inferOnce(options);
+    res = expandedFormat(options.formatid) && trainingFor(options.formatid).evs
+      ? await inferClosed(options, {}) : await inferOnce(options);
     if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
       const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
       for (const id of projectTeamConsistency(res.knowledge, res.joints, res.orders)) moved.add(id);
@@ -7255,6 +7199,8 @@ export async function certifyRanges(inf, {
   maxProbes = 600, threads, outside = false, onProgress = () => {},
 }) {
   const baseSets = inf.sets || sets;
+  const pickAt = (kn, stat, value, current) => kn.kind === 'evs'
+    ? moveEV(kn, evValues(kn), current, stat, value)?.spread : spreadAt(kn, stat, value, current);
   // Every range probe uses these same items. Changing Stat Points cannot make
   // an equipment hypothesis eligible or fix a duplicate item.
   const closed = closedPlayerView(formatid, channel) && baseSets.some(team => team.some(set => set?.boxes));
@@ -7269,9 +7215,14 @@ export async function certifyRanges(inf, {
   const witness = async (picks) => {
     const sig = signature(picks);
     if (!tried.has(sig)) {
-      const packedTeams = baseSets.map((team, s) => Teams.pack(team.map((set, i) => startingForme(formatid, {
-        ...set, ...(set.nature ? {} : { nature: picks[s][i]?.nature || 'Serious' }), evs: picks[s][i],
-      }))));
+      const packedTeams = baseSets.map((team, s) => {
+        const candidate = team.map((set, i) => startingForme(formatid, {
+          ...set, ...(set.nature ? {} : { nature: picks[s][i]?.nature || 'Serious' }), evs: fullEvs(picks[s][i]),
+        }));
+        const legal = expandedFormat(formatid) ? checkedTeam(formatid, candidate, `p${s + 1}`, { trial: true }) : candidate;
+        return legal && Teams.pack(legal);
+      });
+      if (packedTeams.some(team => !team)) return false;
       const built = await reconstruct({
         formatid, packedTeams, playerNames, observed, channel, forced: inf.built.forced, seed, sampleSeed, maxProbes, maxBacktracks: 2, threads,
       });
@@ -7291,7 +7242,7 @@ export async function certifyRanges(inf, {
       let all = true;
       for (const p of certifiable) {
         const [s, i] = placeOf(p);
-        const pick = p.stats[stat] && spreadAt(inf.knowledge.get(p.id), stat, p.stats[stat][end], inf.picks[s][i]);
+        const pick = p.stats[stat] && pickAt(inf.knowledge.get(p.id), stat, p.stats[stat][end], inf.picks[s][i]);
         if (!pick) { all = false; break; }
         picks[s][i] = pick;
       }
@@ -7310,7 +7261,7 @@ export async function certifyRanges(inf, {
       out[p.id][stat] = {};
       for (const [end, value] of [['min', range.min], ['max', range.max]]) {
         if (joint.get(`${stat}|${end}`)) { out[p.id][stat][end] = true; continue; }
-        const pick = spreadAt(kn, stat, value, inf.picks[s][i]);
+        const pick = pickAt(kn, stat, value, inf.picks[s][i]);
         if (!pick) { out[p.id][stat][end] = false; continue; }
         const picks = inf.picks.map(team => team.map(e => ({ ...e })));
         picks[s][i] = pick;
@@ -7320,11 +7271,11 @@ export async function certifyRanges(inf, {
       if (!outside) continue;
       out[p.id][stat].outside = [];
       for (const value of [range.min - 1, range.max + 1]) {
-        if (value < 0 || value >= SPAN) continue;
+        if (value < 0 || value > (inf.training?.cap ?? SPAN - 1)) continue;
         // The inference's own spread with this stat moved out, the others
         // lowered, largest first, where that breaks the budget.
         const pick = { ...inf.picks[s][i], [stat]: value };
-        let over = STAT_IDS.reduce((t, x) => t + pick[x], 0) - BUDGET;
+        let over = STAT_IDS.reduce((t, x) => t + pick[x], 0) - (inf.training?.budget ?? BUDGET);
         for (const x of [...STAT_IDS].filter(y => y !== stat).sort((a, b) => pick[b] - pick[a])) {
           if (over <= 0) break;
           const cut = Math.min(over, pick[x]);

@@ -17,15 +17,17 @@ import { simRequire, SIM_ENTRY, RNG_COMMAND } from './cjs.js';
 import fs from './node/fs.js';
 import { truncateAtTurn, inputLogLines } from '../../scripts/lib/truncate.mjs';
 import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
-import { reconstruct, unpackTeams } from '../../scripts/lib/reconstruct.mjs';
+import { reconstruct, suppliedHpProblems, unpackTeams, verifiedReplay } from '../../scripts/lib/reconstruct.mjs';
 import { combineGames, inferSpreads, inferenceRecord, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
 import {
-  BUDGET, SPAN, STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
+  STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
   spreadAt, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
+import { trainingFor } from '../../scripts/lib/replay-teams.mjs';
+import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, intersectEVs, moveEV } from '../../scripts/lib/inference/evs.mjs';
 import {
-  alignSpeciesToSheet, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
-  teamsForSides, withLogIdentity,
+  alignedTeam, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
+  playerOptionsFromInputLog, teamEvidence, teamsForSides, withLogIdentity,
 } from '../../scripts/lib/replay-source.mjs';
 
 const { BattleStream, Dex, Teams, TeamValidator, extractChannelMessages } = simRequire(SIM_ENTRY);
@@ -221,6 +223,7 @@ export async function open(inputLog) {
 /** Cuts a recorded input log at the start of `turn`, reseeds the rest, and opens it. */
 export async function branch(inputLog, turn, { seed = true } = {}) {
   const cut = await truncateAtTurn(inputLog, Number(turn), { reseed: seed });
+  if (cut.turn !== Number(turn)) throw new Error(`the recording does not reach turn ${turn}`);
   if (cut.ended) throw new Error(`the battle ended before turn ${turn} (it lasted ${cut.turn} turns)`);
   if (!cut.awaitingChoice) throw new Error(`turn ${turn} does not start with both sides choosing a move`);
   if (cut.errors.length) throw new Error(`the recording does not replay cleanly: ${cut.errors[0]}`);
@@ -340,10 +343,10 @@ async function resimulateViews(inputLog) {
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   for (const line of inputLogLines(inputLog)) await stream.write(line);
   const battle = stream.battle;
-  const channels = extractChannelMessages([...battle.log].join('\n'), [-1, 1, 2]);
+  const channels = extractChannelMessages([...battle.log].join('\n'), [-1, 0, 1, 2]);
   stream.destroy?.();
   await Promise.race([drain, Promise.resolve()]);
-  return { omniscient: channels[-1], p1: channels[1], p2: channels[2], turns: battle.turn };
+  return { channels, omniscient: channels[-1], p1: channels[1], p2: channels[2], turns: battle.turn };
 }
 
 const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -372,7 +375,7 @@ function packTeam(team) {
  * @param teams   `[p1, p2]`, each `{ packed }`, `{ text }` or null - a team may sit on either side
  * @param infer   null, 'p1', 'p2' or 'both': whose Stat Points are worked out from the replay
  */
-export async function reconstructReplay({ source: input, teams = [null, null], infer = null, sampleSeed = 1, maxProbes = 4000, threads } = {}) {
+export async function reconstructReplay({ source: input, teams = [null, null], explicitSides = false, infer = null, sampleSeed = 1, maxProbes = 4000, threads } = {}) {
   const name = String(input.name || 'replay').replace(/[\\/]/g, '_').replace(/(\.html)?$/i, '.html');
   const file = `/sources/${name}`;
   fs.writeFileSync(file, input.html ?? replayPage(input.log));
@@ -383,12 +386,13 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
     const exactSides = new Set([...maxHpFromLog(observed).keys()].map(key => key.slice(0, 2)));
     const channel = !exactSides.size ? 0 : exactSides.size === 1 && exactSides.has('p2') ? 2 : 1;
 
-    let packedTeams = teamsForSides(observed, teams.map(packTeam))
-      .map((packed, i) => (packed ? alignSpeciesToSheet(packed, source.sheets?.[i]) : null));
     const supplied = i => !inferred.includes(`p${i + 1}`);
+    const suppliedTeams = teams.map(packTeam);
+    let packedTeams = (explicitSides ? suppliedTeams : teamsForSides(observed, suppliedTeams))
+      .map((packed, i) => alignedTeam(source, packed, i, supplied(i)));
     for (const i of [0, 1]) {
       if (supplied(i) && !packedTeams[i]) {
-        throw new Error(`no team for p${i + 1} (${source.players[i]}) - supply its team, or infer its Stat Points`);
+        throw new Error(`No team for p${i + 1} (${source.players[i]}). Supply its team or infer its sets.`);
       }
     }
 
@@ -399,17 +403,8 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
       for (const p of found) problems.push(`p${i + 1} ${p}`);
     }
     const statedMax = maxHpFromLog(observed);
-    if (statedMax.size) {
-      const dex = Dex.forFormat(source.formatid);
-      for (const [i, packed] of packedTeams.entries()) {
-        if (!supplied(i) || !packed) continue;
-        for (const set of Teams.unpack(packed)) {
-          const key = `p${i + 1} ${set.name || set.species}`;
-          if (!statedMax.has(key)) continue;
-          const mine = dex.species.get(set.species || set.name).baseStats.hp + (set.evs?.hp || 0) + 75;
-          if (mine !== statedMax.get(key)) problems.push(`p${i + 1} ${set.species || set.name}: log says max HP ${statedMax.get(key)}, the team gives ${mine}`);
-        }
-      }
+    for (const [i, packed] of packedTeams.entries()) {
+      if (supplied(i) && packed) problems.push(...suppliedHpProblems(source.formatid, packed, `p${i + 1}`, statedMax));
     }
     if (problems.length) throw new Error(`the team does not match the replay:\n${problems.join('\n')}`);
 
@@ -431,9 +426,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
       };
       inference = await inferSpreads({ ...inferenceSource, maxProbes, threads, deadline: started + INFER_MS });
       built = inference.built;
-      packedTeams = (inference.sets || sets).map((team, s) => Teams.pack(team.map((set, i) => ({
-        ...set, ...(set.nature ? {} : { nature: inference.picks[s][i]?.nature || 'Serious' }), evs: inference.picks[s][i],
-      }))));
+      packedTeams = playerOptionsFromInputLog(built.inputLog).map(p => p.team);
     } else {
       built = await reconstruct({
         formatid: source.formatid, packedTeams, playerNames: source.players, observed, channel,
@@ -445,25 +438,17 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
     const replayed = await resimulateViews(built.inputLog);
     const selfConsistent = battleLines(replayed.omniscient).join('\n') === battleLines(built.log).join('\n');
     const r = built.report;
-    const complete = inference?.complete ?? r.complete;
+    const proof = verifiedReplay(observed, replayed.channels[channel]);
+    const complete = (inference?.complete ?? r.complete) && proof.match && selfConsistent;
+    if (!selfConsistent) throw new Error('The reconstructed choices did not replay consistently.');
+    if (inference) inference.complete = complete;
     const [p1team, p2team] = unpackTeams(packedTeams);
-    const teamEvidence = packedTeams.map((packed, i) => {
-      if (supplied(i)) return Teams.unpack(packed);
-      if (source.sheets?.[i]) return setsFromSheet(source.sheets[i]);
-      const read = setsFromLog(observed, `p${i + 1}`, source.formatid, { channel });
-      return read.sets.map((set, j) => ({
-        ...set, nature: null,
-        moves: set.moves.filter(m => !read.boxes[j].assumedMoves?.includes(m)),
-        item: read.boxes[j].item === 'assumed' ? null : set.item,
-        ability: read.boxes[j].ability === 'assumed' ? null : set.ability,
-      }));
-    });
     return {
       ok: complete && selfConsistent,
       selfConsistent,
       seconds,
       report: {
-        complete, turns: r.turns, verifiedThroughTurn: r.verifiedThroughTurn, winner: r.winner,
+        complete, turns: r.turns, verifiedThroughTurn: r.verifiedThroughTurn, verifiedOpening: proof.opening, winner: r.winner,
         forcedDraws: r.forcedDraws, drawsSeen: r.drawsSeen, variantsUsed: r.variantsUsed, backtracks: r.backtracks,
         notes: r.notes, diffs: r.diffs.slice(0, 3),
       },
@@ -472,7 +457,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         reconstructed: true,
         reconstructedFrom: input.name || name,
         rung: 's4',
-        verifiedThroughTurn: r.verifiedThroughTurn,
+        verifiedThroughTurn: r.verifiedThroughTurn, verifiedOpening: proof.opening,
         complete,
         sampleSeed,
         winner: r.winner,
@@ -484,7 +469,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], i
         p1team,
         p2team,
         inference: inference ? inferenceRecord(inference, inferred, null, inferenceSource) : undefined,
-        teamEvidence,
+        teamEvidence: teamEvidence(source, packedTeams, [supplied(0), supplied(1)], channel),
         inputLog: built.inputLog,
         log: built.log,
         format: source.formatid,
@@ -536,6 +521,7 @@ const reachFrom = (kn, values, spread) => Object.fromEntries(STAT_IDS.map(s => [
  */
 export function spreadPanel(key, inference) {
   const battle = session(key).battle;
+  const training = trainingFor(battle.format.id);
   const handle = ++nextPanel;
   const byId = new Map((inference?.pokemon || []).map(p => [p.id, p]));
   const inferredSides = new Set(inference?.inferred || []);
@@ -548,13 +534,25 @@ export function spreadPanel(key, inference) {
       const mega = battle.dex.items.get(set.item).megaStone?.[species.baseSpecies];
       const stats = {};
       for (const forme of [species, mega && battle.dex.species.get(mega)].filter(f => f?.exists)) {
-        stats[forme.name] = Object.fromEntries(STAT_IDS.map(stat => [stat, Array.from({ length: 33 }, (_, sp) => battle.statModify(
-          forme.baseStats, { ...set, evs: { ...set.evs, [stat]: sp } }, stat))]));
+        stats[forme.name] = Object.fromEntries(STAT_IDS.map(stat => [stat, Array.from({ length: training.cap + 1 }, (_, sp) =>
+          (stat === 'hp' && forme.maxHP) || battle.statModify(forme.baseStats, { ...set, evs: { ...set.evs, [stat]: sp } }, stat))]));
       }
       const used = Object.fromEntries(STAT_IDS.map(x => [x, Number(set.evs?.[x]) || 0]));
       const entry = { id, side: `p${s + 1}`, name: set.name || species.name, species: species.name, nature: nature.name, stats, used };
       const p = byId.get(id);
-      if (p?.knowledge) {
+      if (training.evs) Object.assign(entry, { training, usedIVs: set.ivs });
+      if (p?.knowledge?.kind === 'evs') {
+        const kn = p.knowledge;
+        const values = evValues(kn);
+        panels.set(`${handle}|${id}`, { kn, values });
+        const usedFits = acceptsEVs(kn, used, nature.name, set.ivs);
+        // The six marginal minima need not share a nature.
+        const spread = usedFits ? used : moveEV(kn, values, used, 'hp', values.hp[0])?.spread || used;
+        Object.assign(entry, {
+          inferred: true, spreads: p.spreads, ranges: p.stats, ivRanges: p.ivs, values,
+          spread, reach: evReach(kn, values, spread), usedFits,
+        });
+      } else if (p?.knowledge) {
         const kn = unpackKnowledge(p.knowledge);
         const values = valuesList(kn);
         panels.set(`${handle}|${id}`, { kn, values });
@@ -584,6 +582,7 @@ export function spreadPanel(key, inference) {
 export function spreadMove(handle, id, stat, value, current) {
   const panel = panels.get(`${handle}|${id}`);
   if (!panel) throw new Error(`no Stat Point panel for ${id}`);
+  if (panel.kn.kind === 'evs') return moveEV(panel.kn, panel.values, current, stat, Number(value));
   const wanted = { ...current, [stat]: Number(value) };
   const found = containsSpread(panel.kn, wanted) ? wanted : spreadAt(panel.kn, stat, Number(value), current);
   if (!found) return null;
@@ -595,7 +594,8 @@ export function spreadMove(handle, id, stat, value, current) {
 export function spreadReach(handle, id, spread) {
   const panel = panels.get(`${handle}|${id}`);
   if (!panel) throw new Error(`no Stat Point panel for ${id}`);
-  return { spread, reach: reachFrom(panel.kn, panel.values, spread) };
+  const reach = panel.kn.kind === 'evs' ? evReach : reachFrom;
+  return { spread, reach: reach(panel.kn, panel.values, spread) };
 }
 
 export function spreadPanelClose(handle) {
@@ -609,7 +609,7 @@ const STAT_LABELS = ['HP', 'Atk', 'Def', 'SpA', 'SpD', 'Spe'];
 
 /** Ordinary Showdown exports, with all six Stat Points explicit. */
 function teamText(team) {
-  return team.map(set => Teams.exportSet({ ...set, nature: set.nature || 'Serious' })
+  return team.map(set => Teams.exportSet({ ...set, nature: set.nature || 'Serious', dynamaxLevel: undefined })
     .replace(/^EVs:.*\n/gm, '')
     .replace(/^[A-Za-z]+ Nature/m, `EVs: ${STAT_IDS.map((s, i) => `${set.evs?.[s] || 0} ${STAT_LABELS[i]}`).join(' / ')}\n$&`))
     .join('\n').trim();
@@ -620,45 +620,80 @@ function teamText(team) {
  * Old inferred recordings did not keep which non-stat fields were assumed;
  * those fields are unknown here, rather than presenting a stand-in as a fact.
  */
-function evidenceText(teams, inference, read = null) {
+function evidenceText(teams, inference, read, training) {
   const named = (table, value) => value ? Dex[table].get(value).name || value : value;
   return teams.map((team, side) => team.map((set, i) => {
     const p = inference?.pokemon?.find(p => p.id === `p${side + 1}:${i}`);
     const inferred = inference?.inferred?.includes(`p${side + 1}`);
     const known = read?.[side]?.[i];
-    const ranges = p?.knowledge ? rangesOfValues(valuesOfKnowledge(unpackKnowledge(p.knowledge)).values) : null;
-    const name = set.name && set.name !== set.species ? `${set.name} (${set.species})` : set.species;
-    const stat = (s) => {
-      const r = ranges?.[s];
-      return r ? r.min === r.max ? `${r.min}` : `${r.min}-${r.max}` : inferred ? '?' : `${set.evs?.[s] || 0}`;
+    if (known?.species === null || p?.species === null) {
+      return `${set.name || 'Unseen ' + (i + 1)} · Unknown species\nNever sent out. The entire set is unknown.`;
+    }
+    const ranges = p?.knowledge?.kind === 'evs' ? p.stats
+      : p?.knowledge ? rangesOfValues(valuesOfKnowledge(unpackKnowledge(p.knowledge)).values) : null;
+    const name = known?.maskedForm || (set.name && set.name !== set.species ? `${set.name} (${set.species})` : set.species);
+    const stat = (s, iv = false) => {
+      const r = (iv ? p?.ivs : ranges)?.[s];
+      return r ? r.min === r.max ? `${r.min}` : `${r.min}-${r.max}` : inferred ? '?' : String(iv ? set.ivs?.[s] ?? 31 : set.evs?.[s] || 0);
+    };
+    const trainingLine = (iv = false) => {
+      const cap = iv ? training.ivCap : training.cap;
+      const row = iv ? p?.ivs : ranges;
+      if (training.evs && inferred && STAT_IDS.every(s => row?.[s]?.count === cap + 1)) {
+        return `0–${cap} per stat${iv ? '' : ' (up to ' + training.budget + ' total)'}`;
+      }
+      return STAT_IDS.map((s, i) => `${stat(s, iv)} ${STAT_LABELS[i]}`).join(' / ');
     };
     const item = known ? known.item : inferred ? null : set.item;
     const ability = known ? known.ability : inferred ? null : set.ability;
     const nature = known ? known.nature : inferred ? null : set.nature;
+    const natures = training.evs && p?.natures?.length < Dex.natures.all().length ? p.natures : null;
+    const possible = natures?.length > 6 ? `${natures.length} candidates` : natures?.join(' / ');
+    const natureLine = nature ? `${named('natures', nature)} Nature`
+      : natures?.length === 1 ? `${natures[0]} Nature (inferred)`
+      : possible ? `Unknown Nature (${possible})` : 'Unknown Nature';
     const moves = known ? known.moves : inferred ? [] : set.moves;
+    const initial = STAT_IDS.flatMap((s, i) => {
+      const r = p?.initialStats?.[s];
+      if (!r) return [];
+      const total = r.count < r.max - r.min + 1 ? ` (${r.count} values)` : '';
+      return [`${STAT_LABELS[i]} ${r.min === r.max ? r.min : r.min + '–' + r.max}${total}`];
+    });
+    const show = (table, field, choices) => {
+      if (field != null) return named(table, field) || 'None';
+      if (!choices?.length) return 'Unknown';
+      const options = choices.length > 6 ? `${choices.length} candidates`
+        : choices.map(v => named(table, v) || 'None').join(' / ');
+      return choices.length === 1 ? `${options} (inferred)` : `Unknown (${options})`;
+    };
     return [
-      `${name} @ ${item === null || item === undefined ? 'Unknown' : named('items', item) || 'None'}`,
-      `Ability: ${named('abilities', ability) || 'Unknown'}`, ...(set.shiny ? ['Shiny: Yes'] : []),
-      `Stat Points: ${STAT_IDS.map((s, i) => `${stat(s)} ${STAT_LABELS[i]}`).join(' / ')}`,
-      `${named('natures', nature) || 'Unknown'} Nature`, ...Array.from({ length: 4 }, (_, j) => `- ${named('moves', moves?.[j]) || 'Unknown'}`),
+      `${name} @ ${show('items', item, p?.items)}`,
+      `Ability: ${show('abilities', ability, p?.abilities)}`, ...(set.shiny ? ['Shiny: Yes'] : []),
+      ...(training.tera ? [`Tera Type: ${show('types', inferred ? known?.teraType : set.teraType, p?.teraTypes)}`] : []),
+      `${training.evs ? 'EVs' : 'Stat Points'}: ${trainingLine()}`,
+      ...(training.evs ? [`IVs: ${trainingLine(true)}`] : []),
+      ...(initial.length ? [`Initial stats narrowed to ${initial.join(' / ')}`] : []),
+      natureLine, ...Array.from({ length: 4 }, (_, j) => `- ${named('moves', moves?.[j]) || 'Unknown'}`),
     ].join('\n');
   }).join('\n\n'));
 }
 
 export function teamEditor(key, inference = null, evidence = null, read = null) {
   const s = session(key);
+  const training = trainingFor(s.battle.format.id);
   // side.team retains the full six, including the two left at team preview.
   const teams = s.battle.sides.map(side => side.team);
   return {
     turn: s.battle.turn, players: s.battle.sides.map(side => side.name), formatid: s.battle.format.id,
     token: s.battle.inputLog.join('\n'), teams: teams.map(teamText),
     ...(inference?.source ? { sets: teams.map(team => team.map(set => teamText([set]))) } : {}),
-    evidence: evidence || evidenceText(teams, inference, read),
+    training, hiddenRoster: inference?.pokemon.some(p => p.species === null),
+    evidence: evidence || evidenceText(teams, inference, read, training),
   };
 }
 
 /** Reject range syntax before Teams.import can silently truncate it with parseInt. */
-function parseEditedTeam(text, original, side) {
+function parseEditedTeam(text, original, side, replaceable = []) {
   // Teams.import splits a stat on one literal space and expects ': '. Give it
   // exactly that syntax after accepting user whitespace, never a lossy variant.
   const normalized = String(text).replace(/\r/g, '').split('\n').map(raw => {
@@ -674,7 +709,7 @@ function parseEditedTeam(text, original, side) {
         if (stats.some(s => !/^\d+\s+(HP|Atk|Def|SpA|SpD|Spe)$/i.test(s.trim()))) {
           throw new Error(`${side}: choose exact stat values in Sets to test. Ranges belong in Replay evidence.`);
         }
-      } else if (!/^(Ability: .+|Level: \d+|Shiny: Yes|Happiness: \d+|Pokeball: .+|Tera Type: .+|[A-Za-z]+ Nature|- .+)$/.test(line)) {
+      } else if (!/^((Ability|Pokeball|Hidden Power|Tera Type): .+|Level: \d+|Shiny: Yes|Happiness: \d+|[A-Za-z]+ Nature|- .+)$/.test(line)) {
         throw new Error(`${side}: unrecognised team line: ${line}`);
       }
       if (/^(Ability: Unknown|Unknown Nature|- Unknown)$/i.test(line)) {
@@ -687,14 +722,15 @@ function parseEditedTeam(text, original, side) {
   }
   const team = Teams.import(normalized);
   if (!team || team.length !== original.length || team.some((set, i) =>
-    set.species !== original[i].species || (set.name || set.species) !== (original[i].name || original[i].species))) {
+    !replaceable.includes(`${side}:${i}`) && (set.species !== original[i].species ||
+      (set.name || set.species) !== (original[i].name || original[i].species)))) {
     throw new Error(`${side}: keep the same Pokémon, nicknames and team order; edit their sets.`);
   }
   return team;
 }
 
-function editedTeam(text, original, formatid, side) {
-  const team = parseEditedTeam(text, original, side);
+function editedTeam(text, original, formatid, side, replaceable) {
+  const team = parseEditedTeam(text, original, side, replaceable);
   const problems = new TeamValidator(formatid).validateTeam(team);
   if (problems?.length) throw new Error(`${side}: ${problems.join('\n')}`);
   return Teams.pack(team);
@@ -709,23 +745,29 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
   const i = Number(id.split(':')[1]);
   const original = source.sets[s][i];
   const { formatid } = source;
+  const training = trainingFor(formatid);
   const contradicted = message => ({ status: 'contradicted', message });
   let sets = source.sets;
   let nature = null;
+  let ivs = null;
   if (text !== undefined) {
-    const [set] = parseEditedTeam(text, [original], side);
+    const [set] = parseEditedTeam(text, [original], side, original.boxes?.species === 'assumed' ? [`${side}:0`] : []);
     const problems = new TeamValidator(formatid).validateSet(set, {});
     if (problems?.length) throw new Error(problems.join('\n'));
     evs = fullEvs(set.evs);
-    nature = canonicalNatureName(set.nature);
+    nature = training.evs ? set.nature : canonicalNatureName(set.nature);
+    ivs = set.ivs;
     const boxes = original.boxes;
     const certainMoves = original.moves.filter(m => ![...(boxes?.standIns || []), ...(boxes?.assumedMoves || [])].some(x => Dex.toID(x) === Dex.toID(m)));
-    const moves = new Set(set.moves.map(Dex.toID));
+    const dex = Dex.forFormat(formatid);
+    const moveId = m => dex.moves.get(m).id || Dex.toID(m);
+    const moves = new Set(set.moves.map(moveId));
     const differs = stat => Dex.toID(set[stat]) !== Dex.toID(original[stat]);
     if (((!boxes || boxes.item === 'read') && differs('item')) ||
       ((!boxes || boxes.ability !== 'assumed') && differs('ability')) ||
+      (boxes?.teraType === 'read' && differs('teraType')) ||
       (original.nature && nature !== canonicalNatureName(original.nature)) ||
-      certainMoves.some(m => !moves.has(Dex.toID(m))) || (!boxes && moves.size !== certainMoves.length)) {
+      certainMoves.some(m => !moves.has(moveId(m))) || (!boxes && moves.size !== certainMoves.length)) {
       return contradicted('The set conflicts with the original team evidence.');
     }
     const fixed = sets[s].filter((other, j) => i !== j && other.boxes?.item !== 'assumed');
@@ -733,14 +775,19 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
     if (itemProblems?.length) return contradicted(itemProblems.join(' '));
     sets = sets.map((team, t) => t === s ? team.map((other, j) => j === i ? set : other) : team);
   }
-  if (!legalSpread(evs)) throw new Error(`Choose whole numbers from 0 to ${SPAN - 1} with at most ${BUDGET} Stat Points total.`);
-  if (inference.complete && !containsSpread(unpackKnowledge(entry.knowledge), evs, nature)) {
+  if (training.evs ? !acceptsEVs(evKnowledge(training), evs, nature, ivs) : !legalSpread(evs)) {
+    throw new Error(`Choose whole numbers from 0 to ${training.cap} with at most ${training.budget} ${training.evs ? 'EVs' : 'Stat Points'} total.`);
+  }
+  if (inference.complete && !(training.evs ? acceptsEVs(entry.knowledge, evs, nature, ivs)
+    : containsSpread(unpackKnowledge(entry.knowledge), evs, nature))) {
     return contradicted('This spread is outside the original analysis’s kept possibilities.');
   }
 
   const started = Date.now();
+  const pin = { id, evs };
+  if (training.evs && text === undefined) pin.seeds = evSeeds(entry.knowledge, evs, entry.used.nature, entry.usedIVs);
   const result = await inferSpreads({
-    ...source, sets, pin: { id, evs }, threads, maxProbes, deadline: started + INFER_MS,
+    ...source, sets, pin, threads, maxProbes, deadline: started + INFER_MS,
   });
   if (!result.complete) {
     if (result.stop === 'impossible' && result.pokemon.some(p => !p.spreads)) {
@@ -753,6 +800,11 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
   const pokemon = result.pokemon.filter(p => p.id !== id).map(p => {
     const kn = result.knowledge.get(p.id);
     const original = originals.get(p.id)?.knowledge;
+    if (training.evs) {
+      if (original && inference.complete) intersectEVs(kn, original);
+      return { id: p.id, ranges: kn.known ? Object.fromEntries(STAT_IDS.map(stat =>
+        [stat, { min: p.used[stat], max: p.used[stat] }])) : evSummary(kn).stats, knowledge: kn };
+    }
     if (original && inference.complete) {
       const base = unpackKnowledge(original);
       intersectKnowledge(kn, maskKeys(base.keys), base.dom, base.ties, base.natures);
@@ -773,7 +825,7 @@ const historyLines = log => battleLines(log).filter(l => !l.startsWith('|showtea
  * First try its recorded dice. If they no longer fit, ask the existing rebuild
  * to settle dice against the public history. An incomplete search proves nothing.
  */
-export async function editTeams(key, texts, token, { threads = 2, maxProbes = 4000 } = {}) {
+export async function editTeams(key, texts, token, { threads = 2, maxProbes = 4000, replaceable = [] } = {}) {
   const s = session(key);
   const battle = s.battle;
   const unchanged = () => !battle.ended && battle.inputLog.join('\n') === token;
@@ -783,7 +835,8 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
   }
   if (!Array.isArray(texts) || texts.length !== 2) throw new Error('Both teams are required.');
   const original = battle.sides.map(side => side.team);
-  const packedTeams = texts.map((text, i) => editedTeam(text, original[i], battle.format.id, `p${i + 1}`));
+  const flexible = battle.ruleTable.has('teampreview') ? [] : replaceable;
+  const packedTeams = texts.map((text, i) => editedTeam(text, original[i], battle.format.id, `p${i + 1}`, flexible));
   const changed = packedTeams.some((packed, i) => teamText(Teams.unpack(packed)) !== teamText(original[i]));
   const edited = inputLogLines(token).map(line => {
     const m = /^>player (p[12]) (\{.*\})$/.exec(line);
@@ -792,8 +845,9 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
     if (options.team !== undefined) options.team = packedTeams[Number(m[1][1]) - 1];
     return `>player ${m[1]} ${JSON.stringify(options)}`;
   }).join('\n');
-  const observed = extractChannelMessages(s.log.join('\n'), [0])[0];
-  const target = historyLines(observed);
+  // Reseeding the branch prints a room message after the last |turn|.
+  // Planning it as another turn would require an unplayed choice.
+  const target = historyLines(extractChannelMessages(s.log.join('\n'), [0])[0]);
   const probe = new Session();
   let matches = false;
   try {
@@ -808,7 +862,7 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
     if (battle.turn < 2) return { ok: false, message: 'The edited teams did not reproduce team preview and the opening position. The original branch is unchanged.' };
     const built = await reconstruct({
       formatid: battle.format.id, packedTeams, playerNames: battle.sides.map(side => side.name),
-      observed, channel: 0, threads, maxProbes,
+      observed: target, channel: 0, threads, maxProbes,
     });
     if (!built.report.complete) return {
       ok: false, message: `Could not verify the edited teams through turn ${battle.turn - 1} (search stopped: ${built.report.stop}). ` +

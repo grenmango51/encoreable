@@ -1303,12 +1303,12 @@ export function summarise(kn) {
 // ------------------------------------------------------------ the next guess
 
 /** A first guess: bulk and the stat the nature boosts, the way most sets are built. */
-export function defaultSpread(dex, set, hp) {
+export function defaultSpread(dex, set, hp, cap = SPAN - 1, budget = BUDGET) {
   const nature = dex.natures.get(set.nature || 'Serious');
   const base = dex.species.get(set.species || set.name).baseStats;
-  const evs = { hp: Math.max(0, Math.min(32, hp ?? 32)), atk: 0, def: 0, spa: 0, spd: 0, spe: 0 };
-  let room = BUDGET - evs.hp;
-  const put = (stat) => { const add = Math.max(0, Math.min(32 - evs[stat], room)); evs[stat] += add; room -= add; };
+  const evs = { hp: Math.max(0, Math.min(cap, hp ?? cap)), atk: 0, def: 0, spa: 0, spd: 0, spe: 0 };
+  let room = budget - evs.hp;
+  const put = (stat) => { const add = Math.max(0, Math.min(cap - evs[stat], room)); evs[stat] += add; room -= add; };
   put(nature.plus || (base.atk >= base.spa ? 'atk' : 'spa'));
   for (const stat of ['spe', 'def', 'spd', 'atk', 'spa']) if (stat !== nature.minus) put(stat);
   return evs;

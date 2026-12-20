@@ -18,6 +18,21 @@
 import fs from 'fs';
 import path from 'path';
 
+/** Rebuilding one replay with a different team must leave the first branch intact. */
+export function writeReconstruction(file, text) {
+  const suffix = /\.log\.json$/i.test(file) ? '.log.json' : path.extname(file);
+  const base = file.slice(0, file.length - suffix.length);
+  for (let i = 1; ; i++) {
+    const target = i === 1 ? file : `${base}-${i}${suffix}`;
+    try {
+      fs.writeFileSync(target, text, { flag: 'wx' });
+      return target;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
+}
+
 /** Every `.log.json` under `dir`, recursively. Missing directories yield none. */
 function walk(dir, out = []) {
   let entries;
@@ -129,9 +144,10 @@ export function reconstructedBanner(file) {
   if (!data.reconstructed) return null;
   const through = data.complete
     ? 'every turn matches the replay'
-    : `matches the replay through turn ${data.verifiedThroughTurn}`;
+    : data.verifiedOpening ? `matches up to the start of turn ${data.verifiedOpening}`
+      : data.verifiedOpening === 0 ? 'no verified turn opening' : `matches the replay through turn ${data.verifiedThroughTurn}`;
   const guessed = data.inference?.inferred?.length
-    ? ` Stat Points of ${data.inference.inferred.join(' and ')} are one spread the replay allows, not the real ones.`
+    ? ` Sets for ${data.inference.inferred.join(' and ')} are guesses used to reproduce the verified turns.`
     : '';
   return `RECONSTRUCTED from ${data.reconstructedFrom || 'a replay'} - ${through}, ` +
     `opponent HP sampled within the percentage shown (sample ${data.sampleSeed}).${guessed}`;
@@ -143,8 +159,12 @@ export function posix(root, file) {
 }
 
 /** Read the inputLog out of a `.log.json`, normalised to a single string. */
-export function readInputLog(file) {
+export function readInputLog(file, turn = null) {
   const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const reach = data.verifiedOpening ?? (data.complete === false ? data.verifiedThroughTurn : data.turns);
+  if (data.reconstructed && turn !== null && turn > reach) throw new Error(reach
+    ? `The last verified opening is turn ${reach}. Choose that turn or earlier.`
+    : 'This replay has no verified turn opening.');
   const raw = Array.isArray(data.inputLog) ? data.inputLog.join('\n') : String(data.inputLog || '');
   if (!raw.trim()) throw new Error(`${file} contains no inputLog`);
   return raw;

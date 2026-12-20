@@ -3853,7 +3853,22 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
+/** EV formats use the same verified stream, hidden-equipment alternatives
+ * and order reader. They project the simulator's distinct stored stats to
+ * EV/IV pairs instead of allocating a joint Stat Point table. */
+export async function trainingEvidence({ inputLog, observed, channel, knowledge, hidden, readTraining }) {
+  const lines = inputLog.filter(l => l.startsWith('>'));
+  const pre = await replayRaw(lines);
+  const view = channelView(pre, channel);
+  const prefix = verifiedPrefix(view, observed, Infinity, false);
+  if (!prefix.verifiedAll) return null;
+  return evidencePassFull({
+    lines, pre, view, prefix, observed, channel, knowledge, cache: new Map(), simCache: new Map(),
+    record: true, exact: false, beforeTurn: Infinity, hidden, readTraining,
+  });
+}
+
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, disguiseCandidates, readTraining }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -3884,7 +3899,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
         };
         ctx = attachInference(stream.battle, {
           view, prefix, channel, knowledge, cache: closedCache(cache), simCache: closedCache(simCache),
-          record, exact, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, disguiseCandidates,
+          record, exact, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, disguiseCandidates, readTraining,
         });
       }
       await stream.write(line);
@@ -4162,7 +4177,7 @@ function watchProp(p, prop, onGet) {
   return () => Object.defineProperty(p, prop, { ...desc, value: cur });
 }
 
-function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, disguiseCandidates }) {
+function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, disguiseCandidates, readTraining }) {
   const st = install(battle);
   const actions = battle.actions;
   // `coupled`: the first turn with a Pain Split between two Pokemon both shown
@@ -4316,8 +4331,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!kn) continue;
       const byForme = new Map();
       const bySet = new WeakMap();
-      // Max HP is set once, from the species the Pokemon entered the battle as:
-      // a Mega Evolution or a Transform changes every other stat, never HP.
+      // The HP history below is indexed by the initial maximum. Some
+      // permanent changes can replace it. Later displays then need a new
+      // history, and cannot be tested against the old table.
       const hpSpecies = pokemon.species;
       const onlyNat = !kn.nature ? onlyLiveNatureName(kn) : null;
       const candidateNature = kn.nature || onlyNat || pokemon.set.nature;
@@ -4330,10 +4346,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         kn,
         unpinned: !!kn.natures && !kn.nature && !onlyNat,
         needsNaturePass: false,
-        knKeys: maskKeys(kn.keys),
+        knKeys: readTraining ? null : maskKeys(kn.keys),
         exact: channel === -1 || side.id === `p${channel}`,
         chain: null,
-        flat: { atk: kn.dom.atk.slice(), spa: kn.dom.spa.slice(), spe: kn.dom.spe.slice() },
+        flat: readTraining ? null : { atk: kn.dom.atk.slice(), spa: kn.dom.spa.slice(), spe: kn.dom.spe.slice() },
         ties: Object.fromEntries(Object.entries(kn.ties || {}).map(([x, t]) => [x, t.slice()])),
         pending: [],
         history: [],
@@ -4382,11 +4398,25 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
       // A max HP its own Stat Points do not give - a species with a fixed HP -
       // says nothing about its HP Stat Points.
-      if (rec.stat('hp', fullEvs(pokemon.set.evs).hp) !== pokemon.baseMaxhp) {
+      if (!readTraining && rec.stat('hp', fullEvs(pokemon.set.evs).hp) !== pokemon.baseMaxhp) {
         rec.fixedHp = pokemon.baseMaxhp;
         note(`${pokemon.species.name}'s max HP`, 'is not the one its Stat Points give, so HP lines say nothing about them');
       }
-      rec.hpTable = Int32Array.from({ length: SPAN }, (_, v) => rec.fixedHp ?? rec.stat('hp', v));
+      if (!readTraining) rec.hpTable = Int32Array.from({ length: SPAN }, (_, v) => rec.fixedHp ?? rec.stat('hp', v));
+      if (!readTraining && pokemon.updateMaxHp) {
+        const update = pokemon.updateMaxHp;
+        override(pokemon, 'updateMaxHp', function (...args) {
+          const before = this.baseMaxhp;
+          const result = update.apply(this, args);
+          if (!state.dry && !state.ended && before !== this.baseMaxhp) {
+            noTrace();
+            state.coupled = Math.min(state.coupled, battle.turn);
+            state.ended = true;
+            note(`${pokemon.name}'s maximum HP`, 'changed during the battle. Later observations were left out of the Stat Point ranges.');
+          }
+          return result;
+        });
+      }
 
       // A stat the simulator writes outside `setSpecies` - Power Split, Guard
       // Split, Power Trick, Speed Swap, Transform - is no longer the one this
@@ -5310,6 +5340,64 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!state.dry) state.watchReal('a dry run');
     }
   }
+
+  const hiddenForSpeed = !hiddenSlots.length ? null : {
+    // Whether an item or ability the log never showed is on `p` right now.
+    live: p => liveSlots().some(slot => slot.rec.pokemon === p),
+    // The speeds `compute` gives under each, as the highest and the lowest at
+    // each Stat Point (`hi`, `lo`), beside the rebuild's own: null where one
+    // gives none, or bears on it in a way a dry run cannot ask.
+    speeds(read, compute) {
+      const alts = hiddenAlternatives(() => guarded(read));
+      hiddenSafe++;
+      try {
+        const base = compute(read);
+        if (alts === null || !base) return base;
+        if (alts === false) return null;
+        const each = alts.map(alt => withHidden(alt, () => compute(read)));
+        if (each.some(r => !r || r.owner !== base.owner || !!r.tables !== !!base.tables)) return null;
+        const fold = (pick) => {
+          const table = Float64Array.from(base.table, (_, v) => pick(each.map(r => r.table[v])));
+          if (!base.tables) return { owner: base.owner, table };
+          const tables = {};
+          for (const n of Object.keys(base.tables)) {
+            if (each.some(r => !r.tables[n])) return null;
+            tables[n] = Float64Array.from(base.tables[n], (_, v) => pick(each.map(r => r.tables[n][v])));
+          }
+          return { owner: base.owner, table, tables };
+        };
+        const hi = fold(v => Math.max(...v));
+        const lo = fold(v => Math.min(...v));
+        return hi && lo ? { ...base, hi, lo } : null;
+      } finally {
+        hiddenSafe--;
+      }
+    },
+    // What `fn` gives under each that bears on it, as a list: null where one
+    // bears on it in a way a dry run cannot ask.
+    each(fn) {
+      const alts = hiddenAlternatives(() => guarded(fn));
+      hiddenSafe++;
+      try {
+        if (alts === false) return null;
+        if (alts === null) return [fn()];
+        return alts.map(alt => withHidden(alt, fn));
+      } finally {
+        hiddenSafe--;
+      }
+    },
+    // `fn` run with no question it asks counted against the pass.
+    safe(fn) {
+      hiddenSafe++;
+      try { return fn(); } finally { hiddenSafe--; }
+    },
+    independent,
+  };
+
+  const training = readTraining?.({
+    battle, state, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label, note, checks, hpLine,
+    hidden: hiddenForSpeed, couldBeDisguised, tainted: () => hiddenTaint,
+  });
 
   /**
    * What a dry calculation keeps of the hit data the real one ran with: that
@@ -10273,9 +10361,72 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   // ------------------------------------------------------------ the hooks
 
+  // The damage and residual readers only know how to vary the inputs
+  // they enumerate. Any other unresolved stat, HP or set read aborts
+  // the question. Snapshotting the battle itself reads every field.
+  function watchTraining(undo, uncertain, readStat, ownHP = null) {
+    const watch = (obj, prop, fn) => {
+      const restore = watchProp(obj, prop, () => { if (calculating) fn(); });
+      if (restore) undo.push(restore);
+    };
+    const random = battle.prng.random;
+    undo.push(override(battle.prng, 'random', function (from, to) {
+      if (calculating && (ownHP || !(from === ROLLS && to === undefined))) uncertain();
+      return random.call(this, from, to);
+    }));
+    for (const rec of recs) {
+      const p = rec.pokemon;
+      if (p !== ownHP && (!rec.kn.known || !rec.exact)) {
+        for (const k of ['hp', 'maxhp', 'baseMaxhp']) watch(p, k, () => { if (!livenessDepth) uncertain(); });
+      }
+      if (rec.kn.known) continue;
+      for (const k of ['ivs', 'evs', 'nature', 'moves', 'happiness', 'hpType']) watch(p.set, k, uncertain);
+      for (const k of ['hpType', 'hpPower', 'moveSlots', 'baseMoveSlots']) watch(p, k, uncertain);
+      for (const stat of Object.keys(p.storedStats)) watch(p.storedStats, stat, () => readStat(rec, stat));
+    }
+  }
+
+  // The main-series reader consumes the very same simulator rows as the
+  // Stat Point reader. Watch stored stats directly, including reads from
+  // callbacks. Each participant can supply one unknown stored stat.
+  // Any further dependency leaves the entire question unanswered.
+  function trainingRows(hit) {
+    const { source, target, move, clone, draws, real } = hit;
+    const faces = draws.filter(d => d.from === ROLLS && d.to === -1);
+    if (faces.length !== 1 || faces[0].i !== hit.rollAt || liveSlots().length || hit.blockedBySub || source === target ||
+        move.isZ || move.isMax || move.multihit || move.noFaint || move.spreadHit ||
+        move.basePowerCallback || move.damageCallback || move.damage || move.ohko ||
+        move.onModifyMove || move.onModifyType || move.onBasePower || move.onDamage ||
+        battle.findEventHandlers(target, 'Damage', source).length) return;
+    const undo = [];
+    let dependent = false;
+    const readers = new Map();
+    let fixed = false;
+    const uncertain = () => { dependent = true; };
+    try {
+      watchTraining(undo, uncertain, (rec, stat) => {
+        if (!fixed && !readers.has(rec)) readers.set(rec, stat);
+        if (readers.get(rec) !== stat) uncertain();
+      });
+      clone.willCrit = hit.crit;
+      hit.hitData = carriedHitData(move, target);
+      const check = dryRow(hit, [], new Map());
+      if (dependent || !readers.size || check[faces[0].value] !== real) return;
+      fixed = true;
+      const inputs = Array.from(readers, ([rec, stat]) => ({ rec, stat }));
+      if (inputs.some(({ rec }) => rec.pokemon !== source && rec.pokemon !== target)) return;
+      return training.damage(hit, inputs, values => {
+        const patches = inputs.map(({ rec, stat }, i) => ({ pokemon: rec.pokemon, stats: { [stat]: values[i] } }));
+        const row = dryRow(hit, patches, new Map());
+        return dependent ? null : row;
+      });
+    } finally { for (const restore of undo.reverse()) restore(); }
+  }
+
   // The ordinal of the draw a real hit's damage roll took, so the roll an
   // evidence path chose for it can be written back as a pin.
   let rollDraws = null;
+  let subCall = null;
   let unprovedAt = Infinity;
   const origRandomizer = battle.randomizer;
   battle.randomizer = function (base) {
@@ -10289,7 +10440,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       || !byPokemon.has(source) || !byPokemon.has(target)) {
       return origGetDamage.call(this, source, target, move, suppress);
     }
-    sync();
+    if (!training) sync();
     if (state.ended || critAwait) return origGetDamage.call(this, source, target, move, suppress);
     // What readied the move, up to its first damage calculation.
     if (prepLooked) {
@@ -10317,6 +10468,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const crit = !!target.getMoveHitData(move).crit;
     const sub = target.volatiles.substitute;
     const blockedBySub = !!(sub && source !== target && !move.flags?.bypasssub && !move.infiltrates);
+    if (training) {
+      pendingHits.set(target, {
+        source, target, move, clone, crit, real, items: pre, getDamage: origGetDamage, draws: thrown, blockedBySub,
+        rollAt: draws.length === 1 ? draws[0] : null,
+      });
+      return real;
+    }
     const post = snapItems([source, target]);
     try {
       const nonCrit = crit && !blockedBySub ? cutoffNonCrit(target, from, battle.log.length) : null;
@@ -10403,7 +10561,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const origConfusion = actions.getConfusionDamage;
   actions.getConfusionDamage = function (pokemon, basePower) {
     const rec = byPokemon.get(pokemon);
-    if (state.dry || state.ended || !rec || rec.kn.known) return origConfusion.call(this, pokemon, basePower);
+    if (training || state.dry || state.ended || !rec || rec.kn.known) return origConfusion.call(this, pokemon, basePower);
     sync();
     const pre = snapItems([pokemon]);
     const draws = [];
@@ -10425,6 +10583,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   const origSpread = battle.spreadDamage;
   battle.spreadDamage = function (damage, targetArray, source, effect, instafaint) {
+    if (training && !state.dry && targetArray?.length === 1) {
+      const target = targetArray[0];
+      const hit = pendingHits.get(target);
+      if (hit && hit.source === source && hit.move === effect && hit.real === damage[0]) {
+        pendingHits.delete(target);
+        const apply = independent(() => trainingRows(hit), null);
+        const before = target.hp;
+        const start = battle.log.length;
+        const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
+        if (apply && result[0] === hit.real && before - target.hp === hit.real && target.hp > 0) {
+          apply(start, battle.log.length);
+        }
+        return result;
+      }
+    }
     if (!state.dry && !state.ended && targetArray) {
       if (prepLooked) prepLooked.spreads++;
       for (const [i, t] of targetArray.entries()) {
@@ -10436,13 +10609,52 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     return origSpread.call(this, damage, targetArray, source, effect, instafaint);
   };
+  if (training) {
+    const resolve = battle.resolvePriority;
+    battle.resolvePriority = function (h, callbackName) {
+      const handler = resolve.call(this, h, callbackName);
+      const { effect, effectHolder: p, callback } = handler;
+      if (state.dry || state.ended || callbackName !== 'onResidual' || typeof callback !== 'function' ||
+          !['Item', 'Ability'].includes(effect?.effectType) || !byPokemon.has(p)) return handler;
+      const rec = byPokemon.get(p);
+      handler.callback = function (...args) {
+        const run = () => callback.apply(this, args);
+        if (state.dry || state.ended || p !== args[0] ||
+            liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
+        const undo = [];
+        let dependent = false;
+        const uncertain = () => { dependent = true; };
+        const start = battle.log.length;
+        const single = () => channelView(battle.log.slice(start), channel).length === 1;
+        const ask = (max, hp) => {
+          if (!undo.length) watchTraining(undo, uncertain, uncertain, p);
+          return guarded(() => {
+            p.baseMaxhp = p.maxhp = max;
+            p.hp = hp;
+            calculating++;
+            try { run(); } finally { calculating--; }
+            if (dependent || p.maxhp !== max || p.baseMaxhp !== max || !single()) return null;
+            return p.hp;
+          });
+        };
+        let apply;
+        try {
+          apply = independent(() => training.residual(rec, effect, ask), null);
+        } finally { for (const restore of undo.reverse()) restore(); }
+        const out = run();
+        if (apply && single()) apply();
+        return out;
+      };
+      return handler;
+    };
+    return training;
+  }
 
   // What the simulator hands `applyRecoilDamage`: everything the move dealt,
   // over every hit and every target, or inside a Substitute's `onTryPrimaryHit`
   // what that fresh Substitute took (`subHit`).
   let recoilCall = null;
   // The same, kept past the call for the drain the Substitute heals next.
-  let subCall = null;
   const origRecoil = actions.applyRecoilDamage;
   actions.applyRecoilDamage = function (damageDealt, move, pokemon) {
     if (state.dry || state.ended) return origRecoil.call(this, damageDealt, move, pokemon);
@@ -12628,58 +12840,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   // Speed and priority under items and abilities the log never showed
   // (`speed.mjs`): each read under every one that bears on it.
-  const hiddenForSpeed = !hiddenSlots.length ? null : {
-    // Whether an item or ability the log never showed is on `p` right now.
-    live: p => liveSlots().some(slot => slot.rec.pokemon === p),
-    // The speeds `compute` gives under each, as the highest and the lowest at
-    // each Stat Point (`hi`, `lo`), beside the rebuild's own: null where one
-    // gives none, or bears on it in a way a dry run cannot ask.
-    speeds(read, compute) {
-      const alts = hiddenAlternatives(() => guarded(read));
-      hiddenSafe++;
-      try {
-        const base = compute(read);
-        if (alts === null || !base) return base;
-        if (alts === false) return null;
-        const each = alts.map(alt => withHidden(alt, () => compute(read)));
-        if (each.some(r => !r || r.owner !== base.owner || !!r.tables !== !!base.tables)) return null;
-        const fold = (pick) => {
-          const table = Float64Array.from(base.table, (_, v) => pick(each.map(r => r.table[v])));
-          if (!base.tables) return { owner: base.owner, table };
-          const tables = {};
-          for (const n of Object.keys(base.tables)) {
-            if (each.some(r => !r.tables[n])) return null;
-            tables[n] = Float64Array.from(base.tables[n], (_, v) => pick(each.map(r => r.tables[n][v])));
-          }
-          return { owner: base.owner, table, tables };
-        };
-        const hi = fold(v => Math.max(...v));
-        const lo = fold(v => Math.min(...v));
-        return hi && lo ? { ...base, hi, lo } : null;
-      } finally {
-        hiddenSafe--;
-      }
-    },
-    // What `fn` gives under each that bears on it, as a list: null where one
-    // bears on it in a way a dry run cannot ask.
-    each(fn) {
-      const alts = hiddenAlternatives(() => guarded(fn));
-      hiddenSafe++;
-      try {
-        if (alts === false) return null;
-        if (alts === null) return [fn()];
-        return alts.map(alt => withHidden(alt, fn));
-      } finally {
-        hiddenSafe--;
-      }
-    },
-    // `fn` run with no question it asks counted against the pass.
-    safe(fn) {
-      hiddenSafe++;
-      try { return fn(); } finally { hiddenSafe--; }
-    },
-    independent,
-  };
   const speed = attachSpeed(battle, {
     state, sync, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label: named, measure, cutOf, note, depOf, ownValue,
     unmaskedAfter, frames, passKey, hidden: hiddenForSpeed, couldBeDisguised,
