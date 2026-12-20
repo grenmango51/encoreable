@@ -451,7 +451,11 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   all HP losses the two displays allow. Once a pair can add no new support
   to either stat or any maximum, the reader can skip it. The saved rows go
   to later hits without spending what their full products would have had.
-  The draw made by
+  When the sole unknown input is the recipient's stored stat, carry
+  that stat with each possible current HP at each maximum, including
+  through visible recovery. A gap loses the exact HP. For counts, slider
+  edits and pins, keep the strongest of those stat links to HP on each
+  Pokémon. Other links still contribute their individual stat bounds.
   Showdown's randomizer distinguishes damage from other dice of the same size.
   Rows with the same input to modifyDamage can reuse its answer when only
   calculateStat read the changed stats. `ENCOREABLE_VERIFY_ROWS` compares

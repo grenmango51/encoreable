@@ -994,6 +994,36 @@ assert.equal(seeds[0].ivs.atk, 0);
 assert(acceptsEVs(correlated, shifted.spread, seeds[0].nature, seeds[0].ivs));
 console.log('PASS: a common nature and EV budget govern counts, marginal ranges and slider moves.');
 
+// Check joint counts against a tiny complete table. Columns are
+// simulator stat indices, unrelated to the ordinal of an EV or IV.
+{
+  const k = evKnowledge({ cap: 2, ivCap: 1, budget: 4 });
+  const a = { indices: [1, 0, 2], rows: [[1, 2], [0, 1], [2, 3]] };
+  const b = { indices: [0, 1, 2], rows: [[2, 1], [3, 0], [1, 1]] };
+  k.link = { stat: 'spd', hp: a, support: ['8', '4', '2', '1'], groups: [
+    { natures: ['Timid', 'Hasty'], ...a }, { natures: ['Quiet'], ...b },
+  ] };
+  k.pairs.hp = [3, 2, 1];
+  k.pairs.spd = [3, 3, 3];
+  k.conditional.spd = [{ natures: ['Timid', 'Hasty'], pairs: [1, 3, 3] }, { natures: ['Quiet'], pairs: [3, 0, 2] }];
+  const ids = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
+  const expected = new Set();
+  for (let n = 0; n < 3 ** ids.length; n++) {
+    const evs = Object.fromEntries(ids.map((s, j) => [s, Math.floor(n / 3 ** j) % 3]));
+    if (ids.reduce((sum, s) => sum + evs[s], 0) > k.budget) continue;
+    for (const [i, group] of k.link.groups.entries()) for (const hp of [0, 1]) for (const spd of [0, 1]) {
+      const match = !!(k.pairs.hp[evs.hp] & (1 << hp)) && !!(k.conditional.spd[i].pairs[evs.spd] & (1 << spd)) &&
+        a.rows[a.indices[evs.hp]][hp] + group.rows[group.indices[evs.spd]][spd] === 3;
+      assert.equal(acceptsEVs(k, evs, group.natures[0], { hp, spd }), match);
+      if (match) expected.add(n);
+    }
+    assert.equal(acceptsEVs(k, evs), expected.has(n));
+  }
+  assert.equal(evSummary(k).spreads, expected.size);
+}
+console.log('PASS: joint HP and stored-stat support counts a vector only once across natures and IVs.');
+
+
 // Damage on a player's screen gives a range of possible stored stats.
 // The same public hit must not be used as if a hidden item were known.
 const damageTeams = [
@@ -1306,6 +1336,42 @@ for (const item of ['Leftovers', 'Magnet']) {
   assert.equal(inf.equipment.get('p1:0').items.length === 1, item === 'Leftovers');
 }
 console.log('PASS: Gen 3 damage and critical draws with the same range.');
+// Each investment can fit in isolation. Fixing both low would require
+// a different HP maximum or stored defence on the next hit. Recoveries
+// and rolls must all agree on one pair, under one nature and both IVs.
+{
+  const teams = [
+    { species: 'Zapdos', ability: 'Pressure', nature: 'Modest', item: 'Leftovers',
+      evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Thunderbolt'] },
+    { species: 'Umbreon', gender: 'F', ability: 'Synchronize', nature: 'Serious', item: 'Leftovers',
+      evs: { hp: 252, atk: 124, def: 28, spd: 100 }, moves: ['Mean Look'] },
+  ].map((set, i) => checkedTeam(adv, [set], sides[i]));
+  const battle = new Battle({ formatid: adv, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  for (let t = 0; t < 6 && !battle.ended; t++) battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [1])[1];
+  battle.destroy();
+  const sets = [teams[0], setsFromLog(observed, 'p2', adv, { standIn: true, channel: 1 }).sets];
+  const inf = await inferSpreads({ formatid: adv, observed, playerNames: ['A', 'B'], channel: 1,
+    sets, known: [true, false], threads: 1, battleDate: '2026-12-19' });
+  assert(inf.complete);
+  const real = teams[1][0];
+  const p = JSON.parse(JSON.stringify(inferenceRecord(inf, ['p2']))).pokemon[0];
+  const kn = p.knowledge, values = evValues(kn);
+  assert(acceptsEVs(kn, real.evs, real.nature, real.ivs));
+  assert.equal(values.hp.length, 256);
+  assert.equal(values.spd.length, 256);
+  assert(p.spreads < p.from && !acceptsEVs(kn, {}));
+  const start = fullEvs(real.evs);
+  const reach = evReach(kn, values, start);
+  assert(!reach.hp.includes(0));
+  const changed = moveEV(kn, values, start, 'hp', 0);
+  assert.equal(changed.spread.hp, 0);
+  const seeds = evSeeds(kn, changed.spread, real.nature, real.ivs);
+  assert(seeds.length && seeds.every(s => acceptsEVs(kn, changed.spread, s.nature, s.ivs)));
+}
+console.log('PASS: HP and a defence keep joint support through rolls, recovery, serialization and a slider edit.');
+
 // Both sides' investments, IVs and natures are hidden. The full
 // products for the two hits together used to exceed the row budget.
 {
