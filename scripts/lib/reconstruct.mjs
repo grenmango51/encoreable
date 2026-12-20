@@ -4696,7 +4696,7 @@ async function reconstructOnce({
     return pick;
   };
   const trialKey = () => JSON.stringify([subs, variants, common.radices]);
-  const playTrial = async why => {
+  const playTrial = async (why, cleared = 0) => {
     const key = failed && trialKey();
     const previous = failed?.get(key);
     if (previous && !common.turnPlays.verify) {
@@ -4704,8 +4704,12 @@ async function reconstructOnce({
       count('identical failed trials reused');
       return previous;
     }
-    const anticipate = failed && why === 'the first' && snapshotHint >= 1;
-    const from = common.trialPrefixes && !anticipate && resumeTrial();
+    const first = failed && why === 'the first' && snapshotHint >= 1;
+    const from = common.trialPrefixes && !first && resumeTrial();
+    // Discarding carried pins often leaves the same turn to solve.
+    // On a cold restart, remember the prefix on the way there.
+    const saveAt = first ? snapshotHint : common.trialPrefixes && !from && cleared > 1 &&
+      !common.snaps.has(cleared) ? cleared : null;
     let fresh;
     if (from) {
       const radices = { ...common.radices };
@@ -4724,13 +4728,13 @@ async function reconstructOnce({
         count('trial continuations reused');
       }
     } else {
-      fresh = await playThrough({ ...common, why, subs, ...(anticipate && { snapshotAt: snapshotHint }) });
+      fresh = await playThrough({ ...common, why, subs, ...(saveAt && { snapshotAt: saveAt }) });
     }
-    if (anticipate && common.snaps.has(snapshotHint)) {
+    if (saveAt && common.snaps.has(saveAt)) {
       // Keep exactly the state the first probe would have saved, never
       // a guess about a different team's battle or an unrelated turn.
-      if (fresh.badTurn !== snapshotHint) common.snaps.delete(snapshotHint);
-      else count('first trial probe snapshots');
+      if (fresh.badTurn !== saveAt) common.snaps.delete(saveAt);
+      else count(first ? 'first trial probe snapshots' : 'cleared trial probe snapshots');
     }
     if (previous) {
       if (turnPlaySignature(previous) !== turnPlaySignature(fresh)) {
@@ -4798,7 +4802,7 @@ async function reconstructOnce({
     const clearFrom = held ? t + 1 : t;
     forget(clearFrom);
     for (let k = clearFrom; k < variants.length; k++) variants[k] = 0;
-    run = await playTrial('after clearing a turn');
+    run = await playTrial('after clearing a turn', clearFrom);
   }
 
   // Backtracking throws away turns that were already right, on the chance that a

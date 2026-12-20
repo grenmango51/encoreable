@@ -701,7 +701,10 @@ for (const [seed, cap, maxTrials] of [[1, 1, 2], [2, 8, 4]]) {
     assert(counts['identical failed trials verified']);
     assert(counts['first trial probe snapshots']);
     assert(counts['trial probe snapshots verified']);
-    if (seed === 2) assert(counts['trial continuations verified']);
+    if (seed === 2) {
+      assert(counts['trial continuations verified']);
+      assert(counts['cleared trial probe snapshots']);
+    }
     clearCensus();
     delete process.env.ENCOREABLE_VERIFY_PROBES;
     const cached = await searchReplay(trial);

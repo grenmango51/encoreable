@@ -412,7 +412,8 @@ Spectator rebuilds with both teams guessed and short trials of additional
 formats reuse identical plays from a turn's snapshot. In those searches
 a short trial can also reuse an identical failed
 play from turn zero and take a snapshot of its own team at the previous
-trial's divergent turn. It can resume at that snapshot with the same
+trial's divergent turn. A restart that clears the dice on a turn
+can take another snapshot there. Resume only with the same
 earlier dice and choices, including the choice layout for a nonzero
 variant. A success is always replayed from the start. Trials with no
 disguise user can share a plan for identical public lines and the same
