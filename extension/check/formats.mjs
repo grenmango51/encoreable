@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { click, connect, declineConsent, launchChrome, sleep, stepOff } from './harness.mjs';
+import { click, connect, declineConsent, hover, launchChrome, sleep, stepOff } from './harness.mjs';
 import { clickRecording, recordingsTab } from './entry.mjs';
 import { focus, nextButton } from './room.mjs';
 import { battleLines } from '../../scripts/lib/protocol.mjs';
@@ -23,6 +23,41 @@ async function screenshot(page, name) {
   fs.writeFileSync(path.join(dir, name + '.png'), Buffer.from(data, 'base64'));
 }
 
+// Moving this slider to the right end would exceed the team member's
+// budget unless another slider pays for it. Wait for the Worker redraw,
+// since the input event itself moves only the selected readout.
+async function checkEVSliders(page, id) {
+  assert(await hover(page, `#room-${id} [data-tooltip^="activepokemon|0|0"]`));
+  const panel = `document.querySelector('#tooltipwrapper .sp-panel[data-sp-room="${id}"]')`;
+  await page.waitFor(`${panel}?.querySelectorAll('.sp-slider').length === 6`);
+  const changed = await page.evaluate(`(() => {
+    const section = ${panel};
+    const rows = [...section.querySelectorAll('.sp-row')];
+    const values = rows.map(r => Number(r.querySelector('.sp-value').textContent));
+    const total = values.reduce((a, b) => a + b, 0);
+    for (const [index, row] of rows.entries()) {
+      const input = row.querySelector('input');
+      const end = row.querySelectorAll('.sp-end')[1];
+      const high = Number(end.textContent);
+      if (input.disabled || total - values[index] + high <= 510) continue;
+      const gap = row.querySelector('.sp-value').getBoundingClientRect().left - end.getBoundingClientRect().right;
+      section.dataset.pending = 'yes';
+      input.value = input.max;
+      for (const type of ['input', 'change']) input.dispatchEvent(new Event(type, { bubbles: true }));
+      return { index, high, gap };
+    }
+  })()`);
+  assert(changed && changed.gap > 0, 'a three-digit range end needs space before the selected EVs');
+  const values = await page.waitFor(`(() => {
+    const section = ${panel};
+    if (section && !section.dataset.pending) return [...section.querySelectorAll('.sp-value')].map(e => Number(e.textContent));
+  })()`);
+  assert.equal(values[changed.index], changed.high);
+  assert(values.reduce((a, b) => a + b, 0) <= 510);
+  await screenshot(page, 'gen9ou-adjusted');
+  await stepOff(page);
+}
+
 async function play(page, opened, active) {
   const { n, rooms, turn } = opened;
   const before = await page.evaluate(`encoreable.exportLog(${n})`);
@@ -32,6 +67,7 @@ async function play(page, opened, active) {
     const room = `app.rooms[${JSON.stringify(id)}]`;
     await page.waitFor(`${room}.request?.active?.length === ${active} && ${room}.battle.atQueueEnd`);
     if (id === rooms[0]) await screenshot(page, before.formatid + '-turn');
+    if (before.formatid === 'gen9ou' && id === rooms[1]) await checkEVSliders(page, id);
     let actions = 0;
     for (let count = 0; count < 10; count++) {
       const next = await nextButton(page, id);

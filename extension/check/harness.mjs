@@ -137,6 +137,21 @@ export async function stepOff(page) {
   await page.waitFor(`!document.querySelector('#tooltipwrapper .tooltip')`, 3000).catch(() => {});
 }
 
+export async function hover(page, selector, index = 0) {
+  const box = await page.evaluate(`(() => {
+    const el = [...document.querySelectorAll(${JSON.stringify(selector)})].filter(e => e.offsetParent !== null)[${index}];
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  })()`);
+  if (!box) return false;
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
+  await sleep(150);
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
+  await sleep(500);
+  return true;
+}
+
 /** A real mouse click at the centre of the first visible element matching `selector`. */
 export async function click(page, selector, index = 0) {
   const box = await page.evaluate(`(() => {

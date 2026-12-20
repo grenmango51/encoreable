@@ -307,7 +307,8 @@ function sectionHtml(roomid, entry, state, forme, from) {
   else if (entry.unrecorded) head += '<small>this recording did not keep its ranges</small>';
   else if (!sliding(entry)) head += `<small>no spread fits ${from}</small>`;
   else head += `<small title="${count(entry.spreads)} spreads">${short(entry.spreads)} spreads fit ${from}</small> <button class="button sp-reset">Reset</button>`;
-  let html = `<p class="tooltip-section keeps-open sp-panel" data-sp-room="${escapeHtml(roomid)}" data-sp-id="${entry.id}" data-sp-forme="${escapeHtml(forme)}">` +
+  const units = entry.training?.evs ? ' sp-ev' : '';
+  let html = `<p class="tooltip-section keeps-open sp-panel${units}" data-sp-room="${escapeHtml(roomid)}" data-sp-id="${entry.id}" data-sp-forme="${escapeHtml(forme)}">` +
     `<span class="sp-head">${head}</span>`;
   for (const stat of STATS) {
     const values = valuesFor(entry, state, stat);
@@ -354,6 +355,10 @@ function addStyles() {
     '  background: #555555; border: 0; border-radius: 2px; }',
     '#tooltipwrapper .tooltip .sp-value { display: inline-block; width: 22px; text-align: right; font-weight: bold; vertical-align: middle; }',
     '#tooltipwrapper .tooltip .sp-stat { display: inline-block; width: 34px; text-align: right; color: #555555; vertical-align: middle; }',
+    // Both endpoints and the selected EV count can have three digits.
+    '#tooltipwrapper .tooltip .sp-ev .sp-end { width: 23px; }',
+    '#tooltipwrapper .tooltip .sp-ev .sp-slider { width: 120px; }',
+    '#tooltipwrapper .tooltip .sp-ev .sp-value { width: 26px; margin-left: 6px; border-left: 1px solid rgba(128,128,128,.5); }',
     // The box a range's sources show in: `#tooltipwrapper .tooltip` in battle.css, and its locked look once clicked.
     '#sp-source { position: fixed; z-index: 60; width: 300px; text-align: left; color: black; border: 1px solid #888888;',
     '  background: #EEEEEE; background: rgba(240,240,240,.95); border-radius: 5px; pointer-events: none; }',
