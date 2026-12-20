@@ -4179,6 +4179,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
   };
   if (recordTrace && traceKey) {
     const tr = ctx.buildTrace?.(pre, prefix, out);
+    if (!tr) out.noTrace = true;
     if (tr && !lenient) cache.set(traceKey, tr);
     // A trace over mismatched HP must never be in the cache from which
     // proofs are read. It can still suggest a second team's guesses and

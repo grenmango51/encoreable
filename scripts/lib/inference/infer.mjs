@@ -4227,6 +4227,7 @@ async function inferOnce({
       cutoff: first.cutoff,
       scaffoldOrders: first.scaffoldOrders || [],
       cutoffSpeeds: first.cutoffSpeeds || [],
+      noTrace: first.noTrace,
       seen: new Set(first.recs.filter(r => r.seen).map(r => r.id)),
       lent: new Map(first.recs.map(r => [r.id, r.lent || []])),
       partners: new Map(first.recs.map(r => [r.id, r.partners || []])),
@@ -6301,7 +6302,7 @@ async function inferOnce({
     const evidenceStart = Date.now();
     const passesBefore = work.passes;
     evidenceTurn = Math.max(evidenceTurn, diff?.turn ?? 0);
-    const { seen, lent: lentNow, partners, passes: read, scaffoldOrders, cutoffSpeeds } = await settle(built.inputLog, knowledge, cache, false, true, [], Infinity, 'round');
+    const { seen, lent: lentNow, partners, passes: read, scaffoldOrders, cutoffSpeeds, noTrace } = await settle(built.inputLog, knowledge, cache, false, true, [], Infinity, 'round');
     lent = lentNow;
     // A guess picker's settle after pinning a Pokemon narrows the others
     // through what shares a hit or an HP with it (`partners`, from this
@@ -6380,7 +6381,12 @@ async function inferOnce({
       : list.slice());
     let next = picks.map(team => team.map(e => ({ ...e })));
     const repeat = openSheet && !wide && !widest && !advanced && failed.has(markOf(diff));
-    const tryBudget = Math.max(32, (repeat ? 4 : 16) * order.length) * S * W;
+    // Without a trace every pin can replay the entire log several times.
+    // Try two walks before changing the guess. The wide search still has
+    // the full allowance, and the final pass never uses the picker budget.
+    const short = noTrace && openSheet && !oneSide && !wide && !widest && start === 'default';
+    const tryBudget = (short ? Math.max(16, 2 * order.length)
+      : Math.max(32, (repeat ? 4 : 16) * order.length)) * S * W;
     let tries = tryBudget;
     let checks = 128 * S * W;
     const hintCounts = partyHint && hint
