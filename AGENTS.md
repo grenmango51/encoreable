@@ -220,7 +220,9 @@ regression matchups stay in development. Sampling balances date and rating.
 --format <id> --fold dev` writes audit.sh commands. Use `--kind regression`
 for the original cases, `--kind mimic` for a simulator battle following the
 public choices where legal (published teams in VGC, planted teams seeded by
-the preview and actions elsewhere). `--kind planted` and `--kind fuzz` use
+the preview and actions elsewhere). `--kind recorded` grades local input logs
+in all three views, reporting any change since recording or incompatible
+team separately. `--kind planted` and `--kind fuzz` use
 independent seeded legal teams from `scripts/lib/replay-plants.mjs`, the latter
 with a wider draw of species, equipment, moves and investments. `--first <n>
 --count <n>` selects seeds per fold. One seed in five plays up to 60 turns,

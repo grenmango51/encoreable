@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { battleLines } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
-import { alignedTeam, chosenMovesMissing, playerOptionsFromInputLog, replaySource, setsFromLog } from './replay-source.mjs';
+import { alignedTeam, chosenMovesMissing, loadSource, playerOptionsFromInputLog, replaySource, setsFromLog } from './replay-source.mjs';
 import { hash, readRows } from './replay-corpus.mjs';
 import { verifiedReplay } from './reconstruct.mjs';
 import { mimicRecipe, playMimic, readIntents, usageSpreads } from './mimic.mjs';
@@ -115,6 +115,20 @@ export function sourceGame(spec) {
 }
 
 export async function fixture(spec) {
+  if (spec.kind === 'recorded') {
+    if (hash(fs.readFileSync(spec.file)) !== spec.sha256) throw new Error('recording changed since selection');
+    const saved = loadSource(spec.file);
+    const played = await playInput(saved.inputLog);
+    if (played.formatid !== spec.format) throw new Error('unexpected recording format');
+    const asSaved = fingerprint(played.channels[-1]) === fingerprint(saved.lines);
+    const lines = played.channels[spec.channel];
+    return {
+      source: { formatid: saved.formatid, battleDate: saved.battleDate, usageFormat: saved.usageFormat,
+        players: saved.players, lines, sheets: [null, null] },
+      played, inputLog: saved.inputLog, battle: fingerprint(played.channels[-1]),
+      ended: lines.some(l => /^\|(?:win|tie)\|/.test(l)), recording: { asSaved, problems: problems(played) },
+    };
+  }
   const formatid = spec.format.replace(/bo3$/, '');
   const source = spec.file ? sourceGame(spec) : { formatid, usageFormat: spec.format, battleDate: PLANT_DATE };
   if (['public', 'regression'].includes(spec.kind)) return { source };
@@ -356,7 +370,9 @@ export async function gradeReplay(spec, trace = false) {
   const row = { ...fields, simulator, complete: false };
   if (spec.excluded) return { ...row, result: 'EXCLUDED' };
   try {
-    const { source, played, inputLog, ended, cap, battle, followed, slots } = await fixture(spec);
+    const { source, played, inputLog, ended, cap, battle, followed, slots, recording } = await fixture(spec);
+    if (recording) row.recording = recording;
+    const incompatible = recording && (!recording.asSaved || recording.problems.length > 0);
     const inputs = enter(source, played, spec.channel);
     const { observed } = inputs;
     row.turns = Number(observed.findLast(l => l.startsWith('|turn|'))?.slice(6) || 0);
@@ -395,7 +411,7 @@ export async function gradeReplay(spec, trace = false) {
     if (!row.legal) row.problems = legal.slice(0, 4);
     row.opening = check.opening;
     row.match = check.match;
-    row.complete = Boolean(inf.complete && check.match && row.legal);
+    row.complete = Boolean(inf.complete && check.match && row.legal && !incompatible);
     if (!row.complete) {
       row.diff = check.diff || inf.built?.report?.diffs?.[0] || null;
       if (inf.built?.report?.diffs?.[0]?.index === -1) row.refused = inf.built.report.diffs[0];
@@ -404,10 +420,11 @@ export async function gradeReplay(spec, trace = false) {
     const truth = played?.players.map((p, s) => Teams.unpack(alignedTeam(source, p.team, s)));
     const witness = row.complete ? fresh.players.map(p => Teams.unpack(p.team)) : null;
     Object.assign(row, gradeEvidence(inf, inputs, truth, witness));
-    if (truth && spec.audit && !row.outside.length) {
+    if (truth && spec.audit && !row.outside.length && !incompatible) {
       row.alternatives = await alternatives(inf, inputs, truth, played, inputLog, spec.audit, spec.id);
     }
-    row.result = row.alternatives?.bad.length || row.misread.length || row.removed.length || row.invalid.length ? 'REMOVED' :
+    row.result = incompatible ? 'INCOMPATIBLE' :
+      row.alternatives?.bad.length || row.misread.length || row.removed.length || row.invalid.length ? 'REMOVED' :
       row.broken ? 'BROKEN' : row.complete ? 'PASS' : 'INCOMPLETE';
   } catch (e) {
     row.result = 'CRASH';

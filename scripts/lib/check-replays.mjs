@@ -4,6 +4,7 @@
  * node scripts/lib/check-replays.mjs --units --dir <panel> --regressions <root>
  *   --format gen9championsbssregmd --fold dev --count 1000 > bss.units
  * node scripts/lib/check-replays.mjs --units --kind regression --regressions <root>
+ * node scripts/lib/check-replays.mjs --units --kind recorded --format gen9championsvgc2026regmd
  * node scripts/lib/check-replays.mjs --units --kind mimic --format gen9championsvgc2026regmdbo3
  *   --dir <daily-corpus> --until 2026-12-19 --stage <dir> --views 0,1,2
  * --kind planted or fuzz uses --count independent seeds per format and fold
@@ -47,6 +48,17 @@ function compact(rows, dir) {
 }
 
 function select(format, kind) {
+  if (kind === 'recorded') {
+    // Keep recordings separate from public ids, even when a server was
+    // restarted and issued a room number twice. Bind the commands to the file.
+    return fs.globSync('recordings/local/**/*.log.json').sort().flatMap(file => {
+      const raw = fs.readFileSync(file, 'utf8');
+      const { inputLog } = JSON.parse(raw);
+      const start = (Array.isArray(inputLog) ? inputLog : inputLog.split('\n')).find(l => l.startsWith('>start '));
+      if (JSON.parse(start.slice(7)).formatid !== format) return [];
+      return [{ id: file.split(path.sep).join('/'), file, sha256: hash(raw), fold: 'recorded' }];
+    });
+  }
   if (['planted', 'fuzz'].includes(kind)) {
     const first = Number(flags.first || 1);
     const count = Number(flags.count || 100);
@@ -79,22 +91,22 @@ function units() {
   const kind = flags.kind || 'public';
   const formats = flags.format?.split(',') || Object.keys(REPLAY_FORMATS);
   const synthetic = ['planted', 'fuzz'].includes(kind);
-  const knownTruth = synthetic || kind === 'mimic';
+  const knownTruth = synthetic || kind === 'mimic' || kind === 'recorded';
   const views = (flags.views || (knownTruth ? '1,2,0' : '0')).split(',').map(Number);
   const count = Number(flags.count || 1e9), timeout = Number(flags.timeout || 1800);
-  if (!['regression', 'public', 'mimic', 'planted', 'fuzz'].includes(kind) || !formats.every(replayFormat) ||
+  if (!['regression', 'public', 'mimic', 'planted', 'fuzz', 'recorded'].includes(kind) || !formats.every(replayFormat) ||
     ![timeout, count].every(n => Number.isSafeInteger(n) && n > 0) || new Set(views).size !== views.length ||
     !views.every(n => n === 0 || knownTruth && [1, 2].includes(n))) throw new Error('invalid replay selection');
   const audit = Number(flags.audit || 0);
   if (!Number.isSafeInteger(audit) || audit < 0 || (audit && !knownTruth)) throw new Error('invalid alternative audit');
   const only = flags.only && new Set(flags.only.split(','));
   for (const format of formats) {
-    if (!synthetic && expandedFormat(format) && !flags.regressions) throw new Error('supply the verified --regressions root');
+    if (!synthetic && kind !== 'recorded' && expandedFormat(format) && !flags.regressions) throw new Error('supply the verified --regressions root');
     if (kind === 'regression' && !expandedFormat(format)) {
       throw new Error(`no ${kind} inputs for ${format}`);
     }
     const selected = select(format, kind).filter(r => !only || only.has(r.id)).slice(0, synthetic ? undefined : count);
-    if (flags.stage && !synthetic && kind !== 'regression') compact(selected, flags.stage);
+    if (flags.stage && ['public', 'mimic'].includes(kind)) compact(selected, flags.stage);
     for (const { content, ...entry } of selected) for (const channel of views) {
       const spec = { ...entry, kind, format, channel, audit };
       console.log(`timeout -k 15 ${timeout} node scripts/lib/check-replays.mjs --case ${encode(spec)}`);
