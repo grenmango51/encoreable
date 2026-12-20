@@ -444,7 +444,7 @@ export async function searchReplay(options) {
   const work = searchWork();
   let best;
   let capped = false;
-  const orders = options.maxTrials == null ? ['guided', 'usage', 'stats', 'local', 'trade', 'empty'] : ['usage'];
+  const orders = options.maxTrials == null ? ['guided', 'stats', 'usage', 'local', 'trade', 'empty'] : ['usage'];
   let retrace = true;
   for (const order of orders) {
     if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
@@ -478,7 +478,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
   const turns = splitTurns(battleLines(observed));
   const tried = new Set();
   const work = searchWork();
-  const maxTrials = (options.maxTrials ?? Math.min(740, 140 + turns.length * 28)) * budgetScale;
+  // Don't commit the whole first pass to a local HP improvement.
+  // Change to stat edits promptly and keep the original orders available.
+  const ceiling = order === 'guided' ? 192 : 740;
+  const maxTrials = (options.maxTrials ?? Math.min(ceiling, 140 + turns.length * 28)) * budgetScale;
   const trials = () => work.rebuilds + work.reused;
   const done = () => trials() >= maxTrials || Date.now() >= deadline;
   const pack = (team, s) => {
@@ -551,7 +554,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
   while (!best.built.report.complete && !done()) {
     const diff = best.built.report.diffs[0];
     const relevant = focus(diff, turns, slots);
-    onProgress(`trial ${work.rebuilds}: turn ${diff.turn}, line ${diff.index}: ${diff.expected} / ${diff.actual}`);
+    onProgress(`trial ${work.rebuilds}: turn ${diff.turn}, line ${diff.index}: ${diff.expected} / ${diff.actual}` +
+      ` (${best.built.report.stop}, ${best.built.report.attempts} plays)`);
     // Several rolls on an earlier turn may have printed the same HP,
     // or a duration may first show when an effect ends. Try an earlier
     // draw before moving a team that already replayed the whole prefix.
@@ -562,7 +566,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     // A changed announcement can be a previously drawn duration, or
     // one more outcome of a multi-way draw on this very turn. Let the
     // simulator retry its choices before disturbing either team.
-    const extraDraw = guided && want[1]?.startsWith('-') && got[1]?.startsWith('-') &&
+    const extraDraw = (guided || order === 'stats') && want[1]?.startsWith('-') && got[1]?.startsWith('-') &&
       !HP_FIELD[want[1]] && !HP_FIELD[got[1]] && !sameEffect;
     if ((extraDraw || diff.turn > 1 && (redrawHP || sameEffect)) && !redrawn.has(position)) {
       redrawn.add(position);
