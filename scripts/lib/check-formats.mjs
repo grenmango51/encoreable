@@ -1239,6 +1239,31 @@ for (const item of ['Leftovers', 'Magnet']) {
   assert.equal(inf.equipment.get('p1:0').items.length === 1, item === 'Leftovers');
 }
 console.log('PASS: Gen 3 damage and critical draws with the same range.');
+// Both sides' investments, IVs and natures are hidden. The full
+// products for the two hits together used to exceed the row budget.
+{
+  const teams = [
+    { species: 'Zapdos', ability: 'Pressure', item: 'Leftovers', nature: 'Modest', evs: { hp: 4, spa: 252, spe: 252 },
+      moves: ['Thunderbolt'] },
+    { species: 'Jirachi', ability: 'Serene Grace', item: 'Leftovers', nature: 'Careful',
+      evs: { hp: 252, atk: 252, spd: 4 }, moves: ['Body Slam'] },
+  ].map((set, i) => checkedTeam(adv, [set], sides[i]));
+  const battle = new Battle({ formatid: adv, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const sets = sides.map(side => setsFromLog(observed, side, adv, { standIn: true, channel: 0 }).sets);
+  const inf = await inferSpreads({ formatid: adv, observed, playerNames: ['A', 'B'], channel: 0,
+    sets, known: [false, false], threads: 1, battleDate: '2026-12-19' });
+  assert(inf.complete);
+  assert.equal(inf.events.filter(e => e.damage).length, 2);
+  for (const [s, [set]] of teams.entries()) {
+    const p = inf.pokemon.find(p => p.id === sides[s] + ':0');
+    assert(p.contains(set.evs, set.nature, set.ivs));
+  }
+}
+console.log('PASS: both stored-stat products in a public damage exchange retain the planted sets.');
 // A sparse one-stat trial used to pass the validator and fail as soon
 // as Teams.unpack supplied the other five IVs.
 const trialMove = { species: 'Machamp', ability: 'Guts', moves: ['Hidden Power Fighting'], evs: { hp: 252 } };

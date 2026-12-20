@@ -413,70 +413,140 @@ function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, disp
   };
 }
 
-// For a direct nonlethal hit, ask Showdown about the full product of
-// stored stat values. Pair every row with every loss the two HP displays
-// can mean. A cap or a refused row discards the entire projection.
+// A row can add support to either stored stat or to the target's
+// maximum. Stop looking for a partner once the value has one. If a
+// maximum is still unsupported, ask every remaining row until it too
+// has support. Neither the order nor a sample can prove an exclusion.
+function supportDamage(axes, maxima, losses, ask) {
+  const [left, right] = axes;
+  const width = right?.alive.length || 1;
+  const tested = new Uint8Array(left.alive.length * width);
+  const hpAlive = new Uint8Array(maxima.length);
+  let outstanding = maxima.length;
+  const probe = (i, j) => {
+    const pos = i * width + j;
+    if (tested[pos]) return true;
+    tested[pos] = 1;
+    const row = ask([left.space.values[i], right?.space.values[j] ?? null]);
+    if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return false;
+    for (const n of row) {
+      const compatible = losses.get(n);
+      if (!compatible) continue;
+      left.alive[i] = 1;
+      if (right) right.alive[j] = 1;
+      if (outstanding) for (const k of compatible) {
+        if (hpAlive[k]) continue;
+        hpAlive[k] = 1;
+        outstanding--;
+      }
+    }
+    return true;
+  };
+  if (right) {
+    for (const [a, b] of [[left, right], [right, left]]) {
+      const order = x => sequence(x.alive.length).sort((i, j) => x.space.values[i] - x.space.values[j]);
+      const others = order(b);
+      let cursor = others.indexOf(b.own);
+      for (const i of order(a)) {
+        if (a.alive[i]) continue;
+        // A nearby stored stat often shares the previous partner. Try
+        // both directions, including every value if none worked sooner.
+        for (let d = 0; d < others.length; d++) {
+          const at = (cursor + (d % 2 ? -(d + 1) / 2 : d / 2) + others.length) % others.length;
+          const j = others[at];
+          if (!(a === left ? probe(i, j) : probe(j, i))) return;
+          if (a.alive[i]) { cursor = at; break; }
+        }
+      }
+    }
+  }
+  if (!right || outstanding) {
+    for (let i = 0; i < left.alive.length; i++) {
+      for (let j = 0; j < width; j++) {
+        if (!probe(i, j)) return;
+        if (right && !outstanding) return hpAlive;
+      }
+    }
+  }
+  return hpAlive;
+}
+
+// For a direct nonlethal hit, pair the simulator's rolls with every
+// loss the two HP displays can mean. A cap or a refused row discards
+// the entire projection.
 function damageReader(context, spaceOf, displaysFor) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
   let remaining = 36_000;
+  // Do not spend the share of a later hit that would have fitted
+  // under the full-product accounting. Use the rows saved so far.
+  let reserved = remaining;
   return (hit, inputs, ask) => {
     const target = byPokemon.get(hit.target);
-    if (tainted() || !unchanged(target)) return;
+    if (tainted() || !unchanged(target) || !remaining) return;
     const axes = [];
-    let size = 1;
     for (const { rec, stat } of inputs) {
       if (!unchanged(rec) || rec.unmapped.has(stat) || rec.deps[stat]) return;
       const own = rec.pokemon.storedStats[stat];
       if (own !== battle.statModify(rec.startSpecies.baseStats, rec.pokemon.set, stat)) return;
       const space = spaceOf(rec, stat);
       axes.push({ rec, stat, space, own: space.values.indexOf(own), alive: new Uint8Array(space.values.length) });
-      size *= space.values.length;
     }
-    if (remaining < size) return;
-    remaining -= size;
-    const rows = [];
-    for (const a of axes[0].space.values) {
-      for (const b of axes[1]?.space.values || [null]) {
-        const row = ask([a, b]);
-        if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
-        rows.push(row);
-      }
+    const size = axes.reduce((n, axis) => n * axis.alive.length, 1);
+    if (size <= reserved) reserved -= size;
+    if (remaining <= reserved) return;
+    // Ask while the original simulator call is still on the stack, then
+    // require the anticipated line to fall inside that very call.
+    const expected = battle.log.length;
+    let previous, current, lineAt;
+    for (const { line, at } of view) {
+      const hp = hpLine(line);
+      if (!hp || hp.side !== target.side || hp.name !== target.name) continue;
+      if (at < expected) previous = hp;
+      else { current = hp; lineAt = at; break; }
     }
+    if (current?.kind !== '-damage' || !previous?.token.includes('/') || !current.token.includes('/')) return;
     const maxHP = target.kn.known ? null : spaceOf(target, 'hp');
     const maxima = maxHP?.values || [target.pokemon.maxhp];
-    return (start, end) => {
-      if (tainted()) return;
-      let previous, current;
-      for (const { line, at } of view) {
-        if (at >= end) break;
-        const hp = hpLine(line);
-        if (!hp || hp.side !== target.side || hp.name !== target.name) continue;
-        if (at < start) previous = hp;
-        else { current = hp; break; }
-      }
-      if (current?.kind !== '-damage' || !previous?.token.includes('/') || !current.token.includes('/')) return;
-      const losses = new Map();
-      for (const [i, max] of maxima.entries()) {
-        const displays = displaysFor(target, max);
-        for (const first of displays.get(previous.token) || []) {
-          for (const last of displays.get(current.token) || []) {
-            const loss = first - last;
-            if (!losses.has(loss)) losses.set(loss, []);
-            losses.get(loss).push(i);
-          }
+    const losses = new Map();
+    for (const [i, max] of maxima.entries()) {
+      const displays = displaysFor(target, max);
+      for (const first of displays.get(previous.token) || []) {
+        for (const last of displays.get(current.token) || []) {
+          const loss = first - last;
+          if (!losses.has(loss)) losses.set(loss, []);
+          losses.get(loss).push(i);
         }
       }
-      const hpAlive = new Uint8Array(maxima.length);
-      const width = axes[1]?.space.values.length || 1;
-      for (const [i, row] of rows.entries()) {
+    }
+    const hpAlive = supportDamage(axes, maxima, losses, values => {
+      if (remaining <= reserved) return;
+      remaining--;
+      return ask(values);
+    });
+    if (!hpAlive) return;
+    if (globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS) {
+      // Check the completed projection against the unabridged product.
+      const width = axes[1]?.alive.length || 1;
+      const masks = [...axes.map(x => x.alive), hpAlive];
+      const ref = masks.map(m => new Uint8Array(m.length));
+      for (let i = 0; i < size; i++) {
+        const a = Math.floor(i / width), b = i % width;
+        const row = ask([axes[0].space.values[a], axes[1]?.space.values[b] ?? null]);
+        if (!row?.length) throw new Error('VERIFY_ROWS could not read a stored stat pair');
         for (const n of row) {
           if (!losses.has(n)) continue;
-          axes[0].alive[Math.floor(i / width)] = 1;
-          if (axes[1]) axes[1].alive[i % width] = 1;
-          for (const j of losses.get(n)) hpAlive[j] = 1;
+          ref[0][a] = 1;
+          if (axes[1]) ref[1][b] = 1;
+          for (const j of losses.get(n)) ref.at(-1)[j] = 1;
         }
       }
+      if (masks.some((m, j) => m.some((v, k) => ref[j][k] !== v))) {
+        throw new Error('VERIFY_ROWS changed a stored stat projection');
+      }
+    }
+    return (start, end) => {
+      if (tainted() || start !== expected || lineAt >= end) return;
       if (axes.some(axis => !axis.alive[axis.own]) || !hpAlive[maxima.indexOf(hit.target.maxhp)]) return;
       const before = new Map(axes.map(({ rec }) => [rec, evSummary(rec.kn)]));
       if (maxHP && !before.has(target)) before.set(target, evSummary(target.kn));

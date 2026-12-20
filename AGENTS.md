@@ -434,12 +434,16 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   natures. A whole-set pin fixes those and the exact move variants. When
   checking the packed witness, an omitted EV field means six zeroes.
   The EV reader uses the shared simulator damage rows for direct nonlethal hits that
-  read at most one unresolved stored stat per participant. Pair the rolls for every
-  combination with all HP losses the two displays allow. The draw made by
+  read at most one unresolved stored stat per participant. Pair the rolls with
+  all HP losses the two displays allow. Once a pair can add no new support
+  to either stat or any maximum, the reader can skip it. The saved rows go
+  to later hits without spending what their full products would have had.
+  The draw made by
   Showdown's randomizer distinguishes damage from other dice of the same size.
   Rows with the same input to modifyDamage can reuse its answer when only
   calculateStat read the changed stats. `ENCOREABLE_VERIFY_ROWS` compares
-  each reused table with a fresh one. Hidden equipment that could change
+  each reused table with a fresh one and checks the projection against
+  every stat pair. Hidden equipment that could change
   move preparation or damage delivery leaves the hit out. Otherwise the
   guarded calculation still has to agree under every relevant alternative.
   A changed form, another stat, an unknown HP dependency or an incomplete
