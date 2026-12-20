@@ -312,6 +312,8 @@ expanded again from the same simulator results. A damage class can
 share a row at equal current HP across maxima when it ran no Damage
 event. Hidden assignments are installed only on a fresh event query.
 `ENCOREABLE_VERIFY_ROWS` compares the shared class rows and event answers.
+For fleet verification pass `--verify trace,rows,targets` through the
+score script. The worker takes the verification settings of each job.
 Spectator rebuilds and short trials of additional formats reuse identical
 plays from a turn's snapshot. A short trial can also reuse an identical failed
 play from turn zero. `ENCOREABLE_VERIFY_PROBES=1` reruns both. `npm run score -- --tier full

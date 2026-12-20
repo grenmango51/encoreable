@@ -84,7 +84,7 @@ const zeroBytes = (n) => {
   return zeroBuf.subarray(0, n);
 };
 // A check of the memoised damage rows, never a verdict (`dryRow`'s callers).
-const VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
+let VERIFY_ROWS = false;
 // The hidden items and abilities a dry run is being asked under right now
 // (`withHidden`): putting a Pokemon's items back as a snapshot took them puts
 // the one asked under back, fresh, not the rebuild's.
@@ -134,7 +134,13 @@ const UNRESOLVED_DRY = Symbol('dry answer depends on hidden equipment');
 // ability that could have been there, one slot at a time, deals.
 const verifyHidden = () => !!globalThis.process?.env?.ENCOREABLE_VERIFY_HIDDEN;
 // A check of trace-replayed passes against a full BattleStream pass.
-const VERIFY_TRACE = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TRACE;
+let VERIFY_TRACE = false;
+// A fleet worker can serve successive jobs with different verification
+// settings. Read them at the pass boundary, outside the row loops.
+function verificationFlags() {
+  VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
+  VERIFY_TRACE = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TRACE;
+}
 // Which (HP, value) pairs a row being decoded has had, marked with that
 // decoding's number (the backward walk's `rowOf`).
 const pairStamp = new Uint32Array(HP_BITS * SPAN);
@@ -539,6 +545,7 @@ async function replayRaw(lines) {
  * `hpOnly` how many lines it read past.
  */
 export async function evidencePass(options) {
+  verificationFlags();
   const from = eventsNow();
   try {
     return await evidencePassOnce(options);
@@ -3867,6 +3874,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
  * and order reader. They project the simulator's distinct stored stats to
  * EV/IV pairs instead of allocating a joint Stat Point table. */
 export async function trainingEvidence({ inputLog, observed, channel, knowledge, hidden, readTraining }) {
+  verificationFlags();
   const lines = inputLog.filter(l => l.startsWith('>'));
   const pre = await replayRaw(lines);
   const view = channelView(pre, channel);
