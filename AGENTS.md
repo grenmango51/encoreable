@@ -355,7 +355,8 @@ share a row at equal current HP across maxima when it ran no Damage
 event. Hidden assignments are installed only on a fresh event query.
 Within one input log, nature passes can reuse a hit's damage rows for
 identical stat and HP patches and the same ordered equipment assignments.
-These answers have their own bounded cache.
+For a prepared move the key includes the assignment already installed
+when Showdown prepared that branch. These answers share a bounded cache.
 `ENCOREABLE_VERIFY_ROWS` compares the shared class rows and event answers.
 For fleet verification pass `--verify trace,rows,targets` through the
 score script. The worker takes the verification settings of each job.

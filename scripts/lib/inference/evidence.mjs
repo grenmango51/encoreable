@@ -6490,24 +6490,26 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Another nature can ask Showdown about the exact same raw stat
       // values. A class number is local to the pass. Instead key by the
       // actual patches handed to dryRow, under the same ordered list of
-      // assignments. Prepared variants have their own move snapshots.
-      const shared = hit.alts && hit.natureUnion && !checkingHidden && !checkHiddenRows &&
-        !hiddenTaint && !prepared && !hit.onReal && alternativeRows(cache, JSON.stringify([
+      // assignments. Prepared moves have already installed one branch
+      // before reaching this point, so include its full assignment too.
+      const assignment = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id]);
+      const shared = (hit.alts || prepared) && hit.natureUnion && !checkingHidden && !checkHiddenRows &&
+        !hiddenTaint && !hit.onReal && alternativeRows(cache, JSON.stringify([
           ord, S.id, T.id, move.id, crit,
-          hit.alts.map(alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id])),
+          hit.alts?.map(assignment), prepared && assignment(prepared.assign),
         ]));
-      const alternativeRow = (patches, posts) => {
-        if (!shared?.rows || hiddenTaint || checkingHidden) return readAltRow(patches, posts);
+      const alternativeRow = (patches, run) => {
+        if (!shared?.rows || hiddenTaint || checkingHidden) return run(false);
         const key = JSON.stringify(patches.map(p => [p.stats, p.maxhp, p.hp]));
         const cached = shared.rows.get(key);
         const earlier = cached?.row;
         if (earlier && !VERIFY_ROWS) {
-          count('hidden class rows reused');
+          count(prepared ? 'prepared class rows reused' : 'hidden class rows reused');
           reusedRowEvents += cached.events;
           return earlier;
         }
         const from = eventsNow();
-        const row = readAltRow(patches, earlier ? hit.alts.map(() => new Map()) : posts);
+        const row = run(!!earlier);
         if (earlier && (earlier.length !== row.length || earlier.some((v, i) => row[i] !== v))) {
           throw new Error(`VERIFY_ROWS: hidden class row changed for ${what}`);
         }
@@ -7152,20 +7154,25 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             count('class rows computed');
             if (hit.natureUnion) count('nature damage class rows computed');
             const patches = rowPatches(uT, uS, uA, uD);
-            if (hit.alts) return alternativeRow(patches, altPosts);
+            if (hit.alts) return alternativeRow(patches, fresh =>
+              readAltRow(patches, fresh ? hit.alts.map(() => new Map()) : altPosts));
             if (checkHiddenRows) return verifyAlts(dryRow(hit, patches, new Map()), patches);
-            const sm = ensureStageMemo();
-            if (sm) { sm.uA = uA; sm.uD = uD; }
-            const out = dryRow(hit, patches, post || new Map(), sm);
-            if (VERIFY_ROWS && (post || sm)) {
-              if (sm) { sm.active = false; sm.lastClean = false; }
-              let full;
-              try { full = dryRow(hit, patches, new Map()); } finally { if (sm) sm.active = true; }
-              if (full.length !== out.length || full.some((v, i) => v !== out[i])) {
-                throw new Error(`a memoised damage row differs from the full one: ${what}, ${out.join(',')} against ${full.join(',')}`);
+            const read = fresh => {
+              if (fresh) return dryRow(hit, patches, new Map());
+              const sm = ensureStageMemo();
+              if (sm) { sm.uA = uA; sm.uD = uD; }
+              const out = dryRow(hit, patches, post || new Map(), sm);
+              if (VERIFY_ROWS && (post || sm)) {
+                if (sm) { sm.active = false; sm.lastClean = false; }
+                let full;
+                try { full = dryRow(hit, patches, new Map()); } finally { if (sm) sm.active = true; }
+                if (full.length !== out.length || full.some((v, i) => v !== out[i])) {
+                  throw new Error(`a memoised damage row differs from the full one: ${what}, ${out.join(',')} against ${full.join(',')}`);
+                }
               }
-            }
-            return out;
+              return out;
+            };
+            return shared ? alternativeRow(patches, read) : read(false);
           });
           try {
             for (let ai = 0; ai < nAC; ai++) {
@@ -7525,7 +7532,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const hasEvent = !!handlers.length || effect.onDamage !== undefined;
         const items = snapItems([target]);
         const altCtx = { ...ctx, effect, items, shown };
-        const prepared = { ord: `${original.ord}:prep:${assign.map(([, id]) => id).join('|')}`, assignments };
+        const prepared = { assign, ord: `${original.ord}:prep:${assign.map(([, id]) => id).join('|')}`, assignments };
         if (hasEvent) {
           const events = new Map();
           altCtx.watchEvent = run => {
