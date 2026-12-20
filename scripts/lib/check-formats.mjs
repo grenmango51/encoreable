@@ -961,6 +961,39 @@ assert(maxima.count < maxima.max - maxima.min + 1);
 assert(healed.pokemon[0].contains(runner.evs, runner.nature, runner.ivs));
 console.log('PASS: repeated recovery narrows possible HP maxima, leaving the planted spread.');
 
+// Several hidden HP totals can show the same status damage once. Ask
+// the simulator again at each surviving total on the following turns.
+// A handler with a private counter must leave the entire question open.
+for (const item of ['Flame Orb', 'Toxic Orb']) {
+  const teams = [
+    { ...runner, moves: ['Nasty Plot'] },
+    { ...rival, item, moves: ['Dragon Dance'], evs: { hp: 96, atk: 124, spe: 100 } },
+  ].map((set, i) => checkedTeam(sv, [set], sides[i]));
+  const battle = new Battle({ formatid: sv, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 1', 'team 1');
+  for (let i = 0; i < 5; i++) battle.makeChoices('move 1', 'move 1');
+  const max = battle.p2.active[0].maxhp;
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const result = await inferSpreads({ formatid: sv, observed, playerNames: ['A', 'B'], channel: 0,
+    sets: sides.map(side => setsFromLog(observed, side, sv, { standIn: true }).sets),
+    known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 160 });
+  assert(result.complete);
+  const p = result.pokemon.find(mon => mon.id === 'p2:0');
+  const real = teams[1][0];
+  assert(p.contains(real.evs, real.nature, real.ivs));
+  const hits = result.events.filter(e => e.residual === '-damage');
+  if (item === 'Toxic Orb') {
+    assert.equal(hits.length, 0);
+  } else {
+    assert(hits.length >= 2 && hits[0].turn < hits.at(-1).turn);
+    const hp = p.initialStats.hp;
+    assert(hp.min <= max && max <= hp.max && hp.count < hp.max - hp.min + 1);
+  }
+}
+console.log('PASS: public status damage narrows HP only under a stateless handler.');
+
 // Two slots offer the same public Z-Move. Only the second produces this
 // damage. The status request names the base move, the attack does not.
 const nd = 'gen9nationaldex';

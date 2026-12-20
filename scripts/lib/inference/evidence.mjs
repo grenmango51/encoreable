@@ -10756,19 +10756,33 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const handler = resolve.call(this, h, callbackName);
       const { effect, effectHolder: p, callback } = handler;
       if (state.dry || state.ended || callbackName !== 'onResidual' || typeof callback !== 'function' ||
-          !['Item', 'Ability'].includes(effect?.effectType) || !byPokemon.has(p)) return handler;
+          !['Item', 'Ability', 'Status'].includes(effect?.effectType) || !byPokemon.has(p)) return handler;
       const rec = byPokemon.get(p);
+      const status = effect.effectType === 'Status';
       handler.callback = function (...args) {
         const run = () => callback.apply(this, args);
-        if (state.dry || state.ended || p !== args[0] ||
-            liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
+        // A public status can identify the handler, but it doesn't
+        // supply a hidden counter or any other history-dependent state.
+        if (state.dry || state.ended || p !== args[0]) return run();
+        if (status) {
+          if (p.status !== effect.id || handler.state !== p.statusState || p.statusState.target !== p ||
+              Reflect.ownKeys(p.statusState).some(k => !['id', 'target', 'effectOrder', 'source'].includes(k))) return run();
+        } else if (liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
         const undo = [];
         let dependent = false;
         const uncertain = () => { dependent = true; };
         const start = battle.log.length;
         const single = () => channelView(battle.log.slice(start), channel).length === 1;
         const ask = (max, hp) => {
-          if (!undo.length) watchTraining(undo, uncertain, uncertain, p);
+          if (!undo.length) {
+            watchTraining(undo, uncertain, uncertain, p);
+            if (status) {
+              for (const key of ['source', 'effectOrder']) {
+                const restore = watchProp(p.statusState, key, () => { if (calculating) uncertain(); });
+                if (restore) undo.push(restore);
+              }
+            }
+          }
           return guarded(() => {
             p.baseMaxhp = p.maxhp = max;
             p.hp = hp;

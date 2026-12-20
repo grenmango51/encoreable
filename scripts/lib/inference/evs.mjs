@@ -355,7 +355,7 @@ function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, disp
     const after = hpLine(line);
     if (!after || !['-heal', '-damage'].includes(after.kind) || after.side !== rec.side || after.name !== rec.name ||
         !after.token.includes('/')) return;
-    const from = `${effect.effectType.toLowerCase()}: ${effect.name}`;
+    const from = effect.effectType === 'Status' ? effect.id : `${effect.effectType.toLowerCase()}: ${effect.name}`;
     const tags = tagsOf(line);
     if (tags.from !== from || tags.of) return;
     let before, previous;
@@ -370,6 +370,7 @@ function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, disp
       }
     }
     if (!before?.token.includes('/')) return;
+    if (effect.effectType === 'Status' && !line.split('|')[3]?.split(' ').includes(effect.id)) return;
     const space = spaceOf(rec, 'hp');
     const own = space.values.indexOf(p.maxhp);
     if (own < 0) return;
