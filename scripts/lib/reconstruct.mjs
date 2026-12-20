@@ -1245,6 +1245,11 @@ function choiceFor(side, plan, state, notes) {
       // *landed*, which is the best guess and not a fact.
       const loc = action.target ? targetLoc(sideId, action.target) : null;
       const options = targetOptions(side, i, moveTarget, loc);
+      // A fainted target can lose the letter of its position but
+      // still name the ally's side. Prefer a legal choice on that side.
+      if (loc === null && action.target && identSide(action.target) === sideId) {
+        options.sort((a, b) => Number(b.startsWith(' -')) - Number(a.startsWith(' -')));
+      }
       const specOpts = options.length > 1
         ? options.map(s => ({ str: `move ${at + 1}${s}${transform}`, base: `move ${at + 1}${transform}`, target: s && /^ [+-]\d+$/.test(s) ? s : null }))
         : null;

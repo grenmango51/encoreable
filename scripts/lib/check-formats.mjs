@@ -512,6 +512,34 @@ console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut an
 }
 console.log('PASS: a shorter legal move list restores a refused choice and keeps the original guesses intact.');
 
+// The replay identifies the chosen partner after it has fainted but
+// no longer prints the slot. The first target guess must suffice.
+{
+  const formatid = 'gen9championsdoublesou';
+  const bench = [
+    ['Garchomp', 'Rough Skin', 'Earthquake'], ['Dragonite', 'Multiscale', 'Dragon Dance'],
+    ['Metagross', 'Clear Body', 'Brick Break'], ['Kangaskhan', 'Scrappy', 'Fake Out'],
+  ];
+  const drafts = [
+    [['Raichu', 'Static', 'Thunderbolt'], ['Corviknight', 'Pressure', 'Protect']],
+    [['Alcremie', 'Sweet Veil', 'Decorate'], ['Pelipper', 'Drizzle', 'Tailwind']],
+  ];
+  const teams = drafts.map((draft, s) => Teams.pack(checkedTeam(formatid, [...draft, ...bench].map(([species, ability, move]) =>
+    ({ species, ability, moves: [move], nature: 'Modest', evs: { spa: 32, spe: 32, hp: 2 } })), sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  game.makeChoices('team 123456', 'team 123456');
+  game.makeChoices('move 1 +2, move 1', 'move 1 -2, move 1');
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  assert(observed.some(line => line.includes('|p2: Pelipper|[notarget]')));
+  const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams,
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0 });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+}
+console.log('PASS: an ally that faints before the move keeps its side as the preferred target.');
+
 // Turn six needs a change to the faster Pokémon's equipment. The
 // public name on its move belongs to a teammate until the disguise ends.
 {
