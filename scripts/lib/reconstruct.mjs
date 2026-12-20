@@ -2579,6 +2579,55 @@ function restoreSnapshot(snap, subs) {
   return battle;
 }
 
+// During priority resolution Showdown may choose a fresh target. The
+// result is only supplied to ModifyPriority callbacks. If the move and
+// every possible source have no such callback, leave the draw in the
+// trace but don't spend probes trying other faces of it.
+function watchPriorityDraws(battle, trace, verifyPriority) {
+  const getSpeed = battle.getActionSpeed;
+  return function (action) {
+    if (action.choice !== 'move' || action.zmove || action.maxMove || !action.move ||
+        action.move.onModifyPriority !== undefined || battle.__rng?.dry) {
+      return getSpeed.call(this, action);
+    }
+    const resolve = battle.getTarget;
+    let first = true;
+    const restore = override(battle, 'getTarget', function (pokemon, move, ...args) {
+      const match = first && pokemon === action.pokemon && move === action.move;
+      first = false;
+      if (!match) return resolve.call(this, pokemon, move, ...args);
+      const before = battle.__rng.draws;
+      let choices = null, sampled;
+      const fallback = battle.getRandomTarget;
+      const undo = override(battle, 'getRandomTarget', function (user, what, ...rest) {
+        if (pokemon !== user || what?.id !== move.id) return fallback.call(this, user, what, ...rest);
+        const sample = battle.sample;
+        const reset = override(battle, 'sample', function (items) {
+          choices = items;
+          sampled = sample.call(this, items);
+          return sampled;
+        });
+        try { return fallback.call(this, user, what, ...rest); }
+        finally { reset(); }
+      });
+      let target;
+      try { target = resolve.call(this, pokemon, move, ...args); }
+      finally { undo(); }
+      const row = trace[trace.length - 1];
+      if (target === sampled && choices?.length > 1 && row?.i === before && row.from === choices.length &&
+          row.to < 0 && !row.chance && choices[row.value] === target && battle.__rng.draws === before + 1 &&
+          choices.every(p => p?.battle === battle && !battle.findEventHandlers(pokemon, 'ModifyPriority', p).length)) {
+        row.noop = true;
+        verifyPriority?.push(row);
+        count('unused priority draws');
+      }
+      return target;
+    });
+    try { return getSpeed.call(this, action); }
+    finally { restore(); }
+  };
+}
+
 /** Probe alternative explicit targets on the installed resolver without drawing. */
 function priorityTargetCanChange(battle, resolve, pokemon, move, target, alternatives) {
   const abort = () => { throw new Error('target probe reached fallback or RNG'); };
@@ -2628,7 +2677,32 @@ async function playThrough(options) {
   const kind = options.from ? 'plays from a turn'
     : `plays from the start, ${options.stopAt === undefined ? `through every turn, ${options.why || 'other'}` : options.stopAt === 0 ? 'through the first turn' : 'to a later turn'}`;
   const before = eventsNow();
-  try { return await playThroughOnce(options); } finally {
+  try {
+    if (!options.unusedPriorityDraws || !globalThis.process?.env?.ENCOREABLE_VERIFY_TARGETS) {
+      return await playThroughOnce(options);
+    }
+    const before = { ...options.radices };
+    const verifyPriority = [];
+    const run = await playThroughOnce({ ...options, verifyPriority });
+    const signature = (r, changed) => turnPlaySignature({
+      ...r,
+      inputLog: r.inputLog?.filter(line => !line.startsWith('>rng at ')),
+      trace: r.trace.map(row => row.i === changed.i ? { ...row, value: changed.value } : row),
+    });
+    for (const draw of verifyPriority) {
+      for (let v = 0; v < draw.from; v++) {
+        if (v === draw.value) continue;
+        const other = await playThroughOnce({
+          ...options, subs: { ...options.subs, [draw.i]: v }, tally: null, snaps: null, radices: { ...before },
+        });
+        if (other.trace.find(d => d.i === draw.i)?.value !== v || signature(other, draw) !== signature(run, draw)) {
+          throw new ProbeVerificationError(`VERIFY_TARGETS changed priority draw ${draw.i} on turn ${draw.mark}`);
+        }
+        count('unused priority draws verified');
+      }
+    }
+    return run;
+  } finally {
     count(kind);
     count(`${kind} events`, eventsNow() - before);
   }
@@ -2636,7 +2710,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -2749,7 +2823,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     const prev = reads.get(slotKey);
     if (prev === undefined || logAt < prev) reads.set(slotKey, logAt);
   };
-  const origGetActionSpeed = battle.getActionSpeed;
+  const origGetActionSpeed = unusedPriorityDraws && battle.activePerHalf === 2 ?
+    watchPriorityDraws(battle, trace, verifyPriority) : battle.getActionSpeed;
   battle.getActionSpeed = function (action) {
     if (!curTargetRead || action.choice !== 'move' || !action.pokemon) {
       return origGetActionSpeed.call(this, action);
@@ -4640,6 +4715,7 @@ async function reconstructOnce({
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
     id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
+    unusedPriorityDraws: stopAtMismatch && expandedFormat(formatid),
     turnPlays: (channel === 0 && guessed?.length === 2) || (stopAtMismatch && expandedFormat(formatid))
       ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
       : null,

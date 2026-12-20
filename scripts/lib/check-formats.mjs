@@ -756,6 +756,45 @@ for (const [seed, cap, maxTrials] of [[1, 1, 2], [2, 8, 4]]) {
   }
 }
 
+// The same random target is available in both battles. A priority
+// handler, even one that does nothing here, must prevent the shortcut.
+for (const ability of ['Infiltrator', 'Prankster']) {
+  const formatid = 'gen9doublesou';
+  const packedTeams = [
+    [
+      { species: 'Whimsicott', ability, moves: ['Dazzling Gleam'] },
+      { species: 'Milotic', ability: 'Competitive', moves: ['Protect'] },
+    ], [
+      { species: 'Garganacl', ability: 'Purifying Salt', moves: ['Recover'] },
+      { species: 'Corviknight', ability: 'Pressure', moves: ['Roost'] },
+    ],
+  ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set =>
+    ({ ...set, nature: 'Serious', evs: { hp: 4 } })), sides[s])));
+  const battle = new Battle({ formatid, seed: '1,2,3,4',
+    p1: { name: 'A', team: packedTeams[0] }, p2: { name: 'B', team: packedTeams[1] } });
+  battle.makeChoices('team 12', 'team 12');
+  battle.makeChoices('move 1, move 1', 'move 1, move 1');
+  assert.equal(battle.turn, 2);
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const saved = process.env.ENCOREABLE_VERIFY_TARGETS;
+  try {
+    clearCensus();
+    process.env.ENCOREABLE_VERIFY_TARGETS = '1';
+    const rebuilt = await reconstruct({ formatid, observed, packedTeams, playerNames: ['A', 'B'],
+      channel: 0, threads: 1, stopAtMismatch: true, sampleSeed: 1 });
+    const { counts } = takeCensus();
+    assert(rebuilt.report.complete);
+    assert.equal(!!counts['unused priority draws verified'], ability === 'Infiltrator');
+    const fresh = await playInput(rebuilt.inputLog);
+    assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  } finally {
+    if (saved == null) delete process.env.ENCOREABLE_VERIFY_TARGETS;
+    else process.env.ENCOREABLE_VERIFY_TARGETS = saved;
+  }
+}
+console.log('PASS: random targets skip only unobserved priority draws.');
+
 // An effect can call the Pokémon's own heal method after another
 // effect prevents battle-level healing. Replay that same call in
 // the HP probes, including when a supplied set is on the other side.

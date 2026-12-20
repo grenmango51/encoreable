@@ -424,7 +424,11 @@ variant. A success is always replayed from the start. Trials with no
 disguise user can share a plan for identical public lines and the same
 preview permutations. When visible targets and hidden choices share a
 turn, try the carried choice again after the simulator reveals how many
-choices are hidden. `ENCOREABLE_VERIFY_PROBES=1` reruns each shortcut.
+choices are hidden. `ENCOREABLE_VERIFY_PROBES=1` replays each reuse.
+In short doubles trials for additional formats, skip rerolling a target
+sampled solely to resolve priority when Showdown finds no callback
+for any of its alternatives. `ENCOREABLE_VERIFY_TARGETS=1` tries every
+other face and compares the resulting play, including the other dice.
 `npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.
 
