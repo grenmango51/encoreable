@@ -187,6 +187,9 @@ assert(built.report.complete, JSON.stringify(built.report.diffs));
 assert.deepEqual(verifiedReplay(observed, observed), { match: true, opening: 2 });
 assert.deepEqual(verifiedReplay([...observed, '|move|additional'], observed), { match: false, opening: 2 });
 assert.deepEqual(verifiedReplay(['|switch|earlier', ...observed], observed), { match: false, opening: 0 });
+assert.deepEqual(verifiedReplay(['|turn|1', '|move|expected'], ['|turn|1', '|move|actual'], true), {
+  match: false, opening: 1, diff: { turn: 1, index: 0, expected: '|move|expected', actual: '|move|actual' },
+});
 const prefix = await truncateAtTurn(built.inputLog, 2, { reseed: '2,3,4,5' });
 assert(prefix.awaitingChoice && prefix.turn === 2);
 const stream = new BattleStream({ keepAlive: true });
@@ -779,6 +782,10 @@ for (const example of chosen) await checkReplay(example);
 // Rare requests and team shapes from the public ladder. Keep these out
 // of the regular UI pass, which opens one pair of rooms per format.
 for (const example of [
+  // Repeated damage and healing, then a later draw with several
+  // outcomes. Changing the first locally successful team can undo
+  // the earlier displays. The final commands must still play to turn 26.
+  { id: 'gen9championsbssregmd-2728381158', turn: 22, active: 1, brought: 3 },
   // Unequal rosters, two Mega Evolutions and a critical hit in a five-hit move.
   { id: 'gen9championsnationaldex-2731521587', turn: 2, active: 1, brought: [1, 6] },
   { id: 'gen9ou-2731514616', turn: 3, active: 1, brought: [1, 6] },

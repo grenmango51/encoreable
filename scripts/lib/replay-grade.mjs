@@ -372,6 +372,9 @@ export async function gradeReplay(spec, trace = false) {
     row.probes = inf.work?.probes;
     row.cpu = inf.cpu;
     row.stop = inf.stop;
+    row.damageLines = observed.filter(l => l.startsWith('|-damage|')).length;
+    row.evidence = inf.events?.filter(e => e.cuts?.length).length || 0;
+    row.unresolved = inf.checks?.filter(e => e.reason).length || 0;
     row.broken = inf.warnings?.length || 0;
     if (row.broken) row.warnings = inf.warnings.slice(0, 3);
     const control = !expandedFormat(inputs.formatid);
@@ -387,14 +390,15 @@ export async function gradeReplay(spec, trace = false) {
         legal = [];
       }
     }
-    const check = fresh ? verifiedReplay(observed, fresh.channels[spec.channel]) : { match: false, opening: 0 };
+    const check = fresh ? verifiedReplay(observed, fresh.channels[spec.channel], true) : { match: false, opening: 0 };
     row.legal = !legal.length;
     if (!row.legal) row.problems = legal.slice(0, 4);
     row.opening = check.opening;
     row.match = check.match;
     row.complete = Boolean(inf.complete && check.match && row.legal);
     if (!row.complete) {
-      row.diff = inf.built?.report?.diffs?.[0] || null;
+      row.diff = check.diff || inf.built?.report?.diffs?.[0] || null;
+      if (inf.built?.report?.diffs?.[0]?.index === -1) row.refused = inf.built.report.diffs[0];
       row.trace = tail;
     }
     const truth = played?.players.map((p, s) => Teams.unpack(alignedTeam(source, p.team, s)));

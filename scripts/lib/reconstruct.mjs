@@ -129,19 +129,22 @@ export function splitTurns(lines) {
 
 /** Last turn opening reproduced in a fresh simulation of the actual
  * commands. A difference within turn N still permits a branch at its start. */
-export function verifiedReplay(observed, replayed) {
+export function verifiedReplay(observed, replayed, details = false) {
   function hard(log) {
     const lines = battleLines(log);
     const start = lines.findIndex(line => line.startsWith('|turn|'));
     return lines.filter((line, i) => (start >= 0 && i >= start) || !SOFT_PRETURN.has(line.split('|')[1]));
   }
   const want = hard(observed), got = hard(replayed);
-  let i = 0, opening = 0;
+  let i = 0, opening = 0, start = 0;
   while (i < want.length && got[i] === want[i]) {
     const m = /^\|turn\|(\d+)$/.exec(want[i++]);
-    if (m) opening = Number(m[1]);
+    if (m) { opening = Number(m[1]); start = i; }
   }
-  return { opening, match: i === want.length && i === got.length };
+  const match = i === want.length && i === got.length;
+  return { opening, match, ...(!match && details && { diff: {
+    turn: opening, index: i - start, expected: want[i] ?? null, actual: got[i] ?? null,
+  } }) };
 }
 
 /**

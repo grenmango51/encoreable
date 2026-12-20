@@ -9,7 +9,7 @@
  * --kind planted or fuzz uses --count independent seeds per format and fold
  * (no --dir needed), up to 12 decisions, or 60 for every fifth seed.
  * --audit 2 also tests two legal changes per hidden field in planted games.
- * Run units with audit.sh, then --report <background-run-dir>.
+ * Run units with audit.sh, then --report <background-run-dir> [--compare <prior-run-dir>].
  * One --case from the units file also runs alone, with an optional --trace.
  */
 import fs from 'node:fs';
@@ -18,7 +18,7 @@ import { parseArgs } from 'node:util';
 import { REPLAY_FORMATS, expandedFormat, replayFormat } from './formats.mjs';
 import { corpusRows, gzipRows, hash, readRows, regressionRows, saveOnce, splitPanel } from './replay-corpus.mjs';
 
-const opts = Object.fromEntries('dir regressions format kind fold count views until stage case report timeout only first audit'.split(' ').map(k => [k, { type: 'string' }]));
+const opts = Object.fromEntries('dir regressions format kind fold count views until stage case report compare timeout only first audit'.split(' ').map(k => [k, { type: 'string' }]));
 const { values: flags } = parseArgs({ options: {
   ...opts, units: { type: 'boolean' }, trace: { type: 'boolean' }, failures: { type: 'boolean' },
 } });
@@ -104,25 +104,53 @@ function interval(hits, n) {
   return [p, centre - margin, centre + margin].map(x => +x.toFixed(5));
 }
 
-function report(dir) {
+const caseKey = r => [r.format, r.kind, r.fold, r.channel, r.id].join('/');
+
+function readAudit(dir) {
   const spec = JSON.parse(fs.readFileSync(path.join(dir, 'spec.json')));
-  const units = fs.readFileSync(path.join(dir, 'records.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+  const log = path.join(dir, 'records.jsonl');
+  const units = (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
   const results = new Map(units.map(r => [r.unit, r]));
-  if (results.size !== units.length) throw new Error('duplicate result');
+  if (!spec.cases.length || results.size !== units.length || units.some(r => spec.cases[r.unit - 1]?.unit !== r.unit)) {
+    throw new Error('empty panel, duplicate or unrequested case');
+  }
   const rows = spec.cases.map(({ command, unit }) => {
     const entry = decode(/ --case ([\w-]+)$/.exec(command)[1]);
     const record = results.get(unit);
     if (!record) return { ...entry, result: 'MISSING' };
-    if (record.records?.length !== 1) return { ...entry, result: 'CRASH', error: record.error || 'no record' };
+    if (record.error || record.records?.length !== 1) return { ...entry, result: 'CRASH', error: record.error || 'no record' };
     const [row] = record.records;
-    for (const field of ['format', 'id', 'kind', 'channel', 'sha256', 'fold']) {
+    for (const field of ['format', 'id', 'kind', 'channel', 'sha256', 'fold', 'audit', 'excluded']) {
       if (row[field] !== entry[field]) throw new Error(`unit ${unit} changed ${field}`);
     }
     return row;
   });
+  if (new Set(rows.map(caseKey)).size !== rows.length) throw new Error('duplicate case');
+  return { rows, commit: spec.commit };
+}
+
+function report(dir) {
+  const { rows, commit } = readAudit(dir);
+  const old = flags.compare && readAudit(flags.compare);
+  const prior = old && new Map(old.rows.map(r => [caseKey(r), r]));
+  if (old) {
+    if (prior.size !== rows.length) throw new Error('different panel size');
+    for (const row of rows) {
+      const was = prior.get(caseKey(row));
+      if (!was || ['sha256', 'simulator', 'battle', 'audit', 'excluded', 'cap'].some(k =>
+        row[k] !== was[k] && (row[k] != null && was[k] != null || !['CRASH', 'MISSING'].includes(row.result) &&
+          !['CRASH', 'MISSING'].includes(was.result)))) throw new Error(`comparison changed the case ${caseKey(row)}`);
+    }
+  }
   const groups = Object.groupBy(rows, r => [r.format, r.kind, r.fold, r.channel].join('/'));
   for (const [key, cases] of Object.entries(groups)) {
-    const played = cases.filter(r => !r.excluded);
+    const played = cases.filter(r => r.result !== 'EXCLUDED');
+    const inCut = played.filter(r => !r.outside?.length);
+    const losses = prior && played.filter(r => prior.get(caseKey(r)).result === 'PASS' && r.result !== 'PASS');
+    const gained = prior && played.filter(r => prior.get(caseKey(r)).result !== 'PASS' && r.result === 'PASS');
+    const turns = played.map(r => r.turns).filter(Number.isInteger).sort((a, b) => a - b);
+    const events = played.map(r => r.events).filter(Number.isInteger).sort((a, b) => a - b);
+    const quantiles = list => [0.5, 0.9, 0.99, 1].map(q => list[Math.ceil(q * list.length) - 1] ?? null);
     const complete = played.filter(r => r.complete).length;
     const pass = played.filter(r => r.result === 'PASS').length;
     const total = field => played.reduce((sum, r) => sum + (r.stats?.[field] ?? r[field] ?? 0), 0);
@@ -131,7 +159,7 @@ function report(dir) {
     const alternative = played.flatMap(r => Object.values(r.alternatives?.byField || {}));
     const alt = field => alternative.reduce((sum, r) => sum + r[field], 0);
     console.log(JSON.stringify({
-      commit: spec.commit, key, intake: cases.length, n, complete, pass,
+      commit, key, intake: cases.length, n, complete, pass,
       result: countBy(cases, 'result'), excluded: countBy(cases.filter(r => r.excluded), 'excluded'),
       outside: played.filter(r => r.outside?.length).length, removedOutside: played.filter(r => r.removedOutside?.length).length,
       previousLosses: cases.filter(r => r.baseline && r.result !== 'PASS').length,
@@ -139,10 +167,14 @@ function report(dir) {
       naturalEnd: played.filter(r => r.ended).length, eligibleAlternatives: played.filter(r => r.alternatives).length,
       tried: alt('tested'), rejected: alt('rejected'), same: alt('same'), unresolved: alt('unresolved'),
       falseExclusions: played.reduce((n, r) => n + (r.alternatives?.bad?.length || 0), 0),
+      ...(prior && { previous: old.commit, losses: losses.map(r => r.id), gains: gained.map(r => r.id) }),
+      eventQuantiles: quantiles(events), turnQuantiles: quantiles(turns),
+      inCut: inCut.length, inCutPass: inCut.filter(r => r.result === 'PASS').length,
+      graded: played.filter(r => r.stats).length, slots: played.reduce((x, r) => x + (r.stats?.slots || 0), 0),
       wilson95: interval(pass, n), seen, narrowed: mean('narrower'), spreadBits: mean('bits'),
       exact: mean('exact', 6 * seen), bounded: mean('bounded', 6 * seen), natureFixed: mean('natureFixed'),
       itemFixed: mean('itemFixed'), abilityFixed: mean('abilityFixed'), moves: mean('movesRead'),
-      broken: total('broken'), events: total('events'), seconds: total('seconds'),
+      broken: total('broken'), events: total('events'), seconds: +total('seconds').toFixed(2),
     }));
   }
   if (flags.failures) for (const row of rows) if (row.result !== 'PASS') console.log(JSON.stringify(row));
