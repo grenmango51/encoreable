@@ -5,6 +5,8 @@
  * means all inputs remain possible. No SP grids or usage cut are involved.
  */
 import { fullEvs, STAT_IDS } from './knowledge.mjs';
+import { settledEntrances } from '../replay-source.mjs';
+import { unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { attachSpeed } from './speed.mjs';
 import { trainingEvidence } from './evidence.mjs';
@@ -569,6 +571,12 @@ function damageReader(context, spaceOf, displaysFor) {
  * order unused. The existing order reader does every comparison, including
  * uncertain priorities and the union over hidden equipment. */
 function readTraining(context) {
+  // The simulator comparison still uses the original lines. Only
+  // attribute observations after a later replacement has settled them.
+  if (context.view.some(e => e.line.startsWith('|replace|'))) {
+    const lines = unmaskIllusion(context.view.map(e => e.line)).lines;
+    context = { ...context, view: context.view.map((e, i) => ({ ...e, line: lines[i] })) };
+  }
   const { battle, recs, state, events, checks, tainted } = context;
   const inputs = new Map();
   const spaceOf = (rec, stat) => {
@@ -668,6 +676,11 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   const witness = built.inputLog.filter(l => /^>player p[12] /.test(l))
     .map(l => JSON.parse(l.slice(l.indexOf('{'))).team).filter(Boolean).map(t => Teams.unpack(t));
   let disguised = false;
+  const possible = new Map();
+  const addUser = (side, i) => {
+    if (possible.has(side) && possible.get(side) !== i) disguised = true;
+    possible.set(side, i);
+  };
   for (const [s, team] of sets.entries()) {
     const side = `p${s + 1}`;
     const names = new Set();
@@ -678,24 +691,31 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
         kn.pairs = statsWith(stat => sequence(kn.cap + 1).map(ev => ev === pin.evs[stat] ? allIVs : 0));
       }
       const name = set.name || set.species;
-      if (couldDisguise(dex, set) || names.has(name)) disguised = true;
+      if (couldDisguise(dex, set)) addUser(side, i);
+      if (names.has(name)) disguised = true;
       names.add(name);
       knowledge.set(id, kn);
       units.push({ s, i, id, side, name, set, kn, used: witness[s][i] });
       if (known[s] || set.boxes?.species === 'assumed') continue;
       const items = candidatesFor(s, i, 'item', sets);
       const abilities = candidatesFor(s, i, 'ability', sets);
-      if (abilities.some(a => couldDisguise(dex, { ...set, ability: a }))) disguised = true;
+      if (abilities.some(a => couldDisguise(dex, { ...set, ability: a }))) addUser(side, i);
       survivingItems.set(id, items);
       survivingAbilities.set(id, abilities);
     }
+  }
+  if (observed.some(l => l.startsWith('|replace|') && !possible.has(l.split('|')[2]?.slice(0, 2)))) disguised = true;
+  for (const [side, i] of possible) {
+    if (built.forced?.length || !settledEntrances(observed, formatid, side, i)) disguised = true;
   }
   // With unresolved identities, even a correct playback cannot establish
   // which slot incurred a hit or moved first.
   if (disguised) uncertain(0, 'Identities', 'a possible disguise or duplicate name makes attribution uncertain');
   if (!complete) uncertain(0, 'Stat evidence', 'the replay was only partially reconstructed');
   const read = complete && !disguised;
-  if (read && fielded.length) {
+  // The equipment refuter reads raw identities, so a resolved
+  // replacement still leaves the full equipment lists in play.
+  if (read && fielded.length && !possible.size) {
     const proof = refute({
       formatid, dex, built, bestSets: sets, observed, channel, known, fielded, survivingItems, survivingAbilities,
       itemClause, eventCap: 350_000, deadline: Infinity,
@@ -743,7 +763,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   const skipped = observed.filter(line => line.startsWith('|-damage|')).length -
     events.filter(e => e.damage || e.residual === '-damage').length;
   if (skipped > 0) {
-    uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' did' : 'es did'} not narrow these ranges. Only fully evaluated direct hits and visible item, ability or status effects qualify.`);
+    uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' did' : 'es did'} not narrow these ranges. Only fully evaluated direct hits and visible item, ability, status or weather effects qualify.`);
   }
   const pokemon = units.map(({ s, i, id, side, name, set, kn, used }) => ({
     id, side, name, known: kn.known, species: set.boxes?.species === 'assumed' ? null : set.species,

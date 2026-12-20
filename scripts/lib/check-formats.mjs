@@ -20,7 +20,7 @@ import { clearCensus, takeCensus } from './inference/census.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
-import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, loadSource, maxHpFromLog, setsFromLog, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, loadSource, maxHpFromLog, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
 import { reconstruct, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
@@ -1139,6 +1139,43 @@ for (const item of ['Flame Orb', 'Toxic Orb', 'Life Orb', 'Shell Bell']) {
   }
 }
 console.log('PASS: visible status and item damage narrow HP without assuming a private counter or a prior hit total.');
+
+// An explicit replacement distinguishes two recipients of the same
+// displayed name. Without the reveal the first entrance is unresolved.
+{
+  const teams = [
+    [{ species: 'Pikachu', gender: 'M', ability: 'Static', nature: 'Timid', item: 'Light Ball',
+      moves: ['Thunder Shock', 'Agility'], evs: { hp: 4, spa: 252, spe: 252 } }],
+    [{ species: 'Zoroark-Hisui', gender: 'M', ability: 'Illusion', nature: 'Timid', item: 'Leftovers',
+      moves: ['Nasty Plot'], evs: { hp: 96, spa: 124, spe: 100 } },
+    { species: 'Corviknight', gender: 'F', ability: 'Pressure', nature: 'Impish', item: 'Leftovers',
+      moves: ['Iron Defense'], evs: { hp: 252, def: 252, spd: 4 } }],
+  ].map((team, i) => checkedTeam(sv, team, sides[i]));
+  const battle = new Battle({ formatid: sv, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 1', 'team 12');
+  const lead = extractChannelMessages(battle.log.join('\n'), [1])[1];
+  assert(!settledEntrances(lead, sv, 'p2', 0));
+  battle.makeChoices('move 1', 'move 1');
+  battle.makeChoices('move 2', 'switch 2');
+  battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [1])[1];
+  battle.destroy();
+  assert(observed.some(l => l.startsWith('|replace|p2a: Zoroark|')));
+  assert(settledEntrances(observed, sv, 'p2', 0));
+  assert(!settledEntrances(observed.map(l => l.replace('p2a: Zoroark', 'p2a: Corviknight')), sv, 'p2', 0));
+  assert(!settledEntrances([...observed, '|swap|p2a: Corviknight|1'], sv, 'p2', 0));
+  const result = await inferSpreads({ formatid: sv, observed, playerNames: ['A', 'B'], channel: 1,
+    sets: [teams[0], setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 }).sets],
+    known: [true, false], threads: 1, battleDate: '2026-12-19', maxTrials: 160 });
+  assert(result.complete);
+  assert.deepEqual(result.events.filter(e => e.damage).map(e => e.cuts.map(c => c.id)), [['p2:0'], ['p2:1']]);
+  for (const [i, real] of teams[1].entries()) {
+    const p = result.pokemon.find(mon => mon.id === `p2:${i}`);
+    assert(p.contains(real.evs, real.nature, real.ivs));
+  }
+}
+console.log('PASS: EV readings distinguish the revealed actor from the teammate it copied.');
 
 // Two slots offer the same public Z-Move. Only the second produces this
 // damage. The status request names the base move, the attack does not.

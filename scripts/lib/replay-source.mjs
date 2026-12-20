@@ -934,6 +934,44 @@ export function previewDisguiseRuledOut(lines, formatid, side, index) {
   return !unmaskIllusion(lines, sheets).disguises[side].length && !unsettledStays(lines, sheets).length;
 }
 
+// A public replacement names the original actor back to its entrance.
+// An inferred replacement, a missing name, an unaccounted entrance or
+// a swap leaves the identities unresolved. Use the full legal move pools.
+export function settledEntrances(lines, formatid, side, index) {
+  const sheets = illusionSheetsFromLog(lines, formatid, side);
+  const members = sheets[side]?.members;
+  if (!members?.[index]?.illusion || new Set(members.map(m => m.name)).size !== members.length) return false;
+  const name = members[index].name;
+  if (lines.some(l => l.startsWith(`|swap|${side}`))) return false;
+  const dex = Dex.forFormat(formatid);
+  const family = details => dex.species.get(parseDetails(details).species.replace(/-\*$/, '')).baseSpecies;
+  const roster = lines.filter(l => l.startsWith(`|poke|${side}|`));
+  const families = new Map(members.map((m, i) => [m.name, family(roster[i].split('|')[3])]));
+  const revealed = unmaskIllusion(lines).lines;
+  const stays = new Set(illusionStays(revealed, sheets).map(s => s.at));
+  const pending = new Map();
+  let entered = false;
+  for (const [at, line] of lines.entries()) {
+    const [, kind, where] = line.split('|');
+    if (!['switch', 'drag', 'replace'].includes(kind)) continue;
+    const who = identOf(where);
+    if (who?.side !== side) continue;
+    const slot = where.slice(0, 3);
+    if (kind === 'replace') {
+      if (who.name !== name || !pending.get(slot)) return false;
+      pending.delete(slot);
+      continue;
+    }
+    entered = true;
+    const [, , actor, details] = revealed[at].split('|');
+    const shown = identOf(actor);
+    if (!shown || !families.has(shown.name) || family(details) !== families.get(shown.name)) return false;
+    if (shown.name !== name && !stays.has(at)) return false;
+    pending.set(slot, who.name !== name && shown.name === name);
+  }
+  return entered && !unmaskIllusion(revealed, sheets).disguises[side].length && !unsettledStays(revealed, sheets).length;
+}
+
 /**
  * What a log reveals about one side's sets, for a replay that publishes no team
  * sheet: the Pokemon previewed, the level and gender their details carry, every

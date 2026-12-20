@@ -81,8 +81,11 @@ Random battles and Gen 9 VGC are out of scope.
   unresolved item change carries through switches. For the additional formats, a move shown
   under an unsettled disguise is offered to both candidate sets where legal. It cannot
   be required on both. Illusion in preview allows a complete
-  closed player reading only if every entrance is settled as shown, with the simulator's
-  full move pools for all possible formes and no forced disguise. A complete
+  closed player reading only if every entrance is settled, with the simulator's
+  full move pools for all possible formes and no forced disguise. In EV formats
+  a public replacement can settle the actor back to its entrance. Unresolved
+  stays, duplicate names and swaps on that side leave the stat reading open.
+  A possible disguise still skips the EV equipment refuter. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
   pass Showdown's Item Clause.
   The final reading unions each hit's damage and each speed across the candidates. An unresolved
