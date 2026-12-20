@@ -7939,7 +7939,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     let sourceStates = hit.sStates;
     let sourceMembers = hit.sMembers;
     let nS = sourceStates.length;
-    const hasBackMasks = !!(hit.backGroupMasks && hit.backGroupMasks.every(m => m > 0));
+    // In a lookahead conditional on the played party each bench slot
+    // already has its own member. With no other candidate, the check
+    // that two slots can be filled by distinct members adds nothing.
+    // The ordinary trace can then suggest rolls for this party. A
+    // strict reading always checks the masks over all eligible parties.
+    const hasBackMasks = !!(hit.backGroupMasks && (!fixedParty || hit.backUncertain) &&
+      hit.backGroupMasks.every(m => m > 0));
     const backMasks = hasBackMasks ? new Map() : null;
     rowRun = { restore: null };
     try {
