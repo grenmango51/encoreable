@@ -502,7 +502,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   previous damage total or hidden hit targets. Consecutive displays carry
   forward the surviving HP values at each maximum. A condition, status
   or weather effect must match the public cause and HP line. Skip callbacks that
-  depend on hidden counters, duration, source or order. For a delayed heal
+  depend on hidden counters, duration, source or order. If a callback
+  asks one yes-or-no question of the generator, check both answers
+  under the hidden alternatives and require the same HP. For a delayed heal
   naming a teammate, ask what the slot condition stored at each possible
   maximum, then replay its end for the recipient's possible HP values.
   Only fresh numeric writes can link the two. The generation's callbacks

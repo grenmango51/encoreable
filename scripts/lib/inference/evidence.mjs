@@ -10996,9 +10996,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const uncertain = () => { dependent = true; };
         const start = battle.log.length;
         const single = () => channelView(battle.log.slice(start), channel).length === 1;
+        // A hidden callback may flip a coin even when both branches
+        // leave identical HP. Every dry assignment gets its own flip.
+        // Other randomness is still caught by watchTraining.
+        let chance, flipped;
         const ask = (max, hp) => {
           if (!undo.length) {
             watchTraining(undo, uncertain, uncertain, p);
+            undo.push(override(battle, 'randomChance', () => {
+              if (flipped) uncertain();
+              flipped = true;
+              return chance;
+            }));
             if (afterMove) {
               // The public move does not supply the exact damage it
               // inflicted. A handler that reads that hit cannot project
@@ -11018,14 +11027,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               }
             }
           }
-          return guarded(() => {
+          let drew = false;
+          const trial = face => guarded(() => {
+            chance = face;
+            flipped = false;
             p.baseMaxhp = p.maxhp = max;
             p.hp = hp;
             calculating++;
             try { run(); } finally { calculating--; }
+            drew ||= flipped;
             if (dependent || p.maxhp !== max || p.baseMaxhp !== max || !single()) return null;
             return p.hp;
           });
+          const answer = trial(false);
+          if (answer == null || (drew && trial(true) !== answer) || dependent) return null;
+          return answer;
         };
         let apply;
         try {

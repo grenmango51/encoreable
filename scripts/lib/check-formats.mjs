@@ -1576,14 +1576,16 @@ console.log('PASS: successive weather losses constrain HP across an item activat
 
 // A Pokémon takes damage on entry or between turns. A callback that
 // reads a hidden layer count cannot supply this proof.
-for (const effect of ['Stealth Rock', 'Spikes', 'Salt Cure']) {
+for (const [effect, item] of [
+  ['Stealth Rock'], ['Spikes'], ['Salt Cure', 'Leftovers'], ['Salt Cure', 'Focus Band'],
+]) {
   const endOfTurn = effect === 'Salt Cure';
   const teams = [
     [effect === 'Spikes' ?
       { species: 'Garchomp', ability: 'Rough Skin', moves: ['Spikes', 'Swords Dance', 'Protect'] } :
       { species: 'Garganacl', ability: 'Purifying Salt', moves: ['Stealth Rock', 'Salt Cure', 'Iron Defense'] }],
     [{ species: 'Dragonite', ability: 'Multiscale', moves: ['Dragon Dance'] }, endOfTurn ?
-      { species: 'Umbreon', ability: 'Synchronize', moves: ['Calm Mind'], item: 'Leftovers', evs: { hp: 252, def: 100 } } :
+      { species: 'Umbreon', ability: 'Synchronize', moves: ['Calm Mind'], item, evs: { hp: 252, def: 100 } } :
       { species: 'Great Tusk', ability: 'Protosynthesis', moves: ['Rapid Spin'], item: 'Booster Energy',
         gender: 'N', evs: { hp: 252, atk: 252 } }],
   ].map((team, i) => checkedTeam(sv, team.map(set => ({
@@ -1602,6 +1604,7 @@ for (const effect of ['Stealth Rock', 'Spikes', 'Salt Cure']) {
   battle.destroy();
   assert(observed.some(l => l.startsWith('|-damage|') && l.includes('|[from] ' + effect)));
   const read = setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 });
+  if (item === 'Focus Band') assert.equal(read.sets[1].boxes.item, 'assumed');
   const result = await inferSpreads({ formatid: sv, observed, playerNames: ['A', 'B'], channel: 1,
     sets: [teams[0], read.sets], known: [true, false], threads: 1, battleDate: '2026-12-19', maxTrials: 420 });
   assert(result.complete);
