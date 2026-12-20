@@ -204,6 +204,22 @@ function relatedHealth(diff, turns, slots) {
   return pairs;
 }
 
+// A change of maximum can disturb an earlier hit or the order before
+// it. Offer the partners named on those actions as additional variables.
+// The log only orders the guesses. A target need not be the recipient.
+function earlierPartners(diff, turns, slots, targets) {
+  const found = new Set(targets);
+  for (let t = diff.turn; t >= 1 && found.size < 5; t--) {
+    for (const line of (turns[t] || []).slice(0, t === diff.turn ? diff.index : undefined).reverse()) {
+      if (!line.startsWith('|move|')) continue;
+      const actors = [...line.matchAll(/(p[12])[a-d]: ([^|]+)/g)].map(([, side, name]) =>
+        slots.find(x => x.side === side && x.name === name)).filter(Boolean);
+      if (actors.some(x => targets.includes(x))) for (const slot of actors) found.add(slot);
+    }
+  }
+  return [...found];
+}
+
 // A one-point disagreement on a later display can need a different
 // maximum, defence AND nature together. Read the matched history and
 // first mismatch with all but one or two of the trial sets held fixed.
@@ -213,7 +229,7 @@ async function* fitSpreads(trial, targets, options, work, finished) {
   const { sets, built } = trial;
   const { formatid, observed, channel } = options;
   const dex = Dex.forFormat(formatid);
-  const candidates = [...new Set(targets)].filter(slot => !slot.pinned).slice(0, 3);
+  const candidates = [...new Set(targets)].filter(slot => !slot.pinned).slice(0, 4);
   const current = slot => sets[slot.s][slot.i];
   const names = slot => options.sets[slot.s][slot.i].nature ? [current(slot).nature] :
     [...new Set([current(slot).nature, ...slot.guesses.map(g => g.nature), ...candidateNatures(dex)])];
@@ -248,7 +264,9 @@ async function* fitSpreads(trial, targets, options, work, finished) {
       if (varyHp && !slot.max) {
         const hp = aliveOf(valuesOfKnowledge(kn).values.hp);
         const nearest = hp.filter(h => h !== evs.hp).sort((a, b) => Math.abs(a - prev.hp) - Math.abs(b - prev.hp));
-        for (const h of new Set([nearest[0], hp[0], hp.at(-1), hp[hp.length >> 1]])) {
+        const ends = [nearest[0], hp[0], hp.at(-1), hp[hp.length >> 1]];
+        if (group.length > 1 && hp.length <= 12) ends.push(...nearest);
+        for (const h of new Set(ends)) {
           if (h === undefined || h === evs.hp) continue;
           const other = spreadAt(kn, 'hp', h, prev);
           if (other) spreads.push(other);
@@ -276,6 +294,12 @@ async function* fitSpreads(trial, targets, options, work, finished) {
           yield [a[0], b[0]];
         }
       }
+    }
+    if (!n) for (const partner of forSlot.slice(2)) {
+      if (finished()) return;
+      const pair = [forSlot[0], partner];
+      const [a, b] = await inspect(pair, pair.map(x => x.names[0]), new Map());
+      for (const left of a) for (const right of b) yield [left, right];
     }
   }
 }
@@ -879,7 +903,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     experiments: {
       if (order === 'fit' && Number.isFinite(best.score[2]) && !fitted.has(position)) {
         fitted.add(position);
-        const targets = [relevant[0], ...relatedHealth(diff, turns, slots), ...relevant].filter(Boolean);
+        const first = [relevant[0], ...relatedHealth(diff, turns, slots)].filter(Boolean);
+        const targets = [...earlierPartners(diff, turns, slots, first), ...relevant];
         const stop = () => done() || work.passes >= 96 * budgetScale;
         for await (const [edit, other] of fitSpreads(best, targets, options, work, stop)) {
           if (await tryChange(edit.slot, edit.patch, best, other)) break experiments;
