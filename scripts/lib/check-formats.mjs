@@ -390,6 +390,42 @@ console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut an
   assert(containsSpread(kn, leads[1].evs, leads[1].nature), 'the direct heal lost the planted spread');
 }
 
+// An entrant can take damage and faint without ever revealing its
+// disguise. The displayed teammate's HP belongs to its own entrance.
+{
+  const formatid = 'gen9championsou';
+  const base = [
+    ['Kingambit', 'Supreme Overlord', 'Kowtow Cleave', 'Stealth Rock'],
+    ['Hydreigon', 'Levitate'], ['Kleavor', 'Sharpness'], ['Garchomp', 'Rough Skin'],
+    ['Primarina', 'Torrent'], ['Corviknight', 'Pressure'],
+  ];
+  const teams = sides.map((side, s) => checkedTeam(formatid, (s
+    ? base.with(0, ['Zoroark-Hisui', 'Illusion', 'Nasty Plot']) : base
+  ).map(([species, ability, ...moves], i) => ({
+    name: species, species, ability, moves: moves.length ? moves : ['Protect'],
+    level: 50, gender: 'F', item: s && !i ? 'Focus Sash' : '', nature: 'Adamant', evs: { atk: 32, spe: 32, hp: 2 },
+  })), side));
+  const game = new Battle({ formatid, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  game.makeChoices('team 123456', 'team 123456');
+  game.makeChoices('move 1', 'move 1');
+  game.makeChoices('move 2', 'switch 6');
+  game.makeChoices('move 1', 'switch 6');
+  game.makeChoices('', 'switch 6');
+  const log = extractChannelMessages(game.log.join('\n'), [2])[2];
+  assert(log.some(l => l.startsWith('|-damage|p2a: Corviknight|0 fnt|[from] Stealth Rock')));
+  const knowledge = new Map(teams.flatMap((team, s) =>
+    team.map((set, i) => [`p${s + 1}:${i}`, freshKnowledge(set, !!s)])));
+  const pass = await evidencePass({ inputLog: game.inputLog, channel: 2, observed: log, cache: new Map(), knowledge });
+  game.destroy();
+  for (const r of pass.recs) {
+    const kn = knowledge.get(r.id);
+    intersectKnowledge(kn, r.keys, r.flat, r.ties);
+    const set = teams[Number(r.id[1]) - 1][Number(r.id[3])];
+    assert(containsSpread(kn, set.evs, set.nature), `disguised entry lost ${r.id}`);
+  }
+}
+
 // A Tera decision and its type are separate parts of the input log. The
 // former must come from the request even if the move has no target.
 const sv = 'gen9ou';

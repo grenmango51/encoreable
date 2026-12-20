@@ -10010,11 +10010,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return changed;
   }
 
-  /**
-   * Whose HP a printed line shows: the Pokemon in that slot, which is the one
-   * the line names or, under Illusion, the one disguised as it.
-   */
+  // An entrance and its damage can wait to be read until after a
+  // faint. Illusion can be gone by then without a replace line, even
+  // when the next Pokemon to enter has the same displayed name.
+  const printedHp = new Map();
   function recOf(line, at) {
+    const printed = printedHp.get(at);
+    if (printed && printed.kind === line.kind && printed.raw === battle.log[at]) return printed.rec;
     const p = battle.sides.find(s => s.id === line.side)?.active[line.slot];
     if (p && (p.name === line.name || p.illusion?.name === line.name || unmaskedAfter(p, line, at))) return byPokemon.get(p);
     return byIdent.get(`${line.side}:${line.name}`);
@@ -12762,6 +12764,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   override(battle, 'add', function (...args) {
     const at = battle.log.length;
     const result = add.apply(this, args);
+    if (!state.dry && !state.ended && HP_FIELD[args[0]] && args[1]?.illusion) {
+      const rec = byPokemon.get(args[1]);
+      if (rec) for (let i = at; i < battle.log.length; i++) {
+        printedHp.set(i, { rec, kind: args[0], raw: battle.log[i] });
+      }
+    }
     if (critAwait && !state.dry && !state.ended && battle.log.length > critAwait.damageAt) sync();
     const open = bestOpen;
     if (!open || battle.event !== open.event || battle.effect !== open.effect || state.dry || state.ended) return result;
