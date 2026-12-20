@@ -5409,21 +5409,26 @@ async function reconstructOnce({
             }
             if (openSheet && hasHidden && spec && !rHit && spent[t] < maxProbes && score[0] < base.score[0]) {
               const moves = spec.map(o => o.base).join('|');
-              const moved = !shifted.has(moves) && shiftedPins(base, observed, t, cutOrd);
-              if (moved) {
+              // Restoring an earlier roll can bring the next die back
+              // into view. Continue only on a strictly longer prefix.
+              let moved = !shifted.has(moves) && shiftedPins(base, observed, t, cutOrd);
+              while (moved && spent[t] < maxProbes) {
                 shifted.add(moves);
                 spent[t]++;
                 count('rewalks with shifted dice');
                 holdFrom(moved.pins, moved.turns);
                 const replay = await runTo(common, subs, t);
                 const movedScore = scoreOf(replay, t);
-                if (outranks(movedScore, score)) {
-                  probe = replay;
-                  score = movedScore;
-                  heldSubs = moved.pins;
-                  heldSubTurn = moved.turns;
-                  count('rewalks advanced by shifted dice');
-                } else holdFrom(heldSubs, heldSubTurn);
+                if (movedScore[0] <= score[0]) {
+                  holdFrom(heldSubs, heldSubTurn);
+                  break;
+                }
+                probe = replay;
+                score = movedScore;
+                heldSubs = moved.pins;
+                heldSubTurn = moved.turns;
+                count('rewalks advanced by shifted dice');
+                moved = score[0] < base.score[0] && shiftedPins(base, drawsOf(probe.trace, t), t, cutOrd);
               }
             }
           }
