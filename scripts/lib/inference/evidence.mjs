@@ -10418,11 +10418,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return changed;
   }
 
-  /**
-   * Whose HP a printed line shows: the Pokemon in that slot, which is the one
-   * the line names or, under Illusion, the one disguised as it.
-   */
+  // A leaving Pokemon may print its HP just before its replacement
+  // enters disguised as it. By the time sync reads both lines, the
+  // active slot and the public name can both point to the replacement.
+  const hpOwners = new Map();
   function recOf(line, at) {
+    if (line.changes && hpOwners.has(at)) return hpOwners.get(at);
     const p = battle.sides.find(s => s.id === line.side)?.active[line.slot];
     if (p && (p.name === line.name || p.illusion?.name === line.name || unmaskedAfter(p, line, at))) return byPokemon.get(p);
     return byIdent.get(`${line.side}:${line.name}`);
@@ -12565,6 +12566,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function readCategory(ord, move, copy, user, foe, reads, want) {
     noTrace('category read');
     const what = `${named(byPokemon.get(user))}'s ${move.name}`;
+    // ModifyMove sees the chosen target. The line can name the target
+    // *after* redirection, even if the category itself is public.
+    // Keep the category for the actual hit, but do not attribute its
+    // choice to the stats of the Pokemon the scaffold aimed at.
+    if (reads.some(([p]) => p !== user) && battle.findEventHandlers(user, 'RedirectTarget', user).length) {
+      note(what, 'the category read the original target before a possible redirection');
+      return;
+    }
     const groups = [];
     for (const [q, s] of reads) {
       const rec = byPokemon.get(q);
@@ -13223,6 +13232,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   override(battle, 'add', function (...args) {
     const at = battle.log.length;
     const result = add.apply(this, args);
+    if (!state.dry && !state.ended && HP_FIELD[args[0]] === 3) {
+      const owner = byPokemon.get(args[1]);
+      // The exact and public amounts in a split have different indices.
+      if (owner) for (let i = at; i < battle.log.length; i++) hpOwners.set(i, owner);
+    }
     if (critAwait && !state.dry && !state.ended && battle.log.length > critAwait.damageAt) sync();
     const open = bestOpen;
     if (!open || battle.event !== open.event || battle.effect !== open.effect || state.dry || state.ended) return result;

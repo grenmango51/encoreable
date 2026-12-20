@@ -217,7 +217,10 @@ when the simulator could remove that entry.
 At a divergent switch, the order reader requires the first switch shown for a candidate slot in
 that sequence to match. It checks the replay's prior lines for both outgoing identities and sets
 aside the pair if either could be a disguise. The HP reader sets aside a divergent switch-in if
-either log could be showing a disguise.
+either log could be showing a disguise. For an HP change it follows the recipient
+Showdown logged, even after a replacement wearing the same disguise enters that slot.
+A public move category can constrain the original target's stats only when no
+redirection handler could have changed the target shown.
 
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. A source HP read confined to base power or attack

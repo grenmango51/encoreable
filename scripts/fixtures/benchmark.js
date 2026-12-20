@@ -22,6 +22,8 @@ const QUICK = new Set([
   'fuzz:106', 'fuzz:107', 'fuzz:108', 'fuzz:109', 'fuzz:110',
   'fuzz:1005', 'fuzz:1009', 'fuzz:1016',
   'mimic:gen9championsvgc2026regmcbo3-2697435503',
+  'mimic:gen9championsvgc2026regmcbo3-2721660489',
+  'mimic:gen9championsvgc2026regmcbo3-2725844217',
   'mimic:gen9championsvgc2026regmdbo3-2730129094',
   'mimic:gen9championsvgc2026regmcbo3-2706771017',
   'mimic:gen9championsvgc2026regmcbo3-2706680632',
@@ -412,6 +414,11 @@ const PLANTED = [
 // and named with what it exposed.
 const SWEPT = [
   // Keep the slow outliers separate from December's independent sample.
+  'mimic:gen9championsvgc2026regmcbo3-2718604690', // successive hits and a poisoned target's end-of-turn heal
+  'mimic:gen9championsvgc2026regmcbo3-2721660489', // an outgoing heal followed by the same name in disguise
+  'mimic:gen9championsvgc2026regmcbo3-2725844217', // the category is chosen before redirection
+  'mimic:gen9championsvgc2026regmdbo3-2723929663', // a freeze changes the status on a terrain heal
+  'mimic:gen9championsvgc2026regmdbo3-2730619066', // a terrain heal after a missed poison
   'mimic:gen9championsvgc2026regmcbo3-2691342223', // an unseen choice shifts the first two rolls
   'mimic:gen9championsvgc2026regmcbo3-2697435503', // a heal after a missing status line still rules out full HP
   'mimic:gen9championsvgc2026regmcbo3-2700086573', // an action tie and an earlier duration
