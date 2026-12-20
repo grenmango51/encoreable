@@ -48,6 +48,11 @@ function logFromReplayHtml(html) {
     .map(line => line.replace(/\\\//g, '/').replace(/\r$/, ''));
 }
 
+export function customRules(lines) {
+  return lines.some(line =>
+    /^\|raw\|<div class="infobox"><details[^>]*><summary><strong>\d+ custom rules?:<\/strong>/.test(line));
+}
+
 /** `|tier|[Gen 9 Champions] VGC 2026 Reg M-B (Bo3)` -> `gen9championsvgc2026regmb` */
 export function formatFromTier(lines) {
   const tier = lines.find(l => l.startsWith('|tier|'));
@@ -57,8 +62,7 @@ export function formatFromTier(lines) {
   // Showdown keeps the ladder's tier label even when a tournament
   // changes its bans or clauses. Never run those teams under the base
   // rules and never execute format instructions taken from a saved page.
-  if (expandedFormat(formatid) && lines.some(line =>
-    /^\|raw\|<div class="infobox"><details[^>]*><summary><strong>\d+ custom rules?:<\/strong>/.test(line))) {
+  if (expandedFormat(formatid) && customRules(lines)) {
     throw new Error(`This battle changed the rules of ${name}. Only the standard format is supported. Choose a replay without custom rules.`);
   }
   return formatid;
@@ -1765,26 +1769,31 @@ export function loadSource(file) {
     const lines = link
       ? String(link.log || '').split('\n').map(line => line.replace(/\r$/, ''))
       : logFromReplayHtml(raw);
-    const formatid = formatFromTier(lines);
-    const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
-    return {
-      kind: 'replay',
-      file,
-      formatid,
-      usageFormat: link?.formatid || (bo3 ? `${formatid}bo3` : formatid),
-      battleDate: battleDateOf(lines),
-      players: playersFromLog(lines),
-      packedTeams: [null, null], // a replay never carries stat points
-      sheets: sheetsFromLog(lines),
-      // a page the client's Download button saved names its replay, and a link's
-      // .json is the replay, a private one's password apart
-      replayId: link ? (link.password ? `${link.id}-${link.password}pw` : link.id || null)
-        : /<input\b[^>]*\bname="replayid"[^>]*\bvalue="([^"]+)"/.exec(raw)?.[1] || null,
-      lines,
-      inputLog: null,
-      seed: null,
-    };
+    return replaySource(link, lines, file, raw);
   }
 
   throw new Error(`unsupported source "${file}" - expected a .log.json, a saved .html replay or a replay link's .json`);
+}
+
+/** Share the replay reader between a downloaded file and a corpus entry. */
+export function replaySource(link, lines = String(link.log || '').split('\n').map(line => line.replace(/\r$/, '')), file = null, raw = '') {
+  const formatid = formatFromTier(lines);
+  const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
+  return {
+    kind: 'replay',
+    file,
+    formatid,
+    usageFormat: link?.formatid || (bo3 ? `${formatid}bo3` : formatid),
+    battleDate: battleDateOf(lines),
+    players: playersFromLog(lines),
+    packedTeams: [null, null], // a replay never carries stat points
+    sheets: sheetsFromLog(lines),
+    // a page the client's Download button saved names its replay, and a link's
+    // .json is the replay, a private one's password apart
+    replayId: link ? (link.password ? `${link.id}-${link.password}pw` : link.id || null)
+      : /<input\b[^>]*\bname="replayid"[^>]*\bvalue="([^"]+)"/.exec(raw)?.[1] || null,
+    lines,
+    inputLog: null,
+    seed: null,
+  };
 }

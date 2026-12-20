@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { collectPanel, readRows } from './replay-corpus.mjs';
+import { collectPanel, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
 import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
@@ -58,6 +58,22 @@ const sides = ['p1', 'p2'];
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 }
 console.log('PASS: replay sample resumption, withheld links, unavailable entries and day balance.');
+
+{
+  const log = '|poke|p1|Talonflame, F|\n|poke|p2|Garchomp, M|\n|turn|1\n|win|A';
+  const original = replayIndex({ id: 'gen9championsou-1', log });
+  const copy = replayIndex({ id: 'gen9championsou-2', log: '|t:|101\n' + log });
+  const rematch = replayIndex({ id: 'gen9championsou-3', log: log.replace('p1', 'p2').replace('p2|G', 'p1|G') });
+  assert.equal(original.fold, rematch.fold);
+  assert.equal(original.group, rematch.group);
+  assert.equal(splitPanel([original, copy, rematch]).filter(r => r.excluded === 'duplicate').length, 1);
+  assert.equal(splitPanel([rematch], [original])[0].fold, 'dev');
+  const games = JSON.parse(fs.readFileSync('scripts/fixtures/replay-regressions.json'));
+  assert.equal(new Set(games.map(game => game.id)).size, 172);
+  assert.equal(games.filter(game => !game.complete).length, 52);
+  assert(games.every(game => /^[a-f0-9]{64}$/.test(game.sha256)));
+  assert(examples.every(ex => games.some(game => game.id === ex.id)));
+}
 
 assert(!replayFormat('gen9randombattle'));
 assert(!replayFormat('gen9vgc2026regi'));

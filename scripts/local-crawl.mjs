@@ -4,6 +4,7 @@
  *
  *   npm run crawl                                 the last 2 days of Reg M-D and M-C replays, Bo1 and Bo3, into .cache/crawl/
  *   npm run crawl -- --days 30 --out <dir>        reach back 30 days (the search keeps about a month)
+ *   npm run crawl -- --regressions --out <dir> [--from <dir>]   verify the original replay panel
  *   npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>
  *       freeze a replay panel for each additional ladder, before a UTC date.
  *       Repeat the same command to resume, raise the sample to extend it.
@@ -45,7 +46,7 @@ import { createRequire } from 'module';
 
 import { MIMIC_DIR, USAGE_FILE, mimicRecipe, playMimic } from './lib/mimic.mjs';
 import { REPLAY_FORMATS } from './lib/formats.mjs';
-import { collectPanel } from './lib/replay-corpus.mjs';
+import { collectPanel, collectRegressions } from './lib/replay-corpus.mjs';
 import { EQUIPMENT_USAGE_FILE, FORMAT_USAGE_FILE, broughtSpecies, equipmentUsage } from './lib/inference/usage.mjs';
 import { loadSource } from './lib/replay-source.mjs';
 
@@ -386,13 +387,16 @@ async function pick({ out, n, day, to = path.join(ROOT, MIMIC_DIR), format = PIC
 // ------------------------------------------------------------------ main
 
 const out = path.resolve(flag('out', path.join(ROOT, '.cache/crawl')));
-if (flag('sample')) {
+if (flag('sample') || process.argv.includes('--regressions')) {
   fs.mkdirSync(out, { recursive: true });
   if (!lock(out)) throw new Error(`another crawl holds ${out}`);
   const delay = Number(flag('delay', 1000));
   if (!Number.isFinite(delay) || delay < 1000) throw new Error('use at least one second between panel requests');
   const request = async url => { await sleep(delay); return getJson(url); };
-  await collectPanel({
+  if (process.argv.includes('--regressions')) await collectRegressions({
+    out, from: flag('from'), download: id => request(`${REPLAY}/${id}.json`),
+  });
+  else await collectPanel({
     out, formats: flag('formats')?.split(',') || Object.keys(REPLAY_FORMATS), days: Number(flag('days', 35)),
     until: flag('until'), windows: Number(flag('windows', 4)), limit: Number(flag('sample')),
     search: (format, before) => request(`${SEARCH}?format=${format}&before=${before}`),

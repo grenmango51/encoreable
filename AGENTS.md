@@ -181,6 +181,12 @@ samples each extra format from four search windows per UTC day before the end
 date. `scripts/lib/replay-corpus.mjs` caches search pages, fixes the order by date
 and replay ID and saves small gzip batches, including withdrawn games as unavailable.
 Repeat with the same dates to resume. A busy ladder's search windows are a sample.
+`npm run crawl -- --regressions --out <dir> [--from <saved-dir>]` restores and
+verifies the separate original 172 against `scripts/fixtures/replay-regressions.json`.
+Its completion flags record the first grade, never permission to pass a partial.
+Public panels keep each preview matchup (player pair without preview) in one
+fold, half for development and four held-out eighths. Repeated games of the
+regression matchups stay in development. Sampling balances date and rating.
 
 In closed-sheet player views, after a rebuild (an incomplete one up to the lines it shares with
 the replay), each unshown item and ability that bears on the replay is played in the rebuild in
