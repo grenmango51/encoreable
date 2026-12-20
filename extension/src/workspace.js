@@ -73,7 +73,8 @@ const style = `
 .enc-team-toolbar .enc-outdated:after {content:'!';position:absolute;top:-6px;right:-5px;color:white;background:#b32325;border-radius:10px;font:bold 12px/15px Verdana;width:15px}
 .enc-team-toolbar .enc-who {margin-left:auto;max-width:92px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .enc-tree {position:absolute;left:640px;top:33px;right:0;bottom:0;z-index:5;overflow:auto;overscroll-behavior:contain;container-type:inline-size;background:#f4f6f9 radial-gradient(#dbe2eb .8px,transparent 1px) 0 0/16px 16px;color:#425975}
-.enc-tree main {--step:clamp(44px,calc((100cqw - 112px) / var(--cols)),74px);--node:clamp(24px,calc(var(--step) - 22px),36px);--gap:calc(var(--step) - var(--node));--row:82px;min-width:100%;width:max-content;box-sizing:border-box;padding:20px 10px 24px 0;min-height:100%;cursor:grab;user-select:none}
+.enc-tree {scroll-padding-left:104px}
+.enc-tree main {--step:clamp(43px,calc((100cqw - 112px) / var(--cols)),74px);--node:clamp(24px,calc(var(--step) - 22px),36px);--gap:calc(var(--step) - var(--node));--row:82px;min-width:100%;width:max-content;box-sizing:border-box;padding:20px 8px 24px 0;min-height:100%;cursor:grab;user-select:none}
 .enc-tree main:active {cursor:grabbing}
 .enc-tree section {display:flex;align-items:center;height:var(--row);--rail:#abbacb}
 .enc-tree section.active {--rail:#4778ac}
@@ -84,7 +85,7 @@ const style = `
 .enc-tree [data-op=select][aria-pressed=true] {color:#185699;background:#e1ebf8}
 .enc-tree [data-op=select]:hover,.enc-tree .enc-tools button:enabled:hover,.enc-tree [data-op=restore]:hover {background:#d6e5f7;color:#164e88}
 .enc-tree .enc-tools {position:absolute;top:100%;left:0;display:flex;opacity:0;pointer-events:none;padding-top:2px}
-.enc-tree section:is(:hover,:focus-within) .enc-tools {opacity:1;pointer-events:auto}
+.enc-tree .enc-label:is(:hover,:focus-within) .enc-tools {opacity:1;pointer-events:auto}
 .enc-tree .enc-tools button,.enc-tree [data-op=restore] {width:25px;height:25px;border-radius:5px}
 .enc-tree button:disabled {opacity:.3;cursor:default}
 .enc-tree [data-op=restore] {position:sticky;bottom:10px;left:10px;background:white;box-shadow:0 1px 5px #21375033;margin-top:-35px}
@@ -103,7 +104,7 @@ const style = `
 .enc-tree [data-op=fork] i {display:grid;place-items:center;width:20px;height:20px;font-size:11px;color:#255a8c;background:#fff;border:1px solid #769cc4;border-radius:50%;box-sizing:border-box;opacity:0}
 .enc-tree .enc-step:is(:hover,:focus-within) [data-op=fork] i {opacity:1}
 .enc-tree [data-op=fork]:is(:hover,:focus-visible) i {background:#28669e;border-color:#215583;color:#fff}
-@media (hover:none),(pointer:coarse) {
+@media (pointer:coarse) {
  .enc-tree main {--step:66px;--node:34px}
  .enc-tree [data-op=fork] i {opacity:1;width:26px;height:26px}
  .enc-tree .enc-tools {opacity:1;pointer-events:auto}
@@ -125,13 +126,17 @@ export function mountTree(room, b, run) {
   room.el.append(panel);
   const control = (parent, name, icon, label, action) => {
     const btn = document.createElement('button');
-    btn.className = 'button';
+    if (parent === bar) btn.className = 'button';
     btn.dataset.op = name;
     btn.title = label;
     btn.setAttribute('aria-label', label);
     if (icon) btn.innerHTML = '<i class="fa fa-' + icon + '"></i>';
     else btn.textContent = label;
-    btn.onclick = () => action ? action() : run(name);
+    btn.onclick = event => {
+      event.stopPropagation();
+      if (action) action();
+      else run(name);
+    };
     parent.append(btn);
     return btn;
   };
@@ -190,6 +195,7 @@ export function mountTree(room, b, run) {
         input.maxLength = 32;
         input.value = line.name;
         title.replaceWith(input);
+        input.focus();
         input.select();
         input.onkeydown = e => {
           if (e.key === 'Escape') input.value = line.name;
@@ -201,6 +207,7 @@ export function mountTree(room, b, run) {
           if (!value || value === line.name) return;
           name.textContent = title.title = value;
           title.setAttribute('aria-label',value);
+          for (const node of row.querySelectorAll('.enc-node')) node.setAttribute('aria-label', value + ' · ' + node.title);
           run('rename',line.id,value);
         };
       });

@@ -177,8 +177,9 @@ export async function run({ root, dist, headful }) {
     };
     const from = (id,turn) => `[data-line="${id}"] [data-op=fork][data-turn="${turn}"]`;
     await hover(from(1,4));
-    check(await page.evaluate(`getComputedStyle(document.querySelector('${from(1,4)} i')).opacity==='1'`),
-      'hovering between turns reveals the branch button');
+    check(await page.evaluate(`getComputedStyle(document.querySelector('${from(1,4)} i')).opacity==='1' &&
+      [...document.querySelectorAll('[data-op=fork] i')].filter(el=>getComputedStyle(el).opacity==='1').length===1`),
+      'hovering between turns reveals only that branch button');
     await click(page,from(1,4));
     await page.waitFor('document.querySelector(".enc-tree:not([hidden]) section:nth-child(2)")');
     const jump = async turn => {
@@ -194,11 +195,18 @@ export async function run({ root, dist, headful }) {
     check(JSON.stringify((await page.evaluate(`encoreable.exportLog(${edited.n})`)).inputLog) === JSON.stringify(played.inputLog),
       'forking the current decision preserves the edited log without inheriting undo history');
     await hover('[data-line="2"] [data-op=select]');
+    await click(page,'[data-line="2"] [data-op=rename]');
+    await page.waitFor('document.activeElement.matches(".enc-label input")');
+    await page.send('Input.insertText',{text:'Switch'});
+    await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',windowsVirtualKeyCode:13});
+    await page.waitFor('encoreable.branches()[0].lines[1].name==="Switch"');
+    await hover('[data-line="2"] [data-op=select]');
     await click(page,'[data-line="2"] [data-op=delete]');
     await page.waitFor('encoreable.branches()[0].lines.length===1 && document.querySelector("[data-op=restore]")');
     await op('restore');
     await page.waitFor('encoreable.branches()[0].lines.length===2 && document.querySelectorAll(".enc-tree section").length===2');
-    check((await tree()).active === 2 && (await tree()).rooms.length === 1,'restore brings the deleted line back in the same room');
+    check((await tree()).active === 2 && (await tree()).lines[1].name === 'Switch' && (await tree()).rooms.length === 1,
+      'restore brings the renamed line back in the same room');
     await click(page,from(1,2));
     await page.waitFor('encoreable.branches()[0].active===3 && app.curRoom.battle.turn===2 && document.querySelector(".enc-tree [data-line=\\"3\\"]")');
     const timeline = await tree();
