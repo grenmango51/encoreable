@@ -2104,13 +2104,15 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
       }
     } else if (cur.sec.volatileStatus === 'flinch' && !cur.sec.status && !boosts && !cur.sec.onHit) {
       if (chance !== undefined && chance < 100) {
-        if (!cur.willMove || cur.hadFlinch || (procced && !cur.gotFlinch)) out.set(cur.roll, none(false));
+        if (cur.hadFlinch || (procced && !cur.gotFlinch)) out.set(cur.roll, none(false));
         else {
+          // A Pokemon that has already acted can be called back into
+          // action later this turn, even with no move left in the queue.
           const want = flinchOutcome(now, ident);
           if (want !== null) {
             const entry = chanceEntry({ i: cur.roll, n: chance, d: 100 }, want);
             if (entry) out.set(cur.roll, entry);
-          }
+          } else if (!cur.willMove) out.set(cur.roll, none(false));
         }
       }
     } else if (cur.sec.volatileStatus === 'confusion' && !cur.sec.status && !boosts && !cur.sec.onHit) {
