@@ -895,7 +895,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (sets.some(team => team.some(set => !set))) return null;
     options = { ...options, sets };
   }
-  const start = { ...hypotheses(options), valid: new Map(), misses: new Map() };
+  const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
   let best, firstFit;
@@ -968,7 +968,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   return { ...result, work, capped };
 }
 
-async function searchOrder(options, { teams, slots, training, valid, misses, turns, difference }, order, resume, propose) {
+async function searchOrder(options, { teams, slots, training, valid, misses, turns, difference, trialPlan }, order, resume, propose) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const guided = order === 'guided' || order === 'empty';
@@ -1015,7 +1015,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       }
     }
     const built = await reconstruct({
-      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, threads: 1,
+      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
       ...(retry === 'full' ? { maxProbes } : retry === 'redraw' ? {
         maxProbes: Math.min(96, maxProbes), maxBacktracks: 3, maxDieBacktracks: 1,

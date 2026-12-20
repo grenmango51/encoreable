@@ -1023,6 +1023,66 @@ function priorityRange(battle, sideId, slotIndex, moveid, plan) {
   return [lo, hi, now];
 }
 
+// Enumerate the bench once for the same preview. The selected
+// digit and its notes still belong to each separate play.
+function previewOrders(bench, leads, sideId, state) {
+  const key = state.previews && JSON.stringify([sideId, leads, bench]);
+  const prior = state.previews?.get(key);
+  if (prior) return prior;
+  // Illusion copies the last Pokemon brought that has not fainted, so one it
+  // was shown as goes last - unless it led. Shown as two, the second stood
+  // before the first, which had fainted - or a switch moved them: their order
+  // is a hidden choice too, the one seen last first.
+  const last = (state.disguises?.[sideId] || [])
+    .filter(name => !state.reveal[sideId].slice(0, leads).includes(name))
+    .map(name => bench.indexOf(name))
+    .filter(at => at >= 0);
+  const seen = [];
+  for (const name of state.reveal[sideId]) {
+    const at = bench.indexOf(name);
+    if (at >= 0 && !seen.includes(at) && !last.includes(at)) seen.push(at);
+  }
+  // The leads are the first seen. Who else was brought, and in what order
+  // they stand behind the leads, the replay never shows - a move that reads
+  // the back of the party, Beat Up, shows only what it read - so it is a
+  // hidden choice: those seen there, and the rest from the sheet, in every
+  // order. The first is the order they were seen in, then the sheet's.
+  const front = seen.slice(0, leads);
+  const known = seen.slice(leads);
+  const room = Math.max(0, state.sizes[sideId] - last.length - front.length);
+  const pool = bench.map((_, i) => i).filter(i => !seen.includes(i) && !last.includes(i));
+  const options = [];
+  const seenOrders = new Set();
+  const addOrder = (back, chosen, ends) => {
+    const key = [...back, ...ends].join(',');
+    if (seenOrders.has(key)) return;
+    seenOrders.add(key);
+    options.push({ back, chosen, ends });
+  };
+  const lastOrders = permutations(last.slice().reverse());
+  for (const chosen of combinations(pool, Math.max(0, room - known.length))) {
+    for (const back of permutations([...known, ...chosen])) {
+      for (const ends of lastOrders) addOrder(back, chosen, ends);
+    }
+    if (last.length) {
+      for (const full of permutations([...known, ...chosen, ...last])) addOrder(full, chosen, []);
+    }
+  }
+  if (state.sheets?.[sideId]?.members?.some(m => m.illusion) && state.unmaskedLines) {
+    const fits = [];
+    const rest = [];
+    for (const opt of options) {
+      const names = [...front, ...opt.back, ...opt.ends].slice(0, state.sizes[sideId]).map(at => bench[at]);
+      if (partyMatchesDisguises(names, state.unmaskedLines, state.rawLines, sideId, state.sheets[sideId])) fits.push(opt);
+      else rest.push(opt);
+    }
+    options.splice(0, options.length, ...fits, ...rest);
+  }
+  const result = { options, front };
+  state.previews?.set(key, result);
+  return result;
+}
+
 /**
  * The choice string for one side's current request.
  *
@@ -1036,56 +1096,7 @@ function choiceFor(side, plan, state, notes) {
 
   if (request.teamPreview) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
-    // Illusion copies the last Pokemon brought that has not fainted, so one it
-    // was shown as goes last - unless it led. Shown as two, the second stood
-    // before the first, which had fainted - or a switch moved them: their order
-    // is a hidden choice too, the one seen last first.
-    const leads = side.active.length;
-    const last = (state.disguises?.[sideId] || [])
-      .filter(name => !state.reveal[sideId].slice(0, leads).includes(name))
-      .map(name => bench.indexOf(name))
-      .filter(at => at >= 0);
-    const seen = [];
-    for (const name of state.reveal[sideId]) {
-      const at = bench.indexOf(name);
-      if (at >= 0 && !seen.includes(at) && !last.includes(at)) seen.push(at);
-    }
-    // The leads are the first seen. Who else was brought, and in what order
-    // they stand behind the leads, the replay never shows - a move that reads
-    // the back of the party, Beat Up, shows only what it read - so it is a
-    // hidden choice: those seen there, and the rest from the sheet, in every
-    // order. The first is the order they were seen in, then the sheet's.
-    const front = seen.slice(0, leads);
-    const known = seen.slice(leads);
-    const room = Math.max(0, state.sizes[sideId] - last.length - front.length);
-    const pool = bench.map((_, i) => i).filter(i => !seen.includes(i) && !last.includes(i));
-    const options = [];
-    const seenOrders = new Set();
-    const addOrder = (back, chosen, ends) => {
-      const key = [...back, ...ends].join(',');
-      if (seenOrders.has(key)) return;
-      seenOrders.add(key);
-      options.push({ back, chosen, ends });
-    };
-    const lastOrders = permutations(last.slice().reverse());
-    for (const chosen of combinations(pool, Math.max(0, room - known.length))) {
-      for (const back of permutations([...known, ...chosen])) {
-        for (const ends of lastOrders) addOrder(back, chosen, ends);
-      }
-      if (last.length) {
-        for (const full of permutations([...known, ...chosen, ...last])) addOrder(full, chosen, []);
-      }
-    }
-    if (state.sheets?.[sideId] && state.unmaskedLines) {
-      const fits = [];
-      const rest = [];
-      for (const opt of options) {
-        const names = [...front, ...opt.back, ...opt.ends].slice(0, state.sizes[sideId]).map(at => bench[at]);
-        if (partyMatchesDisguises(names, state.unmaskedLines, state.rawLines, sideId, state.sheets[sideId])) fits.push(opt);
-        else rest.push(opt);
-      }
-      options.splice(0, options.length, ...fits, ...rest);
-    }
+    const { options, front } = previewOrders(bench, side.active.length, sideId, state);
     const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
     if (state.sizes[sideId] < bench.length) {
       for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
@@ -2625,7 +2636,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -2660,6 +2671,15 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     install(stream.battle);
     battle = stream.battle;
   }
+  // The ordinary turn probes only need a local trace. A trial that
+  // continues past the turn also needs the entire input, including
+  // the current pins and every earlier choice as originally written.
+  const prefix = from && stopAt === undefined && trialPrefixes?.get(from);
+  if (prefix) {
+    battle.inputLog = prefix.inputLog.slice();
+    if (battle.inputLog[1]?.startsWith('>rng at ')) battle.inputLog.splice(1, 1);
+    if (Object.keys(subs).length) battle.inputLog.splice(1, 0, atLine(subs));
+  }
   const sendLine = stream
     ? line => stream.write(line)
     : (line) => {
@@ -2686,7 +2706,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // so that line would be refused on replay. The
   // choice that was written is recorded in its place.
   const written = {};
-  if (!from) {
+  if (!from || prefix) {
     const recordInput = battle.inputLog.push;
     battle.inputLog.push = function (line, ...rest) {
       const m = /^>(p[1-4]) (.*)$/.exec(String(line));
@@ -2696,6 +2716,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     };
   }
   const trace = traceOn(battle);
+  if (prefix) for (const row of prefix.trace) trace.push(row);
   // Each draw also records how long the log was when it was thrown: a die
   // cannot change a line written before it.
   const push = trace.push;
@@ -2867,12 +2888,13 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   watchParty(battle, at, party, partySides);
   // Each choice written, with how long the log was when it was: like a die, a
   // choice cannot change a line written before it.
-  const choices = [];
+  const choices = prefix ? prefix.choices.slice() : [];
   const diffs = [];
   const widths = from ? from.widths.slice() : [];
   const starts = from ? from.starts.slice() : [];
-  const invisiblePrios = from?.invisiblePrios ? from.invisiblePrios.slice() : [];
-  const slotDigitsByTurn = [];
+  const invisiblePrios = prefix ? prefix.invisiblePrios.slice() : [];
+  const slotDigitsByTurn = prefix ? prefix.slotDigits.slice() : [];
+  const layouts = trialPrefixes && !from ? [] : null;
   let targetRead = null;
   let badTurn = null;
   let logAt = from ? from.logAt : 0;
@@ -2880,7 +2902,16 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
     if (snaps && (!from || k > from.turn) && k === snapshotAt && k >= 1) {
       const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides });
-      if (snap) keepSnapshot(snaps, k, snap);
+      if (snap) {
+        keepSnapshot(snaps, k, snap);
+        if (trialPrefixes && !from && k >= 2 && trace.length === snap.draws) {
+          trialPrefixes.set(snap, {
+            trace: trace.slice(), choices: choices.slice(), inputLog: battle.inputLog.slice(),
+            invisiblePrios: invisiblePrios.slice(), slotDigits: slotDigitsByTurn.slice(),
+            radices: layouts.slice(),
+          });
+        }
+      }
     }
     markDraws(battle, k);
     at.k = k;
@@ -2902,10 +2933,12 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // the rebuild.
     const variant = variants?.[k] || 0;
     const unseen = radices?.[k] || 0;
+    if (layouts) layouts[k] = unseen;
     let low = unseen ? variant % unseen : 0;
     let high = unseen ? Math.floor(variant / unseen) : variant;
     const state = {
       reveal: state0.reveal,
+      previews: state0.previews,
       sizes: state0.sizes,
       disguises: state0.disguises,
       sheets: state0.sheets,
@@ -2918,8 +2951,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       variantWidth: 1,
       unseenWidth: 1,
       guard: 0,
-      recordDigits: k >= 1 && !from,
-      slotDigits: k >= 1 && !from ? [] : null,
+      recordDigits: k >= 1 && (!from || Boolean(prefix)),
+      slotDigits: k >= 1 && (!from || prefix) ? [] : null,
       nextVariantDigit(radix, hidden = false, slotKey = null, specOpts = null) {
         if (radix <= 1) return 0;
         if (this.recordDigits) {
@@ -3072,7 +3105,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     choices,
     steer: steered,
     subHps,
-    inputLog: from ? null : [...battle.inputLog],
+    inputLog: from && !prefix ? null : [...battle.inputLog],
     rawLog: [...battle.log],
     turn: battle.turn,
     ended: battle.ended,
@@ -4430,6 +4463,48 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
 
 // -------------------------------------------------------------------- the API
 
+// With no disguise user, reading the choices is independent of
+// both teams: only the public lines enter the plan. Preserve the
+// simulator-derived sheets whenever a trial could need them.
+function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, throughTurn, dex, trialPlan }) {
+  const plain = trialPlan && !forced?.size && packedTeams.every(packed => {
+    const sets = typeof packed === 'string' && Teams.unpack(packed);
+    return sets && sets.every(set => set.ability && toID(set.ability) !== 'illusion');
+  });
+  const prior = plain && trialPlan.plain;
+  if (prior && prior.formatid === formatid && prior.throughTurn === throughTurn &&
+      prior.lines.length === observed.length && prior.lines.every((line, i) => line === observed[i])) {
+    count('trial turn plans reused');
+    return prior;
+  }
+  const lines = observed.filter(l => typeof l === 'string');
+  const fullSegments = splitTurns(lines);
+  if (fullSegments.length < 2) throw new Error('observed log has no complete turn');
+
+  // Who was really sent in, and who really acted, is planned from the log with
+  // every Illusion seen through; the turns are still compared as shown.
+  const sheets = plain ? null : sheetsOf(formatid, packedTeams, channel, guessed);
+  const unmasked = unmaskWithSheet(lines, sheets, forced);
+  const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
+  recoverChargeTargets(fullPlans);
+  const segLimit = throughTurn === null ? fullSegments.length : Math.min(fullSegments.length, throughTurn + 1);
+  const segments = fullSegments.slice(0, segLimit);
+  const plans = fullPlans.slice(0, segLimit);
+  const cutEarly = segLimit < fullSegments.length;
+
+  const state0 = {
+    reveal: revealOrder(unmasked.lines),
+    sizes: teamSizes(lines),
+    disguises: unmasked.disguises,
+    sheets, previews: plain ? new Map() : null,
+    rawLines: lines,
+    unmaskedLines: unmasked.lines,
+  };
+  const result = { formatid, throughTurn, lines, segments, plans, cutEarly, state0, avatar: avatars(lines) };
+  if (plain) trialPlan.plain = result;
+  return result;
+}
+
 /**
  * Rebuild an input log from an observed protocol log.
  *
@@ -4501,6 +4576,7 @@ async function reconstructOnce({
   throughTurn = null,
   stopAtMismatch = false,
   snapshotHint = null,
+  trialPlan = null,
   channel = -1,
   seed = null,
   seedPlan = null,
@@ -4521,23 +4597,10 @@ async function reconstructOnce({
 }) {
   const VERIFY_TARGETS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TARGETS;
   const dex = Dex.forFormat(formatid);
-  const lines = observed.filter(l => typeof l === 'string');
-  const fullSegments = splitTurns(lines);
-  if (fullSegments.length < 2) throw new Error('observed log has no complete turn');
-
-  // Who was really sent in, and who really acted, is planned from the log with
-  // every Illusion seen through; the turns are still compared as shown.
-  const sheets = sheetsOf(formatid, packedTeams, channel, guessed);
-  const unmasked = unmaskWithSheet(lines, sheets, forced);
-  const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
-  recoverChargeTargets(fullPlans);
-  const segLimit = throughTurn === null ? fullSegments.length : Math.min(fullSegments.length, throughTurn + 1);
-  const segments = fullSegments.slice(0, segLimit);
-  const plans = fullPlans.slice(0, segLimit);
-  const cutEarly = segLimit < fullSegments.length;
-
+  const { segments, plans, cutEarly, state0, avatar } = readTurns({
+    formatid, packedTeams, channel, guessed, forced, observed, throughTurn, dex, trialPlan,
+  });
   const sample = sampler(sampleSeed);
-  const avatar = avatars(lines);
   const startSeed = seed || sampler(sampleSeed ^ 0x5eed).seed();
   const header = recorded?.header ?? [
     `>start ${JSON.stringify({ formatid, seed: startSeed })}`,
@@ -4545,14 +4608,6 @@ async function reconstructOnce({
     `>player p2 ${JSON.stringify({ name: playerNames[1], avatar: avatar.p2, team: packedTeams[1] })}`,
   ];
 
-  const state0 = {
-    reveal: revealOrder(unmasked.lines),
-    sizes: teamSizes(lines),
-    disguises: unmasked.disguises,
-    sheets,
-    rawLines: lines,
-    unmaskedLines: unmasked.lines,
-  };
   const reseeds = new Array(segments.length).fill(null);
   const variants = new Array(segments.length).fill(0);
   for (const [k, v] of Object.entries(pins?.variants || {})) {
@@ -4619,6 +4674,27 @@ async function reconstructOnce({
   // with no exact prefixes, tolerance or choice-radix changes.
   const failed = stopAtMismatch && common.turnPlays && !recorded && !localExact && !lookahead &&
     tally.limit == null ? new Map() : null;
+  // Only resume a short trial within this reconstruction: same
+  // validated teams, same command layout and exactly the same pins
+  // up to that turn. A fresh play still verifies any success.
+  if (failed && (trialPlan || snapshotHint >= 1)) common.trialPrefixes = new WeakMap();
+  const resumeTrial = () => {
+    let pick = null;
+    for (const [k, list] of common.snaps) {
+      if (k < 2 || k <= (pick?.turn || 0)) continue;
+      for (const snap of list) {
+        const prefix = common.trialPrefixes.get(snap);
+        if (!prefix || snap.pins !== pinsBefore(subs, snap.draws)) continue;
+        // Zero always selects the first option of every digit. Any
+        // other choice needs the same split into high and low digits.
+        if (prefix.radices.some((v, i) => snap.variants[i] !== variants[i] ||
+            (variants[i] && v !== (common.radices[i] || 0)))) continue;
+        pick = snap;
+        break;
+      }
+    }
+    return pick;
+  };
   const trialKey = () => JSON.stringify([subs, variants, common.radices]);
   const playTrial = async why => {
     const key = failed && trialKey();
@@ -4629,7 +4705,27 @@ async function reconstructOnce({
       return previous;
     }
     const anticipate = failed && why === 'the first' && snapshotHint >= 1;
-    const fresh = await playThrough({ ...common, why, subs, ...(anticipate && { snapshotAt: snapshotHint }) });
+    const from = common.trialPrefixes && !anticipate && resumeTrial();
+    let fresh;
+    if (from) {
+      const radices = { ...common.radices };
+      fresh = await playThrough({ ...common, why, subs, from, radices });
+      if (fresh.badTurn === null || common.turnPlays.verify) {
+        tally.plays--;
+        const check = await playThrough({ ...common, why, subs });
+        if (common.turnPlays.verify && (turnPlaySignature(check) !== turnPlaySignature(fresh) ||
+            JSON.stringify(radices) !== JSON.stringify(common.radices))) {
+          throw new ProbeVerificationError(`VERIFY_PROBES changed trial resumed at turn ${from.turn} (${why})`);
+        }
+        count('trial continuations verified');
+        fresh = check;
+      } else {
+        Object.assign(common.radices, radices);
+        count('trial continuations reused');
+      }
+    } else {
+      fresh = await playThrough({ ...common, why, subs, ...(anticipate && { snapshotAt: snapshotHint }) });
+    }
     if (anticipate && common.snaps.has(snapshotHint)) {
       // Keep exactly the state the first probe would have saved, never
       // a guess about a different team's battle or an unrelated turn.
@@ -5537,12 +5633,12 @@ export async function reconstruct(options) {
   try {
     count('rebuilds');
     const result = await reconstructAll(options);
-    if (options.snapshotHint >= 1 && options.stopAtMismatch &&
+    if ((options.trialPlan || options.snapshotHint >= 1) && options.stopAtMismatch &&
       globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES && Date.now() < (options.deadline ?? Infinity)) {
-      const expected = await reconstructAll({ ...options, snapshotHint: null });
+      const expected = await reconstructAll({ ...options, snapshotHint: null, trialPlan: null });
       const signature = r => turnPlaySignature({ ...r, log: maskTimestamps(r.log) });
       if (signature(result) !== signature(expected)) {
-        throw new ProbeVerificationError(`VERIFY_PROBES changed trial with turn ${options.snapshotHint} snapshot`);
+        throw new ProbeVerificationError(`VERIFY_PROBES changed trial with ${options.snapshotHint ? `turn ${options.snapshotHint} snapshot` : 'shared turn plan'}`);
       }
       count('trial probe snapshots verified');
     }

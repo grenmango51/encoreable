@@ -647,17 +647,18 @@ console.log('PASS: the order before a replacement guides edits to the disguised 
 }
 console.log('PASS: Reg M-D hidden spectator preview has legal teams and preserves the priority pools.');
 
-// A regenerated planted battle with a wrong first guess. Two identical
+// Planted battles with a wrong first guess. Two identical
 // partials must never supply a complete witness. Compare the cached
 // answer with actually replaying all of its choices in the simulator.
-{
+// The second case continues the same team from a later turn.
+for (const [seed, cap, maxTrials] of [[1, 1, 2], [2, 8, 4]]) {
   const formatid = bss.formatid;
   const { source, played } = await fixture({
-    id: `planted:${formatid}:dev:1`, kind: 'planted', channel: 1, format: formatid, cap: 1,
+    id: `planted:${formatid}:dev:${seed}`, kind: 'planted', channel: 1, format: formatid, cap,
   });
   const trial = {
     formatid, battleDate: source.battleDate, channel: 1, observed: source.lines, playerNames: source.players,
-    known: [true, false], maxTrials: 2, threads: 1, sets: [Teams.unpack(played.players[0].team),
+    known: [true, false], maxTrials, threads: 1, sets: [Teams.unpack(played.players[0].team),
       setsFromLog(source.lines, 'p2', formatid, { standIn: true, channel: 1 }).sets],
   };
   const saved = process.env.ENCOREABLE_VERIFY_PROBES;
@@ -669,13 +670,20 @@ console.log('PASS: Reg M-D hidden spectator preview has legal teams and preserve
     assert(counts['identical failed trials verified']);
     assert(counts['first trial probe snapshots']);
     assert(counts['trial probe snapshots verified']);
+    if (seed === 2) assert(counts['trial continuations verified']);
     clearCensus();
     delete process.env.ENCOREABLE_VERIFY_PROBES;
     const cached = await searchReplay(trial);
-    assert(takeCensus().counts['identical failed trials reused']);
+    const reused = takeCensus().counts;
+    assert(reused['identical failed trials reused']);
+    if (seed === 2) {
+      assert(reused['trial continuations reused']);
+      assert(reused['trial turn plans reused']);
+    }
     assert(!cached.built.report.complete);
-    assert.deepEqual(cached.built.inputLog, fresh.built.inputLog);
-    assert.deepEqual(cached.built.report.diffs, fresh.built.report.diffs);
+    for (const field of ['inputLog', 'pins', 'dice', 'choices', 'report']) {
+      assert.deepEqual(cached.built[field], fresh.built[field]);
+    }
   } finally {
     if (saved == null) delete process.env.ENCOREABLE_VERIFY_PROBES;
     else process.env.ENCOREABLE_VERIFY_PROBES = saved;
