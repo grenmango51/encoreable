@@ -1507,6 +1507,31 @@ function drawsOf(trace, seg) {
   return rows;
 }
 
+// A different unseen choice can change how many dice Showdown throws
+// before the very first move. Find a settled draw at the same log line
+// with the same shape. Never carry the rest of a shifted suffix blind.
+// These are guesses only. The new play must beat the old one.
+function shiftedPins(base, draws, t, cut) {
+  const pins = {}, turns = {};
+  let shifted = false;
+  for (const [k, value] of Object.entries(base.subs)) {
+    let dest = Number(k);
+    if (base.subTurn[k] === t && dest >= cut) {
+      const x = base.trace.find(d => d.i === dest);
+      if (!x || x.noop) continue;
+      const hit = draws.find(d => d.i >= cut && !d.noop && d.at === x.at &&
+        d.lo === x.lo && d.hi === x.hi && d.chance === x.chance && d.chanceNum === x.chanceNum &&
+        turns[d.i] === undefined);
+      if (!hit) continue;
+      if (hit.i !== dest && hit.value !== value) shifted = true;
+      dest = hit.i;
+    }
+    pins[dest] = value;
+    turns[dest] = base.subTurn[k];
+  }
+  return shifted ? { pins, turns } : null;
+}
+
 /**
  * The values worth trying for one draw.
  *
@@ -5328,6 +5353,7 @@ async function reconstructOnce({
       rewalkedKeys.add(baseKey);
       const cleanDraws = new Map((base.trace || []).map(d => [d.i, d]));
       const seenRewalk = [];
+      const shifted = new Set();
       let better = null;
       for (const v of turnVariants) {
         if (solved) break;
@@ -5352,7 +5378,8 @@ async function reconstructOnce({
           const start = probe.starts?.[t] ?? 0;
           const stopLog = turnFailLogAt(common, t, start, probe.rawLog.slice(start), score[0], false, score[1] === -1);
           let cutOrd = Infinity;
-          for (const d of drawsOf(probe.trace, t)) {
+          const observed = drawsOf(probe.trace, t);
+          for (const d of observed) {
             const was = cleanDraws.get(d.i);
             if (was && (d.lo !== was.lo || d.hi !== was.hi || d.chance !== was.chance)) {
               cutOrd = Math.min(cutOrd, d.i);
@@ -5379,6 +5406,25 @@ async function reconstructOnce({
               score = retryScore;
               heldSubs = prunedSubs;
               heldSubTurn = prunedSubTurn;
+            }
+            if (openSheet && hasHidden && spec && !rHit && spent[t] < maxProbes && score[0] < base.score[0]) {
+              const moves = spec.map(o => o.base).join('|');
+              const moved = !shifted.has(moves) && shiftedPins(base, observed, t, cutOrd);
+              if (moved) {
+                shifted.add(moves);
+                spent[t]++;
+                count('rewalks with shifted dice');
+                holdFrom(moved.pins, moved.turns);
+                const replay = await runTo(common, subs, t);
+                const movedScore = scoreOf(replay, t);
+                if (outranks(movedScore, score)) {
+                  probe = replay;
+                  score = movedScore;
+                  heldSubs = moved.pins;
+                  heldSubTurn = moved.turns;
+                  count('rewalks advanced by shifted dice');
+                } else holdFrom(heldSubs, heldSubTurn);
+              }
             }
           }
         }
