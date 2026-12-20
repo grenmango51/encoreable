@@ -12,12 +12,19 @@ any turn in the real Showdown UI and played forward for both sides, with the dic
 The part under active work is the **inference**: what a replay proves about hidden sets (Stat
 Points, items, abilities, natures, moves). The simulator does the proving, never rules of ours.
 
-The target is `[Gen 9 Champions] VGC 2026 Reg M-D`, doubles: `gen9championsvgc2026regmd`, Bo3
+The primary target is `[Gen 9 Champions] VGC 2026 Reg M-D`, doubles: `gen9championsvgc2026regmd`, Bo3
 `gen9championsvgc2026regmdbo3`, from 2 December 2026. Reg M-C games (`gen9championsvgc2026regmc`)
 stay in the recordings and the corpus; those played before that day ran on the numbers the
-December balance patch changed, which no Showdown mod keeps. Champions comes first. Other formats
-wait until it is done, then get discussed with the owner (Champions singles and OU are the likely
-next ones; Gen 9 VGC is not planned).
+December balance patch changed, which no Showdown mod keeps. Replay analysis also targets Champions BSS Reg M-D
+(`gen9championsbssregmd`), Champions OU (`gen9championsou`), Champions Doubles OU
+(`gen9championsdoublesou`), Champions National Dex (`gen9championsnationaldex`),
+Scarlet/Violet OU (`gen9ou`), Gen 9 National Dex (`gen9nationaldex`),
+Gen 9 Doubles OU (`gen9doublesou`) and Gen 3 OU (`gen3ou`).
+The additional formats use their standard ladders. A custom rules announcement
+stops the reader before it applies the standard validator. The replay entry points and the order of starting guesses are in
+`scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
+Champions VGC doubles guesses under the Doubles OU validator.
+Random battles and Gen 9 VGC are out of scope.
 
 ## Every session
 
@@ -38,7 +45,8 @@ next ones; Gen 9 VGC is not planned).
    cannot read is set aside, never trusted, and a search that ran out of budget proves nothing.
 3. **One hook per mechanism, never one per move.** A fix that names a move is the wrong fix.
 4. **`recordings/local/` cannot be regenerated.** Never delete or rewrite a file there, or a saved
-   replay (its owner can take it down).
+   replay (its owner can take it down). The CLI and the extension give a different
+   reconstruction of the same replay a numbered name if the first is taken.
 5. **Showdown is pinned** in `package.json` to an upstream commit, and kept close to upstream's
    latest: public replays are played on it. Before upgrading, diff the internal call sites listed
    in the archive's `engineering.md` §6.5, and `data/abilities.ts`, `items.ts` and `conditions.ts`.
@@ -63,13 +71,16 @@ next ones; Gen 9 VGC is not planned).
   Every tier grades closed team sheets too (the battles `benchmark.js` marks `closed`, from each
   player's screen; the quick slice one case of them). Closed views keep every revealed item and
   ability and try unshown ones with at least 1% species usage, or all legal ones when usage is
-  unavailable. A snapshot from another format supplies no usage for equipment its validator
+  unavailable. The VGC usage cut stays within VGC. For the additional formats the prior orders guesses only and
+  never removes sets. A snapshot from another format supplies no usage for equipment its validator
   disallows or whose historical legality is unknown. A battle uses only snapshots for months
   that ended before it started, preferring its regulation. Undated battles keep all legal
   equipment. Synthetic graded battles use fixed dates. In those player views a proved empty
   starting slot is revealed equipment. Items seen under unresolved Illusion, including an
   empty slot, remain candidates for each possible origin until the log settles it. An
-  unresolved item change carries through switches. Illusion in preview allows a complete
+  unresolved item change carries through switches. For the additional formats, a move shown
+  under an unsettled disguise is offered to both candidate sets where legal. It cannot
+  be required on both. Illusion in preview allows a complete
   closed player reading only if every entrance is settled as shown, with the simulator's
   full move pools for all possible formes and no forced disguise. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
@@ -106,11 +117,11 @@ next ones; Gen 9 VGC is not planned).
 
 | Command | What it does |
 |---|---|
-| `npm run check` | Checks the loopback binding, format loading, queued action kinds, damage-star cutoffs, the oracle's reviewed Showdown request and parser sources, and the oracle's item swaps, custom rules, reference-shaped names and node-512 preview regressions. Checks that an unshown move category and an ambiguous lead's switch order keep the real spreads. |
+| `npm run check` | Checks the loopback binding, format loading, queued action kinds, damage-star cutoffs, the oracle's reviewed Showdown request and parser sources, and the oracle's item swaps, custom rules, reference-shaped names and node-512 preview regressions. Rebuilds a public replay of each additional format with both sides hidden (`scripts/fixtures/replay-examples.js`). `node scripts/lib/check-formats.mjs --players` also grades both player views of the rebuilt teams. Checks that an unshown move category and an ambiguous lead's switch order keep the real spreads. |
 | `npm run replay` | The determinism proof: play the fixture (or `--from <log.json>`), re-simulate, diff, and render a replay page. Showdown serializes choices before the round-trip comparison. Any failed check exits nonzero. `--force` with `--at` and `--seed` replays with named dice forced, checking the accepted prefix when a continuation is rejected |
 | `npm run live -- --at <turn>` | Restore a recording at a turn, playable from both sides in two windows |
 | `npm run battle` | Record a new battle in two windows |
-| `npm run reconstruct` | Rebuild an input log from a saved replay: `--from <replay> --teams <key> --infer p1\|p2\|both`, with `--sheets closed` to withhold the sheet and `--certify`/`--outside` to prove range ends. `--all --rung s1\|s2\|s3` runs over `recordings/local/`; `--saved` runs over the owner's saved games |
+| `npm run reconstruct` | Rebuild an input log from a saved replay with `--from <replay>`. The additional formats infer both sides by default. Supply `--teams <key> --infer p1\|p2\|both`, or `--p1 <export.txt>` and/or `--p2 <export.txt>` for explicit sides (the missing one is inferred), with `--sheets closed` to withhold the sheet and `--certify`/`--outside` to test range ends. `--all --rung s1\|s2\|s3` runs over `recordings/local/`. `--saved` runs over the owner's saved games |
 | `npm run catalog` | Every effect Reg M-D allows, put through small battles: what it reveals and whether the inference uses it. The full pool takes about 14 hours on 15 threads (2026-11-24); unchanged effects reuse `.cache/catalog/`, where the reports `evidence-open-sheets.md` and `evidence-closed-sheets.md` are written. Also `--regress`, `--fuzz <n> --seed <s>`, `--dump`, `--check` |
 | `npm run score` | The grade: every battle in `scripts/fixtures/benchmark.js` (the 29 recordings, fuzz battles 101–300 and mimic battles) inferred from three views - p2 from p1's screen, p1 from p2's, both from a spectator's - and the battles marked `closed` also from each player's screen with no sheet (`p2@p1/closed`, `p1@p2/closed`: in the fast and full tiers, and one such case in the quick slice), and checked against the answers it was played with: real spreads kept (with no sheet, the whole real set: nature, ability, an item or ability read off the log, and every move the log showed it choose), the result, spreads left, where the real spread ranks by usage, work. Then compared with the baseline. `--tier quick\|fast\|full\|problem` (fast: every battle from both players' views, about 10 minutes on all workstations - run it while you work; the full tier before merging; problem: the sweep's problem games and control in `problems.js`, with `--mimic-dir` and optional `--why`), `--timings <run.json>` (longest cases first; `score.sh` passes the last full run), `--hosts` with `--remote`, the cases handed out over machines from one place, each free thread taking the longest left (a machine twice as slow as the fastest the shortest); `--hosts @<file>` reads the list again as it runs, a machine that drops is asked again later with its cases back in the queue, a hung one's cases get another copy once the queue is empty (three at most), a machine whose user takes it back takes fewer, one low on memory takes none and hands back the case it began last, and one another person is logged in to takes none and hands back all it runs; `--queue <dir>` hands the cases to the shared queue's dispatcher instead (`--dispatch <dir>`, one on kosh, which `score.sh` starts): runs share one line. The cap of one new machine per waiting case takes effect when the dispatcher restarts on updated main. Older submitters still write `cancel` on disconnect. Updated ones leave the run queued (create `cancel` in the printed run directory to stop it). `--reattach runs/<id>\|background/<id>` with `--queue` streams the stored JSONL and waits for completion; `--background <units-file> --commit <sha>` runs shell commands on idle hosts and yields to score runs, `--only`, `--views`, `--merge`, `--accept`, `--budget <n>`, every search limit n times as wide, which is never a baseline, `--certify <n>`, rebuilding one case in n one Stat Point outside every kept range, `--trace`, every step of a case's search, `--census`, a run's work counted by kind and its biggest hits (with `--merge` for a saved run: look there first for work that produced nothing or a shortcut that keeps declining), and `--mimic-dir <dir>[,<dir>...]`, every game in those folders or frozen open-sheet `.jsonl` / `.jsonl.gz` bundles instead of the benchmark: a sweep, compared with nothing, where `--log <file>` keeps each record as it ends and a run started again goes on from it. The full tier is about 12 minutes over the workstations (2026-11-24: its slowest case, a spectator case that gives up, took 11), half its cases done in the first minute; the rest is its slowest spectator cases, whose search, when every start gives up, runs them all again four times wider, each start begun ahead on a thread left idle |
 | `npm run false` | Audit spread links on the quick slice. `--joint-samples <first>[:<count>]` samples whole teams in open-sheet views, with a uniform component fallback after 10,000 rejected proposals. It replays rebuilt witnesses, proves verdicts by bounded simulator search, and appends JSONL with `--out` (shard and resume supported). `--sample-report <files>` pools matching audit revisions, simulator fingerprints, preview modes and verifier settings and prints a bound among resolved samples. `--oracle` proves short fixtures, `--audit` widens their panels, `--sheets closed` tries legal alternatives to the hidden sets from each player's view. Select one field with `--field nature` (also `item`, `ability`, `corner`, `move`). `--candidate-limit <n>` bounds alternatives per view, keeping the planted control. For fixtures and mimic battles, `--draw-limit <n>` sets the draw budget and `--node-limit <n>` retries unresolved candidates over choices and dice. Add `--item-pairs <n>` to test up to n distinct legal pairs of unshown items per view instead, plus the planted control. It tries swaps first and grades only whole teams inside the usage cut for those pairs. `--fuzz <first-last>` hunts seeded battles for new fixtures, and `--rebuild` also searches dice for the original pair probes. After a late module load, the oracle reports the module and count, fails the run, publishes no new exclusion, and marks every later row while leaving earlier rows unmarked and valid. Fuzz resume reruns older audit revisions. `ENCOREABLE_VERIFY_ORACLE=1` compares the snapshot search with replay from the start and exits 2 for incomplete parity when no check failed. `ENCOREABLE_VERIFY_CHOICES=1` checks each side's accepted choices before Showdown commits the turn and samples compound orders through the next request (`ENCOREABLE_VERIFY_CHOICES_LIMIT` caps trials per request). Not part of the grade |
@@ -128,11 +139,11 @@ saved replay is always S4.
 | Path | What |
 |---|---|
 | `scripts/local-<name>.mjs` | One per command, with a `package.json` script and a root `<name>.bat` |
-| `scripts/lib/` | Shared Node machinery. `reconstruct.mjs` rebuilds a battle. `replay-source.mjs` reads any source, and its `setsFromLog` reads a replay with no sheet. `protocol.mjs` is the one log filter and diff. `rng-control.mjs` and `truncate.mjs` are the dice and the cut. `fuzz.mjs` plays a fuzz battle from its number; `mimic.mjs` plays a real game again with planted Stat Points, making each real choice while it is legal. `speculate.mjs` runs the starts a search that gives up runs next on threads to spare, taken in order only if needed |
-| `scripts/lib/inference/` | `infer.mjs`: rounds of guess, rebuild, evidence; with open sheets or one side guessed, a round that stops on an HP figure reads on past lines that differ only in HP, which steers the next guess and never narrows anything. `knowledge.mjs`: what is still possible. `evidence.mjs`: the simulator hooked at every hit, HP change and item check; a later pass of the same input on narrower knowledge replays the first pass's recorded trace instead of simulating again. Dry probes of stored-stat writes restore off-field recipients too. The census distinguishes unresolved natures from unmapped writes. Each shortcut (`ENCOREABLE_VERIFY_TRACE`, `_ROWS`, and `_TARGETS` in `reconstruct.mjs`) also runs the slow way under its switch and throws on any difference: run the fast tier with all three after changing one. `ENCOREABLE_VERIFY_HIDDEN` (`npm run score -- --verify hidden`) checks each hit's rows under every single hidden item and ability lie within the union, and `ENCOREABLE_HIDDEN_DEBUG` tells on stderr which questions an unshown one bore on and, with a grader's truth, where a pass first lost a real spread. `speed.mjs`: order, read from every speed sort. `usage.mjs`: what people run, which orders what survives and is where a search starts. `census.mjs`: the work an inference did, counted by kind, kept in every score record. `joints.mjs`: damage stars share a partner's attack and Speed support across equivalent keys, then check every key when projecting it back. A pair is searched as each side's key classes against the other side's row profiles, since a class meets its partner only through that profile. A Pokémon whose spread is known joins pairs and stars as that one spread, through a copy nothing writes to |
+| `scripts/lib/` | Shared Node machinery. `reconstruct.mjs` rebuilds a battle. `replay-source.mjs` reads any source, and its `setsFromLog` reads a replay with no sheet. `replay-teams.mjs` matches supplied teams and makes legal guesses for closed replays. `protocol.mjs` is the one log filter and diff. `rng-control.mjs` and `truncate.mjs` are the dice and the cut. `fuzz.mjs` plays a fuzz battle from its number; `mimic.mjs` plays a real game again with planted Stat Points, making each real choice while it is legal. `speculate.mjs` runs the starts a search that gives up runs next on threads to spare, taken in order only if needed |
+| `scripts/lib/inference/` | `infer.mjs`: rounds of guess, rebuild, evidence; with open sheets or one side guessed, a round that stops on an HP figure reads on past lines that differ only in HP, which steers the next guess and never narrows anything. `knowledge.mjs`: what is still possible. `evidence.mjs`: the simulator hooked at every hit, HP change and item check; a later pass of the same input on narrower knowledge replays the first pass's recorded trace instead of simulating again. Dry probes of stored-stat writes restore off-field recipients too. `replay-search.mjs` tries legal whole teams for closed replays outside VGC. Its trials seed a branch and never eliminate a set. The census distinguishes unresolved natures from unmapped writes. Each shortcut (`ENCOREABLE_VERIFY_TRACE`, `_ROWS`, and `_TARGETS` in `reconstruct.mjs`) also runs the slow way under its switch and throws on any difference: run the fast tier with all three after changing one. `ENCOREABLE_VERIFY_HIDDEN` (`npm run score -- --verify hidden`) checks each hit's rows under every single hidden item and ability lie within the union, and `ENCOREABLE_HIDDEN_DEBUG` tells on stderr which questions an unshown one bore on and, with a grader's truth, where a pass first lost a real spread. `speed.mjs`: order, read from every speed sort. `usage.mjs`: what people run, which orders what survives and is where a search starts. `census.mjs`: the work an inference did, counted by kind, kept in every score record. `joints.mjs`: damage stars share a partner's attack and Speed support across equivalent keys, then check every key when projecting it back. A pair is searched as each side's key classes against the other side's row profiles, since a class meets its partner only through that profile. A Pokémon whose spread is known joins pairs and stars as that one spread, through a copy nothing writes to |
 | `scripts/server/` | Runs inside the Showdown server: CommonJS, copied into `runtime/config/`. `rng-command.js` is the one RNG interceptor |
 | `scripts/client/` | Browser scripts served over HTTP |
-| `scripts/fixtures/` | CommonJS. `teams.js` holds the owner's teams as export text; `catalog.js` holds the catalog's cast and hand-set battles; `benchmark.js` the battles `npm run score` grades; `problems.js` the sweep's problem games and control. `score-baseline.json` is written by `npm run score -- --accept`, and `usage-spreads.json` by `npm run crawl -- --usage`, never by hand |
+| `scripts/fixtures/` | CommonJS. `teams.js` holds the owner's teams as export text; `catalog.js` holds the catalog's cast and hand-set battles; `benchmark.js` the battles `npm run score` grades; `problems.js` the sweep's problem games and control. `score-baseline.json` is written by `npm run score -- --accept`, and `usage-spreads.json` by `npm run crawl -- --usage`, never by hand. `usage-formats.json` holds starting guesses from `npm run crawl -- --usage-formats <YYYY-MM> --formats <ids>` |
 | `extension/` | `src/` is bundled for Chrome (a new entry point goes in `ENTRIES` in `scripts/local-extension.mjs`). `team-editor.js` opens both teams before analysis and from Edit teams; applying sets verifies the public history in the simulator and opens a separate branch, keeping the original evidence; pinning one Pokémon reruns inference beside the original ranges. Open sheets use the same bundled usage spreads to order guesses as the scorer, including when pinning. `src/node/` holds browser stand-ins for Node built-ins. `check/` holds Node checks named in `CHECKS` |
 | `recordings/local/{scripted,branched,self-play,probes}/` | Battles our server ran, with full input logs: the ground truth. `npm run replay` files new ones; probes are filed by hand |
 | `recordings/showdown/{mine,others}-{open,closed}/`, `full-sheets/` | Replays from play.pokemonshowdown.com, as the downloaded `.html` or the link's `.json`. *open*: the replay has `\|showteam\|`. *mine*: the owner played. *full-sheets*: both complete sheets are known |
@@ -162,6 +173,11 @@ the whole support keeps and the key's room fits, they become a keyed pair tie: a
 held under `KEYED` in a ties object, so code that copies ties by name drops it and keeps more.
 Scans only those ties need spend work of their own, and stop the ties, not the search.
 
+The additional formats retry legal teams in several orders, retaining the longest
+reproduced prefix. When an HP figure still differs, the search can pay for an
+investment from different stats. A failed trial with identical packed teams and
+input pins can guide another edit. Only a fresh simulation can supply a witness.
+
 In closed-sheet player views, after a rebuild (an incomplete one up to the lines it shares with
 the replay), each unshown item and ability that bears on the replay is played in the rebuild in
 place of the guess. One that makes a visible line differ is ruled out, unless a die, a stat, an
@@ -175,7 +191,7 @@ assignment can prove that line. A forced shuffle of lead effects must account fo
 entire observed opening, including duplicate lines. Only the first extra announcement
 can refute the assignment, and the guarded holder must have printed it.
 When Showdown replaces the whole move request, a disabled slot must name the effect
-that disabled the observed choice. Item Clause carries the result to teammates. What survives is split into classes of equipment that play alike: a value plays as the others only if its runs under each of its holder's abilities reached the replay's end doing nothing, or no run under any of them asked for one of its handlers, and each Pokémon's classes are read in turn with its teammates', the class holding the rebuild's own equipment first. A refutation holds only over the whole teams its runs play, each value on its slot's list and Item Clause passed, with every outcome of each die thrown after the candidate acted or locked a choice, and every mix of outcomes of the dice before it that the replay does not rule out (a line before the act, within the lines the rebuild shares with the replay, that no HP figure, order, hidden stat or later die explains, a move line Showdown amends in place, such as a later `[miss]`, read to where it stops amending it), forced through the interceptor's pins and read back off its trace, the teammate values read on every run the verdict stands on, a run ruled out included, tried too, until no run reads more. Every closed run records what Showdown asks the equipment for with one shared instrumentation. Over the class limit, read the groups Stage 2A covered and the empty slot
+that disabled the observed choice. Item Clause carries the result to teammates. What survives is split into classes of equipment that play alike: a value plays as the others only if its runs under each of its holder's abilities reached the replay's end doing nothing, or no run under any of them asked for one of its handlers, and each Pokémon's classes are read in turn with its teammates', the class holding the rebuild's own equipment first. A refutation holds only over the whole teams its runs play, each value on its slot's list and Item Clause passed, with every outcome of each die thrown after the candidate acted or locked a choice, and every mix of outcomes of the dice before it that the replay does not rule out (a line before the act, within the lines the rebuild shares with the replay, that no HP figure, order, hidden stat or later die explains, a move line Showdown amends in place, such as a later `[miss]`, read to where it stops amending it), forced through the interceptor's pins and read back off its trace, the teammate values read on every run the verdict stands on, a run ruled out included, tried too, until no run reads more. Every closed run records what Showdown asks the equipment for through `equipment.mjs`. For the additional formats the same reads order further guesses beyond the usage prior. Over the class limit, read the groups Stage 2A covered and the empty slot
 as space allows. The remaining pairs stay wide, grouped by ability.
 Each class that fits is read once, cheaply (one evidence pass, its hits over the natures left open, and whether the
 swapped log replays), and never rebuilt: one that shows otherwise keeps what its read left. The
@@ -247,9 +263,44 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
 - **Champions stats at level 50:** HP = base + SP + 75; every other stat = base + SP + 20, then
   the nature with 16-bit truncation. One Stat Point is one stat point, exactly invertible. At most
   32 per stat, 66 in all, every IV 31. Every move's base PP is capped at 20. A VGC team still needs
-  six Pokémon.
+  six Pokémon. Champions National Dex uses Level Clause Mod and the full National Dex
+  move pool. Its teams can be of different sizes. Ask the simulator for HP at each investment.
+  When Showdown changes a maximum during play, the Stat Point reading stops at the change.
+  Later displays cannot be checked against the initial HP table.
+- **EVs and IVs:** `scripts/lib/inference/evs.mjs` keeps IVs per EV investment and projects
+  Showdown HP displays and the shared Speed reader's orders over them. EV counts,
+  ranges and linked sliders require a common nature under the format's total EV
+  limit. A vector counts once across all natures. Ranges can include combinations
+  without a whole-battle witness. An EV-only pin starts with compatible IVs and
+  natures. A whole-set pin fixes those and the exact move variants.
+  The EV reader uses the shared simulator damage rows for direct nonlethal hits that
+  read at most one unresolved stored stat per participant. Pair the rolls for every
+  combination with all HP losses the two displays allow. A changed form,
+  unresolved active equipment, another stat, an unknown HP
+  dependency or an incomplete calculation leaves the hit out.
+  The CLI and Replay evidence also report bounds on the initial stats these
+  observations narrow, including when every EV investment still fits.
+  For a visible end-of-turn item or ability that changes its holder's HP,
+  replay its callback at every HP the previous display permits. Consecutive
+  such displays carry forward the surviving HP values at each maximum.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
-  protocol. Turn boundaries cannot be found by counting lines, so replay one line at a time.
+  protocol. A Z-Move's displayed name can match multiple base moves. Check Showdown's
+  `canZMove` options and keep unobserved bases as guesses. A queued move may
+  announce itself before its user acts or execute during a switch. Use the Dex's
+  callback and that announcement to order guesses. Turn boundaries cannot be
+  found by counting lines, so replay one line at a time.
+  For the additional formats, a bounded search that stalls can retry with a
+  different order of team edits. Keep the longest matching prefix across tries.
+  A partial saved rebuild opens only through the last turn opening verified by a fresh replay
+  of its input log on the original channel.
+- **Bundled mods:** include the generations the validator consults in `BUNDLED_MODS`.
+  Gen 9 National Dex checks older items against their past generations and follows
+  learnsets across games. A missing mod can silently change the validator's answers.
+- **No team preview:** Gen 3 OU starts on the first switch. Order the roster by first
+  sighting. Attach the guarded equipment reader before the last player command
+  starts the leads. Fill to the announced team size with replaceable legal guesses named
+  Unseen. Their species and sets stay unknown in the evidence. A public move ID
+  can have several typed variants. Ask the Dex and validator for the names and IVs.
 - **Never send `/choose default`:** it records a move without its target, and the input log
   cannot be replayed. A hidden disable can force Struggle, recorded as `move struggle`, which no
   request offered.

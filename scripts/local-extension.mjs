@@ -11,13 +11,13 @@
  *
  * What is embedded:
  *   - `sim/`, `lib/streams` and `lib/utils`, `config/formats`, and every data
- *     file in `data/` and the Champions mods (`BUNDLED_MODS`)
+ *     file in `data/` and the mods used by battles and validators (`BUNDLED_MODS`)
  *   - `ts-chacha20`, the simulator's one dependency
  *   - `scripts/server/rng-command.js`
  * and two files written here: `/ps/lib/index.js`, the two members of `lib/`
  * the simulator uses, and `/ps/encoreable-sim.js`, the public surface
  * `require('pokemon-showdown')` returns. Random-battle generators and the other
- * mods are not embedded; nothing a Champions battle does loads them.
+ * mods outside that list are not embedded.
  *
  * Usage:
  *   node scripts/local-extension.mjs                 build extension/dist/
@@ -46,10 +46,16 @@ const DIST = path.join(EXT, 'dist');
 const packageDir = name => path.dirname(require.resolve(`${name}/package.json`));
 const PS = path.join(packageDir('pokemon-showdown'), 'dist');
 
-/** Mods whose data is embedded. Every mod is still listed, so every format loads. */
-const BUNDLED_MODS = ['champions', 'championsregmb'];
+// The National Dex validator consults older generations even in a Gen 9
+// battle. Its item check goes back to Gen 7, and move validation follows
+// learnsets across generations, including the two HOME relearner sources.
+const BUNDLED_MODS = [
+  'champions', 'championsregmb',
+  'gen8', 'gen7', 'gen6', 'gen5', 'gen4', 'gen3', 'gen2', 'gen1',
+  'gen8bdsp', 'gen8legends',
+];
 
-const CHECKS = ['sim', 'room', 'entry', 'rng', 'teams', 'pin', 'package'];
+const CHECKS = ['sim', 'room', 'entry', 'rng', 'teams', 'pin', 'formats', 'package'];
 
 const argv = process.argv.slice(2);
 const flag = name => argv.includes(name);

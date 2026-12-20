@@ -1,0 +1,708 @@
+/** Replay regressions run separately so loading another mod cannot disturb
+ * the oracle's audit of the VGC simulator.
+ * node scripts/lib/check-formats.mjs [--players] [--format=<id>]
+ * --players also infers both exact player views of each witness. */
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import examples from '../fixtures/replay-examples.js';
+import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
+import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
+import { searchReplay } from './inference/replay-search.mjs';
+import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
+import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
+import { alignedTeam, crossCheckLog, formatFromTier, loadSource, maxHpFromLog, setsFromLog, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { checkedTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
+import { reconstruct, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
+import { truncateAtTurn } from './truncate.mjs';
+import { armLine, parseSpec, snapshot } from './rng-control.mjs';
+import { battleLines } from './protocol.mjs';
+
+const require = createRequire(import.meta.url);
+const { Battle, BattleStream, Teams, TeamValidator, toID } = require('pokemon-showdown');
+const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
+const sides = ['p1', 'p2'];
+
+assert(!replayFormat('gen9randombattle'));
+assert(!replayFormat('gen9vgc2026regi'));
+assert(!replayFormat('gen9championscustomgame'));
+assert.equal(replayFormatId('server-gen9championsbssregmd-123-123abcpw'), 'gen9championsbssregmd');
+assert.deepEqual([...maxHpFromLog([
+  '|switch|p1a: Teammate|Regigigas|205/205',
+  '|replace|p1a: Disguised|Zoroark-Hisui',
+  '|switch|p1a: Changing|Terapagos|280/280',
+  '|detailschange|p1a: Changing|Terapagos-Terastal',
+  '|switch|p1a: Changing|Terapagos-Terastal|290/330',
+  '|switch|p2a: Public|Talonflame|100/100',
+])], [['p1 Disguised', 205], ['p1 Changing', 280]]);
+
+{
+  const hp = new Map([['p1 Lead', 205]]);
+  const lead = { name: 'Lead', species: 'Regigigas', ability: 'Slow Start', moves: ['Protect'] };
+  const mask = { species: 'Zoroark-Hisui', ability: 'Illusion', moves: ['Protect'] };
+  const check = team => suppliedHpProblems('gen9ou', Teams.pack(team), 'p1', hp);
+  assert.match(check([lead])[0], /log says max HP 205/);
+  assert.deepEqual(check([lead, mask]), []);
+  assert.deepEqual(check([lead, { ...mask, ability: 'Pressure', name: 'Lead' }]), []);
+}
+
+const ou = TeamValidator.get('gen9championsou');
+assert(replayFormat(ou.format.id));
+assert.equal(ou.ruleTable.maxTeamSize, 6);
+assert.equal(ou.ruleTable.pickedTeamSize, null);
+assert.equal(ou.ruleTable.evLimit, 66);
+assert.equal(ou.ruleTable.adjustLevel, 50);
+assert(!closedUsageFor(ou.format.id, '2026-12-19'));
+assert.equal(formatGuesses(ou.format.id, '2026-12-19')?.format, ou.format.id);
+
+const doubles = TeamValidator.get('gen9championsdoublesou');
+assert.equal(doubles.format.gameType, 'doubles');
+assert.equal(doubles.ruleTable.pickedTeamSize, null);
+assert.equal(doubles.ruleTable.minTeamSize, 6);
+assert(!closedUsageFor(doubles.format.id, '2026-12-19'));
+assert.deepEqual(formatAbilities(doubles, { species: 'Garchomp' }), ['Rough Skin']);
+
+// Two unsettled entrances can attribute the same nickname's actions
+// to different owners. Build one legal team without treating every
+// possible move as compulsory, or reporting a guessed owner as certain.
+const disguised = loadSource('recordings/showdown/others-closed/gen9championsdoublesou-2731329420.json');
+const uncertain = setsFromLog(disguised.lines, 'p2', disguised.formatid, { standIn: true });
+const asPlayed = checkedTeam(disguised.formatid, uncertain.sets.map(set => ({
+  ...set, nature: 'Serious', evs: { hp: 1 },
+})), 'p2');
+const partner = setsFromLog(disguised.lines, 'p1', disguised.formatid, { standIn: true });
+const observedSets = teamEvidence(disguised, [Teams.pack(partner.sets), Teams.pack(asPlayed)], [false, false], 0)[1];
+const ambiguous = uncertain.sets.filter(s => s.boxes?.assumedMoves?.length);
+assert(ambiguous.length > 1);
+for (const set of ambiguous) {
+  const entry = observedSets.find(p => p.species === set.species);
+  assert(set.boxes.assumedMoves.some(m => !set.moves.includes(m)));
+  assert(set.boxes.assumedMoves.every(m => !entry.moves.includes(m)));
+}
+
+const national = TeamValidator.get('gen9championsnationaldex');
+assert(national.ruleTable.has('levelclausemod'));
+assert(national.ruleTable.has('natdexmod'));
+assert(!national.ruleTable.has('itemclause'));
+assert(replayMovePool(national.dex, national.format.id, 'togetic').size);
+assert(requiredItems(national, 'Genesect-Chill').has('Chill Drive'));
+const stats = new Battle({ formatid: national.format.id });
+const planted = { species: 'Togetic', nature: 'Calm', level: 100, evs: { hp: 17 } };
+const max = stats.statModify(stats.dex.species.get(planted.species).baseStats, planted, 'hp');
+assert.equal(hpGuess(stats, planted, max), planted.evs.hp);
+stats.destroy();
+
+const bss = loadSource('recordings/showdown/others-closed/gen9championsbssregmd-2731460388.json');
+assert.equal(replayFormatId(bss.replayId), bss.formatid);
+assert(replayFormat(bss.formatid));
+assert(closedPlayerView(bss.formatid, 1));
+assert(!closedPlayerView(bss.formatid, 0));
+assert(!closedUsageFor(bss.formatid, bss.battleDate));
+assert(!formatGuesses(bss.formatid, null));
+assert(!formatGuesses(bss.formatid, '2026-11-30'));
+assert(formatGuesses(bss.formatid, bss.battleDate)?.sets.Metagross);
+const packedTeams = sides.map((side, i) => {
+  const read = setsFromLog(bss.lines, side, bss.formatid, { standIn: true });
+  assert.equal(read.sets.length, 6);
+  const team = checkedTeam(bss.formatid, read.sets.map(set => ({
+    ...set, nature: 'Serious', evs: { hp: 32, spe: 32, def: 2 },
+  })), side);
+  const mine = alignedTeam(bss, Teams.pack([...team].reverse()), i);
+  assert.deepEqual(Teams.unpack(mine).map(set => set.species), team.map(set => set.species));
+  return mine;
+});
+const battle = new Battle({
+  formatid: bss.formatid, seed: '1,2,3,4',
+  p1: { name: bss.players[0], team: packedTeams[0] },
+  p2: { name: bss.players[1], team: packedTeams[1] },
+});
+battle.makeChoices('team 514', 'team 625');
+assert.equal(battle.p1.active.length, 1);
+assert.equal(battle.p1.pokemon.length, 3);
+battle.makeChoices('move 1 mega', 'move 1');
+assert(battle.p2.activeRequest.forceSwitch);
+battle.makeChoices('', 'switch 2');
+assert.equal(battle.turn, 2);
+assert.deepEqual(unreplayableChoices(battle.inputLog, battle.dex, bss.formatid), []);
+const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+battle.destroy();
+const built = await reconstruct({
+  formatid: bss.formatid, playerNames: bss.players, packedTeams, observed, channel: 0, threads: 1,
+});
+assert(built.report.complete, JSON.stringify(built.report.diffs));
+assert.deepEqual(verifiedReplay(observed, observed), { match: true, opening: 2 });
+assert.deepEqual(verifiedReplay([...observed, '|move|additional'], observed), { match: false, opening: 2 });
+assert.deepEqual(verifiedReplay(['|switch|earlier', ...observed], observed), { match: false, opening: 0 });
+const prefix = await truncateAtTurn(built.inputLog, 2, { reseed: '2,3,4,5' });
+assert(prefix.awaitingChoice && prefix.turn === 2);
+const stream = new BattleStream({ keepAlive: true });
+await stream.write(prefix.inputLog.trim());
+const live = stream.battle;
+assert.deepEqual(battleLines(extractChannelMessages(live.log.join('\n'), [0])[0]), battleLines(observed));
+await stream.write([armLine(parseSpec('crit any')), '>p1 move 2', '>p2 move 1'].join('\n'));
+assert(live.turn > 2 || live.sides.some(side => side.activeRequest?.forceSwitch));
+assert(live.getDebugLog().includes('|-crit|'));
+assert(snapshot(live).draws > 0);
+stream.destroy();
+console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut and controlled continuation.');
+
+// A Tera decision and its type are separate parts of the input log. The
+// former must come from the request even if the move has no target.
+const sv = 'gen9ou';
+assert(replayFormat(sv));
+const svTeams = [
+  { species: 'Gholdengo', ability: 'Good as Gold', item: 'Leftovers', teraType: 'Water', nature: 'Timid' },
+  { species: 'Dragonite', ability: 'Multiscale', item: 'Leftovers', teraType: 'Normal', nature: 'Adamant' },
+].map((set, i) => Teams.pack(checkedTeam(sv, [{
+  ...set, name: set.species, moves: ['Protect'], evs: { hp: 255, def: 255 }, ivs: { atk: 0, spe: 4 },
+}], sides[i])));
+const tera = new Battle({ formatid: sv, seed: '1,2,3,4',
+  p1: { name: 'Left', team: svTeams[0] }, p2: { name: 'Right', team: svTeams[1] } });
+tera.makeChoices('team 1', 'team 1');
+assert(tera.p1.activeRequest.active[0].canTerastallize);
+tera.makeChoices('move 1 terastallize', 'move 1');
+const publicSv = extractChannelMessages(tera.log.join('\n'), [0])[0];
+tera.destroy();
+const revelation = setsFromLog(publicSv, 'p1', sv).sets[0];
+assert.equal(revelation.teraType, 'Water');
+assert(!setsFromLog(publicSv, 'p2', sv).sets[0].teraType);
+const teraReplay = await reconstruct({
+  formatid: sv, packedTeams: svTeams, playerNames: ['Left', 'Right'], observed: publicSv, channel: 0, threads: 1,
+});
+assert(teraReplay.report.complete, JSON.stringify(teraReplay.report.diffs));
+assert(teraReplay.inputLog.some(line => line.startsWith('>p1 move ') && line.includes('terastallize')));
+console.log('PASS: Generation 9 EVs and IVs, revealed Tera type and singles Tera choice.');
+
+// An inconsistent supplied or revealed item must not become an
+// empty slot just because that would remove an extra announcement.
+const announcedItem = Teams.unpack(svTeams[0]);
+announcedItem[0].item = 'Air Balloon';
+Object.defineProperty(announcedItem[0], 'boxes', { value: { item: 'read' } });
+const fixedItem = await searchReplay({
+  formatid: sv, playerNames: ['Left', 'Right'], observed: publicSv, channel: 0,
+  sets: [announcedItem, Teams.unpack(svTeams[1])], known: [false, true], maxTrials: 4,
+});
+assert(!fixedItem.built.report.complete);
+assert.equal(fixedItem.sets[0][0].item, 'Air Balloon');
+
+// Removing an unshown item may expose another question from Showdown.
+// The switch must avoid both the extra announcement and the HP loss.
+const hazardTeams = [
+  [Teams.unpack(svTeams[1])[0], { ...Teams.unpack(svTeams[0])[0], item: 'Heavy-Duty Boots' }],
+  [{ species: 'Garchomp', ability: 'Rough Skin', nature: 'Jolly', evs: { spe: 252 }, moves: ['Spikes', 'Protect'] }],
+].map((t, i) => checkedTeam(sv, t, sides[i]));
+const hazards = new Battle({ formatid: sv, seed: '1,2,3,4',
+  p1: { name: 'A', team: Teams.pack(hazardTeams[0]) }, p2: { name: 'B', team: Teams.pack(hazardTeams[1]) } });
+hazards.makeChoices('team 12', 'team 1');
+hazards.makeChoices('move 1', 'move 1');
+hazards.makeChoices('switch 2', 'move 2');
+const hazardLog = extractChannelMessages(hazards.log.join('\n'), [0])[0];
+hazards.destroy();
+const mistakenItem = Teams.unpack(Teams.pack(hazardTeams[0]));
+mistakenItem[1].item = 'Air Balloon';
+Object.defineProperty(mistakenItem[1], 'boxes', { value: { item: 'assumed' } });
+const switching = await searchReplay({
+  formatid: sv, playerNames: ['A', 'B'], observed: hazardLog, channel: 0,
+  sets: [mistakenItem, hazardTeams[1]], known: [false, true], maxTrials: 8,
+});
+assert(switching.built.report.complete, JSON.stringify(switching.built.report.diffs));
+assert.equal(toID(switching.sets[0][1].item), 'heavydutyboots');
+console.log('PASS: item retries respect revealed values and follow newly exposed equipment checks.');
+
+// Both transformations are in slot b. Each attacking move has its own
+// explicit target. The two-Pokémon teams use the whole roster.
+const svDoubles = 'gen9doublesou';
+const duo = TeamValidator.get(svDoubles);
+assert(replayFormat(svDoubles));
+assert.equal(duo.format.gameType, 'doubles');
+assert.equal(duo.ruleTable.minTeamSize, 2);
+assert.equal(duo.ruleTable.pickedTeamSize, null);
+assert(!duo.ruleTable.has('terastalclause'));
+const pair = Teams.pack(checkedTeam(svDoubles, svTeams.map((packed, i) => ({
+  ...Teams.unpack(packed)[0], moves: [i ? 'Protect' : 'Shadow Ball'],
+})), 'p1'));
+const paired = new Battle({ formatid: svDoubles, seed: '1,2,3,4',
+  p1: { name: 'A', team: pair }, p2: { name: 'B', team: pair } });
+paired.makeChoices('team 12', 'team 12');
+paired.makeChoices('move 1 +2, move 1 terastallize', 'move 1 +1, move 1 terastallize');
+const publicDuo = extractChannelMessages(paired.log.join('\n'), [0])[0];
+paired.destroy();
+assert.equal(publicDuo.filter(l => l.startsWith('|-terastallize|')).length, 2);
+const duoReplay = await reconstruct({
+  formatid: svDoubles, packedTeams: [pair, pair], playerNames: ['A', 'B'], observed: publicDuo, channel: 0, threads: 1,
+});
+assert(duoReplay.report.complete, JSON.stringify(duoReplay.report.diffs));
+assert.equal(duoReplay.inputLog.filter(l => /, move protect terastallize$/.test(l)).length, 2);
+// The validator accepts this item with the observed moves, but the
+// request rejects a choice before any of the four actors can print a
+// line. Include another usable move so this really is a refused choice.
+// Keep a supplied partner and opponent fixed while trying another item.
+const mistaken = Teams.unpack(pair);
+mistaken[1].item = 'Assault Vest';
+mistaken[1].moves.push('Dragon Claw');
+checkedTeam(svDoubles, mistaken, 'p1');
+Object.defineProperty(mistaken[1], 'boxes', { value: { item: 'assumed' } });
+const refused = await reconstruct({
+  formatid: svDoubles, packedTeams: [Teams.pack(mistaken), pair], playerNames: ['A', 'B'], observed: publicDuo,
+  channel: 0, threads: 1, stopAtMismatch: true, maxBacktracks: 0, maxDieBacktracks: 0,
+});
+assert.deepEqual(refused.report.diffs[0].refused, ['p1:1']);
+const retried = await searchReplay({
+  formatid: svDoubles, sets: [mistaken, Teams.unpack(pair)], known: [false, true], observed: publicDuo,
+  channel: 0, playerNames: ['A', 'B'], maxTrials: 16, pin: { id: 'p1:0', evs: mistaken[0].evs },
+});
+assert(retried.built.report.complete, JSON.stringify(retried.built.report.diffs));
+assert.notEqual(toID(retried.sets[0][1].item), 'assaultvest');
+console.log('PASS: Gen 9 Doubles OU with two Pokémon per team, both second slots Terastallizing and explicit targets.');
+
+// Changing either lead in isolation still prints an extra announcement
+// at the very same position. Both hidden abilities have to change.
+{
+  const quiet = checkedTeam(svDoubles, [
+    { species: 'Indeedee-F', ability: 'Synchronize', gender: 'F' },
+    { species: 'Torkoal', ability: 'White Smoke', gender: 'M' },
+  ].map(set => ({ ...set, moves: ['Protect'], evs: { hp: 252 }, nature: 'Serious' })), 'p1');
+  const battle = new Battle({ formatid: svDoubles, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(quiet) }, p2: { name: 'B', team: pair } });
+  battle.makeChoices('team 12', 'team 12');
+  battle.makeChoices('move 1, move 1', 'move 1 +1, move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const loud = quiet.map((set, i) => Object.defineProperty({ ...set, ability: i ? 'Drought' : 'Psychic Surge' },
+    'boxes', { value: { ability: 'assumed' } }));
+  const trial = await searchReplay({
+    formatid: svDoubles, known: [false, true], observed, channel: 0,
+    sets: [loud, Teams.unpack(pair)], playerNames: ['A', 'B'], maxTrials: 6,
+  });
+  assert(trial.built.report.complete, JSON.stringify(trial.built.report.diffs));
+  assert(trial.sets[0].every((set, i) => set.ability !== loud[i].ability));
+}
+
+// Exact HP and the order of two known moves constrain EV/IV pairs.
+// The real investments must remain among them, including after saving.
+const runner = { name: 'Gholdengo', species: 'Gholdengo', ability: 'Good as Gold', item: 'Leftovers',
+  level: 100, nature: 'Timid', teraType: 'Water', moves: ['Protect'], evs: { hp: 4, spa: 252, spe: 252 } };
+const rival = { name: 'Dragonite', species: 'Dragonite', ability: 'Multiscale', item: 'Heavy-Duty Boots',
+  level: 100, nature: 'Jolly', moves: ['Protect'], evs: { hp: 96, atk: 200, spe: 212 }, gender: 'F' };
+const race = new Battle({ formatid: sv, seed: '1,2,3,4', p1: { name: 'A', team: Teams.pack([runner]) },
+  p2: { name: 'B', team: Teams.pack([rival]) } });
+race.makeChoices('team 1', 'team 1');
+race.makeChoices('move 1 terastallize', 'move 1');
+const asPlayer = extractChannelMessages(race.log.join('\n'), [1])[1];
+const raceHP = race.p1.active[0].maxhp;
+const raceSpeed = race.p1.active[0].storedStats.spe;
+race.destroy();
+const trained = await inferSpreads({ formatid: sv, observed: asPlayer, playerNames: ['A', 'B'], channel: 1,
+  sets: [[runner], [rival]], known: [false, true], threads: 1, battleDate: '2026-12-19' });
+assert(trained.complete);
+const effort = JSON.parse(JSON.stringify(inferenceRecord(trained, ['p1']))).pokemon[0];
+assert(effort.stats.spe.min > 0 && effort.stats.hp.max < 255);
+assert.deepEqual(effort.initialStats.hp, { min: raceHP, max: raceHP, count: 1 });
+assert(effort.initialStats.spe.min <= raceSpeed && effort.initialStats.spe.max >= raceSpeed);
+assert(trained.events.some(e => e.cuts.some(c => c.initialStats?.spe)));
+assert(acceptsEVs(effort.knowledge, runner.evs, runner.nature, { hp: 31 }));
+assert(!acceptsEVs(effort.knowledge, runner.evs, runner.nature, { hp: 0 }));
+const values = evValues(effort.knowledge);
+const adjusted = moveEV(effort.knowledge, values, trained.picks[0][0], 'hp', effort.stats.hp.max);
+assert(acceptsEVs(effort.knowledge, adjusted.spread));
+console.log('PASS: Showdown HP and Speed projections, serialized EV/IV pairs and linked EV sliders.');
+
+const lowIV = { ...runner, item: 'Air Balloon', ivs: { hp: 5 }, evs: { spe: 252, spa: 252 } };
+const otherLead = { ...rival, moves: ['Dragon Dance'] };
+const opening = new Battle({ formatid: sv, seed: '1,2,3,4', p1: { name: 'A', team: Teams.pack([lowIV]) },
+  p2: { name: 'B', team: Teams.pack([otherLead]) } });
+opening.makeChoices('team 1', 'team 1');
+opening.makeChoices('move 1', 'move 1');
+const privateLines = extractChannelMessages(opening.log.join('\n'), [1])[1];
+opening.destroy();
+const missing = setsFromLog(privateLines, 'p1', sv, { standIn: true, channel: 1 }).sets;
+const seeded = await searchReplay({ formatid: sv, observed: privateLines, playerNames: ['A', 'B'], channel: 1,
+  sets: [missing, [otherLead]], known: [false, true], threads: 1, maxTrials: 1, battleDate: '2026-12-19' });
+assert(seeded.built.report.complete, JSON.stringify(seeded.built.report.diffs));
+console.log('PASS: an exact private maximum below the default IV range starts with a matching legal team.');
+
+// On this small domain, choosing a second investment under a different
+// nature would fit the budget but cannot describe one Pokémon. Two
+// natures agree on a whole row and must not double-count the vectors.
+const correlated = evKnowledge({ cap: 2, ivCap: 1, budget: 3 });
+for (const stat of ['atk', 'spe']) {
+  const low = [3, 0, 0], high = [0, 0, 3];
+  correlated.pairs[stat] = [3, 0, 3];
+  correlated.conditional[stat] = [
+    { natures: ['Timid', 'Hasty'], pairs: stat === 'atk' ? low : high },
+    { natures: ['Adamant'], pairs: stat === 'atk' ? high : low },
+    { natures: ['Quiet'], pairs: high },
+  ];
+}
+const domain = evSummary(correlated);
+assert.equal(domain.spreads, 10);
+assert.deepEqual(domain.natures, ['Timid', 'Hasty', 'Adamant']);
+assert.equal(domain.stats.hp.max, 1);
+assert(!acceptsEVs(correlated, { atk: 0, spe: 0 }));
+const timid = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 2 };
+const either = evValues(correlated);
+assert.deepEqual(either.atk, [0, 2]);
+assert.deepEqual(evReach(correlated, either, timid).atk, [0]);
+const shifted = moveEV(correlated, either, timid, 'atk', 2);
+assert.equal(shifted.spread.spe, 0);
+assert(acceptsEVs(correlated, shifted.spread, 'Adamant'));
+const seeds = evSeeds(correlated, shifted.spread, 'Timid', { atk: 0 });
+assert.deepEqual(seeds.map(s => s.nature), ['Adamant']);
+assert.equal(seeds[0].ivs.atk, 0);
+assert(acceptsEVs(correlated, shifted.spread, seeds[0].nature, seeds[0].ivs));
+console.log('PASS: a common nature and EV budget govern counts, marginal ranges and slider moves.');
+
+// Damage on a player's screen gives a range of possible stored stats.
+// The same public hit must not be used as if a hidden item were known.
+const damageTeams = [
+  { ...runner, nature: 'Modest', moves: ['Shadow Ball'], teraType: undefined },
+  { ...rival, ability: 'Inner Focus', nature: 'Serious', item: 'Leftovers', moves: ['Dragon Dance'],
+    evs: { hp: 252, atk: 252, def: 4 } },
+].map((set, i) => checkedTeam(sv, [set], sides[i]));
+const damageBattle = new Battle({ formatid: sv, seed: '1,2,3,4',
+  p1: { name: 'A', team: Teams.pack(damageTeams[0]) }, p2: { name: 'B', team: Teams.pack(damageTeams[1]) } });
+damageBattle.makeChoices('team 1', 'team 1');
+damageBattle.makeChoices('move 1', 'move 1');
+const defenderLog = extractChannelMessages(damageBattle.log.join('\n'), [2])[2];
+damageBattle.destroy();
+const inferHit = set => inferSpreads({ formatid: sv, observed: defenderLog, playerNames: ['A', 'B'], channel: 2,
+  sets: [[set], damageTeams[1]], known: [false, true], threads: 1, battleDate: '2026-12-19' });
+const plantedHit = damageTeams[0][0];
+const measuredHit = await inferHit({ ...plantedHit, nature: '', evs: {}, ivs: undefined });
+assert(measuredHit.complete);
+assert(measuredHit.events.some(e => e.damage));
+const attack = measuredHit.pokemon[0];
+assert(attack.stats.spa.min > 0);
+assert(attack.contains(plantedHit.evs, plantedHit.nature, plantedHit.ivs));
+const unknownHit = await inferHit(setsFromLog(defenderLog, 'p1', sv, { standIn: true, channel: 2 }).sets[0]);
+assert(unknownHit.complete);
+assert(unknownHit.equipment.get('p1:0').items.length > 1);
+assert(!unknownHit.events.some(e => e.damage));
+assert.equal(unknownHit.pokemon[0].stats.spa.min, 0);
+console.log('PASS: damage projects a stored stat back to EVs and IVs and leaves unresolved equipment open.');
+
+// On a public channel both investments are hidden. The hit reveals the
+// two items, and excludes some EV/IV pairs under specific natures even
+// when the marginal EV bounds alone still span the entire range.
+const doubleBlind = [
+  { ...runner, nature: 'Modest', item: 'Life Orb', moves: ['Shadow Ball'], teraType: undefined },
+  { species: 'Rotom-Wash', ability: 'Levitate', nature: 'Hasty', evs: { hp: 4, spa: 252, spe: 252 },
+    moves: ['Nasty Plot'], item: 'Leftovers' },
+].map((set, i) => checkedTeam(sv, [{ ...set, level: 15 }], sides[i]));
+const jointBattle = new Battle({ formatid: sv, seed: '1,2,3,4',
+  p1: { name: 'A', team: Teams.pack(doubleBlind[0]) }, p2: { name: 'B', team: Teams.pack(doubleBlind[1]) } });
+jointBattle.makeChoices('team 1', 'team 1');
+jointBattle.makeChoices('move 1', 'move 1');
+const publicJoint = extractChannelMessages(jointBattle.log.join('\n'), [0])[0];
+const plantedStats = jointBattle.sides.map((side, i) => side.active[0].storedStats[i ? 'spd' : 'spa']);
+jointBattle.destroy();
+const jointSets = sides.map(side => setsFromLog(publicJoint, side, sv, { standIn: true }).sets);
+const projected = await inferSpreads({ formatid: sv, observed: publicJoint, playerNames: ['A', 'B'], channel: 0,
+  sets: jointSets, known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 24 });
+assert(projected.complete);
+assert(projected.events.some(e => e.damage && e.cuts.length === 2));
+for (const [i, p] of projected.pokemon.entries()) {
+  const set = doubleBlind[i][0];
+  assert(p.contains(set.evs, set.nature, set.ivs));
+  const groups = projected.knowledge.get(p.id).conditional[i ? 'spd' : 'spa'];
+  assert(groups.some(g => g.pairs.some(mask => mask !== 0xffffffff)));
+  const stat = p.initialStats[i ? 'spd' : 'spa'];
+  assert(stat.min <= plantedStats[i] && plantedStats[i] <= stat.max);
+}
+console.log('PASS: both hidden investments survive the public hit, including their IVs and natures.');
+
+// Several consecutive end-of-turn recoveries can eliminate maxima
+// even when any one percentage alone fits them all.
+const recoveryTeams = [
+  { ...runner, moves: ['Substitute', 'Nasty Plot'] },
+  { ...doubleBlind[1][0], level: 100, item: 'Heavy-Duty Boots' },
+].map((set, i) => checkedTeam(sv, [set], sides[i]));
+const recovery = new Battle({ formatid: sv, seed: '1,2,3,4',
+  p1: { name: 'A', team: Teams.pack(recoveryTeams[0]) }, p2: { name: 'B', team: Teams.pack(recoveryTeams[1]) } });
+recovery.makeChoices('team 1', 'team 1');
+recovery.makeChoices('move 1', 'move 1');
+for (let i = 0; i < 3; i++) recovery.makeChoices('move 2', 'move 1');
+const recoveryLog = extractChannelMessages(recovery.log.join('\n'), [0])[0];
+const initialHP = recovery.p1.active[0].maxhp;
+recovery.destroy();
+const healed = await inferSpreads({ formatid: sv, observed: recoveryLog, playerNames: ['A', 'B'], channel: 0,
+  sets: sides.map(side => setsFromLog(recoveryLog, side, sv, { standIn: true }).sets),
+  known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 30 });
+assert(healed.complete);
+const heals = healed.events.filter(e => e.residual === '-heal');
+assert(heals.length >= 2 && heals[0].turn < heals.at(-1).turn);
+const maxima = healed.pokemon[0].initialStats.hp;
+assert(maxima.min <= initialHP && initialHP <= maxima.max);
+assert(maxima.count < maxima.max - maxima.min + 1);
+assert(healed.pokemon[0].contains(runner.evs, runner.nature, runner.ivs));
+console.log('PASS: repeated recovery narrows possible HP maxima, leaving the planted spread.');
+
+// Two slots offer the same public Z-Move. Only the second produces this
+// damage. The status request names the base move, the attack does not.
+const nd = 'gen9nationaldex';
+assert(replayFormat(nd));
+assert(TeamValidator.get(nd).ruleTable.has('terastalclause'));
+const zTeams = [['Dragonium Z', ['Draco Meteor', 'Dragon Claw']], ['Normalium Z', ['Swords Dance']]]
+  .map(([item, moves], i) => Teams.pack(checkedTeam(nd, [{
+    species: i ? 'Gliscor' : 'Garchomp', ability: i ? 'Hyper Cutter' : 'Rough Skin', item, moves,
+    evs: { hp: 252 }, nature: 'Serious', gender: 'F',
+  }], sides[i])));
+// Team preview can conceal a forme, nickname and shininess throughout
+// the replay. Keep the actual imported set and the public evidence apart.
+const concealed = checkedTeam(nd, [...Teams.unpack(zTeams[0]), {
+  name: 'Pumpkin', species: 'Gourgeist-Super', ability: 'Frisk', gender: 'F', shiny: true,
+  nature: 'Adamant', moves: ['Protect'], evs: { hp: 4 },
+}], 'p1');
+const preview = new Battle({ formatid: nd, seed: '1,2,3,4',
+  p1: { name: 'A', team: Teams.pack(concealed) }, p2: { name: 'B', team: zTeams[1] } });
+preview.makeChoices('team 12', 'team 1');
+const previewLog = { formatid: nd, lines: extractChannelMessages(preview.log.join('\n'), [0])[0] };
+preview.destroy();
+const aligned = alignedTeam(previewLog, Teams.pack([...concealed].reverse()), 0);
+const bench = Teams.unpack(aligned)[1];
+assert.equal(bench.species, 'Gourgeist-Super');
+assert.equal(bench.name, 'Pumpkin');
+assert(bench.shiny);
+assert.equal(teamEvidence(previewLog, [aligned, zTeams[1]], [false, true], 0)[0][1].maskedForm, 'Gourgeist-*');
+const zBattle = new Battle({
+  formatid: nd, seed: '123,0,1,77',
+  p1: { name: 'A', team: zTeams[0] }, p2: { name: 'B', team: zTeams[1] },
+});
+zBattle.makeChoices('team 1', 'team 1');
+zBattle.makeChoices('move 2 zmove', 'move 1 zmove');
+const zLog = extractChannelMessages(zBattle.log.join('\n'), [0])[0];
+zBattle.destroy();
+const [attacker, dancer] = sides.map(side => setsFromLog(zLog, side, nd).sets[0]);
+assert.equal(attacker.item, 'Dragonium Z');
+assert.deepEqual(attacker.moves, []);
+assert(attacker.boxes.zOptions.some(o => o.move === 'Dragon Claw'));
+assert.equal(dancer.item, 'Normalium Z');
+assert.deepEqual(dancer.moves, ['Swords Dance']);
+const zBuilt = await reconstruct({
+  formatid: nd, playerNames: ['A', 'B'], packedTeams: zTeams, observed: zLog, channel: 0, threads: 1,
+});
+assert(zBuilt.report.complete, JSON.stringify(zBuilt.report.diffs));
+assert(zBuilt.inputLog.includes('>p1 move dragonclaw zmove'));
+console.log('PASS: National Dex damaging and status Z-Moves, ambiguous base moves and legal requests.');
+
+// No preview request. A move whose typed variant the log did not reveal
+// still has to match an import, including Showdown's corresponding IVs.
+const adv = 'gen3ou';
+assert(replayFormat(adv));
+assert(!TeamValidator.get(adv).ruleTable.has('teampreview'));
+// A sparse one-stat trial used to pass the validator and fail as soon
+// as Teams.unpack supplied the other five IVs.
+const trialMove = { species: 'Machamp', ability: 'Guts', moves: ['Hidden Power Fighting'], evs: { hp: 252 } };
+assert.equal(checkedTeam(adv, [{ ...trialMove, ivs: { hp: 0 } }], 'p1', { trial: true }), null);
+const normalized = Teams.unpack(Teams.pack(checkedTeam(adv, [trialMove], 'p1')));
+assert.equal(TeamValidator.get(adv).validateTeam(normalized), null);
+const advTeams = [
+  [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'] }],
+  [{ species: 'Swampert', ability: 'Torrent', moves: ['Earthquake'], gender: 'M' },
+    { species: 'Blissey', ability: 'Natural Cure', moves: ['Soft-Boiled'], gender: 'F' }],
+].map((team, i) => Teams.pack(checkedTeam(adv, team.map(set => ({
+  ...set, nature: 'Serious', evs: { hp: 252 }, item: 'Leftovers',
+})), sides[i])));
+const oldBattle = new Battle({ formatid: adv, seed: '1,2,3,4',
+  p1: { name: 'A', team: advTeams[0] }, p2: { name: 'B', team: advTeams[1] } });
+assert.equal(oldBattle.turn, 1);
+oldBattle.makeChoices('move 1', 'move 1');
+const publicAdv = extractChannelMessages(oldBattle.log.join('\n'), [0])[0];
+oldBattle.destroy();
+assert.equal(formatFromTier(publicAdv), adv);
+const custom = new Battle({ formatid: adv + '@@@+Sand Veil', seed: '1,2,3,4',
+  p1: { name: 'A', team: advTeams[0] }, p2: { name: 'B', team: advTeams[1] } });
+assert.throws(() => formatFromTier(custom.log), /without custom rules/);
+custom.destroy();
+assert(publicAdv.some(line => line.includes('|Hidden Power|')));
+assert.deepEqual(crossCheckLog(publicAdv, 'p1', adv, advTeams[0]), []);
+assert.deepEqual(teamsForSides(publicAdv, [...advTeams].reverse()), advTeams);
+const advSeen = teamEvidence({ lines: publicAdv, formatid: adv }, advTeams, [false, false], 0);
+assert.deepEqual(advSeen[0][0].moves, ['Hidden Power']);
+assert.equal(advSeen[1][1].species, null);
+assert.equal(advSeen[1][1].ability, null);
+const realNickname = publicAdv.map(line => line.replaceAll('p2a: Swampert', 'p2a: Unseen 2'));
+const roster = setsFromLog(realNickname, 'p2', adv, { standIn: true }).sets;
+assert.equal(roster[0].name, 'Unseen 2');
+assert.equal(roster[0].species, 'Swampert');
+assert.notEqual(toID(roster[1].name), toID(roster[0].name));
+assert.equal(roster[1].boxes.species, 'assumed');
+const advBuilt = await reconstruct({
+  formatid: adv, packedTeams: advTeams, playerNames: ['A', 'B'], observed: publicAdv, channel: 0, threads: 1,
+});
+assert(advBuilt.report.complete, JSON.stringify(advBuilt.report.diffs));
+assert(!advBuilt.inputLog.some(line => /^>p[12] team /.test(line)));
+// The log permits trying another typed move. A full-set pin does not.
+const changedType = checkedTeam(adv, [{ ...Teams.unpack(advTeams[0])[0], ivs: undefined, hpType: undefined,
+  moves: ['Hidden Power Grass'] }], 'p1');
+const fixedType = await searchReplay({
+  formatid: adv, playerNames: ['A', 'B'], observed: publicAdv, channel: 0, known: [false, true],
+  sets: [changedType, Teams.unpack(advTeams[1])], pin: { id: 'p1:0', evs: changedType[0].evs },
+  maxTrials: 8, maxProbes: 4,
+});
+assert(!fixedType.built.report.complete);
+assert.deepEqual(fixedType.sets[0][0].moves, changedType[0].moves);
+console.log('PASS: Gen 3 immediate leads, unrevealed bench and typed moves matched to imports.');
+
+// Turn one hides the duration. Turn two disagrees on the end of the
+// effect. Give the search just one retry before changing the first team.
+{
+  const teams = sides.map((side, i) => checkedTeam(adv, [{
+    species: 'Smeargle', ability: 'Own Tempo', gender: 'M', nature: 'Serious',
+    moves: i ? ['Splash'] : ['Spore', 'Splash'], evs: i ? { hp: 252 } : { spe: 252 },
+  }], side));
+  const battle = new Battle({ formatid: adv, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('move 1', 'move 1');
+  battle.makeChoices('move 2', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const replay = await searchReplay({
+    formatid: adv, known: [false, true], observed, channel: 0, sets: teams, playerNames: ['A', 'B'],
+    sampleSeed: 1, maxTrials: 2, maxProbes: 32,
+  });
+  assert(replay.built.report.complete, JSON.stringify(replay.built.report.diffs));
+  assert.equal(replay.work.dieBacktracks, 1);
+}
+
+// Rated metadata is absent from the simulator. The guarded candidates
+// still have to reproduce everything the real leads printed, even in a
+// format whose second player command immediately starts the battle.
+for (const formatid of [adv, sv]) {
+  const openingTeams = [
+    { species: 'Arcanine', ability: 'Flash Fire', moves: ['Leer'], item: 'Leftovers' },
+    { species: 'Swampert', ability: 'Torrent', moves: ['Protect'], item: 'Leftovers' },
+  ].map((set, i) => checkedTeam(formatid, [{ ...set, nature: 'Serious', evs: { hp: 252 }, gender: 'M' }], sides[i]));
+  const lead = new Battle({ formatid, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(openingTeams[0]) }, p2: { name: 'B', team: Teams.pack(openingTeams[1]) } });
+  if (!lead.turn) lead.makeChoices('team 1', 'team 1');
+  lead.makeChoices('move 1', 'move 1');
+  const log = extractChannelMessages(lead.log.join('\n'), [2])[2];
+  lead.destroy();
+  log.splice(log.findIndex(l => l.startsWith('|tier|')) + 1, 0, '|rated|');
+  const hiding = { ...openingTeams[0][0], nature: '', evs: {} };
+  Object.defineProperty(hiding, 'boxes', { value: { ability: 'assumed', item: 'read' } });
+  const result = await inferSpreads({ formatid, playerNames: ['A', 'B'], channel: 2, observed: log,
+    sets: [[hiding], openingTeams[1]], known: [false, true], threads: 1, maxTrials: 12 });
+  assert(result.complete);
+  const kept = result.equipment.get('p1:0').abilities;
+  assert(kept.includes('Flash Fire'));
+  assert(!kept.includes('Intimidate'));
+  if (formatid === sv) assert(kept.includes('Justified'));
+}
+console.log('PASS: rated metadata preserves guarded equipment reads with and without preview.');
+
+// A callback executes during a chosen switch. The next turn an attacker
+// is knocked out after announcing its move but before executing it.
+const interruptTeams = [
+  [{ species: 'Tyranitar', ability: 'Sand Stream', moves: ['Rock Slide', 'Pursuit', 'Focus Punch'] }],
+  [{ species: 'Swampert', ability: 'Torrent', moves: ['Earthquake'] },
+    { species: 'Machamp', ability: 'Guts', moves: ['Brick Break'] }],
+].map((team, i) => Teams.pack(checkedTeam(adv, team.map(set => ({
+  ...set, nature: 'Adamant', evs: { atk: 252 }, gender: 'M',
+})), sides[i])));
+const interrupted = new Battle({ formatid: adv, seed: '1,2,3,4',
+  p1: { name: 'A', team: interruptTeams[0] }, p2: { name: 'B', team: interruptTeams[1] } });
+interrupted.makeChoices('move 2', 'switch 2');
+interrupted.makeChoices('move 3', 'move 1');
+const interruptedLog = extractChannelMessages(interrupted.log.join('\n'), [0])[0];
+interrupted.destroy();
+const announced = setsFromLog(interruptedLog, 'p1', adv, { standIn: true }).sets[0];
+assert(announced.moves.includes('Focus Punch') && announced.moves.includes('Pursuit'));
+assert.deepEqual(announced.boxes.shownMoves, []);
+const played = await reconstruct({
+  formatid: adv, packedTeams: interruptTeams, playerNames: ['A', 'B'], observed: interruptedLog, channel: 0, threads: 1,
+});
+assert(played.report.complete, JSON.stringify(played.report.diffs));
+assert(played.inputLog.includes('>p1 move pursuit') && played.inputLog.includes('>p1 move focuspunch'));
+console.log('PASS: an interrupted switch and a queued move announced before a knockout.');
+
+// Public replays, no fixture teams, seed or choices. A fresh stream has
+// to agree on the original channel at the requested turn and at the end.
+async function checkReplay(example) {
+  const { id, turn, active, brought } = example;
+  const src = loadSource(`recordings/showdown/others-closed/${id}.json`);
+  const { lines, formatid, players, battleDate } = src;
+  assert.equal(replayFormatId(id), formatid);
+  assert(replayFormat(formatid));
+  const read = (log, channel) => sides.map(side => setsFromLog(log, side, formatid, { standIn: true, channel }).sets);
+  const options = {
+    formatid, sets: read(lines, 0), playerNames: players, known: [false, false], observed: lines, channel: 0, battleDate,
+    threads: 1, sampleSeed: 1,
+  };
+  const hidden = await searchReplay(options);
+  const { built } = hidden;
+  assert.deepEqual(battleLines(['|badge|p2|bronze|gen9doublesou|100-11', '|start']), ['|start']);
+  assert(built.report.complete, `${id} ${JSON.stringify(built.report.diffs)}`);
+  const replay = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of replay) void chunk; })();
+  try {
+    for (const line of built.inputLog) await replay.write(line);
+    const views = extractChannelMessages(replay.battle.log.join('\n'), [0, 1, 2]);
+    assert.deepEqual(verifiedReplay(lines, views[0]), { match: true, opening: replay.battle.turn });
+    const cut = await truncateAtTurn(built.inputLog, turn);
+    assert(cut.awaitingChoice && !cut.errors.length && cut.turn === turn, id);
+    const truth = replay.battle.sides.map((side, i) => {
+      assert.equal(side.active.length, active);
+      assert.equal(side.pokemon.length, Array.isArray(brought) ? brought[i] : brought);
+      const team = Teams.unpack(Teams.pack(side.team));
+      checkedTeam(formatid, team, side.id);
+      const mine = alignedTeam(src, Teams.pack([...team].reverse()), i);
+      assert.deepEqual(Teams.unpack(mine).slice(0, 1).map(s => s.species), [team[0].species]);
+      return team;
+    });
+    console.log(`PASS: ${id} reconstructed with both teams hidden, ${replay.battle.turn} turns, legal teams, turn ${turn} cut.`);
+    // On the second player's screen a forme change updates a known maximum
+    // mid-turn. Testing a later hit against the old HP table used to empty
+    // the attacker's entire domain. Exercise that view even on a quick run.
+    const viewsToCheck = process.argv.includes('--players') ? [1, 2] : example.playerChecks || [];
+    for (const channel of viewsToCheck) {
+      const observed = views[channel];
+      const sets = read(observed, channel);
+      const known = [channel === 1, channel === 2];
+      sets[channel - 1] = truth[channel - 1];
+      const inputs = { ...options, observed, sets, known, channel };
+      const result = await inferSpreads(inputs);
+      assert(result.complete, `${id} as p${channel}: ${JSON.stringify(result.built.report.diffs)}`);
+      const saved = inferenceRecord(result, [sides[2 - channel]], null, inputs);
+      for (const p of result.pokemon) {
+        if (p.known) continue;
+        const i = Number(p.id.split(':')[1]);
+        const planted = truth[2 - channel][i];
+        const stored = saved.pokemon.find(o => o.id === p.id);
+        if (sets[2 - channel][i].boxes?.species === 'assumed') {
+          assert.equal(stored.species, null);
+          assert.equal(stored.abilities, undefined);
+          assert.equal(stored.items, undefined);
+        }
+        assert(p.contains(planted.evs, planted.nature, planted.ivs), `${id} p${channel} lost ${p.id}'s spread`);
+        for (const [field, values] of [['item', stored.items], ['ability', stored.abilities]]) {
+          if (values) assert(values.map(toID).includes(toID(planted[field])), `${id} p${channel} lost ${p.id}'s ${field}`);
+        }
+      }
+      assert(!result.warnings?.some(w => String(w).includes('witness')), JSON.stringify(result.warnings));
+      console.log(`PASS: ${id} as p${channel}, full replay and planted sets retained.`);
+    }
+  } finally { replay.destroy(); await drain; }
+}
+const selection = process.argv.find(a => a.startsWith('--format='))?.split('=')[1];
+assert.deepEqual(new Set(examples.map(({ id }) => replayFormatId(id))), new Set(Object.keys(REPLAY_FORMATS)));
+const chosen = examples.filter(e => !selection || replayFormatId(e.id) === selection);
+assert(chosen.length, 'no example matched the selected format');
+for (const example of chosen) await checkReplay(example);
+// Rare requests and team shapes from the public ladder. Keep these out
+// of the regular UI pass, which opens one pair of rooms per format.
+for (const example of [
+  // Unequal rosters, two Mega Evolutions and a critical hit in a five-hit move.
+  { id: 'gen9championsnationaldex-2731521587', turn: 2, active: 1, brought: [1, 6] },
+  { id: 'gen9ou-2731514616', turn: 3, active: 1, brought: [1, 6] },
+  // A signature Z-Move.
+  { id: 'gen9nationaldex-2731579924', turn: 8, active: 1, brought: 6 },
+  // Mixed levels and an incomplete roster, then both second slots Terastallizing.
+  { id: 'gen9doublesou-2731575009', turn: 2, active: 2, brought: [6, 5] },
+  { id: 'gen9doublesou-2731585444', turn: 3, active: 2, brought: 6 },
+  // No preview and a move whose typed variant is hidden.
+  { id: 'gen3ou-2731539688', turn: 2, active: 1, brought: 6 },
+  { id: 'gen3ou-2731543135', turn: 4, active: 1, brought: 6 },
+]) {
+  if (!selection || selection === replayFormatId(example.id)) await checkReplay(example);
+}

@@ -21,7 +21,7 @@ import os from 'os';
 import path from 'path';
 import { createRequire } from 'module';
 
-import { click, connect, declineConsent, launchChrome, sleep, stepOff } from './harness.mjs';
+import { click, connect, declineConsent, hover, launchChrome, sleep, stepOff } from './harness.mjs';
 import { verifyBranch } from '../../scripts/lib/verify-branch.mjs';
 
 const require = createRequire(import.meta.url);
@@ -31,21 +31,6 @@ rngEngine.teachStream(BattleStream);
 
 const RECORDING = 'recordings/local/branched/gen9championsvgc2026regmb-200.log.json';
 const TURN = 4;
-
-async function hover(page, selector, index = 0) {
-  const box = await page.evaluate(`(() => {
-    const el = [...document.querySelectorAll(${JSON.stringify(selector)})].filter(e => e.offsetParent !== null)[${index}];
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-  })()`);
-  if (!box) return false;
-  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
-  await sleep(150);
-  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
-  await sleep(500);
-  return true;
-}
 
 const rowsShown = page => page.evaluate(`[...document.querySelectorAll('#tooltipwrapper .rng-row')].map(r => ({
   index: Number(r.dataset.rngIndex),

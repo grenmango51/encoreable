@@ -12,6 +12,7 @@ import {
   closedMimicCases, replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { writeReconstruction } from './lib/recordings.mjs';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { clearCensus, takeCensus } from './lib/inference/census.mjs';
 import { combineGames, inferSpreads, inferenceRecord } from './lib/inference/infer.mjs';
@@ -110,6 +111,10 @@ assert.deepEqual(inputLogChoiceShape('>p1 team 1234\n>p2 move 1 2\n>rng at 2 3\n
 // A fatal error must exit even if a fixture connection keeps Node alive.
 const replayCwd = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-replay-check-'));
 try {
+  const original = path.join(replayCwd, 'reconstructed-game.log.json');
+  assert.equal(writeReconstruction(original, 'original'), original);
+  assert.equal(writeReconstruction(original, 'another team'), path.join(replayCwd, 'reconstructed-game-2.log.json'));
+  assert.equal(fs.readFileSync(original, 'utf8'), 'original');
   fs.writeFileSync(path.join(replayCwd, 'replays'), '');
   const preload = `data:text/javascript,${encodeURIComponent('setInterval(() => {}, 60_000);')}`;
   const result = spawnSync(process.execPath, ['--import', preload, path.join(__dirname, 'local-replay.mjs')], {
@@ -2244,3 +2249,4 @@ if (process.platform !== 'win32') {
   execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
 }
 console.log(`Oracle checks: ${simulatorLoadCount()} unexpected late module loads.`);
+execFileSync(process.execPath, [path.join(__dirname, 'lib/check-formats.mjs')], { stdio: 'inherit' });

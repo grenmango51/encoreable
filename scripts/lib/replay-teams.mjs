@@ -1,0 +1,227 @@
+/** Concrete sets for a branch. Guessing and proving are separate: validate
+ * each guess in the battle's own format and keep the log's unknowns marked. */
+import { createRequire } from 'module';
+import { broughtSpecies, formatAbilities, formatGuesses, formesShownAs } from './inference/usage.mjs';
+import { SPAN } from './inference/knowledge.mjs';
+
+const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
+
+/** Limits on the inputs to TeamValidator. The stat each input produces
+ * comes from Battle.statModify, including the effect of natures and IVs. */
+export function trainingFor(formatid) {
+  const dex = Dex.forFormat(formatid);
+  const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
+  const evs = !dex.currentMod.startsWith('champions');
+  const tera = evs && dex.gen === 9 && !rules.has('terastalclause');
+  return { evs, cap: evs ? 255 : SPAN - 1, budget: rules.evLimit, ivCap: 31, tera };
+}
+
+// A mod can host both ladders. In particular Champions species that do
+// not appear in its regional Dex may have an empty default move pool.
+export function replayMovePool(dex, formatid, speciesid) {
+  const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
+  return dex.species.getMovePool(speciesid, rules.has('natdexmod'));
+}
+
+// The public name of an attacking Z-Move usually hides its base move.
+// Ask the request generator about every slot together. The probe itself
+// is never played. The ordinary set and team checks apply to its answers.
+export function zMoveOptions(formatid, species, shown) {
+  const { dex } = TeamValidator.get(formatid);
+  const moves = [...replayMovePool(dex, formatid, dex.species.get(species).id)];
+  if (!moves.length) return [];
+  const battle = new Battle({ formatid, p1: { name: 'probe', team: Teams.pack([{ species, moves: moves.slice(0, 1) }]) } });
+  try {
+    const mon = battle.p1.pokemon[0];
+    // The team reader caps even unvalidated movesets. Present the request
+    // probe with one enabled slot per move in the full pool instead.
+    mon.moveSlots = moves.map(m => ({ move: dex.moves.get(m).name, pp: 1, disabled: false }));
+    const options = [];
+    for (const item of dex.items.all()) {
+      if (!item.zMove) continue;
+      mon.item = item.id;
+      const offered = battle.actions.canZMove(mon);
+      if (!offered) continue;
+      for (const [i, choice] of offered.entries()) {
+        if (choice && toID(choice.move) === toID(shown)) {
+          options.push({ item: item.name, move: mon.moveSlots[i].move });
+        }
+      }
+    }
+    return options;
+  } finally { battle.destroy(); }
+}
+
+// Level Clause Mod and fixed-HP species make a printed maximum unsafe to
+// invert arithmetically. Ask the same simulator that will play this team.
+export function hpAt(battle, species, set, hp, iv = set.ivs?.hp ?? 31) {
+  return species.maxHP || battle.statModify(species.baseStats, {
+    ...set, evs: { ...set.evs, hp }, ivs: { ...set.ivs, hp: iv },
+  }, 'hp');
+}
+
+export function hpGuess(battle, set, max) {
+  const species = battle.dex.species.get(set.species || set.name);
+  if (species.maxHP) return;
+  const { cap } = trainingFor(battle.format.id);
+  for (let hp = 0; hp <= cap; hp++) if (hpAt(battle, species, set, hp) === max) return hp;
+}
+
+const unique = values => [...new Map(values.map(value => [toID(value), value])).values()];
+// The validator assumes that a supplied IV table has all six entries.
+// A one-stat trial must mean the same thing after packing, when the
+// simulator fills the omitted entries. Leave absent tables for the
+// validator to choose defaults for moves with IV constraints.
+const copySet = set => ({
+  ...set, moves: [...set.moves], ...(set.evs && { evs: { ...set.evs } }),
+  ...(set.ivs && { ivs: TeamValidator.fillStats(set.ivs, 31) }),
+});
+
+export function legalSet(validator, set) {
+  return !validator.validateSet(copySet(set), {})?.length;
+}
+
+/** Validate a copy. Showdown rewrites levels, formes and sometimes moves. */
+export function checkedTeam(formatid, team, side, { trial = false } = {}) {
+  const copy = team.map(copySet);
+  const errors = TeamValidator.get(formatid).validateTeam(copy);
+  if (errors?.length && trial) return null;
+  if (errors?.length) throw new Error(`${side} is not legal in ${Dex.formats.get(formatid).name}: ${errors.join(' ')}`);
+  return copy;
+}
+
+/** The server receives a validated team. Match it one-to-one to team preview
+ * before adopting the names and cosmetic details visible in this battle. */
+export function teamInLogOrder(formatid, packed, seen, side) {
+  const dex = Dex.forFormat(formatid);
+  const left = checkedTeam(formatid, Teams.unpack(packed), side);
+  const ordered = seen.map(mon => {
+    // The validator can choose an internal forme with the same public
+    // details. A wildcard preview can also conceal a whole family of
+    // formes until its first switch-in.
+    const printed = formesShownAs(dex, mon.species).map(sp => broughtSpecies(dex, sp.name));
+    const at = left.findIndex(set => printed.includes(broughtSpecies(dex, set.species)) ||
+      (mon.boxes?.maskedForm && dex.species.get(set.species).baseSpecies === dex.species.get(mon.species).baseSpecies));
+    if (at < 0) throw new Error(`${side}: ${mon.species} appears in the replay but not on this team.`);
+    const [set] = left.splice(at, 1);
+    const entered = mon.boxes?.entered !== false;
+    return { ...set, name: entered ? mon.name : set.name, shiny: entered ? mon.shiny : mon.shiny || set.shiny,
+      gender: mon.gender || set.gender };
+  });
+  // Event and transfer restrictions can also concern gender or shininess.
+  // Validate the team that will actually be handed to the simulator.
+  return Teams.pack(checkedTeam(formatid, [...ordered, ...left], side));
+}
+
+// No team preview: the starting roster size is public but some Pokémon
+// never appear. Fill only a trial team. A slot's name and evidence both
+// flag that even its species is a guess. No species usage cut applies.
+export function completeRoster(formatid, seen, size, date) {
+  const validator = TeamValidator.get(formatid);
+  const { dex, ruleTable } = validator;
+  if (!Number.isInteger(size) || size < seen.length || size > ruleTable.maxTeamSize) {
+    throw new Error(`The announced roster size ${size} is inconsistent with the replay.`);
+  }
+  const team = seen.slice();
+  const usage = formatGuesses(formatid, date);
+  const ranks = new Map(Object.entries(usage?.spreads || {}).map(([name, rows]) =>
+    [name, rows.reduce((sum, row) => sum + row[2], 0)]));
+  const pool = dex.species.all().filter(sp => sp.exists && !sp.isNonstandard && !sp.battleOnly)
+    .sort((a, b) => (ranks.get(b.name) || 0) - (ranks.get(a.name) || 0));
+  for (const species of pool) {
+    if (team.length >= size) break;
+    if (team.some(m => dex.species.get(m.species).baseSpecies === species.baseSpecies)) continue;
+    // A real nickname can itself be "Unseen 6", especially when a
+    // previous reconstruction was played on. Keep identities unique.
+    let number = team.length + 1;
+    while (team.some(m => toID(m.name || m.species) === toID(`Unseen ${number}`))) number++;
+    const name = `Unseen ${number}`;
+    const blank = {
+      name, species: species.name, level: ruleTable.defaultLevel, moves: [], item: '', ability: '',
+      nature: '', dynamaxLevel: 0,
+    };
+    Object.defineProperty(blank, 'boxes', {
+      value: { species: 'assumed', item: 'assumed', ability: 'assumed', nature: 'unknown' },
+    });
+    const [set] = guessTeam(formatid, [blank], date, { trial: true });
+    if (!set) continue;
+    const probe = [...team, set].map(m => ({ ...m, nature: 'Serious', evs: { hp: 1 } }));
+    if (checkedTeam(formatid, probe, 'trial', { trial: true })) team.push(set);
+  }
+  if (team.length !== size) throw new Error('No legal completion of the hidden roster was found. Supply the team to try another.');
+  return team;
+}
+
+/** A search move is never evidence. In particular, Showdown must accept
+ * the complete movepool on the witness, including moves it never used. */
+export function guessTeam(formatid, sets, date, { trial = false } = {}) {
+  const validator = TeamValidator.get(formatid);
+  const { dex, ruleTable } = validator;
+  const usage = formatGuesses(formatid, date);
+  const held = sets.filter(set => set.boxes.item === 'read');
+  const clause = ruleTable.has('itemclause') && dex.formats.get('itemclause').onValidateTeam;
+  return sets.map(set => {
+    const species = dex.species.get(set.species);
+    const prior = usage?.sets[broughtSpecies(dex, species.name)];
+    const { boxes } = set;
+    const tera = set.teraType || species.requiredTeraType || (!ruleTable.has('terastalclause') && prior?.tera?.[0]);
+    const teraType = tera && dex.types.get(tera);
+    // An unsettled entrance puts the observed move on both possible
+    // owners. Offer it to each validator, never require both to learn it.
+    const possible = boxes.assumedMoves || [];
+    const filler = new Set([...(boxes.standIns || []), ...possible].map(toID));
+    const moves = set.moves.filter(m => !filler.has(toID(m))).map(name => {
+      const move = dex.moves.get(name);
+      // Some distinct Showdown moves share one public ID. A typed
+      // variant from usage is just a first guess for this slot.
+      if (move.id !== toID(name)) return name;
+      const preferred = prior?.moves.find(m => dex.moves.get(m).id === move.id);
+      return preferred ? dex.moves.get(preferred).name : name;
+    });
+    if (species.requiredMove && !moves.some(m => toID(m) === toID(species.requiredMove))) moves.push(species.requiredMove);
+    const couldHold = item => !clause || !clause.call(validator, [...held, { ...set, item }], validator.format, {})?.length;
+    const allowed = formatAbilities(validator, set);
+    const abilities = boxes.ability !== 'assumed' ? [set.ability] : unique([
+      ...(prior?.abilities || []), set.ability, ...allowed,
+    ]).filter(id => allowed.some(a => toID(a) === toID(id)));
+    const zOptions = boxes.zOptions || [];
+    const items = boxes.item !== 'assumed' ? [set.item] : unique([
+      ...zOptions.map(o => o.item), ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',
+    ]).filter(couldHold);
+    const guesses = unique([...possible, ...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
+      ...(replayMovePool(dex, formatid, species.id) || [])].filter(Boolean))
+      .map(m => dex.moves.get(m)).filter(m => m.exists && !moves.some(shown => dex.moves.get(shown).id === m.id));
+    // The test spread is incidental. Stat inference supplies the witness's
+    // own investment, which is checked again on the whole team.
+    const legal = (candidate, offered) =>
+      legalSet(validator, { ...candidate, moves: offered, nature: 'Serious', evs: { hp: 1 } });
+    for (const item of items) {
+      for (const ability of abilities) {
+        const candidate = {
+          ...set, item: dex.items.get(item).name || '', ability: dex.abilities.get(ability).name, moves: [...moves],
+          ...(teraType?.exists ? { teraType: teraType.name } : {}),
+        };
+        if (moves.length && !legal(candidate, moves)) continue;
+        const bases = zOptions.filter(o => toID(o.item) === toID(item)).map(o => toID(o.move));
+        if (bases.length && !moves.some(m => bases.includes(toID(m)))) {
+          const base = guesses.find(m => bases.includes(m.id) && legal(candidate, [...moves, m.name]));
+          if (!base) continue;
+          candidate.moves.push(base.name);
+        }
+        for (const move of guesses) {
+          if (candidate.moves.length >= ruleTable.maxMoveCount) break;
+          if (candidate.moves.some(m => dex.moves.get(m).id === move.id)) continue;
+          if (legal(candidate, [...candidate.moves, move.name])) candidate.moves.push(move.name);
+        }
+        if (!candidate.moves.length) continue;
+        if (boxes.item === 'assumed') held.push(candidate);
+        Object.defineProperty(candidate, 'boxes', {
+          value: { ...boxes, standIns: candidate.moves.slice(moves.length).filter(m => !possible.includes(m)) },
+        });
+        return candidate;
+      }
+    }
+    if (trial) return null;
+    throw new Error(`No legal starting set found for ${species.name} in ${validator.format.name}. The replay may hide a forme or a move.`);
+  });
+}

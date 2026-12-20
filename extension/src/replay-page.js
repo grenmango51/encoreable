@@ -7,22 +7,21 @@
  * plays, so the button is put back whenever a re-render drops or moves it.
  * A click sends the replay id and the turn to the extension, which opens a
  * play.pokemonshowdown.com tab that rebuilds the battle and branches it there.
- * Only Champions replays get the button: reconstruction needs the Stat Point
- * model.
  */
+import { expandedFormat, replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
 (() => {
   'use strict';
   if (window.__encoreableReplay) return;
   window.__encoreableReplay = true;
 
   const replayId = () => decodeURIComponent(location.pathname.replace(/^\/+|\/+$/g, ''));
-  const isChampions = () => /^(?:[a-z0-9]+-)?gen9champions[a-z0-9]*-\d+/.test(replayId());
 
   let status = null;
 
   function controls() {
     const span = document.createElement('span');
     span.id = 'encoreable-controls';
+    span.dataset.replay = replayId();
     span.style.cssText = 'margin-left: 3px';
     const button = document.createElement('button');
     button.className = 'button';
@@ -31,12 +30,23 @@
     button.title = 'Rebuild this battle and play it forward from the turn on screen, both sides, in the real battle UI (Encoreable)';
     status = document.createElement('small');
     status.style.cssText = 'opacity: .8; margin-left: 6px';
-    button.addEventListener('click', () => {
+    const open = importTeams => {
       const turn = Math.max(1, Number(window.battle && window.battle.turn) || 1);
       status.textContent = `opening turn ${turn} in a new tab...`;
-      window.postMessage({ encoreable: 'play-from-here', replay: { id: replayId() }, turn }, location.origin);
-    });
-    span.append(button, status);
+      window.postMessage({ encoreable: 'play-from-here', replay: { id: replayId(), importTeams }, turn }, location.origin);
+    };
+    button.addEventListener('click', () => open(false));
+    span.append(button);
+    if (expandedFormat(replayFormatId(replayId()))) {
+      const teams = document.createElement('button');
+      teams.className = 'button';
+      teams.name = 'encoreableImportTeams';
+      teams.textContent = 'Import teams…';
+      teams.title = 'Provide one or both teams before rebuilding this turn';
+      teams.addEventListener('click', () => open(true));
+      span.append(teams);
+    }
+    span.append(status);
     return span;
   }
 
@@ -51,11 +61,14 @@
     .find(b => /go to turn/i.test(b.textContent));
 
   function place() {
-    if (!isChampions()) return;
+    if (!replayFormat(replayFormatId(replayId()))) {
+      document.getElementById('encoreable-controls')?.remove();
+      return;
+    }
     const anchor = goToTurn();
     if (!anchor) return;
     const mine = document.getElementById('encoreable-controls');
-    if (mine && mine.previousElementSibling === anchor) return;
+    if (mine && mine.previousElementSibling === anchor && mine.dataset.replay === replayId()) return;
     if (mine) mine.remove();
     anchor.after(controls());
   }

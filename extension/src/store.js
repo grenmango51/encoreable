@@ -51,20 +51,36 @@ export function describe(text) {
     format: formatid,
     winner: data.winner || null,
     reconstructed: !!data.reconstructed,
+    inferred: Array.isArray(data.inference?.inferred) ? data.inference.inferred.filter(s => s === 'p1' || s === 'p2')
+      : data.teamEvidence && !data.inference ? [] : null,
     complete: data.complete ?? null,
     verifiedThroughTurn: data.verifiedThroughTurn ?? null,
+    verifiedOpening: data.verifiedOpening ?? null,
     set: data.bestOf?.set || null,
     game: data.bestOf?.game ?? null,
   };
 }
 
-/** Stores a recording's text under `name`, replacing one with the same name. */
+// A replay may be rebuilt with different teams. Allocate the name and
+// store the bytes in one transaction, even if two tabs finish together.
 export async function put({ name, text, source = '' }) {
   const meta = describe(text);
-  const id = String(name).replace(/\.log\.json$/i, '');
-  const row = { id, name: `${id}.log.json`, text, source, savedAt: Date.now(), ...meta };
-  await tx('readwrite', s => s.put(row));
-  return { id, ...meta };
+  const base = String(name).replace(/\.log\.json$/i, '');
+  const saved = { id: base, ...meta };
+  await tx('readwrite', s => {
+    const tryName = number => {
+      const id = number === 1 ? base : `${base}-${number}`;
+      const request = s.get(id);
+      request.onsuccess = () => {
+        const previous = request.result;
+        if (previous && previous.text !== text) return tryName(number + 1);
+        saved.id = id;
+        if (!previous) s.add({ id, name: `${id}.log.json`, text, source, savedAt: Date.now(), ...meta });
+      };
+    };
+    tryName(1);
+  });
+  return saved;
 }
 
 export async function list() {

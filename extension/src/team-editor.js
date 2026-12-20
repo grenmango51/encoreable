@@ -1,5 +1,5 @@
 /** Two Showdown-style team exports, shared by setup and Edit teams in a branch. */
-import { BUDGET, SPAN, STAT_IDS as STATS } from '../../scripts/lib/inference/knowledge.mjs';
+import { STAT_IDS as STATS } from '../../scripts/lib/inference/knowledge.mjs';
 const LABELS = ['HP', 'Atk', 'Def', 'SpA', 'SpD', 'Spe'];
 
 const CSS = `
@@ -15,6 +15,9 @@ const CSS = `
 .enc-team-dialog .enc-team-panes { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; padding:8px 18px 14px; }
 .enc-team-dialog label { display:block; font-weight:bold; margin-bottom:7px; }
 .enc-team-dialog textarea { display:block; box-sizing:border-box; width:100%; height:min(470px,52vh); min-height:160px; resize:vertical; padding:8px; border:1px solid #8e9eab; border-radius:3px; background:#fff; color:#111; font:13px/1.4 monospace; white-space:pre; tab-size:2; }
+.enc-import-dialog select { width:100%; padding:5px; font:inherit; }
+.enc-import-dialog .enc-team-source { min-height:2lh; }
+.enc-import-dialog textarea { height:min(410px,44vh); }
 .enc-team-dialog textarea:focus { outline:2px solid #6c9bd2; outline-offset:0; }
 .enc-team-dialog textarea[readonly] { background:#fafafa; color:#444; white-space:pre-wrap; }
 .enc-team-dialog footer { display:flex; align-items:center; gap:8px; padding:10px 18px; border-top:1px solid #bbb; background:#eee; }
@@ -53,12 +56,12 @@ function setupPins(dialog, b, model, call) {
   const panel = dialog.querySelector('.enc-pin-panel');
   panel.innerHTML = `<fieldset>
     <label>Pokémon<select data-pin-pokemon></select></label>
-    <label>Assumption<select data-pin-mode><option value="spread">Stat Points</option><option value="set">Whole set</option></select></label>
+    <label>Assumption<select data-pin-mode><option value="spread">${model.training.evs ? 'EVs' : 'Stat Points'}</option><option value="set">Whole set</option></select></label>
     <div class="enc-pin-stats">${STATS.map((stat, i) => `<label>${LABELS[i]}<select data-stat="${stat}"></select></label>`).join('')}</div>
     </fieldset><textarea aria-label="Set to pin" spellcheck="false" hidden></textarea>
     <div class="enc-pin-actions"><button type="button" class="button" data-pin-run>Check pin</button>
     <button type="button" class="button" data-pin-clear disabled>Clear pin</button></div>
-    <p role="status" aria-live="polite"></p><table aria-label="Stat Point ranges"></table>`;
+    <p role="status" aria-live="polite"></p><table aria-label="Stat ranges"></table>`;
   const picker = panel.querySelector('[data-pin-pokemon]');
   for (const p of candidates) picker.add(new Option(`${p.name} · ${model.players[Number(p.side[1]) - 1]}`, p.id));
   const mode = panel.querySelector('[data-pin-mode]');
@@ -108,11 +111,11 @@ function setupPins(dialog, b, model, call) {
     showRanges();
   }
   function showStats() {
-    const remaining = BUDGET - STATS.reduce((total, stat) => total + spread[stat], 0);
+    const remaining = model.training.budget - STATS.reduce((total, stat) => total + spread[stat], 0);
     for (const select of selectors) {
       const stat = select.dataset.stat;
       const values = complete ? selected().values[stat]
-        : Array.from({ length: Math.min(SPAN, spread[stat] + remaining + 1) }, (_, value) => value);
+        : Array.from({ length: Math.min(model.training.cap + 1, spread[stat] + remaining + 1) }, (_, value) => value);
       select.replaceChildren(...values.map(value => new Option(value, value)));
       select.value = spread[stat];
     }
@@ -179,6 +182,75 @@ function setupPins(dialog, b, model, call) {
   return true;
 }
 
+/** The team text stays in the play tab. Validate and rebuild before closing
+ * the dialog so a pasted export survives a mismatch or a parse error. */
+export function importTeams({ id, turn, players, preview, choices, build }) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'enc-team-dialog enc-import-dialog';
+  dialog.setAttribute('aria-labelledby', 'enc-import-title');
+  dialog.innerHTML = `<header><h2 id="enc-import-title"></h2><p class="enc-team-source"></p></header>
+    <p class="enc-team-help">Paste a Showdown export or choose a saved team. Leave either side blank to infer its sets from the replay.</p>
+    <div class="enc-team-panes"></div>
+    <footer><span class="enc-team-status" role="status" aria-live="polite"></span>
+      <button type="button" class="button" data-action="cancel">Cancel</button>
+      <button type="button" class="button" data-action="import"><strong>Rebuild and play</strong></button>
+    </footer>`;
+  dialog.querySelector('h2').textContent = `Import teams · Turn ${turn}`;
+  dialog.querySelector('.enc-team-source').textContent = id;
+  const status = dialog.querySelector('.enc-team-status');
+  const read = ['p1', 'p2'].map((side, i) => {
+    const section = document.createElement('section');
+    const label = document.createElement('label');
+    label.textContent = players[i] || side;
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', 'Team for ' + label.textContent);
+    select.add(new Option('Paste an export or infer', ''));
+    choices.forEach((team, j) => select.add(new Option(team.name || 'Team ' + (j + 1), String(j))));
+    select.hidden = !choices.length;
+    const desc = document.createElement('p');
+    desc.className = 'enc-team-source';
+    desc.textContent = preview[side].join(' · ') || 'No team preview';
+    const area = document.createElement('textarea');
+    area.id = label.htmlFor = 'enc-import-' + side;
+    area.spellcheck = false;
+    area.placeholder = 'Infer from the replay';
+    select.onchange = () => { area.hidden = !!select.value; };
+    section.append(label, select, desc, area);
+    dialog.querySelector('.enc-team-panes').append(section);
+    return () => select.value ? { packed: choices[select.value].team }
+      : area.value.trim() ? { text: area.value.trim() } : null;
+  });
+  return new Promise(resolve => {
+    let busy = false;
+    dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+    dialog.addEventListener('close', () => { dialog.remove(); resolve(null); }, { once: true });
+    dialog.addEventListener('input', () => {
+      if (!busy) { status.textContent = ''; status.classList.remove('enc-team-error'); }
+    });
+    dialog.querySelector('[data-action=cancel]').onclick = () => dialog.close();
+    dialog.querySelector('[data-action=import]').onclick = async () => {
+      if (busy) return;
+      busy = true;
+      status.classList.remove('enc-team-error');
+      status.textContent = 'Checking sets and rebuilding the replay…';
+      const controls = [...dialog.querySelectorAll('textarea, select, button')];
+      controls.forEach(c => { c.disabled = true; });
+      try {
+        const result = await build(read.map(get => get()));
+        resolve(result);
+        dialog.close();
+      } catch (e) {
+        status.textContent = e.message.split('\n    at ')[0];
+        status.classList.add('enc-team-error');
+        controls.forEach(c => { c.disabled = false; });
+        busy = false;
+      }
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 /** DOM text and textarea.value keep team exports out of HTML interpolation. */
 export function installTeamEditor({ call, apply }) {
   let active = null;
@@ -233,9 +305,11 @@ export function installTeamEditor({ call, apply }) {
       areas.forEach((area, i) => { area.value = (view === 'sets' ? edited : model.evidence)[i]; area.readOnly = view !== 'sets'; area.wrap = view === 'sets' ? 'off' : 'soft'; });
       dialog.querySelectorAll('[data-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === view)));
       dialog.querySelector('.enc-team-help').textContent = view === 'sets'
-        ? 'Edit stats, moves, item, ability or nature in Showdown export format. EVs are Champions Stat Points; IVs stay 31. Apply opens a new branch with the same visible history.'
+        ? (model.training.evs ? 'Edit EVs, IVs and natures in Showdown format. ' : 'EVs are Champions Stat Points. IVs stay at 31. ') +
+          'Apply opens a new branch after verifying the visible history. ' +
+          (model.hiddenRoster ? 'Unseen slots are guesses. You can replace their species.' : 'Inferred sets include guesses.')
         : view === 'pin' ? 'Hold one Pokémon fixed and check what the replay leaves possible for the others.'
-          : 'Original replay evidence. Ranges assume its original items, abilities and natures; not every combination fits. Unknown stays unknown when you test a set.';
+          : 'Ranges include possibilities the replay could not rule out. Some combinations may still be impossible. Testing a set keeps this evidence unchanged.';
       applyButton.disabled = view !== 'sets' || busy;
       resetButton.disabled = view !== 'sets' || busy;
       status.hidden = applyButton.hidden = resetButton.hidden = view === 'pin';

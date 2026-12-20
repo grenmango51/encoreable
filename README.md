@@ -9,7 +9,14 @@ build, Encoreable works out what the replay allows, and the simulator proves it.
 
 Chess players have had this for decades. Pokémon players rewatch a video.
 
-Built for Pokémon Champions VGC: `[Gen 9 Champions] VGC 2026 Reg M-D`, doubles.
+Built for **Champions VGC 2026 Reg M-D**, including best-of-three sets. Replay analysis also
+supports these standard Showdown formats.
+
+| Game | Formats |
+|---|---|
+| Champions | Battle Stadium Singles Reg M-D, OU, Doubles OU, National Dex |
+| Scarlet/Violet | OU, National Dex, Doubles OU |
+| Generation 3 | OU |
 
 ## The Chrome extension
 
@@ -29,16 +36,26 @@ Unzip it and load the `encoreable-extension` folder the same way. To update, unz
 over it and press reload on the extension's card.
 
 - **From a replay.** On replay.pokemonshowdown.com, pause at a turn and press **Play from here**.
-  If your team is in this browser's teambuilder, your side uses it, Stat Points and all.
-  Otherwise both sides' Stat Points are worked out from the replay.
+  Encoreable looks for a matching team in this browser's teambuilder. Use **Import teams**
+  to choose a team or paste a Showdown export for either player. Leave a side blank to infer it.
+- **Hidden sets.** **Sets to test** shows the playable teams. **Replay evidence** separates
+  observations from guesses and shows the remaining Stat Points or EVs and IVs. Gen 3 has
+  no team preview. You can replace an **Unseen** teammate with another legal Pokémon.
+  **Pin a Pokémon** tests one spread or set against the replay. **Apply and resume** verifies
+  your edits against the visible history and opens a separate branch.
+- **Partial matches.** If the whole game could not be rebuilt, the recording opens only
+  through the last turn whose opening the simulator reproduced. A search that stops early
+  cannot rule out a team. Even on a complete replay some hidden values can stay unknown,
+  and a combination of values within the displayed ranges may be impossible.
 - **A best-of-3.** Games of the same set combine automatically once they are all in your
   recordings: the Stat Points shown are what every game allows.
 - **Playing.** A branch opens as two rooms, one per side. Hover a move or a Pokémon for the dice
-  controls (crit, roll, hit or miss, secondary effects, speed ties). Hover a Pokémon for a Stat
-  Point slider per stat, spanning only what the replay still allows. The battle log opens with
-  every inferred range, and the turns that narrowed it.
+  controls (crit, roll, hit or miss, secondary effects, speed ties). Hover a Pokémon for
+  Stat Point or EV sliders. The battle log includes the ranges, the turns that narrowed
+  them and observations that could not safely narrow them.
 - **Recordings.** The toolbar button opens the recordings page. Import any `.log.json`, pick a
-  turn, press **Open**. **Export** gives back the exact file.
+  turn, press **Open**. **Export** gives back the exact file. If you rebuild the same replay
+  with different teams, the new recording gets a numbered filename and the original stays available.
 
 ## Running it locally
 
@@ -52,10 +69,16 @@ in `vendor/pokemon-showdown-client`, built with `node build` (see Upstream).
 | `npm run replay` | Proof that it reproduces exactly, and a replay page with a **Play from here** button |
 | `npm run live -- --at 4` | That battle restored at turn 4, playable from both sides in the real UI |
 | `npm run reconstruct -- --from <replay>` | A saved Showdown replay turned into a battle the commands above can use |
+| `npm run reconstruct -- --from <replay> --p1 <export.txt>` | Supply player 1's team and infer player 2. Use `--p2` for the other side or supply both exports |
 | `npm run stop` | Stops the local servers |
 
 Each command has a `.bat` twin for double-clicking. Note the bare `--` in `npm run live -- --at 4`:
 it tells npm the flags are for the script.
+
+For the eight additional formats, a saved replay without team arguments starts with both
+teams hidden. Use `--infer both` to do the same for VGC. Add `--certify` to try the ends of
+the displayed investment ranges in the simulator. A question mark means no matching
+replay was found for that end within the search budget.
 
 ## How it works
 

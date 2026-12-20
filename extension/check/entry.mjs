@@ -240,14 +240,31 @@ async function branchOrReason(tab, ms) {
   })()`, ms);
 }
 
-async function recordingsPage(chrome, root) {
-  const known = await targetIds(chrome.port);
+export async function recordingsTab(chrome) {
   const created = await (await fetch(`http://127.0.0.1:${chrome.port}/json/new?chrome-extension://${chrome.extensionId}/recordings.html`, { method: 'PUT' })).json();
   const page = await connect(chrome.port, created);
   await page.send('Page.enable');
   await page.send('Runtime.enable');
   await page.send('DOM.enable');
   await page.waitFor(`document.readyState === 'complete' && !!document.getElementById('import')`, 15000);
+  return page;
+}
+
+/** Open a saved reconstruction at a turn with the row's own controls. */
+export async function clickRecording(chrome, page, id, turn) {
+  const known = await targetIds(chrome.port);
+  await page.send('Page.bringToFront');
+  await page.evaluate(`document.querySelector('tr[data-id=${JSON.stringify(id)}] input[type=number]').value = '${turn}'`);
+  await click(page, `tr[data-id=${JSON.stringify(id)}] button.primary`);
+  const tabRow = await newTarget(chrome.port, known, 'https://play.pokemonshowdown.com/');
+  const tab = await connect(chrome.port, tabRow);
+  await tab.send('Runtime.enable');
+  const got = await branchOrReason(tab, 60000).catch(err => ({ banner: err.message }));
+  return { tab, got };
+}
+
+async function recordingsPage(chrome, root) {
+  const page = await recordingsTab(chrome);
 
   // Import through the page's own file input, as a person would.
   const file = path.join(root, IMPORT);
@@ -260,13 +277,7 @@ async function recordingsPage(chrome, root) {
   const sameBytes = stored.ok && stored.result.text === fs.readFileSync(file, 'utf8');
   console.log(`  [${sameBytes ? 'PASS' : 'FAIL'}] imported ${posix(root, file)} through the recordings page; the store gives back ${sameBytes ? 'the same bytes' : 'DIFFERENT bytes'}`);
 
-  // Open it at a turn with the row's own controls; a new play tab branches it.
-  await page.evaluate(`document.querySelector('tr[data-id=${JSON.stringify(id)}] input[type=number]').value = '${IMPORT_TURN}'`);
-  await click(page, `tr[data-id=${JSON.stringify(id)}] button.primary`);
-  const tabRow = await newTarget(chrome.port, known, 'https://play.pokemonshowdown.com/');
-  const tab = await connect(chrome.port, tabRow);
-  await tab.send('Runtime.enable');
-  const got = await branchOrReason(tab, 60000).catch(err => ({ banner: err.message }));
+  const { tab, got } = await clickRecording(chrome, page, id, IMPORT_TURN);
   const opened = !!got.branch && got.turn === IMPORT_TURN;
   console.log(`  [${opened ? 'PASS' : 'FAIL'}] Open at turn ${IMPORT_TURN} -> ${got.branch ? `a new play tab branched it at turn ${got.turn} (${got.branch.rooms.join(', ')})` : `no branch: ${got.banner}`}`);
   tab.close();
@@ -306,7 +317,7 @@ async function replayButton(chrome) {
       banner: `still working after 4 minutes - banner: ${await tab.evaluate(`(document.getElementById('encoreable-banner') || {}).innerText || '(none)'`).catch(() => '?')}`,
     }));
     // A replay the inference cannot follow to that turn is a known ceiling, said plainly.
-    settled = !!got.branch || /rebuilt only through turn/.test(got.banner || '');
+    settled = !!got.branch || /rebuilt only through turn|matched up to the start of turn|did not match the opening position/.test(got.banner || '');
     outcome = got.branch ? `rebuilt and branched at turn ${got.turn}` : `not branched: ${got.banner}`;
     tab.close();
   }

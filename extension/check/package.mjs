@@ -95,6 +95,9 @@ export async function run({ root, dist, headful }) {
 
     const page = await connect(chrome.port, 'about:blank');
     await page.send('Page.enable');
+    // The recordings page took focus. Load and drive the client in a
+    // visible tab, as the room and replay checks do.
+    await page.send('Page.bringToFront');
     await page.send('Runtime.enable');
     await page.send('Network.enable');
     page.on('Network.requestWillBeSent', (p) => { if (/^https?:\/\/(127\.0\.0\.1|localhost)/.test(p.request.url)) localRequests.push(p.request.url); });
@@ -109,7 +112,8 @@ export async function run({ root, dist, headful }) {
       // Both sides choose through the client's own send path, as its buttons do.
       for (const id of o.rooms) {
         const room = app.rooms[id];
-        await new Promise(r => { const t = setInterval(() => { if (room.request) { clearInterval(t); r(); } }, 100); });
+        for (let i = 0; i < 200 && !room.request; i++) await new Promise(r => setTimeout(r, 100));
+        if (!room.request) throw new Error('No choice request in ' + id);
         app.send('/choose default|' + room.request.rqid, id);
       }
       // A turn is played once both choices are committed to the input log;

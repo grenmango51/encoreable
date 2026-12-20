@@ -76,7 +76,7 @@ export const ACTION_KINDS = Object.freeze({
     revivalblessing: 'Revival Blessing\'s pick of whom to revive, made alone at its user\'s own switch request: it races nothing',
     runSwitch: 'a switch-in\'s effects, placed by `insertChoice` rather than a sort; their order is read from their `SwitchIn` sort (`readHandlerSort`)',
     runDynamax: 'Dynamax, which only Gen 8 has',
-    terastallize: 'Terastallization, which Champions turns off (`canTerastallize`)',
+    terastallize: 'Terastallization itself is not used as a Speed comparison',
     priorityChargeMove: 'the charge Focus Punch, Beak Blast and Shell Trap print before the turn: two race only with two such users in one turn, and no read is shown lost to it',
     shift: 'Triples\' shift to the centre, which a doubles battle cannot choose',
     residual: 'the end of the turn, no Pokemon\'s action; its handlers\' order is read from their own sort (`fieldEvent`)',
@@ -112,7 +112,7 @@ export function attachSpeed(battle, {
   unmaskedAfter, frames, passKey = '', couldBeDisguised,
   // Items and abilities a closed sheet never showed (`evidence.mjs`): each
   // speed and priority is read under every one that bears on it.
-  hidden = null,
+  hidden = null, speedInputs = null,
 }) {
   const byId = new Map(recs.map(rec => [rec.id, rec]));
   const sorts = [];
@@ -161,6 +161,7 @@ export function attachSpeed(battle, {
   const speedsOf = (rec, read) => guarded(() => readTable(rec.pokemon, () => {
     const p = rec.pokemon;
     const real = read();
+    if (speedInputs) return speedInputs(rec, read, real);
     if (rec.kn.natures && !rec.kn.nature && !rec.unmapped.has('spe') && !rec.deps.spe) {
       const saved = p.storedStats.spe;
       const forme = p.species;
@@ -1625,7 +1626,7 @@ export function attachSpeed(battle, {
       const tFast = (fastNat && tfByNature?.[fastNat]) || tf;
       const tSlow = (fastNat && tsByNature?.[fastNat]) || ts;
       let moved = false;
-      for (let v = 0; v < SPAN; v++) {
+      for (let v = 0; v < fast.flat.spe.length; v++) {
         if (fast.flat.spe[v] && (strict ? tFast[v] <= tSlow[v] : tFast[v] < tSlow[v])) { fast.flat.spe[v] = 0; moved = true; }
       }
       return moved;
@@ -1646,7 +1647,7 @@ export function attachSpeed(battle, {
         for (let v = 0; v < SPAN; v++) if (sub.dom.spe[v]) maxFast = Math.max(maxFast, t[v]);
       }
     } else {
-      for (let v = 0; v < SPAN; v++) if (fast.flat.spe[v]) maxFast = Math.max(maxFast, tFast[v]);
+      for (let v = 0; v < fast.flat.spe.length; v++) if (fast.flat.spe[v]) maxFast = Math.max(maxFast, tFast[v]);
     }
     if (multiSlow) {
       for (const [n, sub] of slow.kn.natures) {
@@ -1656,16 +1657,16 @@ export function attachSpeed(battle, {
         for (let v = 0; v < SPAN; v++) if (sub.dom.spe[v]) minSlow = Math.min(minSlow, t[v]);
       }
     } else {
-      for (let v = 0; v < SPAN; v++) if (slow.flat.spe[v]) minSlow = Math.min(minSlow, tSlow[v]);
+      for (let v = 0; v < slow.flat.spe.length; v++) if (slow.flat.spe[v]) minSlow = Math.min(minSlow, tSlow[v]);
     }
     let moved = false;
     if (!multiFast) {
-      for (let v = 0; v < SPAN; v++) {
+      for (let v = 0; v < fast.flat.spe.length; v++) {
         if (fast.flat.spe[v] && (strict ? tFast[v] <= minSlow : tFast[v] < minSlow)) { fast.flat.spe[v] = 0; moved = true; }
       }
     }
     if (!multiSlow) {
-      for (let v = 0; v < SPAN; v++) {
+      for (let v = 0; v < slow.flat.spe.length; v++) {
         if (slow.flat.spe[v] && (strict ? tSlow[v] >= maxFast : tSlow[v] > maxFast)) { slow.flat.spe[v] = 0; moved = true; }
       }
     }
@@ -1690,6 +1691,16 @@ export function attachSpeed(battle, {
     }
     const linked = [...new Set(rules.flatMap(rule => [rule.fast, rule.slow]))];
     const before = record ? new Map(linked.map(rec => [rec, measure(rec)])) : null;
+    if (speedInputs) {
+      // These indices are distinct stored Speed values. No Champion-style
+      // nature or budget table is involved in propagating their bounds.
+      while (rules.some(bound)) { /* each pass drops at least one value */ }
+      if (before) {
+        const cuts = linked.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
+        if (cuts.length) events.push({ turn: battle.turn, what: 'the speed orders together', cuts });
+      }
+      return;
+    }
     const speedMap = new Map();
     for (const rec of linked) {
       if (rec.kn.natures && !rec.kn.nature) {

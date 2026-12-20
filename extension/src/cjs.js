@@ -10,7 +10,7 @@
  * `_Battle`). Evaluated as written, the frames read as they do in Node.
  *
  * Paths are virtual: the simulator lives under `/ps/` (its `dist/` folder),
- * `rng-command.js` under `/encoreable/`. The data files a Champions battle needs
+ * `rng-command.js` under `/encoreable/`. The data files the supported formats need
  * are embedded; `require` of anything else fails with `MODULE_NOT_FOUND`, which
  * `sim/dex.ts` already reads as "that mod has no such file".
  */

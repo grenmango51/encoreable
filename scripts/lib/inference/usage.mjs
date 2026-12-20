@@ -4,6 +4,8 @@
  */
 
 import { createRequire } from 'module';
+import { REPLAY_FORMATS, VGC as championsVgc, replayFormat } from '../formats.mjs';
+import guesses from '../../fixtures/usage-formats.json' with { type: 'json' };
 import history from '../../fixtures/usage-equipment.json' with { type: 'json' };
 
 const { Dex, Pokemon, TeamValidator, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -13,10 +15,20 @@ export const EQUIPMENT_USAGE_FILE = 'scripts/fixtures/usage-equipment.json';
 export const equipmentUsage = () => history;
 export const CLOSED_USAGE_CUT = 0.01;
 
-const championsVgc = /^gen9championsvgc2026regm[a-d](?:bo3)?$/;
+export const FORMAT_USAGE_FILE = 'scripts/fixtures/usage-formats.json';
+
+/** A short list of starting guesses, never an equipment cut or evidence. */
+export function formatGuesses(formatid, battleDate) {
+  if (!Object.hasOwn(REPLAY_FORMATS, formatid) || !battleDate || !Number.isFinite(Date.parse(battleDate))) return;
+  const month = new Date(battleDate).toISOString().slice(0, 7);
+  for (const id of REPLAY_FORMATS[formatid]) {
+    const row = guesses[id];
+    if (row && row.month < month) return { ...row, format: id };
+  }
+}
 
 export function closedPlayerView(formatid, channel) {
-  return (channel === 1 || channel === 2) && championsVgc.test(formatid) && Dex.formats.get(formatid).exists;
+  return (channel === 1 || channel === 2) && replayFormat(formatid) && Dex.formats.get(formatid).exists;
 }
 
 /** Use completed months only, preferring the battle's regulation. */
@@ -68,6 +80,23 @@ export function formesShownAs(dex, name) {
 }
 export const shownAbilities = (dex, name) => [...new Set(formesShownAs(dex, name)
   .flatMap(sp => Object.values(sp.abilities || {}).filter(Boolean)))];
+
+// Ask only about the ability itself. Checking the guessed item or moves at
+// the same time could exclude a legal ability on a different completion.
+export function formatAbilities(validator, set) {
+  const { dex } = validator;
+  return shownAbilities(dex, set.species).filter(ability =>
+    !validator.checkAbility({ ...set, ability }, dex.abilities.get(ability), {}));
+}
+
+/** A required item is evidence only when every possible starting forme
+ * requires one. The Dex can print several formes under the same name. */
+export function requiredItems(validator, species) {
+  if (!validator.ruleTable.has('obtainableformes')) return null;
+  const forms = formesShownAs(validator.dex, species);
+  if (!forms.length || forms.some(sp => sp.battleOnly || !sp.requiredItems?.length)) return null;
+  return new Set(forms.flatMap(sp => sp.requiredItems));
+}
 
 export function closedUsageShares(snapshot, dex, set, field) {
   const bySpecies = field === 'item' ? snapshot?.items : snapshot?.abilities;

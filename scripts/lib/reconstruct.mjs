@@ -33,10 +33,12 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllusion } from './protocol.mjs';
+import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
+import { hpAt, trainingFor } from './replay-teams.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Pokemon, Teams, toID } = require('pokemon-showdown');
@@ -73,6 +75,30 @@ export const setsIllusion = (dex, ability) => /\.illusion\s*=/.test(String(dex.a
 export const couldDisguise = (dex, set) => setsIllusion(dex, set.ability)
   || (set.boxes?.ability === 'assumed' && shownAbilities(dex, set.species).some(a => setsIllusion(dex, a)));
 
+/**
+ * A quick check before trying the supplied teams in the simulator. The log
+ * may still be showing a teammate's name. Leave ambiguous entries for replay.
+ */
+export function suppliedHpProblems(formatid, packed, side, maxima) {
+  if (!maxima.size) return [];
+  const team = Teams.unpack(packed);
+  const dex = Dex.forFormat(formatid);
+  if (team.some(set => couldDisguise(dex, set))) return [];
+  const keys = team.map(set => `${side} ${set.name || set.species}`);
+  const battle = new Battle({ formatid, p1: { name: side, team: packed } });
+  const problems = [];
+  try {
+    for (const [i, key] of keys.entries()) {
+      if (!maxima.has(key) || keys.indexOf(key) !== keys.lastIndexOf(key)) continue;
+      const mine = battle.p1.pokemon[i].maxhp;
+      if (mine !== maxima.get(key)) {
+        problems.push(`${side} ${team[i].species || team[i].name}: log says max HP ${maxima.get(key)}, supplied spread gives ${mine}`);
+      }
+    }
+  } finally { battle.destroy(); }
+  return problems;
+}
+
 /** Tags on a protocol line, as `{ from: 'lockedmove', spread: 'p1a,p1b', ... }`. */
 export function tagsOf(line) {
   const tags = {};
@@ -101,6 +127,23 @@ export function splitTurns(lines) {
   return segments;
 }
 
+/** Last turn opening reproduced in a fresh simulation of the actual
+ * commands. A difference within turn N still permits a branch at its start. */
+export function verifiedReplay(observed, replayed) {
+  function hard(log) {
+    const lines = battleLines(log);
+    const start = lines.findIndex(line => line.startsWith('|turn|'));
+    return lines.filter((line, i) => (start >= 0 && i >= start) || !SOFT_PRETURN.has(line.split('|')[1]));
+  }
+  const want = hard(observed), got = hard(replayed);
+  let i = 0, opening = 0;
+  while (i < want.length && got[i] === want[i]) {
+    const m = /^\|turn\|(\d+)$/.exec(want[i++]);
+    if (m) opening = Number(m[1]);
+  }
+  return { opening, match: i === want.length && i === got.length };
+}
+
 /**
  * What the players did in one turn, as far as a replay can show it.
  *
@@ -110,15 +153,28 @@ export function splitTurns(lines) {
  * is a *consequence* (a faint replacement, a self-switch such as Parting Shot),
  * and is queued for whatever forced-switch request the simulator raises.
  */
-function planSegment(segment, dex) {
-  const firstAction = segment.findIndex(l => /^\|(move|cant)\|/.test(l));
+function planSegment(segment, dex, readAnnouncements) {
+  // A move executed by its own before-turn callback can interrupt a
+  // switch. It does not mark the end of chosen switches. A charge the
+  // user never releases still gives a first guess for an unseen choice.
+  const announced = new Map();
+  if (readAnnouncements) {
+    for (const [i, line] of segment.entries()) {
+      if (!/^\|(move|-singleturn)\|/.test(line)) continue;
+      const hint = announcedMove(dex, line.split('|'), tagsOf(line).from);
+      if (hint) announced.set(i, hint.id);
+    }
+  }
+  const firstAction = segment.findIndex((l, i) => !announced.has(i) && /^\|(move|cant)\|/.test(l));
   const cutoff = firstAction < 0 ? segment.length : firstAction;
 
   const plan = {
     switches: { p1: [], p2: [] },   // [slotIndex] -> species name
     actions: { p1: [], p2: [] },    // [slotIndex] -> { moveid, target, mega }
+    hints: { p1: [], p2: [] },
     forced: { p1: [], p2: [] },     // in log order
     megas: new Set(),
+    teras: new Set(),
     order: [],                      // start-of-turn slot actions in execution order
     reordered: [],                  // `${side}:${slot}` moved by Quash / After You
   };
@@ -131,6 +187,7 @@ function planSegment(segment, dex) {
   // lockedmove` release, which carries out a choice stored earlier, and a
   // charging move, whose target its release turn still names.
   const encored = new Set();
+  const powering = new Set();
   // Revival Blessing asks its user's player which fainted Pokemon to bring
   // back, as a switch request for the user's slot; the heal line names the one
   // chosen. One revived into an empty active slot is switched in at once by
@@ -168,6 +225,19 @@ function planSegment(segment, dex) {
         [startOf[side][from], startOf[side][to]] = [startOf[side][to], startOf[side][from]];
         plan.startOf = startOf;
       }
+      continue;
+    }
+
+    if (announced.has(i)) {
+      const side = identSide(parts[2]);
+      const slot = startOf[side]?.[identSlot(parts[2])];
+      if (slot != null) plan.hints[side][slot] = announced.get(i);
+    }
+    if (kind === '-zpower') powering.add(parts[2]);
+    if (kind === '-terastallize') {
+      const side = identSide(parts[2]);
+      const original = startOf[side]?.[identSlot(parts[2])];
+      if (original != null) plan.teras.add(`${side}:${original}`);
       continue;
     }
 
@@ -242,6 +312,7 @@ function planSegment(segment, dex) {
       }
       plan.actions[side][slot] = {
         moveid,
+        zMove: powering.delete(parts[2]),
         target,
         needsTarget: CHOOSABLE_TARGETS.has(dex.moves.get(moveid).target),
         encored: isEncored,
@@ -389,6 +460,7 @@ function revealOrder(lines) {
  */
 function sheetsOf(formatid, packedTeams, channel, guessed = null) {
   const out = {};
+  const { cap, evs, ivCap } = trainingFor(formatid);
   for (const [s, packed] of packedTeams.entries()) {
     if (!packed) continue;
     const battle = new Battle({ formatid, p1: { name: 'p1', team: packed }, p2: { name: 'p2', team: packed } });
@@ -405,12 +477,14 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
           ...items.map(it => it?.megaStone?.[p.baseSpecies.name]).filter(Boolean),
         ].filter(Boolean)),
         maxhp: p.maxhp,
-        // On a side whose spreads are guesses (`guessed`), every max HP its
-        // Stat Points allow: one HP for each point, 0 to 32.
-        ...(guessed?.includes(`p${s + 1}`) ? { hpSpan: [p.maxhp - (p.set.evs?.hp || 0), p.maxhp - (p.set.evs?.hp || 0) + 32] } : {}),
+        // A disguise could have any maximum the simulator gives its species.
+        ...(guessed?.includes(`p${s + 1}`) ? {
+          hpSpan: [hpAt(battle, p.species, p.set, 0, evs ? 0 : ivCap), hpAt(battle, p.species, p.set, cap, ivCap)],
+        } : {}),
         illusion: toID(p.set.ability) === 'illusion',
       })),
     };
+    battle.destroy();
   }
   return out;
 }
@@ -862,7 +936,9 @@ function targetOptions(side, actorSlot, moveTarget, observedLoc = null) {
   // A locked move is offered with NO target field at all (`sim/pokemon.ts:965`
   // returns just `{move, id}`), and naming a target for it is rejected outright:
   // the simulator reuses the target stored when the move was first chosen.
-  if (!moveTarget || !CHOOSABLE_TARGETS.has(moveTarget)) return [''];
+  // Singles requests choose no target. Showdown also omits it from the
+  // serialized choice, so naming one here can change a replay's dice.
+  if (side.active.length === 1 || !moveTarget || !CHOOSABLE_TARGETS.has(moveTarget)) return [''];
 
   // The target type may have changed between the request and execution.
   const actor = side.active[actorSlot];
@@ -1016,7 +1092,9 @@ function choiceFor(side, plan, state, notes) {
       options.splice(0, options.length, ...fits, ...rest);
     }
     const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
-    for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
+    if (state.sizes[sideId] < bench.length) {
+      for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
+    }
     const order = [...front, ...back, ...ends].map(at => at + 1);
     return `team ${order.slice(0, state.sizes[sideId]).join(', ')}`;
   }
@@ -1085,7 +1163,9 @@ function choiceFor(side, plan, state, notes) {
     }
 
     const action = plan.actions[sideId][i];
-    const mega = plan.megas.has(`${sideId}${'abc'[i]}`) && slot.canMegaEvo ? ' mega' : '';
+    const transform = action?.zMove ? ' zmove'
+      : plan.teras.has(`${sideId}:${i}`) && slot.canTerastallize ? ' terastallize'
+      : plan.megas.has(`${sideId}${'abc'[i]}`) && slot.canMegaEvo ? ' mega' : '';
 
     if (!action || action.encored) {
       // Nothing executed for this slot - it fainted before acting, was flinched
@@ -1121,6 +1201,7 @@ function choiceFor(side, plan, state, notes) {
       // Keep every other legal move and target in the radix.
       const shown = action?.recovered || (state.openSheet && action?.target);
       const loc = shown && action.target ? targetLoc(sideId, action.target) : null;
+      const hint = plan.hints?.[sideId][i];
       const usable = slot.moves
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
@@ -1128,7 +1209,7 @@ function choiceFor(side, plan, state, notes) {
           return { ...m, j, prio, miss };
         })
         .filter(m => !m.disabled)
-        .sort((a, b) => a.miss - b.miss
+        .sort((a, b) => Number(b.id === hint) - Number(a.id === hint) || a.miss - b.miss
           || (shown ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
           || Math.abs(a.prio) - Math.abs(b.prio)
           || state.selfSwitchLast(a, b)
@@ -1137,7 +1218,7 @@ function choiceFor(side, plan, state, notes) {
       for (const m of usable) {
         for (const suffix of targetOptions(side, i, m.target, loc)) {
           const target = suffix && /^ [+-]\d+$/.test(suffix) ? suffix : null;
-          options.push({ str: `move ${m.j + 1}${suffix}${mega}`, base: `move ${m.j + 1}${mega}`, target, prio: m.prio, miss: m.miss });
+          options.push({ str: `move ${m.j + 1}${suffix}${transform}`, base: `move ${m.j + 1}${transform}`, target, prio: m.prio, miss: m.miss });
         }
       }
       if (!options.length) return 'pass';
@@ -1146,20 +1227,25 @@ function choiceFor(side, plan, state, notes) {
       return picked.str;
     }
 
-    const at = slot.moves.findIndex(m => m.id === action.moveid);
+    const offered = action.zMove ? slot.canZMove || [] : slot.moves;
+    const matches = [];
+    for (const [j, m] of offered.entries()) {
+      if (m && (action.zMove ? toID(m.move) : m.id) === action.moveid) matches.push(j);
+    }
+    const at = matches.length > 1 ? matches[state.nextVariantDigit(matches.length, false)] : matches[0] ?? -1;
     // Imprison disables a foe's moves without telling its player: the request
     // still offers them, and choosing one makes the Pokemon Struggle.
     // The choice is read before it is turned into Struggle, so a move that
     // takes a target is written with one.
-    if (at < 0 && action.moveid === 'struggle' && slot.moves.length) return `move 1${targetOptions(side, i, slot.moves[0].target)[0]}${mega}`;
+    if (at < 0 && action.moveid === 'struggle' && slot.moves.length) return `move 1${targetOptions(side, i, slot.moves[0].target)[0]}${transform}`;
     if (at < 0) {
       // The simulator is not offering the move the log says was used. That is a
       // real divergence, not something to paper over.
       state.unsatisfied = `${sideId} slot ${i + 1} used ${action.moveid}, which the simulator did not offer`;
-      return `move 1${targetOptions(side, i, slot.moves[0]?.target)[0]}${mega}`;
+      return `move 1${targetOptions(side, i, slot.moves[0]?.target)[0]}${transform}`;
     }
 
-    const moveTarget = slot.moves[at].target;
+    const moveTarget = offered[at].target;
     let suffix = '';
     if (moveTarget && CHOOSABLE_TARGETS.has(moveTarget)) {
       // `|move|…|Shadow Ball|p2: Glalie|[notarget]` names a *side*, not a slot -
@@ -1169,11 +1255,11 @@ function choiceFor(side, plan, state, notes) {
       const loc = action.target ? targetLoc(sideId, action.target) : null;
       const options = targetOptions(side, i, moveTarget, loc);
       const specOpts = options.length > 1
-        ? options.map(s => ({ str: `move ${at + 1}${s}${mega}`, base: `move ${at + 1}${mega}`, target: s && /^ [+-]\d+$/.test(s) ? s : null }))
+        ? options.map(s => ({ str: `move ${at + 1}${s}${transform}`, base: `move ${at + 1}${transform}`, target: s && /^ [+-]\d+$/.test(s) ? s : null }))
         : null;
       suffix = options[state.nextVariantDigit(options.length, false, `${sideId}:${i}`, specOpts)];
     }
-    return `move ${at + 1}${suffix}${mega}`;
+    return `move ${at + 1}${suffix}${transform}`;
   }).join(', ');
 }
 
@@ -2992,6 +3078,17 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
         // channel, never to the battle log, and the turn simply does not
         // advance. Assert progress or it hangs unnoticed.
         state.unsatisfied = `turn ${k}: a choice was rejected - nothing advanced`;
+        // The rejected *trial* can point the team search at an active
+        // slot even when neither side has printed an action. This is
+        // not an observation of the original battle.
+        if (expandedFormat(battle.format.id)) {
+          state.refused = waiting.flatMap(side => {
+            if (!side.choice.error || side.requestState !== 'move') return [];
+            const actor = side.active[side.choice.actions.length];
+            const index = actor && side.team.indexOf(actor.set);
+            return index >= 0 && actor ? [`${side.id}:${index}`] : [];
+          });
+        }
         break;
       }
       if (state.unsatisfied) break;
@@ -3024,7 +3121,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     const finished = !found && !cutEarly && k === segments.length - 1;
     // `cap` marks a turn our own guard gave up on, which no refusal decided.
     const diff = state.unsatisfied && !finished
-      ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '', ...(state.cap ? { cap: state.cap } : {}) }) : found;
+      ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '',
+        ...(state.refused?.length ? { refused: state.refused } : {}), ...(state.cap ? { cap: state.cap } : {}) }) : found;
 
     if (reading && (state.unsatisfied || (variant && unseen !== (radices?.[k] || 0)))) reading = false;
     if (reading && diff) {
@@ -4553,6 +4651,7 @@ async function reconstructOnce({
   observed,
   forced = null,
   throughTurn = null,
+  stopAtMismatch = false,
   channel = -1,
   seed = null,
   seedPlan = null,
@@ -4586,7 +4685,7 @@ async function reconstructOnce({
   // every Illusion seen through; the turns are still compared as shown.
   const sheets = sheetsOf(formatid, packedTeams, channel, guessed);
   const unmasked = unmaskWithSheet(lines, sheets, forced);
-  const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex));
+  const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
   recoverChargeTargets(fullPlans);
   const segLimit = throughTurn === null ? fullSegments.length : Math.min(fullSegments.length, throughTurn + 1);
   const segments = fullSegments.slice(0, segLimit);
@@ -5538,6 +5637,13 @@ async function reconstructOnce({
     const line = onAttacker ? `|-damage|${attacker}|` : run.diffs[0]?.expected;
     const stuck = identName(String(line || '').split('|')[2]);
     const hpFigure = /^\|-(damage|heal|sethp)\|/.test(String(line || ''));
+    // A short whole-team trial never uses a redraw beyond its budget.
+    // Do not play all the earlier turns to find a die we cannot take.
+    if (stopAtMismatch && (hpFigure ? backtracks >= maxBacktracks : dieBacktracks >= maxDieBacktracks)) {
+      stop = hpFigure ? 'backtracks' : 'dieBacktracks';
+      common.limits.add(stop);
+      break;
+    }
     let back = t - 1;
     if (hpFigure) {
       const turns = blameTurns(segments, t, line);
@@ -5599,7 +5705,7 @@ async function reconstructOnce({
     Object.keys(subs).forEach(key => delete subs[key]);
     Object.assign(subs, best.subs);
     best.variants.forEach((v, i) => { variants[i] = v; });
-    run = await playThrough({ ...common, why: 'the best effort at the end', subs, tolerant: true });
+    run = await playThrough({ ...common, why: 'the best effort at the end', subs, tolerant: !stopAtMismatch });
   }
 
   // A rebuild that stops on an HP figure can read on: from that turn, a line
