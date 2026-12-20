@@ -414,6 +414,7 @@ const PLANTED = [
 // and named with what it exposed.
 const SWEPT = [
   // Keep the slow outliers separate from December's independent sample.
+  'mimic:gen9championsvgc2026regmcbo3-2693949624', // a recoil mismatch after a knockout and a stat write
   'mimic:gen9championsvgc2026regmcbo3-2701363921', // an ally heals as the last replacement enters
   'mimic:gen9championsvgc2026regmcbo3-2720543885', // the same pair of spreads must fit hits on consecutive turns
   'mimic:gen9championsvgc2026regmcbo3-2721218544', // a weather knockout needs both the order and the HP

@@ -5750,6 +5750,18 @@ async function inferOnce({
         if (d.alive.length) await tryValue(d, d.alive[(d.alive.length - 1) >> 1]);
       }
     };
+    // When the hit knocked its target out, changing the attack can
+    // leave the user's recoil or drain exactly where it was. Try the
+    // upper end of the fallen target's HP range before the usual sweep.
+    // This only orders probes. Showdown must still play the turn.
+    if (openSheet && hpDiff && !order && /^(recoil|drain)$/i.test(tagsOf(diff.expected).from || '')) {
+      const fallen = names(place.action.filter(line => kind(line) === 'faint'));
+      for (const d of dims) {
+        if (d.stat !== 'hp' || !fallen.has(d.id) || d.alive.length < 2) continue;
+        if (found || ahead || !affordable()) break;
+        await tryValue(d, d.alive.at(-1));
+      }
+    }
     const groups = order
       ? [dims.filter(d => d.stat === 'spe'), dims.filter(d => d.stat !== 'spe' && rank(d) <= 5), dims.filter(d => d.stat !== 'spe' && rank(d) > 5)]
       : [dims.filter(d => rank(d) <= 5), dims.filter(d => rank(d) > 5)];
