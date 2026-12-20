@@ -1675,23 +1675,26 @@ console.log('PASS: HP and a defence keep joint support through rolls, recovery, 
 console.log('PASS: both stored-stat products in a public damage exchange retain the planted sets.');
 // A delayed effect names a teammate that has already left the
 // field. Pin only the recipient's EVs, keeping both teams hidden.
-{
-  const formatid = 'gen9ou';
+// In Gen 3 the same announcement uses no stored value from the
+// earlier teammate. Its investment must remain open.
+for (const [formatid, species, ability] of [
+  ['gen9ou', 'Alomomola', 'Regenerator'], [adv, 'Vaporeon', 'Water Absorb'],
+]) {
   const sets = [
     [{ species: 'Snorlax', ability: 'Thick Fat', nature: 'Serious', evs: { hp: 252, atk: 252, def: 4 }, moves: ['Belly Drum'] },
-      { species: 'Alomomola', ability: 'Regenerator', nature: 'Bold', evs: { hp: 204, def: 252 }, moves: ['Wish'] }],
+      { species, ability, nature: 'Bold', evs: { hp: 204, def: 252 }, moves: ['Wish'] }],
     [{ species: 'Chansey', ability: 'Natural Cure', nature: 'Serious', evs: { hp: 252, def: 252, spe: 4 },
       moves: ['Seismic Toss', 'Defense Curl'] }],
   ].map((team, s) => checkedTeam(formatid, team, sides[s]));
   const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: Teams.pack(sets[0]) },
     p2: { name: 'B', team: Teams.pack(sets[1]) } });
-  game.makeChoices('team 12', 'team 1');
+  if (formatid !== adv) game.makeChoices('team 12', 'team 1');
   for (const [left, right] of [['move 1', 'move 1'], ['switch 2', 'move 2'], ['move 1', 'move 2'], ['switch 2', 'move 2']]) {
     game.makeChoices(left, right);
   }
   const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
   game.destroy();
-  assert(observed.some(line => line.startsWith('|-heal|p1a: Snorlax|') && line.endsWith('[wisher] Alomomola')));
+  assert(observed.some(line => line.startsWith('|-heal|p1a: Snorlax|') && line.endsWith('[wisher] ' + species)));
   const hidden = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true, channel: 0 }).sets);
   const result = await inferSpreads({
     formatid, observed, channel: 0, sets: hidden, known: [false, false], playerNames: ['A', 'B'],
@@ -1702,6 +1705,16 @@ console.log('PASS: both stored-stat products in a public damage exchange retain 
   const recipient = result.pokemon.find(p => p.id === 'p1:0');
   assert.equal(recipient.spreads, 1);
   assert(recipient.contains(sets[0][0].evs, sets[0][0].nature, sets[0][0].ivs));
+  const user = result.pokemon.find(p => p.id === 'p1:1');
+  const real = sets[0][1];
+  assert(user.contains(real.evs, real.nature, real.ivs));
+  if (formatid === adv) {
+    assert.equal(user.spreads, user.from);
+    assert.equal(user.initialStats?.hp, undefined);
+  } else {
+    assert(user.spreads < user.from);
+    assert(result.events.some(e => e.residual === '-heal' && e.cuts.some(c => c.id === user.id && c.after < c.before)));
+  }
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   const fresh = await playInput(built.inputLog);
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);

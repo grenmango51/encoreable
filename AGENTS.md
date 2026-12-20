@@ -499,7 +499,12 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   previous damage total or hidden hit targets. Consecutive displays carry
   forward the surviving HP values at each maximum. A condition, status
   or weather effect must match the public cause and HP line. Skip callbacks that
-  depend on hidden counters, duration, source or order.
+  depend on hidden counters, duration, source or order. For a delayed heal
+  naming a teammate, ask what the slot condition stored at each possible
+  maximum, then replay its end for the recipient's possible HP values.
+  Only fresh numeric writes can link the two. The generation's callbacks
+  decide whose HP matters. `ENCOREABLE_VERIFY_ROWS` also checks each
+  grouped answer against a separate dry run.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
   protocol. An executed move may name a fainted ally without its position.
   Try legal targets on that side first. A Z-Move's displayed name can match multiple base moves. Check Showdown's

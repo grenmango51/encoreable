@@ -10859,6 +10859,104 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return origSpread.call(this, damage, targetArray, source, effect, instafaint);
   };
   if (training) {
+    // A slot's Start and End callbacks can have different recipients.
+    // Probe only a publicly identified move and newly written numeric
+    // state, and require the actual state back at both ends.
+    const preparations = new WeakMap();
+    const single = battle.singleEvent;
+    battle.singleEvent = function (name, effect, slot, p, source, move, ...rest) {
+      const run = () => single.apply(this, arguments);
+      if (state.dry || state.ended || !slot?.isSlotCondition || !byPokemon.has(p) ||
+          effect?.effectType !== 'Condition' || !effect.onEnd || slot.id !== effect.id ||
+          slot !== p.side.slotConditions[p.position]?.[effect.id]) return run();
+      const starting = name === 'Start';
+      const prepared = preparations.get(slot);
+      if (name === 'Residual' && prepared) {
+        // A timing check can span several turns. A read of any
+        // variable output on the way to End breaks this link.
+        const undo = prepared.variable.map(key => watchProp(slot, key, () => {
+          if (!state.dry) preparations.delete(slot);
+        }));
+        try { return run(); } finally { for (const restore of undo) restore?.(); }
+      }
+      const stable = value => value && Object.keys(value).every(key => value[key] === slot[key]);
+      preparations.delete(slot);
+      if (starting) {
+        if (p !== source || slot.source !== p || move?.effectType !== 'Move' || toID(move.slotCondition) !== effect.id) return run();
+      } else if (name !== 'End' || !prepared || slot.source !== prepared.rec.pokemon ||
+          !stable(prepared.writes.get(prepared.own))) return run();
+      const rec = byPokemon.get(p);
+      const undo = [];
+      let dependent = false;
+      const uncertain = () => { dependent = true; };
+      const start = battle.log.length;
+      const extra = starting ? [] : [prepared.rec.pokemon];
+      const ask = (max, hp, states) => {
+        if (!undo.length) {
+          watchTraining(undo, uncertain, uncertain, p);
+          if (starting) {
+            const restore = watchProp(p, 'hp', () => { if (calculating && !livenessDepth) uncertain(); });
+            if (restore) undo.push(restore);
+          }
+        }
+        const probe = writes => {
+          p.baseMaxhp = p.maxhp = max;
+          if (!starting) p.hp = hp;
+          const trial = { ...slot, ...writes };
+          // Only the known identities and the freshly computed
+          // outputs may supply an answer. Don't assume a counter.
+          for (const key of Object.keys(trial)) {
+            if (['target', 'source', 'id'].includes(key) || writes && Object.hasOwn(writes, key)) continue;
+            watchProp(trial, key, () => { if (calculating) uncertain(); });
+          }
+          calculating++;
+          let ok;
+          try { ok = single.call(this, name, effect, trial, p, source, move, ...rest); }
+          finally { calculating--; }
+          if (dependent || p.maxhp !== max || p.baseMaxhp !== max) return null;
+          if (starting) {
+            if (!ok || battle.log.length !== start || !Object.keys(slot).every(k => slot[k] === trial[k])) return null;
+            const added = Object.fromEntries(Object.entries(trial).filter(([k]) => !Object.hasOwn(slot, k)));
+            if (!Object.values(added).every(Number.isFinite)) return null;
+            return added;
+          }
+          if (channelView(battle.log.slice(start), channel).length !== 1) return null;
+          return { hp: p.hp, lines: battle.log.slice(start) };
+        };
+        // One dry question per starting HP. Ask about every compatible
+        // earlier state, restoring the battle before each. Hidden
+        // assignments must agree on every answer and every printed line.
+        if (starting) return guarded(() => probe(), extra);
+        const row = guarded(() => {
+          const restore = states.length > 1 && snapshot(battle, extra);
+          const answers = [];
+          for (const writes of states) {
+            if (answers.length) restore();
+            const value = probe(writes);
+            if (value == null) return null;
+            answers.push(value);
+          }
+          return answers;
+        }, extra);
+        if (VERIFY_ROWS && row && states.length > 1) {
+          for (const [i, writes] of states.entries()) {
+            const reference = guarded(() => probe(writes), extra);
+            if (!sameAnswer(row[i], reference)) throw new Error('VERIFY_ROWS changed a delayed heal');
+          }
+        }
+        return row;
+      };
+      let result;
+      try {
+        result = independent(() => starting ? training.delayed.prepare(rec, move, ask) :
+          training.delayed.finish(prepared, rec, ask), null);
+      } finally { for (const restore of undo.reverse()) restore(); }
+      const out = run();
+      if (starting) {
+        if (result && out && battle.log.length === start && stable(result.writes.get(result.own))) preparations.set(slot, result);
+      } else if (result && channelView(battle.log.slice(start), channel).length === 1) result();
+      return out;
+    };
     const resolve = battle.resolvePriority;
     battle.resolvePriority = function (h, callbackName) {
       const handler = resolve.call(this, h, callbackName);

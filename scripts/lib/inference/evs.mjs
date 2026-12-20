@@ -551,12 +551,32 @@ function healthPath(chains, rec, maximum, previous, at, input) {
   };
 }
 
+// Work from two printed displays of the same Pokémon. Stop at
+// changes that can replace the holder or its maximum.
+function healthChange({ battle, view, hpLine }, rec) {
+  const i = view.findIndex(e => e.at >= battle.log.length);
+  if (i < 1) return;
+  const { line, at } = view[i];
+  const after = hpLine(line);
+  if (!after || !['-heal', '-damage'].includes(after.kind) || after.side !== rec.side || after.name !== rec.name ||
+      !after.token.includes('/')) return;
+  for (let j = i - 1; j >= 0; j--) {
+    const e = view[j];
+    if (/^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.test(e.line)) return;
+    const before = hpLine(e.line);
+    if (before?.side !== rec.side || before.name !== rec.name) continue;
+    if (before.token.includes('/')) return { line, at, before, previous: e.at, after, tags: tagsOf(line) };
+    return;
+  }
+}
+
 // A visible change from a held item, ability, status, weather or
 // condition on a Pokémon or side can distinguish two maxima
 // that both print the same percentages. Run its handler for every HP
 // those displays can mean. Only chain consecutive displays of this
 // Pokémon, and only after the actual callback printed the expected line.
-function residualReader({ battle, view, hpLine, events, tainted, suggest }, spaceOf, displaysFor, chains) {
+function residualReader(context, spaceOf, displaysFor, chains) {
+  const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
   const remaining = { residual: 4800, move: 4800, weather: 4800, condition: 4800 };
   return (rec, effect, ask, afterMove) => {
@@ -566,29 +586,12 @@ function residualReader({ battle, view, hpLine, events, tainted, suggest }, spac
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
         p.baseMaxhp !== p.maxhp || !remaining[budget]) return;
-    const start = battle.log.length;
-    const i = view.findIndex(e => e.at >= start);
-    if (i < 1) return;
-    const { line, at } = view[i];
-    const after = hpLine(line);
-    if (!after || !['-heal', '-damage'].includes(after.kind) || after.side !== rec.side || after.name !== rec.name ||
-        !after.token.includes('/')) return;
+    const change = healthChange(context, rec);
+    if (!change) return;
+    const { line, at, before, previous, after, tags } = change;
     const from = effect.effectType === 'Status' ? effect.id :
       weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
-    const tags = tagsOf(line);
     if (tags.from !== from || tags.of || afterMove && after.kind !== '-damage') return;
-    let before, previous;
-    for (let j = i - 1; j >= 0; j--) {
-      const e = view[j];
-      if (/^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.test(e.line)) return;
-      const hp = hpLine(e.line);
-      if (hp?.side === rec.side && hp.name === rec.name) {
-        before = hp;
-        previous = e.at;
-        break;
-      }
-    }
-    if (!before?.token.includes('/')) return;
     if (effect.effectType === 'Status' && !line.split('|')[3]?.split(' ').includes(effect.id)) return;
     const space = spaceOf(rec, 'hp');
     const own = space.values.indexOf(p.maxhp);
@@ -623,6 +626,90 @@ function residualReader({ battle, view, hpLine, events, tainted, suggest }, spac
         residual: after.kind, cuts: [change],
       });
     };
+  };
+}
+
+// A slot effect can record its user's maximum and release a heal
+// after another Pokémon switches into the position. Ask Showdown what
+// state it writes for each maximum and which displays that state permits.
+function delayedReader(context, spaceOf, displaysFor, chains) {
+  const { battle, events, tainted, suggest } = context;
+  let remaining = 65536;
+  const eligible = rec => rec && !rec.kn.known && !rec.exact && !rec.pokemon.transformed &&
+    rec.pokemon.species === rec.startSpecies && rec.pokemon.maxhp === rec.pokemon.baseMaxhp;
+  return {
+    prepare(rec, move, ask) {
+      if (!remaining || tainted() || suggest || !eligible(rec)) return;
+      const [, kind, who, name] = String(battle.log.at(-1)).split('|');
+      if (kind !== 'move' || identSide(who) !== rec.side || identName(who) !== rec.name || name !== move.name) return;
+      const space = spaceOf(rec, 'hp'), writes = new Map();
+      for (const [i, max] of space.values.entries()) {
+        if (space.allowed && !space.allowed[i]) continue;
+        const state = ask(max);
+        if (!state) return;
+        writes.set(max, state);
+      }
+      const own = rec.pokemon.maxhp, control = writes.get(own);
+      if (!control) return;
+      const keys = Object.keys(control);
+      const values = [...writes.values()];
+      if (values.some(row => Object.keys(row).length !== keys.length || keys.some(k => !Object.hasOwn(row, k)))) return;
+      const variable = keys.filter(k => values.some(row => row[k] !== control[k]));
+      return { rec, space, writes, own, variable, move: move.name };
+    },
+    finish(prepared, rec, ask) {
+      if (!remaining || tainted() || !eligible(rec)) return;
+      const { rec: user, space: source, writes, move } = prepared;
+      const change = healthChange(context, rec);
+      if (!change) return;
+      const { line, at, before, previous, after, tags } = change;
+      if (after.kind !== '-heal' || tags.from !== `move: ${move}` ||
+          !Object.entries(tags).some(([k, value]) => k !== 'from' && value === user.name)) return;
+      const p = rec.pokemon;
+      const space = spaceOf(rec, 'hp');
+      const path = healthPath(chains, rec, space, previous, at);
+      const alive = new Uint8Array(source.values.length);
+      // Some generations store no stat at all. In that case the
+      // earlier user supplies no restriction on the current heal.
+      const constant = !prepared.variable.length && rec !== user;
+      const alternatives = [...source.values.entries()].filter(([k, from]) =>
+        (!constant || from === prepared.own) && writes.has(from) && (!source.allowed || source.allowed[k]));
+      let control;
+      for (const [j, max] of space.values.entries()) {
+        if (space.allowed && !space.allowed[j]) continue;
+        const displays = displaysFor(rec, max);
+        const ends = displays.get(after.token);
+        if (!ends) continue;
+        const users = user === rec ? alternatives.filter(([, from]) => from === max) : alternatives;
+        if (!users.length) continue;
+        const states = users.map(([, from]) => writes.get(from));
+        for (const hp of path.starts(max, displays, before.token) || []) {
+          if (remaining < states.length) return;
+          remaining -= states.length;
+          const answers = ask(max, hp, states);
+          if (!answers) return;
+          for (const [index, { hp: result }] of answers.entries()) {
+            if (!ends.includes(result)) continue;
+            const [k, from] = users[index];
+            if (max === p.maxhp && hp === p.hp && from === prepared.own) control = result;
+            alive[k] = 1;
+            path.keep(j, hp, result);
+          }
+        }
+      }
+      if (control === undefined) return;
+      return () => {
+        if (tainted() || p.hp !== control || battle.log[at] !== line || battle.log.length <= at) return;
+        const participants = rec === user || constant ? [rec] : [rec, user];
+        const prior = participants.map(mon => [mon, evSummary(mon.kn)]);
+        if (!path.apply()) return;
+        if (rec !== user && !constant && !alive.every(Boolean)) project(user, 'hp', source, alive);
+        events.push({
+          turn: battle.turn, what: `${user.name}'s ${move} healed ${rec.name}`, shown: `${before.token} → ${after.token}`,
+          residual: after.kind, cuts: prior.map(([mon, old]) => cut(mon, old)),
+        });
+      };
+    },
   };
 }
 
@@ -821,7 +908,13 @@ function readTraining(context) {
   const inputs = new Map();
   const spaceOf = (rec, stat) => {
     const key = rec.id + '|' + stat;
-    if (!inputs.has(key)) inputs.set(key, inputSpace(battle, rec, stat));
+    if (!inputs.has(key)) {
+      const space = inputSpace(battle, rec, stat);
+      // A pinned investment may leave several IVs. Start with all
+      // and only the maxima those pairs produce.
+      if (stat === 'hp' && rec.kn.pairs.hp) project(rec, stat, space, new Uint8Array(space.values.length).fill(1));
+      inputs.set(key, space);
+    }
     return inputs.get(key);
   };
   const displays = new Map();
@@ -879,6 +972,7 @@ function readTraining(context) {
     state,
     damage: damageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
+    delayed: delayedReader(context, spaceOf, displaysFor, chains),
     finish() {
       state.ended = true;
       const rules = speed.rules();
