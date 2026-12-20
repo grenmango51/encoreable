@@ -12,9 +12,10 @@ import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { checkedTeam, guessTeam, hpAt, hpGuess, legalSet, trainingFor } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import {
-  STAT_IDS, aliveOf, candidateNatures, closestSpread, defaultSpread, freshKnowledge, fullEvs,
-  intersectKnowledge, orderSpeeds, spreadAt, tighten, valuesOfKnowledge,
+  STAT_IDS, aliveOf, candidateNatures, cloneKnowledge, closestSpread, defaultSpread, freshKnowledge, fullEvs,
+  intersectKnowledge, orderSpeeds, pinKnowledge, spreadAt, tighten, valuesOfKnowledge,
 } from './knowledge.mjs';
+import { applyJoints, indexJoints } from './joints.mjs';
 import { evidencePass } from './evidence.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -218,6 +219,83 @@ function earlierPartners(diff, turns, slots, targets) {
     }
   }
   return [...found];
+}
+
+// Choose whole teams using the same evidence pass as the regular
+// rounds. When pursuing an HP change, paying for the new investment
+// with Speed can move several other actors before the disputed hit.
+async function* fitTogether(trial, targets, slots, options, work, finished) {
+  const { sets, built } = trial;
+  const { observed, channel, formatid } = options;
+  const { cap } = trainingFor(formatid);
+  const keyOf = slot => `${slot.side}:${slot.i}`;
+  const variable = new Map(slots.filter(slot => !slot.pinned).map(slot => [keyOf(slot), slot]));
+  const actors = new Set(targets.filter(x => !x.pinned).map(keyOf));
+  if (actors.size < 2 || finished()) return;
+  const knowledge = new Map(sets.flatMap((team, s) => team.map((set, i) => {
+    const id = `p${s + 1}:${i}`;
+    const kn = freshKnowledge(set, !variable.has(id));
+    kn.nature = set.nature;
+    return [id, kn];
+  })));
+  const pass = await evidencePass({
+    inputLog: built.inputLog, observed, channel, knowledge, cache: new Map(), simCache: new Map(), record: false, joints: true,
+  });
+  work.passes++;
+  for (const r of pass.recs) {
+    const kn = knowledge.get(r.id);
+    if (!kn.known) intersectKnowledge(kn, r.keys, r.flat, r.ties);
+  }
+  const links = indexJoints(pass.joints || []);
+  const orders = pass.orders || [];
+  const settle = map => {
+    const idle = new Map();
+    for (let n = 0; n < 4; n++) {
+      let moved = links.length && applyJoints(map, links, orders, idle);
+      moved = orderSpeeds(map, orders) || moved;
+      for (const kn of map.values()) if (!kn.known) moved = tighten(kn) || moved;
+      if (!moved) break;
+    }
+  };
+  settle(knowledge);
+  // A third Pokémon's Speed can constrain both of the hit's
+  // participants. Follow only orders Showdown actually reported.
+  for (let old; actors.size !== old;) {
+    old = actors.size;
+    for (const { fast, slow } of orders) if (actors.has(fast) || actors.has(slow)) {
+      if (variable.has(fast)) actors.add(fast);
+      if (variable.has(slow)) actors.add(slow);
+    }
+  }
+  // Make the most constrained choice first. After each choice the
+  // remaining spreads must still agree with its damage and order.
+  const count = new Map();
+  for (const id of actors) {
+    const hp = aliveOf(valuesOfKnowledge(knowledge.get(id)).values.hp);
+    if (!hp.length) return;
+    count.set(id, hp.length);
+  }
+  const priority = [...actors].sort((a, b) => count.get(a) - count.get(b));
+  for (const first of priority) {
+    for (const speed of [null, 0, cap >> 1, cap]) {
+      if (finished()) return;
+      const map = cloneKnowledge(knowledge);
+      const edits = [];
+      for (const id of new Set([first, ...priority])) {
+        const slot = variable.get(id);
+        const kn = map.get(id);
+        const prev = fullEvs(sets[slot.s][slot.i].evs);
+        const aim = speed != null && id === first ? { ...prev, spe: speed } : prev;
+        const evs = closestSpread(kn, aim);
+        if (!evs) { edits.length = 0; break; }
+        if (STAT_IDS.some(k => prev[k] !== evs[k])) edits.push({ slot, patch: { evs } });
+        pinKnowledge(kn, evs);
+        kn.known = true;
+        settle(map);
+      }
+      if (edits.length) yield edits;
+    }
+  }
 }
 
 // A one-point disagreement on a later display can need a different
@@ -732,7 +810,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     const tryChange = async (slot, patch, base = best, other = null) => {
       if (done()) return true;
       let sets = replace(base.sets, slot, patch);
-      if (other) sets = replace(sets, other.slot, other.patch);
+      if (other) {
+        for (const edit of Array.isArray(other) ? other : [other]) sets = replace(sets, edit.slot, edit.patch);
+      }
       const trial = await test(sets, base);
       if (trial && better(trial.score, next.score)) next = trial;
       else if (trial && base === best && Number.isFinite(trial.score[2]) &&
@@ -905,7 +985,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
         fitted.add(position);
         const first = [relevant[0], ...relatedHealth(diff, turns, slots)].filter(Boolean);
         const targets = [...earlierPartners(diff, turns, slots, first), ...relevant];
-        const stop = () => done() || work.passes >= 96 * budgetScale;
+        // A later discrepancy gets its own chance after a repair of
+        // earlier lines. Keep the combined work bounded on long logs.
+        const limit = 96 + 48 * Math.min(fitted.size - 1, 4);
+        const stop = () => done() || work.passes >= limit * budgetScale;
+        for await (const [edit, ...others] of fitTogether(best, targets, slots, options, work, stop)) {
+          if (await tryChange(edit.slot, edit.patch, best, others)) break experiments;
+        }
         for await (const [edit, other] of fitSpreads(best, targets, options, work, stop)) {
           if (await tryChange(edit.slot, edit.patch, best, other)) break experiments;
         }

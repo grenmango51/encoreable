@@ -183,7 +183,9 @@ item, guided by Showdown's Speed reads, with another Pokémon's investment
 or an earlier order. Only a fresh simulation can supply a witness.
 In Champions a stalled HP search can vary the natures and investments of
 one or two participants against their earlier hits under trial equipment.
-Earlier move targets can suggest partners to try together.
+Earlier move targets can suggest partners to try together. A wider trial
+uses the simulator's hit links and Speed orders to adjust the investments
+of a group, choosing one spread at a time under the guessed natures.
 It can also ask the VGC inference rounds for
 investments under guessed equipment and, in spectator views, guessed natures.
 Only the proposed spreads and dice go to the validator and replay. No
