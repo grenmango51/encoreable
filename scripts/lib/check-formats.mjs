@@ -1032,6 +1032,27 @@ const zTeams = [['Dragonium Z', ['Draco Meteor', 'Dragon Claw']], ['Normalium Z'
     species: i ? 'Gliscor' : 'Garchomp', ability: i ? 'Hyper Cutter' : 'Rough Skin', item, moves,
     evs: { hp: 252 }, nature: 'Serious', gender: 'F',
   }], sides[i])));
+// Showdown packs an uninvested level-one set without an EV field.
+// Its own witness must still lie inside the evidence.
+{
+  const team = Teams.pack(checkedTeam(nd, [{
+    species: 'Aron', level: 1, ability: 'Sturdy', moves: ['Protect'], item: 'Shell Bell',
+    nature: 'Brave', gender: 'M', evs: fullEvs(),
+  }], 'p2'));
+  assert.equal(Teams.unpack(team)[0].evs, undefined);
+  const battle = new Battle({ formatid: nd, seed: '1,2,3,4',
+    p1: { name: 'A', team: zTeams[0] }, p2: { name: 'B', team } });
+  battle.makeChoices('team 1', 'team 1');
+  battle.makeChoices('move 2', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [1])[1];
+  battle.destroy();
+  const result = await inferSpreads({ formatid: nd, observed, playerNames: ['A', 'B'], channel: 1,
+    sets: [Teams.unpack(zTeams[0]), setsFromLog(observed, 'p2', nd, { standIn: true }).sets],
+    known: [true, false], pin: { id: 'p2:0', evs: fullEvs() }, threads: 1 });
+  assert(result.complete);
+  assert.deepEqual(result.warnings, []);
+  assert(result.pokemon.find(p => p.id === 'p2:0').contains(fullEvs(), 'Brave'));
+}
 // Team preview can conceal a forme, nickname and shininess throughout
 // the replay. Keep the actual imported set and the public evidence apart.
 const concealed = checkedTeam(nd, [...Teams.unpack(zTeams[0]), {

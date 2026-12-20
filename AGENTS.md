@@ -399,7 +399,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   ranges and linked sliders require a common nature under the format's total EV
   limit. A vector counts once across all natures. Ranges can include combinations
   without a whole-battle witness. An EV-only pin starts with compatible IVs and
-  natures. A whole-set pin fixes those and the exact move variants.
+  natures. A whole-set pin fixes those and the exact move variants. When
+  checking the packed witness, an omitted EV field means six zeroes.
   The EV reader uses the shared simulator damage rows for direct nonlethal hits that
   read at most one unresolved stored stat per participant. Pair the rolls for every
   combination with all HP losses the two displays allow. A changed form,
