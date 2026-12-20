@@ -184,7 +184,9 @@ order. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment
 or an earlier order. If the simulator did not offer the observed move,
 the search also tries another item and a shorter legal move list with
-the optional guesses removed. For a field effect the search can revisit
+the optional guesses removed. A guessed move that acts too early can
+give way to a lower-priority alternative from the species' move pool.
+For a field effect the search can revisit
 the item Showdown checked earlier and refit the holder's hit under that item.
 On simultaneous switches it also tries changes to the Pokémon occupying
 those positions when Showdown asked for the choices. When a later replacement identifies a disguised

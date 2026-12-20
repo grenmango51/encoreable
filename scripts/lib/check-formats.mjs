@@ -537,8 +537,32 @@ console.log('PASS: a shorter legal move list restores a refused choice and keeps
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   const fresh = await playInput(built.inputLog);
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+
+  // The log reveals the item but never the choice. With the original
+  // fillers Meowstic always acts before the blow that knocked it out.
+  const hiddenDrafts = [
+    [['Tyranitar', 'Sand Stream', 'Crunch', 'Black Glasses'], ['Raichu', 'Static', 'Protect']],
+    [['Alcremie', 'Sweet Veil', 'Protect'], ['Meowstic', 'Prankster', 'Trick Room', 'Air Balloon']],
+  ];
+  const packed = hiddenDrafts.map((draft, s) => Teams.pack(checkedTeam(formatid, [...draft, ...bench].map(([species, ability, move, item]) =>
+    ({ species, ability, moves: [move], item, nature: 'Brave', evs: { atk: 32, spd: 2 } })), sides[s])));
+  const duel = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: packed[0] }, p2: { name: 'B', team: packed[1] } });
+  duel.makeChoices('team 123456', 'team 123456');
+  duel.makeChoices('move 1 +2, move 1', 'move 1, move 1');
+  const view = extractChannelMessages(duel.log.join('\n'), [1])[1];
+  duel.destroy();
+  assert(view.includes('|faint|p2b: Meowstic'));
+  assert(!view.some(line => line.includes('|Trick Room|')));
+  const hidden = setsFromLog(view, 'p2', formatid, { standIn: true, channel: 1 }).sets;
+  assert.equal(hidden[1].boxes.item, 'read');
+  assert.equal(hidden[1].boxes.shownMoves.length, 0);
+  const { built: solution } = await searchReplay({ formatid, observed: view, channel: 1, sets: [Teams.unpack(packed[0]), hidden],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, known: [true, false], battleDate: '2026-12-19' });
+  assert(solution.report.complete, JSON.stringify(solution.report.diffs));
+  const replay = await playInput(solution.inputLog);
+  assert(!replay.errors.length && verifiedReplay(view, replay.channels[1]).match);
 }
-console.log('PASS: an ally that faints before the move keeps its side as the preferred target.');
+console.log('PASS: a fainted partner keeps its side and a hidden choice can wait behind a knockout.');
 
 // Turn six needs a change to the faster Pokémon's equipment. The
 // public name on its move belongs to a teammate until the disguise ends.

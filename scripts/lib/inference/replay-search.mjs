@@ -9,7 +9,7 @@ import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, hpRank, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { checkedTeam, guessTeam, hpAt, hpGuess, legalSet, trainingFor } from '../replay-teams.mjs';
+import { checkedTeam, guessTeam, hpAt, hpGuess, legalSet, replayMovePool, trainingFor } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, cloneKnowledge, closestSpread, defaultSpread, freshKnowledge, fullEvs,
@@ -121,8 +121,12 @@ function focus(diff, turns, slots) {
 function withBoxes(set, patch) {
   const next = { ...set, ...patch };
   if (set.boxes) {
-    const boxes = patch.moves ? { ...set.boxes, standIns: patch.moves.filter((m, j) =>
-      set.boxes.standIns?.includes(set.moves[j])) } : set.boxes;
+    const boxes = patch.moves ? { ...set.boxes, standIns: patch.moves.filter((m, j) => {
+      // When dropping fillers, an ambiguous but observed move can shift
+      // into a slot that used to hold a filler. Keep its original status.
+      if (patch.moves.length < set.moves.length) return !set.moves.includes(m) || set.boxes.standIns?.includes(m);
+      return set.boxes.standIns?.includes(set.moves[j]);
+    }) } : set.boxes;
     Object.defineProperty(next, 'boxes', { value: boxes });
   }
   return next;
@@ -1076,6 +1080,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       }
       const actors = lines.map(p => switching ? active.get(p[2].slice(0, 3)) :
         slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5)));
+      // A stand-in that acted too soon can hide a choice that never
+      // executed. Rank alternatives by the Dex and let the simulator
+      // decide the order, including any effects that change priority.
+      if (actions && actors[1] && !actors[1].pinned && lines[1][1] === 'move') {
+        const slot = actors[1], set = base.sets[slot.s][slot.i];
+        const { dex } = validator;
+        const shown = dex.moves.get(lines[1][3]);
+        const optional = set.boxes?.standIns;
+        if (shown.exists && optional?.some(m => dex.moves.get(m).id === shown.id)) {
+          const required = set.moves.filter(m => !optional.includes(m));
+          const pool = replayMovePool(dex, formatid, dex.species.get(set.species).id);
+          const later = [...pool].map(m => dex.moves.get(m))
+            .filter(m => m.exists && m.priority < shown.priority && !required.includes(m.name))
+            .sort((a, b) => a.priority - b.priority);
+          for (const move of later) {
+            if (await tryChange(slot, { moves: [...required, move.name] }, base)) return true;
+          }
+        }
+      }
       // A forced choice can change which action appears first. Replace
       // the assumed item and try the moves the log actually showed,
       // without optional fillers. Recheck both actors' earlier order.
