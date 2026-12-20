@@ -4734,7 +4734,8 @@ async function inferOnce({
    * @param proven the guesses the evidence chose, with the exact turns and the
    *               dice it proved for them, or null
    * @returns `{ picks, pins, held, level }` - guesses that reproduce the
-   *          failing line, the dice that rebuilt it, the spreads of the
+   *          failing line (or settle its order for another HP guess),
+   *          the dice that rebuilt it, the spreads of the
    *          Pokemon whose guess it moved and the dice budget the rebuild
    *          needed - or null, when the turn is the dice search's or nothing
    *          gets past the line.
@@ -5504,6 +5505,23 @@ async function inferOnce({
             const got = await probe(changes);
             if (got?.b) judge(changes, got);
             if (got?.b && !found && !ahead && sideOf(got) === 'early') await escort(changes, got);
+            // Correcting the order of two HP changes can leave the right
+            // recipient but the wrong amount at the very same line. Let
+            // the next round try that order once before walking more
+            // speeds. Carry only the dice before the disputed turn.
+            if (openSheet && !oneSide && got?.b && !found && !ahead && baseGap === null
+                && baseReach[0] === t && baseReach[1] === diff.index && gapAtLine(got.b) !== null) {
+              const key = `order:${fixSig(changes)}`;
+              if (!used.has(key)) {
+                used.set(key, 1);
+                usedFixes.set(mark, used);
+                count('fallback orders retried with a new HP guess');
+                return {
+                  picks: got.chosen, pins: prefixPins(got.b.pins, t - 1), level: 0, built: got.b,
+                  held: new Map(changes.map(d => [d.id, new Map([['spe', d.value]])])),
+                };
+              }
+            }
           }
           const seenSpeeds = new Set();
           for (const { va, vb, speed } of ties) {
@@ -5604,7 +5622,17 @@ async function inferOnce({
     const halving = async ({ d, i: i0, j: j0, sLo: s0, sHi: s1, refGap }) => {
       let [i, j, sLo, sHi] = [i0, j0, s0, s1];
       while (j - i > 1 && !found && !ahead && affordable()) {
-        const m = (i + j) >> 1;
+        // Interpolate between two simulator readings bracketing the
+        // requested HP. This only ranks the next survivor to try.
+        let m = (i + j) >> 1;
+        const left = d.gaps.get(d.alive[i]);
+        const right = d.gaps.get(d.alive[j]);
+        if (openSheet && left * right < 0) {
+          const aim = d.alive[i] + (d.alive[j] - d.alive[i]) * left / (left - right);
+          for (let k = i + 1; k < j; k++) {
+            if (Math.abs(d.alive[k] - aim) < Math.abs(d.alive[m] - aim)) m = k;
+          }
+        }
         const side = await tryValue(d, d.alive[m], { escorted: false });
         if (!side) break;
         if (refGap !== null && (side === 'low' || side === 'high')) {
@@ -5613,7 +5641,10 @@ async function inferOnce({
         }
         if (side === sLo) i = m;
         else if (side === sHi) j = m;
-        else if ((sLo === 'early' || sHi === 'early') && (side === 'low' || side === 'high')) {
+        else if (openSheet && baseGap === null && (side === 'low' || side === 'high') && (sLo === 'same' || sHi === 'same')) {
+          if (sLo === 'same') { i = m; sLo = side; }
+          else { j = m; sHi = side; }
+        } else if ((sLo === 'early' || sHi === 'early') && (side === 'low' || side === 'high')) {
           if (sLo === 'early' && sHi !== side) { i = m; sLo = side; }
           else if (sHi === 'early' && sLo !== side) { j = m; sHi = side; }
           else break;
@@ -5669,7 +5700,11 @@ async function inferOnce({
           if (!sLo || !sHi || sLo === sHi) continue;
           const refGap = ia === kNow || ib === kNow ? baseGap : null;
           const seg = { d, i: ia, j: ib, sLo, sHi, refGap, prio: segPriority(sLo, sHi) };
-          if (seg.prio === 0 || (order && d.stat === 'spe')) await halving(seg);
+          // A probe that turned an unrelated line into the wanted HP
+          // change gives us a direction even with no gap at the base.
+          const reachedHp = openSheet && baseGap === null && (sLo === 'same' || sHi === 'same')
+            && (sLo === 'low' || sLo === 'high' || sHi === 'low' || sHi === 'high');
+          if (seg.prio === 0 || reachedHp || (order && d.stat === 'spe')) await halving(seg);
           else halve.push(seg);
         }
         if (order && d.stat === 'spe') {
