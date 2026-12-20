@@ -192,7 +192,8 @@ asking for new spreads under the proposed equipment.
 A Speed edit can also require a second change to preserve a previous
 order. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment
-or an earlier order. If the simulator did not offer the observed move,
+or an earlier order. When resuming a trial after team selection, a refused choice
+points back to the original preview slot. If the simulator did not offer the observed move,
 the search also tries another item and a shorter legal move list with
 the optional guesses removed. A guessed move that acts too early can
 give way to a lower-priority alternative from the species' move pool.

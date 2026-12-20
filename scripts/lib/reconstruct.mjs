@@ -2745,6 +2745,13 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     install(stream.battle);
     battle = stream.battle;
   }
+  // After team selection Showdown serializes only the
+  // selected Pokémon. A restored side's team can be shorter than the
+  // preview, with different indices. Map the restored actors back
+  // to their preview slots before the next switch can reorder them.
+  const roster = from?.roster && new Map(battle.sides.flatMap((side, s) =>
+    side.pokemon.map((p, i) => [p, from.roster[s][i]])));
+  const slotOf = (side, p) => roster ? roster.get(p) : side.team.indexOf(p.set);
   // The ordinary turn probes only need a local trace. A trial that
   // continues past the turn also needs the entire input, including
   // the current pins and every earlier choice as originally written.
@@ -2978,6 +2985,9 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (snaps && (!from || k > from.turn) && k === snapshotAt && k >= 1) {
       const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides });
       if (snap) {
+        if (roster || expandedFormat(battle.format.id) && battle.sides.some(side => side.pokemon.length !== side.team.length)) {
+          snap.roster = battle.sides.map(side => side.pokemon.map(p => slotOf(side, p)));
+        }
         keepSnapshot(snaps, k, snap);
         if (trialPrefixes && !from && k >= 2 && trace.length === snap.draws) {
           trialPrefixes.set(snap, {
@@ -3110,7 +3120,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
           state.refused = waiting.flatMap(side => {
             if (!side.choice.error || side.requestState !== 'move') return [];
             const actor = side.active[side.choice.actions.length];
-            const index = actor && side.team.indexOf(actor.set);
+            const index = actor && slotOf(side, actor);
             return index >= 0 && actor ? [`${side.id}:${index}`] : [];
           });
         }

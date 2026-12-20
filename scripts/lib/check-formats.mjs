@@ -739,6 +739,47 @@ console.log('PASS: the order before a replacement guides edits to the disguised 
 }
 console.log('PASS: Reg M-D hidden spectator preview has legal teams and preserves the priority pools.');
 
+// Restoring the turn after a lead was selected from late in the preview
+// must send the search back to that lead if Showdown refuses its move.
+{
+  const formatid = bss.formatid;
+  const roster = [
+    { species: 'Hippowdon', ability: 'Sand Stream', moves: ['Yawn'] },
+    { species: 'Sableye', ability: 'Prankster', moves: ['Light Screen', 'Reflect'] },
+    { species: 'Glimmora', ability: 'Toxic Debris', moves: ['Power Gem'] },
+    { species: 'Milotic', ability: 'Competitive', moves: ['Haze', 'Recover', 'Ice Beam'] },
+    { species: 'Venusaur', ability: 'Chlorophyll', moves: ['Scary Face'] },
+    { species: 'Banette', ability: 'Insomnia', moves: ['Shadow Sneak'] },
+  ].map(set => ({ ...set, gender: 'M', nature: 'Serious', evs: { hp: 32, spe: 32, def: 2 } }));
+  const team = Teams.pack(checkedTeam(formatid, roster, 'p1'));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team }, p2: { name: 'B', team } });
+  game.makeChoices('team 463', 'team 263');
+  game.makeChoices('move 1', 'move 1');
+  game.makeChoices('move 2', 'move 2');
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  assert.equal(game.turn, 3);
+  game.destroy();
+  const mistaken = Teams.unpack(team);
+  mistaken[3].item = 'Choice Specs';
+  const options = {
+    formatid, channel: 0, playerNames: ['A', 'B'], observed,
+    packedTeams: [Teams.pack(checkedTeam(formatid, mistaken, 'p1')), team],
+    stopAtMismatch: true, threads: 1, guessed: sides, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, maxProbes: 32,
+  };
+  const saved = process.env.ENCOREABLE_VERIFY_PROBES;
+  try {
+    clearCensus();
+    process.env.ENCOREABLE_VERIFY_PROBES = '1';
+    const trial = await reconstruct({ ...options, snapshotHint: 2 });
+    assert.deepEqual(trial.report.diffs[0].refused, ['p1:3']);
+    assert(takeCensus().counts['trial continuations verified']);
+  } finally {
+    if (saved === undefined) delete process.env.ENCOREABLE_VERIFY_PROBES;
+    else process.env.ENCOREABLE_VERIFY_PROBES = saved;
+  }
+}
+console.log('PASS: a refused move still points to the original preview slot after restoring a selected team.');
+
 // Planted battles with a wrong first guess. Two identical
 // partials must never supply a complete witness. Compare the cached
 // answer with actually replaying all of its choices in the simulator.
