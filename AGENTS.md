@@ -332,7 +332,9 @@ For fleet verification pass `--verify trace,rows,targets` through the
 score script. The worker takes the verification settings of each job.
 Spectator rebuilds and short trials of additional formats reuse identical
 plays from a turn's snapshot. A short trial can also reuse an identical failed
-play from turn zero. `ENCOREABLE_VERIFY_PROBES=1` reruns both. `npm run score -- --tier full
+play from turn zero and take a snapshot of its own team at the previous
+trial's divergent turn. `ENCOREABLE_VERIFY_PROBES=1` reruns each shortcut.
+`npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.
 
 If the default open-sheet search's final rebuild stops on a turn that read the hidden party,

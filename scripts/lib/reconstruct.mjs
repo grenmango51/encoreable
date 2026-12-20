@@ -2620,7 +2620,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -2873,7 +2873,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   let logAt = from ? from.logAt : 0;
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
-    if (snaps && (!from || k > from.turn) && k === stopAt && k >= 1) {
+    if (snaps && (!from || k > from.turn) && k === snapshotAt && k >= 1) {
       const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides });
       if (snap) keepSnapshot(snaps, k, snap);
     }
@@ -4495,6 +4495,7 @@ async function reconstructOnce({
   forced = null,
   throughTurn = null,
   stopAtMismatch = false,
+  snapshotHint = null,
   channel = -1,
   seed = null,
   seedPlan = null,
@@ -4622,7 +4623,14 @@ async function reconstructOnce({
       count('identical failed trials reused');
       return previous;
     }
-    const fresh = await playThrough({ ...common, why, subs });
+    const anticipate = failed && why === 'the first' && snapshotHint >= 1;
+    const fresh = await playThrough({ ...common, why, subs, ...(anticipate && { snapshotAt: snapshotHint }) });
+    if (anticipate && common.snaps.has(snapshotHint)) {
+      // Keep exactly the state the first probe would have saved, never
+      // a guess about a different team's battle or an unrelated turn.
+      if (fresh.badTurn !== snapshotHint) common.snaps.delete(snapshotHint);
+      else count('first trial probe snapshots');
+    }
     if (previous) {
       if (turnPlaySignature(previous) !== turnPlaySignature(fresh)) {
         throw new ProbeVerificationError(`VERIFY_PROBES changed failed trial ${why}`);
@@ -5511,7 +5519,17 @@ export async function reconstruct(options) {
   const from = eventsNow();
   try {
     count('rebuilds');
-    return await reconstructAll(options);
+    const result = await reconstructAll(options);
+    if (options.snapshotHint >= 1 && options.stopAtMismatch && expandedFormat(options.formatid) &&
+      globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES && Date.now() < (options.deadline ?? Infinity)) {
+      const expected = await reconstructAll({ ...options, snapshotHint: null });
+      const signature = r => turnPlaySignature({ ...r, log: maskTimestamps(r.log) });
+      if (signature(result) !== signature(expected)) {
+        throw new ProbeVerificationError(`VERIFY_PROBES changed trial with turn ${options.snapshotHint} snapshot`);
+      }
+      count('trial probe snapshots verified');
+    }
+    return result;
   } finally {
     count('rebuilds events', eventsNow() - from);
   }

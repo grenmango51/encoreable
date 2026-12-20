@@ -426,7 +426,10 @@ console.log('PASS: Reg M-D hidden spectator preview has legal teams and preserve
     clearCensus();
     process.env.ENCOREABLE_VERIFY_PROBES = '1';
     const fresh = await searchReplay(trial);
-    assert(takeCensus().counts['identical failed trials verified']);
+    const { counts } = takeCensus();
+    assert(counts['identical failed trials verified']);
+    assert(counts['first trial probe snapshots']);
+    assert(counts['trial probe snapshots verified']);
     clearCensus();
     delete process.env.ENCOREABLE_VERIFY_PROBES;
     const cached = await searchReplay(trial);

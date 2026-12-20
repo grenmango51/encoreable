@@ -646,6 +646,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
         maxVariants: 4, stopAtMismatch: true, fixedReadings: true,
       }),
       pins: base?.built.pins,
+      // When one slot changes, the first disagreement often stays on
+      // this turn. Save the new team's state there on its way through.
+      snapshotHint: base?.built.report.diffs?.[0]?.turn,
     });
     work.rebuilds++;
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
