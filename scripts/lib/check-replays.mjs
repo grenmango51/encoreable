@@ -8,6 +8,7 @@
  *   --dir <daily-corpus> --until 2026-12-19 --stage <dir> --views 0,1,2
  * --kind planted or fuzz uses --count independent seeds per format and fold
  * (no --dir needed), up to 12 decisions, or 60 for every fifth seed.
+ * --audit 2 also tests two legal changes per hidden field in planted games.
  * Run units with audit.sh, then --report <background-run-dir>.
  * One --case from the units file also runs alone, with an optional --trace.
  */
@@ -17,7 +18,7 @@ import { parseArgs } from 'node:util';
 import { REPLAY_FORMATS, expandedFormat, replayFormat } from './formats.mjs';
 import { corpusRows, gzipRows, hash, readRows, regressionRows, saveOnce, splitPanel } from './replay-corpus.mjs';
 
-const opts = Object.fromEntries('dir regressions format kind fold count views until stage case report timeout only first'.split(' ').map(k => [k, { type: 'string' }]));
+const opts = Object.fromEntries('dir regressions format kind fold count views until stage case report timeout only first audit'.split(' ').map(k => [k, { type: 'string' }]));
 const { values: flags } = parseArgs({ options: {
   ...opts, units: { type: 'boolean' }, trace: { type: 'boolean' }, failures: { type: 'boolean' },
 } });
@@ -78,6 +79,8 @@ function units() {
   if (!['regression', 'public', 'mimic', 'planted', 'fuzz'].includes(kind) || !formats.every(replayFormat) ||
     ![timeout, count].every(n => Number.isSafeInteger(n) && n > 0) || new Set(views).size !== views.length ||
     !views.every(n => n === 0 || knownTruth && [1, 2].includes(n))) throw new Error('invalid replay selection');
+  const audit = Number(flags.audit || 0);
+  if (!Number.isSafeInteger(audit) || audit < 0 || (audit && !knownTruth)) throw new Error('invalid alternative audit');
   const only = flags.only && new Set(flags.only.split(','));
   for (const format of formats) {
     if (!synthetic && expandedFormat(format) && !flags.regressions) throw new Error('supply the verified --regressions root');
@@ -87,7 +90,7 @@ function units() {
     const selected = select(format, kind).filter(r => !only || only.has(r.id)).slice(0, synthetic ? undefined : count);
     if (flags.stage && !synthetic && kind !== 'regression') compact(selected, flags.stage);
     for (const { content, ...entry } of selected) for (const channel of views) {
-      const spec = { ...entry, kind, format, channel };
+      const spec = { ...entry, kind, format, channel, audit };
       console.log(`timeout -k 15 ${timeout} node scripts/lib/check-replays.mjs --case ${encode(spec)}`);
     }
   }
@@ -125,11 +128,17 @@ function report(dir) {
     const total = field => played.reduce((sum, r) => sum + (r.stats?.[field] ?? r[field] ?? 0), 0);
     const n = played.length, seen = total('seen');
     const mean = (field, d = seen) => d ? +(total(field) / d).toFixed(4) : null;
+    const alternative = played.flatMap(r => Object.values(r.alternatives?.byField || {}));
+    const alt = field => alternative.reduce((sum, r) => sum + r[field], 0);
     console.log(JSON.stringify({
       commit: spec.commit, key, intake: cases.length, n, complete, pass,
       result: countBy(cases, 'result'), excluded: countBy(cases.filter(r => r.excluded), 'excluded'),
       outside: played.filter(r => r.outside?.length).length, removedOutside: played.filter(r => r.removedOutside?.length).length,
       previousLosses: cases.filter(r => r.baseline && r.result !== 'PASS').length,
+      linesMatched: played.filter(r => r.match).length, reducedVgc: played.filter(r => r.reduced).length,
+      naturalEnd: played.filter(r => r.ended).length, eligibleAlternatives: played.filter(r => r.alternatives).length,
+      tried: alt('tested'), rejected: alt('rejected'), same: alt('same'), unresolved: alt('unresolved'),
+      falseExclusions: played.reduce((n, r) => n + (r.alternatives?.bad?.length || 0), 0),
       wilson95: interval(pass, n), seen, narrowed: mean('narrower'), spreadBits: mean('bits'),
       exact: mean('exact', 6 * seen), bounded: mean('bounded', 6 * seen), natureFixed: mean('natureFixed'),
       itemFixed: mean('itemFixed'), abilityFixed: mean('abilityFixed'), moves: mean('movesRead'),

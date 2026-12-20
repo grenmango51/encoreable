@@ -200,6 +200,10 @@ the rest up to 12. The grade distinguishes a capped log from a natural finish. T
 player views separate, against fresh commands and the format validator in
 `scripts/lib/replay-grade.mjs`. Unavailable, custom-rule and no-turn inputs are
 counted separately. An unfinished run, removal, broken proof or partial fails.
+The VGC reference records oversized internal priority pools and separately
+tests reducing them to a legal team retaining observed and queued moves.
+`--audit <n>` tries n alternative legal sets per field and view on planted
+battles. A fresh match can disprove an exclusion. A miss remains unresolved.
 
 In closed-sheet player views, after a rebuild (an incomplete one up to the lines it shares with
 the replay), each unshown item and ability that bears on the replay is played in the rebuild in

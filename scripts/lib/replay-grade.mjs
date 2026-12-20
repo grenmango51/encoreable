@@ -15,7 +15,7 @@ import { inferSpreads } from './inference/infer.mjs';
 import { fullEvs, containsSpread, STAT_IDS } from './inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
 import { closedUsageFor, outsideUsageFields } from './inference/usage.mjs';
-import { trainingFor } from './replay-teams.mjs';
+import { trainingFor, replayMovePool } from './replay-teams.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Dex, Teams, TeamValidator, toID } = require('pokemon-showdown');
@@ -24,7 +24,8 @@ const simulator = require('../../package.json').dependencies['pokemon-showdown']
 const fingerprint = lines => hash(battleLines(lines).join('\n'));
 const ids = ['p1', 'p2'];
 
-export async function playInput(inputLog) {
+export async function playInput(inputLog, watch = false) {
+  const selected = new Map();
   const stream = new BattleStream({ keepAlive: true });
   const errors = [];
   const drain = (async () => {
@@ -33,10 +34,27 @@ export async function playInput(inputLog) {
     }
   })();
   try {
-    for (const line of inputLog) if (line.startsWith('>')) await stream.write(line.trimEnd());
+    for (const line of inputLog) {
+      if (!line.startsWith('>')) continue;
+      await stream.write(line.trimEnd());
+      if (!watch || !line.startsWith('>player ')) continue;
+      const side = stream.battle[line.split(' ')[1]];
+      const choose = side.choose;
+      side.choose = function (text) {
+        const accepted = choose.call(this, text);
+        if (accepted) for (const action of this.choice.actions) {
+          if (action.choice !== 'move') continue;
+          const slot = this.team.indexOf(action.pokemon.set);
+          const key = `${this.id}:${slot}`;
+          if (!selected.has(key)) selected.set(key, new Set());
+          selected.get(key).add(toID(action.originalChoice?.split(' ')[1] || action.moveid));
+        }
+        return accepted;
+      };
+    }
     const raw = stream.battle.log.join('\n');
     const channels = extractChannelMessages(raw, [-1, 0, 1, 2]);
-    return { channels, players: playerOptionsFromInputLog(inputLog), errors, formatid: stream.battle.format.id };
+    return { channels, selected, players: playerOptionsFromInputLog(inputLog), errors, formatid: stream.battle.format.id };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -46,6 +64,46 @@ function problems({ players, formatid, errors }) {
     if (!players[i]?.team) return [id + ' missing team'];
     return validator.validateTeam(Teams.unpack(players[i].team)) || [];
   }));
+}
+
+function shownMoves(set) {
+  const box = set.boxes || {};
+  const assumed = [...box.assumedMoves || [], ...box.standIns || []].map(toID);
+  return box.shownMoves || set.moves.filter(m => !assumed.includes(toID(m)));
+}
+
+function withPlayers(log, players) {
+  return log.map(line => {
+    const m = /^>player (p[12]) /.exec(line);
+    if (!m) return line;
+    const player = players[Number(m[1].slice(1)) - 1];
+    return player ? `>player ${m[1]} ${JSON.stringify(player)}` : line;
+  });
+}
+
+// The existing VGC grade gives a hidden set extra unchosen moves so
+// priority alternatives survive. Keep its raw score. Separately test a
+// legal witness with just the shown and actually submitted moves plus
+// enough of the other candidates to fill the set. Never transfer this
+// successful simulation back to the inference or change its answers.
+async function reduceControl(inputs, original, inputLog) {
+  const { formatid, known, sets, observed, channel } = inputs;
+  const { dex, ruleTable } = TeamValidator.get(formatid);
+  const players = original.players.map((player, s) => {
+    if (known[s]) return player;
+    const team = Teams.unpack(player.team);
+    for (const [i, set] of team.entries()) {
+      if (set.moves.length <= ruleTable.maxMoveCount) continue;
+      const keep = new Set(shownMoves(sets[s][i]).map(m => dex.moves.get(m).id));
+      for (const move of original.selected.get(`p${s + 1}:${i}`) || []) keep.add(move);
+      const required = m => keep.has(dex.moves.get(m).id);
+      let spare = ruleTable.maxMoveCount - set.moves.filter(required).length;
+      set.moves = set.moves.filter(m => required(m) || spare-- > 0);
+    }
+    return { ...player, team: Teams.pack(team) };
+  });
+  const result = await playInput(withPlayers(inputLog, players));
+  if (!problems(result).length && verifiedReplay(observed, result.channels[channel]).match) return result;
 }
 
 export function sourceGame(spec) {
@@ -83,7 +141,7 @@ export async function fixture(spec) {
   const lines = played.channels[spec.channel];
   return {
     source: { ...source, sheets: [null, null], lines, players: played.players.map(p => p.name) },
-    played, ended: game.ended, cap: recipe.cap, followed: game.followed, slots: game.slots, battle: fingerprint(played.channels[-1]),
+    played, inputLog: game.inputLog, ended: game.ended, cap: recipe.cap, followed: game.followed, slots: game.slots, battle: fingerprint(played.channels[-1]),
   };
 }
 
@@ -171,7 +229,7 @@ function gradeEvidence(inf, inputs, truth, witness) {
       if (abilities) stats.abilities++;
       stats.itemFixed += Number(items === 1);
       stats.abilityFixed += Number(abilities === 1);
-      stats.movesRead += initial.moves.filter(m => !initial.boxes?.assumedMoves?.includes(m)).length;
+      stats.movesRead += shownMoves(initial).length;
     }
   }
   if (hidden.length !== stats.slots || missing.length) throw new Error('ungraded hidden slots ' + missing.join(','));
@@ -190,13 +248,115 @@ function gradeEvidence(inf, inputs, truth, witness) {
   };
 }
 
+// An exclusion is disproved as soon as one legal assignment with the
+// planted commands produces the same channel in a new simulator. Failure
+// to replay these particular commands says nothing about other choices.
+async function alternatives(inf, inputs, truth, played, inputLog, limit, seed) {
+  const { known, sets, observed, channel, formatid, battleDate, usageFormat } = inputs;
+  const snapshot = channel && closedUsageFor(formatid, battleDate, usageFormat);
+  const validator = TeamValidator.get(formatid);
+  const { dex } = validator, training = trainingFor(formatid);
+  const trials = new Map(), bad = [];
+  const original = played.players.map(p => Teams.unpack(p.team));
+  const links = inf.joints?.length && indexJoints(inf.joints);
+  const order = k => parseInt(hash(seed + ':' + k).slice(0, 8), 16);
+  for (const p of inf.pokemon.filter(p => p.seen && !p.known)) {
+    const s = ids.indexOf(p.side), i = Number(p.id.split(':')[1]);
+    const initial = sets[s][i];
+    const real = truth[s][i];
+    const slot = original[s].findIndex(x => x.species === real.species);
+    if (known[s] || slot < 0 || initial.boxes?.species === 'assumed') continue;
+    const eq = inf.equipment?.get(p.id);
+    const read = inf.sets?.[s]?.[i] || initial;
+    const add = (field, patch) => {
+      const trial = { ...original[s][slot], ...patch };
+      if (snapshot && outsideUsageFields(snapshot, dex, initial, trial).length) return;
+      if (!trials.has(field)) trials.set(field, []);
+      trials.get(field).push({ trial, p, initial, read, s, i, slot, eq, order: order(p.id + JSON.stringify(patch)) });
+    };
+    for (const n of dex.natures.all()) if (n.name !== real.nature) add('nature', { nature: n.name });
+    const spread = fullEvs(real.evs);
+    for (const stat of STAT_IDS) {
+      const range = p.stats[stat];
+      const values = new Set([0, training.cap, spread[stat] - 1, spread[stat] + 1, range?.min - 1, range?.max + 1]);
+      for (const v of values) {
+        if (!(v >= 0 && v <= training.cap) || v === spread[stat]) continue;
+        const evs = { ...spread, [stat]: v };
+        let spare = training.budget - Object.values(evs).reduce((a, b) => a + b);
+        for (const other of STAT_IDS) {
+          if (other === stat || spare >= 0) continue;
+          const n = Math.min(evs[other], -spare);
+          evs[other] -= n;
+          spare += n;
+        }
+        add('spread', { evs });
+      }
+      if (training.evs) for (const iv of [0, training.ivCap]) {
+        if (iv !== (real.ivs?.[stat] ?? training.ivCap)) add('IV', { ivs: { ...TeamValidator.fillStats(real.ivs || {}, 31), [stat]: iv } });
+      }
+    }
+    for (const ability of Object.values(dex.species.get(real.species).abilities)) {
+      if (toID(ability) !== toID(real.ability)) add('ability', { ability });
+    }
+    if (training.tera) for (const t of dex.types.all()) if (t.exists && t.name !== real.teraType) add('Tera', { teraType: t.name });
+    const itemPool = dex.items.all().filter(item => item.exists && item.gen <= dex.gen &&
+      toID(item.id) !== toID(real.item) && !validator.checkItem({ ...real, item: item.name }, item, {}));
+    for (const item of itemPool) add('item', { item: item.name });
+    if (real.item) add('item', { item: '' });
+    const pool = [...replayMovePool(dex, formatid, dex.species.get(real.species).id)];
+    const moves = new Set([...real.moves, ...shownMoves(initial)].map(m => dex.moves.get(m).id));
+    const offset = order(p.id) % (pool.length || 1);
+    const candidates = pool.slice(offset).concat(pool.slice(0, offset)).filter(m => !moves.has(m)).slice(0, 12);
+    for (const [j, move] of real.moves.entries()) {
+      if (shownMoves(initial).some(m => dex.moves.get(m).id === dex.moves.get(move).id)) continue;
+      for (const m of candidates) add('move', { moves: real.moves.with(j, dex.moves.get(m).name) });
+    }
+  }
+  const byField = {};
+  for (const [field, list] of trials) {
+    const counts = byField[field] = { tested: 0, same: 0, rejected: 0, unresolved: 0 };
+    // Visit omitted values first, then an independent control if they
+    // run out. No simulator verdict can be inferred from being in either list.
+    for (const x of list) {
+      const { p, trial, initial, read, eq } = x;
+      const check = checkSet({ observed, dex, p, initial, read, real: trial, eq });
+      x.rejected = !!(check.removed.length || check.misread.length);
+    }
+    for (const x of list.sort((a, b) => Number(b.rejected) - Number(a.rejected) || a.order - b.order)) {
+      if (counts.tested >= limit) break;
+      const { p, s, i, slot, trial, initial, read, eq } = x;
+      const team = Teams.unpack(Teams.pack(original[s].with(slot, trial)));
+      if (validator.validateTeam(team)?.length) continue;
+      const real = team[slot];
+      if (snapshot && outsideUsageFields(snapshot, dex, initial, real).length) continue;
+      const player = { ...played.players[s], team: Teams.pack(team) };
+      if (player.team === played.players[s].team) continue;
+      const check = checkSet({ observed, dex, p, initial, read, real, eq });
+      if (links && !linksAllow(links, new Map(truth.flatMap((side, t) =>
+        side.map((set, j) => [`p${t + 1}:${j}`, fullEvs(s === t && i === j ? real.evs : set.evs)]))))) check.removed.push('link');
+      const reasons = [...check.removed, ...check.misread];
+      counts.tested++;
+      if (reasons.length) counts.rejected++;
+      const alt = await playInput(withPlayers(inputLog, played.players.with(s, player)));
+      if (alt.errors.length || !verifiedReplay(observed, alt.channels[channel]).match) {
+        counts.unresolved++;
+        continue;
+      }
+      counts.same++;
+      if (reasons.length) bad.push({ slot: p.id, field, real, reasons });
+    }
+  }
+  return { byField, bad };
+}
+
+
 export async function gradeReplay(spec, trace = false) {
   const start = Date.now();
   const { file, index, ...fields } = spec;
   const row = { ...fields, simulator, complete: false };
   if (spec.excluded) return { ...row, result: 'EXCLUDED' };
   try {
-    const { source, played, ended, cap, battle, followed, slots } = await fixture(spec);
+    const { source, played, inputLog, ended, cap, battle, followed, slots } = await fixture(spec);
     const inputs = enter(source, played, spec.channel);
     const { observed } = inputs;
     row.turns = Number(observed.findLast(l => l.startsWith('|turn|'))?.slice(6) || 0);
@@ -214,8 +374,19 @@ export async function gradeReplay(spec, trace = false) {
     row.stop = inf.stop;
     row.broken = inf.warnings?.length || 0;
     if (row.broken) row.warnings = inf.warnings.slice(0, 3);
-    const fresh = inf.built?.inputLog?.length ? await playInput(inf.built.inputLog) : null;
-    const legal = fresh ? problems(fresh) : ['no input log'];
+    const control = !expandedFormat(inputs.formatid);
+    let fresh = inf.built?.inputLog?.length ? await playInput(inf.built.inputLog, control) : null;
+    let legal = fresh ? problems(fresh) : ['no input log'];
+    if (control && fresh && inf.complete && legal.length) {
+      row.rawMatch = verifiedReplay(observed, fresh.channels[spec.channel]).match;
+      row.rawProblems = legal.slice(0, 3);
+      const reduced = await reduceControl(inputs, fresh, inf.built.inputLog);
+      if (reduced) {
+        row.reduced = true;
+        fresh = reduced;
+        legal = [];
+      }
+    }
     const check = fresh ? verifiedReplay(observed, fresh.channels[spec.channel]) : { match: false, opening: 0 };
     row.legal = !legal.length;
     if (!row.legal) row.problems = legal.slice(0, 4);
@@ -229,7 +400,10 @@ export async function gradeReplay(spec, trace = false) {
     const truth = played?.players.map((p, s) => Teams.unpack(alignedTeam(source, p.team, s)));
     const witness = row.complete ? fresh.players.map(p => Teams.unpack(p.team)) : null;
     Object.assign(row, gradeEvidence(inf, inputs, truth, witness));
-    row.result = row.misread.length || row.removed.length || row.invalid.length ? 'REMOVED' :
+    if (truth && spec.audit && !row.outside.length) {
+      row.alternatives = await alternatives(inf, inputs, truth, played, inputLog, spec.audit, spec.id);
+    }
+    row.result = row.alternatives?.bad.length || row.misread.length || row.removed.length || row.invalid.length ? 'REMOVED' :
       row.broken ? 'BROKEN' : row.complete ? 'PASS' : 'INCOMPLETE';
   } catch (e) {
     row.result = 'CRASH';
