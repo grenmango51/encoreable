@@ -7311,7 +7311,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   }
 
   function damageEventShared(hit, ctx, T, M, h, x, granted, alt = null) {
-    return memo(`dmgev|${hit.ord}|${M}|${h}|${x}|${granted}${alt === null ? '' : `|a${alt}`}`, () => guarded(() => {
+    const run = () => guarded(() => {
       const undo = patchAll([{ pokemon: T.pokemon, maxhp: M, hp: h }]);
       const from = battle.log.length;
       try {
@@ -7322,7 +7322,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       } finally {
         undo();
       }
-    }));
+    });
+    // On a cache hit there is no event to dispatch. Install a hidden
+    // assignment only around a fresh simulator question.
+    return memo(`dmgev|${hit.ord}|${M}|${h}|${x}|${granted}${alt === null ? '' : `|a${alt}`}`,
+      alt === null ? run : () => withHidden(hit.alts[alt], run));
   }
 
   /**
@@ -7665,6 +7669,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let decFirstRs = new Uint8Array(decCap);
       let natureOutcomesDecoded = 0;
       let natureHpEntries = 0;
+      // Same target and defence classes, same current HP: these rows
+      // differ only when they ask Damage about a particular maximum.
+      const byClass = new Map();
       for (const [g, [hp, d, h]] of groups) {
         const hitCached = prior?.get(g);
         if (hitCached) {
@@ -7676,6 +7683,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const M = maxHp(T, hp);
         const tIdx = tIdxOf(hp, h);
         const dIdx = dIdxOf[d];
+        const key = tIdx >= 0 && dIdx >= 0 ? (tIdx * nDC + dIdx) * HP_BITS + h : null;
+        const same = byClass.get(key);
+        if (same && !VERIFY_ROWS) {
+          table.set(g, same.pairs);
+          rolls.set(g, same.rs);
+          lethal.set(g, same.fatal);
+          if (same.support) support.set(g, same.support);
+          if (hit.natureUnion) natureHpEntries += same.pairs.length;
+          natureOutcomesDecoded += same.decoded;
+          count('damage class tables shared across max HP');
+          continue;
+        }
+        const decodedBefore = natureOutcomesDecoded;
+        let ranEvent = false;
         let n = 0;
         let anyFatal = false;
         if (tIdx >= 0 && dIdx >= 0) {
@@ -7687,6 +7708,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             let x = clamp(value);
             let left = h;
             o = null;
+            if (typeof x === 'number' && (modified || x >= h)) ranEvent = true;
             if (typeof x === 'number' && x > 0) {
               if (modified || x >= h) {
                 const ev = damageEvent(hit, ctx, T, M, h, x);
@@ -7808,6 +7830,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         }
         const entry = { pairs: pairs.slice(0, n), rs: rs.slice(0, n), fatal: anyFatal ? fatal.slice(0, n) : zeroBytes(n) };
+        if (same && VERIFY_ROWS && (ranEvent || same.pairs.length !== n ||
+            !['pairs', 'rs', 'fatal'].every(k => sameGrid(same[k], entry[k])) ||
+            same.support?.length !== support?.get(g)?.length ||
+            same.support?.some(([left, stats], i) => left !== support.get(g)[i][0] || stats !== support.get(g)[i][1]))) {
+          throw new Error('VERIFY_ROWS: shared damage class changed with maximum HP');
+        }
+        if (!ranEvent && key !== null) byClass.set(key, {
+          ...entry, decoded: natureOutcomesDecoded - decodedBefore, support: support?.get(g),
+        });
         if (hit.natureUnion) natureHpEntries += n;
         else if (!hiddenTaint && store.remaining > 0) {
           if (!prior) store.byHit.set(mcPrefix, prior = new Map());
@@ -7848,6 +7879,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // only through a Damage event. Groups that ran none and share a defence
       // value and current HP have the same table.
       const byDefenceAndHp = hit.targetHp || ctx.preparedEvent ? null : new Map();
+      // All defences in a group ask exactly the same event about the
+      // same amount. Keep the whole answer, including every alternative.
+      const eventRows = hit.alts && !checkingHidden && !ctx.preparedEvent ? new Map() : null;
+      let answers = 0;
       // A row whose every roll is a whole, non-negative damage leaves the same
       // distinct amounts at any HP above its largest: each amount's first roll
       // and its Back masks, read once per row rather than once per group.
@@ -7914,9 +7949,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           ranEvent = true;
           if (ctx.preparedEvent) return ctx.preparedEvent(M, h, x, granted);
           if (!hit.alts) return [damageEvent(hit, ctx, T, M, h, x, granted)];
+          const key = eventRows && Number.isInteger(x) && x >= 0 && x < 2 ** 20
+            ? (M * HP_BITS + h) * 2 ** 21 + x * 2 + Number(granted) : null;
+          const cached = key === null ? null : eventRows.get(key);
+          if (cached && !VERIFY_ROWS) return cached;
           hiddenSafe++;
           try {
-            return hit.alts.map((alt, ai) => withHidden(alt, () => damageEventShared(hit, ctx, T, M, h, x, granted, ai)));
+            const result = hit.alts.map((_, ai) => damageEventShared(hit, ctx, T, M, h, x, granted, ai));
+            if (cached && VERIFY_ROWS && result.some((ev, i) => ev !== cached[i])) {
+              throw new Error('VERIFY_ROWS: different equipment outcomes for the same Damage event');
+            }
+            if (!cached && key !== null && !hiddenTaint && answers < 131072) {
+              eventRows.set(key, result);
+              answers += result.length;
+            }
+            return result;
           } finally {
             hiddenSafe--;
           }

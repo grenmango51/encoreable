@@ -308,7 +308,10 @@ a single-target damage batch and widens the change if it cannot evaluate every a
 HP transitions that share a simulator result use the same immutable table.
 The decoder builds HP masks and pair lists separately on first use.
 The per-scaffold transition cache is bounded. An uncached group is
-expanded again from the same simulator results.
+expanded again from the same simulator results. A damage class can
+share a row at equal current HP across maxima when it ran no Damage
+event. Hidden assignments are installed only on a fresh event query.
+`ENCOREABLE_VERIFY_ROWS` compares the shared class rows and event answers.
 Spectator rebuilds and short trials of additional formats reuse identical
 plays from a turn's snapshot. A short trial can also reuse an identical failed
 play from turn zero. `ENCOREABLE_VERIFY_PROBES=1` reruns both. `npm run score -- --tier full
