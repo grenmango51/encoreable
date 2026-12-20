@@ -4277,6 +4277,19 @@ async function inferOnce({
   // The last resort samples differently: the search's own uniform choices can
   // corner it where a different draw of them would not.
   const playerSheet = openSheet && guessed.length === 1;
+  // Compare just the public switch identity and details. A disguise can
+  // account for a different status as well as a different amount of HP.
+  // This is a search hint only. The log still has to match in full.
+  const switchReading = (diff, witness = built) => {
+    if (!openSheet || !(readings || alternativeReading) || !fixedReadings || wide || widest || start !== 'default'
+      || !/^\|(switch|drag)\|/.test(diff?.expected)) return false;
+    const expected = diff.expected.split('|');
+    const actual = String(diff.actual || '').split('|');
+    if (expected.length !== actual.length || !expected.every((v, i) => i === 4 || actual[i] === v)) return false;
+    if (alternativeReading) return true;
+    return disguisableStays(formatid, packOf(picks), channel, observed, guessed)
+      .some(({ at, turn }) => turn === diff.turn && !witness?.forced?.includes(at) && lines[at]?.split('|')[2] === expected[2]);
+  };
   const preferredChoice = b => {
     const turn = b?.report.diffs[0]?.turn;
     const variant = b?.pins.variants[turn];
@@ -6180,6 +6193,7 @@ async function inferOnce({
       const first = await rebuildWith(budget, searchAt(budget));
       if (!openSheet || lvl > 1 || first.report.complete || overBudget()) return first;
       const diff = first.report.diffs[0];
+      if (switchReading(diff, first)) return first;
       // A new HP amount is useful evidence for a new guess. A different
       // action may simply mean we did not walk far enough through the
       // invisible choices. Give that turn the ordinary search before the
@@ -6816,13 +6830,7 @@ async function inferOnce({
     // which HP history the simulator displays. On a repeated mismatch
     // try the other readings before more dice or spread searches. The
     // verified prefix of this reading is still included in the union.
-    if (openSheet && (readings || alternativeReading) && fixedReadings && again && !wide && !widest && start === 'default'
-      && /^\|(switch|drag)\|/.test(diff?.expected) && sameButHp(diff.expected, diff.actual)) {
-      const printed = String(diff.expected).split('|')[2];
-      const alternative = alternativeReading || disguisableStays(formatid, packOf(picks), channel, observed, guessed)
-        .some(({ at, turn }) => turn === failTurn && !built.forced?.includes(at) && lines[at]?.split('|')[2] === printed);
-      if (alternative) { stop = 'switchReading'; break; }
-    }
+    if (again && switchReading(diff)) { stop = 'switchReading'; break; }
     // Retry from the party-dependent prefix. If the next mismatch is visibly
     // different (such as an effect out of order), start with the whole guess
     // that reached it. Replacing stats can lose the earlier hits it matched.
