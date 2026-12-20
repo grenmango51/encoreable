@@ -4289,9 +4289,25 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       const nf = node.ifFlat.length;
       const useCovSkip = !opts.measure && nf <= 3;
       if (!useCovSkip) { covState[i] = { useCovSkip: false }; continue; }
-      // nf=1: 2 words/bucket; nf=2: 66 words/bucket; nf=3: 198 words/bucket (3 2D flat pairs).
-      const stride = nf === 1 ? 2 : nf === 2 ? 2 * SPAN : 3 * 2 * SPAN;
-      const gCov = new Uint32Array(node.nG * stride);
+      // For each flat value (or pair) store a bit per group. Both marking
+      // coverage and looking for a gap then take one step per word, even
+      // when a tuple covers every group. Three flat stats need all three
+      // pair projections, and a witness that fits the tightest key.
+      const width = node.Wg;
+      const square = SPAN * SPAN;
+      const gCov = new Uint32Array(width * (nf === 1 ? SPAN : nf === 2 ? square : 3 * square));
+      const room = [];
+      const fits = (sum, w) => {
+        const words = room[sum] ??= [];
+        if (words[w] !== undefined) return words[w];
+        let mask = 0;
+        const end = Math.min(node.nG, (w + 1) * 32);
+        for (let g = w * 32; g < end; g++) {
+          if (node.groups[g].minRoom >= sum) mask |= 1 << (g & 31);
+        }
+        words[w] = mask;
+        return mask;
+      };
       const covDone = Array.from({ length: node.nC }, () => new Uint32Array(node.Wg));
       const markCov = (cid, mask) => {
         const done = covDone[cid];
@@ -4302,27 +4318,21 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         totalWork.left -= cls.tuples.length * mask.length;
         for (let ti = 0; ti < cls.tuples.length; ti++) {
           const u = cls.tuples[ti];
-          const f0 = u.fv[0];
-          const f1 = nf >= 2 ? u.fv[1] : 0;
-          const f2 = nf === 3 ? u.fv[2] : 0;
-          const sum3 = nf === 3 ? f0 + f1 + f2 : 0;
-          for (let w = 0; w < mask.length; w++) {
-            let word = (mask[w] & ~done[w] & u.ownMask[w]) >>> 0;
-            while (word) {
-              const lsb = word & -word;
-              const g = (w << 5) + (31 - Math.clz32(lsb));
-              const base = g * stride;
-              if (nf === 1) {
-                gCov[base + (f0 >>> 5)] |= 1 << (f0 & 31);
-              } else if (nf === 2) {
-                gCov[base + 2 * f0 + (f1 >>> 5)] |= 1 << (f1 & 31);
-              } else if (sum3 <= node.groups[g].minRoom) {
-                gCov[base + 2 * f0 + (f1 >>> 5)] |= 1 << (f1 & 31);
-                gCov[base + 2 * SPAN + 2 * f0 + (f2 >>> 5)] |= 1 << (f2 & 31);
-                gCov[base + 4 * SPAN + 2 * f1 + (f2 >>> 5)] |= 1 << (f2 & 31);
-              }
-              word ^= lsb;
-            }
+          const f0 = u.fv[0], f1 = u.fv[1], f2 = u.fv[2];
+          const a = width * (nf === 1 ? f0 : f0 * SPAN + f1);
+          if (nf < 3) {
+            for (let w = 0; w < width; w++) gCov[a + w] |= mask[w] & ~done[w] & u.ownMask[w];
+            continue;
+          }
+          const b = width * (square + f0 * SPAN + f2);
+          const c = width * (2 * square + f1 * SPAN + f2);
+          for (let w = 0; w < width; w++) {
+            const added = mask[w] & ~done[w] & u.ownMask[w];
+            if (!added) continue;
+            const word = added & fits(f0 + f1 + f2, w);
+            gCov[a + w] |= word;
+            gCov[b + w] |= word;
+            gCov[c + w] |= word;
           }
         }
         for (let w = 0; w < mask.length; w++) done[w] |= mask[w];
@@ -4330,7 +4340,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       for (let cid = 0; cid < node.nC; cid++) {
         if (rootC[i][cid >>> 5] & (1 << (cid & 31))) markCov(cid, supG[i][cid]);
       }
-      covState[i] = { useCovSkip: true, nf, stride, gCov, markCov };
+      covState[i] = { useCovSkip: true, nf, width, square, gCov, markCov };
       changedSupport[i] = new Set();
     }
 
@@ -4349,6 +4359,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         const share = roundShare(round);
         const outOfShare = () => startLeft - totalWork.left >= share;
         const pinC = new Uint32Array(node.Wc);
+        const useful = new Uint32Array(node.Wg);
         const closeClass = (cid) => {
           const cls = node.classes[cid];
           pinC.fill(0);
@@ -4361,41 +4372,25 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
             }
             if (!any || !st.useCovSkip) return any;
             // Only groups some tuple of the class leaves uncovered are worth a query.
-            const { nf, stride, gCov } = st;
-            const useful = new Uint32Array(node.Wg);
-            let anyUseful = false;
-            totalWork.left -= cls.tuples.length * node.Wg;
-            for (let ti = 0; ti < cls.tuples.length; ti++) {
-              const u = cls.tuples[ti];
-              const f0 = u.fv[0];
-              const f1 = nf >= 2 ? u.fv[1] : 0;
-              const f2 = nf === 3 ? u.fv[2] : 0;
-              for (let w = 0; w < set.length; w++) {
-                let word = (set[w] & u.ownMask[w] & ~useful[w]) >>> 0;
-                while (word) {
-                  const lsb = word & -word;
-                  const g = (w << 5) + (31 - Math.clz32(lsb));
-                  const base = g * stride;
-                  let uncovered;
-                  if (nf === 1) {
-                    uncovered = !(gCov[base + (f0 >>> 5)] & (1 << (f0 & 31)));
-                  } else if (nf === 2) {
-                    uncovered = !(gCov[base + 2 * f0 + (f1 >>> 5)] & (1 << (f1 & 31)));
-                  } else {
-                    uncovered = !(gCov[base + 2 * f0 + (f1 >>> 5)] & (1 << (f1 & 31)))
-                      || !(gCov[base + 2 * SPAN + 2 * f0 + (f2 >>> 5)] & (1 << (f2 & 31)))
-                      || !(gCov[base + 4 * SPAN + 2 * f1 + (f2 >>> 5)] & (1 << (f2 & 31)));
-                  }
-                  if (uncovered) {
-                    useful[w] |= lsb;
-                    anyUseful = true;
-                  }
-                  word ^= lsb;
-                }
+            const { nf, width, square, gCov } = st;
+            useful.fill(0);
+            totalWork.left -= cls.tuples.length * width;
+            for (const u of cls.tuples) {
+              const f0 = u.fv[0], f1 = u.fv[1], f2 = u.fv[2];
+              const a = width * (nf === 1 ? f0 : f0 * SPAN + f1);
+              if (nf < 3) {
+                for (let w = 0; w < width; w++) useful[w] |= set[w] & u.ownMask[w] & ~gCov[a + w];
+                continue;
+              }
+              const b = width * (square + f0 * SPAN + f2);
+              const c = width * (2 * square + f1 * SPAN + f2);
+              for (let w = 0; w < width; w++) {
+                const covered = gCov[a + w] & gCov[b + w] & gCov[c + w];
+                useful[w] |= set[w] & u.ownMask[w] & ~covered;
               }
             }
             set.set(useful);
-            return anyUseful;
+            return maskNonZero(set);
           };
           const ask = (set) => {
             const res = runQuery(i, pinC, set, roundQuery(round));
