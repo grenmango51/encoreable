@@ -2853,6 +2853,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   const push = trace.push;
   trace.push = row => push.call(trace, {
     ...row, at: battle.log.length,
+    shuffle: !!battle.__rng?.shuffle,
     // An effect can reveal a random interval or a sample several turns
     // later. Its id only orders probes, never decides a die.
     effect: row.chance ? undefined : battle.effect?.id,
@@ -5024,9 +5025,11 @@ async function reconstructOnce({
       const draw = drawsOf([d], d.mark)[0];
       if (draw) pending.push({ d, draw });
     }
-    // Test small choices first. One effect can also request a large
-    // roll for an amount already fixed by a previous line.
-    const relevance = ({ d }) => (names.has(d.effect) ? 2 : 0) + (d.holder && holders.has(d.holder) ? 1 : 0);
+    // A shuffle inside an effect carries its name too. Try its own
+    // rolls first, then the shuffles. Prefer smaller choices over a
+    // large roll for an amount already fixed by a previous line.
+    const relevance = ({ d }) => (d.shuffle ? -4 : 0) + (names.has(d.effect) ? 2 : 0)
+      + (d.holder && holders.has(d.holder) ? 1 : 0);
     pending.sort((a, b) => relevance(b) - relevance(a) || (a.draw.hi - a.draw.lo) - (b.draw.hi - b.draw.lo));
     const paired = [];
     function* attempts() {

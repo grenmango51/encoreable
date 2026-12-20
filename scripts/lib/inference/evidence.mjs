@@ -4982,7 +4982,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hpEv: hasEvs ? savedSet.evs.hp : null,
       };
       if (set !== undefined) pokemon.set = set;
-      for (const [s, v] of Object.entries(stats || {})) pokemon.storedStats[s] = v;
+      if (stats) for (const s in stats) if (Object.hasOwn(stats, s)) pokemon.storedStats[s] = stats[s];
       if (maxhp !== undefined) {
         if (hasEvs) savedSet.evs.hp = saved.hpEv + maxhp - saved.baseMaxhp;
         pokemon.maxhp = maxhp;
@@ -4998,7 +4998,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (hasEvs) savedSet.evs.hp = saved.hpEv;
       });
     }
-    return () => { for (const u of undo.reverse()) u(); };
+    return () => { for (let i = undo.length - 1; i >= 0; i--) undo[i](); };
   }
 
   // ------------------------------------------- items and abilities unshown
@@ -6599,6 +6599,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const seen = new Set();
       const idOf = (M, h, x0, x1) => (((M === null ? 0 : M + 1) * (HP_BITS + 1) + (h === null ? 0 : h + 1)) * (SPAN + 1)
         + (x0 === undefined ? 0 : x0 + 1)) * (SPAN + 1) + (x1 === undefined ? 0 : x1 + 1);
+      const readsKey = hit.sourceHp || exObjs.some(eo => eo.rec === S && eo.dim);
       for (const [k, hs] of S.chain) {
         const M = hit.sourceHp ? maxHp(S, KEY_HP[k]) : null;
         const lists = exObjs.map(eo => (eo.rec === S && eo.dim ? [KEY_DIM[eo.stat][k]] : eo.vals));
@@ -6618,6 +6619,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
         }
+        // Without a source key or HP read every key has exactly the
+        // same lists. Still require at least one key before using them.
+        if (!readsKey) break;
       }
     }
     const targetStates = hit.targetHp ? [...tStates.values()] : [null];
