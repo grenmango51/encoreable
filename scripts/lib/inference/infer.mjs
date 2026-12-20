@@ -4792,16 +4792,28 @@ async function inferOnce({
     const segment = turns[t] || [];
     const place = locate(segment, diff);
     const names = list => new Set(list.flatMap(l => [...namedIn(l)]));
-    // Who stood in each slot as the turn began: a switch is the action of the
-    // Pokemon it takes out, and any of them can move an order.
-    const stood = new Map();
-    for (const l of turns.slice(0, t).flat()) {
-      const [, kind, ident] = String(l).split('|');
-      if (['switch', 'drag', 'replace'].includes(kind) && /^p[1-4][a-d]: /.test(ident || '')) stood.set(ident.slice(0, 3), `|switch|${ident}`);
-    }
-    const leaving = [diff.expected, diff.actual].filter(l => ['switch', 'drag'].includes(String(l || '').split('|')[1]))
-      .map(l => stood.get(String(l).split('|')[2].slice(0, 3)));
+    // A switch is the action of the Pokemon it takes out. Follow swaps
+    // and earlier replacements up to this sequence of switches so the
+    // fallback tries the two participants in the simulator's sort.
     const cut = place.at >= 0 ? place.at : Math.max(0, segment.indexOf(place.action?.[0]));
+    const switchOrder = openSheet && [diff.expected, diff.actual].every(l => l?.startsWith('|switch|'));
+    const stood = new Map();
+    const beforeSwitch = turns.slice(0, t).flat();
+    if (switchOrder) beforeSwitch.push(...segment.slice(0, cut));
+    for (const l of beforeSwitch) {
+      const [, kind, ident, to] = String(l).split('|');
+      if (['switch', 'drag', 'replace'].includes(kind) && /^p[1-4][a-d]: /.test(ident || '')) stood.set(ident.slice(0, 3), `|switch|${ident}`);
+      if (switchOrder && kind === 'swap' && /^p[1-4][a-d]: /.test(ident) && /^[0-3]$/.test(to)) {
+        const from = ident.slice(0, 3);
+        const other = ident.slice(0, 2) + 'abcd'[to];
+        const a = stood.get(from);
+        stood.set(from, stood.get(other));
+        stood.set(other, a);
+      }
+    }
+    const outgoing = line => stood.get(String(line || '').split('|')[2]?.slice(0, 3));
+    const leaving = [diff.expected, diff.actual].filter(l => ['switch', 'drag'].includes(String(l || '').split('|')[1]))
+      .map(outgoing);
     // A `|cant|` line (a flinch, a status) can owe both its condition and the
     // bracket its unseen move ran in to an earlier move of the turn, which the
     // line itself does not name: a Fake Out before `|cant|...|flinch`.
@@ -5350,7 +5362,7 @@ async function inferOnce({
         for (const [i, set] of team.entries()) allPokemon.push({ s, i, id: `p${s + 1}:${i}`, name: set.name || set.species });
       }
       const idOfLine = (l) => {
-        const src = kind(l) === 'switch' ? stood.get(String(l || '').split('|')[2]?.slice(0, 3)) : l;
+        const src = kind(l) === 'switch' ? outgoing(l) : l;
         const first = String(src || '').split('|')[2] || '';
         const ident = /^p[1-4][a-d]?: /.test(first) ? first : tagsOf(String(src || '')).of;
         const m = /^(p[1-4])[a-d]?: (.+)$/.exec(ident || '');
@@ -5502,7 +5514,7 @@ async function inferOnce({
 
     const orderPairs = (() => {
       if (!order) return [];
-      const actor = l => [...namedIn(`|x|${who(l) || ''}`)][0];
+      const actor = l => [...namedIn(switchOrder && kind(l) === 'switch' ? outgoing(l) : `|x|${who(l) || ''}`)][0];
       const turnLines = (() => {
         const from = (plain || []).indexOf(`|turn|${t}`);
         return from < 0 ? [] : plain.slice(from + 1);
