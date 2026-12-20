@@ -546,7 +546,8 @@ export function spreadPanel(key, inference) {
         const values = evValues(kn);
         panels.set(`${handle}|${id}`, { kn, values });
         const usedFits = acceptsEVs(kn, used, nature.name, set.ivs);
-        const spread = usedFits ? used : Object.fromEntries(STAT_IDS.map(stat => [stat, values[stat][0] ?? used[stat]]));
+        // The six marginal minima need not share a nature.
+        const spread = usedFits ? used : moveEV(kn, values, used, 'hp', values.hp[0])?.spread || used;
         Object.assign(entry, {
           inferred: true, spreads: p.spreads, ranges: p.stats, ivRanges: p.ivs, values,
           spread, reach: evReach(kn, values, spread), usedFits,
@@ -635,6 +636,14 @@ function evidenceText(teams, inference, read, training) {
       const r = (iv ? p?.ivs : ranges)?.[s];
       return r ? r.min === r.max ? `${r.min}` : `${r.min}-${r.max}` : inferred ? '?' : String(iv ? set.ivs?.[s] ?? 31 : set.evs?.[s] || 0);
     };
+    const trainingLine = (iv = false) => {
+      const cap = iv ? training.ivCap : training.cap;
+      const row = iv ? p?.ivs : ranges;
+      if (training.evs && inferred && STAT_IDS.every(s => row?.[s]?.count === cap + 1)) {
+        return `0–${cap} per stat${iv ? '' : ' (up to ' + training.budget + ' total)'}`;
+      }
+      return STAT_IDS.map((s, i) => `${stat(s, iv)} ${STAT_LABELS[i]}`).join(' / ');
+    };
     const item = known ? known.item : inferred ? null : set.item;
     const ability = known ? known.ability : inferred ? null : set.ability;
     const nature = known ? known.nature : inferred ? null : set.nature;
@@ -661,8 +670,8 @@ function evidenceText(teams, inference, read, training) {
       `${name} @ ${show('items', item, p?.items)}`,
       `Ability: ${show('abilities', ability, p?.abilities)}`, ...(set.shiny ? ['Shiny: Yes'] : []),
       ...(training.tera ? [`Tera Type: ${show('types', inferred ? known?.teraType : set.teraType, p?.teraTypes)}`] : []),
-      `${training.evs ? 'EVs' : 'Stat Points'}: ${STAT_IDS.map((s, i) => `${stat(s)} ${STAT_LABELS[i]}`).join(' / ')}`,
-      ...(training.evs ? [`IVs: ${STAT_IDS.map((s, i) => `${stat(s, true)} ${STAT_LABELS[i]}`).join(' / ')}`] : []),
+      `${training.evs ? 'EVs' : 'Stat Points'}: ${trainingLine()}`,
+      ...(training.evs ? [`IVs: ${trainingLine(true)}`] : []),
       ...(initial.length ? [`Initial stats narrowed to ${initial.join(' / ')}`] : []),
       natureLine, ...Array.from({ length: 4 }, (_, j) => `- ${named('moves', moves?.[j]) || 'Unknown'}`),
     ].join('\n');

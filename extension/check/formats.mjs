@@ -300,6 +300,12 @@ export async function run({ root, dist, headful }) {
       await screenshot(page, id.split('-')[0] + '-evidence');
       const evidence = await page.evaluate(`${areas}.map(a => a.readOnly && a.value.includes('Unknown') && a.value.includes(' Nature'))`);
       assert.deepEqual(evidence, [true, true], 'both evidence panes distinguish unobserved values');
+      if (id.startsWith('gen3ou-')) {
+        const text = await page.evaluate(`${areas}[0].value`);
+        assert.match(text, /Initial stats narrowed to HP/);
+        assert.match(text, /0–255 per stat \(up to 510 total\)/);
+        assert.match(text, /0–31 per stat/);
+      }
       if (id.startsWith('gen9ou-')) await checkPin(page, 'gen9ou');
       if (id.startsWith('gen3ou-')) await replaceUnseen(page, built.opened);
       else assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
