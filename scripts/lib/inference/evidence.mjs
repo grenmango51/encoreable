@@ -4599,19 +4599,46 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // The same, marked with whose it is, inside a description: `result` turns
   // the marks into each name's place in the text and its Pokemon's id.
   const named = rec => `${MARK}${rec.id}${MARK_END}${label(rec)}`;
-  const countOf = (rec) => {
-    const count = spreadCount(rec.chain ? rec.chain.keys() : rec.knKeys, rec.flat, rec.ties);
-    return rec.kn.spent ? count.spent : count.total;
-  };
-
   // What an event did to one Pokemon: the spread count before and after, each
   // stat's range after, which of those ranges it moved, and - where it read
   // HP, Defence and Special Defence together - which HP goes with which
   // Defence and which Special Defence after it.
-  const measure = (rec) => {
-    const keys = rec.chain ? rec.chain.keys() : rec.knKeys;
-    const { values, grids } = valuesOf(keys, rec.flat, rec.kn.spent, rec.ties);
-    return { count: countOf(rec), keyCount: rec.chain ? rec.chain.size : rec.knKeys.length, stats: rangesOfValues(values), grids, real: holdsReal(rec) };
+  // The next event often sees exactly the last event's result. The
+  // chain can change HP without changing any spread. Compare the actual
+  // keys, flat domains and tie tables, which can all change in place.
+  // Keep only the most recent measurement per Pokémon, within this pass.
+  const measurements = new Map();
+  const sameNumbers = (a, b) => {
+    if (!a || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  };
+  const measure = rec => {
+    const keys = rec.chain instanceof KeyChain ? rec.chain.toKeys() :
+      rec.chain ? [...rec.chain.keys()] : rec.knKeys.slice();
+    const names = Reflect.ownKeys(rec.ties);
+    const spent = rec.kn.spent;
+    const saved = measurements.get(rec);
+    const numeric = names.every(s => ArrayBuffer.isView(rec.ties[s]) && typeof rec.ties[s].slice === 'function');
+    const reusable = numeric && saved && saved.spent === spent && saved.names.length === names.length &&
+      FLAT.every(s => sameNumbers(saved.flat[s], rec.flat[s])) && sameNumbers(saved.keys, keys) &&
+      names.every(s => sameNumbers(saved.ties[s], rec.ties[s]));
+    if (reusable && !VERIFY_ROWS) return saved.result;
+    const { values, grids } = valuesOf(keys, rec.flat, spent, rec.ties);
+    const count = spreadCount(keys, rec.flat, rec.ties);
+    const result = { count: spent ? count.spent : count.total, keyCount: keys.length,
+      stats: rangesOfValues(values), grids, real: holdsReal(rec) };
+    if (reusable && JSON.stringify(saved.result) !== JSON.stringify(result)) {
+      throw new Error(`VERIFY_ROWS different measurements of ${rec.id}`);
+    }
+    if (numeric) {
+      measurements.set(rec, {
+        keys, spent, names, result,
+        flat: Object.fromEntries(FLAT.map(s => [s, rec.flat[s].slice()])),
+        ties: Object.fromEntries(names.map(s => [s, rec.ties[s].slice()])),
+      });
+    }
+    return result;
   };
   // Whether a Pokemon's real spread, where a grader gave it (`truth`), is
   // still among what the pass keeps for it - ties aside. Only ever reported.

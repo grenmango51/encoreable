@@ -4617,7 +4617,7 @@ async function reconstructOnce({
   // for the final report gives the very same rejection. Reuse only
   // complete runs from turn zero for this one team and observation,
   // with no exact prefixes, tolerance or choice-radix changes.
-  const failed = stopAtMismatch && expandedFormat(formatid) && !recorded && !localExact && !lookahead &&
+  const failed = stopAtMismatch && common.turnPlays && !recorded && !localExact && !lookahead &&
     tally.limit == null ? new Map() : null;
   const trialKey = () => JSON.stringify([subs, variants, common.radices]);
   const playTrial = async why => {
@@ -5537,7 +5537,7 @@ export async function reconstruct(options) {
   try {
     count('rebuilds');
     const result = await reconstructAll(options);
-    if (options.snapshotHint >= 1 && options.stopAtMismatch && expandedFormat(options.formatid) &&
+    if (options.snapshotHint >= 1 && options.stopAtMismatch &&
       globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES && Date.now() < (options.deadline ?? Infinity)) {
       const expected = await reconstructAll({ ...options, snapshotHint: null });
       const signature = r => turnPlaySignature({ ...r, log: maskTimestamps(r.log) });

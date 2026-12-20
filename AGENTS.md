@@ -368,11 +368,15 @@ Within one input log, nature passes can reuse a hit's damage rows for
 identical stat and HP patches and the same ordered equipment assignments.
 For a prepared move the key includes the assignment already installed
 when Showdown prepared that branch. These answers share a bounded cache.
-`ENCOREABLE_VERIFY_ROWS` compares the shared class rows and event answers.
+For the evidence display a Speed order needs before and after counts
+only when it drops a value. A measurement can be reused within one pass
+when the keys, domains, budget flag and numeric ties match exactly.
+`ENCOREABLE_VERIFY_ROWS` compares the measurements, shared class rows and event answers.
 For fleet verification pass `--verify trace,rows,targets` through the
 score script. The worker takes the verification settings of each job.
-Spectator rebuilds and short trials of additional formats reuse identical
-plays from a turn's snapshot. A short trial can also reuse an identical failed
+Spectator rebuilds with both teams guessed and short trials of additional
+formats reuse identical plays from a turn's snapshot. In those searches
+a short trial can also reuse an identical failed
 play from turn zero and take a snapshot of its own team at the previous
 trial's divergent turn. When visible targets and hidden choices share a
 turn, try the carried choice again after the simulator reveals how many
