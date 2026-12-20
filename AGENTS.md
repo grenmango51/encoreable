@@ -415,9 +415,11 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   Showdown's randomizer distinguishes damage from other dice of the same size.
   Rows with the same input to modifyDamage can reuse its answer when only
   calculateStat read the changed stats. `ENCOREABLE_VERIFY_ROWS` compares
-  each reused table with a fresh one. A changed form,
-  unresolved active equipment, another stat, an unknown HP
-  dependency or an incomplete calculation leaves the hit out.
+  each reused table with a fresh one. Hidden equipment that could change
+  move preparation or damage delivery leaves the hit out. Otherwise the
+  guarded calculation still has to agree under every relevant alternative.
+  A changed form, another stat, an unknown HP dependency or an incomplete
+  calculation also leaves the hit out.
   The CLI and Replay evidence also report bounds on the initial stats these
   observations narrow, including when every EV investment still fits.
   For a visible end-of-turn item, ability or status that changes its holder's

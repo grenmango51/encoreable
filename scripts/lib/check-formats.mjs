@@ -970,6 +970,31 @@ assert(!unknownHit.events.some(e => e.damage));
 assert.equal(unknownHit.pokemon[0].stats.spa.min, 0);
 console.log('PASS: damage projects a stored stat back to EVs and IVs and leaves unresolved equipment open.');
 
+// An unshown item on a partner can leave every step of a hit
+// unchanged. An unshown item on the attacker can change its power.
+for (const item of ['Life Orb', 'Spell Tag']) {
+  const partner = { species: 'Rotom-Wash', ability: 'Levitate', item: 'Sitrus Berry', nature: 'Bold',
+    moves: ['Protect'], evs: { hp: 252, def: 252, spe: 4 } };
+  const teams = [[{ ...plantedHit, item }, partner], [...damageTeams[1], partner]]
+    .map((team, i) => checkedTeam(svDoubles, team, sides[i]));
+  const battle = new Battle({ formatid: svDoubles, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 12', 'team 12');
+  battle.makeChoices('move 1 1, move 1', 'move 1, move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [2])[2];
+  battle.destroy();
+  const sets = [setsFromLog(observed, 'p1', svDoubles, { standIn: true, channel: 2 }).sets, teams[1]];
+  const inf = await inferSpreads({ formatid: svDoubles, observed, playerNames: ['A', 'B'], channel: 2,
+    sets, known: [false, true], threads: 1, battleDate: '2026-12-19', maxTrials: 160 });
+  const attacker = inf.pokemon.find(p => p.id === 'p1:0');
+  assert(inf.complete);
+  assert(inf.equipment.get('p1:1').items.length > 1);
+  assert.equal(inf.events.some(e => e.damage), item === 'Life Orb');
+  assert.equal(attacker.stats.spa.min > 0, item === 'Life Orb');
+  assert(attacker.contains(teams[0][0].evs, teams[0][0].nature, teams[0][0].ivs));
+}
+console.log('PASS: an unrelated hidden partner allows a guarded damage reading in doubles.');
+
 // On a public channel both investments are hidden. The hit reveals the
 // two items, and excludes some EV/IV pairs under specific natures even
 // when the marginal EV bounds alone still span the entire range.

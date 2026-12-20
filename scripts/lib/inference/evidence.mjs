@@ -5039,6 +5039,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (state.dry) return useMove.call(this, move, pokemon, options);
       const outer = prepLooked;
       const prep = { names: new Map(), frozen: false, hits: 0, spreads: 0 };
+      if (readTraining && !outer) prep.trainingSlots = liveSlots();
       prepLooked = prep;
       try {
         const slots = natureHits && !outer && battle.dex.moves.get(move).category !== 'Status' ? liveSlots() : [];
@@ -10570,11 +10571,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // The simulator told us which draw came from randomizer. The
     // observed critical result is fixed on the dry move below.
     const face = draws.find(d => d.i === hit.rollAt && d.from === ROLLS && d.to === -1);
-    if (!face || target.hp <= real || liveSlots().length || hit.blockedBySub || source === target ||
+    if (!face || target.hp <= real || hit.blockedBySub || source === target ||
         move.isZ || move.isMax || move.multihit || move.noFaint || move.spreadHit ||
         move.basePowerCallback || move.damageCallback || move.damage || move.ohko ||
-        move.onModifyMove || move.onModifyType || move.onBasePower || move.onDamage ||
-        battle.findEventHandlers(target, 'Damage', source).length) return;
+        move.onModifyMove || move.onModifyType || move.onBasePower || move.onDamage) return;
+    const handlers = () => battle.findEventHandlers(target, 'Damage', source);
+    if (hiddenSlots.length) {
+      // The dry calculation starts with the prepared move and ends
+      // before Damage. No hidden alternative may affect either step.
+      // For the calculation itself, guarded checks each row under
+      // the relevant hidden assignments and declines on any disagreement.
+      if (!prepLooked?.trainingSlots || prepLooked.hits !== 1) return;
+      const { out, looked } = recording(handlers);
+      if (out.length) return;
+      const bears = (slots, names) => slots.some(slot => slot.ids.some(id => bearing(slot, id, names)));
+      if (bears(prepLooked.trainingSlots, prepLooked.names) || bears(liveSlots(), looked)) return;
+    } else if (handlers().length) return;
     const undo = [];
     let dependent = false;
     const readers = new Map();
