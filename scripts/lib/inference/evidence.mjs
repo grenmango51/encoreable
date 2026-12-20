@@ -9101,9 +9101,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * it was made with (`sub[STORED].hp`): a fixed amount, or one per HP Stat
    * Point of its maker. After earlier hits it held, one of the remainders
    * they left it at each of its holder's keys (`remByKey`), read per HP Stat
-   * Point of the holder. `{ via, byHp }` (`via` null for a fixed amount,
-   * `byHp` then keyed 0), or null when the battle's own amount is not among
-   * them at its own Stat Points.
+   * Point of the holder. `via` is null for a fixed amount, `byHp` then
+   * keyed 0. Only use this as evidence when the battle's own amount
+   * matched at its own Stat Points.
    */
   function subTaken(call) {
     const { hold, target, rems } = call.sub;
@@ -9129,7 +9129,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       via = { rec: O, dim: 'hp' };
       own = fullEvs(O.pokemon.set.evs).hp;
     }
-    return byHp.get(own)?.has(call.total) ? { via, byHp } : null;
+    return { via, byHp, matched: !!byHp.get(own)?.has(call.total) };
   }
 
   // The condition's TryPrimaryHit and an ordinary hit can ask for
@@ -9162,7 +9162,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     });
   }
 
-  function subDrainChange(T, call, raw, before, what) {
+  function subDrainChange(T, call, raw, before, what, dir) {
     const amounts = new Map();
     const unread = {};
     const share = (d) => {
@@ -9175,7 +9175,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const was = typeof before === 'number' ? before : T.pokemon.hp - raw;
       if (dryHp(T, T.pokemon.maxhp, was, () => share(call.total)) !== T.pokemon.hp
           || amounts.get(call.total) !== raw) throw unread;
-      return subShareChange(T, call, what, { tag: 'subdrn', share });
+      return subShareChange(T, call, what, dir, { tag: 'subdrn', share });
     } catch (error) {
       if (error !== unread) throw error;
       note(what, 'the heal worked out from what the Substitute took did not match the one the battle gave, so it was not used');
@@ -9190,15 +9190,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * made it, and otherwise one amount per HP Stat Point of its maker. When it
    * held, it took the hit's own unclamped damage below `hold`.
    */
-  function subRecoilChange(T, call, what) {
-    return subShareChange(T, call, what, { tag: 'subrcl', share: d => actions.applyRecoilDamage(d, call.move, T.pokemon) });
+  function subRecoilChange(T, call, what, dir) {
+    return subShareChange(T, call, what, dir, { tag: 'subrcl', share: d => actions.applyRecoilDamage(d, call.move, T.pokemon) });
   }
 
   /**
    * A share of what a Substitute took coming back to the attacker - recoil,
    * drain - run by `share(d)` for each amount `d` it could have taken.
    */
-  function subShareChange(T, call, what, { tag, share }) {
+  function subShareChange(T, call, what, dir, { tag, share }) {
     noTrace('shared substitute');
     const { hold, hit, broke, target } = call.sub;
     const V = byPokemon.get(target);
@@ -9209,9 +9209,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (broke && call.sub.rems) {
       // A Substitute that held earlier hits took what they left it.
       const taken = subTaken(call);
-      if (!taken) {
+      if (!taken?.matched) {
         note(what, 'what the Substitute had left at its own Stat Points did not match what it took, so it was not used');
-        return null;
+        if (!exact || hiddenSlots.length || hit?.rollAt == null || !taken?.byHp.size) return null;
+        // A newly pinned spread can leave a different remainder from
+        // the one in the scaffold. Keep the whole HP band for evidence.
+        // Only the dice picker asks what each remainder would print.
+        const amounts = new Set([...taken.byHp.values()].flatMap(ds => [...ds]));
+        const rows = new Map();
+        for (const [g, [hp, , h]] of groupsOf(T, null)) {
+          const M = maxHp(T, hp);
+          const row = new Map();
+          for (const d of amounts) row.set(d, recoilHp(M, h, d));
+          rows.set(g, row);
+        }
+        return { ...band(dir, what), shareOf: { rollAt: hit.rollAt, allows: (g, x, d) => rows.get(g)?.get(d) === x } };
       }
       const table = new Map();
       // Several remainders can print the same heal. The ordinary pass
@@ -9497,7 +9509,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // Drain off a Substitute the hit broke: a share of all it had left.
         const call = subCall?.pokemon === T.pokemon && subCall.move === battle.activeMove && subCall.sub?.target === other ? subCall : null;
         subCall = null;
-        if (call) return subDrainChange(T, call, raw, before, what) || band(dir, what);
+        if (call) return subDrainChange(T, call, raw, before, what, dir) || band(dir, what);
         if (hurt) for (const id2 of hurt.hpLent) if (id2 !== T.id) T.hpLent.add(id2);
         note(what, 'it was worked out from what a Substitute took, which no line shows, so it was not used');
         return band(dir, what);
@@ -9520,7 +9532,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         return band(dir, what);
       }
       const change = call.sub
-        ? subRecoilChange(T, call, what)
+        ? subRecoilChange(T, call, what, dir)
         : totalChange(T, call.total, what, 'rcl', t => actions.applyRecoilDamage(t, call.move, T.pokemon));
       return change || band(dir, what);
     }
@@ -14957,6 +14969,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const M = maxHp(rec, hp);
       const subTrack = e.change.subTrack || null;
       const splitSub = !!(subTrack && hasLaterSub[idx] === 1);
+      const taken = shareSource.has(idx) ? dealtBy.get(entries[shareSource.get(idx)].e.change) : null;
       let sPrev = 0;
       const realFace = e.change.realFace;
       const candidates = [];
@@ -14967,7 +14980,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       } else if (e.change.band) {
         const lo = e.change.band === 'up' ? h : 0;
         const hi = e.change.band === 'down' ? h : M;
-        for (const x of later) if (x >= lo && x <= hi) candidates.push({ h2: x, v: null, roll: undefined, backBit: 0, sNext: undefined });
+        for (const x of later) {
+          if (x < lo || x > hi) continue;
+          if (taken && !e.change.shareOf.allows(keyGroup(e.change, k) * HP_BITS + h, x, taken.amount)) continue;
+          candidates.push({ h2: x, v: null, roll: undefined, backBit: 0, sNext: undefined });
+        }
       } else {
         const attacker = e.change.sourceStates ? cur.get(e.change.dealtBy) : null;
         const dimExtras = e.change.sourceStates
@@ -14983,7 +15000,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         sPrev = !subTrack ? 0
           : prevSubOfEntry[idx] >= 0 ? subCur.get(subTrack)
             : (subTrack.hold.owner ? subTrack.hold.at(hp) : subTrack.hold.start);
-        const taken = shareSource.has(idx) ? dealtBy.get(entries[shareSource.get(idx)].e.change) : null;
         const bms = e.backGroup?.distinct ? e.change.backMasks?.get(g) : null;
         const curBackMask = bms ? (usedBack.get(e.backGroup.id) || 0) : 0;
         const fatal = e.survived ? e.change.lethal?.get(g) : null;

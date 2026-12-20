@@ -256,9 +256,11 @@ stat was read at base power, no die was thrown, and the move and battle stayed u
 Open-sheet HP lookahead can suggest spreads and dice together. It tries either side first
 when guessing both, conditions linked teammates on one another and can use the party the
 rebuild chose when it read the hidden party. If the rolls do not fit, it walks the recorded
-HP paths backwards and tries other spreads on a copy. The simulator must play through the
-prefix again. Evidence still allows
-every possible party. In the extension an open-sheet search uses up to four threads,
+HP paths backwards and tries other spreads on a copy. The dice picker can use what an
+earlier hit left a Substitute to match a later heal or recoil. If the remaining HP
+disagrees with the rebuild, the evidence keeps the full HP band. The simulator must
+play through the prefix again. Evidence still allows every possible party.
+In the extension an open-sheet search uses up to four threads,
 starting probe workers only when several probes can run together.
 
 A new file goes in the row it fits. If it fits none, ask the owner first, naming the file. `.mjs`
