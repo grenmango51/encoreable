@@ -178,7 +178,9 @@ announcement can trigger an earlier redraw, and a final start can leave
 optional hidden items empty. A failed trial with identical packed teams and
 input pins can guide another edit. A retry from the longest match can change
 both participants in consecutive HP lines or repair a refused choice and an
-earlier hit together. Only a fresh simulation can supply a witness.
+earlier hit together. At a different order the search can pair a change of
+item, guided by Showdown's Speed reads, with another Pokémon's investment
+or an earlier order. Only a fresh simulation can supply a witness.
 In Champions a stalled HP search can vary the natures and investments of
 one or two participants against their earlier hits under trial equipment.
 It can also ask the VGC inference rounds for

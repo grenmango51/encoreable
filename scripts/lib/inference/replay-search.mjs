@@ -292,6 +292,8 @@ async function statHints(trial, slots, channel) {
   const hits = [];
   const queries = [];
   const questions = new Map();
+  const speedReads = new Map();
+  let readingSpeed = false;
   let lookups;
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
@@ -302,6 +304,10 @@ async function statHints(trial, slots, channel) {
       const b = stream.battle;
       if (!lookups && b) lookups = installClosedLookups(b, (pid, event) => {
         if (b.turn === d.turn) queries.push({ pid, event, at: b.log.length });
+        if (readingSpeed && !['#grounded', '#item:*'].includes(event)) {
+          if (!speedReads.has(pid)) speedReads.set(pid, new Set());
+          speedReads.get(pid).add(event);
+        }
         // The duration of a field or side effect can be decided on a
         // much earlier turn by a Pokémon that has long since left.
         if (b.turn < d.turn && event.startsWith('#item:') && event !== '#item:*') {
@@ -322,7 +328,9 @@ async function statHints(trial, slots, channel) {
           const base = mon[method];
           mon[method] = function (stat, ...args) {
             if (b.turn === d.turn) hits.push({ slot, stat, at: b.log.length, calculation: method === 'calculateStat' });
-            return base.call(this, stat, ...args);
+            const previous = readingSpeed;
+            if (stat === 'spe') readingSpeed = true;
+            try { return base.call(this, stat, ...args); } finally { readingSpeed = previous; }
           };
         }
       }
@@ -354,7 +362,7 @@ async function statHints(trial, slots, channel) {
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    return { hints, equipment, questions };
+    return { hints, equipment, questions, speedReads };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -759,6 +767,36 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
             const patch = { evs: invest(evs, 'spe', value, training.budget) };
             for (const high of fast[i]) {
               if (await tryChange(actors[i], high, base, { slot, patch })) return true;
+            }
+          }
+        }
+      }
+      // One actor's item and the other actor's investment can have to
+      // change together. Consult the equipment handlers Showdown looked
+      // up while reading Speed, including on earlier turns. If the new
+      // item disturbs a previous order, try fixing that order as well.
+      if (base === best && order === 'repair' && !done()) {
+        reads ??= await statHints(base, slots, channel);
+        for (const [i, slot] of actors.entries()) {
+          if (!slot?.items.length || slot.pinned) continue;
+          const current = base.sets[slot.s][slot.i];
+          const seen = reads.speedReads.get(`${slot.side}:${slot.i}`) || new Set();
+          const extra = slot.extraItems(new Map([[0, seen]]));
+          const matches = slot.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, seen));
+          const candidates = new Set([...(slot.items.includes('') ? [''] : []), ...matches, ...extra]);
+          for (const item of candidates) {
+            if (done()) return true;
+            if (item === current.item) continue;
+            const changed = await test(replace(base.sets, slot, { item }), base);
+            if (changed) {
+              if (better(changed.score, next.score)) { next = changed; return true; }
+              if (changed.score[0] < best.score[0] && await tryOrder(changed)) return true;
+            }
+            for (const patch of edits[1 - i]) {
+              if (await tryChange(slot, { item }, base, { slot: actors[1 - i], patch })) return true;
+            }
+            for (const patch of edits[i]) {
+              if (await tryChange(slot, { item, ...patch }, base)) return true;
             }
           }
         }
