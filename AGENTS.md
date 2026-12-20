@@ -187,6 +187,14 @@ Its completion flags record the first grade, never permission to pass a partial.
 Public panels keep each preview matchup (player pair without preview) in one
 fold, half for development and four held-out eighths. Repeated games of the
 regression matchups stay in development. Sampling balances date and rating.
+`node scripts/lib/check-replays.mjs --units --dir <panel> --regressions <root>
+--format <id> --fold dev` writes audit.sh commands. Use `--kind regression`
+for the original cases or `--kind mimic` for Reg M-D open sheets replayed
+with planted sets. The default is the public spectator, both teams hidden.
+`--report <background-run-dir> [--failures]` grades every submitted case, with
+player views separate, against fresh commands and the format validator in
+`scripts/lib/replay-grade.mjs`. Unavailable, custom-rule and no-turn inputs are
+counted separately. An unfinished run, removal, broken proof or partial fails.
 
 In closed-sheet player views, after a rebuild (an incomplete one up to the lines it shares with
 the replay), each unshown item and ability that bears on the replay is played in the rebuild in
