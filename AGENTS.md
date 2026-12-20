@@ -374,7 +374,9 @@ score script. The worker takes the verification settings of each job.
 Spectator rebuilds and short trials of additional formats reuse identical
 plays from a turn's snapshot. A short trial can also reuse an identical failed
 play from turn zero and take a snapshot of its own team at the previous
-trial's divergent turn. `ENCOREABLE_VERIFY_PROBES=1` reruns each shortcut.
+trial's divergent turn. When visible targets and hidden choices share a
+turn, try the carried choice again after the simulator reveals how many
+choices are hidden. `ENCOREABLE_VERIFY_PROBES=1` reruns each shortcut.
 `npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.
 

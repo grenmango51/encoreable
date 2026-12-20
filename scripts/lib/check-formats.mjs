@@ -561,6 +561,19 @@ console.log('PASS: a shorter legal move list restores a refused choice and keeps
   assert(solution.report.complete, JSON.stringify(solution.report.diffs));
   const replay = await playInput(solution.inputLog);
   assert(!replay.errors.length && verifiedReplay(view, replay.channels[1]).match);
+
+  // The target and the unobserved action both vary. Use the same
+  // variant in a short retry, even when its trial cannot reach that
+  // variant by enumerating the choices again.
+  const choices = Teams.unpack(packed[1]);
+  choices[1].moves.unshift('Expanding Force');
+  const retry = { formatid, packedTeams: [packed[0], Teams.pack(choices)], observed: view, channel: 1,
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, maxVariants: 4, stopAtMismatch: true, fixedReadings: true };
+  const initial = await reconstruct(retry);
+  assert(initial.report.complete && initial.pins.variants[1] > 0);
+  const carried = await reconstruct({ ...retry, maxVariants: 1, maxProbes: 1, pins: initial.pins });
+  assert(carried.report.complete, JSON.stringify(carried.report.diffs));
+  assert.deepEqual(carried.inputLog, initial.inputLog);
 }
 console.log('PASS: a fainted partner keeps its side and a hidden choice can wait behind a knockout.');
 

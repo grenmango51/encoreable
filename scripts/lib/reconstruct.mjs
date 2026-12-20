@@ -4660,9 +4660,21 @@ async function reconstructOnce({
       recovered.add(t);
       const known = localExact?.get(t);
       if (known?.partial && run.diffs[0]?.index >= compareTurn(common, t, []).exactUpTo) break;
+      const keep = variants[t] || 0;
+      // Trial pins can carry a nonzero choice from a mixed-radix
+      // turn. Its first play discovers the width of the hidden choices.
+      // Try that same index under the discovered layout before dropping
+      // it or any later dice. No other team's state is reused.
+      if (stopAtMismatch && common.turnPlays && keep && common.radices[t]) {
+        const aligned = await playTrial('after recovering the choice layout');
+        if (aligned.badTurn === null || aligned.badTurn > t) {
+          count('choice layouts recovered');
+          run = aligned;
+          continue;
+        }
+      }
       const hasDownstreamPins = Object.keys(subs).some(i => subTurn[i] >= t) || variants.slice(t + 1).some(Boolean);
       if (!hasDownstreamPins && !pins.proof) break;
-      const keep = variants[t] || 0;
       const tVariants = variantList(run.widths?.[t] || 1, common.radices[t] || 0);
       let advanced = false;
       for (const v of tVariants) {
