@@ -184,8 +184,11 @@ or an earlier order. On simultaneous switches it also tries changes to the
 Pokémon occupying those positions when Showdown asked for the choices. When a later replacement identifies a disguised
 actor, the trial edits follow that identity back to the earlier lines.
 At a hit it can try an item with a different investment in a stat
-Showdown read. A new Speed investment can be fitted to the earlier hits.
-Only a fresh simulation can supply a witness.
+Showdown read. It can fit a new Speed investment to the earlier hits
+and try investments giving both actors the same action Speed. If an
+earlier tie disappears, later turns can reuse the old rolls at new indices.
+An extra announcement before an HP line can trigger a fresh seed for
+the next investment search. Only a fresh simulation can supply a witness.
 In Champions a stalled HP search can vary the natures and investments of
 one or two participants against their earlier hits under trial equipment.
 Earlier move targets can suggest partners to try together. A wider trial
