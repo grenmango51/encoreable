@@ -78,6 +78,24 @@ function transitionCache(cache) {
   }
   return state;
 }
+// Nature passes share a cache only within one input log. Bound this
+// optional expansion separately from HP transitions, since each answer
+// can hold the rolls for several different equipment assignments.
+const alternativeCaches = new WeakMap();
+function alternativeRows(cache, signature) {
+  let state = alternativeCaches.get(cache);
+  if (!state) {
+    state = { byHit: new Map(), remaining: 48 * 1024 * 1024 };
+    alternativeCaches.set(cache, state);
+  }
+  let rows = state.byHit.get(signature);
+  if (!rows && state.remaining > 0) {
+    state.remaining -= 160 + 2 * signature.length;
+    rows = new Map();
+    state.byHit.set(signature, rows);
+  }
+  return { state, rows };
+}
 let zeroBuf = new Uint8Array(65536);
 const zeroBytes = (n) => {
   if (n > zeroBuf.length) zeroBuf = new Uint8Array(Math.max(n, zeroBuf.length * 2));
@@ -6465,6 +6483,33 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // run under hidden alternatives or be checked against them.
     if (!hit.backSets && hit.readers.every(r => r.bys.length === 1) && (hit.natureUnion || !referenceRows)) {
       const hitSig = !referenceRows && !prepared && !hit.onReal ? memo(`hsig|${ord}`, () => internHitSig(buildHitSig(source, target, hit))) : null;
+      // Another nature can ask Showdown about the exact same raw stat
+      // values. A class number is local to the pass. Instead key by the
+      // actual patches handed to dryRow, under the same ordered list of
+      // assignments. Prepared variants have their own move snapshots.
+      const shared = hit.alts && hit.natureUnion && !checkingHidden && !checkHiddenRows &&
+        !hiddenTaint && !prepared && !hit.onReal && alternativeRows(cache, JSON.stringify([
+          ord, S.id, T.id, move.id, crit,
+          hit.alts.map(alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id])),
+        ]));
+      const alternativeRow = (patches, posts) => {
+        if (!shared?.rows || hiddenTaint || checkingHidden) return readAltRow(patches, posts);
+        const key = JSON.stringify(patches.map(p => [p.stats, p.maxhp, p.hp]));
+        const earlier = shared.rows.get(key);
+        if (earlier && !VERIFY_ROWS) {
+          count('hidden class rows reused');
+          return earlier;
+        }
+        const row = readAltRow(patches, earlier ? hit.alts.map(() => new Map()) : posts);
+        if (earlier && (earlier.length !== row.length || earlier.some((v, i) => row[i] !== v))) {
+          throw new Error(`VERIFY_ROWS: hidden class row changed for ${what}`);
+        }
+        if (!earlier && !hiddenTaint && shared.state.remaining > 0) {
+          shared.state.remaining -= 160 + 2 * key.length + 16 * row.length;
+          shared.rows.set(key, row);
+        }
+        return row;
+      };
       const refCache = referenceRows || prepared ? new Map() : null;
       const cacheSim = (key, make) => {
         if (refCache) {
@@ -7100,7 +7145,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             count('class rows computed');
             if (hit.natureUnion) count('nature damage class rows computed');
             const patches = rowPatches(uT, uS, uA, uD);
-            if (hit.alts) return readAltRow(patches, altPosts);
+            if (hit.alts) return alternativeRow(patches, altPosts);
             if (checkHiddenRows) return verifyAlts(dryRow(hit, patches, new Map()), patches);
             const sm = ensureStageMemo();
             if (sm) { sm.uA = uA; sm.uD = uD; }
