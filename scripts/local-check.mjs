@@ -894,6 +894,35 @@ function checkStarCutoffs() {
   console.log('PASS: links to a known Pokemon narrow its partner jointly and leave it unwritten.');
 }
 
+// One attack is paired with Speed while the other only spends points.
+// Check every spread against the original relation, with gaps in both
+// domains, ties on the upper bit and an endpoint in a gap.
+for (const [free, linked] of [['atk', 'spa'], ['spa', 'atk']]) {
+  const A = freshKnowledge({}, false);
+  const B = freshKnowledge({ evs: {} }, true);
+  const zero = keyOf(0, 0, 0);
+  const hp = 12;
+  const values = [0, 2, 7, 17, 31, 32];
+  const pairs = new Map([[0, [32]], [2, [7, 31]], [7, [2, 17]], [31, [0, 7]], [32, [2, 32]]]);
+  const table = [...pairs].flatMap(([v, row]) => [v, row.reduce((mask, w) => mask + 2 ** w, 0)]);
+  A.keys.fill(0);
+  A.keys[keyOf(hp, 0, 0)] = 1;
+  for (const stat of FLAT) {
+    A.dom[stat].fill(0);
+    for (const v of values) A.dom[stat][v] = 1;
+  }
+  A.dom[free][0] = 0;
+  const hit = { attacker: 'p1:0', defender: 'p2:0', rows: [[zero, 0xffffffff, 1]] };
+  applyJoints(new Map([['p1:0', A], ['p2:0', B]]), indexJoints([
+    { ...hit, stat: linked, pairRows: [['spe', [[zero, table]]]] },
+    { ...hit, stat: free },
+  ]));
+  for (const x of values) for (const y of values) for (const spe of values) {
+    const expected = x > 0 && hp + x + y + spe <= BUDGET && !!pairs.get(y)?.includes(spe);
+    assert.equal(containsSpread(A, { hp, [free]: x, [linked]: y, spe }), expected, `${free}=${x}, ${linked}=${y}, spe=${spe}`);
+  }
+}
+
 // A pair search joins a class to the partner's row profile and each profile's
 // Speeds. Two of B's keys share a row profile: only the later one has room to
 // outspeed A at 3, so A keeps 3 only through that profile's union. B's tight
