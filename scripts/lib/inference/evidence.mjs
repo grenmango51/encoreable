@@ -9188,13 +9188,27 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         return null;
       }
       const table = new Map();
+      // Several remainders can print the same heal. The ordinary pass
+      // needs only their union. The path that suggests dice must keep
+      // the amount the earlier hits actually left for this one to take.
+      const amounts = exact && hit?.rollAt != null ? new Map() : null;
       for (const [g, [hp, , h]] of groupsOf(T, null)) {
         const M = maxHp(T, hp);
         const pairs = new Set();
-        for (const [v, ds] of taken.byHp) for (const d of ds) pairs.add(v * HP_BITS + recoilHp(M, h, d));
+        const byAmount = amounts && new Map();
+        for (const [v, ds] of taken.byHp) for (const d of ds) {
+          const pair = v * HP_BITS + recoilHp(M, h, d);
+          pairs.add(pair);
+          if (byAmount) {
+            if (!byAmount.has(d)) byAmount.set(d, new Set());
+            byAmount.get(d).add(pair);
+          }
+        }
+        if (amounts) amounts.set(g, byAmount);
         table.set(g, Int32Array.from(pairs));
       }
-      return { dim: null, table, via: taken.via, unpinned: true, what: `${what} from what ${named(V)}'s Substitute had left` };
+      const shareOf = amounts && { rollAt: hit.rollAt, allows: (g, pair, d) => amounts.get(g)?.get(d)?.has(pair) };
+      return { dim: null, table, via: taken.via, shareOf, unpinned: true, what: `${what} from what ${named(V)}'s Substitute had left` };
     }
     if (broke) {
       if (call.total !== hold.start) {
@@ -9290,7 +9304,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const cut = before ? cutOf(holder, before) : null;
       if (cut) events.push({ turn: battle.turn, what, cuts: [cut] });
     } : undefined;
-    return { dim: null, table, via, after, unpinned: true, what };
+    const shareOf = exact && hit.rollAt != null
+      ? { rollAt: hit.rollAt, allows: (g, pair, d) => amounts[Math.floor(pair / (SPAN * HP_BITS))] === d }
+      : null;
+    return { dim: null, table, via, after, shareOf, unpinned: true, what };
   }
 
   const band = (dir, what) => ({ band: dir, what });
@@ -14766,6 +14783,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const hasLaterSub = new Uint8Array(entries.length);
     const firstSubOfTrack = new Map();
     const lastSubOfTrack = new Map();
+    const subRolls = new Map();
+    const shareSource = new Map();
     for (let idx = 0; idx < entries.length; idx++) {
       const { rec, e } = entries[idx];
       entryOfChange.set(e.change, idx);
@@ -14780,6 +14799,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const st = e.change.subTrack;
       if (st) {
+        if (e.change.rollAt != null) subRolls.set(e.change.rollAt, idx);
         if (!firstSubOfTrack.has(st)) firstSubOfTrack.set(st, idx);
         const prevSub = lastSubOfTrack.get(st);
         if (prevSub !== undefined) {
@@ -14788,12 +14808,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         lastSubOfTrack.set(st, idx);
       }
+      if (e.change.shareOf) {
+        const source = subRolls.get(e.change.shareOf.rollAt);
+        if (source !== undefined) {
+          shareSource.set(idx, source);
+          hasLaterSub[source] = 1;
+        }
+      }
     }
     const depsOf = (idx) => {
       const { e } = entries[idx];
       const out = new Set();
       if (prevOfEntry[idx] >= 0) out.add(prevOfEntry[idx]);
       if (prevSubOfEntry[idx] >= 0) out.add(prevSubOfEntry[idx]);
+      if (shareSource.has(idx)) out.add(shareSource.get(idx));
       if (e.change.maker) {
         const mIdx = lastBefore[idx].get(e.change.maker.rec);
         if (mIdx !== undefined) out.add(mIdx);
@@ -14849,6 +14877,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         }
         if (c.pair?.partner) seenRecs.add(c.pair.partner);
+        if (shareSource.has(idx)) neededDealt.add(shareSource.get(idx));
         if (c.victim && c.dealtOf) {
           const u = entryOfChange.get(c.victim);
           if (u !== undefined) neededDealt.add(u);
@@ -14902,6 +14931,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const M = maxHp(rec, hp);
       const subTrack = e.change.subTrack || null;
       const splitSub = !!(subTrack && hasLaterSub[idx] === 1);
+      let sPrev = 0;
       const realFace = e.change.realFace;
       const candidates = [];
       if (e.change.same) {
@@ -14924,9 +14954,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const packs = e.change.table.get(g) || [];
         const rs = e.change.rolls?.get(g);
         const subDealtArr = subTrack ? e.change.subDealt?.get(g) : null;
-        const sPrev = !subTrack ? 0
+        sPrev = !subTrack ? 0
           : prevSubOfEntry[idx] >= 0 ? subCur.get(subTrack)
             : (subTrack.hold.owner ? subTrack.hold.at(hp) : subTrack.hold.start);
+        const taken = shareSource.has(idx) ? dealtBy.get(entries[shareSource.get(idx)].e.change) : null;
         const bms = e.backGroup?.distinct ? e.change.backMasks?.get(g) : null;
         const curBackMask = bms ? (usedBack.get(e.backGroup.id) || 0) : 0;
         const fatal = e.survived ? e.change.lethal?.get(g) : null;
@@ -14971,6 +15002,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (stepVia && !stepVia[v]) continue;
           if (stepHeld && !tieHas(stepHeld, k, v)) continue;
           if (dealt && (amounts[j] !== dealt.amount || v !== dealt.v)) continue;
+          if (taken && !e.change.shareOf.allows(g, packed, taken.amount)) continue;
           if (total !== null && (e.change.totals[Math.floor(tag / SPAN)] !== total || (totalV !== null && v !== totalV))) continue;
           if (e.change.dealtOk && !e.change.dealtOk.has(v * HP_BITS + h - h2)) continue;
           if (e.change.dealtByHp && !e.change.dealtByHp.get(hp)?.has(h - h2)) continue;
@@ -15076,7 +15108,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         chosen.get(rec)[i] = h2;
         cur.set(rec, [k, h2]);
         if (subTrack) subCur.set(subTrack, cand.sNext);
-        if (cand.v !== null) dealtBy.set(e.change, { amount: h - h2, v: cand.v });
+        if (cand.v !== null) dealtBy.set(e.change, { amount: subTrack ? sPrev - cand.sNext : h - h2, v: cand.v });
         if (hasRollSlot) {
           if (cand.roll !== undefined && cand.roll < ROLLS) rolls.set(e.change.rollAt, cand.roll);
           else rolls.delete(e.change.rollAt);
