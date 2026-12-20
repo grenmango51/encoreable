@@ -1471,6 +1471,36 @@ console.log('PASS: HP and a defence keep joint support through rolls, recovery, 
   }
 }
 console.log('PASS: both stored-stat products in a public damage exchange retain the planted sets.');
+// A delayed effect names a teammate that has already left the
+// field. Pin only the recipient's EVs, keeping both teams hidden.
+{
+  const formatid = 'gen9ou';
+  const sets = [
+    [{ species: 'Snorlax', ability: 'Thick Fat', nature: 'Serious', evs: { hp: 252, atk: 252, def: 4 }, moves: ['Belly Drum'] },
+      { species: 'Alomomola', ability: 'Regenerator', nature: 'Bold', evs: { hp: 204, def: 252 }, moves: ['Wish'] }],
+    [{ species: 'Chansey', ability: 'Natural Cure', nature: 'Serious', evs: { hp: 252, def: 252, spe: 4 },
+      moves: ['Seismic Toss', 'Defense Curl'] }],
+  ].map((team, s) => checkedTeam(formatid, team, sides[s]));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: Teams.pack(sets[0]) },
+    p2: { name: 'B', team: Teams.pack(sets[1]) } });
+  game.makeChoices('team 12', 'team 1');
+  for (const [left, right] of [['move 1', 'move 1'], ['switch 2', 'move 2'], ['move 1', 'move 2'], ['switch 2', 'move 2']]) {
+    game.makeChoices(left, right);
+  }
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  assert(observed.some(line => line.startsWith('|-heal|p1a: Snorlax|') && line.endsWith('[wisher] Alomomola')));
+  const hidden = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true, channel: 0 }).sets);
+  const { built } = await searchReplay({
+    formatid, observed, channel: 0, sets: hidden, known: [false, false], playerNames: ['A', 'B'],
+    sampleSeed: 1, threads: 1, battleDate: null, pin: { id: 'p1:0', evs: sets[0][0].evs },
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  assert.deepEqual(fullEvs(Teams.unpack(fresh.players[0].team)[0].evs), fullEvs(sets[0][0].evs));
+}
+console.log('PASS: an off-field teammate can account for a recovery with the recipient’s EVs pinned.');
 // An earlier roll can give the same displayed hit but a different
 // recovery many turns later. Hold the teams fixed to isolate the dice.
 for (const [seed, species, ability, move, turn] of [

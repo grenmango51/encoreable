@@ -516,6 +516,61 @@ function* earlierHitPins({ dice, pins, rawLog }, turn, who) {
   }
 }
 
+// Some delayed effects name the earlier teammate without an
+// active slot. Use the label as a hint only, including after a switch.
+function namedPartners(diff, slots) {
+  const [, kind, who] = String(diff.expected).split('|');
+  if (!who || !HP_FIELD[kind]) return [];
+  const labels = new Set(Object.values(tagsOf(diff.expected)));
+  return slots.filter(x => !x.pinned && !x.max && x.side === identSide(who) &&
+    x.name !== identName(who) && labels.has(x.name));
+}
+
+function* partnerEdits(teams, partner, who, hints, training, replace) {
+  const set = teams[partner.s][partner.i];
+  const sizes = new Set([training.cap, 0, ...partner.guesses.map(g => g.evs.hp),
+    ...[16, -16, 32, -32, 48, -48].map(n => set.evs.hp + n)]);
+  const changeHP = (current, hp) =>
+    replace(current, partner, { evs: invest(set.evs, 'hp', hp, training.budget) });
+  for (const hp of sizes) {
+    if (hp >= 0 && hp <= training.cap) yield changeHP(teams, hp);
+  }
+  // The recipient may need a different maximum too, with points
+  // transferred to or from a stat Showdown read during a hit.
+  for (const { slot, stat } of hints) {
+    if (stat === 'hp' || slot.pinned || slot.max ||
+        slot.side !== identSide(who) || slot.name !== identName(who)) continue;
+    const evs = teams[slot.s][slot.i].evs;
+    for (const change of [64, -64, 32, -32, 16, -16, 128, -128]) {
+      const hp = evs.hp - change, value = evs[stat] + change;
+      if (Math.min(hp, value) < 0 || Math.max(hp, value) > training.cap) continue;
+      const current = replace(teams, slot, { evs: { ...evs, hp, [stat]: value } });
+      for (const other of [training.cap, set.evs.hp, ...partner.guesses.slice(0, 3).map(g => g.evs.hp)]) {
+        yield changeHP(current, other);
+      }
+    }
+  }
+}
+
+// When the first disagreement moves earlier, the rebuild forgets
+// the later dice too. Try its first changed turn with the previous
+// witness's choices and rolls after it. These are replay guesses.
+function keepLaterPins(prior, current, turn) {
+  if (!prior.pins || !current.pins || !prior.dice || !current.dice) return;
+  let changed;
+  const pins = { ...prior.pins, turns: { ...prior.pins.turns }, subs: { ...prior.pins.subs } };
+  for (const [k, d] of current.dice.entries()) {
+    if (d.mark >= turn || changed !== undefined && d.mark !== changed) break;
+    const was = prior.dice[k];
+    if (!was || d.i !== was.i || d.mark !== was.mark || d.from !== was.from || d.to !== was.to) return;
+    if (d.value === was.value || d.from < 0 || !Number.isInteger(d.value)) continue;
+    changed = d.mark;
+    pins.turns[d.i] = d.mark;
+    pins.subs[d.i] = d.value;
+  }
+  if (changed !== undefined) return pins;
+}
+
 // An edit can remove an early tie. A later hit may still need the very
 // same roll, now at a different ordinal. Take the longest suffix whose
 // turn boundaries agree on a single shift. Try its faces as guesses only.
@@ -924,7 +979,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
-  let best, earlyTrial;
+  let best, earlyTrial, otherHealth;
   let capped = false;
   const orders = options.maxTrials == null ?
     ['guided', 'recover', 'stats', 'finish', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'fit'] : ['usage'];
@@ -934,8 +989,12 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (order === 'usage' && !retrace) continue;
     // Near the end of a long replay try a short repair before
     // starting again. Keep the ordinary restarts if this fails.
-    if (order === 'finish' && (!start.training.evs || best.resume.score[0] < 6 ||
-        best.resume.score[0] < start.turns.length - 4)) continue;
+    if (order === 'finish') {
+      if (!start.training.evs) continue;
+      const { built, score } = best.resume;
+      const nearEnd = score[0] >= 6 && score[0] >= start.turns.length - 4;
+      if (!nearEnd && !(Number.isFinite(score[2]) && namedPartners(built.report.diffs[0], start.slots).length)) continue;
+    }
     if ((order === 'fit' || order === 'joint') && start.training.evs) continue;
     // A knockout gives little guidance on how far off a hit was.
     // First check whether another ability fits with an earlier hit.
@@ -975,7 +1034,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (best) {
       const starts = { usage: 'common sets', stats: 'stat changes', trade: 'different investment trades',
         recover: 'abilities that change an earlier hit',
-        finish: 'a repair of the last few turns', joint: 'a joint fit to the earlier hits',
+        finish: 'a repair of the matching prefix', joint: 'a joint fit to the earlier hits',
         local: 'smaller edits', empty: 'empty hidden item slots',
         repair: 'paired changes to the longest matching replay',
         fit: 'spreads that fit the earlier hits under the current equipment' };
@@ -991,6 +1050,9 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     // search for the new disagreement if the prefix still fails.
     const prior = order === 'fit' && best.beforeProposal;
     if (prior) resumes.unshift(prior);
+    if (order === 'repair' && otherHealth && best.resume.score.every((v, i) => v === otherHealth.score[i])) {
+      resumes.unshift(otherHealth);
+    }
     for (const resume of resumes) {
       // A new announcement or rejected request after a proposal needs
       // paired edits first. The earlier fit is still available below.
@@ -998,13 +1060,23 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       const search = { ...options, sampleSeed: resume?.sampleSeed ?? sampleSeed, priorFit: resume === prior };
       const suggest = order === 'recover' || order === (options.known.some(Boolean) ? 'guided' : 'repair');
       const trial = await searchOrder(search, { ...start, teams },
-        paired ? 'repair' : order, resume, suggest ? propose : null);
+        resume && resume === otherHealth ? 'finish' : paired ? 'repair' : order, resume, suggest ? propose : null);
       if (order === 'guided') retrace = trial.redirected || trial.capped;
       for (const key of Object.keys(work)) work[key] += trial.work[key];
       capped ||= trial.capped;
       if (early && !trial.built.report.complete) {
         if (!earlyTrial || better(trial.resume.score, earlyTrial.resume.score)) earlyTrial = trial;
         continue;
+      }
+      // A different maximum can miss a teammate's delayed effect by
+      // the same amount in the other direction. Try that starting
+      // point as well when the two replays match through the same hit.
+      if (start.training.evs && !resume && best && Number.isFinite(trial.resume.score[2]) &&
+          trial.resume.score.every((v, i) => v === best.resume.score[i])) {
+        const [a, b] = [trial, best].map(t => t.resume.built.report.diffs[0]);
+        if (a.expected === b.expected && a.actual !== b.actual && namedPartners(a, start.slots).length) {
+          otherHealth = trial.resume;
+        }
       }
       if (!best || better(trial.resume.score, best.resume.score)) best = trial;
       if (best.built.report.complete || Date.now() >= (options.deadline ?? Infinity)) break;
@@ -1655,6 +1727,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
             if (await tryChange(slot, { ability })) { redirected = true; break experiments; }
             if (slot.items.length && best.sets[slot.s][slot.i].item &&
                 await tryChange(slot, { ability, item: '' })) { redirected = true; break experiments; }
+          }
+        }
+      }
+      if (order === 'repair' && training.evs && Number.isFinite(best.score[2])) {
+        for (const partner of namedPartners(diff, slots)) {
+          reads ??= await inspectStats(best);
+          for (const teams of partnerEdits(best.sets, partner, want[2], reads.hints, training, replace)) {
+            if (done()) break;
+            let trial = await test(teams, best);
+            if (!trial) continue;
+            if (!done() && !better(trial.score, best.score)) {
+              const pins = keepLaterPins(best.built, trial.built, diff.turn);
+              if (pins) {
+                const again = await test(teams, { built: { ...best.built, pins } }, 'align');
+                if (again && better(again.score, trial.score)) trial = again;
+              }
+            }
+            if (better(trial.score, next.score)) next = trial;
+            if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
           }
         }
       }
