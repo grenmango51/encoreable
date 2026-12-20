@@ -408,6 +408,29 @@ assert(snapshot(live).draws > 0);
 stream.destroy();
 console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut and controlled continuation.');
 
+// Turn six needs a change to the faster Pokémon's equipment. The
+// public name on its move belongs to a teammate until the disguise ends.
+{
+  const formatid = bss.formatid;
+  const { source, played } = await fixture({
+    id: `planted:${formatid}:dev:62`, kind: 'planted', channel: 2, format: formatid, cap: 12,
+  });
+  const observed = source.lines.filter(l => !l.startsWith('|showteam|'));
+  assert(observed.some(l => l.startsWith('|replace|p1a: ')));
+  const sets = [
+    setsFromLog(observed, 'p1', formatid, { standIn: true, channel: 2 }).sets,
+    Teams.unpack(alignedTeam(source, played.players[1].team, 1)),
+  ];
+  const { built } = await searchReplay({
+    formatid, observed, sets, known: [false, true], channel: 2, playerNames: source.players,
+    battleDate: source.battleDate, sampleSeed: 1, threads: 1,
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[2]).match);
+}
+console.log('PASS: the order before a replacement guides edits to the disguised Pokémon.');
+
 // An unseen choice may need a placeholder from any priority bracket.
 // Use one legal team to reproduce the preview without shrinking the
 // input pools or declaring a specific unseen move known.

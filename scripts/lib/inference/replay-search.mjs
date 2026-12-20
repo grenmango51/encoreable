@@ -5,7 +5,7 @@
  * trial's pins only as a starting point for the next replay.
  */
 import { createRequire } from 'module';
-import { battleLines } from '../protocol.mjs';
+import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, hpRank, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
@@ -42,6 +42,29 @@ function score(built, channel) {
     if (a && b) return [...at, -Math.abs(a.rank - b.rank)];
   }
   return [...at, -Infinity];
+}
+
+// A later replacement can identify the actor whose displayed name
+// differed at an earlier hit or speed sort. Use that identity when
+// choosing a set to edit. Scoring and replay still use the public lines.
+function searchContext(observed) {
+  const lines = battleLines(observed);
+  const visible = splitTurns(lines);
+  const turns = lines.some(line => line.startsWith('|replace|')) ?
+    splitTurns(unmaskIllusion(lines).lines) : visible;
+  const difference = trial => {
+    const d = trial.built.report.diffs[0];
+    if (turns === visible || d.index < 0 || !d.expected || visible[d.turn]?.[d.index] !== d.expected) return d;
+    const expected = turns[d.turn][d.index];
+    if (expected === d.expected) return d;
+    const before = d.expected.split('|'), after = expected.split('|');
+    let actual = d.actual;
+    if (actual && before[2] !== after[2] && /^p[12][a-d]: /.test(before[2])) {
+      actual = actual.split('|').map(field => field === before[2] ? after[2] : field).join('|');
+    }
+    return { ...d, expected, actual };
+  };
+  return { turns, difference };
 }
 
 // Try the subjects of the differing lines, then the participants of the
@@ -385,8 +408,7 @@ async function* fitSpreads(trial, targets, options, work, finished) {
 /** Ask the simulator which stats this trial used just before the difference.
  * These are search hints only. For example, an earlier change of item can
  * bring different stats into a hit. They never enter the evidence pass. */
-async function statHints(trial, slots, channel) {
-  const d = trial.built.report.diffs[0];
+async function statHints(trial, slots, channel, d) {
   const want = String(d.expected || '').split('|');
   // Two switch or residual-effect lines can show different actors. In
   // that case keep the order reads, even though both lines contain HP.
@@ -624,7 +646,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
     return withBoxes(set, guesses[0]);
   }));
   model.destroy();
-  return { teams, slots, training };
+  return { teams, slots, training, ...searchContext(observed) };
 }
 
 // A prior can put several effects on the field that never happened.
@@ -691,7 +713,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   return { ...result, work, capped };
 }
 
-async function searchOrder(options, { teams, slots, training, valid, misses }, order, resume, propose) {
+async function searchOrder(options, { teams, slots, training, valid, misses, turns, difference }, order, resume, propose) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const guided = order === 'guided' || order === 'empty';
@@ -699,7 +721,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
   let redirected = false;
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
-  const turns = splitTurns(battleLines(observed));
+  const inspectStats = trial => statHints(trial, slots, channel, difference(trial));
   const tried = new Set();
   const work = searchWork();
   // Don't commit the whole first pass to a local HP improvement.
@@ -780,9 +802,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
   const redrawn = new Set();
   const fitted = new Set();
   while (!best.built.report.complete && !done()) {
-    const diff = best.built.report.diffs[0];
+    const diff = difference(best);
     const relevant = focus(diff, turns, slots);
-    onProgress(`trial ${work.rebuilds}: turn ${diff.turn}, line ${diff.index}: ${diff.expected} / ${diff.actual}` +
+    const raw = best.built.report.diffs[0];
+    onProgress(`trial ${work.rebuilds}: turn ${diff.turn}, line ${diff.index}: ${raw.expected} / ${raw.actual}` +
       ` (${best.built.report.stop}, ${best.built.report.attempts} plays)`);
     // Several rolls on an earlier turn may have printed the same HP,
     // or a duration may first show when an effect ends. Try an earlier
@@ -825,7 +848,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     // Ask about their common spreads and both extremes together before
     // trying equipment that could also disturb the following request.
     const tryOrder = async base => {
-      const d = base.built.report.diffs[0];
+      const d = difference(base);
       const lines = [d.expected, d.actual].map(line => {
         const parts = String(line).split('|');
         if (!/^p[12][a-d]: /.test(parts[2])) parts[2] = tagsOf(String(line)).of;
@@ -883,7 +906,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
       // up while reading Speed, including on earlier turns. If the new
       // item disturbs a previous order, try fixing that order as well.
       if (base === best && order === 'repair' && !done()) {
-        reads ??= await statHints(base, slots, channel);
+        reads ??= await inspectStats(base);
         for (const [i, slot] of actors.entries()) {
           if (!slot?.items.length || slot.pinned) continue;
           const current = base.sets[slot.s][slot.i];
@@ -915,7 +938,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     // the same line. Follow that line while it names a new hidden slot.
     let announcements = 0;
     const tryAnnouncement = async (base, changed = new Set()) => {
-      const d = base.built.report.diffs[0];
+      const d = difference(base);
       const actual = d.actual || '';
       const [, kind, who, name] = actual.split('|');
       const tags = tagsOf(actual);
@@ -938,13 +961,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
         if (!trial) continue;
         announcements++;
         if (better(trial.score, next.score)) { next = trial; return true; }
-        const other = trial.built.report.diffs[0];
+        const other = difference(trial);
         if (other.turn !== diff.turn || other.index !== diff.index || other.actual === actual) continue;
         if (await tryAnnouncement(trial, new Set([...changed, slot]))) return true;
         // The announced item can prevent a different effect from asking
         // about equipment. Consult the questions from the empty slot too.
         if (!ability && !value) {
-          const { equipment } = await statHints(trial, slots, channel);
+          const { equipment } = await inspectStats(trial);
           const looked = equipment.get(`${slot.side}:${slot.i}`);
           for (const events of looked?.values() || []) {
             for (const event of events) {
@@ -959,7 +982,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     };
     let reads;
     const tryStats = async early => {
-      reads ??= await statHints(best, slots, channel);
+      reads ??= await inspectStats(best);
       const hints = early ? reads.hints.slice().sort((a, b) => Number(a.stat === 'hp') - Number(b.stat === 'hp')) : reads.hints;
       for (const { slot, stat } of hints) {
         const current = best.sets[slot.s][slot.i];
@@ -1073,7 +1096,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
         if (better(free.score, next.score)) { next = free; break experiments; }
         if (await tryOrder(free)) break experiments;
         if (!Number.isFinite(free.score[2])) continue;
-        const { hints, equipment } = await statHints(free, slots, channel);
+        const { hints, equipment } = await inspectStats(free);
         const earlier = hints.find(h => h.slot === refused && h.stat !== 'hp');
         if (earlier) {
           // Use the simulator's equipment questions from the earlier
@@ -1146,7 +1169,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
         for (const spread of slot.guesses) if (await tryChange(slot, spread)) break experiments;
       }
       if (usageFirst && await tryOrder(best)) break experiments;
-      reads ??= await statHints(best, slots, channel);
+      reads ??= await inspectStats(best);
       const { equipment, questions } = reads;
       // An item that matched an earlier hit can announce itself on the
       // very next line. Try other items with the same callbacks actually
@@ -1201,7 +1224,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
           if (seen.has(key)) continue;
           seen.add(key);
           retries++;
-          const { hints: prev } = await statHints(trial, slots, channel);
+          const { hints: prev } = await inspectStats(trial);
           for (const { slot, stat } of prev.sort((a, b) => Number(a.slot === changed) - Number(b.slot === changed))) {
             const current = trial.sets[slot.s][slot.i];
             if (resume && stat !== 'hp') {

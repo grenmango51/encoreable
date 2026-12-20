@@ -180,7 +180,9 @@ input pins can guide another edit. A retry from the longest match can change
 both participants in consecutive HP lines or repair a refused choice and an
 earlier hit together. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment
-or an earlier order. Only a fresh simulation can supply a witness.
+or an earlier order. When a later replacement identifies a disguised
+actor, the trial edits follow that identity back to the earlier lines.
+Only a fresh simulation can supply a witness.
 In Champions a stalled HP search can vary the natures and investments of
 one or two participants against their earlier hits under trial equipment.
 Earlier move targets can suggest partners to try together. A wider trial
