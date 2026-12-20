@@ -1693,10 +1693,15 @@ console.log('PASS: both stored-stat products in a public damage exchange retain 
   game.destroy();
   assert(observed.some(line => line.startsWith('|-heal|p1a: Snorlax|') && line.endsWith('[wisher] Alomomola')));
   const hidden = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true, channel: 0 }).sets);
-  const { built } = await searchReplay({
+  const result = await inferSpreads({
     formatid, observed, channel: 0, sets: hidden, known: [false, false], playerNames: ['A', 'B'],
     sampleSeed: 1, threads: 1, battleDate: null, pin: { id: 'p1:0', evs: sets[0][0].evs },
   });
+  const { built } = result;
+  assert.deepEqual(result.warnings, []);
+  const recipient = result.pokemon.find(p => p.id === 'p1:0');
+  assert.equal(recipient.spreads, 1);
+  assert(recipient.contains(sets[0][0].evs, sets[0][0].nature, sets[0][0].ivs));
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   const fresh = await playInput(built.inputLog);
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);

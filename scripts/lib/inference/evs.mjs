@@ -953,7 +953,8 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       const id = `${side}:${i}`;
       const kn = evKnowledge(training, known[s] || (pin?.id === id && !set.boxes));
       if (pin?.id === id && !kn.known) {
-        kn.pairs = statsWith(stat => sequence(kn.cap + 1).map(ev => ev === pin.evs[stat] ? allIVs : 0));
+        const pinned = fullEvs(pin.evs);
+        kn.pairs = statsWith(stat => sequence(kn.cap + 1).map(ev => ev === pinned[stat] ? allIVs : 0));
       }
       const name = set.name || set.species;
       if (couldDisguise(dex, set)) addUser(side, i);
