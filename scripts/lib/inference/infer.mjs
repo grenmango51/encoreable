@@ -5449,6 +5449,23 @@ async function inferOnce({
         }
         return map;
       };
+      // The refusal may belong to a hidden choice sorted with the move
+      // immediately before it. That actor has already left the queue
+      // and can be absent from the cutoff tables. Try moving its Speed
+      // before walking the candidates still in the queue.
+      if (openSheet && kind(diff.expected) === 'cant') {
+        const prior = battleLines(segment).slice(0, diff.index).findLast(l => kind(l) === 'move');
+        const d = prior && spe(idOfLine(prior));
+        if (d?.alive.length > 1) {
+          for (const value of [d.alive.at(-1), d.alive[0]]) {
+            if (found || ahead || !affordable()) break;
+            if (value === d.now) continue;
+            const changes = accompany([{ ...d, value }]);
+            const got = await probe(changes);
+            if (got?.b && !got.cached) judge(changes, got);
+          }
+        }
+      }
       const tableOf = (fx, ownerId) => {
         const nat = evOf(start, ownerId)?.nature;
         return (nat && fx.byNature?.[canonicalNatureName(nat)]) || fx.table;
@@ -6323,7 +6340,8 @@ async function inferOnce({
       // invisible choices. Give that turn the ordinary search before the
       // picker or fallback spends a round changing spreads to fit it.
       if (diff && sameButHp(diff.expected, diff.actual) && (!reached || past(reachOf(first), reached))) return first;
-      if (!lvl && (!reached || past(reachOf(first), reached))) {
+      const refusal = diff?.expected?.startsWith('|cant|') && diff.actual?.startsWith('|move|');
+      if (!lvl && (refusal || !reached || past(reachOf(first), reached))) {
         if (diff?.expected?.startsWith('|switch|') && diff.actual?.startsWith('|switch|') &&
             diff.expected.split('|')[2]?.slice(0, 3) !== diff.actual.split('|')[2]?.slice(0, 3)) return first;
         const actor = line => /^\|(?:move|cant)\|(p[12][a-d]):/.exec(line)?.[1];

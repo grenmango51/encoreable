@@ -417,6 +417,7 @@ const SWEPT = [
   'mimic:gen9championsvgc2026regmcbo3-2701363921', // an ally heals as the last replacement enters
   'mimic:gen9championsvgc2026regmcbo3-2720543885', // the same pair of spreads must fit hits on consecutive turns
   'mimic:gen9championsvgc2026regmcbo3-2721218544', // a weather knockout needs both the order and the HP
+  'mimic:gen9championsvgc2026regmc-2720299542', // an actor has left the queue by the time the refusal is seen
   'mimic:gen9championsvgc2026regmdbo3-2725965183', // a damage line in place of an immunity
   'mimic:gen9championsvgc2026regmdbo3-2726604383', // recoil on consecutive hits against a Substitute
   'mimic:gen9championsvgc2026regmdbo3-2728031168', // drain depends on what an earlier hit left
