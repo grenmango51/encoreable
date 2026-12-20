@@ -181,6 +181,39 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     assert.equal(historyStatus(out, format).unavailable, 0);
     assert.equal([...corpusRows(out, format)].length, rows.length);
     assert.equal(pending().commands.length, rows.length);
+    // The compressed first pass shares the same membership, including
+    // recovered rows. An unreadable log cannot count as a witness.
+    const scan = (...extra) => {
+      const { stdout, stderr, status } = spawnSync(process.execPath, [
+        'scripts/lib/replay-screen.mjs', '--dir', out, '--format', format, '--units', ...extra,
+      ], { encoding: 'utf8' });
+      assert.equal(status, 0, stderr);
+      return { commands: stdout.trim().split('\n').filter(Boolean), summary: JSON.parse(stderr) };
+    };
+    const chunks = scan();
+    assert.equal(chunks.summary.pending, rows.length);
+    assert(chunks.commands.length > 1 && chunks.commands.length < commands.length);
+    const queue = path.join(out, 'screen');
+    fs.mkdirSync(queue);
+    const output = path.join(queue, 'output');
+    const unit = chunks.commands[0].split(' ').at(-1);
+    const run = spawnSync(process.execPath, ['scripts/lib/replay-screen.mjs', '--unit', unit], {
+      encoding: 'utf8', env: { ...process.env, ENCOREABLE_OUT: output },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    fs.writeFileSync(path.join(queue, 'spec.json'), JSON.stringify({
+      cases: chunks.commands.map((command, i) => ({ command, unit: i + 1 })), commit: 'abc1234',
+    }));
+    fs.writeFileSync(path.join(queue, 'records.jsonl'), JSON.stringify({
+      unit: 1, records: [JSON.parse(fs.readFileSync(output))],
+    }) + '\n{"unit":');
+    const progress = scan('--runs', queue);
+    assert.equal(progress.summary.witnesses, 0);
+    assert.equal(progress.summary.result.UNREADABLE, JSON.parse(Buffer.from(unit, 'base64url')).games);
+    assert.equal(progress.summary.queued, rows.length - progress.summary.screened);
+    assert.equal(progress.commands.length, 0);
+    fs.writeFileSync(path.join(queue, 'cancel'), '');
+    assert.deepEqual(scan('--runs', queue).commands, chunks.commands.slice(1));
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 }
 console.log('PASS: full history resumes, records saturated timestamps, catches up and reads exact batch members.');
@@ -348,6 +381,10 @@ console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut an
   assert(inf.built.report.complete);
   const fresh = await playInput(inf.built.inputLog);
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  const { screenGame } = await import('./replay-grade.mjs');
+  const log = [`|t:|${Date.parse(source.battleDate) / 1000}`, ...preview.channels[0]].join('\n');
+  const trial = await screenGame({ formatid, log }, formatid, 1);
+  assert.equal(trial.result, 'WITNESS', JSON.stringify(trial));
   assert.deepEqual(sets.map(team => Teams.pack(team)), original);
   for (const [s, team] of inf.sets.entries()) {
     assert(team.every(set => set.moves.length <= 4 && set.boxes.standIns.length > 0));

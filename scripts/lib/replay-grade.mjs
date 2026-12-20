@@ -12,6 +12,8 @@ import { mimicRecipe, playMimic, readIntents, usageSpreads } from './mimic.mjs';
 import { playFuzz } from './fuzz.mjs';
 import { plantRecipe, PLANT_DATE } from './replay-plants.mjs';
 import { inferSpreads } from './inference/infer.mjs';
+import { clearCensus, eventsNow } from './inference/census.mjs';
+import { searchReplay } from './inference/replay-search.mjs';
 import { fullEvs, containsSpread, STAT_IDS } from './inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
 import { closedUsageFor, outsideUsageFields } from './inference/usage.mjs';
@@ -170,6 +172,55 @@ function enter(source, played, channel) {
     formatid, sets, observed, playerNames: players, known, channel, sampleSeed: 1, threads: 1, battleDate, usageFormat,
     usage: expandedFormat(formatid) ? null : usageSpreads()?.spreads,
   };
+}
+
+// First pass over the public history. Try both sides blind, then replay
+// the proposed commands from scratch. Even a witness has no range grade
+// until the full inference has read the hidden equipment and spreads.
+export async function screenGame(game, format, maxTrials) {
+  clearCensus();
+  const start = eventsNow(), began = Date.now();
+  let phase = 'source';
+  const out = {};
+  try {
+    const source = replaySource(game);
+    if (source.formatid !== format.replace(/bo3$/, '')) throw new Error(`unexpected tier ${source.formatid}`);
+    phase = 'sets';
+    const inputs = enter(source, null, 0);
+    phase = 'search';
+    const trial = await searchReplay({ ...inputs, maxTrials }, null, { priorityPools: !expandedFormat(inputs.formatid) });
+    if (!trial) {
+      out.result = 'NO_START';
+    } else {
+      const { built, work } = trial;
+      out.trials = work.rebuilds;
+      out.probes = work.probes;
+      out.diff = built.report.diffs?.[0];
+      out.result = 'INCOMPLETE';
+      if (built.report.complete) {
+        phase = 'replay';
+        const fresh = await playInput(built.inputLog);
+        const legal = problems(fresh);
+        const check = verifiedReplay(inputs.observed, fresh.channels[0], true);
+        if (legal.length) {
+          out.result = 'ILLEGAL';
+          out.error = legal.slice(0, 3).join(' ');
+        } else if (check.match) {
+          out.result = 'WITNESS';
+          out.commands = hash(built.inputLog.join('\n'));
+        } else {
+          out.result = 'DIVERGED';
+          out.diff = check.diff;
+        }
+      }
+    }
+  } catch (e) {
+    out.phase = phase;
+    out.error = String(e.message || e).slice(0, 500);
+    out.result = phase === 'source' ? 'UNREADABLE' :
+      phase === 'sets' && out.error.startsWith('No legal starting set found for ') ? 'NO_START' : 'ERROR';
+  }
+  return { ...out, events: eventsNow() - start, ms: Date.now() - began };
 }
 
 const includes = (values, value) => values.some(v => toID(v) === toID(value));

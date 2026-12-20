@@ -210,6 +210,14 @@ one revision. With `--units` it emits only unsubmitted commands, resuming
 canceled runs and leaving active ones alone. Without `--fold` this mode
 covers every fold. Use `--kind mimic` separately for planted truth.
 
+`node scripts/lib/replay-screen.mjs --dir <history> --regressions <root>
+--units` emits compressed public audit jobs over every downloaded game.
+Use `--runs @<file>` as above, `--retry` for crashed units, and omit
+`--units` to report. `--failures` shows individual development cases.
+The screen tries one legal starting pair (`--trials <n>` to try more)
+and checks complete witnesses from fresh commands. It grades playback
+only. Hidden-set quality and the full search use `check-replays.mjs`.
+
 `npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>`
 samples each extra format from four search windows per UTC day before the end
 date. `scripts/lib/replay-corpus.mjs` caches search pages, fixes the order by date
