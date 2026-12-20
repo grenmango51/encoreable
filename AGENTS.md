@@ -248,8 +248,10 @@ the same status, volatiles, ability, item, species and slot conditions. Review t
 on pin changes. The probes and rows checks ask Showdown again on every reuse.
 
 Open-sheet HP lookahead can suggest spreads and dice together. It tries either side first
-when guessing both, and can condition a guess on the party the rebuild chose when it read
-the hidden party. The simulator must play through the prefix again. Evidence still allows
+when guessing both, conditions linked teammates on one another and can use the party the
+rebuild chose when it read the hidden party. If the rolls do not fit, it walks the recorded
+HP paths backwards and tries other spreads on a copy. The simulator must play through the
+prefix again. Evidence still allows
 every possible party. In the extension an open-sheet search uses up to four threads,
 starting probe workers only when several probes can run together.
 

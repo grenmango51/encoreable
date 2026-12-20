@@ -4561,7 +4561,7 @@ async function inferOnce({
       return true;
     };
     if (!narrow(cond, read.recs)) { count('lookaheads empty before choosing a side'); return null; }
-    const choose = (cond, s, reverse) => {
+    const choose = (cond, s, { reverse = false, quantile, end } = {}) => {
       const team = trial[s];
       const pinned = new Set();
       for (const i of reverse ? [...team.keys()].reverse() : team.keys()) {
@@ -4576,8 +4576,16 @@ async function inferOnce({
         }
         const kn = cond.get(id);
         const prev = picks[s][i];
-        const chosen = containsSpread(kn, prev) ? prev : closestSpread(kn, aimFor(kn, prev));
+        let chosen = quantile === undefined && containsSpread(kn, prev)
+          ? prev : closestSpread(kn, aimFor(kn, prev, quantile));
         if (!chosen) return false;
+        if (end) {
+          const [stat, at] = end;
+          const values = aliveOf(kn.dom[stat]);
+          if (values.length < SPAN && values.length && values.at(at) !== chosen[stat]) {
+            chosen = spreadAt(kn, stat, values.at(at), chosen) || chosen;
+          }
+        }
         team[i] = chosen;
         pinKnowledge(kn, chosen);
         pinned.add(id);
@@ -4585,12 +4593,12 @@ async function inferOnce({
       }
       return true;
     };
-    const trySide = async (work, first, reverse = false) => {
-      if (!choose(work, first, reverse)) return null;
+    const trySide = async (work, first, preference) => {
+      if (!choose(work, first, preference)) return null;
       if (!known[1 - first]) {
         const recs = await guideGuess(work, false);
         if (!recs || !narrow(work, recs)) { count('lookaheads empty after choosing a side'); return null; }
-        if (!choose(work, 1 - first)) return null;
+        if (!choose(work, 1 - first, preference)) return null;
       }
       if (!ordersAllow(trial, rules)) return null;
       return guideGuess(work, true);
@@ -4600,11 +4608,36 @@ async function inferOnce({
     // going back to the full guess picker.
     const ally = oneSide && read.guideGuess && read.recs.some(r =>
       !cond.get(r.id).known && r.partners?.some(p => p !== r.id && p.startsWith(r.id.slice(0, 3))));
-    let rolls = await trySide(oneSide && !ally ? cond : cloneKnowledge(cond), known[0] ? 1 : 0);
-    if (!rolls && ally && !overBudget()) rolls = await trySide(cond, known[0] ? 1 : 0, true);
+    const first = known[0] ? 1 : 0;
+    const retry = (side, preference) => trySide(cloneKnowledge(cond), side, preference);
+    let rolls = await retry(first);
+    if (!rolls && ally && !overBudget()) rolls = await retry(first, { reverse: true });
     if (!rolls && !oneSide && !overBudget()) {
-      rolls = await trySide(cond, 1);
+      rolls = await retry(1);
       if (rolls) count('lookaheads recovered by choosing the other side first');
+    }
+    // The forward read can leave independently plausible values whose
+    // rolls do not fit one HP history. Walk the recorded rows backwards
+    // before trying other points in the surviving ranges. With the
+    // other team known, also try each constrained attack at its ends
+    // while staying close to the original bulk. No new simulation is
+    // needed until one of these guesses has a complete path of rolls.
+    if (!rolls && read.guideGuess && !overBudget()) {
+      const recs = read.guideGuess(cond, false);
+      if (recs && narrow(cond, recs)) {
+        if (oneSide) {
+          for (const end of [['atk', -1], ['spa', -1], ['atk', 0], ['spa', 0]]) {
+            if (rolls || overBudget()) break;
+            rolls = await retry(first, { end });
+          }
+        }
+        for (const quantile of [0.5, 0.125, 0.875]) {
+          if (rolls || overBudget()) break;
+          rolls = await retry(first, { quantile });
+          if (!rolls && !oneSide && !overBudget()) rolls = await retry(1, { quantile });
+        }
+        count(rolls ? 'lookaheads recovered by varying the spread' : 'lookaheads still missing rolls after varying the spread');
+      }
     }
     if (!rolls) { count('lookaheads without matching rolls'); return null; }
     const hints = built.ahead.hints;
