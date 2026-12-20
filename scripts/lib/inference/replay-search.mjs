@@ -425,6 +425,7 @@ async function statHints(trial, slots, channel, d) {
   const queries = [];
   const questions = new Map();
   const speedReads = new Map();
+  const active = new Map();
   let readingSpeed = false;
   let lookups;
   const stream = new BattleStream({ keepAlive: true });
@@ -449,6 +450,13 @@ async function statHints(trial, slots, channel, d) {
       });
       if (!b?.p2?.team) continue;
       if (b.turn > d.turn) break;
+      if (b.turn === d.turn && want[1] === 'switch' && !active.size) {
+        for (const team of b.sides) for (const mon of team.active) {
+          if (!mon) continue;
+          const slot = slots.find(x => x.side === team.id && mon.set === team.team[x.i]);
+          if (slot) active.set(mon.getSlot(), slot);
+        }
+      }
       if (hooked) continue;
       hooked = true;
       for (const slot of slots) {
@@ -494,7 +502,7 @@ async function statHints(trial, slots, channel, d) {
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    return { hints, equipment, questions, speedReads };
+    return { hints, equipment, questions, speedReads, active };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -700,7 +708,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
     if (order === 'usage' && !retrace) continue;
     if (order === 'fit' && start.training.evs) continue;
-    if ((order === 'trade' || order === 'fit') && !Number.isFinite(score(best.built, options.channel)[2])) continue;
+    const needsHP = order === 'trade' || (order === 'fit' && !best.beforeProposal);
+    if (needsHP && !Number.isFinite(best.resume.score[2])) continue;
     const teams = order === 'empty' ? withoutAssumedItems(options.formatid, start.teams, start.slots) : start.teams;
     if (!teams) continue;
     if (best) {
@@ -715,7 +724,10 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     const resumes = order === 'repair' || order === 'fit' ? [best.resume] : [null];
     if (order === 'fit' && best.beforeProposal) resumes.push(best.beforeProposal);
     for (const resume of resumes) {
-      const trial = await searchOrder(options, { ...start, teams }, order, resume,
+      // A new announcement or rejected request after a proposal needs
+      // paired edits first. The earlier fit is still available below.
+      const paired = order === 'fit' && !Number.isFinite(resume.score[2]);
+      const trial = await searchOrder(options, { ...start, teams }, paired ? 'repair' : order, resume,
         order === (options.known.some(Boolean) ? 'guided' : 'repair') ? propose : null);
       if (order === 'guided') retrace = trial.redirected || trial.capped;
       for (const key of Object.keys(work)) work[key] += trial.work[key];
@@ -871,9 +883,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         return parts;
       });
       const actions = lines.every(p => p[1] === 'move' || p[1] === 'cant');
-      if (!actions && !(lines[0][1] === lines[1][1] && lines[0][1]?.startsWith('-'))) return false;
+      const switching = lines.every(p => p[1] === 'switch');
+      if (!actions && !switching && !(lines[0][1] === lines[1][1] && lines[0][1]?.startsWith('-'))) return false;
       if (!lines.every(p => /^p[12][a-d]: /.test(p[2])) || lines[0][2] === lines[1][2]) return false;
-      const actors = lines.map(p => slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5)));
+      // A voluntary switch announces the incoming set. Ask the simulator
+      // who occupied the position when the choices were made.
+      let active;
+      if (switching) {
+        const source = base === best ? reads ??= await inspectStats(base) : await inspectStats(base);
+        active = source.active;
+      }
+      const actors = lines.map(p => switching ? active.get(p[2].slice(0, 3)) :
+        slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5)));
       const edits = actors.map(slot => slot ? extremes(slot, base.sets[slot.s][slot.i], 'spe', validator.dex,
         options.sets[slot.s][slot.i].nature, training) : []);
       const fast = [];
@@ -881,6 +902,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         if (!slot || slot.pinned) continue;
         for (const patch of [...slot.guesses, ...edits[i]]) if (await tryChange(slot, patch, base)) return true;
         if (usageFirst) continue;
+        if (switching || base !== best || order === 'repair') {
+          // A different nature can undo a prior hit even if Speed alone
+          // can put the actors in the observed order.
+          for (const { evs } of edits[i]) if (await tryChange(slot, { evs }, base)) return true;
+        }
         // Moving points out of HP may undo an earlier hit. Give each
         // other investment a chance to pay for the same Speed.
         const { evs } = base.sets[slot.s][slot.i];
@@ -1148,6 +1174,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         if (await tryOrder(free)) break experiments;
         if (!Number.isFinite(free.score[2])) continue;
         const { hints, equipment } = await inspectStats(free);
+        if (order === 'repair' && !training.evs) {
+          const targets = [refused, ...hints.map(h => h.slot)];
+          const limit = work.passes + 72 * budgetScale;
+          const stop = () => done() || work.passes >= limit;
+          for await (const [edit, other] of fitSpreads(free, targets, options, work, stop)) {
+            if (await tryChange(edit.slot, edit.patch, free, other)) break experiments;
+          }
+        }
         const earlier = hints.find(h => h.slot === refused && h.stat !== 'hp');
         if (earlier) {
           // Use the simulator's equipment questions from the earlier

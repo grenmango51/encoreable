@@ -180,7 +180,8 @@ input pins can guide another edit. A retry from the longest match can change
 both participants in consecutive HP lines or repair a refused choice and an
 earlier hit together. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment
-or an earlier order. When a later replacement identifies a disguised
+or an earlier order. On simultaneous switches it also tries changes to the
+Pokémon occupying those positions when Showdown asked for the choices. When a later replacement identifies a disguised
 actor, the trial edits follow that identity back to the earlier lines.
 At a hit it can try an item with a different investment in a stat
 Showdown read. A new Speed investment can be fitted to the earlier hits.
