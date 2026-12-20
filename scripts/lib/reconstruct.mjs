@@ -3839,6 +3839,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   // turn's stall line is carried into `rewalk`; speculative `fallback` commits
   // at a stall never mask another choice variant.
   let clean = { score, subs: { ...subs }, subTurn: { ...subTurn }, trace: drawsOf(run.trace, t) };
+  let choiceHint;
   const noteClean = () => {
     if (score[0] > clean.score[0]) {
       const stopLog = failAt(remember(run));
@@ -4068,6 +4069,17 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
           probes++;
           rec = remember(probe);
           found.set(key, rec);
+          // A secondary may be gone, yet the very next line is still
+          // wrong because the simulator ran a different hidden move.
+          // Keep the steered die for a separate walk of those choices.
+          // Do not mix it into the pins proved by a longer prefix.
+          if (common.state0.openSheet && wrong(draw) && slotDigits?.some(d => d.hidden) &&
+              rec.score[0] === score[0] && diff?.expected?.startsWith('|cant|') &&
+              rec.diffs[0]?.actual !== diff.actual &&
+              rec.diffs[0]?.actual?.split('|')[2] === diff.expected.split('|')[2]) {
+            choiceHint = { score: rec.score, subs: { ...subs, [draw.i]: v },
+              subTurn: { ...subTurn, [draw.i]: t }, trace: drawsOf(rec.trace, t) };
+          }
           // A spread hit can write two unwanted lines before either
           // target's HP. Removing just the first leaves the second at the
           // same offset. Its die was beyond the original divergence, so
@@ -4481,7 +4493,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     probes,
     score,
     tried,
-    clean,
+    clean: choiceHint?.score[0] === score[0] ? { ...clean, choiceHint } : clean,
     diff: run.diffs[0] || null,
     unionReadMask,
     sampled,
@@ -5353,7 +5365,15 @@ async function reconstructOnce({
     const rewalk = async (shareFn) => {
       if (solved || !partial || turnVariants.length <= 1 || partial === rewalkedFrom) return false;
       rewalkedFrom = partial;
-      const base = partial.clean;
+      const { clean } = partial;
+      if (clean.choiceHint) {
+        count('hidden choices tested under a steered draw');
+        if (await rewalkUnder(shareFn, clean.choiceHint)) return true;
+        if (solved) return false;
+      }
+      return rewalkUnder(shareFn, clean);
+    };
+    const rewalkUnder = async (shareFn, base) => {
       const baseKey = turnPinsKey(base.subs, base.subTurn);
       if (rewalkedKeys.has(baseKey)) {
         count('rewalks skipped, same pins');
