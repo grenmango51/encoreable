@@ -1012,6 +1012,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       }
       const edits = actors.map(slot => slot ? extremes(slot, base.sets[slot.s][slot.i], 'spe', validator.dex,
         options.sets[slot.s][slot.i].nature, training) : []);
+      // If changing an actor undoes an earlier order, try changing
+      // that order's other actor too. Keep this to one earlier turn.
+      if (base === best && order === 'repair' && !done()) {
+        for (const [i, slot] of actors.entries()) {
+          if (!slot || slot.pinned) continue;
+          for (const { evs } of edits[i]) {
+            if (done()) return true;
+            const changed = await test(replace(base.sets, slot, { evs }), base);
+            if (!changed) continue;
+            if (better(changed.score, next.score)) { next = changed; return true; }
+            if (changed.score[0] < best.score[0] && await tryOrder(changed)) return true;
+          }
+        }
+      }
       const fast = [];
       for (const [i, slot] of actors.entries()) {
         if (!slot || slot.pinned) continue;
@@ -1305,6 +1319,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           const stat = earlier.stat;
           const fixed = options.sets[refused.s][refused.i].nature;
           const ends = extremes(refused, set, stat, validator.dex, fixed, training);
+          // An assumed ability on the other participant can be
+          // hiding the effect of this item. Try both changes together.
+          if (order === 'repair') {
+            for (const slot of new Set(hints.map(h => h.slot))) {
+              if (slot === refused || slot.pinned) continue;
+              for (const ability of slot.abilities) {
+                if (toID(ability) === toID(free.sets[slot.s][slot.i].ability)) continue;
+                if (await tryChange(slot, { ability }, free)) break experiments;
+                for (const { evs } of ends) {
+                  for (const nature of new Set([set.nature, fixed || 'Serious'])) {
+                    if (await tryChange(slot, { ability }, free, { slot: refused, patch: { evs, nature } })) break experiments;
+                  }
+                }
+              }
+            }
+          }
           const reads = equipment.get(id);
           const previous = best.sets[refused.s][refused.i].item;
           const items = new Set(['', ...refused.items, ...refused.extraItems(reads, previous).slice(0, 8),

@@ -1195,14 +1195,16 @@ if (process.argv.includes('--players') && (!selection || selection === bss.forma
   await checkReplay({ id: 'gen9championsbssregmd-2725283986', turn: 10, active: 1, brought: 3, inference: true });
   // One hit needs an item and a different investment together. In
   // the other battle reversing the order can undo two earlier hits.
-  for (const n of [28, 67]) {
+  // The spectator has to explain the earlier order and a later
+  // refused choice together without either player's equipment.
+  for (const [n, channel] of [[28, 1], [67, 1], [67, 0], [69, 0]]) {
     const row = await gradeReplay({
       id: `fuzz:${bss.formatid}:dev:${n}`, kind: 'fuzz', fold: 'dev', format: bss.formatid,
-      channel: 1, cap: 12, audit: 2,
+      channel, cap: 12, audit: 2,
     });
     assert.equal(row.result, 'PASS', JSON.stringify(row));
     assert(row.stats.narrower > 0);
-    console.log(`PASS: ${row.id} from p1, hidden sets retained and alternatives audited.`);
+    console.log(`PASS: ${row.id} from ${channel ? 'p1' : 'the spectator'}, hidden sets retained and alternatives audited.`);
   }
 }
 for (const example of chosen) await checkReplay(example);

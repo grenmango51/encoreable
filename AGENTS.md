@@ -178,7 +178,9 @@ announcement can trigger an earlier redraw, and a final start can leave
 optional hidden items empty. A failed trial with identical packed teams and
 input pins can guide another edit. A retry from the longest match can change
 both participants in consecutive HP lines or repair a refused choice and an
-earlier hit together. At a different order the search can pair a change of
+earlier hit together, including a different ability on the other participant.
+A Speed edit can also require a second change to preserve a previous
+order. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment
 or an earlier order. On simultaneous switches it also tries changes to the
 Pokémon occupying those positions when Showdown asked for the choices. When a later replacement identifies a disguised
