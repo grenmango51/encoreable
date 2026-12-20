@@ -195,6 +195,13 @@ publishes its cursor and independently readable gzip members together.
 The search overlaps the oldest second and records a full page in one
 second as a possible gap. Private links stay out. `--kind public` hides
 published sheets too. The history root works as `--dir` for the grade.
+`node scripts/lib/check-replays.mjs --coverage --dir <history> --regressions <root>
+--runs @<file>` reconciles the published blocks with audit directories
+listed oldest first. It counts every public id, including duplicate content,
+and shows grades by view, month and commit. Use `--commit <sha>` to credit
+one revision. With `--units` it emits only unsubmitted commands, resuming
+canceled runs and leaving active ones alone. Without `--fold` this mode
+covers every fold. Use `--kind mimic` separately for planted truth.
 
 `npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>`
 samples each extra format from four search windows per UTC day before the end

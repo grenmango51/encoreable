@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { battleLines } from './protocol.mjs';
-import { customRules } from './replay-source.mjs';
+import { battleDateOf, customRules } from './replay-source.mjs';
 import regressions from '../fixtures/replay-regressions.json' with { type: 'json' };
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 
@@ -253,19 +253,20 @@ export function replayIndex(row) {
   const content = hash(JSON.stringify([row.players, battleLines(lines).filter(line => !line.startsWith('|showteam|'))]));
   return {
     id, group, fold, turns, sheets, content, excluded, sha256: hash(row.log || ''),
-    day: uploadtime ? day(uploadtime) : null, rating: rating || null,
+    day: uploadtime ? day(uploadtime) : null, battleDay: battleDateOf(lines)?.slice(0, 10) ?? null, rating: rating || null,
     ended: lines.some(l => /^\|(win|tie)(\||$)/.test(l)),
   };
 }
 
-export function* corpusRows(root, format, until) {
+export function* corpusRows(root, format, until, blockCount = Infinity) {
   if (!replayFormat(format)) throw new Error(`unsupported panel: ${format}`);
   const dir = path.join(root, format);
   const blocks = bundles(dir);
   if (blocks.length) {
     const seen = new Set();
     const missing = new Map();
-    for (const { members, file } of historyBlocks(root, format)) {
+    for (const { members, file, block } of historyBlocks(root, format)) {
+      if (block >= blockCount) break;
       for (const { span, ids } of members) {
         if (!ids.length) continue;
         const rows = readRows(file, span);
@@ -428,7 +429,13 @@ function progress(s) {
   };
 }
 
-export const historyStatus = (root, format) => progress(openHistory(root, format));
+export function historyStatus(root, format) {
+  if (!historyFormats.includes(format) || !fs.existsSync(path.resolve(root, format))) throw new Error(`no history for ${format}`);
+  // Cached leads are counted by the collector when its input roots
+  // are open, not by inspecting the published bundles in isolation.
+  const { olderCachedIdsPending, ...status } = progress(openHistory(root, format));
+  return status;
+}
 
 function publicGame(format, entry, row) {
   const { id, uploadtime, rating } = entry;

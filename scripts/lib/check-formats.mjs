@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { collectHistory, collectPanel, corpusRows, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
 import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
@@ -100,7 +101,7 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
 {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-history-'));
   try {
-    const format = 'gen9ou', until = '2026-12-01', end = Date.parse(until) / 1000;
+    const format = 'gen9championsvgc2026regmd', until = '2026-12-01', end = Date.parse(until) / 1000;
     const pool = Array.from({ length: 166 }, (_, i) => ({
       id: format + '-' + (1000 + i), uploadtime: end - (i < 52 ? 1 : i < 104 ? 100 : i * 86400),
       ...(i === 114 ? { password: 'withheld' } : i === 115 ? { private: true } : {}),
@@ -147,6 +148,28 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     assert.equal(rows.filter(r => r.excluded === 'not found').length, 1);
     for (const { id, file, span, index } of rows) assert.equal(readRows(file, span)[index].id, id);
     assert.equal(historyStatus(out, format).windows.at(-1).reason, 'overlap');
+    const pending = (...extra) => {
+      const { stdout, stderr, status } = spawnSync(process.execPath, [
+        'scripts/lib/check-replays.mjs', '--coverage', '--dir', out, '--format', format, '--units', ...extra,
+      ], { encoding: 'utf8' });
+      assert.equal(status, 0, stderr);
+      return { commands: stdout.trim().split('\n').filter(Boolean), summary: JSON.parse(stderr) };
+    };
+    const { commands } = pending();
+    assert.equal(commands.length, rows.length - 1);
+    const cases = commands.map((command, i) => ({ command, unit: i + 1 }));
+    const first = JSON.parse(Buffer.from(commands[0].split(' ').at(-1), 'base64url'));
+    fs.writeFileSync(path.join(out, 'spec.json'), JSON.stringify({ cases, commit: 'abc1234' }));
+    fs.writeFileSync(path.join(out, 'records.jsonl'), JSON.stringify({
+      unit: 1, records: [{ ...first, complete: false, result: 'INCOMPLETE' }],
+    }) + '\n{"unit":');
+    const active = pending('--runs', out);
+    assert.equal(active.commands.length, 0);
+    assert.equal(active.summary.channels[0].queued, commands.length - 1);
+    assert.equal(active.summary.channels[0].partial, 1);
+    assert.equal(active.summary.channels[0].full, 0);
+    fs.writeFileSync(path.join(out, 'cancel'), '');
+    assert.deepEqual(pending('--runs', out).commands, commands.slice(1));
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 }
 console.log('PASS: full history resumes, records saturated timestamps, catches up and reads exact batch members.');
