@@ -252,12 +252,17 @@ const race = new Battle({ formatid: sv, seed: '1,2,3,4', p1: { name: 'A', team: 
 race.makeChoices('team 1', 'team 1');
 race.makeChoices('move 1 terastallize', 'move 1');
 const asPlayer = extractChannelMessages(race.log.join('\n'), [1])[1];
+const raceHP = race.p1.active[0].maxhp;
+const raceSpeed = race.p1.active[0].storedStats.spe;
 race.destroy();
 const trained = await inferSpreads({ formatid: sv, observed: asPlayer, playerNames: ['A', 'B'], channel: 1,
   sets: [[runner], [rival]], known: [false, true], threads: 1, battleDate: '2026-12-19' });
 assert(trained.complete);
 const effort = JSON.parse(JSON.stringify(inferenceRecord(trained, ['p1']))).pokemon[0];
 assert(effort.stats.spe.min > 0 && effort.stats.hp.max < 255);
+assert.deepEqual(effort.initialStats.hp, { min: raceHP, max: raceHP, count: 1 });
+assert(effort.initialStats.spe.min <= raceSpeed && effort.initialStats.spe.max >= raceSpeed);
+assert(trained.events.some(e => e.cuts.some(c => c.initialStats?.spe)));
 assert(acceptsEVs(effort.knowledge, runner.evs, runner.nature, { hp: 31 }));
 assert(!acceptsEVs(effort.knowledge, runner.evs, runner.nature, { hp: 0 }));
 const values = evValues(effort.knowledge);
@@ -338,6 +343,7 @@ const jointBattle = new Battle({ formatid: sv, seed: '1,2,3,4',
 jointBattle.makeChoices('team 1', 'team 1');
 jointBattle.makeChoices('move 1', 'move 1');
 const publicJoint = extractChannelMessages(jointBattle.log.join('\n'), [0])[0];
+const plantedStats = jointBattle.sides.map((side, i) => side.active[0].storedStats[i ? 'spd' : 'spa']);
 jointBattle.destroy();
 const jointSets = sides.map(side => setsFromLog(publicJoint, side, sv, { standIn: true }).sets);
 const projected = await inferSpreads({ formatid: sv, observed: publicJoint, playerNames: ['A', 'B'], channel: 0,
@@ -349,6 +355,8 @@ for (const [i, p] of projected.pokemon.entries()) {
   assert(p.contains(set.evs, set.nature, set.ivs));
   const groups = projected.knowledge.get(p.id).conditional[i ? 'spd' : 'spa'];
   assert(groups.some(g => g.pairs.some(mask => mask !== 0xffffffff)));
+  const stat = p.initialStats[i ? 'spd' : 'spa'];
+  assert(stat.min <= plantedStats[i] && plantedStats[i] <= stat.max);
 }
 console.log('PASS: both hidden investments survive the public hit, including their IVs and natures.');
 

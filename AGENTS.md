@@ -263,6 +263,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   combination with all HP losses the two displays allow. A changed form,
   unresolved active equipment, another stat, an unknown HP
   dependency or an incomplete calculation leaves the hit out.
+  The CLI and Replay evidence also report bounds on the initial stats these
+  observations narrow, including when every EV investment still fits.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
   protocol. A Z-Move's displayed name can match multiple base moves. Check Showdown's
   `canZMove` options and keep unobserved bases as guesses. A queued move may

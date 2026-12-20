@@ -197,6 +197,7 @@ export function evSummary(kn) {
   const natures = domains.profiles.flatMap(p => p.names).filter(Boolean);
   return {
     stats: statsWith(s => bounds(domains.values[s])), ivs, spreads: evCount(kn, domains),
+    ...(kn.initialStats && { initialStats: { ...kn.initialStats } }),
     ...(natures.length && { natures }),
   };
 }
@@ -205,9 +206,12 @@ export function evSummary(kn) {
 function cut(rec, before) {
   const after = evSummary(rec.kn);
   const narrowed = STAT_IDS.filter(s => after.stats[s]?.count !== before.stats[s]?.count);
+  const initial = Object.entries(after.initialStats || {}).filter(([s, row]) =>
+    row.count !== before.initialStats?.[s]?.count);
   return {
     id: rec.id, pokemon: rec.name, before: before.spreads, after: after.spreads,
     narrowed, stats: after.stats, ivs: after.ivs,
+    ...(initial.length && { initialStats: Object.fromEntries(initial) }),
   };
 }
 
@@ -248,14 +252,21 @@ function project(rec, stat, space, alive) {
   const { kn } = rec;
   const combined = Array(kn.cap + 1).fill(0);
   const conditional = [];
+  const kept = new Uint8Array(alive.length);
   for (const { natures, byPair } of space.sets) {
     const previous = kn.conditional[stat]?.find(g => g.natures.includes(natures[0]))?.pairs || kn.pairs[stat];
     const pairs = [];
     let index = 0;
     for (let ev = 0; ev <= kn.cap; ev++) {
       let mask = 0;
-      for (let iv = 0; iv <= kn.ivCap; iv++) if (alive[byPair[index++]]) mask |= bit(iv);
-      mask &= previous?.[ev] ?? allIVs;
+      const prior = previous?.[ev] ?? allIVs;
+      for (let iv = 0; iv <= kn.ivCap; iv++) {
+        const i = byPair[index++];
+        if (alive[i] && (prior & bit(iv))) {
+          mask |= bit(iv);
+          kept[i] = 1;
+        }
+      }
       pairs.push(mask >>> 0);
       combined[ev] = (combined[ev] | mask) >>> 0;
     }
@@ -263,6 +274,12 @@ function project(rec, stat, space, alive) {
   }
   kn.pairs[stat] = combined;
   if (conditional.length > 1) kn.conditional[stat] = conditional;
+  // An order can rule out a stored Speed without ruling out any EV
+  // investment on its own. Report what Showdown read, before modifiers.
+  const values = space.values.filter((_, i) => kept[i]);
+  if (values.length && values.length < space.values.length) {
+    (kn.initialStats ||= {})[stat] = bounds(values.sort((a, b) => a - b));
+  }
 }
 
 // Invert Showdown's own display. For any one maximum, a percentage can
@@ -566,7 +583,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, used.evs, used.nature, used.ivs))) {
     issues.push('The stat reading disagreed with its own replay witness, so the ranges were left open.');
     events = [];
-    for (const { kn } of units) Object.assign(kn, evKnowledge(training, kn.known));
+    for (const { kn } of units) {
+      delete kn.initialStats;
+      Object.assign(kn, evKnowledge(training, kn.known));
+    }
   }
   for (const warning of issues) uncertain(0, 'Evidence', warning);
   const skipped = observed.filter(line => line.startsWith('|-damage|')).length - events.filter(e => e.damage).length;

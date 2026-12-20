@@ -644,6 +644,12 @@ function evidenceText(teams, inference, read, training) {
       : natures?.length === 1 ? `${natures[0]} Nature (inferred)`
       : possible ? `Unknown Nature (${possible})` : 'Unknown Nature';
     const moves = known ? known.moves : inferred ? [] : set.moves;
+    const initial = STAT_IDS.flatMap((s, i) => {
+      const r = p?.initialStats?.[s];
+      if (!r) return [];
+      const total = r.count < r.max - r.min + 1 ? ` (${r.count} values)` : '';
+      return [`${STAT_LABELS[i]} ${r.min === r.max ? r.min : r.min + '–' + r.max}${total}`];
+    });
     const show = (table, field, choices) => {
       if (field != null) return named(table, field) || 'None';
       if (!choices?.length) return 'Unknown';
@@ -657,6 +663,7 @@ function evidenceText(teams, inference, read, training) {
       ...(training.tera ? [`Tera Type: ${show('types', inferred ? known?.teraType : set.teraType, p?.teraTypes)}`] : []),
       `${training.evs ? 'EVs' : 'Stat Points'}: ${STAT_IDS.map((s, i) => `${stat(s)} ${STAT_LABELS[i]}`).join(' / ')}`,
       ...(training.evs ? [`IVs: ${STAT_IDS.map((s, i) => `${stat(s, true)} ${STAT_LABELS[i]}`).join(' / ')}`] : []),
+      ...(initial.length ? [`Initial stats narrowed to ${initial.join(' / ')}`] : []),
       natureLine, ...Array.from({ length: 4 }, (_, j) => `- ${named('moves', moves?.[j]) || 'Unknown'}`),
     ].join('\n');
   }).join('\n\n'));

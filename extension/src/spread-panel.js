@@ -125,9 +125,11 @@ function sourcesOf(inf) {
         }
         now.grids = after;
       }
-      const step = { e, moved, paired };
+      const initial = c.initialStats || {};
+      const step = { e, moved, paired, initial };
       now.all.push(step);
       for (const s of Object.keys(moved)) now.steps[s].push(step);
+      for (const s of STATS) if (initial[s] && !moved[s]) now.steps[s].push(step);
       if (paired) for (const s of ['hp', 'def', 'spd']) if (!moved[s]) now.steps[s].push(step);
     }
   }
@@ -147,7 +149,7 @@ function summaryBlock(b, side) {
   const inferred = (b.panel?.pokemon || []).filter(p => p.inferred);
   const cell = 'white-space:nowrap;padding:0 3px;text-align:right';
   let html = `<div class="infobox sp-summary"><strong>${inf.training?.evs ? 'EVs' : 'Stat Points'} ${readFrom(inf)} allow${inf.combined ? '' : 's'}</strong>`;
-  if (inf.training?.evs) html += `<div><small>See Replay evidence for IVs${inf.training.tera ? ' and Tera types' : ''}. Ranges can include unverified combinations.</small></div>`;
+  if (inf.training?.evs) html += `<div><small>See Replay evidence for IVs${inf.training.tera ? ', Tera types' : ''} and initial stats. Ranges can include unverified combinations.</small></div>`;
   if (inf.pokemon?.some(p => p.species === null)) {
     html += '<div><small>Unseen slots use guessed species. Replace them in Edit teams.</small></div>';
   }
@@ -211,9 +213,15 @@ function sourceHtml(b, side, id, stat) {
   const title = stat === 'all' ? `${name} <small>${count(entry.spreads)} spreads fit ${from}</small>` : `${name} <small>${LABEL[stat]} ${range(entry.ranges[stat])}</small>`;
   let html = `<h2>${title.charAt(0).toUpperCase() + title.slice(1)}</h2>`;
   const steps = !src ? [] : stat === 'all' ? src.all : src.steps[stat];
-  for (const { e, moved, paired } of steps) {
+  for (const { e, moved, paired, initial } of steps) {
     const said = Object.entries(moved).filter(([s]) => stat === 'all' || s === stat)
-      .map(([s, m]) => `${LABEL[s]} ${range(m.from)} → ${range(m.to)}`);
+      .map(([s, m]) => `${LABEL[s]}${entry.training?.evs ? ' EVs' : ''} ${range(m.from)} → ${range(m.to)}`);
+    for (const s of STATS) {
+      if (!initial[s] || (stat !== 'all' && stat !== s)) continue;
+      const { min, max, count } = initial[s];
+      const total = count < max - min + 1 ? ` (${count} values)` : '';
+      said.push(escapeHtml(`initial ${LABEL[s]} ${range(initial[s])}${total}`));
+    }
     if (paired && (stat === 'all' || !moved[stat])) said.push('which HP goes with which Def and SpD');
     if (!said.length) said.push('which values go together');
     html += `<p class="tooltip-section"><small>${seenAt(e)}</small> ${escapeHtml(described(e, side))}` +

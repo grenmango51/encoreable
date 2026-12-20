@@ -599,6 +599,8 @@ async function runOne({
           gradeSpread(p, p.contains));
       if (inference.training?.evs) say('         IVs  ' + Object.entries(p.ivs)
         .map(([stat, range]) => `${stat} ${range ? range.min + '-' + range.max : '-'}`).join('  '));
+      if (p.initialStats) say('         initial stats  ' + Object.entries(p.initialStats)
+        .map(([stat, { min, max, count }]) => `${stat} ${min === max ? min : min + '-' + max}${count < max - min + 1 ? ' (' + count + ' values)' : ''}`).join('  '));
       for (const [s, c] of wrong) say(`         a spread with ${s} ${c.outside.join(' or ')}, outside the range, rebuilds the log: a possible spread was removed`);
       // The likeliest of what is left, by what people run: an order, not evidence.
       const prior = expandedFormat(source.formatid) ? formatGuesses(source.formatid, source.battleDate) : usageSpreads();
@@ -625,7 +627,10 @@ async function runOne({
       for (const e of inference.events) {
         say(`       turn ${e.turn}: ${e.what}${e.shown ? ` (shown ${e.shown})` : ''}`);
         for (const c of e.cuts) {
-          const moved = c.narrowed.map(s => `${s} ${c.stats[s] ? `${c.stats[s].min}-${c.stats[s].max}` : 'none'}`).join(', ');
+          const moved = [
+            ...c.narrowed.map(s => `${s} ${c.stats[s] ? `${c.stats[s].min}-${c.stats[s].max}` : 'none'}`),
+            ...Object.entries(c.initialStats || {}).map(([s, r]) => `initial ${s} ${r.min}-${r.max}`),
+          ].join(', ');
           say(`         ${c.pokemon} ${c.before.toLocaleString('en')} -> ${c.after.toLocaleString('en')}${moved ? `  ${moved}` : ''}`);
         }
       }
