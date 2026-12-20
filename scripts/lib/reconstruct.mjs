@@ -2897,6 +2897,12 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   };
   const origSpeedSort = battle.speedSort;
   battle.speedSort = function (list, cmp) {
+    if (state0.openSheet && list === battle.queue.list && !battle.__rng?.dry) {
+      const start = trace.length;
+      const sorted = origSpeedSort.call(this, list, cmp);
+      for (let j = start; j < trace.length; j++) trace[j].actionOrder = true;
+      return sorted;
+    }
     const frame = eachStack.length ? eachStack[eachStack.length - 1] : null;
     if (frame && !frame.sortingDone && !battle.__rng?.dry) {
       const d0 = battle.__rng?.draws ?? 0;
@@ -4923,21 +4929,48 @@ async function reconstructOnce({
     // roll for an amount already fixed by a previous line.
     const relevance = ({ d }) => (names.has(d.effect) ? 2 : 0) + (d.holder && holders.has(d.holder) ? 1 : 0);
     pending.sort((a, b) => relevance(b) - relevance(a) || (a.draw.hi - a.draw.lo) - (b.draw.hi - b.draw.lo));
-    for (const { d, draw } of pending) {
-      for (const value of candidates(draw)) {
-        if (effectProbes[t] >= Math.min(8, maxProbes)) { common.limits.add('effectProbes'); return false; }
-        if (Date.now() >= deadline) return false;
-        effectProbes[t]++;
-        const probe = await playThrough({ ...common, why: 'an earlier draw of the differing effect', subs: { ...subs, [d.i]: value } });
-        if (scoreOf(probe, t)[0] <= diff.index) continue;
-        count('stops passed by an earlier draw of the differing effect');
-        if (subs[d.i] === undefined) forcedDraws++;
-        subs[d.i] = value;
-        subTurn[d.i] = d.mark;
-        run = probe;
-        remember();
-        return true;
+    const paired = [];
+    function* attempts() {
+      for (const { d, draw } of pending) {
+        for (const value of candidates(draw)) yield { d, value };
       }
+      yield* paired;
+    }
+    for (const { d, value, order, face } of attempts()) {
+      if (effectProbes[t] >= Math.min(8, maxProbes)) { common.limits.add('effectProbes'); return false; }
+      if (Date.now() >= deadline) return false;
+      effectProbes[t]++;
+      const changes = { ...subs, [d.i]: value };
+      if (order) changes[order.i] = face;
+      const why = order ? 'an earlier draw and a tied action' : 'an earlier draw of the differing effect';
+      const probe = await playThrough({ ...common, why, subs: changes });
+      const passed = scoreOf(probe, t)[0];
+      if (passed <= diff.index) {
+        // A tied action can hide the earlier die's effect. Try a shuffle
+        // the simulator actually threw with that die changed. The two
+        // pins together must reproduce a longer prefix.
+        if (!order && passed === diff.index && (a || b) && names.has(d.effect) && holders.has(d.holder) &&
+            holders.size === 2 && probe.diffs[0]?.actual === diff.actual) {
+          const reaches = canReach(common, probe, t, { strictMove: true });
+          const shuffles = probe.trace.filter(r => r.mark === t && r.actionOrder && reaches(r));
+          for (const tie of drawsOf(shuffles, t).reverse()) {
+            for (const v of candidates(tie)) paired.push({ d, value, order: tie, face: v });
+          }
+        }
+        continue;
+      }
+      count('stops passed by ' + why);
+      if (subs[d.i] === undefined) forcedDraws++;
+      subs[d.i] = value;
+      subTurn[d.i] = d.mark;
+      if (order) {
+        if (subs[order.i] === undefined) forcedDraws++;
+        subs[order.i] = face;
+        subTurn[order.i] = t;
+      }
+      run = probe;
+      remember();
+      return true;
     }
     return false;
   };
