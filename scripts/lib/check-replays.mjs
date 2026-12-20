@@ -6,6 +6,8 @@
  * node scripts/lib/check-replays.mjs --units --kind regression --regressions <root>
  * node scripts/lib/check-replays.mjs --units --kind mimic --format gen9championsvgc2026regmdbo3
  *   --dir <daily-corpus> --until 2026-12-19 --stage <dir> --views 0,1,2
+ * --kind planted or fuzz uses --count independent seeds per format and fold
+ * (no --dir needed), up to 12 decisions, or 60 for every fifth seed.
  * Run units with audit.sh, then --report <background-run-dir>.
  * One --case from the units file also runs alone, with an optional --trace.
  */
@@ -15,7 +17,7 @@ import { parseArgs } from 'node:util';
 import { REPLAY_FORMATS, expandedFormat, replayFormat } from './formats.mjs';
 import { corpusRows, gzipRows, hash, readRows, regressionRows, saveOnce, splitPanel } from './replay-corpus.mjs';
 
-const opts = Object.fromEntries('dir regressions format kind fold count views until stage case report timeout only'.split(' ').map(k => [k, { type: 'string' }]));
+const opts = Object.fromEntries('dir regressions format kind fold count views until stage case report timeout only first'.split(' ').map(k => [k, { type: 'string' }]));
 const { values: flags } = parseArgs({ options: {
   ...opts, units: { type: 'boolean' }, trace: { type: 'boolean' }, failures: { type: 'boolean' },
 } });
@@ -40,14 +42,25 @@ function compact(rows, dir) {
 }
 
 function select(format, kind) {
+  if (['planted', 'fuzz'].includes(kind)) {
+    const first = Number(flags.first || 1);
+    const count = Number(flags.count || 100);
+    const folds = (flags.fold || 'dev').split(',');
+    if (!Number.isSafeInteger(first) || first < 1 || !folds.every(f => ['dev', 'a', 'b', 'c', 'd'].includes(f))) {
+      throw new Error('invalid seed range or fold');
+    }
+    return folds.flatMap(fold => Array.from({ length: count }, (_, i) => ({
+      id: [kind, format, fold, first + i].join(':'), fold, cap: (first + i) % 5 ? 12 : 60,
+    })));
+  }
   const fixed = expandedFormat(format) ? regressionRows(flags.regressions, format) : [];
   if (kind === 'regression') return fixed;
   if (fixed.some(r => r.excluded)) throw new Error('verify the original panel before drawing holdouts');
   const panel = splitPanel(corpusRows(flags.dir, format, flags.until), fixed);
   const folds = new Set((flags.fold || 'dev').split(','));
   if (![...folds].every(f => ['dev', 'a', 'b', 'c', 'd'].includes(f))) throw new Error('invalid fold');
-  const eligible = panel.filter(r => folds.has(r.fold) &&
-    (kind === 'mimic' ? r.sheets === 2 : expandedFormat(format) || !r.sheets));
+  const eligible = panel.filter(r => folds.has(r.fold) && (expandedFormat(format) ||
+    (kind === 'mimic' ? r.sheets === 2 : !r.sheets)));
   console.error(JSON.stringify({
     format, kind, intake: panel.length, folds: countBy(panel, 'fold'), sheets: countBy(panel, 'sheets'),
     excluded: countBy(panel.filter(r => r.excluded), 'excluded'), selected: eligible.length,
@@ -58,19 +71,21 @@ function select(format, kind) {
 function units() {
   const kind = flags.kind || 'public';
   const formats = flags.format?.split(',') || Object.keys(REPLAY_FORMATS);
-  const views = (flags.views || (kind === 'mimic' ? '1,2,0' : '0')).split(',').map(Number);
+  const synthetic = ['planted', 'fuzz'].includes(kind);
+  const knownTruth = synthetic || kind === 'mimic';
+  const views = (flags.views || (knownTruth ? '1,2,0' : '0')).split(',').map(Number);
   const count = Number(flags.count || 1e9), timeout = Number(flags.timeout || 1800);
-  if (!['regression', 'public', 'mimic'].includes(kind) || !formats.every(replayFormat) ||
+  if (!['regression', 'public', 'mimic', 'planted', 'fuzz'].includes(kind) || !formats.every(replayFormat) ||
     ![timeout, count].every(n => Number.isSafeInteger(n) && n > 0) || new Set(views).size !== views.length ||
-    !views.every(n => n === 0 || kind === 'mimic' && [1, 2].includes(n))) throw new Error('invalid replay selection');
+    !views.every(n => n === 0 || knownTruth && [1, 2].includes(n))) throw new Error('invalid replay selection');
   const only = flags.only && new Set(flags.only.split(','));
   for (const format of formats) {
-    if (expandedFormat(format) && !flags.regressions) throw new Error('supply the verified --regressions root');
-    if (kind === 'mimic' && expandedFormat(format) || kind === 'regression' && !expandedFormat(format)) {
+    if (!synthetic && expandedFormat(format) && !flags.regressions) throw new Error('supply the verified --regressions root');
+    if (kind === 'regression' && !expandedFormat(format)) {
       throw new Error(`no ${kind} inputs for ${format}`);
     }
-    const selected = select(format, kind).filter(r => !only || only.has(r.id)).slice(0, count);
-    if (flags.stage && kind !== 'regression') compact(selected, flags.stage);
+    const selected = select(format, kind).filter(r => !only || only.has(r.id)).slice(0, synthetic ? undefined : count);
+    if (flags.stage && !synthetic && kind !== 'regression') compact(selected, flags.stage);
     for (const { content, ...entry } of selected) for (const channel of views) {
       const spec = { ...entry, kind, format, channel };
       console.log(`timeout -k 15 ${timeout} node scripts/lib/check-replays.mjs --case ${encode(spec)}`);

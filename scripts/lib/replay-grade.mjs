@@ -8,7 +8,9 @@ import { expandedFormat } from './formats.mjs';
 import { alignedTeam, chosenMovesMissing, playerOptionsFromInputLog, replaySource, setsFromLog } from './replay-source.mjs';
 import { hash, readRows } from './replay-corpus.mjs';
 import { verifiedReplay } from './reconstruct.mjs';
-import { mimicRecipe, playMimic, usageSpreads } from './mimic.mjs';
+import { mimicRecipe, playMimic, readIntents, usageSpreads } from './mimic.mjs';
+import { playFuzz } from './fuzz.mjs';
+import { plantRecipe, PLANT_DATE } from './replay-plants.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { fullEvs, containsSpread, STAT_IDS } from './inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
@@ -54,12 +56,26 @@ export function sourceGame(spec) {
   return source;
 }
 
-async function fixture(spec) {
-  const source = sourceGame(spec);
-  if (spec.kind !== 'mimic') return { source };
-  const recipe = mimicRecipe('mimic:' + spec.id, source);
-  if (!recipe) throw new Error('missing sheets or mimic teams rejected by the format');
-  const game = await playMimic(recipe);
+export async function fixture(spec) {
+  const formatid = spec.format.replace(/bo3$/, '');
+  const source = spec.file ? sourceGame(spec) : { formatid, usageFormat: spec.format, battleDate: PLANT_DATE };
+  if (['public', 'regression'].includes(spec.kind)) return { source };
+  let recipe;
+  if (spec.kind === 'mimic' && !expandedFormat(formatid)) {
+    recipe = mimicRecipe('mimic:' + spec.id, source);
+    if (!recipe) throw new Error('missing sheets or mimic teams rejected by the format');
+  } else {
+    const intents = spec.kind === 'mimic' ? readIntents(source.lines, formatid) : null;
+    const rosters = intents && ids.map(side => {
+      const shown = source.lines.filter(l => l.startsWith(`|poke|${side}|`));
+      return shown.length ? shown.map(l => l.split('|')[3].split(',')[0]) : intents.order[side];
+    });
+    recipe = plantRecipe({
+      formatid, n: spec.id, varied: spec.kind === 'fuzz', rosters, intents,
+      cap: intents ? Math.max(1, Math.min(12, intents.last)) : spec.cap,
+    });
+  }
+  const game = recipe.intents ? await playMimic(recipe) : await playFuzz(recipe);
   const played = await playInput(game.inputLog);
   const errors = problems(played);
   if (errors.length) throw new Error('invalid planted team or input: ' + errors.join(' '));
@@ -67,7 +83,7 @@ async function fixture(spec) {
   const lines = played.channels[spec.channel];
   return {
     source: { ...source, sheets: [null, null], lines, players: played.players.map(p => p.name) },
-    played, ended: game.ended, cap: recipe.cap, battle: fingerprint(played.channels[-1]),
+    played, ended: game.ended, cap: recipe.cap, followed: game.followed, slots: game.slots, battle: fingerprint(played.channels[-1]),
   };
 }
 
@@ -180,12 +196,12 @@ export async function gradeReplay(spec, trace = false) {
   const row = { ...fields, simulator, complete: false };
   if (spec.excluded) return { ...row, result: 'EXCLUDED' };
   try {
-    const { source, played, ended, cap, battle } = await fixture(spec);
+    const { source, played, ended, cap, battle, followed, slots } = await fixture(spec);
     const inputs = enter(source, played, spec.channel);
     const { observed } = inputs;
     row.turns = Number(observed.findLast(l => l.startsWith('|turn|'))?.slice(6) || 0);
     row.battle = battle || fingerprint(observed);
-    if (played) Object.assign(row, { ended, cap });
+    if (played) Object.assign(row, { ended, cap, followed, slots });
     const tail = [];
     const inf = await inferSpreads({ ...inputs, onProgress(message) {
       if (trace) console.error(message);

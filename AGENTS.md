@@ -189,8 +189,13 @@ fold, half for development and four held-out eighths. Repeated games of the
 regression matchups stay in development. Sampling balances date and rating.
 `node scripts/lib/check-replays.mjs --units --dir <panel> --regressions <root>
 --format <id> --fold dev` writes audit.sh commands. Use `--kind regression`
-for the original cases or `--kind mimic` for Reg M-D open sheets replayed
-with planted sets. The default is the public spectator, both teams hidden.
+for the original cases, `--kind mimic` for a simulator battle following the
+public choices where legal (published teams in VGC, planted teams seeded by
+the preview and actions elsewhere). `--kind planted` and `--kind fuzz` use
+independent seeded legal teams from `scripts/lib/replay-plants.mjs`, the latter
+with a wider draw of species, equipment, moves and investments. `--first <n>
+--count <n>` selects seeds per fold. One seed in five plays up to 60 turns,
+the rest up to 12. The grade distinguishes a capped log from a natural finish. The default is the public spectator, both teams hidden.
 `--report <background-run-dir> [--failures]` grades every submitted case, with
 player views separate, against fresh commands and the format validator in
 `scripts/lib/replay-grade.mjs`. Unavailable, custom-rule and no-turn inputs are

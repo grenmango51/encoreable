@@ -40,7 +40,7 @@ const USUAL = 0.8;
 // The targets a choice must name in doubles.
 const AIMED = new Set(['normal', 'any', 'adjacentFoe', 'adjacentAlly', 'adjacentAllyOrSelf']);
 
-const baseOf = name => dex.species.get(String(name).split(',')[0]).baseSpecies;
+const baseOf = (name, book = dex) => book.species.get(String(name).split(',')[0]).baseSpecies;
 
 /**
  * What each real player chose, read off a game's log: the four each brought, in
@@ -50,7 +50,8 @@ const baseOf = name => dex.species.get(String(name).split(',')[0]).baseSpecies;
  * move another effect called (`[from]`) is no choice, and a Pokemon is named
  * by its species, so a nickname or a broken Illusion reads the same.
  */
-export function readIntents(lines) {
+export function readIntents(lines, formatid = FORMAT) {
+  const book = Dex.forFormat(formatid);
   const log = unmaskIllusion(lines).lines;
   const turns = [];
   const order = { p1: [], p2: [] };
@@ -77,7 +78,7 @@ export function readIntents(lines) {
       const m = /^(p[12])([a-d]): /.exec(parts[2] || '');
       if (!m) continue;
       const [side, slot] = [m[1], m[1] + m[2]];
-      const base = baseOf(parts[3]);
+      const base = baseOf(parts[3], book);
       if (!order[side].includes(base)) order[side].push(base);
       if (kind === 'switch' && turn > 0) {
         if (choosing && at[slot]) of(side).acts.set(at[slot], { switchTo: base });
@@ -94,6 +95,14 @@ export function readIntents(lines) {
         acts.set(actor.base, { ...acts.get(actor.base), mega: true });
       }
       continue;
+    }
+    if (kind === '-terastallize') {
+      const actor = who(parts[2]);
+      if (actor) {
+        const acts = of(actor.side).acts;
+        acts.set(actor.base, { ...acts.get(actor.base), tera: true });
+      }
+      choosing = false;
     }
     if (kind === 'cant') choosing = false;
     if (kind !== 'move') continue;
@@ -201,7 +210,7 @@ export class MimicPlayer extends FuzzPlayer {
 
   /** The four the real player brought, in the order they came out, then the rest. */
   preview(request) {
-    const team = request.side.pokemon.map(p => baseOf(p.details));
+    const team = request.side.pokemon.map(p => baseOf(p.details, this.battle.dex));
     const seen = this.intents.order[this.side].filter(b => team.includes(b));
     const order = [...seen, ...team.filter(b => !seen.includes(b))];
     return `team ${order.map(b => team.indexOf(b) + 1).join('')}`;
@@ -215,7 +224,7 @@ export class MimicPlayer extends FuzzPlayer {
     const taken = this.used.get(key) || 0;
     const pokemon = request.side.pokemon;
     for (let k = taken; k < queue.length; k++) {
-      const slot = pokemon.findIndex((p, j) => j >= request.forceSwitch.length && baseOf(p.details) === queue[k] && !p.condition.endsWith(' fnt'));
+      const slot = pokemon.findIndex((p, j) => j >= request.forceSwitch.length && baseOf(p.details, this.battle.dex) === queue[k] && !p.condition.endsWith(' fnt'));
       if (slot < 0) continue;
       this.used.set(key, k + 1);
       return pokemon[i].reviving ? null : `switch ${slot + 1}`;
@@ -232,12 +241,12 @@ export class MimicPlayer extends FuzzPlayer {
   action(request, active, i, random) {
     const pokemon = request.side.pokemon;
     if (pokemon[i].condition.endsWith(' fnt') || pokemon[i].commanding) return null;
-    const base = baseOf(pokemon[i].details);
+    const base = baseOf(pokemon[i].details, this.battle.dex);
     const intent = this.intents.turns[this.battle.turn]?.[this.side]?.acts.get(base);
     if (!intent) return this.habit(request, active, i, base);
     if (intent.switchTo) {
       if (active.trapped) return null;
-      const slot = pokemon.findIndex((p, j) => j >= request.active.length && baseOf(p.details) === intent.switchTo && !p.condition.endsWith(' fnt'));
+      const slot = pokemon.findIndex((p, j) => j >= request.active.length && baseOf(p.details, this.battle.dex) === intent.switchTo && !p.condition.endsWith(' fnt'));
       return slot < 0 ? null : `switch ${slot + 1}`;
     }
     const mega = intent.mega && active.canMegaEvo ? ' mega' : '';
@@ -251,7 +260,7 @@ export class MimicPlayer extends FuzzPlayer {
       if (!aim) return null;
       choice += ` ${aim}`;
     }
-    return choice + mega;
+    return choice + (intent.tera && active.canTerastallize ? ' terastallize' : mega);
   }
 
   /**

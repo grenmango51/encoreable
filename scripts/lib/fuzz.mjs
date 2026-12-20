@@ -105,11 +105,12 @@ export function broughtAs(set) {
  * dealt one at a time to stats weighted unevenly, so some spreads are lopsided
  * and some even.
  */
-export function randomSpread(rng, total) {
+export function randomSpread(rng, total, cap = 32) {
+  if (total > cap * STATS.length) throw new RangeError('impossible investment budget');
   const weight = STATS.map(() => rng.random() ** 2 + 0.05);
   const evs = Object.fromEntries(STATS.map(s => [s, 0]));
   for (let k = 0; k < total; k++) {
-    const open = STATS.filter(s => evs[s] < 32);
+    const open = STATS.filter(s => evs[s] < cap);
     let r = rng.random() * open.reduce((t, s) => t + weight[STATS.indexOf(s)], 0);
     const pick = open.find(s => (r -= weight[STATS.indexOf(s)]) < 0) || open[open.length - 1];
     evs[pick]++;
@@ -140,7 +141,7 @@ export function fuzzRecipe(n, teams, cap) {
 /**
  * Pokemon Showdown's own random player: every choice it makes is one the
  * request offers. It is asked directly, request by request, and its team
- * preview brings four in a seeded order rather than `default`.
+ * preview gives a seeded order rather than `default`.
  */
 export class FuzzPlayer extends RandomPlayerAI {
   constructor(seed) {
@@ -190,7 +191,7 @@ export async function playFuzz(recipe, players = recipe.ai.map(seed => new FuzzP
   const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
   const choices = [];
   try {
-    await stream.write(`>start ${JSON.stringify({ formatid: FORMAT, seed: recipe.seed })}`);
+    await stream.write(`>start ${JSON.stringify({ formatid: recipe.formatid || FORMAT, seed: recipe.seed })}`);
     const battle = stream.battle;
     for (const player of players) player.battle = battle;
     // A move a hidden disable turned into Struggle - Imprison's, in doubles - is
