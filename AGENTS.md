@@ -190,7 +190,10 @@ conditional ranges are kept.
 eight ladders and Reg M-D including Bo3, each to an empty public search page.
 Use an exclusive UTC date or a timestamp ending in Z. Repeat to resume or
 advance the cutoff to catch up. The optional comma-separated input roots
-hold earlier panels, daily bundles or saved replay JSON. Each history block
+hold earlier panels, daily bundles or saved replay JSON. New numbered gzip
+batches under a format directory can join the walk between search blocks.
+If the public batch endpoint omits an id, the reader checks its public
+JSON once before recording the gap. Each history block
 publishes its cursor and independently readable gzip members together.
 The search overlaps the oldest second and records a full page in one
 second as a possible gap. Private links stay out. `--kind public` hides

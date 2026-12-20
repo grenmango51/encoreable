@@ -398,7 +398,7 @@ function openHistory(root, format) {
   fs.mkdirSync(dir, { recursive: true });
   const state = {
     format, dir, blocks: 0, ids: new Set(), missing: new Map(), windows: new Map(),
-    oldest: Infinity, newest: 0, pages: 0, privateRows: 0, unknown: 0, ties: [], cached: new Map(),
+    oldest: Infinity, newest: 0, pages: 0, privateRows: 0, unknown: 0, ties: [], cached: new Map(), scanned: new Map(),
   };
   for (const { members, window } of historyBlocks(root, format)) {
     state.blocks++;
@@ -451,8 +451,8 @@ function publicGame(format, entry, row) {
 // Read the existing daily Aalto corpus, earlier sample panels, and
 // directories of saved replay JSON without writing any of them. A public
 // id only seen in a search cache is still a lead if it has since vanished.
-function importHistory(state, sources, end) {
-  const { format, ids, missing, cached } = state;
+function importHistory(state, sources, end, refresh = false) {
+  const { format, ids, missing, cached, scanned } = state;
   const offer = row => {
     if (!row || row.password || row.private || !publicId(row.id, format) || row.uploadtime >= end) return;
     if (!ids.has(row.id)) cached.set(row.id, {
@@ -461,14 +461,21 @@ function importHistory(state, sources, end) {
   };
   for (const source of sources) {
     const dir = fs.existsSync(path.join(source, format)) ? path.join(source, format) : source;
+    const changed = fs.statSync(dir).mtimeMs;
+    if (refresh && scanned.get(dir) === changed) continue;
     const pages = [];
     let page = [];
+    const seen = new Set();
+    const flush = () => {
+      commitBlock(state, pages.splice(0), { source: path.resolve(dir) });
+      for (const id of seen) cached.delete(id);
+      seen.clear();
+    };
     const publish = () => {
       if (page.length) pages.push({ games: page, recovered: page.filter(r => missing.has(r.id)).map(r => r.id) });
       page = [];
-      if (pages.length === blockPages) commitBlock(state, pages.splice(0), { source: path.resolve(dir) });
+      if (pages.length === blockPages * 4) flush();
     };
-    const seen = new Set();
     function take(row) {
       if (!publicId(row.id, format) || row.password || row.private || row.uploadtime >= end ||
         seen.has(row.id) || ids.has(row.id) && !missing.has(row.id)) return;
@@ -481,8 +488,12 @@ function importHistory(state, sources, end) {
     for (const name of fs.readdirSync(dir).sort()) {
       const file = path.join(dir, name);
       if (/^(?:\d{8}|\d{4}-\d\d-\d\d)\.jsonl\.gz$/.test(name)) {
+        const mtime = fs.statSync(file).mtimeMs;
+        if (scanned.get(file) === mtime) continue;
         for (const row of readRows(file)) take(row);
-      } else if (name.endsWith('.json') && publicId(name.slice(0, -5), format)) {
+        scanned.set(file, mtime);
+      } else if (refresh) continue;
+      else if (name.endsWith('.json') && publicId(name.slice(0, -5), format)) {
         take(read(file));
       } else if (name === 'ids.txt') {
         for (const id of fs.readFileSync(file, 'utf8').split(/\r?\n/)) offer({ id });
@@ -493,22 +504,28 @@ function importHistory(state, sources, end) {
       }
     }
     publish();
-    commitBlock(state, pages, { source: path.resolve(dir) });
-    for (const id of seen) cached.delete(id);
+    flush();
+    scanned.set(dir, changed);
   }
 }
 
-async function getGames(format, candidates, batch) {
+async function getGames(format, candidates, batch, download) {
   if (!candidates.length) return [];
   const ids = new Set(candidates.map(r => r.id));
   const results = await batch([...ids]);
   if (!Array.isArray(results) || results.some(r => !ids.has(r.id)) ||
     new Set(results.map(r => r.id)).size !== results.length) throw new Error(`${format}: invalid batch response`);
   const games = new Map(results.map(r => [r.id, r]));
+  // Only ids already in a public search or saved public index reach
+  // this point. A batch can omit a row. Check its individual endpoint
+  // once before counting it as unavailable.
+  if (download) for (const id of ids) {
+    if (!games.has(id)) games.set(id, await download(id));
+  }
   return candidates.map(r => publicGame(format, r, games.get(r.id)));
 }
 
-async function advance(state, window, search, batch) {
+async function advance(state, window, search, batch, download) {
   const { format, ids, cached } = state;
   const pages = [];
   const pending = new Set();
@@ -531,7 +548,7 @@ async function advance(state, window, search, batch) {
         pending.add(r.id);
         entries.push({ id: r.id, uploadtime: r.uploadtime, rating: r.rating ?? null });
       }
-      page.games = await getGames(format, entries, batch);
+      page.games = await getGames(format, entries, batch, download);
       if (!results.length || page.oldest < start) {
         window.reason = results.length ? 'overlap' : 'empty';
         window.before = null;
@@ -551,7 +568,7 @@ async function advance(state, window, search, batch) {
 // A later cutoff first closes the gap to the last cutoff. The interrupted
 // older walk then continues from exactly its last committed cursor. Never
 // stop just because a whole page was already in the corpus.
-export async function collectHistory({ out, formats = historyFormats, until, sources = [], search, batch, log = console.log }) {
+export async function collectHistory({ out, formats = historyFormats, until, sources = [], search, batch, download, log = console.log }) {
   const end = Date.parse(until?.length === 10 ? until + 'T00:00:00Z' : until) / 1000;
   if (!Number.isSafeInteger(end) || end <= 0 || end > Date.now() / 1000 || !/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\dZ)?$/.test(until) ||
     !formats.length || !formats.every(f => historyFormats.includes(f)) || new Set(formats).size !== formats.length) {
@@ -569,10 +586,15 @@ export async function collectHistory({ out, formats = historyFormats, until, sou
   do {
     pending = false;
     for (const state of states) {
+      // Public archive shards can arrive while a long walk is active.
+      // Rescan only newly published compressed files between blocks.
+      const previous = state.blocks;
+      importHistory(state, sources, end, true);
+      if (state.blocks !== previous) log(JSON.stringify(progress(state)));
       const { format, cached, windows } = state;
       const window = [...windows.values()].reverse().find(w => w.before);
       if (window) {
-        await advance(state, window, search, batch);
+        await advance(state, window, search, batch, download);
         log(JSON.stringify(progress(state)));
       } else if (cached.size) {
         const pages = [];
@@ -583,7 +605,7 @@ export async function collectHistory({ out, formats = historyFormats, until, sou
               entries.push(row);
               if (entries.length === pageSize) break;
             }
-            const games = await getGames(format, entries, batch);
+            const games = await getGames(format, entries, batch, download);
             pages.push({ games, recovered: games.filter(r => !r.unavailable && state.missing.has(r.id)).map(r => r.id) });
             for (const r of entries) cached.delete(r.id);
           }

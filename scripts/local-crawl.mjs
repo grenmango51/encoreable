@@ -141,9 +141,10 @@ function readBundle(file) {
 
 /**
  * Hold the store for one crawl: two crawls appending to one bundle on a shared
- * disk can interleave. A lock older than two days is a crawl that died.
+ * disk can interleave. A full history can take longer than the stale-lock
+ * interval. Refresh its lease and release only the lock we still own.
  */
-function lock(out) {
+function lock(out, stop) {
   const at = path.join(out, '.lock');
   try {
     fs.mkdirSync(at);
@@ -154,10 +155,23 @@ function lock(out) {
     fs.rmSync(at, { recursive: true, force: true });
     fs.mkdirSync(at);
   }
-  fs.writeFileSync(path.join(at, 'owner'), `${os.hostname()} ${process.pid} ${new Date().toISOString()}\n`);
-  const release = () => fs.rmSync(at, { recursive: true, force: true });
+  const file = path.join(at, 'owner'), owner = `${os.hostname()} ${process.pid} ${new Date().toISOString()}\n`;
+  fs.writeFileSync(file, owner);
+  const mine = () => fs.existsSync(file) && fs.readFileSync(file, 'utf8') === owner;
+  const heartbeat = setInterval(() => {
+    if (!mine()) throw new Error('lost crawl lock ' + at);
+    const now = new Date();
+    fs.utimesSync(at, now, now);
+  }, 60000).unref();
+  const release = () => {
+    clearInterval(heartbeat);
+    if (mine()) fs.rmSync(at, { recursive: true, force: true });
+  };
   process.on('exit', release);
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(1));
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => {
+    if (!stop || stop.signal.aborted) process.exit(1);
+    stop.abort(new Error(`interrupted by ${signal} after the last complete page`));
+  });
   return release;
 }
 
@@ -397,14 +411,20 @@ async function pick({ out, n, day, to = path.join(ROOT, MIMIC_DIR), format = PIC
 const out = path.resolve(flag('out', path.join(ROOT, '.cache/crawl')));
 if (flag('sample') || process.argv.includes('--regressions') || process.argv.includes('--history')) {
   fs.mkdirSync(out, { recursive: true });
-  if (!lock(out)) throw new Error(`another crawl holds ${out}`);
+  const stop = process.argv.includes('--history') ? new AbortController() : null;
+  if (!lock(out, stop)) throw new Error(`another crawl holds ${out}`);
   const delay = Number(flag('delay', 1000));
   if (!Number.isFinite(delay) || delay < 1000) throw new Error('use at least one second between panel requests');
-  const request = async (url, batch) => { await sleep(delay); return getJson(url, batch); };
+  const request = async (url, batch) => {
+    await sleep(delay);
+    stop?.signal.throwIfAborted();
+    return getJson(url, batch);
+  };
   if (process.argv.includes('--history')) await collectHistory({
     out, formats: flag('formats')?.split(','), until: flag('until'), sources: flag('from')?.split(','),
     search: (format, before) => request(`${SEARCH}?format=${format}&before=${before}`),
     batch: ids => request(`${REPLAY}/api/replays/batch?ids=${ids.join(',')}`, true),
+    download: id => request(`${REPLAY}/${id}.json`),
   });
   else if (process.argv.includes('--regressions')) await collectRegressions({
     out, from: flag('from'), download: id => request(`${REPLAY}/${id}.json`),

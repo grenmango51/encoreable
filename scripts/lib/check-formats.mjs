@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { collectHistory, collectPanel, corpusRows, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
+import { collectHistory, collectPanel, corpusRows, gzipRows, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
 import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
@@ -111,7 +111,8 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     const dir = path.join(out, 'prior');
     fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir, pool[51].id + '.json'), JSON.stringify({ ...pool[51], log: '|turn|1' }));
-    const requested = [], cursors = [];
+    const requested = [], cursors = [], singles = [];
+    const recover = pool[112].id, lost = pool[113];
     let fail = true;
     const read = cutoff => collectHistory({
       out, formats: [format], until: cutoff, sources: [dir], log() {},
@@ -123,7 +124,11 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
         assert(ids.length <= 51);
         if (fail && requested.length) { fail = false; throw new Error('test interruption'); }
         requested.push(...ids);
-        return ids.filter(id => id !== pool[113].id).reverse().map(id => ({ id, log: '|turn|1\n|win|' + id }));
+        return ids.filter(id => id !== lost.id && id !== recover).reverse().map(id => ({ id, log: '|turn|1\n|win|' + id }));
+      },
+      download: async id => {
+        singles.push(id);
+        return id === recover ? { id, log: '|turn|1\n|win|' + id } : null;
       },
     });
     await assert.rejects(read(until), /test interruption/);
@@ -133,6 +138,7 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     assert.deepEqual(reached.saturatedSeconds, [end - 1, end - 100]);
     assert.equal(reached.unique, 163);
     assert.equal(reached.unavailable, 1);
+    assert.deepEqual(singles, [recover, lost.id]);
     assert.equal(reached.windows[0].reason, 'empty');
     assert.equal(reached.privateRows, 2);
     assert(!requested.includes(pool[51].id) && !requested.includes(pool[114].id) && !requested.includes(pool[115].id));
@@ -170,6 +176,11 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     assert.equal(active.summary.channels[0].full, 0);
     fs.writeFileSync(path.join(out, 'cancel'), '');
     assert.deepEqual(pending('--runs', out).commands, commands.slice(1));
+    fs.writeFileSync(path.join(dir, '00000000.jsonl.gz'), gzipRows([{ ...lost, log: '|turn|1\n|win|Recovered' }]));
+    await read('2026-12-01T00:00:02Z');
+    assert.equal(historyStatus(out, format).unavailable, 0);
+    assert.equal([...corpusRows(out, format)].length, rows.length);
+    assert.equal(pending().commands.length, rows.length);
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 }
 console.log('PASS: full history resumes, records saturated timestamps, catches up and reads exact batch members.');
