@@ -265,6 +265,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   dependency or an incomplete calculation leaves the hit out.
   The CLI and Replay evidence also report bounds on the initial stats these
   observations narrow, including when every EV investment still fits.
+  For a visible end-of-turn item or ability that changes its holder's HP,
+  replay its callback at every HP the previous display permits. Consecutive
+  such displays carry forward the surviving HP values at each maximum.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
   protocol. A Z-Move's displayed name can match multiple base moves. Check Showdown's
   `canZMove` options and keep unobserved bases as guesses. A queued move may

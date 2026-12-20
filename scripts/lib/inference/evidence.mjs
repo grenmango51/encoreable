@@ -10361,6 +10361,31 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   // ------------------------------------------------------------ the hooks
 
+  // The damage and residual readers only know how to vary the inputs
+  // they enumerate. Any other unresolved stat, HP or set read aborts
+  // the question. Snapshotting the battle itself reads every field.
+  function watchTraining(undo, uncertain, readStat, ownHP = null) {
+    const watch = (obj, prop, fn) => {
+      const restore = watchProp(obj, prop, () => { if (calculating) fn(); });
+      if (restore) undo.push(restore);
+    };
+    const random = battle.prng.random;
+    undo.push(override(battle.prng, 'random', function (from, to) {
+      if (calculating && (ownHP || !(from === ROLLS && to === undefined))) uncertain();
+      return random.call(this, from, to);
+    }));
+    for (const rec of recs) {
+      const p = rec.pokemon;
+      if (p !== ownHP && (!rec.kn.known || !rec.exact)) {
+        for (const k of ['hp', 'maxhp', 'baseMaxhp']) watch(p, k, () => { if (!livenessDepth) uncertain(); });
+      }
+      if (rec.kn.known) continue;
+      for (const k of ['ivs', 'evs', 'nature', 'moves', 'happiness', 'hpType']) watch(p.set, k, uncertain);
+      for (const k of ['hpType', 'hpPower', 'moveSlots', 'baseMoveSlots']) watch(p, k, uncertain);
+      for (const stat of Object.keys(p.storedStats)) watch(p.storedStats, stat, () => readStat(rec, stat));
+    }
+  }
+
   // The main-series reader consumes the very same simulator rows as the
   // Stat Point reader. Watch stored stats directly, including reads from
   // callbacks. Each participant can supply one unknown stored stat.
@@ -10377,30 +10402,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     let dependent = false;
     const readers = new Map();
     let fixed = false;
-    const watch = (obj, prop, fn) => {
-      const restore = watchProp(obj, prop, () => { if (calculating) fn(); });
-      if (restore) undo.push(restore);
-    };
     const uncertain = () => { dependent = true; };
-    const random = battle.prng.random;
-    undo.push(override(battle.prng, 'random', function (from, to) {
-      if (calculating && !(from === ROLLS && to === undefined)) dependent = true;
-      return random.call(this, from, to);
-    }));
     try {
-      for (const rec of recs) {
-        const p = rec.pokemon;
-        if (!rec.kn.known || !rec.exact) {
-          for (const k of ['hp', 'maxhp', 'baseMaxhp']) watch(p, k, () => { if (!livenessDepth) uncertain(); });
-        }
-        if (rec.kn.known) continue;
-        for (const k of ['ivs', 'evs', 'nature', 'moves', 'happiness', 'hpType']) watch(p.set, k, uncertain);
-        for (const k of ['hpType', 'hpPower', 'moveSlots', 'baseMoveSlots']) watch(p, k, uncertain);
-        for (const stat of Object.keys(p.storedStats)) watch(p.storedStats, stat, () => {
-          if (!fixed && !readers.has(rec)) readers.set(rec, stat);
-          if (readers.get(rec) !== stat) uncertain();
-        });
-      }
+      watchTraining(undo, uncertain, (rec, stat) => {
+        if (!fixed && !readers.has(rec)) readers.set(rec, stat);
+        if (readers.get(rec) !== stat) uncertain();
+      });
       clone.willCrit = hit.crit;
       hit.hitData = carriedHitData(move, target);
       const check = dryRow(hit, [], new Map());
@@ -10602,7 +10609,46 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     return origSpread.call(this, damage, targetArray, source, effect, instafaint);
   };
-  if (training) return training;
+  if (training) {
+    const resolve = battle.resolvePriority;
+    battle.resolvePriority = function (h, callbackName) {
+      const handler = resolve.call(this, h, callbackName);
+      const { effect, effectHolder: p, callback } = handler;
+      if (state.dry || state.ended || callbackName !== 'onResidual' || typeof callback !== 'function' ||
+          !['Item', 'Ability'].includes(effect?.effectType) || !byPokemon.has(p)) return handler;
+      const rec = byPokemon.get(p);
+      handler.callback = function (...args) {
+        const run = () => callback.apply(this, args);
+        if (state.dry || state.ended || p !== args[0] ||
+            liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
+        const undo = [];
+        let dependent = false;
+        const uncertain = () => { dependent = true; };
+        const start = battle.log.length;
+        const single = () => channelView(battle.log.slice(start), channel).length === 1;
+        const ask = (max, hp) => {
+          if (!undo.length) watchTraining(undo, uncertain, uncertain, p);
+          return guarded(() => {
+            p.baseMaxhp = p.maxhp = max;
+            p.hp = hp;
+            calculating++;
+            try { run(); } finally { calculating--; }
+            if (dependent || p.maxhp !== max || p.baseMaxhp !== max || !single()) return null;
+            return p.hp;
+          });
+        };
+        let apply;
+        try {
+          apply = independent(() => training.residual(rec, effect, ask), null);
+        } finally { for (const restore of undo.reverse()) restore(); }
+        const out = run();
+        if (apply && single()) apply();
+        return out;
+      };
+      return handler;
+    };
+    return training;
+  }
 
   // What the simulator hands `applyRecoilDamage`: everything the move dealt,
   // over every hit and every target, or inside a Substitute's `onTryPrimaryHit`

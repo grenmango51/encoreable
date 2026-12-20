@@ -8,7 +8,7 @@ import { STAT_IDS } from './knowledge.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { attachSpeed } from './speed.mjs';
 import { trainingEvidence } from './evidence.mjs';
-import { couldDisguise, identName, identSide } from '../reconstruct.mjs';
+import { couldDisguise, identName, identSide, tagsOf } from '../reconstruct.mjs';
 import { createRequire } from 'module';
 
 const { TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -337,6 +337,79 @@ function readHP({ view, recs, byIdent, hpLine, events }, spaceOf, displaysFor) {
   }
 }
 
+// A visible end-of-turn item or ability can distinguish two maxima
+// that both print the same percentages. Run its handler for every HP
+// those displays can mean. Only chain consecutive displays of this
+// Pokémon, and only after the actual callback printed the expected line.
+function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, displaysFor) {
+  const chains = new Map();
+  let remaining = 4800;
+  return (rec, effect, ask) => {
+    const p = rec.pokemon;
+    if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
+        p.baseMaxhp !== p.maxhp || !remaining) return;
+    const start = battle.log.length;
+    const i = view.findIndex(e => e.at >= start);
+    if (i < 1) return;
+    const { line, at } = view[i];
+    const after = hpLine(line);
+    if (!after || !['-heal', '-damage'].includes(after.kind) || after.side !== rec.side || after.name !== rec.name ||
+        !after.token.includes('/')) return;
+    const from = `${effect.effectType.toLowerCase()}: ${effect.name}`;
+    const tags = tagsOf(line);
+    if (tags.from !== from || tags.of) return;
+    let before, previous;
+    for (let j = i - 1; j >= 0; j--) {
+      const e = view[j];
+      if (/^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.test(e.line)) return;
+      const hp = hpLine(e.line);
+      if (hp?.side === rec.side && hp.name === rec.name) {
+        before = hp;
+        previous = e.at;
+        break;
+      }
+    }
+    if (!before?.token.includes('/')) return;
+    const space = spaceOf(rec, 'hp');
+    const own = space.values.indexOf(p.maxhp);
+    if (own < 0) return;
+    const chain = chains.get(rec);
+    const next = new Map();
+    const alive = new Uint8Array(space.values.length);
+    let control;
+    for (const [j, max] of space.values.entries()) {
+      const displays = displaysFor(rec, max);
+      const ends = displays.get(after.token);
+      if (!ends) continue;
+      const starts = chain?.at === previous ? chain.next.get(max) : displays.get(before.token);
+      for (const hp of starts || []) {
+        if (!remaining) return;
+        remaining--;
+        const result = ask(max, hp);
+        if (result == null) return;
+        if (!ends.includes(result)) continue;
+        if (j === own && hp === p.hp) control = result;
+        if (!next.has(max)) next.set(max, new Set());
+        next.get(max).add(result);
+        alive[j] = 1;
+      }
+    }
+    if (control === undefined) return;
+    return () => {
+      if (tainted() || p.hp !== control || battle.log[at] !== line || battle.log.length <= at) return;
+      chains.set(rec, { at, next });
+      if (alive.every(Boolean)) return;
+      const prior = evSummary(rec.kn);
+      project(rec, 'hp', space, alive);
+      const change = cut(rec, prior);
+      if (change.initialStats || change.narrowed.length) events.push({
+        turn: battle.turn, what: `${rec.name}'s ${effect.name}`, shown: `${before.token} → ${after.token}`,
+        residual: after.kind, cuts: [change],
+      });
+    };
+  };
+}
+
 // For a direct nonlethal hit, ask Showdown about the full product of
 // stored stat values. Pair every row with every loss the two HP displays
 // can mean. A cap or a refused row discards the entire projection.
@@ -480,6 +553,7 @@ function readTraining(context) {
   return {
     state,
     damage: damageReader(context, spaceOf, displaysFor),
+    residual: residualReader(context, spaceOf, displaysFor),
     finish() {
       state.ended = true;
       const rules = speed.rules();
@@ -589,9 +663,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     }
   }
   for (const warning of issues) uncertain(0, 'Evidence', warning);
-  const skipped = observed.filter(line => line.startsWith('|-damage|')).length - events.filter(e => e.damage).length;
+  const skipped = observed.filter(line => line.startsWith('|-damage|')).length -
+    events.filter(e => e.damage || e.residual === '-damage').length;
   if (skipped > 0) {
-    uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' was' : 'es were'} left out of the damage calculation. Only direct hits with at most one unresolved stat per participant and complete simulator rows qualify.`);
+    uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' did' : 'es did'} not narrow these ranges. Only fully evaluated direct hits and visible end-of-turn item or ability effects qualify.`);
   }
   const pokemon = units.map(({ s, i, id, side, name, set, kn, used }) => ({
     id, side, name, known: kn.known, species: set.boxes?.species === 'assumed' ? null : set.species,

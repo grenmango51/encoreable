@@ -360,6 +360,32 @@ for (const [i, p] of projected.pokemon.entries()) {
 }
 console.log('PASS: both hidden investments survive the public hit, including their IVs and natures.');
 
+// Several consecutive end-of-turn recoveries can eliminate maxima
+// even when any one percentage alone fits them all.
+const recoveryTeams = [
+  { ...runner, moves: ['Substitute', 'Nasty Plot'] },
+  { ...doubleBlind[1][0], level: 100, item: 'Heavy-Duty Boots' },
+].map((set, i) => checkedTeam(sv, [set], sides[i]));
+const recovery = new Battle({ formatid: sv, seed: '1,2,3,4',
+  p1: { name: 'A', team: Teams.pack(recoveryTeams[0]) }, p2: { name: 'B', team: Teams.pack(recoveryTeams[1]) } });
+recovery.makeChoices('team 1', 'team 1');
+recovery.makeChoices('move 1', 'move 1');
+for (let i = 0; i < 3; i++) recovery.makeChoices('move 2', 'move 1');
+const recoveryLog = extractChannelMessages(recovery.log.join('\n'), [0])[0];
+const initialHP = recovery.p1.active[0].maxhp;
+recovery.destroy();
+const healed = await inferSpreads({ formatid: sv, observed: recoveryLog, playerNames: ['A', 'B'], channel: 0,
+  sets: sides.map(side => setsFromLog(recoveryLog, side, sv, { standIn: true }).sets),
+  known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 30 });
+assert(healed.complete);
+const heals = healed.events.filter(e => e.residual === '-heal');
+assert(heals.length >= 2 && heals[0].turn < heals.at(-1).turn);
+const maxima = healed.pokemon[0].initialStats.hp;
+assert(maxima.min <= initialHP && initialHP <= maxima.max);
+assert(maxima.count < maxima.max - maxima.min + 1);
+assert(healed.pokemon[0].contains(runner.evs, runner.nature, runner.ivs));
+console.log('PASS: repeated recovery narrows possible HP maxima, leaving the planted spread.');
+
 // Two slots offer the same public Z-Move. Only the second produces this
 // damage. The status request names the base move, the attack does not.
 const nd = 'gen9nationaldex';
