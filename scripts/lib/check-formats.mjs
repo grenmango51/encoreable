@@ -45,11 +45,14 @@ const sides = ['p1', 'p2'];
     { ...ok, battle: 'second', stats: { seen: 2, narrower: 0, bits: 0 } },
     { ...ok, result: 'REMOVED', removed: ['nature'] },
     { ...ok, result: 'INCOMPLETE', outside: ['item'], removedOutside: ['spread'] },
-    { ...ok, result: 'CRASH' }, { kind: 'planted', result: 'NO_START' },
+    { ...ok, result: 'CRASH', error: 'command exited with 124' }, { kind: 'planted', result: 'NO_START' },
     { kind: 'planted', result: 'MISSING' }, { kind: 'planted', result: 'EXCLUDED' },
   ];
   const sample = auditOutcomes(rows);
   assert.deepEqual([sample.pending, sample.finished, sample.failed], [1, 7, 4]);
+  assert.equal(sample.timeouts, 1);
+  assert.equal(auditOutcomes(['timeout after 1800s stderr', 'exit 124', 'exit 1240', 'unrelated timeout']
+    .map(error => ({ result: 'CRASH', error }))).timeouts, 2);
   assert.equal(sample.wilson95[0], 0.42857);
   const { assessed, eligible, retained, outside, retainedOutside } = sample.truth;
   assert.deepEqual([assessed, eligible, retained, outside, retainedOutside], [5, 4, 3, 1, 0]);
@@ -277,9 +280,11 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     assert.equal(combined.lost, 1);
     // Early failures count against coverage even without a range grade.
     fs.writeFileSync(path.join(out, 'records.jsonl'), ['CRASH', 'NO_START', 'INCOMPATIBLE'].map((result, i) =>
-      JSON.stringify({ unit: i + 1, records: [{ ...decode(commands[i].split(' ').at(-1)), result }] })).join('\n') + '\n');
+      JSON.stringify(i === 0 ? { unit: 1, error: 'command exited with 124' } :
+        { unit: i + 1, records: [{ ...decode(commands[i].split(' ').at(-1)), result }] })).join('\n') + '\n');
     const rejected = pending('--runs', out).summary.channels[0];
     assert.deepEqual([rejected.finished, rejected.failed, rejected.graded, rejected.partial], [3, 3, 0, 0]);
+    assert.equal(rejected.timeouts, 1);
     assert.equal(rejected.pending, all.length - 3);
     // The compressed first pass shares the same membership, including
     // recovered rows. An unreadable log cannot count as a witness.

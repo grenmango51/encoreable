@@ -266,7 +266,8 @@ listed oldest first. It counts every public id, including duplicate content,
 and shows grades by view, month and commit. Each returned result counts
 as finished. Graded counts completed evidence readings, including partial
 replays. Every result except PASS counts as failed, including crashes and
-rejected starts. Timings and reconstruction event totals give their own
+rejected starts. The timeout count includes single commands and packed
+cases that reached their deadlines. Timings and reconstruction event totals give their own
 sample counts. Use `--commit <sha>` to credit
 one revision. With `--units` it emits only unsubmitted commands, resuming
 canceled runs and leaving active ones alone. Without `--fold` this mode

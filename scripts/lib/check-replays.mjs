@@ -23,7 +23,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { REPLAY_FORMATS, expandedFormat, replayFormat } from './formats.mjs';
 import { corpusRows, gzipRows, hash, historyFormats, historyStatus, readRows, regressionRows, saveOnce, splitPanel } from './replay-corpus.mjs';
-import { auditOutcomes } from './replay-metrics.mjs';
+import { auditOutcomes, timedOut } from './replay-metrics.mjs';
 import { caseKey, decode, encode, historyGrades, packCases, readAudit, runBatch } from './replay-batches.mjs';
 
 const opts = Object.fromEntries('pack batch dir regressions format kind fold count views until stage case report compare timeout only first audit runs commit'.split(' ').map(k => [k, { type: 'string' }]));
@@ -222,7 +222,7 @@ async function coverage() {
     const baseline = new Map(fixed.map(r => [r.id, r]));
     const channels = new Map(views.map(channel => [channel, {
       channel, pending: 0, queued: 0, finished: 0, graded: 0, complete: 0, full: 0, failed: 0, partial: 0, result: {},
-      timed: 0, cpu: 0, seconds: 0, profiled: 0, profiledEvents: 0, rebuildEvents: 0,
+      timeouts: 0, timed: 0, cpu: 0, seconds: 0, profiled: 0, profiledEvents: 0, rebuildEvents: 0,
       earlierGrades: 0, lost: 0, commits: {}, broken: 0, removed: 0, events: 0, byMonth: {},
     }]));
     const summary = { ...status, kind, selected: 0, eligible: 0, excluded: {}, folds: {}, sheets: {}, byMonth: {},
@@ -271,6 +271,7 @@ async function coverage() {
         totals.complete += Number(grade.complete);
         totals.full += Number(result === 'PASS');
         totals.failed += Number(result !== 'PASS');
+        totals.timeouts += Number(timedOut(grade));
         totals.partial += Number(grade.graded && !grade.complete);
         if (Number.isFinite(grade.cpu) && Number.isFinite(grade.seconds)) {
           totals.timed++;

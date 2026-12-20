@@ -2,6 +2,11 @@
  * Report what completed views tell us separately from coverage. */
 const fixed = value => +value.toFixed(5);
 
+// Single queue commands run under timeout(1). Packed commands enforce the
+// same deadline on each child and keep its failure separately.
+export const timedOut = row => row.result === 'CRASH' &&
+  /^(?:timeout after \d+s|(?:command exited with|exit) 124)\b/.test(row.error);
+
 function interval(hits, n) {
   if (!n) return null;
   const z = 1.96, p = hits / n, d = 1 + z * z / n;
@@ -51,6 +56,7 @@ export function auditOutcomes(cases) {
   const passed = finished.filter(r => r.result === 'PASS');
   const summary = {
     pending, finished: finished.length, failed: finished.length - passed.length,
+    timeouts: finished.filter(timedOut).length,
     wilson95: interval(passed.length, finished.length),
     passNarrowing: narrowing(passed),
   };
