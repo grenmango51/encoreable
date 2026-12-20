@@ -182,6 +182,8 @@ earlier hit together. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment
 or an earlier order. When a later replacement identifies a disguised
 actor, the trial edits follow that identity back to the earlier lines.
+At a hit it can try an item with a different investment in a stat
+Showdown read. A new Speed investment can be fitted to the earlier hits.
 Only a fresh simulation can supply a witness.
 In Champions a stalled HP search can vary the natures and investments of
 one or two participants against their earlier hits under trial equipment.

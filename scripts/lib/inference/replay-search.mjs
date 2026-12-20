@@ -326,7 +326,7 @@ async function* fitTogether(trial, targets, slots, options, work, finished) {
 // first mismatch with all but one or two of the trial sets held fixed.
 // These assumptions are for proposing another whole team only. The
 // actual evidence pass starts afresh over all possible hidden sets.
-async function* fitSpreads(trial, targets, options, work, finished) {
+async function* fitSpreads(trial, targets, options, work, finished, forOrder = false) {
   const { sets, built } = trial;
   const { formatid, observed, channel } = options;
   const dex = Dex.forFormat(formatid);
@@ -362,7 +362,15 @@ async function* fitSpreads(trial, targets, options, work, finished) {
       const evs = closestSpread(kn, prev);
       if (!evs) return [];
       const spreads = [evs];
-      if (varyHp && !slot.max) {
+      if (forOrder) {
+        const speeds = aliveOf(kn.dom.spe);
+        for (const spe of [speeds[0], speeds.at(-1)]) {
+          if (spe !== undefined && spe !== evs.spe) {
+            const other = spreadAt(kn, 'spe', spe, prev);
+            if (other) spreads.push(other);
+          }
+        }
+      } else if (varyHp && !slot.max) {
         const hp = aliveOf(valuesOfKnowledge(kn).values.hp);
         const nearest = hp.filter(h => h !== evs.hp).sort((a, b) => Math.abs(a - prev.hp) - Math.abs(b - prev.hp));
         const ends = [nearest[0], hp[0], hp.at(-1), hp[hp.length >> 1]];
@@ -931,6 +939,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
       }
+      // Reassigning Speed can break an earlier hit. Refit the
+      // other investments under each nature before asking again.
+      if (base === best && order === 'repair' && !training.evs && !done()) {
+        const open = actors.filter(slot => slot && !slot.pinned);
+        const stop = () => done() || work.passes >= 48 * budgetScale;
+        for await (const [edit, other] of fitSpreads(base, open, options, work, stop, true)) {
+          if (await tryChange(edit.slot, edit.patch, base, other)) return true;
+        }
+      }
+
       return false;
     };
     // Several lead effects may be absent from the log. Removing only
@@ -1031,6 +1049,31 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
       }
+      // A changed item may allow a hit only after moving points into
+      // or out of a stat Showdown read. Ask about both investments
+      // under each candidate consulted by the simulator on this turn.
+      if (order === 'repair' && Number.isFinite(best.score[2])) {
+        reads ??= await inspectStats(best);
+        for (const { slot, stat } of reads.hints) {
+          if (stat === 'hp' || slot.pinned || !slot.items.length) continue;
+          const gear = reads.equipment.get(`${slot.side}:${slot.i}`);
+          if (!gear) continue;
+          const asked = new Set([...gear.values()].flatMap(events => [...events]));
+          const matches = slot.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked));
+          const set = best.sets[slot.s][slot.i];
+          const nature = options.sets[slot.s][slot.i].nature;
+          const ends = extremes(slot, set, stat, validator.dex, nature, training);
+          for (const item of [...matches, ...slot.extraItems(gear).slice(0, 12)]) {
+            if (item === set.item) continue;
+            for (const patch of ends) {
+              for (const n of new Set([set.nature, nature || 'Serious', patch.nature])) {
+                if (await tryChange(slot, { item, ...patch, nature: n })) break experiments;
+              }
+            }
+          }
+        }
+      }
+
       if (resume && Number.isFinite(best.score[2])) {
         const holder = relevant.find(x => !x.pinned && !x.max && x.side === want[2].slice(0, 2) && x.name === want[2].slice(5));
         const nearby = x => nearbyHp(formatid, best.sets[x.s][x.i], training);

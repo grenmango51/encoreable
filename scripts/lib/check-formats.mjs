@@ -14,7 +14,7 @@ import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { containsSpread, freshKnowledge, fullEvs, intersectKnowledge } from './inference/knowledge.mjs';
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
-import { fixture, playInput } from './replay-grade.mjs';
+import { fixture, gradeReplay, playInput } from './replay-grade.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
@@ -1118,6 +1118,19 @@ const selection = process.argv.find(a => a.startsWith('--format='))?.split('=')[
 assert.deepEqual(new Set(examples.map(({ id }) => replayFormatId(id))), new Set(Object.keys(REPLAY_FORMATS)));
 const chosen = examples.filter(e => !selection || replayFormatId(e.id) === selection);
 assert(chosen.length, 'no example matched the selected format');
+if (process.argv.includes('--players') && (!selection || selection === bss.formatid)) {
+  // One hit needs an item and a different investment together. In
+  // the other battle reversing the order can undo two earlier hits.
+  for (const n of [28, 67]) {
+    const row = await gradeReplay({
+      id: `fuzz:${bss.formatid}:dev:${n}`, kind: 'fuzz', fold: 'dev', format: bss.formatid,
+      channel: 1, cap: 12, audit: 2,
+    });
+    assert.equal(row.result, 'PASS', JSON.stringify(row));
+    assert(row.stats.narrower > 0);
+    console.log(`PASS: ${row.id} from p1, hidden sets retained and alternatives audited.`);
+  }
+}
 for (const example of chosen) await checkReplay(example);
 // Rare requests and team shapes from the public ladder. Keep these out
 // of the regular UI pass, which opens one pair of rooms per format.
