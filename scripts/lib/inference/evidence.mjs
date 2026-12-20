@@ -4972,7 +4972,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     try { return fn(); } finally { st.dry = prevDry; undo(); }
   }
 
-  function patchAll(patches) {
+  function patchAll(patches, series = null) {
+    // The ordinary damage grid patches the same two Pokemon from
+    // guarded's one snapshot. If only stored stats vary, each row can
+    // use the first row's undo, including for any incidental HP writes.
+    if (series?.undoStats) {
+      for (const { pokemon, stats } of patches) {
+        for (const s in stats) if (Object.hasOwn(stats, s)) pokemon.storedStats[s] = stats[s];
+      }
+      return series.undoStats;
+    }
     const undo = [];
     for (const { pokemon, stats, hp, maxhp, set } of patches) {
       const savedSet = pokemon.set;
@@ -4998,7 +5007,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (hasEvs) savedSet.evs.hp = saved.hpEv;
       });
     }
-    return () => { for (let i = undo.length - 1; i >= 0; i--) undo[i](); };
+    const restore = () => { for (let i = undo.length - 1; i >= 0; i--) undo[i](); };
+    if (series) series.undoStats = restore;
+    return restore;
   }
 
   // ------------------------------------------- items and abilities unshown
@@ -5734,7 +5745,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const post = checkingHidden ? new Map() : cachedPost;
       const stageMemo = checkingHidden ? null : cachedStages;
       const logBefore = battle.log.length;
-      const undoPatch = patchAll(patches);
+      const statRows = rowRun && state.dry === 1 && !hiddenSlots.length && !hit.sourceHp && !hit.targetHp;
+      const undoPatch = patchAll(patches, statRows ? stageMemo : null);
       let row = null;
       if (stageMemo) { stageMemo.uncached = 0; stageMemo.inModify = false; }
       const origModify = actions.modifyDamage;
