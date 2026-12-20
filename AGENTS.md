@@ -350,8 +350,9 @@ In additional Champions player views a long item list can leave every
 spread open. A final pass can group the surviving items and read each
 group with all remaining abilities and the other hidden slots open.
 An item the simulator found stateful can get its own replay from the
-start. Only a complete cover can narrow the original reading. A group
-left unread or a budget stop leaves it alone.
+start. A group that leaves every spread open can be split again after
+the other holders have had a turn. Only a complete cover can narrow
+the original reading. A group left unread or a budget stop leaves it alone.
 
 The evidence probe for a heal calls the same simulator method as the original.
 A direct Pokémon heal must stay direct even when battle-level healing is blocked.

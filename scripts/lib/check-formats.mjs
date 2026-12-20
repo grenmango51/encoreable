@@ -1649,9 +1649,13 @@ if (process.argv.includes('--players') && (!selection || selection === bss.forma
   // on the opponent that took an earlier hit.
   // A full legal item list for each of two opponents used to leave
   // both at the initial spread count when the class budget ran out.
-  for (const [n, channel, cap = 12, minimum = 1] of [[28, 1], [67, 1], [67, 0], [69, 0], [22, 0], [44, 0], [55, 2, 60, 2]]) {
+  for (const [n, channel, cap = 12, minimum = 1, kind = 'fuzz'] of [
+    [28, 1], [67, 1], [67, 0], [69, 0], [22, 0], [44, 0], [55, 2, 60, 2],
+    // The last holder's hit needs the remaining items split again.
+    [60, 1, 60, 3, 'planted'],
+  ]) {
     const row = await gradeReplay({
-      id: `fuzz:${bss.formatid}:dev:${n}`, kind: 'fuzz', fold: 'dev', format: bss.formatid,
+      id: `${kind}:${bss.formatid}:dev:${n}`, kind, fold: 'dev', format: bss.formatid,
       channel, cap, audit: 2,
     });
     assert.equal(row.result, 'PASS', JSON.stringify(row));

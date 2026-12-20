@@ -3555,13 +3555,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: null, hidden: scout, simCache, disguiseCandidates, deadline, ...QUICK_READ,
         });
-        targets: for (const { s, i } of open) {
+        const agenda = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
           const { items, statefulItems, abilities } = scout[pid];
+          return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
+        });
+        targets: for (const task of agenda) {
+          const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
           const before = spreadsLeft(base);
-          let union;
-          for (const { item, pool } of groupedItems(dex, items, statefulItems)) {
+          let union = task.union;
+          while (groups.length) {
+            const { item, pool } = groups.shift();
             if (!withinGroups()) break targets;
             let inputLog = best.built.inputLog;
             let hidden;
@@ -3584,7 +3589,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             // As in the single-class pass, a completed empty prefix
             // under a fixed item supplies no spreads to the union.
             if (read.empty && !pool) continue;
-            if (read.empty || !read.focusKn || spreadsLeft(read.focusKn) >= before) continue targets;
+            if (read.empty || !read.focusKn) continue targets;
+            if (spreadsLeft(read.focusKn) >= before) {
+              // A large product of hidden callbacks can leave a hit
+              // unread. Try both halves after the other holders have
+              // had their first pass. The entire cover must still fit.
+              if (pool?.length > 1) {
+                count('closed item groups split');
+                groups.unshift({ pool: pool.filter((_, n) => n % 2 === 0) }, { pool: pool.filter((_, n) => n % 2 === 1) });
+                agenda.push({ ...task, union });
+              }
+              continue targets;
+            }
             if (!union) union = read.focusKn;
             else uniteKnowledge(union, read.focusKn);
           }
