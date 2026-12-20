@@ -5173,6 +5173,14 @@ async function reconstructOnce({
       // the visible targets, as we do for a refused action.
       const onMove = sameMoveHead(run.diffs[0]?.expected, run.diffs[0]?.actual);
       const refused = new Set(plans[t].order.filter(a => a.kind === 'cant').map(a => `${a.side}:${a.slot}`));
+      // When the move itself agrees, vary its target before the other
+      // visible choices. Leave the strides in the simulator's order.
+      if (openSheet && onMove) {
+        const actor = run.diffs[0].expected.split('|')[2];
+        const key = `${identSide(actor)}:${identSlot(actor)}`;
+        const rank = d => d.hidden ? 0 : d.slotKey === key ? 1 : 2;
+        digits.sort((a, b) => rank(a) - rank(b));
+      }
       let sampled = [0];
       for (const d of digits) {
         const { hidden, slotKey, options } = d;
@@ -5525,6 +5533,7 @@ async function reconstructOnce({
       const firstItem = ranked[0];
       const basePrio = new Map((firstItem.prios || []).map(p => [p.key, p.prio]));
       const prioDir = new Map();
+      let refusedSlot = -1;
       if (firstStopDiff) {
         const slotKeyOf = (line) => {
           const ident = String(line || '').split('|')[2] || '';
@@ -5534,6 +5543,10 @@ async function reconstructOnce({
         };
         const expParts = String(firstStopDiff.expected || '').split('|');
         const actParts = String(firstStopDiff.actual || '').split('|');
+        if (openSheet && slotDigits && expParts[1] === 'cant' && actParts[1] === 'move') {
+          const sk = slotKeyOf(firstStopDiff.expected);
+          refusedSlot = slotDigits.findIndex(d => d.hidden && d.slotKey === sk);
+        }
         if (actParts[1] === 'move' && expParts[2] && actParts[2] !== expParts[2]) {
           const sk = slotKeyOf(firstStopDiff.actual);
           if (sk && basePrio.has(sk)) prioDir.set(sk, -1);
@@ -5549,10 +5562,27 @@ async function reconstructOnce({
       }
       repSet.add(firstItem.v);
       const seenOutcomes = new Set([`${highOf(firstItem.v)}|${prioSig(firstItem.prios)}|${firstItem.score.join(',')}|${firstItem.actual}`]);
+      // The first dice may stop every choice on the very same earlier
+      // hit. Once past it, try one of each move the simulator might
+      // refuse, holding all the other slots at their best choices.
+      const firstSpec = refusedSlot >= 0 ? specOf(firstItem.v) : null;
+      const triedMoves = firstSpec && new Set([firstSpec[refusedSlot].base]);
+      const movePass = [];
       const firstPass = [];
       const secondPass = [];
       for (const item of ranked.slice(1)) {
         const key = `${highOf(item.v)}|${prioSig(item.prios)}|${item.score.join(',')}|${item.actual}`;
+        if (firstSpec) {
+          const spec = specOf(item.v);
+          const move = spec[refusedSlot].base;
+          if (!triedMoves.has(move) && spec.every((o, i) => i === refusedSlot || o === firstSpec[i])) {
+            triedMoves.add(move);
+            seenOutcomes.add(key);
+            repSet.add(item.v);
+            movePass.push(item);
+            continue;
+          }
+        }
         if (!seenOutcomes.has(key)) {
           seenOutcomes.add(key);
           repSet.add(item.v);
@@ -5573,7 +5603,7 @@ async function reconstructOnce({
         };
         firstPass.sort((a, b) => dirRank(a) - dirRank(b) || (outranks(b.score, a.score) ? 1 : outranks(a.score, b.score) ? -1 : a.v - b.v));
       }
-      orderedRanked = [firstItem, ...firstPass, ...secondPass];
+      orderedRanked = [firstItem, ...movePass, ...firstPass, ...secondPass];
     } else {
       for (const item of ranked) repSet.add(item.v);
     }
