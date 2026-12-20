@@ -8094,6 +8094,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }, [T.pokemon]);
   }
 
+  // An effect may have called Pokemon.heal directly. Passing the dry
+  // amount through Battle.heal in that case adds an event the original
+  // call never went through. It can refuse even the witnessed heal.
+  function replayHeal(T, amount, ctx) {
+    if (ctx.direct) T.pokemon.heal(amount, ctx.source, ctx.effect);
+    else battle.heal(amount, T.pokemon, ctx.source, ctx.effect);
+  }
+
   function amountChange(T, kind, amounts, ctx, what) {
     const ord = changeOrdinal;
     const table = new Map();
@@ -8104,7 +8112,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         out.add(memo(`amt|${ord}|${M}|${h}|${amount}`, () => dryHp(T, M, h, () => {
           if (ctx.items) restoreItems(ctx.items);
           withRoll(0, () => {
-            if (kind === 'heal') battle.heal(amount, T.pokemon, ctx.source, ctx.effect);
+            if (kind === 'heal') replayHeal(T, amount, ctx);
             else if (ctx.direct) battle.directDamage(amount, T.pokemon, ctx.source, ctx.effect);
             else battle.spreadDamage([amount], [T.pokemon], ctx.source, ctx.effect);
           }, ctx.dice);
@@ -8270,7 +8278,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const pairs = [];
       for (const [a, amount] of amounts) {
         const h2 = memo(`stat|${ord}|${M}|${h}|${amount}`, () => dryHp(T, M, h, () => {
-          if (kind === 'heal') battle.heal(amount, T.pokemon, ctx.source, ctx.effect);
+          if (kind === 'heal') replayHeal(T, amount, ctx);
           else battle.spreadDamage([amount], [T.pokemon], ctx.source, ctx.effect);
         }));
         pairs.push(a * HP_BITS + h2);
@@ -9247,7 +9255,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     } else if (kind === 'heal') {
       const ctx = healContext.get(rec.pokemon);
       healContext.delete(rec.pokemon);
-      change = independent(() => effectChange(rec, 'heal', ctx?.raw ?? info.d, ctx?.effect ?? info.effect, ctx?.source ?? info.source, false, null, null, ctx?.wisher, info.before),
+      change = independent(() => effectChange(rec, 'heal', ctx?.raw ?? info.d, ctx?.effect ?? info.effect, ctx?.source ?? info.source, !ctx, null, null, ctx?.wisher, info.before),
         band('up', `Heal on ${named(rec)}`));
     } else if (rec.painSplit) {
       change = rec.painSplit;

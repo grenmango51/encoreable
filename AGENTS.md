@@ -237,6 +237,8 @@ up to the events of the inference whose rebuild they read, whatever the climb sp
 Stage 2A a base replay per value to try, each slot its share; Stage 2B the classes to read at their
 average cost so far.
 
+The evidence probe for a heal calls the same simulator method as the original.
+A direct Pokémon heal must stay direct even when battle-level healing is blocked.
 Evidence also reads, through the simulator: switch-in stat comparisons, end-of-turn heals that do
 nothing at full HP, a pinch berry's confusion (which settles the nature, unless hidden equipment on
 the field could stop it), HP thresholds of the user's own moves and of multi-hit gates, and recoil

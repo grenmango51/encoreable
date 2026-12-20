@@ -10,6 +10,8 @@ import { collectPanel, readRows, replayIndex, splitPanel } from './replay-corpus
 import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
+import { evidencePass } from './inference/evidence.mjs';
+import { containsSpread, freshKnowledge, intersectKnowledge } from './inference/knowledge.mjs';
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { fixture } from './replay-grade.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
@@ -233,6 +235,37 @@ console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut an
     if (saved == null) delete process.env.ENCOREABLE_VERIFY_PROBES;
     else process.env.ENCOREABLE_VERIFY_PROBES = saved;
   }
+}
+
+// An effect can call the Pokémon's own heal method after another
+// effect prevents battle-level healing. Replay that same call in
+// the HP probes, including when a supplied set is on the other side.
+{
+  const formatid = bss.formatid;
+  const leads = [
+    { species: 'Hatterene', ability: 'Healer', nature: 'Bold', moves: ['Psychic Noise'],
+      evs: { hp: 32, spe: 32, def: 2 } },
+    { species: 'Slowking-Galar', ability: 'Regenerator', nature: 'Careful', moves: ['Chilly Reception'],
+      evs: { hp: 32, def: 2 } },
+  ];
+  const teams = packedTeams.map((packed, i) => checkedTeam(formatid, Teams.unpack(packed)
+    .with(0, { name: leads[i].species, level: 50, gender: 'F', item: '', ...leads[i] }), sides[i]));
+  const game = new Battle({ formatid, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  game.makeChoices('team 123', 'team 123');
+  game.makeChoices('move 1', 'move 1');
+  game.makeChoices('', 'switch 2');
+  const log = extractChannelMessages(game.log.join('\n'), [1])[1];
+  assert(log.some(l => l.includes('|move: Heal Block')));
+  assert(log.some(l => l.startsWith('|-heal|p2a:') && l.includes('ability: Regenerator')));
+  const knowledge = new Map(teams.flatMap((team, s) =>
+    team.map((set, i) => [`p${s + 1}:${i}`, freshKnowledge(set, !s || i !== 0)])));
+  const pass = await evidencePass({ inputLog: game.inputLog, channel: 1, observed: log, cache: new Map(), knowledge });
+  game.destroy();
+  const r = pass.recs.find(r => r.id === 'p2:0');
+  const kn = knowledge.get(r.id);
+  intersectKnowledge(kn, r.keys, r.flat, r.ties);
+  assert(containsSpread(kn, leads[1].evs, leads[1].nature), 'the direct heal lost the planted spread');
 }
 
 // A Tera decision and its type are separate parts of the input log. The
