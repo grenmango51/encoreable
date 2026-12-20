@@ -4561,21 +4561,32 @@ async function inferOnce({
       return true;
     };
     if (!narrow(cond, read.recs)) { count('lookaheads empty before choosing a side'); return null; }
-    const choose = (cond, s) => {
+    const choose = (cond, s, reverse) => {
       const team = trial[s];
-      for (const i of team.keys()) {
-        const kn = cond.get(`p${s + 1}:${i}`);
+      const pinned = new Set();
+      for (const i of reverse ? [...team.keys()].reverse() : team.keys()) {
+        const id = `p${s + 1}:${i}`;
+        // A hit on an ally can join two spreads within the side we are
+        // pinning. Condition that ally's guess on the partner already
+        // chosen, just as we do for the other team.
+        if (read.guideGuess && read.recs.find(r => r.id === id)?.partners?.some(p => pinned.has(p))) {
+          const recs = read.guideGuess(cond, false);
+          if (!recs || !narrow(cond, recs)) return false;
+          count('lookahead guesses conditioned on a teammate');
+        }
+        const kn = cond.get(id);
         const prev = picks[s][i];
         const chosen = containsSpread(kn, prev) ? prev : closestSpread(kn, aimFor(kn, prev));
         if (!chosen) return false;
         team[i] = chosen;
         pinKnowledge(kn, chosen);
+        pinned.add(id);
         if (orderSpeeds(cond, rules) && !narrow(cond, [])) return false;
       }
       return true;
     };
-    const trySide = async (work, first) => {
-      if (!choose(work, first)) return null;
+    const trySide = async (work, first, reverse = false) => {
+      if (!choose(work, first, reverse)) return null;
       if (!known[1 - first]) {
         const recs = await guideGuess(work, false);
         if (!recs || !narrow(work, recs)) { count('lookaheads empty after choosing a side'); return null; }
@@ -4587,7 +4598,10 @@ async function inferOnce({
     // Pinning the wrong side first can leave its opponent no common
     // spread across multiple hits. Reverse the conditioning before
     // going back to the full guess picker.
-    let rolls = await trySide(oneSide ? cond : cloneKnowledge(cond), known[0] ? 1 : 0);
+    const ally = oneSide && read.guideGuess && read.recs.some(r =>
+      !cond.get(r.id).known && r.partners?.some(p => p !== r.id && p.startsWith(r.id.slice(0, 3))));
+    let rolls = await trySide(oneSide && !ally ? cond : cloneKnowledge(cond), known[0] ? 1 : 0);
+    if (!rolls && ally && !overBudget()) rolls = await trySide(cond, known[0] ? 1 : 0, true);
     if (!rolls && !oneSide && !overBudget()) {
       rolls = await trySide(cond, 1);
       if (rolls) count('lookaheads recovered by choosing the other side first');
