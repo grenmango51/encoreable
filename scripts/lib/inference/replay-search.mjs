@@ -400,11 +400,33 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
   return { teams, slots, training };
 }
 
-/** A limit here bounds trial teams, not the domain used for evidence. */
+/**
+ * An earlier hit can be explained by changing either participant. A
+ * locally successful edit may make a later observation impossible to
+ * match. Start again in a different order before giving up, retaining
+ * the longest replayed prefix. No trial removes a set from the evidence.
+ */
 export async function searchReplay(options) {
+  const start = hypotheses(options);
+  const work = { rebuilds: 0, probes: 0, backtracks: 0, dieBacktracks: 0 };
+  let best;
+  let capped = false;
+  for (const order of ['usage', 'stats', 'local']) {
+    if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
+    if (best) options.onProgress?.(`Retrying the replay with ${order === 'stats' ? 'stat changes' : 'smaller edits'} first.`);
+    const trial = await searchOrder(options, start, order);
+    for (const key of Object.keys(work)) work[key] += trial.work[key];
+    capped ||= trial.capped;
+    if (!best || better(score(trial.built, options.channel), score(best.built, options.channel))) best = trial;
+    if (best.built.report.complete) break;
+  }
+  return { ...best, work, capped };
+}
+
+async function searchOrder(options, { teams, slots, training }, order) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
-  const { teams, slots, training } = hypotheses(options);
+  const usageFirst = order === 'usage';
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const turns = splitTurns(battleLines(observed));
@@ -473,7 +495,7 @@ export async function searchReplay(options) {
     const position = `${diff.turn}|${diff.index}`;
     const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
     const sameEffect = want[2] && want[2] === got[2] && want[3] && want[3] === got[3] && want[1] !== got[1];
-    if (diff.turn > 1 && (Number.isFinite(best.score[2]) || sameEffect) && !redrawn.has(position)) {
+    if (diff.turn > 1 && ((!usageFirst && Number.isFinite(best.score[2])) || sameEffect) && !redrawn.has(position)) {
       redrawn.add(position);
       const replayed = await test(best.sets, best, 'redraw');
       if (better(replayed.score, best.score)) { best = replayed; continue; }
@@ -511,6 +533,7 @@ export async function searchReplay(options) {
       for (const [i, slot] of actors.entries()) {
         if (!slot || slot.pinned) continue;
         for (const patch of [...slot.guesses, ...edits[i]]) if (await tryChange(slot, patch, base)) return true;
+        if (usageFirst) continue;
         // Moving points out of HP may undo an earlier hit. Give each
         // other investment a chance to pay for the same Speed.
         const { evs } = base.sets[slot.s][slot.i];
@@ -533,6 +556,7 @@ export async function searchReplay(options) {
             if (await tryChange(actors[0], keep(edits[0][i]), base, { slot: actors[1], patch: keep(edits[1][1 - i]) })) return true;
           }
         }
+        if (usageFirst) return false;
         // Both extreme orders can conflict with the entrance order of
         // a third Pokémon. Try a middle investment on the other actor.
         for (const i of [0, 1]) {
@@ -579,10 +603,27 @@ export async function searchReplay(options) {
       }
       return false;
     };
+    let reads;
+    const tryStats = async early => {
+      reads ??= await statHints(best, slots, channel);
+      const hints = early ? reads.hints.slice().sort((a, b) => Number(a.stat === 'hp') - Number(b.stat === 'hp')) : reads.hints;
+      for (const { slot, stat } of hints) {
+        const current = best.sets[slot.s][slot.i];
+        const fixed = options.sets[slot.s][slot.i].nature;
+        const ends = usageFirst || stat === 'hp' ? [] : extremes(slot, current, stat, validator.dex, fixed, training);
+        const near = neighbours(current, stat, validator.dex, fixed, training);
+        for (const patch of early ? [...ends, ...near] : [...near, ...ends]) {
+          if (await tryChange(slot, patch)) return true;
+        }
+      }
+      return false;
+    };
     experiments: {
-      if (await tryOrder(best)) break experiments;
+      const statsFirst = order === 'stats' && Number.isFinite(best.score[2]);
+      if (statsFirst && await tryStats(true)) break experiments;
+      if (!usageFirst && await tryOrder(best)) break experiments;
       if (await tryAnnouncement(best)) break experiments;
-      if (best.score[2] >= -2 && best.score[2] < 0) {
+      if (!usageFirst && best.score[2] >= -2 && best.score[2] < 0) {
         const [, kind, who] = diff.expected.split('|');
         const slot = relevant.find(x => x.side === who.slice(0, 2) && x.name === who.slice(5));
         if (HP_FIELD[kind] && slot && !slot.pinned && !slot.max) {
@@ -652,7 +693,9 @@ export async function searchReplay(options) {
       for (const slot of relevant) {
         for (const spread of slot.guesses) if (await tryChange(slot, spread)) break experiments;
       }
-      const { hints, equipment, questions } = await statHints(best, slots, channel);
+      if (usageFirst && await tryOrder(best)) break experiments;
+      reads ??= await statHints(best, slots, channel);
+      const { equipment, questions } = reads;
       // An item that matched an earlier hit can announce itself on the
       // very next line. Try other items with the same callbacks actually
       // consulted by Showdown before exploring unrelated holders.
@@ -683,14 +726,7 @@ export async function searchReplay(options) {
           if (list[i] && await tryChange(slot, { item: list[i] })) break experiments;
         }
       }
-      for (const { slot, stat } of hints) {
-        const current = best.sets[slot.s][slot.i];
-        const fixed = options.sets[slot.s][slot.i].nature;
-        const ends = stat === 'hp' ? [] : extremes(slot, current, stat, validator.dex, fixed, training);
-        for (const patch of [...neighbours(current, stat, validator.dex, fixed, training), ...ends]) {
-          if (await tryChange(slot, patch)) break experiments;
-        }
-      }
+      if (!statsFirst && await tryStats(false)) break experiments;
       for (const slot of relevant) {
         for (const item of slot.items) {
           for (const spread of slot.guesses.slice(0, 3)) if (await tryChange(slot, { item, ...spread })) break experiments;

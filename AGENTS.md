@@ -269,6 +269,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   announce itself before its user acts or execute during a switch. Use the Dex's
   callback and that announcement to order guesses. Turn boundaries cannot be
   found by counting lines, so replay one line at a time.
+  For the additional formats, a bounded search that stalls can retry with a
+  different order of team edits. Keep the longest matching prefix across tries.
   A partial saved rebuild opens only through the last turn opening verified by a fresh replay
   of its input log on the original channel.
 - **Bundled mods:** include the generations the validator consults in `BUNDLED_MODS`.
