@@ -964,6 +964,7 @@ export function attachSpeed(battle, {
     }
     return out;
   };
+  const sortOf = new WeakMap();
   /**
    * "X went first, Y after" as a bound between the Pokemon whose Stat Points
    * each one's speed stands on - the two themselves, unless a Speed Swap
@@ -973,7 +974,7 @@ export function attachSpeed(battle, {
     const fx = speeds.get(X)?.hi || speeds.get(X);
     const fy = speeds.get(Y)?.lo || speeds.get(Y);
     if (!fx || !fy) return null;
-    return {
+    const rule = {
       fast: byId.get(fx.owner),
       slow: byId.get(fy.owner),
       actors: [X.id, Y.id],
@@ -985,6 +986,8 @@ export function attachSpeed(battle, {
       turn,
       what,
     };
+    sortOf.set(rule, speeds);
+    return rule;
   };
 
   let scaffoldOrders = [];
@@ -1561,7 +1564,11 @@ export function attachSpeed(battle, {
     // nobody saw may have been another - but a guess that keeps these sorts
     // the rebuild's dice and choices play the same way again (`scaffold`).
     scaffoldOrders = [];
-    const contradicted = rule => rules.some(r => r.fast === rule.slow && r.slow === rule.fast && r.turn === rule.turn);
+    // Two sorts on the same turn can legitimately run in opposite
+    // orders, for example on either side of a forme change. An order
+    // read from the log supersedes a guessed one only at its own sort.
+    const contradicted = rule => rules.some(r => r.fast === rule.slow && r.slow === rule.fast &&
+      r.turn === rule.turn && sortOf.get(r) === sortOf.get(rule));
     for (const ex of executed) {
       const S = ex.sort;
       if (!S || ex.start >= upTo || !ex.pokemon) continue;
