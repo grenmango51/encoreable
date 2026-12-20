@@ -1515,19 +1515,28 @@ function shiftedPins(base, draws, t, cut) {
   const pins = {}, turns = {};
   let shifted = false;
   for (const [k, value] of Object.entries(base.subs)) {
-    let dest = Number(k);
-    if (base.subTurn[k] === t && dest >= cut) {
-      const x = base.trace.find(d => d.i === dest);
-      if (!x || x.noop) continue;
-      const hit = draws.find(d => d.i >= cut && !d.noop && d.at === x.at &&
-        d.lo === x.lo && d.hi === x.hi && d.chance === x.chance && d.chanceNum === x.chanceNum &&
-        turns[d.i] === undefined);
-      if (!hit) continue;
-      if (hit.i !== dest && hit.value !== value) shifted = true;
-      dest = hit.i;
+    if (base.subTurn[k] === t && Number(k) >= cut) continue;
+    pins[k] = value;
+    turns[k] = base.subTurn[k];
+  }
+  // An unforced face from the original play can be just as important
+  // as a pinned one when the generator is now several draws ahead.
+  let start = 0;
+  for (const x of base.trace) {
+    if (x.i < cut || x.noop) continue;
+    while (start < draws.length && draws[start].at < x.at) start++;
+    for (let i = start; i < draws.length && draws[i].at === x.at; i++) {
+      const d = draws[i];
+      if (d.i < cut || d.noop || d.lo !== x.lo || d.hi !== x.hi ||
+          d.chance !== x.chance || d.chanceNum !== x.chanceNum) continue;
+      start = i + 1;
+      if (d.i !== x.i && d.value !== x.value) shifted = true;
+      if (d.i !== x.i || base.subTurn[x.i] === t) {
+        pins[d.i] = x.value;
+        turns[d.i] = t;
+      }
+      break;
     }
-    pins[dest] = value;
-    turns[dest] = base.subTurn[k];
   }
   return shifted ? { pins, turns } : null;
 }
