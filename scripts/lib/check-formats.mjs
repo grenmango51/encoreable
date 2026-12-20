@@ -881,6 +881,44 @@ for (const ability of ['Infiltrator', 'Prankster']) {
 }
 console.log('PASS: random targets skip only unobserved priority draws.');
 
+// With one wrong attacking spread, the reader tries the other targets
+// after the right one fails. A roll after the printed target cannot
+// repair the target. Compare the entire failed search and a real success.
+{
+  const formatid = 'gen9doublesou';
+  const teams = [
+    [{ species: 'Scizor', ability: 'Technician', moves: ['Swords Dance'] },
+      { species: 'Landorus', ability: 'Sheer Force', moves: ['Earth Power'], gender: 'M' }],
+    [{ species: 'Sinistcha', ability: 'Hospitality', moves: ['Matcha Gotcha'], gender: 'N' },
+      { species: 'Sneasler', ability: 'Unburden', moves: ['Fake Out'] }],
+  ].map((team, s) => checkedTeam(formatid, team.map(set =>
+    ({ gender: 'F', nature: 'Serious', evs: { hp: 4 }, ...set })), sides[s]));
+  const battle = new Battle({ formatid, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 12', 'team 12');
+  battle.makeChoices('move 1, move 1 1', 'move 1, move 1 2');
+  assert.equal(battle.turn, 2);
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  for (const correct of [false, true]) {
+    const trial = structuredClone(teams);
+    if (!correct) Object.assign(trial[1][1], { evs: { atk: 252 }, nature: 'Adamant' });
+    const options = { formatid, observed, packedTeams: trial.map(team => Teams.pack(team)), playerNames: ['A', 'B'],
+      channel: 0, guessed: sides, threads: 1, sampleSeed: 1, stopAtMismatch: true, fixedReadings: true,
+      maxBacktracks: 2, maxDieBacktracks: 0, maxProbes: 160, maxVariants: 8 };
+    const expected = await reconstruct(options);
+    clearCensus();
+    const got = await reconstruct({ ...options, trialPlan: {} });
+    const { counts } = takeCensus();
+    assert.equal(got.report.complete, correct);
+    assert.deepEqual(got.report, expected.report);
+    assert.deepEqual(got.inputLog, expected.inputLog);
+    if (!correct) assert(counts['damage roll probes reused after a different target'] ||
+      counts['damage roll probes verified after a different target']);
+  }
+}
+console.log('PASS: a damage roll after a different target preserves the full search result.');
+
 // An effect can call the Pokémon's own heal method after another
 // effect prevents battle-level healing. Replay that same call in
 // the HP probes, including when a supplied set is on the other side.

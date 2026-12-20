@@ -1566,7 +1566,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
  * cannot be placed - the turn already disagrees, a Substitute took it, a roll
  * the dry run cannot answer - gets no entry and is searched in full.
  */
-function steerDice(battle, { at, turn, compare, channel, out }) {
+function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   const st = battle.__rng;
   const actions = battle.actions;
   let draws = null;
@@ -1979,6 +1979,7 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
       return origGetDamage.call(this, source, target, move, suppress);
     }
     const seen = expect(target);
+    const line = announced && !seen && battle.lastMoveLine >= at.logAt ? battle.log[battle.lastMoveLine] : null;
     const clone = cloneMove(move);
     const items = snapItems([source, target]);
     const got = [];
@@ -1992,6 +1993,13 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
     } finally {
       draws = null;
       chances = null;
+    }
+    // At getDamage the simulator has already identified this recipient.
+    // Remember the announcement only while that same bare line is current.
+    if (line && got.length === 1 && typeof real === 'number' && !move.smartTarget &&
+        battle.activeMove === move && line === battle.log[battle.lastMoveLine] &&
+        line === `|move|${source}|${move.name}|${target}`) {
+      announced.set(got[0], line);
     }
     if (!seen || typeof real !== 'number') return real;
     const crit = !!target.getMoveHitData(move).crit;
@@ -2710,7 +2718,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -2957,7 +2965,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     return origEachRunEvent.call(this, eventid, target, source, sourceEffect, relayVar, onEffect, fastExit);
   };
   const steered = steer === null ? null : new Map();
-  if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered });
+  const announced = steered && lateRolls && battle.activePerHalf === 2 ? new Map() : null;
+  if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered, announced });
   if (!from) await stream.write(header.slice(1).join('\n'));
 
   const notes = from ? from.notes.slice() : [];
@@ -3189,6 +3198,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     trace,
     choices,
     steer: steered,
+    announced,
     subHps,
     inputLog: from && !prefix ? null : [...battle.inputLog],
     rawLog: [...battle.log],
@@ -3782,12 +3792,22 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     }
   };
   const holds = (rec) => {
+    if (rec.since === moved.length) return true;
     if (!rec.at) rec.at = new Map(rec.trace.map(row => [row.i, row.at]));
     for (const c of moved.slice(rec.since)) {
       const thrown = rec.at.get(Number(c));
       if (thrown !== undefined && thrown < failAt(rec)) return false;
     }
     return true;
+  };
+  // A later edit can make the rest of a failed probe matter. Recover
+  // its own trace before checking the edit, charging the play only once.
+  const materialize = async (key, rec) => {
+    const probe = await ask.get(rec.deferred);
+    common.tally.plays--;
+    const saved = { ...remember(probe), since: rec.since };
+    found.set(key, saved);
+    return saved;
   };
   const commit = (i, value, shape = null) => {
     const prev = subs[i];
@@ -3901,15 +3921,17 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     // The probes this scan will ask for, in order, are known before it asks:
     // the workers start on them now.
     let order = [...all.filter(wrong), ...all.filter(d => !wrong(d))];
-    const planned = trial ? [trial] : [];
-    for (const draw of order) {
-      if (subs[draw.i] !== undefined || !reach(draw)) continue;
-      for (const v of candidates(draw, run.steer, wide)) {
-        const rec = found.get(`${draw.i}|${v}`);
-        if (!rec || !holds(rec)) planned.push({ ...subs, [draw.i]: v });
+    if (common.pool) {
+      const planned = trial ? [trial] : [];
+      for (const draw of order) {
+        if (subs[draw.i] !== undefined || !reach(draw)) continue;
+        for (const v of candidates(draw, run.steer, wide)) {
+          const rec = found.get(`${draw.i}|${v}`);
+          if (!rec || !holds(rec)) planned.push({ ...subs, [draw.i]: v });
+        }
       }
+      ask.ahead(planned.slice(0, budget - probes));
     }
-    ask.ahead(planned.slice(0, budget - probes));
 
     if (trial) {
       const probe = await ask.get(trial);
@@ -3971,11 +3993,35 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
       for (const v of candidates(draw, run.steer, wide)) {
         const key = `${draw.i}|${v}`;
         let rec = found.get(key);
+        if (rec?.deferred && rec.since !== moved.length) rec = await materialize(key, rec);
         if (!rec || !holds(rec)) {
           if (probes >= budget) { cut = 'probes'; break; }
-          const probe = await ask.get({ ...subs, [draw.i]: v });
+          // Once Showdown is calculating a hit on the wrong recipient,
+          // another damage roll cannot improve the bare move line. Only
+          // reuse this failing score if no unread choice of target needs
+          // the probe's subsequent reads. Earlier dice stay in play.
+          const line = !common.pool && common.tally.limit == null && run.announced?.get(draw.i);
+          const diff = line && run.diffs?.[0];
+          const late = line && !draw.chance && draw.hi - draw.lo + 1 === ROLLS && diff?.actual === line &&
+            sameMoveHead(line, diff.expected) && /^\|move\|[^|]+\|[^|]+\|p[12][ab]: [^|]+$/.test(diff.expected) &&
+            (unionReadMask < 0 || slotDigits.every((digit, i) =>
+              (unionReadMask & (1 << i)) || digit.options.every(o => o.target === null)));
+          const pins = { ...subs, [draw.i]: v };
+          if (late && !globalThis.process?.env?.ENCOREABLE_VERIFY_TARGETS) {
+            common.tally.plays++;
+            count('damage roll probes reused after a different target');
+            rec = { score, since: moved.length, deferred: pins };
+          } else {
+            const probe = await ask.get(pins);
+            if (late) {
+              if (!ties(score, scoreOf(probe, t)) || diff.actual !== probe.diffs[0]?.actual) {
+                throw new Error(`VERIFY_TARGETS changed roll ${draw.i} on turn ${t}: ${line}`);
+              }
+              count('damage roll probes verified after a different target');
+            }
+            rec = remember(probe);
+          }
           probes++;
-          rec = remember(probe);
           found.set(key, rec);
         }
         const reach = rec.score;
@@ -4115,6 +4161,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
         for (const va of endsOf(a, run.steer)) {
           const key = `${a.i}|${va}`;
           let rec = found.get(key);
+          if (rec?.deferred) rec = await materialize(key, rec);
           if (!rec || !holds(rec)) {
             if (probes >= budget) { cut = 'probes'; break; }
             const flipped = await ask.get({ ...subs, [a.i]: va });
@@ -4726,6 +4773,7 @@ async function reconstructOnce({
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
     id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
     unusedPriorityDraws: stopAtMismatch && expandedFormat(formatid),
+    lateRolls: !!trialPlan && stopAtMismatch && expandedFormat(formatid),
     turnPlays: (channel === 0 && guessed?.length === 2) || (stopAtMismatch && expandedFormat(formatid))
       ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
       : null,

@@ -446,6 +446,10 @@ In short doubles trials for additional formats, skip rerolling a target
 sampled solely to resolve priority when Showdown finds no callback
 for any of its alternatives. `ENCOREABLE_VERIFY_TARGETS=1` tries every
 other face and compares the resulting play, including the other dice.
+When the simulator calculates a hit after naming a different recipient
+on a bare move line, a trial can reuse the failing score across damage
+rolls if no target reads remain to check. The same switch replays those
+probes and compares the scores and move lines.
 `npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.
 
