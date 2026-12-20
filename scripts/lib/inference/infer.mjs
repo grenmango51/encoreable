@@ -4536,8 +4536,8 @@ async function inferOnce({
   // both a spread and the rolls that went with it. Pin one side at a
   // time on a private copy, so the second side sees the first side's
   // damage rows. Never learn an order, a spread or an exact turn here.
-  const followHint = read => {
-    if (!read.hpOnly || !read.guideGuess) { count('lookaheads without a usable trace'); return null; }
+  const followHint = async (read, guideGuess) => {
+    if (!read.hpOnly || !guideGuess) { count('lookaheads without a usable trace'); return null; }
     const cond = cloneKnowledge(knowledge);
     const trial = picks.map(team => team.slice());
     const rules = [...orders.values(), ...read.orders, ...read.scaffoldOrders];
@@ -4565,22 +4565,22 @@ async function inferOnce({
       }
       return true;
     };
-    const trySide = (work, first) => {
+    const trySide = async (work, first) => {
       if (!choose(work, first)) return null;
       if (!known[1 - first]) {
-        const recs = read.guideGuess(work, false);
+        const recs = await guideGuess(work, false);
         if (!recs || !narrow(work, recs)) { count('lookaheads empty after choosing a side'); return null; }
         if (!choose(work, 1 - first)) return null;
       }
       if (!ordersAllow(trial, rules)) return null;
-      return read.guideGuess(work, true);
+      return guideGuess(work, true);
     };
     // Pinning the wrong side first can leave its opponent no common
     // spread across multiple hits. Reverse the conditioning before
     // going back to the full guess picker.
-    let rolls = trySide(oneSide ? cond : cloneKnowledge(cond), known[0] ? 1 : 0);
+    let rolls = await trySide(oneSide ? cond : cloneKnowledge(cond), known[0] ? 1 : 0);
     if (!rolls && !oneSide && !overBudget()) {
-      rolls = trySide(cond, 1);
+      rolls = await trySide(cond, 1);
       if (rolls) count('lookaheads recovered by choosing the other side first');
     }
     if (!rolls) { count('lookaheads without matching rolls'); return null; }
@@ -6239,11 +6239,19 @@ async function inferOnce({
         const fixedParty = partyHint || built.partyReads?.includes(diff.turn);
         work.passes++;
         const cond = cloneKnowledge(knowledge);
-        preparedHint = await evidencePass({
-          inputLog: ahead.inputLog, observed: lines, channel, knowledge: cond, cache: passCache(ahead),
-          simCache, lenient: true, guide: true, fixedParty,
+        const options = {
+          inputLog: ahead.inputLog, observed: lines, channel, cache: passCache(ahead),
+          simCache, lenient: true, fixedParty,
+        };
+        preparedHint = await evidencePass({ ...options, knowledge: cond, guide: true });
+        const ask = preparedHint.guideGuess || (async (trial, rolls) => {
+          if (overBudget()) return null;
+          work.passes++;
+          count('lookahead guesses read without a trace');
+          const pass = await evidencePass({ ...options, knowledge: trial, guide: rolls ? 'rolls' : false });
+          return rolls ? pass.rolls : pass.recs;
         });
-        const hint = followHint(preparedHint);
+        const hint = await followHint(preparedHint, ask);
         if (!hint || overBudget()) { count('lookaheads without a joint guess'); break; }
         const attempt = counted(await reconstruct({
           formatid, packedTeams: packOf(hint.trial), playerNames, observed, channel, forced: forcedNow,

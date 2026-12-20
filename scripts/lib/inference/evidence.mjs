@@ -4044,6 +4044,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   // any is never replayed from one, nor records one.
   const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
   if (lenient && (exact || record)) throw new Error('a lenient pass is a lookahead: it proves nothing and records nothing');
+  if (guide === 'rolls' && !lenient) throw new Error('lookahead rolls are guesses only');
   if (fixedParty && !lenient) throw new Error('a fixed party is only a guess for the lookahead');
   const traceKey = `trace|${channel}|${beforeTurn}`;
   if (traceOnly && (record || lenient || truth || hiddenAny || !cache.has(traceKey) || !cache.has('raw'))) return null;
@@ -4087,10 +4088,10 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
     }
   }
   if (traceOnly) return null;
-  const recordTrace = (!lenient || guide) && !truth && !hiddenAny && !cache.has(traceKey);
+  const recordTrace = (!lenient || guide === true) && !truth && !hiddenAny && !cache.has(traceKey);
   return evidencePassFull({
     lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
-    record, exact, truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, disguiseCandidates,
+    record, exact, guessRolls: guide === 'rolls', truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, disguiseCandidates,
   });
 }
 
@@ -4109,7 +4110,7 @@ export async function trainingEvidence({ inputLog, observed, channel, knowledge,
   });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, disguiseCandidates, readTraining }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, guessRolls = false, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, disguiseCandidates, readTraining }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -4140,7 +4141,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
         };
         ctx = attachInference(stream.battle, {
           view, prefix, channel, knowledge, cache: closedCache(cache), simCache: closedCache(simCache),
-          record, exact, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, disguiseCandidates, readTraining,
+          record, exact: exact || guessRolls, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, disguiseCandidates, readTraining,
         });
       }
       await stream.write(line);
@@ -4152,7 +4153,11 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
     if (thrown) throw thrown;
     if (!ctx) throw new Error('the input log makes no choices, so there is nothing to infer from');
     ctx.finish();
-    if (exact) {
+    if (guessRolls) {
+      // Some histories cannot be represented by a trace. Ask the same
+      // path finder on the pinned lookahead, without building any proof.
+      ctx.rolls = ctx.paths(pre)?.rolls;
+    } else if (exact) {
       const found = ctx.paths(pre);
       ctx.coupled = Math.min(ctx.state.coupled, found?.coupled ?? Infinity, beforeTurn);
       ctx.exact = found && exactTurns(pre, found.tokens, prefix, ctx.coupled, found.cutAt, found.stopAt, found.unproved);
