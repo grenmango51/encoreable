@@ -21,6 +21,8 @@ const QUICK = new Set([
   'fuzz:101', 'fuzz:102', 'fuzz:103', 'fuzz:104', 'fuzz:105',
   'fuzz:106', 'fuzz:107', 'fuzz:108', 'fuzz:109', 'fuzz:110',
   'fuzz:1005', 'fuzz:1009', 'fuzz:1016',
+  'mimic:gen9championsvgc2026regmcbo3-2697435503',
+  'mimic:gen9championsvgc2026regmdbo3-2730129094',
   'mimic:gen9championsvgc2026regmcbo3-2706771017',
   'mimic:gen9championsvgc2026regmcbo3-2706680632',
   'mimic:gen9championsvgc2026regmcbo3-2706851242',
@@ -410,6 +412,13 @@ const PLANTED = [
 // and named with what it exposed.
 const SWEPT = [
   // Keep the slow outliers separate from December's independent sample.
+  'mimic:gen9championsvgc2026regmcbo3-2691342223', // an unseen choice shifts the first two rolls
+  'mimic:gen9championsvgc2026regmcbo3-2697435503', // a heal after a missing status line still rules out full HP
+  'mimic:gen9championsvgc2026regmcbo3-2700086573', // an action tie and an earlier duration
+  'mimic:gen9championsvgc2026regmcbo3-2720080053', // a hidden choice changes the die after an unwanted secondary
+  'mimic:gen9championsvgc2026regmcbo3-2721463505', // a team consistency table too wide to finish
+  'mimic:gen9championsvgc2026regmd-2728782324', // a refused choice that the replay names
+  'mimic:gen9championsvgc2026regmdbo3-2730129094', // the same pair act in opposite orders after changing forme
   'mimic:gen9championsvgc2026regmcbo3-2693359885', // a late order that earlier sorts constrain
   'mimic:gen9championsvgc2026regmdbo3-2722812798', // many HP histories for a Substitute
   'mimic:gen9championsvgc2026regmdbo3-2723057005', // a double replacement after the two leads exchanged places in the order

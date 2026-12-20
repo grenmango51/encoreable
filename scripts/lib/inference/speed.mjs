@@ -1566,9 +1566,13 @@ export function attachSpeed(battle, {
     scaffoldOrders = [];
     // Two sorts on the same turn can legitimately run in opposite
     // orders, for example on either side of a forme change. An order
-    // read from the log supersedes a guessed one only at its own sort.
+    // read from the log can replace a guess at a repeated sort if the
+    // simulator gave us identical Speed tables for both participants.
+    const sameTable = (a, b) => a === b || (a.length === b.length && a.every((v, i) => v === b[i]));
     const contradicted = rule => rules.some(r => r.fast === rule.slow && r.slow === rule.fast &&
-      r.turn === rule.turn && sortOf.get(r) === sortOf.get(rule));
+      r.turn === rule.turn && (sortOf.get(r) === sortOf.get(rule) ||
+        (r.tfByNature === rule.tsByNature && r.tsByNature === rule.tfByNature &&
+          sameTable(r.tf, rule.ts) && sameTable(r.ts, rule.tf))));
     for (const ex of executed) {
       const S = ex.sort;
       if (!S || ex.start >= upTo || !ex.pokemon) continue;

@@ -11512,12 +11512,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }), null);
     if (!probe) return out;
     const replayRest = [prefix.observedLine, ...prefix.observedAfter].filter(Boolean);
+    // At a divergence a missing status line can also change the text
+    // of a later heal. Do not infer full HP from the heal's absence
+    // if the replay still shows it for this recipient. A positive
+    // match below continues to require the same status and source.
+    const mayHeal = replayRest.some(line => line.startsWith(`|-heal|${targetIdent}|`));
     let wantFull = null;
     let atCut = false;
     if (!printed) {
       const next = view.find(e => e.at >= from);
       if (prefix.cutoffAt === Infinity) wantFull = true;
-      else if (next && next.at < prefix.cutoffAt && (!replayRest.some(l => sameButHp(probe.sampleLine, l))
+      else if (next && next.at < prefix.cutoffAt && (!mayHeal
         || view.some(e => e.at >= from && e.at < prefix.cutoffAt && /^\|(upkeep|turn|move|switch|drag|cant)(\||$)/.test(e.line)))) {
         wantFull = true;
       } else if ((!next || next.at === prefix.cutoffAt) && prefix.observedLine && sameButHp(probe.sampleLine, prefix.observedLine)) {
@@ -11527,7 +11532,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     } else {
       const printedLine = battleLines([printed.line])[0];
       if (prefix.observedLine && !/^\|(win|tie|-message)\|/.test(prefix.observedLine)
-        && printedLine && !replayRest.some(l => sameButHp(printedLine, l))) {
+        && printedLine && !mayHeal) {
         wantFull = true;
         atCut = true;
       }
