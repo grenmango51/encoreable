@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { collectHistory, collectPanel, corpusRows, gzipRows, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
+import { collectHistory, collectPanel, corpusRows, gzipRows, historyBlocks, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
 import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
@@ -217,6 +217,39 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 }
 console.log('PASS: full history resumes, records saturated timestamps, catches up and reads exact batch members.');
+
+{
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-import-'));
+  try {
+    const format = 'gen9ou', dir = path.join(out, 'prior', format);
+    const stamp = Date.parse('2026-12-01T00:00:00Z') / 1000;
+    const game = n => ({ id: format + '-' + n, uploadtime: stamp + n, log: '|turn|1\n|win|' + n });
+    const file = n => path.join(dir, String(n).padStart(8, '0') + '.jsonl.gz');
+    const read = until => collectHistory({
+      out, formats: [format], until, sources: [path.dirname(dir)], log() {},
+      search: async () => [], batch: async () => { throw new Error('an imported log was requested again'); },
+    });
+    const files = () => [...historyBlocks(out, format)].flatMap(b => (b.imported || []).map(([name]) => name));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file(1), gzipRows([game(1)]));
+    fs.writeFileSync(file(2), gzipRows([game(2), game(4)]));
+    await read('2026-12-01T00:00:03Z');
+    assert.deepEqual(files(), [path.basename(file(1))]);
+    assert.equal(historyStatus(out, format).unique, 2);
+    await read('2026-12-01T00:00:05Z');
+    assert.deepEqual(files(), [path.basename(file(1)), path.basename(file(2))]);
+    assert.equal(historyStatus(out, format).unique, 3);
+    // Replace a synthetic source, never a saved game. A different
+    // version of a previously digested batch can supply another log.
+    fs.writeFileSync(file(1), gzipRows([game(1), game(3)]));
+    await read('2026-12-01T00:00:05Z');
+    assert.deepEqual([...corpusRows(out, format)].map(r => r.id).sort(), [1, 2, 3, 4].map(n => game(n).id));
+    const before = historyStatus(out, format);
+    await read('2026-12-01T00:00:05Z');
+    assert.deepEqual(historyStatus(out, format), before);
+  } finally { fs.rmSync(out, { recursive: true, force: true }); }
+}
+console.log('PASS: archive restarts distinguish imported, future and changed compressed batches.');
 
 {
   const log = '|poke|p1|Talonflame, F|\n|poke|p2|Garchomp, M|\n|turn|1\n|win|A';

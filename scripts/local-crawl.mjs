@@ -83,8 +83,9 @@ function flag(name, fallback = null) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** A URL's JSON, retried with a growing wait on a refusal or a server error; null on a 404. */
-async function getJson(url, batch = false) {
+async function getJson(url, batch = false, beforeRequest) {
   for (let attempt = 1; ; attempt++) {
+    if (beforeRequest) await beforeRequest();
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(45000),
         headers: { 'user-agent': 'encoreable-crawl (github.com/grenmango51/encoreable)' } });
@@ -415,13 +416,17 @@ if (flag('sample') || process.argv.includes('--regressions') || process.argv.inc
   if (!lock(out, stop)) throw new Error(`another crawl holds ${out}`);
   const delay = Number(flag('delay', 1000));
   if (!Number.isFinite(delay) || delay < 1000) throw new Error('use at least one second between panel requests');
-  const request = async (url, batch) => {
-    await sleep(delay);
+  // Only one request in flight. Space starts, including retries, so a
+  // slow download also counts toward the interval between requests.
+  let next = performance.now() + delay;
+  const pace = async () => {
+    while (performance.now() < next) await sleep(Math.ceil(next - performance.now()));
     stop?.signal.throwIfAborted();
-    return getJson(url, batch);
+    next = performance.now() + delay;
   };
+  const request = (url, batch) => getJson(url, batch, pace);
   if (process.argv.includes('--history')) await collectHistory({
-    out, formats: flag('formats')?.split(','), until: flag('until'), sources: flag('from')?.split(','),
+    out, formats: flag('formats')?.split(','), until: flag('until'), sources: flag('from')?.split(','), signal: stop.signal,
     search: (format, before) => request(`${SEARCH}?format=${format}&before=${before}`),
     batch: ids => request(`${REPLAY}/api/replays/batch?ids=${ids.join(',')}`, true),
     download: id => request(`${REPLAY}/${id}.json`),

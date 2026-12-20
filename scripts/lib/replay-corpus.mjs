@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { setImmediate } from 'node:timers/promises';
 import { battleLines } from './protocol.mjs';
 import { battleDateOf, customRules } from './replay-source.mjs';
 import regressions from '../fixtures/replay-regressions.json' with { type: 'json' };
@@ -29,7 +30,7 @@ export function saveOnce(file, data) {
   } finally { fs.unlinkSync(temp); }
 }
 
-export const gzipRows = rows => zlib.gzipSync(rows.map(row => JSON.stringify(row) + '\n').join(''));
+export const gzipRows = (rows, options) => zlib.gzipSync(rows.map(row => JSON.stringify(row) + '\n').join(''), options);
 export function readRows(file, span) {
   let bytes;
   if (span) {
@@ -371,14 +372,14 @@ function remember(state, member) {
 }
 
 function commitBlock(state, pages, header) {
-  if (!pages.length) return;
+  if (!pages.length && !header.imported?.length) return;
   const { dir, format } = state;
   const block = state.blocks;
   const tmp = fs.mkdtempSync(path.join(dir, '.writing-'));
   const members = [], data = [];
   let bytes = 0;
   for (const { games, ...search } of pages) {
-    const packed = gzipRows(games);
+    const packed = gzipRows(games, { level: 2 });
     members.push({
       ...search, span: [bytes, packed.length], ids: games.map(r => r.id),
       unavailable: games.filter(r => r.unavailable).map(r => [r.id, r.unavailable]),
@@ -400,13 +401,14 @@ function openHistory(root, format) {
     format, dir, blocks: 0, ids: new Set(), missing: new Map(), windows: new Map(),
     oldest: Infinity, newest: 0, pages: 0, privateRows: 0, unknown: 0, ties: [], cached: new Map(), scanned: new Map(),
   };
-  for (const { members, window } of historyBlocks(root, format)) {
+  for (const { members, window, source, imported } of historyBlocks(root, format)) {
     state.blocks++;
     for (const member of members) {
       remember(state, member);
       if (member.before) trackPage(state, member);
     }
     if (window) state.windows.set(window.end, window);
+    if (imported) for (const [file, version] of imported) state.scanned.set(path.join(source, file), version);
   }
   return state;
 }
@@ -451,7 +453,7 @@ function publicGame(format, entry, row) {
 // Read the existing daily Aalto corpus, earlier sample panels, and
 // directories of saved replay JSON without writing any of them. A public
 // id only seen in a search cache is still a lead if it has since vanished.
-function importHistory(state, sources, end, refresh = false) {
+async function importHistory(state, sources, end, refresh, signal) {
   const { format, ids, missing, cached, scanned } = state;
   const offer = row => {
     if (!row || row.password || row.private || !publicId(row.id, format) || row.uploadtime >= end) return;
@@ -460,14 +462,15 @@ function importHistory(state, sources, end, refresh = false) {
     });
   };
   for (const source of sources) {
-    const dir = fs.existsSync(path.join(source, format)) ? path.join(source, format) : source;
+    const dir = path.resolve(fs.existsSync(path.join(source, format)) ? path.join(source, format) : source);
     const changed = fs.statSync(dir).mtimeMs;
     if (refresh && scanned.get(dir) === changed) continue;
     const pages = [];
+    const imported = [];
     let page = [];
     const seen = new Set();
     const flush = () => {
-      commitBlock(state, pages.splice(0), { source: path.resolve(dir) });
+      commitBlock(state, pages.splice(0), { source: dir, imported: imported.splice(0) });
       for (const id of seen) cached.delete(id);
       seen.clear();
     };
@@ -488,10 +491,25 @@ function importHistory(state, sources, end, refresh = false) {
     for (const name of fs.readdirSync(dir).sort()) {
       const file = path.join(dir, name);
       if (/^(?:\d{8}|\d{4}-\d\d-\d\d)\.jsonl\.gz$/.test(name)) {
-        const mtime = fs.statSync(file).mtimeMs;
-        if (scanned.get(file) === mtime) continue;
-        for (const row of readRows(file)) take(row);
-        scanned.set(file, mtime);
+        const { ino, size, mtimeNs, ctimeNs } = fs.statSync(file, { bigint: true });
+        const version = `${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+        if (scanned.get(file) === version) continue;
+        // A restart can skip a whole source file only once every public
+        // log it could supply is durable. A cached id with no log still
+        // needs to be offered again, as does a row past today's cutoff.
+        // Publish the marker with (or after) its last page, never before.
+        let complete = true;
+        for (const row of readRows(file)) {
+          take(row);
+          if (publicId(row.id, format) && !row.password && !row.private && !seen.has(row.id) &&
+            (!ids.has(row.id) || missing.has(row.id))) complete = false;
+        }
+        if (complete) imported.push([name, version]);
+        scanned.set(file, version);
+        // Large archives arrive while a collector is live. Give its
+        // lock heartbeat and shutdown handlers a turn between files.
+        await setImmediate();
+        signal?.throwIfAborted();
       } else if (refresh) continue;
       else if (name.endsWith('.json') && publicId(name.slice(0, -5), format)) {
         take(read(file));
@@ -568,7 +586,7 @@ async function advance(state, window, search, batch, download) {
 // A later cutoff first closes the gap to the last cutoff. The interrupted
 // older walk then continues from exactly its last committed cursor. Never
 // stop just because a whole page was already in the corpus.
-export async function collectHistory({ out, formats = historyFormats, until, sources = [], search, batch, download, log = console.log }) {
+export async function collectHistory({ out, formats = historyFormats, until, sources = [], search, batch, download, signal, log = console.log }) {
   const end = Date.parse(until?.length === 10 ? until + 'T00:00:00Z' : until) / 1000;
   if (!Number.isSafeInteger(end) || end <= 0 || end > Date.now() / 1000 || !/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\dZ)?$/.test(until) ||
     !formats.length || !formats.every(f => historyFormats.includes(f)) || new Set(formats).size !== formats.length) {
@@ -579,7 +597,7 @@ export async function collectHistory({ out, formats = historyFormats, until, sou
     const last = Math.max(0, ...state.windows.keys());
     if (end < last) throw new Error(`${state.format}: latest cutoff is ${timestamp(last)}`);
     if (end > last) state.windows.set(end, { end, start: last, before: end });
-    importHistory(state, sources, end);
+    await importHistory(state, sources, end, false, signal);
     log(JSON.stringify(progress(state)));
   }
   let pending;
@@ -589,7 +607,7 @@ export async function collectHistory({ out, formats = historyFormats, until, sou
       // Public archive shards can arrive while a long walk is active.
       // Rescan only newly published compressed files between blocks.
       const previous = state.blocks;
-      importHistory(state, sources, end, true);
+      await importHistory(state, sources, end, true, signal);
       if (state.blocks !== previous) log(JSON.stringify(progress(state)));
       const { format, cached, windows } = state;
       const window = [...windows.values()].reverse().find(w => w.before);

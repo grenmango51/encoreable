@@ -201,6 +201,8 @@ Use an exclusive UTC date or a timestamp ending in Z. Repeat to resume or
 advance the cutoff to catch up. The optional comma-separated input roots
 hold earlier panels, daily bundles or saved replay JSON. New numbered gzip
 batches under a format directory can join the walk between search blocks.
+On restart, unchanged batches already imported in full can be skipped.
+Rows beyond the cutoff and missing logs keep their source open for a later run.
 If the public batch endpoint omits an id, the reader checks its public
 JSON once before recording the gap. Each history block
 publishes its cursor and independently readable gzip members together.
