@@ -93,7 +93,8 @@ const style = `
 .enc-tree button {display:block;cursor:pointer;background:none;border:0;color:inherit;padding:0;box-sizing:border-box;font:12px Verdana,sans-serif}
 .enc-tree button:focus-visible {outline:2px solid #337dc5;outline-offset:1px}
 .enc-tree .enc-label {position:absolute;top:var(--gap);left:calc(var(--node) + 3px);height:var(--node);display:flex;align-items:center;z-index:2;border-radius:5px;background:#f4f6f9}
-.enc-tree [data-op=select],.enc-tree input {min-width:0;max-width:calc(var(--lane) - 48px);height:24px;box-sizing:border-box;font:bold 11px Verdana,sans-serif;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;border-radius:5px;padding:0 3px}
+.enc-tree [data-op=select],.enc-tree input {min-width:0;max-width:calc(var(--lane) - 48px);min-height:24px;box-sizing:border-box;font:bold 11px/13px Arial,sans-serif;overflow:hidden;border-radius:5px;padding:0 2px;text-align:left}
+.enc-tree [data-op=select] {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
 .enc-tree input {width:calc(var(--lane) - 29px);max-width:none}
 .enc-tree .enc-label:has(input) button {display:none}
 .enc-tree .active .enc-label {color:#185699;background:#e1ebf8}
@@ -284,5 +285,5 @@ export function mountTree(room, b, run) {
   }
   b.refresh = render;
   render();
-  if (b.tree) bar.parentElement.scrollTop = bar.parentElement.scrollHeight;
+  bar.parentElement.scrollTop = bar.parentElement.scrollHeight;
 }

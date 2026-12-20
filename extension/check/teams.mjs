@@ -207,6 +207,11 @@ export async function run({ root, dist, headful }) {
     await page.send('Input.insertText',{text:'Switch'});
     await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',windowsVirtualKeyCode:13});
     await page.waitFor('encoreable.branches()[0].lines[1].name==="Switch"');
+    await click(page,'[data-line="1"] [data-op=rename]');
+    await page.send('Input.insertText',{text:'Discard me'});
+    await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',windowsVirtualKeyCode:27});
+    check((await tree()).active === 2 && (await tree()).lines[0].name === cursor.lines[0].name &&
+      await page.evaluate('!document.querySelector(".enc-label input")'), 'Escape cancels an inline rename without switching branches');
     await hover('[data-line="2"] [data-op=select]');
     await click(page,'[data-line="2"] [data-op=delete]');
     await page.waitFor('encoreable.branches()[0].lines.length===1 && document.querySelector("[data-op=restore]")');
@@ -219,7 +224,13 @@ export async function run({ root, dist, headful }) {
     const timeline = await tree();
     check(timeline.lines.find(l=>l.id===3).last===2 && timeline.lines.filter(l=>l.id!==3).every(l=>l.turn===4 && l.last===4) &&
       await page.evaluate(`!!document.querySelector('[data-line="3"] .enc-join') && !!app.curRoom.request.active`),
-      'one click on an inactive row starts a playable earlier decision without moving or truncating either source');
+      'one click on an inactive branch starts a playable earlier decision without moving or truncating either source');
+    await click(page,from(2,4));
+    await page.waitFor('document.querySelector(\'.enc-tree .active[data-line="4"]\') && app.curRoom.battle.atQueueEnd');
+    check(await page.evaluate(`document.querySelectorAll('.enc-tree [data-op=turn]').length === 7 &&
+      document.querySelectorAll('.enc-tree .enc-join').length === 3 &&
+      document.querySelector('[data-line="2"] [data-op=select]').title === 'Switch'`),
+      'a nested split preserves the name and adds just the new decision');
     await op('tree');
     const fork = await page.evaluate(`(async () => {
       const call = encoreable.call;
