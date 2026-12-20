@@ -9132,29 +9132,55 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return byHp.get(own)?.has(call.total) ? { via, byHp } : null;
   }
 
-  /**
-   * Drain off a Substitute: the simulator heals a share of what the
-   * Substitute took as it does of what a Pokemon takes, so the holder is
-   * handed exactly that, the way `drainChange` does, and the drainer's HP read
-   * afterwards - first checked against the heal the battle really gave. What
-   * the Substitute took is read as for recoil (`subShareChange`).
-   */
-  function subDrainChange(T, call, raw, before, what) {
-    const Vp = call.sub.target;
-    const share = (d) => {
-      const undo = patchAll([{ pokemon: Vp, maxhp: Math.max(Vp.maxhp, d + 2), hp: d + 1 }]);
+  // The condition's TryPrimaryHit and an ordinary hit can ask for
+  // different heals from the very same amount of damage. Replay the
+  // condition up to its call to heal, feeding it the amount already
+  // established by the hit rows. Recoil has already happened.
+  function subDrainAmount(call, taken) {
+    const { target, source, effect, sub, broke } = call.sub;
+    if (typeof effect?.onTryPrimaryHit !== 'function') return null;
+    return guarded(() => {
+      const stop = {};
+      let amount = null;
+      const undo = [
+        override(actions, 'getDamage', () => taken),
+        override(actions, 'applyRecoilDamage', () => {}),
+        override(battle, 'heal', (value, to, from, cause) => {
+          if (to === source && from === target && cause === 'drain') amount = value;
+          throw stop;
+        }),
+      ];
       try {
-        battle.spreadDamage([d], [Vp], T.pokemon, call.move);
+        target.volatiles.substitute = { ...sub, hp: broke ? taken : taken + 1 };
+        effect.onTryPrimaryHit.call(battle, target, source, cloneMove(call.move));
+      } catch (error) {
+        if (error !== stop) throw error;
       } finally {
-        undo();
+        for (const restore of undo) restore();
       }
+      return amount;
+    });
+  }
+
+  function subDrainChange(T, call, raw, before, what) {
+    const amounts = new Map();
+    const unread = {};
+    const share = (d) => {
+      if (!amounts.has(d)) amounts.set(d, subDrainAmount(call, d));
+      const amount = amounts.get(d);
+      if (!Number.isFinite(amount)) throw unread;
+      battle.heal(amount, T.pokemon, call.sub.target, 'drain');
     };
-    const was = typeof before === 'number' ? before : T.pokemon.hp - raw;
-    if (dryHp(T, T.pokemon.maxhp, was, () => share(call.total)) !== was + raw) {
+    try {
+      const was = typeof before === 'number' ? before : T.pokemon.hp - raw;
+      if (dryHp(T, T.pokemon.maxhp, was, () => share(call.total)) !== T.pokemon.hp
+          || amounts.get(call.total) !== raw) throw unread;
+      return subShareChange(T, call, what, { tag: 'subdrn', share });
+    } catch (error) {
+      if (error !== unread) throw error;
       note(what, 'the heal worked out from what the Substitute took did not match the one the battle gave, so it was not used');
       return null;
     }
-    return subShareChange(T, call, what, { tag: 'subdrn', share });
   }
 
   /**
@@ -11140,7 +11166,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         pokemon,
         move,
         total: damageDealt,
-        sub: { ...sub, broke: sub.target.volatiles.substitute !== sub.sub || sub.sub.hp <= 0 },
+        sub: { ...sub, effect: battle.effect, broke: sub.target.volatiles.substitute !== sub.sub || sub.sub.hp <= 0 },
       } : null;
       subCall = recoilCall;
     } else {

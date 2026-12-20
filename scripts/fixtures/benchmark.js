@@ -420,6 +420,7 @@ const SWEPT = [
   'mimic:gen9championsvgc2026regmdbo3-2725965183', // a damage line in place of an immunity
   'mimic:gen9championsvgc2026regmdbo3-2726604383', // recoil on consecutive hits against a Substitute
   'mimic:gen9championsvgc2026regmdbo3-2728031168', // drain depends on what an earlier hit left
+  'mimic:gen9championsvgc2026regmdbo3-2729471310', // the Substitute's own handler calculates the heal
   'mimic:gen9championsvgc2026regmcbo3-2696385809', // mirrored trapping effects and repeated order shuffles
   'mimic:gen9championsvgc2026regmcbo3-2709604032', // an action tie and a named refusal
   'mimic:gen9championsvgc2026regmdbo3-2730996458', // a disguised lead and a drain from a transformed target
