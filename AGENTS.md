@@ -310,7 +310,12 @@ counted separately. On a failed start the reader reports a rejected public
 preview or Mega Evolution separately from a missing legal guess. Both fail
 the grade, as do an unfinished run, removal, broken proof or partial.
 Add `--compare <prior-run-dir>` to check the same cases and report individual
-gains and losses. The report separates Pokémon with a narrower stored stat
+gains and losses. Pending views remain in the submission total. The
+finished counts and their Wilson interval leave out pending and excluded
+views. Only independently known teams contribute to true-set retention,
+with the VGC usage cut shown separately. Successful views have their
+own narrowing and bits per seen Pokémon, with standard errors grouped
+by battle. The report separates Pokémon with a narrower stored stat
 from those with fewer EV vectors. The two counts can overlap. A replay
 whose fresh commands diverge records the first
 disagreement with the observed channel, even after the last turn opening.

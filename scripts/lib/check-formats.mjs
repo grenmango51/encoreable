@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { auditOutcomes } from './replay-metrics.mjs';
 import { decode, readAudit, unitRows } from './replay-batches.mjs';
 import { collectHistory, collectPanel, corpusRows, gzipRows, historyBlocks, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
 import { createRequire } from 'node:module';
@@ -31,6 +32,37 @@ const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Teams, TeamValidator, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const sides = ['p1', 'p2'];
+
+// A failed reading can lose a true set. Neither a missing reading nor
+// a rejected start says anything about what the solver would retain.
+{
+  const ok = {
+    kind: 'planted', result: 'PASS', battle: 'first', outside: [], removed: [], misread: [],
+    stats: { seen: 1, narrower: 1, bits: 3 },
+  };
+  const rows = [
+    ok, { ...ok, channel: 2 },
+    { ...ok, battle: 'second', stats: { seen: 2, narrower: 0, bits: 0 } },
+    { ...ok, result: 'REMOVED', removed: ['nature'] },
+    { ...ok, result: 'INCOMPLETE', outside: ['item'], removedOutside: ['spread'] },
+    { ...ok, result: 'CRASH' }, { kind: 'planted', result: 'NO_START' },
+    { kind: 'planted', result: 'MISSING' }, { kind: 'planted', result: 'EXCLUDED' },
+  ];
+  const sample = auditOutcomes(rows);
+  assert.deepEqual([sample.pending, sample.finished, sample.failed], [1, 7, 4]);
+  assert.equal(sample.wilson95[0], 0.42857);
+  const { assessed, eligible, retained, outside, retainedOutside } = sample.truth;
+  assert.deepEqual([assessed, eligible, retained, outside, retainedOutside], [5, 4, 3, 1, 0]);
+  assert.deepEqual(sample.truth.passNarrowing, {
+    games: 2, seen: 4, narrower: 2, fraction: { mean: 0.5, se: 0.5 }, bits: { mean: 1.5, se: 1.5 },
+  });
+  const spectator = auditOutcomes([{ ...ok, kind: 'public' }]);
+  assert.equal(spectator.truth, undefined);
+  assert.equal(spectator.passNarrowing.fraction.se, null);
+  assert.equal(auditOutcomes([]).wilson95, null);
+}
+console.log('PASS: replay reports separate pending, failed, independently known and successfully narrowed cases.');
+
 
 // Public samples persist the ordering and do not refetch a completed
 // batch, even when extending from a non-multiple of the batch size.

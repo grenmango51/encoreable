@@ -23,6 +23,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { REPLAY_FORMATS, expandedFormat, replayFormat } from './formats.mjs';
 import { corpusRows, gzipRows, hash, historyFormats, historyStatus, readRows, regressionRows, saveOnce, splitPanel } from './replay-corpus.mjs';
+import { auditOutcomes } from './replay-metrics.mjs';
 import { caseKey, decode, encode, historyGrades, packCases, readAudit, runBatch } from './replay-batches.mjs';
 
 const opts = Object.fromEntries('pack batch dir regressions format kind fold count views until stage case report compare timeout only first audit runs commit'.split(' ').map(k => [k, { type: 'string' }]));
@@ -114,14 +115,6 @@ function units() {
   }
 }
 
-function interval(hits, n) {
-  if (!n) return null;
-  const z = 1.96, p = hits / n, d = 1 + z * z / n;
-  const centre = (p + z * z / (2 * n)) / d;
-  const margin = z / d * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n));
-  return [p, centre - margin, centre + margin].map(x => +x.toFixed(5));
-}
-
 function report(dir) {
   const { rows, commit } = readAudit(dir);
   const old = flags.compare && readAudit(flags.compare);
@@ -137,10 +130,10 @@ function report(dir) {
   }
   const groups = Object.groupBy(rows, r => [r.format, r.kind, r.fold, r.channel].join('/'));
   for (const [key, cases] of Object.entries(groups)) {
-    const played = cases.filter(r => r.result !== 'EXCLUDED');
+    const played = cases.filter(r => r.result !== 'EXCLUDED' && r.result !== 'MISSING');
     const inCut = played.filter(r => !r.outside?.length);
     const losses = prior && played.filter(r => prior.get(caseKey(r)).result === 'PASS' && r.result !== 'PASS');
-    const gained = prior && played.filter(r => prior.get(caseKey(r)).result !== 'PASS' && r.result === 'PASS');
+    const gained = prior && played.filter(r => !['PASS', 'MISSING'].includes(prior.get(caseKey(r)).result) && r.result === 'PASS');
     const turns = played.map(r => r.turns).filter(Number.isInteger).sort((a, b) => a - b);
     const events = played.map(r => r.events).filter(Number.isInteger).sort((a, b) => a - b);
     const cpu = played.map(r => r.cpu).filter(Number.isFinite).sort((a, b) => a - b);
@@ -154,10 +147,10 @@ function report(dir) {
     const alternative = played.flatMap(r => Object.values(r.alternatives?.byField || {}));
     const alt = field => alternative.reduce((sum, r) => sum + r[field], 0);
     console.log(JSON.stringify({
-      commit, key, intake: cases.length, n, complete, pass,
+      commit, key, intake: cases.length, n, complete, pass, ...auditOutcomes(cases),
       result: countBy(cases, 'result'), excluded: countBy(cases.filter(r => r.excluded), 'excluded'),
       outside: played.filter(r => r.outside?.length).length, removedOutside: played.filter(r => r.removedOutside?.length).length,
-      previousLosses: cases.filter(r => r.baseline && r.result !== 'PASS').length,
+      previousLosses: cases.filter(r => r.baseline && !['PASS', 'MISSING'].includes(r.result)).length,
       linesMatched: played.filter(r => r.match).length, reducedVgc: played.filter(r => r.reduced).length,
       naturalEnd: played.filter(r => r.ended).length, eligibleAlternatives: played.filter(r => r.alternatives).length,
       tried: alt('tested'), rejected: alt('rejected'), same: alt('same'), unresolved: alt('unresolved'),
@@ -168,7 +161,7 @@ function report(dir) {
       inCut: inCut.length, inCutPass: inCut.filter(r => r.result === 'PASS').length,
       graded: played.filter(r => r.stats && r.result !== 'CRASH').length,
       slots: played.reduce((x, r) => x + (r.stats?.slots || 0), 0),
-      wilson95: interval(pass, n), seen, narrowed: mean('narrower'), spreadBits: mean('bits'),
+      seen, narrowed: mean('narrower'), spreadBits: mean('bits'),
       exact: mean('exact', 6 * seen), bounded: mean('bounded', 6 * seen), natureFixed: mean('natureFixed'),
       itemFixed: mean('itemFixed'), abilityFixed: mean('abilityFixed'), moves: mean('movesRead'),
       broken: total('broken'), events: total('events'), seconds: +total('seconds').toFixed(2),
