@@ -173,7 +173,9 @@ Scans only those ties need spend work of their own, and stop the ties, not the s
 
 The additional formats retry legal teams in several orders, retaining the longest
 reproduced prefix. When an HP figure still differs, the search can pay for an
-investment from different stats. A failed trial with identical packed teams and
+investment from different stats and try nearby simulator maxima. A changed
+announcement can trigger an earlier redraw, and a final start can leave
+optional hidden items empty. A failed trial with identical packed teams and
 input pins can guide another edit. Only a fresh simulation can supply a witness.
 
 `npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>`

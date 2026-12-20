@@ -413,6 +413,24 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
   return { teams, slots, training };
 }
 
+// A prior can put several effects on the field that never happened.
+// Clearing just one may still lose the opening. Try a legal team with
+// every optional, unobserved item absent together as a separate start.
+function withoutAssumedItems(formatid, teams, slots) {
+  const validator = TeamValidator.get(formatid);
+  const empty = teams.map(team => team.slice());
+  let changed = false;
+  for (const { s, i, items } of slots) {
+    const set = teams[s][i];
+    if (!set.item || !items.includes('')) continue;
+    const candidate = withBoxes(set, { item: '' });
+    if (!legalSet(validator, candidate)) continue;
+    empty[s][i] = candidate;
+    changed = true;
+  }
+  if (changed && empty.every((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { trial: true }))) return empty;
+}
+
 const searchWork = () => ({ rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0 });
 
 /**
@@ -426,12 +444,21 @@ export async function searchReplay(options) {
   const work = searchWork();
   let best;
   let capped = false;
-  for (const order of ['usage', 'stats', 'local', 'trade']) {
+  const orders = options.maxTrials == null ? ['guided', 'usage', 'stats', 'local', 'trade', 'empty'] : ['usage'];
+  let retrace = true;
+  for (const order of orders) {
     if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
-    if (order === 'trade' && !Number.isFinite(score(best.built, options.channel)[2])) break;
-    if (best) options.onProgress?.(`Retrying the replay with ${order === 'stats' ? 'stat changes' :
-      order === 'trade' ? 'different investment trades' : 'smaller edits'} first.`);
-    const trial = await searchOrder(options, start, order);
+    if (order === 'usage' && !retrace) continue;
+    if (order === 'trade' && !Number.isFinite(score(best.built, options.channel)[2])) continue;
+    const teams = order === 'empty' ? withoutAssumedItems(options.formatid, start.teams, start.slots) : start.teams;
+    if (!teams) continue;
+    if (best) {
+      const starts = { usage: 'common sets', stats: 'stat changes', trade: 'different investment trades',
+        local: 'smaller edits', empty: 'empty hidden item slots' };
+      options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
+    }
+    const trial = await searchOrder(options, { ...start, teams }, order);
+    if (order === 'guided') retrace = trial.redirected || trial.capped;
     for (const key of Object.keys(work)) work[key] += trial.work[key];
     capped ||= trial.capped;
     if (!best || better(score(trial.built, options.channel), score(best.built, options.channel))) best = trial;
@@ -443,7 +470,9 @@ export async function searchReplay(options) {
 async function searchOrder(options, { teams, slots, training, valid, misses }, order) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
-  const usageFirst = order === 'usage';
+  const guided = order === 'guided' || order === 'empty';
+  const usageFirst = order === 'usage' || guided;
+  let redirected = false;
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const turns = splitTurns(battleLines(observed));
@@ -530,10 +559,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
     const sameEffect = want[2] && want[2] === got[2] && want[3] && want[3] === got[3] && want[1] !== got[1];
     const redrawHP = order === 'trade' ? best.score[2] >= -2 : !usageFirst && Number.isFinite(best.score[2]);
-    if (diff.turn > 1 && (redrawHP || sameEffect) && !redrawn.has(position)) {
+    // A changed announcement can be a previously drawn duration, or
+    // one more outcome of a multi-way draw on this very turn. Let the
+    // simulator retry its choices before disturbing either team.
+    const extraDraw = guided && want[1]?.startsWith('-') && got[1]?.startsWith('-') &&
+      !HP_FIELD[want[1]] && !HP_FIELD[got[1]] && !sameEffect;
+    if ((extraDraw || diff.turn > 1 && (redrawHP || sameEffect)) && !redrawn.has(position)) {
       redrawn.add(position);
       const replayed = await test(best.sets, best, 'redraw');
-      if (better(replayed.score, best.score)) { best = replayed; continue; }
+      if (better(replayed.score, best.score)) {
+        if (extraDraw) redirected = true;
+        best = replayed;
+        continue;
+      }
     }
     let next = best;
     const retreats = [];
@@ -682,13 +720,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
       if (statsFirst && await tryStats(true)) break experiments;
       if (!usageFirst && await tryOrder(best)) break experiments;
       if (await tryAnnouncement(best)) break experiments;
-      if (!usageFirst && best.score[2] >= -2 && best.score[2] < 0) {
+      // A small residual discrepancy can be the first visible sign
+      // that two otherwise indistinguishable HP maxima differ. Nearby
+      // maxima come from the simulator, including at a zero HP spend.
+      if ((guided || !usageFirst) && best.score[2] >= -2 && best.score[2] < 0) {
         const [, kind, who] = diff.expected.split('|');
         const slot = relevant.find(x => x.side === who.slice(0, 2) && x.name === who.slice(5));
         if (HP_FIELD[kind] && slot && !slot.pinned && !slot.max) {
           for (const patch of nearbyHp(formatid, best.sets[slot.s][slot.i], training)) {
-            if (await tryChange(slot, patch)) break experiments;
+            if (await tryChange(slot, patch)) {
+              if (guided) redirected = true;
+              break experiments;
+            }
           }
+          if (guided && next !== best) redirected = true;
         }
       }
       // Changing the item on a slot whose choice Showdown refused can
@@ -842,5 +887,5 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     ...fullEvs(set.evs), ...(!sets[s][i].nature ? { nature: set.nature } : {}),
   })));
   onProgress(`${trials()} trial teams: ${best.built.report.complete ? 'rebuilt' : 'stopped at turn ' + best.score[0]}`);
-  return { sets, picks, built: best.built, work, capped: done() };
+  return { sets, picks, built: best.built, work, capped: done(), redirected };
 }
