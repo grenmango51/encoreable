@@ -637,9 +637,21 @@ function simpleSpeed(fit, lo, hi) {
   ];
 }
 
+// If an attacking stat participates only in the point budget, every
+// pair of the other stats that fits at any value also fits at its
+// minimum. A fixed total or a minimum sum with that stat breaks this.
+function freeAttack(endpoint, fit) {
+  if (endpoint.kn.spent) return -1;
+  const tied = i => endpoint.pairWords[i] || fit.linkedFlats?.[i] || fit.localKeyed?.[i] || fit.sums[i];
+  if (tied(0)) return -1;
+  if (fit.atks.length > 1 && !tied(1)) return 0;
+  if (fit.spas.length > 1 && !tied(2)) return 1;
+  return -1;
+}
+
 // A fixed Attack and Special Attack leave a mask of Speeds. Each minimum
 // touching Speed and the budget give inclusive bounds on that same mask.
-function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
+function visitFlat(endpoint, fit, speedLo, speedHi, work, visit, minimum = -1) {
   if (!fit || !(speedLo | speedHi)) return true;
   const atks = fit.atks;
   const spas = fit.spas;
@@ -667,13 +679,16 @@ function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
     const atkHi = speedHi & (atkSpe ? atkSpe[atk][1] : 1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk + 1] : 1) & (localAtkSpe ? localAtkSpe[2 * atk + 1] : 1);
     if (!(atkLo | atkHi)) continue;
     if (isStar ? !spendStar(work, 'flat', nSpas) : (work.flatPairs += nSpas) > maxFP) return false;
+    // Still charge the original scan, including its exact stopping point.
+    if (minimum === 0 && ai) continue;
     const atkSpaRow = atkSpa ? atkSpa[atk] : null;
     const linkedAtkOff = linkedAtkSpa ? 2 * atk : 0;
     const localAtkOff = localAtkSpa ? 2 * atk : 0;
     const minFromAtk = minAtkSpe - atk;
     const baseMin = minSpeed > minFromAtk ? minSpeed : minFromAtk;
     const roomAtk = room - atk;
-    for (let si = 0; si < nSpas; si++) {
+    const end = minimum === 1 ? 1 : nSpas;
+    for (let si = 0; si < end; si++) {
       const spa = spas[si];
       if (atk + spa < minAtkSpa || (atkSpaRow && !bit(atkSpaRow, spa))
         || (linkedAtkSpa && !bit(linkedAtkSpa, spa, linkedAtkOff))
@@ -709,7 +724,7 @@ function feasibleFlat(endpoint, local, flat, work) {
         supportedLo |= lo;
         supportedHi |= hi;
         return supportedLo === fit.speedLo && supportedHi === fit.speedHi;
-      });
+      }, freeAttack(endpoint, fit));
       if (!scanned) return undefined;
     }
     fit = supportedLo | supportedHi ? { ...fit, lo: supportedLo, hi: supportedHi, id: endpoint.fitCount++ } : null;
@@ -861,6 +876,66 @@ function addFlatSupport(support, pairTies, atk, spa, speedLo, speedHi) {
 const spendFlat = (work, n) => work.star ? spendStar(work, 'flat', n)
   : (work.flatPairs += n) <= (work.maxFlatPairs ?? MAX_FLAT_PAIRS);
 
+// A pair found at the minimum of the free stat supports that stat
+// through room - cost(pair). For each member of the pair, record its
+// highest such endpoint. A suffix union recovers all the pair rows,
+// including holes in the free stat's domain.
+function projectFreeAttack(endpoint, fit, lo, hi, work, pairTies, support, free) {
+  const other = 1 - free;
+  const freeLo = free ? fit.spaLo : fit.atkLo;
+  const freeHi = free ? fit.spaHi : fit.atkHi;
+  let max = -1;
+  const ok = visitFlat(endpoint, fit, lo, hi, work, (atk, spa, sl, sh) => {
+    const v = free ? atk : spa;
+    const room = fit.room - v;
+    const end = Math.min(32, room - firstValue(sl, sh));
+    if (end > max) max = end;
+    support[2 * other + (v >>> 5)] |= 1 << (v & 31);
+    if (pairTies[0]) {
+      if (free) {
+        const at = pairOffset(0, v);
+        support[at] = freeLo & lowWordThrough(end);
+        support[at + 1] = end === 32 ? freeHi : 0;
+      } else {
+        support[pairOffset(0, end) + (v >>> 5)] |= 1 << (v & 31);
+      }
+    }
+    if (pairTies[1 + other]) {
+      const at = pairOffset(1 + other, v);
+      support[at] = sl;
+      support[at + 1] = sh;
+    }
+    if (pairTies[1 + free]) {
+      // v is ascending, so the first appearance of each Speed gives
+      // its cheapest partner and hence its largest free-stat endpoint.
+      for (let bits = sl & ~support[4]; bits; bits &= bits - 1) {
+        const bit = bits & -bits;
+        const speed = 31 - Math.clz32(bit);
+        support[pairOffset(1 + free, Math.min(32, room - speed))] |= bit;
+      }
+      if (sh && !support[5]) support[pairOffset(1 + free, Math.min(32, room - 32)) + 1] = 1;
+    }
+    support[4] |= sl;
+    support[5] |= sh;
+  }, free);
+  if (!ok) return null;
+  support[2 * free] = freeLo & lowWordThrough(max);
+  support[2 * free + 1] = max === 32 ? freeHi : 0;
+  for (let pair = free ? 2 : 0; pair <= 1 + free; pair++) {
+    if (!pairTies[pair]) continue;
+    let l = 0, h = 0;
+    for (let v = max; v >= 0; v--) {
+      const at = pairOffset(pair, v);
+      l |= support[at];
+      h |= support[at + 1];
+      const keep = v === 32 ? freeHi : freeLo & (1 << v);
+      support[at] = keep ? l : 0;
+      support[at + 1] = keep ? h : 0;
+    }
+  }
+  return support;
+}
+
 function flatSupport(endpoint, fit, lo, hi, work, pairTies = endpoint.pairTies) {
   const hasPairTies = !!(pairTies[0] || pairTies[1] || pairTies[2]);
   const support = new Uint32Array(hasPairTies ? projectionSize : 6);
@@ -914,6 +989,8 @@ function flatSupport(endpoint, fit, lo, hi, work, pairTies = endpoint.pairTies) 
     }
     return support;
   }
+  const free = fit ? freeAttack(endpoint, fit) : -1;
+  if (free !== -1) return projectFreeAttack(endpoint, fit, lo, hi, work, pairTies, support, free);
   if (!visitFlat(endpoint, fit, lo, hi, work, (atk, spa, speedLo, speedHi) => {
     addFlatSupport(support, pairTies, atk, spa, speedLo, speedHi);
   })) return null;
