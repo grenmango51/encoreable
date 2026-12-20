@@ -1214,6 +1214,36 @@ console.log('PASS: National Dex damaging and status Z-Moves, ambiguous base move
 const adv = 'gen3ou';
 assert(replayFormat(adv));
 assert(!TeamValidator.get(adv).ruleTable.has('teampreview'));
+// A field callback sees an HP maximum, not the public percentage.
+// The chain crosses an item activation. Only a directly adjacent
+// verified weather loss supplies a starting HP for the next one.
+{
+  const teams = [
+    { species: 'Tyranitar', ability: 'Sand Stream', item: 'Lum Berry', moves: ['Dragon Dance'], nature: 'Adamant',
+      gender: 'M', evs: { hp: 4, atk: 252, spe: 252 } },
+    { species: 'Umbreon', ability: 'Synchronize', item: 'Sitrus Berry', moves: ['Mean Look'], nature: 'Calm',
+      gender: 'F', evs: { hp: 96, atk: 124, spe: 100 } },
+  ].map((set, i) => checkedTeam(adv, [set], sides[i]));
+  const battle = new Battle({ formatid: adv, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  for (let i = 0; i < 11; i++) battle.makeChoices('move 1', 'move 1');
+  const max = battle.p2.active[0].maxhp;
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  assert(observed.some(line => line.includes('|Sitrus Berry')));
+  const result = await inferSpreads({ formatid: adv, observed, playerNames: ['A', 'B'], channel: 0,
+    sets: sides.map(side => setsFromLog(observed, side, adv, { standIn: true }).sets),
+    known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 420 });
+  assert(result.complete);
+  const hits = result.events.filter(e => e.residual === '-damage' && e.cuts.some(c => c.id === 'p2:0'));
+  assert(hits.length >= 2 && hits[0].turn < hits.at(-1).turn);
+  const p = result.pokemon.find(mon => mon.id === 'p2:0');
+  const real = teams[1][0];
+  assert(p.contains(real.evs, real.nature, real.ivs));
+  const hp = p.initialStats.hp;
+  assert(hp.min <= max && max <= hp.max && hp.count < hp.max - hp.min + 1);
+}
+console.log('PASS: successive weather losses constrain HP across an item activation.');
 // On this hit Showdown throws two dice with sixteen faces. Only the
 // one thrown by randomizer is the damage roll. A revealed item permits
 // an investment reading. The same move with an unshown item does not.

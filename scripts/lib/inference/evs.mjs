@@ -273,6 +273,7 @@ function project(rec, stat, space, alive) {
     conditional.push({ natures, pairs });
   }
   kn.pairs[stat] = combined;
+  if (stat === 'hp') space.allowed = kept;
   if (conditional.length > 1) kn.conditional[stat] = conditional;
   // An order can rule out a stored Speed without ruling out any EV
   // investment on its own. Report what Showdown read, before modifiers.
@@ -337,16 +338,17 @@ function readHP({ view, recs, byIdent, hpLine, events }, spaceOf, displaysFor) {
   }
 }
 
-// A visible change from a held item, ability or status can distinguish two maxima
+// A visible change from a held item, ability, status or weather can distinguish two maxima
 // that both print the same percentages. Run its handler for every HP
 // those displays can mean. Only chain consecutive displays of this
 // Pokémon, and only after the actual callback printed the expected line.
 function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, displaysFor) {
   const chains = new Map();
   // Extra post-move questions must leave the end-of-turn budget intact.
-  const remaining = { residual: 4800, move: 4800 };
+  const remaining = { residual: 4800, move: 4800, weather: 4800 };
   return (rec, effect, ask, afterMove) => {
-    const budget = afterMove ? 'move' : 'residual';
+    const weather = effect.effectType === 'Weather';
+    const budget = weather ? 'weather' : afterMove ? 'move' : 'residual';
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
         p.baseMaxhp !== p.maxhp || !remaining[budget]) return;
@@ -357,7 +359,7 @@ function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, disp
     const after = hpLine(line);
     if (!after || !['-heal', '-damage'].includes(after.kind) || after.side !== rec.side || after.name !== rec.name ||
         !after.token.includes('/')) return;
-    const from = effect.effectType === 'Status' ? effect.id : `${effect.effectType.toLowerCase()}: ${effect.name}`;
+    const from = effect.effectType === 'Status' ? effect.id : weather ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
     const tags = tagsOf(line);
     if (tags.from !== from || tags.of || afterMove && after.kind !== '-damage') return;
     let before, previous;
@@ -381,6 +383,7 @@ function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, disp
     const alive = new Uint8Array(space.values.length);
     let control;
     for (const [j, max] of space.values.entries()) {
+      if (space.allowed && !space.allowed[j]) continue;
       const displays = displaysFor(rec, max);
       const ends = displays.get(after.token);
       if (!ends) continue;

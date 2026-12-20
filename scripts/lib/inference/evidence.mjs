@@ -10852,18 +10852,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const resolve = battle.resolvePriority;
     battle.resolvePriority = function (h, callbackName) {
       const handler = resolve.call(this, h, callbackName);
-      const { effect, effectHolder: p, callback } = handler;
+      const { effect, effectHolder, callback } = handler;
       const afterMove = callbackName === 'onAfterMoveSecondarySelf' && effect?.effectType === 'Item';
-      if (state.dry || state.ended || (!afterMove && callbackName !== 'onResidual') || typeof callback !== 'function' ||
-          !['Item', 'Ability', 'Status'].includes(effect?.effectType) || !byPokemon.has(p)) return handler;
-      const rec = byPokemon.get(p);
+      const weather = callbackName === 'onWeather' && effect?.effectType === 'Weather' && effectHolder === battle.field;
+      if (state.dry || state.ended || typeof callback !== 'function' ||
+          !weather && ((!afterMove && callbackName !== 'onResidual') ||
+            !['Item', 'Ability', 'Status'].includes(effect?.effectType) || !byPokemon.has(effectHolder))) return handler;
       const status = effect.effectType === 'Status';
       handler.callback = function (...args) {
         const run = () => callback.apply(this, args);
         // A public status can identify the handler, but it doesn't
         // supply a hidden counter or any other history-dependent state.
-        if (state.dry || state.ended || p !== args[0]) return run();
-        if (status) {
+        const p = args[0];
+        const rec = byPokemon.get(p);
+        if (state.dry || state.ended || !rec) return run();
+        if (weather) {
+          if (handler.state !== battle.field.weatherState || handler.state.id !== effect.id) return run();
+        } else if (p !== effectHolder) return run();
+        else if (status) {
           if (p.status !== effect.id || handler.state !== p.statusState || p.statusState.target !== p ||
               Reflect.ownKeys(p.statusState).some(k => !['id', 'target', 'effectOrder', 'source'].includes(k))) return run();
         } else if (liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
@@ -10884,9 +10890,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 if (restore) undo.push(restore);
               }
             }
-            if (status) {
-              for (const key of ['source', 'effectOrder']) {
-                const restore = watchProp(p.statusState, key, () => { if (calculating) uncertain(); });
+            if (status || weather) {
+              // A weather announcement names the effect, not its source,
+              // duration or any counters the callback might consult.
+              for (const key of Reflect.ownKeys(handler.state)) {
+                if (key === 'id' || key === 'target') continue;
+                const restore = watchProp(handler.state, key, () => { if (calculating) uncertain(); });
                 if (restore) undo.push(restore);
               }
             }
