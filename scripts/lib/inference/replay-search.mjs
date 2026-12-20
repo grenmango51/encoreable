@@ -1121,7 +1121,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   const test = async (sets, base, retry) => {
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
-      if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`));
+      if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
       return;
     }
     const key = packedTeams.join('\n');

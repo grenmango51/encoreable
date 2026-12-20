@@ -174,6 +174,10 @@ the whole support keeps and the key's room fits, they become a keyed pair tie: a
 held under `KEYED` in a ties object, so code that copies ties by name drops it and keeps more.
 Scans only those ties need spend work of their own, and stop the ties, not the search.
 
+In the additional formats, a callback that reproduces a move-slot change
+can show whether the acquired move survives a switch. It stays out of
+the original moves. A wildcard preview can try other legal formes before
+the first entrance. Guessed moves can be dropped to pass a team rule.
 The additional formats retry legal teams in several orders, retaining the longest
 reproduced prefix. When an HP figure still differs, the search can pay for an
 investment from different stats and try nearby simulator maxima. A changed
@@ -309,7 +313,8 @@ the rest up to 12. The grade distinguishes a capped log from a natural finish. T
 player views separate, against fresh commands and the format validator in
 `scripts/lib/replay-grade.mjs`. Unavailable, custom-rule and no-turn inputs are
 counted separately. On a failed start the reader reports a rejected public
-preview or Mega Evolution separately from a missing legal guess. Both fail
+preview, Mega Evolution or directly chosen banned move separately from
+a missing legal guess. Both fail
 the grade, as do an unfinished run, removal, broken proof or partial.
 Add `--compare <prior-run-dir>` to check the same cases and report individual
 gains and losses. Pending views remain in the submission total. The

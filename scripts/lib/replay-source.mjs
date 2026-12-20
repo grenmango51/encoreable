@@ -729,6 +729,38 @@ function callerNeedsOwnMove(dex, formatid, callerName, moveName) {
   return needs;
 }
 
+const slotWrites = new Map();
+
+// A move line can name a slot the player acquired during the battle.
+// Ask the caller's own callback to reproduce the announcement and
+// inspect both slot arrays. The printed effect can differ from the
+// caller, even when the recipient and the acquired move are explicit.
+function acquiredMove(dex, formatid, used, parts) {
+  const [, kind, , effect, name] = parts;
+  if (!used || !name || (kind !== '-activate' && kind !== '-start')) return;
+  const caller = dex.moves.get(used), move = dex.moves.get(name);
+  if (typeof caller.onHit !== 'function' || !move.exists || caller.id === move.id) return;
+  const key = [formatid, caller.id, kind, effect, name].join('|');
+  if (slotWrites.has(key)) return slotWrites.get(key);
+  const { battle, pokemon } = priorityProbe(formatid, dex.species.get('Wobbuffet'), [caller.name]);
+  let result;
+  try {
+    const user = battle.p2.active[0];
+    const active = battle.dex.getActiveMove(caller);
+    pokemon.lastMove = battle.dex.getActiveMove(move);
+    const start = battle.log.length;
+    battle.singleEvent('Hit', active, {}, pokemon, user, active);
+    if (user.moveSlots[0]?.id === move.id &&
+        battle.log.slice(start).includes(`|${kind}|${user}|${effect}|${name}`)) {
+      result = { id: move.id, permanent: user.baseMoveSlots[0]?.id === move.id };
+    }
+  } catch {
+    // A probe that cannot reproduce the line supplies no replacement.
+  } finally { battle.destroy(); }
+  slotWrites.set(key, result);
+  return result;
+}
+
 /**
  * At most `count` stand-ins for choices that never ran. The priority-0 one
  * comes first unless a move already shown takes priority 0 in every world
@@ -1195,6 +1227,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const addMove = (ms, name, assumed = false) => {
     const move = dex.moves.get(name);
     if (!ms?.origin || !move.exists || move.id === 'struggle') return;
+    if (ms.acquired?.has(move.id)) return;
     if (ms.ambiguous || assumed) {
       for (const key of [ms.origin, ms.ambiguous].filter(Boolean)) {
         const mon = monOf(key);
@@ -1226,7 +1259,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const startedAt = new Map();
   const slotOf = ident => /^(p\d[a-d]?):/.exec(String(ident || ''))?.[1] || null;
 
-  let lastMover = null;
+  let lastMover = null, lastMove = null;
+  const permanent = new Map();
   let trick = null;
   let transit = null;
   const eating = new Map();
@@ -1241,7 +1275,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const sKey = keyOf(identOf(p[2]));
     const oKey = keyOf(identOf(tags.of));
     if (['switch', 'drag', 'replace', 'detailschange'].includes(kind) && sKey) shownAs.set(sKey, parseDetails(p[3]).species);
-    if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) ateOwn.clear();
+    if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) {
+      ateOwn.clear();
+      lastMove = null;
+    }
 
     // A Pokemon switched in has the ability and moveset it brought, or once it
     // has Mega Evolved, the Mega's ability: what Transform or another ability
@@ -1256,7 +1293,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       else ambiguousStay.delete(sKey);
       const token = ambiguous ? { origin: sKey, ambiguous } : { origin: sKey };
       abilities.set(sKey, switchedIn.get(sKey) || token);
-      movesets.set(sKey, ambiguous ? { origin: sKey, ambiguous } : { origin: sKey });
+      movesets.set(sKey, permanent.has(sKey) ? { ...token, acquired: permanent.get(sKey) } : token);
       if (ambiguous) {
         held.set(sKey, { origin: sKey, ambiguous });
       } else if (trackItemOrigins || !held.has(sKey) || held.get(sKey)?.ambiguous || wasAmbiguous) {
@@ -1278,9 +1315,21 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (expandedFormat(formatid) && sKey) {
       const announced = announcedMove(dex, p, from);
       if (announced) addMove(movesetOf(sKey), announced.name, true);
+      if (sKey === lastMover && p[4] && (kind === '-start' || kind === '-activate')) {
+        const acquired = acquiredMove(dex, formatid, lastMove, p);
+        if (acquired) {
+          const ms = movesetOf(sKey);
+          const ids = new Set(ms.acquired).add(acquired.id);
+          movesets.set(sKey, { ...ms, acquired: ids });
+          if (acquired.permanent) permanent.set(sKey, new Set(permanent.get(sKey)).add(acquired.id));
+          const mon = ms.origin && monOf(ms.origin);
+          if (mon) (mon.acquired ??= new Set()).add(acquired.id);
+        }
+      }
     }
     if (kind === 'move') {
       lastMover = sKey;
+      lastMove = p[3];
       if (powering.delete(sKey)) {
         const ms = movesetOf(sKey);
         const mon = ms?.origin && monOf(ms.origin);
@@ -1518,7 +1567,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       teraType: mon.teraType ? 'read' : 'assumed',
       ...(expandedFormat(formatid) && {
         shownMoves: mon.moves.slice(), entered: !!mon.name,
-        ...(mon.species.endsWith('-*') && { maskedForm: mon.species }),
+        ...(mon.acquired && { acquired: [...mon.acquired] }),
+        ...(mon.species.endsWith('-*') && {
+          maskedForm: mon.species, species: 'assumed', ability: mon.ability ? 'read' : 'assumed',
+        }),
       }),
       ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
@@ -1571,7 +1623,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       assumed: guessed.map((set, i) => ({
         name: set.name, notes: [
           ...(assumed[i]?.notes || []).filter(note => /move(s)? seen|suggested by the log|nature/.test(note)),
-          ...(set.boxes.species === 'assumed' ? [`species ${set.species} (never sent out)`] : []),
+          ...(set.boxes.maskedForm ? [`forme ${set.species} (preview shows ${set.boxes.maskedForm})`] :
+            set.boxes.species === 'assumed' ? [`species ${set.species} (never sent out)`] : []),
           ...(set.boxes.item === 'assumed' ? [`item ${set.item || '(none)'}`] : []),
           ...(set.boxes.ability === 'assumed' ? [`ability ${set.ability}`] : []),
           ...(set.boxes.standIns.length ? [`unseen moves guessed: ${set.boxes.standIns.join(', ')}`] : []),

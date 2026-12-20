@@ -22,7 +22,7 @@ import { searchReplay } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, loadSource, maxHpFromLog, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
-import { checkedTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
+import { checkedTeam, guessTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
 import { reconstruct, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, parseSpec, snapshot } from './rng-control.mjs';
@@ -430,6 +430,30 @@ assert.equal(formatGuesses(ou.format.id, '2026-12-19')?.format, ou.format.id);
   assert.throws(() => read([...lead, '|move|p1a: J|Behemoth Bash|p2a: T']), e => e.noStart && !e.conflict);
 }
 console.log('PASS: historical bans require a rejected preview or a recorded evolution.');
+
+{
+  const formatid = 'gen9nationaldex';
+  const lines = ['|poke|p1|Urshifu-*, M|'];
+  const { sets, boxes } = setsFromLog(lines, 'p1', formatid, { standIn: true });
+  assert.equal(sets[0].species, 'Urshifu-Rapid-Strike');
+  assert.equal(boxes[0].maskedForm, 'Urshifu-*');
+  assert.equal(boxes[0].species, 'assumed');
+  assert.equal(boxes[0].entered, false);
+  assert(!boxes[0].shownMoves.length);
+  const team = checkedTeam(formatid, [{ ...sets[0], nature: 'Serious', evs: { hp: 1 } }], 'p1');
+  assert.deepEqual(crossCheckLog(lines, 'p1', formatid, Teams.pack(team)), []);
+  assert.throws(() => setsFromLog([...lines, '|switch|p1a: J|Urshifu, M|100/100'], 'p1', formatid, { standIn: true }));
+}
+console.log('PASS: an unseen wildcard keeps its uncertainty when the validator accepts a different forme.');
+{
+  const formatid = 'gen9ou';
+  const lead = ['|poke|p1|Dondozo, M|', '|switch|p1a: D|Dondozo, M|100/100'];
+  const move = '|move|p1a: D|Yawn|p2a: T';
+  const read = line => setsFromLog([...lead, line], 'p1', formatid, { standIn: true });
+  assert.throws(() => read(move), e => e.conflict?.line === move && /banned/.test(e.conflict.reason));
+  assert(!read(move + '|[from] move: Metronome').boxes[0].shownMoves.length);
+}
+console.log('PASS: a public choice can establish a move ban independently of starting guesses.');
 
 const doubles = TeamValidator.get('gen9championsdoublesou');
 assert.equal(doubles.format.gameType, 'doubles');
@@ -1355,6 +1379,57 @@ console.log('PASS: National Dex damaging and status Z-Moves, ambiguous base move
 const adv = 'gen3ou';
 assert(replayFormat(adv));
 assert(!TeamValidator.get(adv).ruleTable.has('teampreview'));
+// The set is legal by itself. Team validation rejects an optional
+// fourth move. Keep all three choices and back out just that guess.
+{
+  const log = ['|switch|p1a: S|Smeargle, M|100/100', '|move|p1a: S|Agility|p1a: S',
+    '|move|p1a: S|Spore|p2a: T', '|move|p1a: S|Spikes|p2a: T'];
+  const { sets } = setsFromLog(log, 'p1', adv);
+  const guess = { ...sets[0], moves: [...sets[0].moves, 'Baton Pass'] };
+  Object.defineProperty(guess, 'boxes', { value: { ...sets[0].boxes, standIns: ['Baton Pass'] } });
+  const trial = guessTeam(adv, [guess], null, { trial: true });
+  const probe = team => team.map(set => ({ ...set, nature: 'Serious', evs: { hp: 1 } }));
+  assert(!checkedTeam(adv, probe(trial), 'p1', { trial: true }));
+  const legal = guessTeam(adv, [guess], null);
+  checkedTeam(adv, probe(legal), 'p1');
+  assert.deepEqual(legal[0].moves, ['Agility', 'Spore', 'Spikes']);
+  assert.deepEqual(legal[0].boxes.standIns, []);
+  assert.equal(guess.moves.length, 4);
+}
+console.log('PASS: an optional move rejected by a team rule leaves all shown moves intact.');
+// Both callbacks print the same effect in Gen 3. Only one updates
+// the original move slots and survives a switch.
+for (const [species, ability, move] of [
+  ['Nosepass', 'Sturdy', 'Mimic'], ['Smeargle', 'Own Tempo', 'Sketch'],
+]) {
+  const teams = [
+    [{ species: 'Registeel', ability: 'Clear Body', nature: 'Timid',
+      evs: { hp: 252, spe: 252, def: 4 }, moves: ['Seismic Toss', 'Amnesia'] }],
+    [{ species, ability, nature: 'Serious', evs: { hp: 252, def: 252, spd: 4 }, moves: [move] },
+      { species: 'Snorlax', ability: 'Thick Fat', nature: 'Serious', evs: { hp: 252, def: 252 }, moves: ['Rest'] }],
+  ].map((team, i) => checkedTeam(adv, team, sides[i]));
+  const game = new Battle({ formatid: adv, seed: '1,2,3,4', p1: { name: 'A', team: Teams.pack(teams[0]) },
+    p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  game.makeChoices('move 1', 'move 1');
+  for (const choice of ['move 1', 'switch 2', 'switch 2']) game.makeChoices('move 2', choice);
+  game.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(game.log.join('\n'), [1])[1];
+  game.destroy();
+  const choices = observed.filter(line => line.startsWith('|move|p2a:')).map(line => line.split('|')[3]);
+  assert.deepEqual(choices, [move, 'Seismic Toss', move === 'Sketch' ? 'Seismic Toss' : move]);
+  const read = setsFromLog(observed, 'p2', adv, { standIn: true, channel: 1 });
+  assert.deepEqual(read.boxes[0].shownMoves, [move]);
+  assert(!read.sets[0].moves.includes('Seismic Toss'));
+  assert.deepEqual(crossCheckLog(observed, 'p2', adv, Teams.pack(teams[1])), []);
+  const { built } = await searchReplay({
+    formatid: adv, observed, channel: 1, sets: [teams[0], read.sets], known: [true, false],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null,
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[1]).match);
+}
+console.log('PASS: moves gained in battle stay out of the original set, including across switches.');
 // A field callback sees an HP maximum, not the public percentage.
 // The chain crosses an item activation. Only a directly adjacent
 // verified weather loss supplies a starting HP for the next one.
