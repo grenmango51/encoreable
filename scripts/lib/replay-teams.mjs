@@ -68,10 +68,13 @@ export function hpGuess(battle, set, max) {
 }
 
 const unique = values => [...new Map(values.map(value => [toID(value), value])).values()];
-// Missing IVs ask the validator for its defaults. An empty IV object, in
-// contrast, can fail a perfect-IV check before those defaults are filled.
+// The validator assumes that a supplied IV table has all six entries.
+// A one-stat trial must mean the same thing after packing, when the
+// simulator fills the omitted entries. Leave absent tables for the
+// validator to choose defaults for moves with IV constraints.
 const copySet = set => ({
-  ...set, moves: [...set.moves], ...(set.evs && { evs: { ...set.evs } }), ...(set.ivs && { ivs: { ...set.ivs } }),
+  ...set, moves: [...set.moves], ...(set.evs && { evs: { ...set.evs } }),
+  ...(set.ivs && { ivs: TeamValidator.fillStats(set.ivs, 31) }),
 });
 
 export function legalSet(validator, set) {

@@ -405,6 +405,12 @@ console.log('PASS: National Dex damaging and status Z-Moves, ambiguous base move
 const adv = 'gen3ou';
 assert(replayFormat(adv));
 assert(!TeamValidator.get(adv).ruleTable.has('teampreview'));
+// A sparse one-stat trial used to pass the validator and fail as soon
+// as Teams.unpack supplied the other five IVs.
+const trialMove = { species: 'Machamp', ability: 'Guts', moves: ['Hidden Power Fighting'], evs: { hp: 252 } };
+assert.equal(checkedTeam(adv, [{ ...trialMove, ivs: { hp: 0 } }], 'p1', { trial: true }), null);
+const normalized = Teams.unpack(Teams.pack(checkedTeam(adv, [trialMove], 'p1')));
+assert.equal(TeamValidator.get(adv).validateTeam(normalized), null);
 const advTeams = [
   [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'] }],
   [{ species: 'Swampert', ability: 'Torrent', moves: ['Earthquake'], gender: 'M' },
