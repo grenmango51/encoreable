@@ -610,12 +610,14 @@ for (const example of chosen) await checkReplay(example);
 for (const example of [
   // Unequal rosters, two Mega Evolutions and a critical hit in a five-hit move.
   { id: 'gen9championsnationaldex-2731521587', turn: 2, active: 1, brought: [1, 6] },
+  { id: 'gen9ou-2731514616', turn: 3, active: 1, brought: [1, 6] },
   // A signature Z-Move.
   { id: 'gen9nationaldex-2731579924', turn: 8, active: 1, brought: 6 },
   // Mixed levels and an incomplete roster, then both second slots Terastallizing.
   { id: 'gen9doublesou-2731575009', turn: 2, active: 2, brought: [6, 5] },
   { id: 'gen9doublesou-2731585444', turn: 3, active: 2, brought: 6 },
   // No preview and a move whose typed variant is hidden.
+  { id: 'gen3ou-2731539688', turn: 2, active: 1, brought: 6 },
   { id: 'gen3ou-2731543135', turn: 4, active: 1, brought: 6 },
 ]) {
   if (!selection || selection === replayFormatId(example.id)) await checkReplay(example);

@@ -84,13 +84,14 @@ async function replaceUnseen(page, opened) {
   assert(await click(page, '.enc-team-dialog [data-view=sets]'));
   const replacement = 'Kangaskhan @ Leftovers\nAbility: Early Bird\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Earthquake';
   const changed = await page.evaluate(`(() => {
-    const area = document.querySelector('.enc-team-panes textarea');
-    const team = area.value.split(/\\n\\s*\\n/);
-    const index = team.findIndex(block => block.startsWith('Unseen '));
-    if (index < 0) return false;
-    team[index] = ${JSON.stringify(replacement)};
-    area.value = team.join('\\n\\n');
-    return true;
+    for (const [i, area] of [...document.querySelectorAll('.enc-team-panes textarea')].entries()) {
+      const team = area.value.split(/\\n\\s*\\n/);
+      const index = team.findIndex(block => block.startsWith('Unseen '));
+      if (index < 0) continue;
+      team[index] = ${JSON.stringify(replacement)};
+      area.value = team.join('\\n\\n');
+      return 'p' + (i + 1);
+    }
   })()`);
   assert(changed, 'a guessed roster member can be edited');
   assert(await click(page, '.enc-team-dialog [data-action=apply]'));
@@ -98,7 +99,7 @@ async function replaceUnseen(page, opened) {
     (!document.querySelector('.enc-team-dialog') && encoreable.branches().at(-1))`);
   assert(result.n && result.n !== opened.n, JSON.stringify(result));
   const edited = await page.evaluate(`encoreable.exportLog(${result.n})`);
-  assert(edited.inputLog.some(line => line.startsWith('>player p1 ') && line.includes('Kangaskhan')));
+  assert(edited.inputLog.some(line => line.startsWith(`>player ${changed} `) && line.includes('Kangaskhan')));
   assert.deepEqual(battleLines(edited.log), battleLines(before.log));
   assert.deepEqual((await page.evaluate(`encoreable.exportLog(${opened.n})`)).inputLog, before.inputLog);
   await screenshot(page, 'gen3ou-replaced');
@@ -161,8 +162,19 @@ async function reopenBoth(chrome, page, id, turn) {
   const base = `reconstructed-${id}`;
   try {
     await store.waitFor(`document.querySelector('tr[data-id="${base}-2"]') !== null`);
+    const partial = await store.evaluate(`(() => {
+      const row = [...document.querySelectorAll('tr[data-id^="${base}"]')].find(row =>
+        row.querySelector('.tag')?.textContent === 'verified to the start of turn ${turn}');
+      if (!row) return null;
+      const input = row.querySelector('input[type=number]');
+      input.value = '${turn + 1}';
+      const past = input.checkValidity();
+      input.value = '${turn}';
+      return { id: row.dataset.id, past, at: input.checkValidity() };
+    })()`);
+    assert(partial?.at && !partial.past, 'only a verified turn may be opened from Recordings');
     await screenshot(store, 'gen9ou-recordings');
-    for (const [key, hidden] of [[base, []], [base + '-2', ['p2']]]) {
+    for (const [key, hidden] of [[base, []], [base + '-2', ['p2']], [partial.id, []]]) {
       const label = await store.evaluate(`document.querySelector('tr[data-id="${key}"] .teams')?.textContent`);
       assert.match(label, hidden.length ? /’s team inferred$/ : /^Both teams supplied$/);
       const saved = await store.evaluate(`(async () => {
@@ -227,6 +239,22 @@ async function testImport(page, id, log, turn, teams) {
   assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
   await page.waitFor('!document.querySelector(".enc-team-dialog")');
   if (format === 'gen9ou') await onePlayer(page, id, turn, teams[0]);
+  // Insert an observation that the simulator cannot print. The original
+  // input is unchanged. The extension must save the verified prefix and
+  // decline the next turn, even with both legal teams supplied.
+  if (format === 'gen9ou') {
+    log = log.replace(`|turn|${turn}\n`, `|turn|${turn}\n|-message|Unexpected observation\n`);
+    await page.evaluate(`void (window.__partial = encoreable.openReplay(${JSON.stringify(id)}, ${turn + 1}, true)
+      .then(() => 'opened', err => err.message))`);
+    await page.waitFor('document.querySelector(".enc-import-dialog")?.open');
+    await page.evaluate(`${JSON.stringify(teams)}.forEach((text, i) => {
+      document.getElementById("enc-import-p" + (i + 1)).value = text;
+    })`);
+    assert(await click(page, '.enc-import-dialog [data-action=import]'));
+    await page.waitFor('!document.querySelector(".enc-import-dialog")', 60000);
+    const message = await page.evaluate('window.__partial');
+    assert(message.includes(`matched up to the start of turn ${turn} of`), message);
+  }
   await page.send('Fetch.disable');
 }
 
