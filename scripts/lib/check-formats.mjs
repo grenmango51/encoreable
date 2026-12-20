@@ -1190,6 +1190,8 @@ assert.deepEqual(new Set(examples.map(({ id }) => replayFormatId(id))), new Set(
 const chosen = examples.filter(e => !selection || replayFormatId(e.id) === selection);
 assert(chosen.length, 'no example matched the selected format');
 if (process.argv.includes('--players') && (!selection || selection === bss.formatid)) {
+  // An earlier duration draw first shows itself between two actions.
+  await checkReplay({ id: 'gen9championsbssregmd-2729937469', turn: 4, active: 1, brought: 3, inference: true });
   // A proposal matching four more turns can commit to the wrong
   // investments. Refitting from the earlier hit must remain possible.
   await checkReplay({ id: 'gen9championsbssregmd-2725283986', turn: 10, active: 1, brought: 3, inference: true });

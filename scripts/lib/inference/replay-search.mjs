@@ -413,6 +413,25 @@ async function* fitSpreads(trial, targets, options, work, finished, forOrder = f
   }
 }
 
+// The first clue to an earlier draw can be an announcement between
+// actions, with no HP change for the ordinary backtrack to follow.
+// Try short draws in reverse order and keep the other pins as guesses.
+function* priorDraws({ dice, pins }, turn) {
+  if (!dice || !pins) return;
+  let left = 8;
+  for (let j = dice.length - 1; j >= 0; j--) {
+    const { i, mark, from, to, chance, value } = dice[j];
+    if (chance || mark >= turn || mark < 1 || from < 0) continue;
+    const low = to < 0 ? 0 : from, high = to < 0 ? from : to;
+    if (high - low > 8) continue;
+    for (let face = low; face < high; face++) {
+      if (face === value) continue;
+      yield { ...pins, turns: { ...pins.turns, [i]: mark }, subs: { ...pins.subs, [i]: face } };
+      if (!--left) return;
+    }
+  }
+}
+
 // An edit can remove an early tie. A later hit may still need the very
 // same roll, now at a different ordinal. Take the longest suffix whose
 // turn boundaries agree on a single shift. Try its faces as guesses only.
@@ -931,7 +950,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   let best = resume || await test(teams);
   const redrawn = new Set();
   const fitted = new Set();
-  while (!best.built.report.complete && !done()) {
+  search: while (!best.built.report.complete && !done()) {
     const diff = difference(best);
     const relevant = focus(diff, turns, slots);
     const raw = best.built.report.diffs[0];
@@ -956,6 +975,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         if (extraDraw) redirected = true;
         best = replayed;
         continue;
+      }
+    }
+    const announcement = command => !!command?.startsWith('-') && !HP_FIELD[command];
+    if (options.maxTrials == null && diff.turn > 1 && announcement(want[1]) !== announcement(got[1])) {
+      for (const pins of priorDraws(best.built, diff.turn)) {
+        if (done()) break;
+        const trial = await test(best.sets, { built: { ...best.built, pins } }, 'prior');
+        if (trial && better(trial.score, best.score)) {
+          redirected = true;
+          best = trial;
+          continue search;
+        }
       }
     }
     let next = best;
