@@ -6235,6 +6235,8 @@ async function inferOnce({
       // picker or fallback spends a round changing spreads to fit it.
       if (diff && sameButHp(diff.expected, diff.actual) && (!reached || past(reachOf(first), reached))) return first;
       if (!lvl && (!reached || past(reachOf(first), reached))) {
+        if (diff?.expected?.startsWith('|switch|') && diff.actual?.startsWith('|switch|') &&
+            diff.expected.split('|')[2]?.slice(0, 3) !== diff.actual.split('|')[2]?.slice(0, 3)) return first;
         const actor = line => /^\|(?:move|cant)\|(p[12][a-d]):/.exec(line)?.[1];
         const a = actor(diff?.expected), b = actor(diff?.actual);
         if (a && b && a !== b) return first;

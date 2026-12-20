@@ -5076,7 +5076,14 @@ async function reconstructOnce({
     // played and the other choices walked only when a round gets no further.
     const hpMismatch = diff => /^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || ''))
       || (openSheet && diff && sameButHp(diff.expected, diff.actual));
-    const firstTry = maxBacktracks === 0 && (!hasHidden || variantBudget < maxVariants) && hpMismatch(run.diffs[0]);
+    // Two switches in the opposite order can also be the first hint
+    // that a spread needs changing. Let the picker try the order before
+    // walking targets of all the moves that led up to the replacements.
+    const switched = diff => openSheet && samplePriorities &&
+      diff?.expected?.startsWith('|switch|') && diff.actual?.startsWith('|switch|') &&
+      diff.expected.split('|')[2]?.slice(0, 3) !== diff.actual.split('|')[2]?.slice(0, 3);
+    const firstTry = maxBacktracks === 0 && (!hasHidden || variantBudget < maxVariants) &&
+      (hpMismatch(run.diffs[0]) || switched(run.diffs[0]));
     // On a partially matched turn a previous round may already have
     // found a hidden move (e.g. one the simulator later refused). Try it
     // first when it ties the default. The ordinary proof and pin checks
@@ -5198,8 +5205,9 @@ async function reconstructOnce({
     // likeliest cause is the guessed spreads, which the evidence pass settles
     // next; the turn's other choices are walked only when a round gets no
     // further (a search that stops early proves nothing either way).
-    const quick = !solved && maxBacktracks === 0 && hpMismatch(firstStopDiff);
-    if (quick) count('turns handed on after their best choice stopped on an HP figure');
+    const quick = !solved && maxBacktracks === 0 && (hpMismatch(firstStopDiff) || switched(firstStopDiff));
+    if (quick) count(switched(firstStopDiff) ? 'switch orders handed on after the first choice'
+      : 'turns handed on after their best choice stopped on an HP figure');
 
     // The dice the search settled under one hidden choice can be the ones
     // another needs: the damage roll found under a substituted move is the roll
