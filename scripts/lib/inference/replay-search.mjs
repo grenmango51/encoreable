@@ -360,8 +360,21 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
     }];
     if (max && !pinned) {
       // As elsewhere in the search, a printed maximum only seeds a guess.
-      const hp = hpGuess(model, set, max);
-      if (hp !== undefined) for (const u of spreads) u.evs = invest(u.evs, 'hp', hp, training.budget);
+      let hp = hpGuess(model, set, max);
+      let ivs;
+      // Some private openings show a maximum no investment can reach
+      // with the default IV. Ask Showdown about the other IVs too.
+      if (hp === undefined && training.evs && !species.maxHP) {
+        for (let iv = training.ivCap; iv >= 0; iv--) {
+          ivs = { ...set.ivs, hp: iv };
+          hp = hpGuess(model, { ...set, ivs }, max);
+          if (hp !== undefined) break;
+        }
+      }
+      if (hp !== undefined) for (const u of spreads) {
+        u.evs = invest(u.evs, 'hp', hp, training.budget);
+        if (ivs) u.ivs = ivs;
+      }
     }
     // A previous regulation has no meaningful ranking for newly legal items.
     const extra = old && set.boxes?.item === 'assumed' ? dex.items.all().filter(item =>
@@ -668,7 +681,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
       const statsFirst = (order === 'stats' || order === 'trade') && Number.isFinite(best.score[2]);
       if (statsFirst && await tryStats(true)) break experiments;
       if (!usageFirst && await tryOrder(best)) break experiments;
-      if ((!diff.turn || order === 'usage' || order === 'stats') && await tryAnnouncement(best)) break experiments;
+      if (await tryAnnouncement(best)) break experiments;
       if (!usageFirst && best.score[2] >= -2 && best.score[2] < 0) {
         const [, kind, who] = diff.expected.split('|');
         const slot = relevant.find(x => x.side === who.slice(0, 2) && x.name === who.slice(5));

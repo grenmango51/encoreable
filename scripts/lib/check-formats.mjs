@@ -306,6 +306,20 @@ const adjusted = moveEV(effort.knowledge, values, trained.picks[0][0], 'hp', eff
 assert(acceptsEVs(effort.knowledge, adjusted.spread));
 console.log('PASS: Showdown HP and Speed projections, serialized EV/IV pairs and linked EV sliders.');
 
+const lowIV = { ...runner, item: 'Air Balloon', ivs: { hp: 5 }, evs: { spe: 252, spa: 252 } };
+const otherLead = { ...rival, moves: ['Dragon Dance'] };
+const opening = new Battle({ formatid: sv, seed: '1,2,3,4', p1: { name: 'A', team: Teams.pack([lowIV]) },
+  p2: { name: 'B', team: Teams.pack([otherLead]) } });
+opening.makeChoices('team 1', 'team 1');
+opening.makeChoices('move 1', 'move 1');
+const privateLines = extractChannelMessages(opening.log.join('\n'), [1])[1];
+opening.destroy();
+const missing = setsFromLog(privateLines, 'p1', sv, { standIn: true, channel: 1 }).sets;
+const seeded = await searchReplay({ formatid: sv, observed: privateLines, playerNames: ['A', 'B'], channel: 1,
+  sets: [missing, [otherLead]], known: [false, true], threads: 1, maxTrials: 1, battleDate: '2026-12-19' });
+assert(seeded.built.report.complete, JSON.stringify(seeded.built.report.diffs));
+console.log('PASS: an exact private maximum below the default IV range starts with a matching legal team.');
+
 // On this small domain, choosing a second investment under a different
 // nature would fit the budget but cannot describe one Pokémon. Two
 // natures agree on a whole row and must not double-count the vectors.
