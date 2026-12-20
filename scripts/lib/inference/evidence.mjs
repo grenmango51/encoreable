@@ -4251,6 +4251,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Inside the simulator's own damage calculation of a dry row, not the
   // snapshot `guarded` takes around it, which reads every field of everyone.
   let calculating = 0;
+  let trainingRoll = null;
+  let inRandomizer = false;
   // A run of class rows, while its rows are computed: the snapshot the first
   // took (`guarded`).
   let rowRun = null;
@@ -4749,7 +4751,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * inside the calculation - Fickle Beam doubling its power - lands as it did.
    */
   function withRoll(roll, fn, draws = null) {
-    const undo = override(battle, 'random', (m, n) => (m === 16 && n === undefined ? roll : (n === undefined ? 0 : m)));
+    const random = (m, n) => m === ROLLS && n === undefined ? roll : (n === undefined ? 0 : m);
+    const undo = override(battle, 'random', trainingRoll ? (m, n) => {
+      trainingRoll(inRandomizer && m === ROLLS && n === undefined);
+      return random(m, n);
+    } : random);
     const prevDry = st.dry;
     st.dry = { roll, draws: draws ? draws.map(d => ({ ...d, used: false })) : null };
     try { return fn(); } finally { st.dry = prevDry; undo(); }
@@ -10539,7 +10545,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
     const random = battle.prng.random;
     undo.push(override(battle.prng, 'random', function (from, to) {
-      if (calculating && (ownHP || !(from === ROLLS && to === undefined))) uncertain();
+      if (calculating) uncertain();
       return random.call(this, from, to);
     }));
     for (const rec of recs) {
@@ -10560,8 +10566,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Any further dependency leaves the entire question unanswered.
   function trainingRows(hit) {
     const { source, target, move, clone, draws, real } = hit;
-    const faces = draws.filter(d => d.from === ROLLS && d.to === -1);
-    if (faces.length !== 1 || faces[0].i !== hit.rollAt || liveSlots().length || hit.blockedBySub || source === target ||
+    // A critical-hit draw can have the same size as a damage roll.
+    // The simulator told us which draw came from randomizer. The
+    // observed critical result is fixed on the dry move below.
+    const face = draws.find(d => d.i === hit.rollAt && d.from === ROLLS && d.to === -1);
+    if (!face || target.hp <= real || liveSlots().length || hit.blockedBySub || source === target ||
         move.isZ || move.isMax || move.multihit || move.noFaint || move.spreadHit ||
         move.basePowerCallback || move.damageCallback || move.damage || move.ohko ||
         move.onModifyMove || move.onModifyType || move.onBasePower || move.onDamage ||
@@ -10571,24 +10580,72 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const readers = new Map();
     let fixed = false;
     const uncertain = () => { dependent = true; };
+    // Two rows with equal inputs to modifyDamage can share its roll
+    // table as long as the changed stats enter only at calculateStat.
+    // A read anywhere else (including an event nested inside it) stops
+    // the sharing before using that row. No table outlives this hit.
+    const cache = new Map();
+    const stage = { itemsDiffer: true };
+    const depth = battle.eventDepth;
+    let share = true, calculatingStat = null, reused = false;
+    const post = {
+      get(base) {
+        const row = cache.get(base);
+        if (row) reused = true;
+        return row;
+      },
+      set(base, row) { if (share) cache.set(base, row); },
+    };
+    const previous = rowRun;
+    rowRun = { restore: null };
     try {
+      for (const p of [source, target]) {
+        const calc = p.calculateStat;
+        undo.push(override(p, 'calculateStat', function (...args) {
+          const prior = calculatingStat;
+          calculatingStat = p;
+          try { return calc.apply(this, args); } finally { calculatingStat = prior; }
+        }));
+      }
       watchTraining(undo, uncertain, (rec, stat) => {
+        if (share && (stage.inModify || calculatingStat !== rec.pokemon || battle.eventDepth !== depth)) {
+          share = false;
+          cache.clear();
+        }
         if (!fixed && !readers.has(rec)) readers.set(rec, stat);
         if (readers.get(rec) !== stat) uncertain();
       });
       clone.willCrit = hit.crit;
       hit.hitData = carriedHitData(move, target);
-      const check = dryRow(hit, [], new Map());
-      if (dependent || !readers.size || check[faces[0].value] !== real) return;
+      const rowAt = patches => {
+        let n = 0;
+        reused = false;
+        trainingRoll = roll => { if (!roll) uncertain(); else n++; };
+        try {
+          const row = dryRow(hit, patches, post, stage);
+          if (dependent || n !== (reused ? 0 : ROLLS)) return null;
+          if (reused && VERIFY_ROWS) {
+            const ref = dryRow(hit, patches, new Map());
+            if (dependent || n !== ROLLS || row.some((value, i) => value !== ref[i])) {
+              throw new Error('VERIFY_ROWS changed a stored stat damage row');
+            }
+          }
+          return row;
+        } finally { trainingRoll = null; }
+      };
+      const check = rowAt([]);
+      if (!readers.size || check?.[face.value] !== real) return;
       fixed = true;
       const inputs = Array.from(readers, ([rec, stat]) => ({ rec, stat }));
       if (inputs.some(({ rec }) => rec.pokemon !== source && rec.pokemon !== target)) return;
       return training.damage(hit, inputs, values => {
         const patches = inputs.map(({ rec, stat }, i) => ({ pokemon: rec.pokemon, stats: { [stat]: values[i] } }));
-        const row = dryRow(hit, patches, new Map());
-        return dependent ? null : row;
+        return rowAt(patches);
       });
-    } finally { for (const restore of undo.reverse()) restore(); }
+    } finally {
+      rowRun = previous;
+      for (const restore of undo.reverse()) restore();
+    }
   }
 
   // The ordinal of the draw a real hit's damage roll took, so the roll an
@@ -10599,7 +10656,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const origRandomizer = battle.randomizer;
   battle.randomizer = function (base) {
     if (rollDraws && !st.dry) rollDraws.push(st.draws);
-    return origRandomizer.call(this, base);
+    if (!trainingRoll) return origRandomizer.call(this, base);
+    inRandomizer = true;
+    try { return origRandomizer.call(this, base); } finally { inRandomizer = false; }
   };
 
   const origGetDamage = actions.getDamage;

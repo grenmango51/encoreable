@@ -1133,6 +1133,31 @@ console.log('PASS: National Dex damaging and status Z-Moves, ambiguous base move
 const adv = 'gen3ou';
 assert(replayFormat(adv));
 assert(!TeamValidator.get(adv).ruleTable.has('teampreview'));
+// On this hit Showdown throws two dice with sixteen faces. Only the
+// one thrown by randomizer is the damage roll. A revealed item permits
+// an investment reading. The same move with an unshown item does not.
+for (const item of ['Leftovers', 'Magnet']) {
+  const teams = [
+    { species: 'Zapdos', ability: 'Pressure', item, nature: 'Modest', evs: { hp: 4, spa: 252, spe: 252 },
+      moves: ['Thunderbolt'] },
+    { species: 'Blissey', ability: 'Natural Cure', gender: 'F', item: 'Leftovers', nature: 'Bold',
+      evs: { hp: 252, def: 252, spd: 4 }, moves: ['Seismic Toss'] },
+  ].map((set, i) => checkedTeam(adv, [set], sides[i]));
+  const battle = new Battle({ formatid: adv, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [2])[2];
+  battle.destroy();
+  const sets = [setsFromLog(observed, 'p1', adv, { standIn: true, channel: 2 }).sets, teams[1]];
+  const inf = await inferSpreads({ formatid: adv, observed, playerNames: ['A', 'B'], channel: 2,
+    sets, known: [false, true], threads: 1, battleDate: '2026-12-19' });
+  const real = teams[0][0], zapdos = inf.pokemon.find(p => p.id === 'p1:0');
+  assert(inf.complete && zapdos.contains(real.evs, real.nature, real.ivs));
+  assert.equal(inf.events.some(e => e.damage), item === 'Leftovers');
+  assert.equal(zapdos.stats.spa.min > 0, item === 'Leftovers');
+  assert.equal(inf.equipment.get('p1:0').items.length === 1, item === 'Leftovers');
+}
+console.log('PASS: Gen 3 damage and critical draws with the same range.');
 // A sparse one-stat trial used to pass the validator and fail as soon
 // as Teams.unpack supplied the other five IVs.
 const trialMove = { species: 'Machamp', ability: 'Guts', moves: ['Hidden Power Fighting'], evs: { hp: 252 } };

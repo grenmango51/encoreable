@@ -411,7 +411,11 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   checking the packed witness, an omitted EV field means six zeroes.
   The EV reader uses the shared simulator damage rows for direct nonlethal hits that
   read at most one unresolved stored stat per participant. Pair the rolls for every
-  combination with all HP losses the two displays allow. A changed form,
+  combination with all HP losses the two displays allow. The draw made by
+  Showdown's randomizer distinguishes damage from other dice of the same size.
+  Rows with the same input to modifyDamage can reuse its answer when only
+  calculateStat read the changed stats. `ENCOREABLE_VERIFY_ROWS` compares
+  each reused table with a fresh one. A changed form,
   unresolved active equipment, another stat, an unknown HP
   dependency or an incomplete calculation leaves the hit out.
   The CLI and Replay evidence also report bounds on the initial stats these
