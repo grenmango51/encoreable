@@ -4077,7 +4077,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
               rec.score[0] === score[0] && diff?.expected?.startsWith('|cant|') &&
               rec.diffs[0]?.actual !== diff.actual &&
               rec.diffs[0]?.actual?.split('|')[2] === diff.expected.split('|')[2]) {
-            choiceHint = { score: rec.score, subs: { ...subs, [draw.i]: v },
+            choiceHint = { score: rec.score, actual: rec.diffs[0].actual, subs: { ...subs, [draw.i]: v },
               subTurn: { ...subTurn, [draw.i]: t }, trace: drawsOf(rec.trace, t) };
           }
           // A spread hit can write two unwanted lines before either
@@ -4478,6 +4478,9 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     score = scoreOf(run, t);
   }
 
+  if (common.state0.openSheet && run.diffs[0]?.expected?.startsWith('|cant|') && clean.score[0] === score[0]) {
+    clean.actual = run.diffs[0].actual;
+  }
   count('turns searched');
   count(score[0] === Infinity ? 'probes on turns the search solved' : 'probes on turns it left unsolved', probes);
   if (score[0] !== Infinity) count('turns left unsolved');
@@ -5479,7 +5482,15 @@ async function reconstructOnce({
         if (score[1] === -1) continue;
         const rKey = `${v}|${JSON.stringify(heldSubs)}`;
         if (rewalkTried.has(rKey)) continue;
-        const advances = score[0] > partial.at[1] || (!searchedVariants.has(v) && outranks(score, partial.at.slice(1)));
+        // A different invisible move can expose a die at exactly the
+        // same line, for the same actor. The number of matching fields
+        // need not change. Let the usual die search try that move once.
+        const diff = probe.diffs[0];
+        const refused = openSheet && hasHidden && base.actual && diff?.expected?.startsWith('|cant|') &&
+          diff.actual !== base.actual && diff.actual?.split('|')[2] === diff.expected.split('|')[2] &&
+          ties(score, partial.at.slice(1));
+        const advances = score[0] > partial.at[1] || (!searchedVariants.has(v) &&
+          (outranks(score, partial.at.slice(1)) || refused));
         if (advances && (!better || outranks(score, better.score))) {
           better = { v, score, subs: heldSubs, subTurn: heldSubTurn, rKey };
         }
