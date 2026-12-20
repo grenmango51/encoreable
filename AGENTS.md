@@ -182,8 +182,12 @@ earlier hit together, including a different ability on the other participant.
 A Speed edit can also require a second change to preserve a previous
 order. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment
-or an earlier order. On simultaneous switches it also tries changes to the
-Pokémon occupying those positions when Showdown asked for the choices. When a later replacement identifies a disguised
+or an earlier order. If the simulator did not offer the observed move,
+the search also tries another item and a shorter legal move list with
+the optional guesses removed. For a field effect the search can revisit
+the item Showdown checked earlier and refit the holder's hit under that item.
+On simultaneous switches it also tries changes to the Pokémon occupying
+those positions when Showdown asked for the choices. When a later replacement identifies a disguised
 actor, the trial edits follow that identity back to the earlier lines.
 At a hit it can try an item with a different investment in a stat
 Showdown read. It can fit a new Speed investment to the earlier hits

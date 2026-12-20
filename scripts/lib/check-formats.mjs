@@ -479,6 +479,39 @@ assert(snapshot(live).draws > 0);
 stream.destroy();
 console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut and controlled continuation.');
 
+// Fillers can make an observed choice unavailable. This player's team is
+// known, the other side has to be read from its public actions alone.
+{
+  const formatid = 'gen9championsou';
+  const bench = [
+    ['Whimsicott', 'Prankster', 'Tailwind'], ['Garchomp', 'Rough Skin', 'Earthquake'],
+    ['Raichu', 'Static', 'Thunderbolt'], ['Pelipper', 'Drizzle', 'Hurricane'], ['Corviknight', 'Pressure', 'Brave Bird'],
+  ].map(([species, ability, move]) => ({ species, ability, moves: [move], nature: 'Serious', evs: { hp: 32, spe: 32, def: 2 } }));
+  const teams = [
+    { species: 'Kangaskhan', nature: 'Adamant', ability: 'Scrappy', evs: { atk: 32, hp: 32, spd: 2 },
+      item: 'Silk Scarf', moves: ['Fake Out', 'Last Resort'] },
+    { species: 'Metagross', nature: 'Jolly', ability: 'Clear Body', evs: { atk: 32, hp: 32, spd: 2 }, moves: ['Brick Break'] },
+  ].map((lead, s) => Teams.pack(checkedTeam(formatid, [lead, ...bench], sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  game.makeChoices('team 123456', 'team 123456');
+  game.makeChoices('move 1', 'move 1');
+  game.makeChoices('move 2', 'move 1');
+  const observed = extractChannelMessages(game.log.join('\n'), [2])[2];
+  game.destroy();
+  const hidden = setsFromLog(observed, 'p1', formatid, { standIn: true, channel: 2 }).sets;
+  assert.equal(hidden[0].moves.length, 4);
+  const { built } = await searchReplay({
+    formatid, observed, channel: 2, sets: [hidden, Teams.unpack(teams[1])], known: [false, true],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[2]).match);
+  assert.equal(Teams.unpack(fresh.players[0].team)[0].moves.length, 2);
+  assert.equal(hidden[0].moves.length, 4);
+}
+console.log('PASS: a shorter legal move list restores a refused choice and keeps the original guesses intact.');
+
 // Turn six needs a change to the faster Pokémon's equipment. The
 // public name on its move belongs to a teammate until the disguise ends.
 {

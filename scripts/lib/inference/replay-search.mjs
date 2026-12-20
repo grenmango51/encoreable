@@ -128,6 +128,15 @@ function withBoxes(set, patch) {
   return next;
 }
 
+// A legal set need not fill every slot. The optional guesses can
+// themselves make a later command unavailable in the simulator.
+function withoutFillers(set) {
+  const fillers = set.boxes?.standIns;
+  if (!fillers?.length) return;
+  const moves = set.moves.filter(m => !fillers.includes(m));
+  if (moves.length && moves.length < set.moves.length) return moves;
+}
+
 function* alternateBases(set) {
   const { zOptions, standIns } = set.boxes || {};
   if (!zOptions?.length || !standIns?.length) return;
@@ -538,6 +547,7 @@ async function statHints(trial, slots, channel, d, earlierHits) {
   const questions = new Map();
   const speedReads = new Map();
   const active = new Map();
+  let unavailable;
   let readingSpeed = false;
   let readingHit = false;
   const damageReads = new Map(), statReads = new Map();
@@ -573,6 +583,17 @@ async function statHints(trial, slots, channel, d, earlierHits) {
           if (!mon) continue;
           const slot = slots.find(x => x.side === team.id && mon.set === team.team[x.i]);
           if (slot) active.set(mon.getSlot(), slot);
+        }
+      }
+      // A refused action can look like an order error if the simulator
+      // offered just one different move. Read the actual request.
+      if (b.turn === d.turn && want[1] === 'move' && /^p[12][a-d]: /.test(want[2]) && want[3] && !unavailable) {
+        const side = b.getSide(want[2].slice(0, 2));
+        const i = side.active.findIndex(mon => mon?.getSlot() === want[2].slice(0, 3));
+        const offered = side.activeRequest?.active?.[i]?.moves;
+        const move = b.dex.moves.get(want[3]).id;
+        if (offered && !offered.some(m => !m.disabled && m.id === move)) {
+          unavailable = slots.find(x => x.side === side.id && side.active[i].set === side.team[x.i]);
         }
       }
       if (hooked) continue;
@@ -632,7 +653,7 @@ async function statHints(trial, slots, channel, d, earlierHits) {
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    return { hints, equipment, questions, speedReads, active, damageReads, statReads };
+    return { hints, equipment, questions, speedReads, active, damageReads, statReads, unavailable };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -1055,6 +1076,34 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       }
       const actors = lines.map(p => switching ? active.get(p[2].slice(0, 3)) :
         slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5)));
+      // A forced choice can change which action appears first. Replace
+      // the assumed item and try the moves the log actually showed,
+      // without optional fillers. Recheck both actors' earlier order.
+      if (base === best && order === 'repair' && actions && actors[0]?.items.length && !done()) {
+        reads ??= await inspectStats(base);
+        const slot = actors[0];
+        if (slot === reads.unavailable) {
+          const set = base.sets[slot.s][slot.i];
+          const shorter = withoutFillers(set);
+          const budget = trials() + 72;
+          for (const item of slot.items) {
+            if (item === set.item) continue;
+            for (const moves of shorter ? [shorter, set.moves] : [set.moves]) {
+              if (done() || trials() >= budget) break;
+              const patch = { moves, item };
+              if (await tryChange(slot, patch)) return true;
+              for (const actor of actors) {
+                if (!actor || actor.pinned) continue;
+                const current = base.sets[actor.s][actor.i];
+                for (const value of [0, training.cap]) {
+                  const evs = invest(current.evs, 'spe', value, training.budget);
+                  if (await tryChange(slot, patch, base, { slot: actor, patch: { evs } })) return true;
+                }
+              }
+            }
+          }
+        }
+      }
       if ((base === best || refused) && order === 'repair' && !done() && actions) {
         const tied = await tiedInvestments(base, actors, d.turn, training);
         for (const { changes: [edit, other] } of tied.slice(0, 12)) {
@@ -1235,7 +1284,41 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       }
       return false;
     };
+    const namesActor = /p[12][a-d]: /.test([diff.expected, diff.actual].join(' '));
     experiments: {
+      // A field effect can outlast the source's stay. Revisit the item
+      // Showdown asked about then. If the change disturbs an earlier
+      // hit, also vary the source's investment read at that hit.
+      if (order === 'repair' && want[1]?.startsWith('-') && !namesActor) {
+        reads ??= await inspectStats(best);
+        const limit = trials() + 80;
+        const stop = () => done() || trials() >= limit;
+        for (const slot of slots) {
+          if (!slot.items.length || stop()) continue;
+          const original = best.sets[slot.s][slot.i];
+          for (const id of reads.questions.get(`${slot.side}:${slot.i}`) || []) {
+            if (stop()) break;
+            const item = id === toID(original.item) ? '' : validator.dex.items.get(id).name;
+            const changed = await test(replace(best.sets, slot, { item }), best);
+            if (!changed) continue;
+            if (better(changed.score, next.score)) { next = changed; break experiments; }
+            if (slot.pinned || !Number.isFinite(changed.score[2])) continue;
+            const { hints } = await inspectStats(changed);
+            const hit = hints.find(h => h.slot === slot && h.stat !== 'hp');
+            if (!hit) continue;
+            const fixed = options.sets[slot.s][slot.i].nature;
+            for (const patch of neighbours(original, hit.stat, validator.dex, fixed, training)) {
+              if (stop()) break;
+              if (await tryChange(slot, { item, ...patch })) break experiments;
+            }
+            if (training.evs) continue;
+            for (let value = 0; value <= training.cap && !stop(); value++) {
+              const evs = invest(original.evs, hit.stat, value, training.budget);
+              if (await tryChange(slot, { item, evs })) break experiments;
+            }
+          }
+        }
+      }
       if (order === 'fit' && Number.isFinite(best.score[2]) && !fitted.has(position)) {
         fitted.add(position);
         const first = [relevant[0], ...relatedHealth(diff, turns, slots)].filter(Boolean);
@@ -1378,7 +1461,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       // the new item is still in place. None of this is an exclusion.
       for (const id of diff.refused || []) {
         const refused = relevant.find(slot => `${slot.side}:${slot.i}` === id);
-        if (!refused?.items.length || !best.sets[refused.s][refused.i].item) continue;
+        if (!refused) continue;
+        const current = best.sets[refused.s][refused.i];
+        const moves = withoutFillers(current);
+        if (moves && await tryChange(refused, { moves })) break experiments;
+        if (!refused.items.length || !current.item) continue;
         // The empty slot may already have failed before we reached the
         // refusal. We need that trial's earlier mismatch and its reads,
         // even if the same team has been tested with other pins.
@@ -1503,7 +1590,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
       }
-      if (!/p[12][a-d]: /.test([diff.expected, diff.actual].join(' '))) {
+      if (!namesActor) {
         for (const slot of slots) {
           if (!slot.items.length) continue;
           for (const id of questions.get(`${slot.side}:${slot.i}`) || []) {
