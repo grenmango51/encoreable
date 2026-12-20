@@ -189,6 +189,8 @@ samples each extra format from four search windows per UTC day before the end
 date. `scripts/lib/replay-corpus.mjs` caches search pages, fixes the order by date
 and replay ID and saves small gzip batches, including withdrawn games as unavailable.
 Repeat with the same dates to resume. A busy ladder's search windows are a sample.
+For sparse ladders, `--fill-gaps <ids>` also walks the search cursor, appending
+the new IDs once and recording timestamp boundaries without a secondary cursor.
 `npm run crawl -- --regressions --out <dir> [--from <saved-dir>]` restores and
 verifies the separate original 172 against `scripts/fixtures/replay-regressions.json`.
 Its completion flags record the first grade, never permission to pass a partial.

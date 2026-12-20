@@ -8,6 +8,7 @@
  *   npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>
  *       freeze a replay panel for each additional ladder, before a UTC date.
  *       Repeat the same command to resume, raise the sample to extend it.
+ *       --fill-gaps <ids> also walks the cursor for these comma-separated ladders.
  *   npm run crawl -- --usage 2026-09              rewrite scripts/fixtures/usage-spreads.json from that month's stats
  *   npm run crawl -- --usage-formats 2026-11 --formats gen9championsbssregmc  refresh replay search guesses
  *   npm run crawl -- --usage-equipment 2026-10,2026-11  update the closed-sheet equipment snapshots
@@ -399,6 +400,7 @@ if (flag('sample') || process.argv.includes('--regressions')) {
   else await collectPanel({
     out, formats: flag('formats')?.split(',') || Object.keys(REPLAY_FORMATS), days: Number(flag('days', 35)),
     until: flag('until'), windows: Number(flag('windows', 4)), limit: Number(flag('sample')),
+    fill: flag('fill-gaps')?.split(','),
     search: (format, before) => request(`${SEARCH}?format=${format}&before=${before}`),
     download: id => request(`${REPLAY}/${id}.json`),
   });

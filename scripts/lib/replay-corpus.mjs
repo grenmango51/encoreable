@@ -51,6 +51,18 @@ function ordered(candidates) {
     .map(({ order, rank, ...row }) => row);
 }
 
+async function pageAt(dir, format, before, search) {
+  const file = path.join(dir, 'search', String(before) + '.json');
+  if (fs.existsSync(file)) return read(file);
+  const results = await search(format, before);
+  if (!Array.isArray(results)) throw new Error(`${format}: search failed at ${before}`);
+  const page = results.map(({ id, uploadtime, rating, password, private: secret }) =>
+    password || secret ? { private: true, uploadtime } : { id, uploadtime, rating: rating ?? null });
+  if (page.length && page.every(r => r.uploadtime > before)) throw new Error(`${format}: search did not honor before=${before}`);
+  saveOnce(file, JSON.stringify(page));
+  return page;
+}
+
 async function index(dir, format, until, days, windows, search) {
   const file = path.join(dir, 'index.json');
   if (fs.existsSync(file)) return read(file);
@@ -64,18 +76,8 @@ async function index(dir, format, until, days, windows, search) {
   for (let i = 0; i < days * windows; i++) {
     const before = end - Math.floor(i * seconds / windows);
     if (before > oldest) continue;
-    const pageFile = path.join(dir, 'search', String(before) + '.json');
-    let page;
-    if (fs.existsSync(pageFile)) page = read(pageFile);
-    else {
-      const results = await search(format, before);
-      if (!Array.isArray(results)) throw new Error(`${format}: search failed at ${before}`);
-      page = results.map(({ id, uploadtime, rating, password, private: secret }) =>
-        password || secret ? { private: true, uploadtime } : { id, uploadtime, rating: rating ?? null });
-      saveOnce(pageFile, JSON.stringify(page));
-    }
+    const page = await pageAt(dir, format, before, search);
     requests++;
-    if (page.length && page.every(r => r.uploadtime > before)) throw new Error(`${format}: search did not honor before=${before}`);
     for (const row of page) {
       if (!Number.isInteger(row.uploadtime)) { unknown++; continue; }
       oldest = Math.min(row.uploadtime, oldest);
@@ -92,15 +94,57 @@ async function index(dir, format, until, days, windows, search) {
   return data;
 }
 
+// On sparse ladders walk the search cursor as well. A window may omit
+// games even if it overlaps the previous day. Freeze only the new ids,
+// after the original index, so extending a sample never changes an offset.
+async function supplement(dir, base, search, requested) {
+  const file = path.join(dir, 'supplement.json');
+  if (fs.existsSync(file)) return read(file);
+  if (!requested) return null;
+  const { format, until, days } = base;
+  const end = stamp(until), start = end - days * seconds;
+  const ids = new Set(base.entries.map(row => row.id));
+  const added = [];
+  let requests = 0, privateRows = 0, unknown = 0;
+  const boundaries = [];
+  for (let before = end; before > start;) {
+    const page = await pageAt(dir, format, before, search);
+    requests++;
+    if (!page.length) break;
+    let oldest = Infinity;
+    for (const row of page) {
+      if (!Number.isInteger(row.uploadtime)) { unknown++; continue; }
+      oldest = Math.min(row.uploadtime, oldest);
+      if (row.uploadtime < start || row.uploadtime >= end) continue;
+      if (row.private) { privateRows++; continue; }
+      if (replayFormatId(row.id) !== format) { unknown++; continue; }
+      if (ids.has(row.id)) continue;
+      ids.add(row.id);
+      added.push(row);
+    }
+    if (!Number.isFinite(oldest)) throw new Error(`${format}: no upload times at ${before}`);
+    // Overlap one second to collect ties. If the entire page is at
+    // that boundary the API has no secondary cursor. Record it.
+    if (oldest + 1 < before) before = oldest + 1;
+    else {
+      boundaries.push({ before, oldest, rows: page.length });
+      before = Math.min(before - 1, oldest);
+    }
+  }
+  const data = { format, until, days, requests, privateRows, unknown, boundaries, entries: ordered(added) };
+  saveOnce(file, JSON.stringify(data));
+  return data;
+}
+
 const batchName = offset => String(offset).padStart(8, '0') + '.jsonl.gz';
 
 /** A panel is the ordered public search ids, including those later
  * withdrawn. Keep unavailable downloads in the denominator. One collector
  * serves all formats in turn, with the caller pacing every network request. */
-export async function collectPanel({ out, formats, days, until, windows = 4, limit, search, download, log = console.log }) {
+export async function collectPanel({ out, formats, days, until, windows = 4, limit, fill = [], search, download, log = console.log }) {
   if (![days, windows, limit].every(n => Number.isSafeInteger(n) && n > 0) || windows > 24 ||
     !Number.isInteger(stamp(until)) || day(stamp(until)) !== until || stamp(until) > Date.now() / 1000 ||
-    !formats.length || !formats.every(replayFormat) || new Set(formats).size !== formats.length) {
+    !formats.length || !formats.every(replayFormat) || !fill.every(f => formats.includes(f)) || new Set(formats).size !== formats.length) {
     throw new Error('expected distinct replay formats, a positive sample, days, 1–24 windows and an exclusive UTC end date');
   }
   const panels = formats.map(format => ({
@@ -114,6 +158,11 @@ export async function collectPanel({ out, formats, days, until, windows = 4, lim
       if (!p.index) {
         p.index = await index(dir, format, until, days, windows, search);
         log(`${format}: ${p.index.entries.length} distinct public ids in ${p.index.requests} search pages`);
+        const more = await supplement(dir, p.index, search, fill.includes(format));
+        if (more) {
+          p.index.entries = p.index.entries.concat(more.entries);
+          log(`${format}: ${more.entries.length} additional ids in ${more.requests} cursor pages, ${more.boundaries.length} tied boundaries`);
+        }
       }
       const entries = p.index.entries;
       const end = Math.min(entries.length, limit);

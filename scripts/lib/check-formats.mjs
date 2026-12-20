@@ -61,7 +61,41 @@ const sides = ['p1', 'p2'];
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'index.json'))).privateRows, 2);
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 }
-console.log('PASS: replay sample resumption, withheld links, unavailable entries and day balance.');
+{
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-cursor-'));
+  try {
+    const format = 'gen9championsbssregmd', until = '2026-12-01';
+    const end = Date.parse(until + 'T00:00:00Z') / 1000;
+    const pool = [1, 4, 5, 5, 7, 11, 12, 12, 12, 13, 86401].map((age, i) =>
+      ({ id: format + '-' + (i + 1), uploadtime: end - age, private: i === 4 }));
+    const ids = [], requests = [];
+    const sample = fill => collectPanel({
+      out, limit: 32, formats: [format], days: 1, windows: 1, until, fill,
+      search: async (_, before) => {
+        requests.push(before);
+        return pool.filter(row => row.uploadtime < before).slice(0, 3);
+      },
+      download: async id => { ids.push(id); return { id, log: '|start' }; },
+      log() {},
+    });
+    await sample();
+    const first = ids.slice();
+    assert.equal(first.length, 3);
+    await sample([format]);
+    assert.deepEqual(ids.slice(0, 3), first);
+    assert.deepEqual(ids.slice().sort(), pool.slice(0, -1).filter(r => !r.private).map(r => r.id).sort());
+    assert.equal(requests.length, new Set(requests).size);
+    const dir = path.join(out, 'panel-2026-12-01-1d-1w', format);
+    const extra = JSON.parse(fs.readFileSync(path.join(dir, 'supplement.json')));
+    assert(extra.boundaries.some(b => b.oldest === end - 12));
+    const total = requests.length;
+    await sample([format]);
+    await sample();
+    assert.equal(requests.length, total);
+    assert.equal(ids.length, 9);
+  } finally { fs.rmSync(out, { recursive: true, force: true }); }
+}
+console.log('PASS: replay sample resumption, tied cursors, withheld links, unavailable entries and day balance.');
 
 {
   const log = '|poke|p1|Talonflame, F|\n|poke|p2|Garchomp, M|\n|turn|1\n|win|A';
