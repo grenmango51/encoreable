@@ -9,7 +9,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { auditOutcomes } from './replay-metrics.mjs';
 import { decode, readAudit, unitRows } from './replay-batches.mjs';
-import { collectHistory, collectPanel, corpusRows, gzipRows, historyBlocks, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
+import { collectHistory, collectPanel, corpusRows, gzipRows, hash, historyBlocks, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
 import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
@@ -208,6 +208,22 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     }) + '\n{"unit":');
     const active = pending('--runs', out);
     assert.equal(active.commands.length, 0);
+    const audit = pending('--runs', out, '--audit', '2');
+    assert.equal(audit.commands.length, commands.length);
+    const alternative = decode(audit.commands[0].split(' ').at(-1));
+    assert.equal(alternative.audit, 2);
+    const sample = path.join(out, 'audit');
+    fs.mkdirSync(sample);
+    fs.writeFileSync(path.join(sample, 'spec.json'), JSON.stringify({
+      cases: [{ command: audit.commands[0], unit: 1 }], commit: 'abc1234',
+    }));
+    fs.writeFileSync(path.join(sample, 'records.jsonl'), JSON.stringify({
+      unit: 1, records: [{ ...alternative, complete: true, result: 'REMOVED', stats: { seen: 1 },
+        witnessAlternatives: { bad: [{ slot: 'p1:0' }] } }],
+    }) + '\n');
+    const tested = pending('--runs', sample, '--audit', '2').summary.channels[0];
+    assert.deepEqual([tested.full, tested.failed, tested.removed], [0, 1, 1]);
+    assert.deepEqual(pending('--runs', sample).commands, commands);
     assert.equal(active.summary.channels[0].queued, commands.length - 1);
     assert.equal(active.summary.channels[0].partial, 1);
     assert.equal(active.summary.channels[0].full, 0);
@@ -1425,6 +1441,19 @@ console.log('PASS: National Dex damaging and status Z-Moves, ambiguous base move
 const adv = 'gen3ou';
 assert(replayFormat(adv));
 assert(!TeamValidator.get(adv).ruleTable.has('teampreview'));
+// A legal alternative to a public completion is a second witness.
+// Neither side becomes an answer key for the retention grade.
+{
+  const id = 'gen3ou-2731543135';
+  const file = `recordings/showdown/others-closed/${id}.json`;
+  const sha256 = hash(JSON.parse(fs.readFileSync(file, 'utf8')).log);
+  const row = await gradeReplay({ id, file, sha256, kind: 'public', format: adv, channel: 0, audit: 2 });
+  assert.equal(row.result, 'PASS', JSON.stringify(row));
+  assert.equal(auditOutcomes([row]).truth, undefined);
+  assert.equal(row.alternatives, undefined);
+  assert(Object.values(row.witnessAlternatives.byField).some(field => field.same));
+}
+console.log('PASS: public alternatives replay without contributing to known-team retention.');
 // The set is legal by itself. Team validation rejects an optional
 // fourth move. Keep all three choices and back out just that guess.
 {

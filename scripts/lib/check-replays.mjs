@@ -9,7 +9,8 @@
  *   --dir <daily-corpus> --until 2026-12-19 --stage <dir> --views 0,1,2
  * --kind planted or fuzz uses --count independent seeds per format and fold
  * (no --dir needed), up to 12 decisions, or 60 for every fifth seed.
- * --audit 2 also tests two legal changes per hidden field in planted games.
+ * --audit 2 also tests two legal changes per hidden field, starting from
+ * the original commands for known teams or a verified public witness.
  * --coverage --dir <history> --regressions <root> [--runs @paths]
  *   Account for all published ids. --units adds pending commands on stdout.
  *   --runs takes audit directories oldest first, comma-separated or one per
@@ -99,7 +100,7 @@ function units() {
     ![timeout, count].every(n => Number.isSafeInteger(n) && n > 0) || new Set(views).size !== views.length ||
     !views.every(n => n === 0 || knownTruth && [1, 2].includes(n))) throw new Error('invalid replay selection');
   const audit = Number(flags.audit || 0);
-  if (!Number.isSafeInteger(audit) || audit < 0 || (audit && !knownTruth)) throw new Error('invalid alternative audit');
+  if (!Number.isSafeInteger(audit) || audit < 0) throw new Error('invalid alternative audit');
   const only = flags.only && new Set(flags.only.split(','));
   for (const format of formats) {
     if (!synthetic && kind !== 'recorded' && expandedFormat(format) && !flags.regressions) throw new Error('supply the verified --regressions root');
@@ -144,17 +145,24 @@ function report(dir) {
     const n = played.length, seen = total('seen');
     const measured = played.filter(r => Number.isFinite(r.stats?.stored)).reduce((sum, r) => sum + r.stats.seen, 0);
     const mean = (field, d = seen) => d ? +(total(field) / d).toFixed(4) : null;
-    const alternative = played.flatMap(r => Object.values(r.alternatives?.byField || {}));
-    const alt = field => alternative.reduce((sum, r) => sum + r[field], 0);
+    const audited = source => {
+      const inputs = played.filter(r => r[source]);
+      const alternatives = inputs.flatMap(r => Object.values(r[source].byField || {}));
+      const alt = field => alternatives.reduce((sum, r) => sum + r[field], 0);
+      return {
+        eligibleAlternatives: inputs.length, tried: alt('tested'), rejected: alt('rejected'),
+        same: alt('same'), unresolved: alt('unresolved'),
+        falseExclusions: inputs.reduce((n, r) => n + (r[source].bad?.length || 0), 0),
+      };
+    };
     console.log(JSON.stringify({
       commit, key, intake: cases.length, n, complete, pass, ...auditOutcomes(cases),
       result: countBy(cases, 'result'), excluded: countBy(cases.filter(r => r.excluded), 'excluded'),
       outside: played.filter(r => r.outside?.length).length, removedOutside: played.filter(r => r.removedOutside?.length).length,
       previousLosses: cases.filter(r => r.baseline && !['PASS', 'MISSING'].includes(r.result)).length,
       linesMatched: played.filter(r => r.match).length, reducedVgc: played.filter(r => r.reduced).length,
-      naturalEnd: played.filter(r => r.ended).length, eligibleAlternatives: played.filter(r => r.alternatives).length,
-      tried: alt('tested'), rejected: alt('rejected'), same: alt('same'), unresolved: alt('unresolved'),
-      falseExclusions: played.reduce((n, r) => n + (r.alternatives?.bad?.length || 0), 0),
+      naturalEnd: played.filter(r => r.ended).length, ...audited('alternatives'),
+      ...(played.some(r => r.witnessAlternatives) && { witnessAlternatives: audited('witnessAlternatives') }),
       ...(prior && { previous: old.commit, losses: losses.map(r => r.id), gains: gained.map(r => r.id) }),
       eventQuantiles: quantiles(events), turnQuantiles: quantiles(turns), cpuQuantiles: quantiles(cpu),
       ...(measured && { measured, stored: mean('stored', measured), storedOnly: mean('storedOnly', measured) }),
@@ -200,7 +208,7 @@ async function coverage() {
     !folds.every(f => ['dev', 'a', 'b', 'c', 'd'].includes(f)) ||
     [formats, views, folds].some(a => new Set(a).size !== a.length) ||
     !Number.isSafeInteger(timeout) || timeout <= 0 || !Number.isSafeInteger(audit) || audit < 0 ||
-    audit && kind !== 'mimic' || flags.count || flags.only || flags.until || flags.first ||
+    flags.count || flags.only || flags.until || flags.first ||
     (flags.pack === undefined ? flags.stage : !flags.units || !flags.stage || !Number.isSafeInteger(pack) || pack < 1) ||
     flags.commit && !/^[0-9a-f]{7,40}$/.test(flags.commit)) throw new Error('invalid history selection');
   const runs = !flags.runs ? [] : flags.runs.startsWith('@') ?

@@ -324,9 +324,9 @@ function gradeEvidence(inf, inputs, truth, witness) {
 }
 
 // An exclusion is disproved as soon as one legal assignment with the
-// planted commands produces the same channel in a new simulator. Failure
-// to replay these particular commands says nothing about other choices.
-async function alternatives(inf, inputs, truth, played, inputLog, limit, seed) {
+// same commands produces the same channel in a new simulator. A miss
+// with these particular commands says nothing about other choices.
+async function alternatives(inf, inputs, teams, played, inputLog, limit, seed) {
   const { known, sets, observed, channel, formatid, battleDate, usageFormat } = inputs;
   const snapshot = channel && closedUsageFor(formatid, battleDate, usageFormat);
   const validator = TeamValidator.get(formatid);
@@ -338,7 +338,7 @@ async function alternatives(inf, inputs, truth, played, inputLog, limit, seed) {
   for (const p of inf.pokemon.filter(p => p.seen && !p.known)) {
     const s = ids.indexOf(p.side), i = Number(p.id.split(':')[1]);
     const initial = sets[s][i];
-    const real = truth[s][i];
+    const real = teams[s][i];
     const slot = original[s].findIndex(x => x.species === real.species);
     if (known[s] || slot < 0 || initial.boxes?.species === 'assumed') continue;
     const eq = inf.equipment?.get(p.id);
@@ -407,7 +407,7 @@ async function alternatives(inf, inputs, truth, played, inputLog, limit, seed) {
       const player = { ...played.players[s], team: Teams.pack(team) };
       if (player.team === played.players[s].team) continue;
       const check = checkSet({ observed, dex, p, initial, read, real, eq });
-      if (links && !linksAllow(links, new Map(truth.flatMap((side, t) =>
+      if (links && !linksAllow(links, new Map(teams.flatMap((side, t) =>
         side.map((set, j) => [`p${t + 1}:${j}`, fullEvs(s === t && i === j ? real.evs : set.evs)]))))) check.removed.push('link');
       const reasons = [...check.removed, ...check.misread];
       counts.tested++;
@@ -484,9 +484,15 @@ export async function gradeReplay(spec, trace = false) {
     Object.assign(row, gradeEvidence(inf, inputs, truth, witness));
     if (truth && spec.audit && !row.outside.length && !incompatible) {
       row.alternatives = await alternatives(inf, inputs, truth, played, inputLog, spec.audit, spec.id);
+    } else if (spec.audit && !truth && witness) {
+      // The public replay supplies no answer key. A different legal
+      // completion can still disprove an exclusion. Keep this experiment
+      // separate from the independent team and its commands.
+      row.witnessAlternatives = await alternatives(inf, inputs, witness, fresh, inf.built.inputLog, spec.audit, spec.id);
     }
     row.result = incompatible ? 'INCOMPATIBLE' :
-      row.alternatives?.bad.length || row.misread.length || row.removed.length || row.invalid.length ? 'REMOVED' :
+      row.alternatives?.bad.length || row.witnessAlternatives?.bad.length ||
+      row.misread.length || row.removed.length || row.invalid.length ? 'REMOVED' :
       row.broken ? 'BROKEN' : row.complete ? 'PASS' : 'INCOMPLETE';
   } catch (e) {
     row.result = e.conflict ? 'INCOMPATIBLE' : e.noStart ? 'NO_START' : 'CRASH';

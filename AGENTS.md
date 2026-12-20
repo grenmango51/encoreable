@@ -335,8 +335,11 @@ whose fresh commands diverge records the first
 disagreement with the observed channel, even after the last turn opening.
 The VGC reference records oversized internal priority pools and separately
 tests reducing them to a legal team retaining observed and queued moves.
-`--audit <n>` tries n alternative legal sets per field and view on planted
-battles. A fresh match can disprove an exclusion. A miss remains unresolved.
+`--audit <n>` tries up to n legal changes per hidden field and view.
+It uses the original commands on known teams. For a public replay it
+uses the verified completion and reports those tests separately under
+`witnessAlternatives`. A fresh match can disprove an exclusion. A miss
+remains unresolved.
 
 In closed-sheet player views, after a rebuild (an incomplete one up to the lines it shares with
 the replay), each unshown item and ability that bears on the replay is played in the rebuild in
