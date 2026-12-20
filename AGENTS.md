@@ -171,6 +171,11 @@ the whole support keeps and the key's room fits, they become a keyed pair tie: a
 held under `KEYED` in a ties object, so code that copies ties by name drops it and keeps more.
 Scans only those ties need spend work of their own, and stop the ties, not the search.
 
+The additional formats retry legal teams in several orders, retaining the longest
+reproduced prefix. When an HP figure still differs, the search can pay for an
+investment from different stats. A failed trial with identical packed teams and
+input pins can guide another edit. Only a fresh simulation can supply a witness.
+
 In closed-sheet player views, after a rebuild (an incomplete one up to the lines it shares with
 the replay), each unshown item and ability that bears on the replay is played in the rebuild in
 place of the guess. One that makes a visible line differ is ruled out, unless a die, a stat, an

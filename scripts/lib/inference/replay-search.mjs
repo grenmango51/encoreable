@@ -400,6 +400,8 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
   return { teams, slots, training };
 }
 
+const searchWork = () => ({ rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0 });
+
 /**
  * An earlier hit can be explained by changing either participant. A
  * locally successful edit may make a later observation impossible to
@@ -407,13 +409,15 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
  * the longest replayed prefix. No trial removes a set from the evidence.
  */
 export async function searchReplay(options) {
-  const start = hypotheses(options);
-  const work = { rebuilds: 0, probes: 0, backtracks: 0, dieBacktracks: 0 };
+  const start = { ...hypotheses(options), valid: new Map(), misses: new Map() };
+  const work = searchWork();
   let best;
   let capped = false;
-  for (const order of ['usage', 'stats', 'local']) {
+  for (const order of ['usage', 'stats', 'local', 'trade']) {
     if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
-    if (best) options.onProgress?.(`Retrying the replay with ${order === 'stats' ? 'stat changes' : 'smaller edits'} first.`);
+    if (order === 'trade' && !Number.isFinite(score(best.built, options.channel)[2])) break;
+    if (best) options.onProgress?.(`Retrying the replay with ${order === 'stats' ? 'stat changes' :
+      order === 'trade' ? 'different investment trades' : 'smaller edits'} first.`);
     const trial = await searchOrder(options, start, order);
     for (const key of Object.keys(work)) work[key] += trial.work[key];
     capped ||= trial.capped;
@@ -423,7 +427,7 @@ export async function searchReplay(options) {
   return { ...best, work, capped };
 }
 
-async function searchOrder(options, { teams, slots, training }, order) {
+async function searchOrder(options, { teams, slots, training, valid, misses }, order) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const usageFirst = order === 'usage';
@@ -431,10 +435,10 @@ async function searchOrder(options, { teams, slots, training }, order) {
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const turns = splitTurns(battleLines(observed));
   const tried = new Set();
-  const work = { rebuilds: 0, probes: 0, backtracks: 0, dieBacktracks: 0 };
+  const work = searchWork();
   const maxTrials = (options.maxTrials ?? Math.min(740, 140 + turns.length * 28)) * budgetScale;
-  const done = () => work.rebuilds >= maxTrials || Date.now() >= deadline;
-  const valid = new Map();
+  const trials = () => work.rebuilds + work.reused;
+  const done = () => trials() >= maxTrials || Date.now() >= deadline;
   const pack = (team, s) => {
     const key = Teams.pack(team);
     if (!valid.has(key)) {
@@ -452,6 +456,18 @@ async function searchOrder(options, { teams, slots, training }, order) {
     const key = packedTeams.join('\n');
     if (!retry && tried.has(key)) return;
     tried.add(key);
+    // Across search orders the same teams can start from different dice
+    // or choices. Only reuse a short, unsuccessful trial with the exact
+    // same input. It can guide a second edit, never become the witness.
+    const remember = base && !retry && options.maxTrials == null;
+    if (remember) {
+      base.pinsKey ??= JSON.stringify(base.built.pins);
+      const old = misses.get(key);
+      if (old && old.pinsKey === base.pinsKey && !better(old.score, base.score)) {
+        work.reused++;
+        return { sets, built: old.built, score: old.score };
+      }
+    }
     const built = await reconstruct({
       formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, threads: 1,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
@@ -466,7 +482,12 @@ async function searchOrder(options, { teams, slots, training }, order) {
     });
     work.rebuilds++;
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
-    return { sets, built, score: score(built, channel) };
+    const rank = score(built, channel);
+    if (remember && !built.report.complete && !better(rank, base.score) && misses.size < 2400) {
+      const { inputLog, pins, report: { diffs } } = built;
+      misses.set(key, { pinsKey: base.pinsKey, built: { inputLog, pins, report: { diffs } }, score: rank });
+    }
+    return { sets, built, score: rank };
   };
   // Move an assumed item off another slot if the validator's clause requires
   // it. Fixed equipment never moves. The whole changed team is revalidated.
@@ -495,7 +516,8 @@ async function searchOrder(options, { teams, slots, training }, order) {
     const position = `${diff.turn}|${diff.index}`;
     const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
     const sameEffect = want[2] && want[2] === got[2] && want[3] && want[3] === got[3] && want[1] !== got[1];
-    if (diff.turn > 1 && ((!usageFirst && Number.isFinite(best.score[2])) || sameEffect) && !redrawn.has(position)) {
+    const redrawHP = order === 'trade' ? best.score[2] >= -2 : !usageFirst && Number.isFinite(best.score[2]);
+    if (diff.turn > 1 && (redrawHP || sameEffect) && !redrawn.has(position)) {
       redrawn.add(position);
       const replayed = await test(best.sets, best, 'redraw');
       if (better(replayed.score, best.score)) { best = replayed; continue; }
@@ -628,17 +650,25 @@ async function searchOrder(options, { teams, slots, training }, order) {
         const fixed = options.sets[slot.s][slot.i].nature;
         const ends = usageFirst || stat === 'hp' ? [] : extremes(slot, current, stat, validator.dex, fixed, training);
         const near = neighbours(current, stat, validator.dex, fixed, training);
-        for (const patch of early ? [...ends, ...near] : [...near, ...ends]) {
+        for (const patch of early && order !== 'trade' ? [...ends, ...near] : [...near, ...ends]) {
+          // Paying for an increase out of the largest investment can
+          // undo a previous hit. Let each other stat pay first in turn.
+          if (order === 'trade' && patch.evs) {
+            for (const first of STAT_IDS.filter(s => s !== stat && current.evs[s])) {
+              const evs = invest(current.evs, stat, patch.evs[stat], training.budget, first);
+              if (await tryChange(slot, { ...patch, evs })) return true;
+            }
+          }
           if (await tryChange(slot, patch)) return true;
         }
       }
       return false;
     };
     experiments: {
-      const statsFirst = order === 'stats' && Number.isFinite(best.score[2]);
+      const statsFirst = (order === 'stats' || order === 'trade') && Number.isFinite(best.score[2]);
       if (statsFirst && await tryStats(true)) break experiments;
       if (!usageFirst && await tryOrder(best)) break experiments;
-      if (await tryAnnouncement(best)) break experiments;
+      if ((!diff.turn || order === 'usage' || order === 'stats') && await tryAnnouncement(best)) break experiments;
       if (!usageFirst && best.score[2] >= -2 && best.score[2] < 0) {
         const [, kind, who] = diff.expected.split('|');
         const slot = relevant.find(x => x.side === who.slice(0, 2) && x.name === who.slice(5));
@@ -683,11 +713,11 @@ async function searchOrder(options, { teams, slots, training }, order) {
             }
           }
         }
-        const first = work.rebuilds;
+        const first = trials();
         for (const { slot, stat } of hints.sort((a, b) => Number(a.stat === 'hp') - Number(b.stat === 'hp'))) {
           const set = free.sets[slot.s][slot.i];
           for (const patch of [...slot.guesses, ...neighbours(set, stat, validator.dex, options.sets[slot.s][slot.i].nature, training)]) {
-            if (work.rebuilds - first >= 56) break;
+            if (trials() - first >= 56) break;
             if (await tryChange(slot, patch, free)) break experiments;
           }
         }
@@ -798,6 +828,6 @@ async function searchOrder(options, { teams, slots, training }, order) {
   const picks = best.sets.map((team, s) => team.map((set, i) => ({
     ...fullEvs(set.evs), ...(!sets[s][i].nature ? { nature: set.nature } : {}),
   })));
-  onProgress(`${work.rebuilds} trial teams: ${best.built.report.complete ? 'rebuilt' : 'stopped at turn ' + best.score[0]}`);
+  onProgress(`${trials()} trial teams: ${best.built.report.complete ? 'rebuilt' : 'stopped at turn ' + best.score[0]}`);
   return { sets, picks, built: best.built, work, capped: done() };
 }
