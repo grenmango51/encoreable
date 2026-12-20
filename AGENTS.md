@@ -204,6 +204,8 @@ earlier tie disappears, later turns can reuse the old rolls at new indices.
 An extra announcement before an HP line can trigger a fresh seed for
 the next investment search. A missing announcement between actions can
 also lead to another face of an earlier draw in the simulator's trace.
+When an HP display is close the search can also revisit rolls on earlier
+hits to the same recipient, including before a switch.
 Only a fresh simulation can supply a witness.
 In Champions a stalled HP search can vary the natures and investments of
 one or two participants against their earlier hits under trial equipment.

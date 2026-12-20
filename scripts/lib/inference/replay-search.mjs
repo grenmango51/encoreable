@@ -6,7 +6,7 @@
  */
 import { createRequire } from 'module';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
-import { HP_FIELD, hpRank, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
+import { HP_FIELD, ROLLS, hpRank, identName, identSide, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { checkedTeam, guessTeam, hpAt, hpGuess, legalSet, replayMovePool, trainingFor } from '../replay-teams.mjs';
@@ -487,6 +487,32 @@ function* priorDraws({ dice, pins }, turn) {
       yield { ...pins, turns: { ...pins.turns, [i]: mark }, subs: { ...pins.subs, [i]: face } };
       if (!--left) return;
     }
+  }
+}
+
+// Two draws may print the same HP but leave different exact totals.
+// Revisit nearby faces of earlier hits on this recipient, including
+// hits before a switch. The raw log and draw shape only order trials:
+// another draw of the same size need not be a damage roll.
+function* earlierHitPins({ dice, pins, rawLog }, turn, who) {
+  if (!dice || !pins || !rawLog || !who) return;
+  let left = 4;
+  const seen = new Set();
+  for (let j = dice.length - 1; j >= 0; j--) {
+    const { i, mark, from, to, chance, value, at } = dice[j];
+    if (chance || mark > turn || mark < 1 || from !== ROLLS || to !== -1) continue;
+    const end = Math.min(rawLog.length, at + 8);
+    let pos = at;
+    while (pos < end && !rawLog[pos].startsWith('|-damage|')) pos++;
+    if (pos >= end || seen.has(pos)) continue;
+    const name = rawLog[pos].split('|')[2];
+    if (identSide(name) !== identSide(who) || identName(name) !== identName(who)) continue;
+    seen.add(pos);
+    for (const face of [value + 1, value - 1]) {
+      if (face < 0 || face >= ROLLS) continue;
+      yield { ...pins, turns: { ...pins.turns, [i]: mark }, subs: { ...pins.subs, [i]: face } };
+    }
+    if (!--left) return;
   }
 }
 
@@ -1111,8 +1137,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       }
     }
     const announcement = command => !!command?.startsWith('-') && !HP_FIELD[command];
-    if (options.maxTrials == null && diff.turn > 1 && announcement(want[1]) !== announcement(got[1])) {
-      for (const pins of priorDraws(best.built, diff.turn)) {
+    const earlierHit = order === 'repair' && best.score[2] >= -2 && best.score[2] < 0;
+    if (options.maxTrials == null && diff.turn > 1 && (earlierHit || announcement(want[1]) !== announcement(got[1]))) {
+      const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn);
+      for (const pins of guesses) {
         if (done()) break;
         const trial = await test(best.sets, { built: { ...best.built, pins } }, 'prior');
         if (trial && better(trial.score, best.score)) {

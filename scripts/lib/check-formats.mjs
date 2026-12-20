@@ -1264,6 +1264,34 @@ console.log('PASS: Gen 3 damage and critical draws with the same range.');
   }
 }
 console.log('PASS: both stored-stat products in a public damage exchange retain the planted sets.');
+// An earlier roll can give the same displayed hit but a different
+// recovery many turns later. Hold the teams fixed to isolate the dice.
+for (const [seed, species, ability, move, turn] of [
+  [44, 'Zapdos', 'Pressure', 'Thunderbolt', 2],
+  [164, 'Aerodactyl', 'Pressure', 'Double-Edge', 8],
+]) {
+  const sets = [
+    { species, ability, item: 'Leftovers', gender: species === 'Zapdos' ? undefined : 'M',
+      nature: 'Adamant', evs: { hp: 4, atk: 252, spe: 252 }, moves: [move, 'Agility'] },
+    { species: 'Umbreon', ability: 'Synchronize', gender: 'F', nature: 'Serious', item: 'Leftovers',
+      evs: { hp: 252, atk: 252, spd: 4 }, moves: ['Mean Look'] },
+  ].map((set, i) => checkedTeam(adv, [set], sides[i]));
+  const battle = new Battle({ formatid: adv, seed: `1,2,3,${seed}`,
+    p1: { name: 'A', team: Teams.pack(sets[0]) }, p2: { name: 'B', team: Teams.pack(sets[1]) } });
+  for (let n = 0; n < 10; n++) battle.makeChoices(n ? 'move 2' : 'move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const options = { formatid: adv, playerNames: ['A', 'B'], sampleSeed: 1, observed, channel: 0, threads: 1, maxProbes: 32 };
+  const initial = await reconstruct({ ...options, packedTeams: sets.map(t => Teams.pack(t)),
+    stopAtMismatch: true, fixedReadings: true, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4 });
+  assert.equal(initial.report.diffs[0].turn, turn);
+  assert(initial.report.diffs[0].expected.startsWith('|-heal|'));
+  const { built } = await searchReplay({ ...options, known: [true, true], sets });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+}
+console.log('PASS: earlier damage rolls can account for a later recovery with unchanged teams.');
 // A sparse one-stat trial used to pass the validator and fail as soon
 // as Teams.unpack supplied the other five IVs.
 const trialMove = { species: 'Machamp', ability: 'Guts', moves: ['Hidden Power Fighting'], evs: { hp: 252 } };
