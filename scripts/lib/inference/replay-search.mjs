@@ -221,7 +221,7 @@ async function* fitSpreads(trial, targets, options, work, finished) {
     slot, id: `${slot.side}:${slot.i}`, names: names(slot), set: current(slot), cache: new Map(),
   }));
   const simCache = new Map(), pairCache = new Map();
-  const inspect = async (group, natures, cache) => {
+  const inspect = async (group, natures, cache, varyHp = true) => {
     const knowledge = new Map(sets.flatMap((team, s) => team.map((set, i) => {
       const id = `p${s + 1}:${i}`;
       const at = group.findIndex(x => x.id === id);
@@ -245,7 +245,7 @@ async function* fitSpreads(trial, targets, options, work, finished) {
       const evs = closestSpread(kn, prev);
       if (!evs) return [];
       const spreads = [evs];
-      if (!slot.max) {
+      if (varyHp && !slot.max) {
         const hp = aliveOf(valuesOfKnowledge(kn).values.hp);
         const nearest = hp.filter(h => h !== evs.hp).sort((a, b) => Math.abs(a - prev.hp) - Math.abs(b - prev.hp));
         for (const h of new Set([nearest[0], hp[0], hp.at(-1), hp[hp.length >> 1]])) {
@@ -269,7 +269,7 @@ async function* fitSpreads(trial, targets, options, work, finished) {
       for (const at of n ? [1, 0] : [0]) {
         if (finished()) return;
         if (n >= pair[at].names.length) continue;
-        const [a, b] = await inspect(pair, pair.map((x, i) => x.names[i === at ? n : 0]), pairCache);
+        const [a, b] = await inspect(pair, pair.map((x, i) => x.names[i === at ? n : 0]), pairCache, !n);
         if (!n) {
           for (const left of a) for (const right of b) yield [left, right];
         } else if (a.length && b.length) {
@@ -884,6 +884,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
           if (guided && next !== best) redirected = true;
         }
       }
+      // If earlier hits already pin the holder's bulk quite closely, a
+      // later display can need a new nature AND a compensating investment.
+      // Ask the simulator about just that holder before trying all orders.
+      if (order === 'guided' && !training.evs && Number.isFinite(best.score[2]) &&
+          (want[1] === '-heal' || want[1] === '-sethp' || want[1] === '-damage' && tagsOf(diff.expected).from) &&
+          !fitted.has(position)) {
+        fitted.add(position);
+        const holder = relevant.find(x => x.side === want[2].slice(0, 2) && x.name === want[2].slice(5));
+        if (holder && !holder.pinned) {
+          const stop = () => done() || work.passes >= 24 * budgetScale;
+          for await (const [edit] of fitSpreads(best, [holder], options, work, stop)) {
+            if (await tryChange(holder, edit.patch)) { redirected = true; break experiments; }
+          }
+          if (next !== best) redirected = true;
+        }
+      }
       // Changing the item on a slot whose choice Showdown refused can
       // disturb a previous turn. Repair that earlier order or hit while
       // the new item is still in place. None of this is an exclusion.
@@ -1070,7 +1086,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     // their trial natures as a starting hypothesis for this pass only.
     const candidate = await propose(known.some(Boolean) ? unknownSpreads(best.sets) : best.sets);
     for (const k of Object.keys(work)) work[k] += candidate.work[k] || 0;
-    if (candidate.built?.report.complete && Date.now() < deadline) {
+    if (candidate.built?.inputLog?.length && (candidate.built.report.complete ||
+        candidate.built.report.diffs?.length && better(score(candidate.built, channel), best.score)) && Date.now() < deadline) {
       const players = playerOptionsFromInputLog(candidate.built.inputLog);
       const proposed = best.sets.map((team, s) => {
         if (known[s]) return team;
