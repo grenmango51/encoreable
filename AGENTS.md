@@ -223,7 +223,9 @@ It can also ask the VGC inference rounds for
 investments under guessed equipment and, in spectator views, guessed natures.
 Only the proposed spreads and dice go to the validator and replay. No
 conditional ranges are kept. If a proposal advances past an earlier hit
-but stalls later, the search can also fit from before the proposal.
+but stalls later, first retry from before the proposal, fitting spreads
+under the original equipment. The later disagreement still gets the
+wider search over defences and items if needed.
 Reg M-D spectators with both teams hidden and no possible disguise also
 try legal whole teams before the closed search. A complete replay seeds the
 same equipment and spread reading. Otherwise the original priority pools

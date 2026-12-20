@@ -349,7 +349,7 @@ async function* fitTogether(trial, targets, slots, options, work, finished, refi
   // still require changes to both defence and earlier attacks.
   // Propagate the pair before choosing a whole spread for anyone.
   const first = keyOf(targets[0]);
-  if (!refit && maxima.get(first)?.length <= 8 && links.some(j => j.defender === first)) {
+  if (!refit && !options.priorFit && maxima.get(first)?.length <= 8 && links.some(j => j.defender === first)) {
     const prev = sets[targets[0].s][targets[0].i].evs;
     let remaining = 24;
     for (const hp of maxima.get(first)) {
@@ -960,12 +960,16 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     // earlier disagreement so those hits can be solved together.
     const early = order === 'recover' || order === 'joint' || order === 'finish';
     const resumes = early || order === 'repair' || order === 'fit' ? [best.resume] : [null];
-    if (order === 'fit' && best.beforeProposal) resumes.push(best.beforeProposal);
+    // When the proposal moved several turns, first try the spreads
+    // under the original equipment. Save the wider item and defence
+    // search for the new disagreement if the prefix still fails.
+    const prior = order === 'fit' && best.beforeProposal;
+    if (prior) resumes.unshift(prior);
     for (const resume of resumes) {
       // A new announcement or rejected request after a proposal needs
       // paired edits first. The earlier fit is still available below.
       const paired = order === 'fit' && !Number.isFinite(resume.score[2]);
-      const search = { ...options, sampleSeed: resume?.sampleSeed ?? sampleSeed };
+      const search = { ...options, sampleSeed: resume?.sampleSeed ?? sampleSeed, priorFit: resume === prior };
       const suggest = order === 'recover' || order === (options.known.some(Boolean) ? 'guided' : 'repair');
       const trial = await searchOrder(search, { ...start, teams },
         paired ? 'repair' : order, resume, suggest ? propose : null);
@@ -1513,7 +1517,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       // At a repeat hit an investment can need both a new nature
       // and an earlier roll giving the same display. Try the extremes
       // of the stat Showdown read, paying from another stat before HP.
-      if (order === 'fit' && want[1] === '-damage' && !fitted.has(position) &&
+      if (order === 'fit' && !options.priorFit && want[1] === '-damage' && !fitted.has(position) &&
         turns.slice(1, diff.turn).filter(turn => turn.some(line => line.startsWith(`|-damage|${want[2]}|`))).length >= 2) {
         reads ??= await inspectStats(best);
         for (const { slot, stat } of reads.hints) {
@@ -1553,7 +1557,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         // Changing the recipient's item may make the earlier hit it
         // dealt impossible at the old spreads. Use the queries closest
         // to the current hit first. Only the ordinary replay verifies it.
-        if (!stop() && want[1] === '-damage') {
+        if (!options.priorFit && !stop() && want[1] === '-damage') {
           reads ??= await inspectStats(best);
           const holder = reads.hints.find(h => h.stat === 'hp')?.slot;
           const gear = holder && reads.equipment.get(`${holder.side}:${holder.i}`);
@@ -1581,7 +1585,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         // refit all connected spreads over the same commands. A lookahead
         // may read past HP differences and only proposes fresh trials.
         const variable = new Set(targets.filter(x => !x.pinned));
-        if (!stop() && variable.size > 1) {
+        if (!options.priorFit && !stop() && variable.size > 1) {
           reads ??= await inspectStats(best);
           const until = work.passes + 12;
           const budget = trials() + 96;
