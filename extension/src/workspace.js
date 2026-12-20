@@ -35,8 +35,10 @@ export const current = game => game.lines.find(line => line.id === game.active);
 
 export function addLine(game, turn, parent = null, prefix = null) {
   const id = ++game.serial;
+  // A new Quick Play entry also splits from the saved replay at its decision.
+  const source = parent || game.lines.find(l => l.state.original && !l.parent && l.state.generation === game.latest);
   const line = {
-    id, name: 'Branch ' + id, undo: [], redo: [], parent: parent?.id, fork: turn, entry: turn,
+    id, name: 'Branch ' + id, undo: [], redo: [], parent: source?.id, fork: turn, entry: turn,
     state: parent ? {
       generation: parent.state.generation, locks: structuredClone(parent.state.locks),
       start: parent.state.original ? turn : Math.min(parent.state.start, turn),
@@ -46,8 +48,19 @@ export function addLine(game, turn, parent = null, prefix = null) {
       last: game.bases[game.latest].last, finished:game.bases[game.latest].finished,
     },
   };
-  if (parent) game.lines.splice(game.lines.indexOf(parent) + 1, 0, line);
-  else game.lines.push(line);
+  // Put later splits nearer their source, keeping each subtree together.
+  let index = game.lines.length;
+  if (source) {
+    index = game.lines.indexOf(source) + 1;
+    const subtree = new Set([source.id]);
+    while (index < game.lines.length) {
+      const next = game.lines[index];
+      if (!subtree.has(next.parent) || (next.parent === source.id && next.fork <= turn)) break;
+      subtree.add(next.id);
+      index++;
+    }
+  }
+  game.lines.splice(index, 0, line);
   game.active = id;
   return line;
 }
@@ -72,44 +85,43 @@ const style = `
 .enc-team-toolbar .button {position:relative}
 .enc-team-toolbar .enc-outdated:after {content:'!';position:absolute;top:-6px;right:-5px;color:white;background:#b32325;border-radius:10px;font:bold 12px/15px Verdana;width:15px}
 .enc-team-toolbar .enc-who {margin-left:auto;max-width:92px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.enc-tree {position:absolute;left:640px;top:33px;right:0;bottom:0;z-index:5;overflow:auto;overscroll-behavior:contain;container-type:inline-size;background:#f4f6f9 radial-gradient(#dbe2eb .8px,transparent 1px) 0 0/16px 16px;color:#425975}
-.enc-tree {scroll-padding-left:104px}
-.enc-tree main {--step:clamp(43px,calc((100cqw - 112px) / var(--cols)),74px);--node:clamp(24px,calc(var(--step) - 22px),36px);--gap:calc(var(--step) - var(--node));--row:82px;min-width:100%;width:max-content;box-sizing:border-box;padding:20px 8px 24px 0;min-height:100%;cursor:grab;user-select:none}
+.enc-tree {container-type:inline-size;flex:0 0 calc(100% + 16px);min-width:0;margin:0 -8px -5px;max-height:52vh;overflow:auto;overscroll-behavior:contain;border-top:1px solid #c5d0dc;background:#f4f6f9 radial-gradient(#dbe2eb .8px,transparent 1px) 0 0/16px 16px;color:#425975}
+.enc-tree main {--lane:clamp(104px,calc((100cqw - 14px)/var(--cols)),124px);--gap:18px;--node:24px;--step:calc(var(--node) + var(--gap));display:flex;align-items:flex-start;width:max-content;min-width:100%;padding:2px 6px 24px 8px;box-sizing:border-box;cursor:grab;user-select:none}
 .enc-tree main:active {cursor:grabbing}
-.enc-tree section {display:flex;align-items:center;height:var(--row);--rail:#abbacb}
+.enc-tree section {position:relative;flex:0 0 var(--lane);margin-top:calc(var(--skip) * var(--step));--rail:#9baec3}
 .enc-tree section.active {--rail:#4778ac}
 .enc-tree button {display:block;cursor:pointer;background:none;border:0;color:inherit;padding:0;box-sizing:border-box;font:12px Verdana,sans-serif}
-.enc-tree button:focus-visible {outline:2px solid #337dc5;outline-offset:2px}
-.enc-tree .enc-label {position:sticky;left:0;z-index:3;flex:0 0 100px;background:#f4f6f9;border-radius:6px;box-shadow:0 0 6px 3px #f4f6f9}
-.enc-tree [data-op=select],.enc-tree input {width:100px;height:30px;box-sizing:border-box;font-weight:bold;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;border-radius:6px;padding:0 4px}
-.enc-tree [data-op=select][aria-pressed=true] {color:#185699;background:#e1ebf8}
-.enc-tree [data-op=select]:hover,.enc-tree .enc-tools button:enabled:hover,.enc-tree [data-op=restore]:hover {background:#d6e5f7;color:#164e88}
-.enc-tree .enc-tools {position:absolute;top:100%;left:0;display:flex;opacity:0;pointer-events:none;padding-top:2px}
+.enc-tree button:focus-visible {outline:2px solid #337dc5;outline-offset:1px}
+.enc-tree .enc-label {position:absolute;top:var(--gap);left:calc(var(--node) + 3px);height:var(--node);display:flex;align-items:center;z-index:2;border-radius:5px;background:#f4f6f9}
+.enc-tree [data-op=select],.enc-tree input {min-width:0;max-width:calc(var(--lane) - 48px);height:24px;box-sizing:border-box;font:bold 11px Verdana,sans-serif;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;border-radius:5px;padding:0 3px}
+.enc-tree input {width:calc(var(--lane) - 29px);max-width:none}
+.enc-tree .enc-label:has(input) button {display:none}
+.enc-tree .active .enc-label {color:#185699;background:#e1ebf8}
+.enc-tree .enc-label button:enabled:hover,.enc-tree [data-op=restore]:hover {background:#d6e5f7;color:#164e88}
+.enc-tree .enc-tools {position:absolute;top:100%;left:0;display:flex;opacity:0;pointer-events:none;background:#f4f6f9;border-radius:5px}
 .enc-tree .enc-label:is(:hover,:focus-within) .enc-tools {opacity:1;pointer-events:auto}
-.enc-tree .enc-tools button,.enc-tree [data-op=restore] {width:25px;height:25px;border-radius:5px}
+.enc-tree .enc-label button:not([data-op=select]),.enc-tree [data-op=restore] {width:20px;height:22px;border-radius:5px}
+.enc-tree [data-op=rename] {color:#627c96}
 .enc-tree button:disabled {opacity:.3;cursor:default}
-.enc-tree [data-op=restore] {position:sticky;bottom:10px;left:10px;background:white;box-shadow:0 1px 5px #21375033;margin-top:-35px}
-.enc-tree .enc-step {display:flex;align-items:center;height:42px;width:var(--step);position:relative}
-.enc-tree .enc-step::before {content:'';position:absolute;left:0;right:var(--node);height:2px;background:var(--rail)}
-.enc-tree .enc-step.past::before {height:0;border-top:1px dashed #b6c3d2}
-.enc-tree .enc-step .enc-node {position:relative;margin-left:auto;border-radius:50%;width:var(--node);height:var(--node);border:1px solid #9aafc4;background:white;font-weight:bold}
-.enc-tree .past .enc-node {border-color:transparent;background:#f4f6f9;color:#677e97;font-weight:normal}
+.enc-tree [data-op=restore] {position:sticky;bottom:4px;left:6px;background:white;box-shadow:0 1px 5px #21375033;margin-top:-22px}
+.enc-tree .enc-step {position:relative;width:var(--node);padding-top:var(--gap)}
+.enc-tree .enc-step::before {content:'';position:absolute;top:0;left:calc(50% - 1px);width:2px;height:var(--gap);background:var(--rail)}
+.enc-tree .enc-label + .enc-step::before {display:none}
+.enc-tree .enc-step .enc-node {position:relative;border-radius:50%;width:var(--node);height:var(--node);border:1px solid #9aafc4;background:white;font-weight:bold;z-index:1}
 .enc-tree .enc-step .enc-node:hover {background:#e3effd;border-color:#4874a2;color:#144f8e}
 .enc-tree .enc-step .enc-node[aria-current=true] {background:#305e90;border-color:#244f7b;color:white;box-shadow:0 0 0 2px #f4f6f9,0 0 0 3px #8eaccb}
-.enc-tree .enc-join {position:absolute;left:calc(var(--gap)/2);width:calc(var(--gap)/2 + 2px);height:var(--rise);bottom:50%;border:solid var(--rail);border-width:0 0 2px 2px;border-radius:0 0 0 10px;pointer-events:none;box-sizing:border-box}
-.enc-tree .enc-join.reverse {top:50%;bottom:auto;transform:scaleY(-1)}
-.enc-tree .enc-join::before {content:'';position:absolute;left:-4px;top:-3px;background:var(--rail);width:6px;height:6px;border-radius:50%}
-.enc-tree .enc-step:has(.enc-join)::before {display:none}
-.enc-tree [data-op=fork] {position:relative;display:grid;place-items:center;width:var(--gap);height:100%;z-index:1}
-.enc-tree [data-op=fork] i {display:grid;place-items:center;width:20px;height:20px;font-size:11px;color:#255a8c;background:#fff;border:1px solid #769cc4;border-radius:50%;box-sizing:border-box;opacity:0}
+.enc-tree .enc-join {position:absolute;right:calc(50% - 1px);width:calc(var(--lane) * var(--span) + 1px);height:calc(var(--gap)/2 + 1px);top:calc(var(--gap)/2 - 1px);border:solid var(--rail);border-width:2px 2px 0 0;border-radius:0 9px 0 0;pointer-events:none;box-sizing:border-box}
+.enc-tree .enc-join.reverse {left:calc(50% - 1px);right:auto;transform:scaleX(-1)}
+.enc-tree .enc-join::before {content:'';position:absolute;left:-3px;top:-4px;background:var(--rail);width:6px;height:6px;border-radius:50%}
+.enc-tree .enc-step [data-op=fork] {position:absolute;top:0;display:grid;place-items:center;width:100%;height:var(--gap);z-index:1}
+.enc-tree [data-op=fork] i {display:grid;place-items:center;width:var(--gap);height:var(--gap);font-size:10px;color:#255a8c;background:#fff;border:1px solid #769cc4;border-radius:50%;box-sizing:border-box;opacity:0}
 .enc-tree .enc-step:is(:hover,:focus-within) [data-op=fork] i {opacity:1}
 .enc-tree [data-op=fork]:is(:hover,:focus-visible) i {background:#28669e;border-color:#215583;color:#fff}
 @media (pointer:coarse) {
- .enc-tree main {--step:66px;--node:34px}
- .enc-tree [data-op=fork] i {opacity:1;width:26px;height:26px}
+ .enc-tree main {--gap:26px;--node:30px;--lane:146px}
+ .enc-tree [data-op=fork] i {opacity:1}
  .enc-tree .enc-tools {opacity:1;pointer-events:auto}
 }
-@media(max-width:930px){.enc-tree{left:auto;width:min(410px,100%)}}
 `;
 
 export function mountTree(room, b, run) {
@@ -123,7 +135,6 @@ export function mountTree(room, b, run) {
   const panel = document.createElement('aside');
   panel.className = 'enc-tree';
   panel.hidden = !b.tree;
-  room.el.append(panel);
   const control = (parent, name, icon, label, action) => {
     const btn = document.createElement('button');
     if (parent === bar) btn.className = 'button';
@@ -142,7 +153,6 @@ export function mountTree(room, b, run) {
   };
   const toggle = control(bar,'tree','code-fork','Tree', () => {
     b.tree = !b.tree;
-    panel.hidden = !b.tree;
     render();
   });
   if (b.game.replay) {
@@ -152,15 +162,17 @@ export function mountTree(room, b, run) {
   control(bar,'switch','random','Switch sides',()=>room.switchViewpoint());
   const who = document.createElement('strong');
   who.className = 'enc-who';
-  bar.append(who);
+  bar.append(who, panel);
   function render() {
+    const log = bar.parentElement;
+    const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 2;
+    panel.hidden = !b.tree;
     who.textContent = b.actor ? b.players[+b.actor[1]-1] : '';
     toggle.setAttribute('aria-pressed', !!b.tree);
     if (!b.tree) return;
-    panel.style.top = bar.offsetHeight + 'px';
     const game = b.game, active = current(game);
     const main = document.createElement('main');
-    main.style.setProperty('--cols',Math.max(...game.lines.map(l => l.state.last + Number(!!l.state.finished))));
+    main.style.setProperty('--cols',game.lines.length);
     panel.replaceChildren(main);
     main.onpointerdown = e => {
       if (e.target.closest('button,input') || e.button !== 0 || e.pointerType === 'touch') return;
@@ -169,12 +181,31 @@ export function mountTree(room, b, run) {
       main.onpointermove = move => { panel.scrollTo(left - move.clientX, top - move.clientY); };
       main.onlostpointercapture = () => { main.onpointermove = null; };
     };
+    const indices = new Map(game.lines.map((line,i) => [line.id,i]));
+    // Older saves allowed navigating and forking before a line's own split.
+    // Follow that prefix back to the column that actually displays the turn.
+    function owner(line, turn) {
+      while (line && turn < line.fork && line.state.last >= line.fork) {
+        const parent = game.lines[indices.get(line.parent)];
+        if (!parent || parent.state.last < line.fork) break;
+        line = parent;
+      }
+      return line;
+    }
+    const selected = owner(active,active.state.turn);
     for (const [index,line] of game.lines.entries()) {
       const row = document.createElement('section');
       row.dataset.line = line.id;
       row.classList.toggle('active', line === active);
       main.append(row);
       const state = line.state;
+      // The parent owns the shared prefix. A deleted or shortened parent
+      // must never hide turns that are still playable on its child.
+      const origin = owner(game.lines[indices.get(line.parent)],line.fork);
+      const parent = indices.get(origin?.id);
+      const joined = origin && origin.state.last >= line.fork && state.last >= line.fork;
+      const first = joined ? line.fork : 1;
+      row.style.setProperty('--skip',first - 1);
       const label = document.createElement('div');
       label.className = 'enc-label';
       row.append(label);
@@ -187,7 +218,7 @@ export function mountTree(room, b, run) {
       const tools = document.createElement('div');
       tools.className = 'enc-tools';
       label.append(tools);
-      control(tools,'rename','pencil','Rename branch', () => {
+      control(label,'rename','pencil','Rename branch', () => {
         if (label.querySelector('input')) return;
         const input = document.createElement('input');
         input.className = 'textbox';
@@ -198,6 +229,8 @@ export function mountTree(room, b, run) {
         input.focus();
         input.select();
         input.onkeydown = e => {
+          e.stopPropagation();
+          if (e.isComposing) return;
           if (e.key === 'Escape') input.value = line.name;
           if (e.key === 'Enter' || e.key === 'Escape') input.blur();
         };
@@ -212,22 +245,19 @@ export function mountTree(room, b, run) {
         };
       });
       if (game.lines.length > 1) {
-        control(tools,'up','arrow-up','Move up',()=>run('up',line.id)).disabled = index === 0;
-        control(tools,'down','arrow-down','Move down',()=>run('down',line.id)).disabled = index === game.lines.length-1;
+        control(tools,'up','arrow-left','Move left',()=>run('up',line.id)).disabled = index === 0;
+        control(tools,'down','arrow-right','Move right',()=>run('down',line.id)).disabled = index === game.lines.length-1;
         control(tools,'delete','trash','Delete branch',()=>run('delete',line.id));
       }
-      const parent = game.lines.findIndex(l => l.id === line.parent);
-      const joined = parent >= 0 && game.lines[parent].state.last >= line.fork && line.fork <= state.last;
-      for (let turn = 1; turn <= state.last + Number(!!state.finished); turn++) {
+      for (let turn = first; turn <= state.last + Number(!!state.finished); turn++) {
         const end = turn > state.last;
         const step = document.createElement('div');
         step.className = 'enc-step';
-        step.classList.toggle('past',joined && turn < line.fork);
         row.append(step);
         if (joined && turn === line.fork) {
           const join = document.createElement('span');
           join.className = 'enc-join' + (parent > index ? ' reverse' : '');
-          join.style.setProperty('--rise','calc(var(--row) * ' + Math.abs(parent-index) + ')');
+          join.style.setProperty('--span',Math.abs(parent-index));
           step.append(join);
         }
         if (!end) {
@@ -239,17 +269,20 @@ export function mountTree(room, b, run) {
         node.className = 'enc-node';
         if (!end) node.title = 'Turn ' + turn;
         node.setAttribute('aria-label',line.name + ' · ' + node.title);
-        node.setAttribute('aria-current', line === active && (end ? !!state.ended : turn === state.turn && !state.ended));
+        node.setAttribute('aria-current', line === selected && (end ? !!active.state.ended : turn === active.state.turn && !active.state.ended));
       }
     }
     if (game.deleted) control(panel,'restore','undo','Restore deleted branch');
+    if (atEnd) log.scrollTop = log.scrollHeight;
     const chosen = main.querySelector('[aria-current=true]');
     if (chosen) {
       const view = panel.getBoundingClientRect(), box = chosen.getBoundingClientRect();
-      if (box.left < view.left + 130 || box.right > view.right - 8) panel.scrollLeft += box.left - view.left - Math.max(130,view.width * .4);
-      if (box.top < view.top + 18 || box.bottom > view.bottom - 34) panel.scrollTop += box.top - view.top - view.height * .4;
+      const lane = chosen.closest('section').getBoundingClientRect();
+      if (lane.left < view.left || lane.right > view.right) panel.scrollLeft += lane.left - view.left - (view.width - lane.width) / 2;
+      if (box.top < view.top + 18 || box.bottom > view.bottom - 8) panel.scrollTop += box.top - view.top - view.height * .4;
     }
   }
   b.refresh = render;
   render();
+  if (b.tree) bar.parentElement.scrollTop = bar.parentElement.scrollHeight;
 }

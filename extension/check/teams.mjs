@@ -182,19 +182,26 @@ export async function run({ root, dist, headful }) {
       'hovering between turns reveals only that branch button');
     await click(page,from(1,4));
     await page.waitFor('document.querySelector(".enc-tree:not([hidden]) section:nth-child(2)")');
-    const jump = async turn => {
-      await click(page, '.enc-tree section:nth-child(2) button[title="Turn ' + turn + '"]');
-      await page.waitFor('app.curRoom.battle.turn === ' + turn + ' && app.curRoom.battle.atQueueEnd');
+    check(await page.evaluate(`(() => {
+      const source = document.querySelector('[data-line="1"]'), child = document.querySelector('[data-line="2"]');
+      const box = (row,t) => row.querySelector('[title="Turn '+t+'"]').getBoundingClientRect();
+      return child.querySelectorAll('[data-op=turn]').length === 1 && child.querySelector('.enc-join') &&
+        box(source,1).top < box(source,2).top && box(source,4).top === box(child,4).top &&
+        box(source,4).right < box(child,4).left && child.querySelector('[data-op=rename]').checkVisibility({checkOpacity:true});
+    })()`), 'a named fork starts beside its decision, with one vertical shared history and a visible pencil');
+    const jump = async (id,turn) => {
+      await click(page, '.enc-tree [data-line="' + id + '"] button[title="Turn ' + turn + '"]');
+      await page.waitFor('document.querySelector(\'.enc-tree .active[data-line="' + id + '"]\') && app.curRoom.battle.turn === ' + turn + ' && app.curRoom.battle.atQueueEnd');
     };
-    await jump(2);
+    await jump(1,2);
     const cursor = await tree();
-    check(cursor.turn === 2 && cursor.lines[1].last === 4 && cursor.lines[0].turn === 4, 'browsing a fork keeps both futures and independent cursors');
-    await jump(4);
+    check(cursor.turn === 2 && cursor.lines[0].last === 4 && cursor.lines[1].turn === 4, 'browsing a shared turn keeps both futures and independent cursors');
+    await jump(1,4);
+    await jump(2,4);
     await history('z');
     await page.evaluate('new Promise(resolve => setTimeout(resolve,300))');
     check(JSON.stringify((await page.evaluate(`encoreable.exportLog(${edited.n})`)).inputLog) === JSON.stringify(played.inputLog),
       'forking the current decision preserves the edited log without inheriting undo history');
-    await hover('[data-line="2"] [data-op=select]');
     await click(page,'[data-line="2"] [data-op=rename]');
     await page.waitFor('document.activeElement.matches(".enc-label input")');
     await page.send('Input.insertText',{text:'Switch'});
