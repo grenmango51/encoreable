@@ -280,6 +280,8 @@ When hidden equipment can change move preparation, this pass replays the move fr
 under each relevant assignment and unions the damage and HP rows. It reads the first target of
 a single-target damage batch and widens the change if it cannot evaluate every assignment.
 
+HP transitions that share a simulator result use the same immutable table.
+The decoder builds HP masks and pair lists separately on first use.
 Spectator rebuilds and short trials of additional formats reuse identical
 plays from a turn's snapshot. A short trial can also reuse an identical failed
 play from turn zero. `ENCOREABLE_VERIFY_PROBES=1` reruns both. `npm run score -- --tier full

@@ -140,66 +140,65 @@ const mcStamp = new Uint32Array(HP_BITS * 2);
 const mcSlot = new Int32Array(HP_BITS * 2);
 let mStamp = 0;
 
-/**
- * Decode a packed `(v * HP_BITS + h2)` transition table row once: raw arrays
- * (for lethal masks), unique `(h2, v)` pairs, and `h2`-grouped 33-bit `v`
- * masks (`h2s`, `vLo`, `vHi`) so the backward walk tests all 33 attacker
- * values for one HP in two bitwise ops.
- */
-function decodeRow(packs) {
-  const n = packs.length;
-  const after = new Int32Array(n);
-  const at = new Int32Array(n);
-  const uAfter = new Int32Array(n);
-  const uAt = new Int32Array(n);
-  const h2s = new Int32Array(n);
-  const vLo = new Uint32Array(n);
-  const vHi = new Uint8Array(n);
-  let u = 0;
-  let nh = 0;
-  if (++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
-  if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
-  for (let j = 0; j < n; j++) {
-    const p = packs[j];
-    const h2 = p & 4095;
-    const tag = p >>> 12;
-    const v = tag < SPAN ? tag : tag % SPAN;
-    after[j] = h2;
-    at[j] = v;
-    let slot;
-    if (hpStamp[h2] !== hStamp) {
-      hpStamp[h2] = hStamp;
-      slot = nh++;
-      hpSlot[h2] = slot;
-      h2s[slot] = h2;
-    } else {
-      slot = hpSlot[h2];
-    }
-    if (v < 32) vLo[slot] |= (1 << v);
-    else vHi[slot] = 1;
-    const pair = h2 * SPAN + v;
-    if (pairStamp[pair] === stamp) continue;
-    pairStamp[pair] = stamp;
-    uAfter[u] = h2;
-    uAt[u++] = v;
+// A transition row is immutable. Most walks only need the grouped
+// masks, while a lethal mask needs every original pair in order. Make
+// each representation only when it is actually read. Keeping seven
+// arrays per row across a large trace can exhaust the JS heap.
+const groupWords = new Uint32Array(2 * HP_BITS);
+class DecodedRow {
+  constructor(packs) {
+    this.packs = packs;
+    this.words = this.raw = this.unique = null;
   }
-  return {
-    after,
-    at,
-    uAfter: uAfter.subarray(0, u),
-    uAt: uAt.subarray(0, u),
-    h2s: h2s.subarray(0, nh),
-    vLo: vLo.subarray(0, nh),
-    vHi: vHi.subarray(0, nh),
-  };
+
+  // Two consecutive words per HP, in first-appearance order. The first
+  // holds HP and the high bit (value 32), the second values 0–31.
+  get groups() {
+    if (this.words) return this.words;
+    if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+    let n = 0;
+    for (const p of this.packs) {
+      const h2 = p & 4095;
+      const v = (p >>> 12) % SPAN;
+      if (hpStamp[h2] !== hStamp) {
+        hpStamp[h2] = hStamp;
+        hpSlot[h2] = n;
+        groupWords[n++] = h2 << 1;
+        groupWords[n++] = 0;
+      }
+      const slot = hpSlot[h2];
+      if (v < 32) groupWords[slot + 1] |= 1 << v;
+      else groupWords[slot] |= 1;
+    }
+    return this.words = groupWords.slice(0, n);
+  }
+
+  pairs(fatal) {
+    const key = fatal ? 'raw' : 'unique';
+    if (this[key]) return this[key];
+    const after = new Uint16Array(this.packs.length);
+    const at = new Uint8Array(this.packs.length);
+    if (++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
+    let n = 0;
+    for (const p of this.packs) {
+      const h2 = p & 4095;
+      const v = (p >>> 12) % SPAN;
+      const pair = h2 * SPAN + v;
+      if (!fatal && pairStamp[pair] === stamp) continue;
+      pairStamp[pair] = stamp;
+      after[n] = h2;
+      at[n++] = v;
+    }
+    return this[key] = n === this.packs.length ? { after, at } : { after: after.slice(0, n), at: at.slice(0, n) };
+  }
 }
-const EMPTY_DECODED_ROW = decodeRow(new Int32Array(0));
+const EMPTY_DECODED_ROW = new DecodedRow(new Int32Array(0));
 const decodedRowCache = new WeakMap();
 function decodeRowCached(packs) {
   if (!packs || !packs.length) return EMPTY_DECODED_ROW;
   let row = decodedRowCache.get(packs);
   if (!row) {
-    row = decodeRow(packs);
+    row = new DecodedRow(packs);
     decodedRowCache.set(packs, row);
   }
   return row;
@@ -2108,17 +2107,17 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             row = decodeRowCached(change.table.get(g));
             change._sharedRows?.set(g, row);
           }
-          const { h2s, vLo, vHi } = row;
+          const words = row.groups;
           const aLo = allow ? allow[0] : 0;
           const aHi = allow ? allow[1] : HP_BITS;
           let sLo = 0;
           let sHi = 0;
           const hs = [];
-          for (let j = 0; j < h2s.length; j++) {
-            const h2 = h2s[j];
+          for (let j = 0; j < words.length; j += 2) {
+            const h2 = words[j] >>> 1;
             if (h2 < aLo || h2 > aHi) continue;
-            const lo = vLo[j] & viaLo;
-            const hi = vHi[j] & viaHi;
+            const lo = words[j + 1] & viaLo;
+            const hi = words[j] & 1 & viaHi;
             if (lo | hi) {
               hs.push(h2);
               sLo |= lo;
@@ -2750,14 +2749,14 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                     row = decodeRowCached(change.table.get(g));
                     change._sharedRows?.set(g, row);
                   }
-                  const { h2s, vLo, vHi } = row;
+                  const words = row.groups;
                   const aLo = allow ? allow[0] : 0;
                   const aHi = allow ? allow[1] : HP_BITS;
                   const rhs = [];
-                  for (let j = 0; j < h2s.length; j++) {
-                    const h2 = h2s[j];
+                  for (let j = 0; j < words.length; j += 2) {
+                    const h2 = words[j] >>> 1;
                     if (h2 < aLo || h2 > aHi) continue;
-                    if ((vLo[j] & viaLo) | (vHi[j] & viaHi)) rhs.push(h2);
+                    if ((words[j + 1] & viaLo) | (words[j] & 1 & viaHi)) rhs.push(h2);
                   }
                   res.hs = rhs;
                 } else {
@@ -3067,23 +3066,22 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                   const fatal = fatalOf?.get(g);
                   const row = rowOf(g);
                   if (!fatal && !change.dealtOk) {
-                    const { h2s, vLo, vHi } = row;
+                    const words = row.groups;
                     if (seen) {
-                      for (let j = 0; j < h2s.length; j++) {
-                        if (!byHpBool[h2s[j]]) continue;
-                        const lo = vLo[j] & allowLo;
-                        const hi = vHi[j] & allowHi;
+                      for (let j = 0; j < words.length; j += 2) {
+                        if (!byHpBool[words[j] >>> 1]) continue;
+                        const lo = words[j + 1] & allowLo;
+                        const hi = words[j] & 1 & allowHi;
                         if (lo | hi) { ok = true; seenLo |= lo; seenHi |= hi; }
                       }
                     } else {
-                      for (let j = 0; j < h2s.length; j++) {
-                        if (!byHpBool[h2s[j]]) continue;
-                        if ((vLo[j] & allowLo) | (vHi[j] & allowHi)) { ok = true; break; }
+                      for (let j = 0; j < words.length; j += 2) {
+                        if (!byHpBool[words[j] >>> 1]) continue;
+                        if ((words[j + 1] & allowLo) | (words[j] & 1 & allowHi)) { ok = true; break; }
                       }
                     }
                   } else {
-                    const after = fatal ? row.after : row.uAfter;
-                    const at = fatal ? row.at : row.uAt;
+                    const { after, at } = row.pairs(fatal);
                     for (let j = 0; j < after.length; j++) {
                       if (fatal && !fatal[j]) continue;
                       const h2 = fatal ? 1 : after[j];
@@ -3189,8 +3187,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                   const g = gk * HP_BITS + h;
                   const fatal = fatalOf?.get(g);
                   const row = rowOf(g);
-                  const after = fatal ? row.after : row.uAfter;
-                  const at = fatal ? row.at : row.uAt;
+                  const { after, at } = row.pairs(fatal);
                   if (noTrack && !vs && !follows && !fatal && !change.dealtOk) {
                     if (seen) {
                       for (let j = 0; j < after.length; j++) {
@@ -3321,7 +3318,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                 const fatal = fatalOf?.get(g);
                 const row = rowOf(g);
                 if (!fatal && !change.dealtOk && !held && !follows && !vs && !track) {
-                  const { h2s, vLo, vHi } = row;
+                  const words = row.groups;
                   let aLo = 0xffffffff >>> 0;
                   let aHi = 1;
                   if (viaAllow) {
@@ -3332,25 +3329,24 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                   if (seen) {
                     let sLo = 0;
                     let sHi = 0;
-                    for (let j = 0; j < h2s.length; j++) {
-                      const h2 = h2s[j];
+                    for (let j = 0; j < words.length; j += 2) {
+                      const h2 = words[j] >>> 1;
                       if (!(h2 <= M + 1 ? byHp[h2] : later.get(h2))) continue;
-                      const lo = vLo[j] & aLo;
-                      const hi = vHi[j] & aHi;
+                      const lo = words[j + 1] & aLo;
+                      const hi = words[j] & 1 & aHi;
                       if (lo | hi) { m = full; sLo |= lo; sHi |= hi; }
                     }
                     if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) seen[v] = 1;
                     if (sHi) seen[32] = 1;
                   } else {
-                    for (let j = 0; j < h2s.length; j++) {
-                      const h2 = h2s[j];
+                    for (let j = 0; j < words.length; j += 2) {
+                      const h2 = words[j] >>> 1;
                       if (!(h2 <= M + 1 ? byHp[h2] : later.get(h2))) continue;
-                      if ((vLo[j] & aLo) | (vHi[j] & aHi)) { m = full; break; }
+                      if ((words[j + 1] & aLo) | (words[j] & 1 & aHi)) { m = full; break; }
                     }
                   }
                 } else {
-                  const after = fatal ? row.after : row.uAfter;
-                  const at = fatal ? row.at : row.uAt;
+                  const { after, at } = row.pairs(fatal);
                   for (let j = 0; j < after.length; j++) {
                     if (fatal && !fatal[j]) continue;
                     const h2 = fatal ? 1 : after[j];
@@ -7877,10 +7873,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const same = byDefenceAndHp?.get(d * HP_BITS + h);
         if (same) {
           if (support && same.support) support.set(g, same.support);
-          table.set(g, same.pairs.slice());
-          rolls.set(g, same.rs.slice());
-          lethal.set(g, same.fatal.slice());
-          if (backMasks) backMasks.set(g, same.bms.slice());
+          // The table and its parallel masks are never mutated after
+          // publication. Share the decoded row across these groups too.
+          table.set(g, same.pairs);
+          rolls.set(g, same.rs);
+          lethal.set(g, same.fatal);
+          if (backMasks) backMasks.set(g, same.bms);
           natureOutcomesDecoded += same.decoded;
           if (hit.natureUnion) natureHpEntries += same.pairs.length;
           count('damage tables shared across max HP');
@@ -9516,17 +9514,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             row = decodeRowCached(change.table.get(g));
             change._sharedRows.set(g, row);
           }
-          const { h2s, vLo, vHi } = row;
+          const words = row.groups;
           const aLo = allow ? allow[0] : 0;
           const aHi = allow ? allow[1] : HP_BITS;
           let sLo = 0;
           let sHi = 0;
           const hs = [];
-          for (let j = 0; j < h2s.length; j++) {
-            const h2 = h2s[j];
+          for (let j = 0; j < words.length; j += 2) {
+            const h2 = words[j] >>> 1;
             if (h2 < aLo || h2 > aHi) continue;
-            const lo = vLo[j] & viaLo;
-            const hi = vHi[j] & viaHi;
+            const lo = words[j + 1] & viaLo;
+            const hi = words[j] & 1 & viaHi;
             if (lo | hi) {
               hs.push(h2);
               sLo |= lo;
@@ -13013,14 +13011,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                     row = decodeRowCached(change.table.get(g));
                     change._sharedRows.set(g, row);
                   }
-                  const { h2s, vLo, vHi } = row;
+                  const words = row.groups;
                   const aLo = allow ? allow[0] : 0;
                   const aHi = allow ? allow[1] : HP_BITS;
                   const rhs = [];
-                  for (let j = 0; j < h2s.length; j++) {
-                    const h2 = h2s[j];
+                  for (let j = 0; j < words.length; j += 2) {
+                    const h2 = words[j] >>> 1;
                     if (h2 < aLo || h2 > aHi) continue;
-                    if ((vLo[j] & viaLo) | (vHi[j] & viaHi)) rhs.push(h2);
+                    if ((words[j + 1] & viaLo) | (words[j] & 1 & viaHi)) rhs.push(h2);
                   }
                   res.hs = rhs;
                 } else {
@@ -13445,23 +13443,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   const fatal = fatalOf?.get(g);
                   const row = rowOf(g);
                   if (!fatal && !change.dealtOk) {
-                    const { h2s, vLo, vHi } = row;
+                    const words = row.groups;
                     if (seen) {
-                      for (let j = 0; j < h2s.length; j++) {
-                        if (!byHpBool[h2s[j]]) continue;
-                        const lo = vLo[j] & allowLo;
-                        const hi = vHi[j] & allowHi;
+                      for (let j = 0; j < words.length; j += 2) {
+                        if (!byHpBool[words[j] >>> 1]) continue;
+                        const lo = words[j + 1] & allowLo;
+                        const hi = words[j] & 1 & allowHi;
                         if (lo | hi) { ok = true; seenLo |= lo; seenHi |= hi; }
                       }
                     } else {
-                      for (let j = 0; j < h2s.length; j++) {
-                        if (!byHpBool[h2s[j]]) continue;
-                        if ((vLo[j] & allowLo) | (vHi[j] & allowHi)) { ok = true; break; }
+                      for (let j = 0; j < words.length; j += 2) {
+                        if (!byHpBool[words[j] >>> 1]) continue;
+                        if ((words[j + 1] & allowLo) | (words[j] & 1 & allowHi)) { ok = true; break; }
                       }
                     }
                   } else {
-                    const after = fatal ? row.after : row.uAfter;
-                    const at = fatal ? row.at : row.uAt;
+                    const { after, at } = row.pairs(fatal);
                     for (let j = 0; j < after.length; j++) {
                       if (fatal && !fatal[j]) continue;
                       const h2 = fatal ? 1 : after[j];
@@ -13566,8 +13563,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   const g = gk * HP_BITS + h;
                   const fatal = fatalOf?.get(g);
                   const row = rowOf(g);
-                  const after = fatal ? row.after : row.uAfter;
-                  const at = fatal ? row.at : row.uAt;
+                  const { after, at } = row.pairs(fatal);
                   for (let j = 0; j < after.length; j++) {
                     if (fatal && !fatal[j]) continue;
                     const h2 = fatal ? 1 : after[j];
@@ -13733,8 +13729,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               const g = gk * HP_BITS + h;
               const fatal = fatalOf?.get(g);
               const row = rowOf(g);
-              const after = fatal ? row.after : row.uAfter;
-              const at = fatal ? row.at : row.uAt;
+              const { after, at } = row.pairs(fatal);
               for (let j = 0; j < after.length; j++) {
                 if (fatal && !fatal[j]) continue;
                 const h2 = fatal ? 1 : after[j];
