@@ -217,8 +217,8 @@ export async function screenGame(game, format, maxTrials) {
   } catch (e) {
     out.phase = phase;
     out.error = String(e.message || e).slice(0, 500);
-    out.result = phase === 'source' ? 'UNREADABLE' :
-      phase === 'sets' && out.error.startsWith('No legal starting set found for ') ? 'NO_START' : 'ERROR';
+    if (e.conflict) out.conflict = e.conflict;
+    out.result = e.conflict ? 'INCOMPATIBLE' : phase === 'source' ? 'UNREADABLE' : e.noStart ? 'NO_START' : 'ERROR';
   }
   return { ...out, events: eventsNow() - start, ms: Date.now() - began };
 }
@@ -478,7 +478,8 @@ export async function gradeReplay(spec, trace = false) {
       row.alternatives?.bad.length || row.misread.length || row.removed.length || row.invalid.length ? 'REMOVED' :
       row.broken ? 'BROKEN' : row.complete ? 'PASS' : 'INCOMPLETE';
   } catch (e) {
-    row.result = 'CRASH';
+    row.result = e.conflict ? 'INCOMPATIBLE' : e.noStart ? 'NO_START' : 'CRASH';
+    if (e.conflict) row.conflict = e.conflict;
     row.error = String(e.stack || e).split('\n').slice(0, 3).join(' | ');
   }
   row.seconds = (Date.now() - start) / 1000;

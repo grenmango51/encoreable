@@ -152,9 +152,40 @@ export function completeRoster(formatid, seen, size, date) {
   return team;
 }
 
+function rejectedPreview(validator, set, lines, side) {
+  const { dex } = validator;
+  const species = dex.species.get(set.species);
+  if (!species.exists || set.boxes.maskedForm) return;
+  const preview = lines.find(line => line.startsWith(`|poke|${side}|`) &&
+    dex.species.get(line.split('|')[3].split(',')[0]).id === species.id);
+  if (!preview) return;
+  // A base species is sometimes allowed with one of its items. Require
+  // the actual form change or check even the other forms' tier tags.
+  const evolution = set.boxes.item === 'read' && lines.find(line => {
+    const [, kind, who, name, item] = line.split('|');
+    return kind === '-mega' && who.slice(0, 2) === side && dex.species.get(name).id === species.id &&
+      toID(item) === toID(set.item);
+  });
+  const related = dex.species.all().filter(sp => sp.baseSpecies === species.baseSpecies);
+  let first;
+  for (const form of formesShownAs(dex, species.name)) {
+    for (const ability of Object.values(form.abilities)) {
+      const candidate = { species: form.name, name: species.name, ability, item: evolution ? set.item : '', moves: [] };
+      const { tierSpecies } = validator.getValidationSpecies(candidate);
+      if (evolution && !tierSpecies.isMega) return;
+      for (const tier of evolution ? [tierSpecies] : [tierSpecies, ...related]) {
+        const reason = validator.checkSpecies(candidate, form, tier, {});
+        if (!reason) return;
+        first ??= { line: evolution || preview, species: tier.name, reason };
+      }
+    }
+  }
+  return first;
+}
+
 /** A search move is never evidence. In particular, Showdown must accept
  * the complete movepool on the witness, including moves it never used. */
-export function guessTeam(formatid, sets, date, { trial = false } = {}) {
+export function guessTeam(formatid, sets, date, { trial = false, lines = [], side } = {}) {
   const validator = TeamValidator.get(formatid);
   const { dex, ruleTable } = validator;
   const usage = formatGuesses(formatid, date);
@@ -222,6 +253,13 @@ export function guessTeam(formatid, sets, date, { trial = false } = {}) {
       }
     }
     if (trial) return null;
-    throw new Error(`No legal starting set found for ${species.name} in ${validator.format.name}. The replay may hide a forme or a move.`);
+    // A failed starting guess by itself cannot establish a rules conflict.
+    // Ask about the public preview separately, with no guess supplied.
+    const conflict = rejectedPreview(validator, set, lines, side);
+    if (conflict) throw Object.assign(new Error(
+      `The current ${validator.format.name} validator rejects this replay. ${conflict.reason} The rules may have changed since the battle.`
+    ), { conflict });
+    throw Object.assign(new Error(`No legal starting set found for ${species.name} in ${validator.format.name}. The replay may hide a forme or a move.`),
+      { noStart: true });
   });
 }

@@ -245,7 +245,9 @@ the rest up to 12. The grade distinguishes a capped log from a natural finish. T
 `--report <background-run-dir> [--failures]` grades every submitted case, with
 player views separate, against fresh commands and the format validator in
 `scripts/lib/replay-grade.mjs`. Unavailable, custom-rule and no-turn inputs are
-counted separately. An unfinished run, removal, broken proof or partial fails.
+counted separately. On a failed start the reader reports a rejected public
+preview or Mega Evolution separately from a missing legal guess. Both fail
+the grade, as do an unfinished run, removal, broken proof or partial.
 Add `--compare <prior-run-dir>` to check the same cases and report individual
 gains and losses. A replay whose fresh commands diverge records the first
 disagreement with the observed channel, even after the last turn opening.

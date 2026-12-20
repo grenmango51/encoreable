@@ -266,6 +266,21 @@ assert.equal(ou.ruleTable.adjustLevel, 50);
 assert(!closedUsageFor(ou.format.id, '2026-12-19'));
 assert.equal(formatGuesses(ou.format.id, '2026-12-19')?.format, ou.format.id);
 
+// Old CND logs predate two sets of bans. The base form alone does not
+// establish an incompatible Mega, nor does a failed guess about a move.
+{
+  const formatid = 'gen9championsnationaldex';
+  const read = lines => setsFromLog(lines, 'p1', formatid, { standIn: true }).sets;
+  const lead = ['|poke|p1|Starmie|', '|switch|p1a: J|Starmie|100/100'];
+  assert.equal(read(lead)[0].species, 'Starmie');
+  const mega = '|-mega|p1a: J|Starmie|Starminite';
+  assert.throws(() => read([...lead, mega]), e => e.conflict?.line === mega && e.conflict.species === 'Starmie-Mega');
+  const preview = '|poke|p1|Pheromosa|';
+  assert.throws(() => read([preview]), e => e.conflict?.line === preview && /banned/.test(e.conflict.reason));
+  assert.throws(() => read([...lead, '|move|p1a: J|Behemoth Bash|p2a: T']), e => e.noStart && !e.conflict);
+}
+console.log('PASS: historical bans require a rejected preview or a recorded evolution.');
+
 const doubles = TeamValidator.get('gen9championsdoublesou');
 assert.equal(doubles.format.gameType, 'doubles');
 assert.equal(doubles.ruleTable.pickedTeamSize, null);
