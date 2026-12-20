@@ -445,8 +445,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   The CLI and Replay evidence also report bounds on the initial stats these
   observations narrow, including when every EV investment still fits.
   For a visible end-of-turn item, ability or status that changes its holder's
-  HP, replay its callback at every HP the previous display permits. Consecutive
-  such displays carry forward the surviving HP values at each maximum. A status
+  HP, or a held item that damages its user after a move, replay the callback
+  at every HP the previous display permits. Skip post-move effects that read a
+  previous damage total or hidden hit targets. Consecutive displays carry
+  forward the surviving HP values at each maximum. A status
   must match the public cause and HP line. Skip callbacks with hidden counters
   or a dependency on the status source or its order.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped

@@ -337,17 +337,19 @@ function readHP({ view, recs, byIdent, hpLine, events }, spaceOf, displaysFor) {
   }
 }
 
-// A visible end-of-turn item or ability can distinguish two maxima
+// A visible change from a held item, ability or status can distinguish two maxima
 // that both print the same percentages. Run its handler for every HP
 // those displays can mean. Only chain consecutive displays of this
 // Pokémon, and only after the actual callback printed the expected line.
 function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, displaysFor) {
   const chains = new Map();
-  let remaining = 4800;
-  return (rec, effect, ask) => {
+  // Extra post-move questions must leave the end-of-turn budget intact.
+  const remaining = { residual: 4800, move: 4800 };
+  return (rec, effect, ask, afterMove) => {
+    const budget = afterMove ? 'move' : 'residual';
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
-        p.baseMaxhp !== p.maxhp || !remaining) return;
+        p.baseMaxhp !== p.maxhp || !remaining[budget]) return;
     const start = battle.log.length;
     const i = view.findIndex(e => e.at >= start);
     if (i < 1) return;
@@ -357,7 +359,7 @@ function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, disp
         !after.token.includes('/')) return;
     const from = effect.effectType === 'Status' ? effect.id : `${effect.effectType.toLowerCase()}: ${effect.name}`;
     const tags = tagsOf(line);
-    if (tags.from !== from || tags.of) return;
+    if (tags.from !== from || tags.of || afterMove && after.kind !== '-damage') return;
     let before, previous;
     for (let j = i - 1; j >= 0; j--) {
       const e = view[j];
@@ -384,8 +386,8 @@ function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, disp
       if (!ends) continue;
       const starts = chain?.at === previous ? chain.next.get(max) : displays.get(before.token);
       for (const hp of starts || []) {
-        if (!remaining) return;
-        remaining--;
+        if (!remaining[budget]) return;
+        remaining[budget]--;
         const result = ask(max, hp);
         if (result == null) return;
         if (!ends.includes(result)) continue;
@@ -668,7 +670,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   const skipped = observed.filter(line => line.startsWith('|-damage|')).length -
     events.filter(e => e.damage || e.residual === '-damage').length;
   if (skipped > 0) {
-    uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' did' : 'es did'} not narrow these ranges. Only fully evaluated direct hits and visible end-of-turn item or ability effects qualify.`);
+    uncertain(0, 'Damage', `${skipped} HP loss${skipped === 1 ? ' did' : 'es did'} not narrow these ranges. Only fully evaluated direct hits and visible item, ability or status effects qualify.`);
   }
   const pokemon = units.map(({ s, i, id, side, name, set, kn, used }) => ({
     id, side, name, known: kn.known, species: set.boxes?.species === 'assumed' ? null : set.species,

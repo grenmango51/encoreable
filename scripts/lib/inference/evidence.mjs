@@ -10853,7 +10853,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     battle.resolvePriority = function (h, callbackName) {
       const handler = resolve.call(this, h, callbackName);
       const { effect, effectHolder: p, callback } = handler;
-      if (state.dry || state.ended || callbackName !== 'onResidual' || typeof callback !== 'function' ||
+      const afterMove = callbackName === 'onAfterMoveSecondarySelf' && effect?.effectType === 'Item';
+      if (state.dry || state.ended || (!afterMove && callbackName !== 'onResidual') || typeof callback !== 'function' ||
           !['Item', 'Ability', 'Status'].includes(effect?.effectType) || !byPokemon.has(p)) return handler;
       const rec = byPokemon.get(p);
       const status = effect.effectType === 'Status';
@@ -10874,6 +10875,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const ask = (max, hp) => {
           if (!undo.length) {
             watchTraining(undo, uncertain, uncertain, p);
+            if (afterMove) {
+              // The public move does not supply the exact damage it
+              // inflicted. A handler that reads that hit cannot project
+              // the holder's maximum from the two displays alone.
+              for (const key of ['totalDamage', 'hitTargets']) {
+                const restore = args[2] && watchProp(args[2], key, () => { if (calculating) uncertain(); });
+                if (restore) undo.push(restore);
+              }
+            }
             if (status) {
               for (const key of ['source', 'effectOrder']) {
                 const restore = watchProp(p.statusState, key, () => { if (calculating) uncertain(); });
@@ -10892,7 +10902,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         };
         let apply;
         try {
-          apply = independent(() => training.residual(rec, effect, ask), null);
+          apply = independent(() => training.residual(rec, effect, ask, afterMove), null);
         } finally { for (const restore of undo.reverse()) restore(); }
         const out = run();
         if (apply && single()) apply();
