@@ -2476,7 +2476,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
   // With no equipment cut, try validated whole teams before reading any
   // evidence. A failed trial is never a reason to drop a hidden value.
-  const playback = expandedFormat(formatid) ? await searchReplay(options) : null;
+  const propose = !options.pin && expandedFormat(formatid) &&
+    !trainingFor(formatid).evs ? async sets => inferOnce({
+      ...options, sets, hypotheses: false, noRestarts: true, readings: false, joints: false,
+      proposeOnly: true, hidden: null, truth: null, parallel: null, deferSharedAttacks: true, readAhead: true,
+      maxRounds: 6, maxProbes: 160, spend: { rebuilds: 18 * budgetScale, fruitless: new Set() },
+      eventDeadline: Math.min(options.eventDeadline ?? Infinity, eventsNow() + 550_000 * budgetScale),
+    }) : null;
+  const playback = expandedFormat(formatid) ? await searchReplay(options, propose) : null;
   let currentSets = cloneTeamsWithBoxes(playback?.sets || options.sets);
   const fielded = [];
   const ruled = new Map();
@@ -3659,6 +3666,7 @@ async function inferOnce({
   joints = 'final',
   hypotheses = true,
   playback = null,
+  proposeOnly = false,
   // One inferred Pokémon's fixed Stat Points. Its nature is still read from
   // the set or inferred, just as it would be without the pin.
   pin = null,
@@ -5971,7 +5979,7 @@ async function inferOnce({
   };
   if (playback) {
     Object.assign(work, playback.work);
-    rounds = work.rounds = 1;
+    rounds = work.rounds = 1 + (playback.work.rounds || 0);
     for (const limit of built.cost.limits) limits.add(limit);
     if (!built.report.complete) stop = playback.capped ? 'trialTeams' : 'searches';
   }
@@ -6597,6 +6605,11 @@ async function inferOnce({
     stop = built.report.complete ? 'complete' : stalled >= maxRounds ? 'stalled' : rounds >= 4 * maxRounds ? 'rounds' : (Date.now() >= deadline ? 'deadline' : 'eventCap');
   }
   if (stop !== 'complete' && stop !== 'impossible') limits.add(stop);
+
+  // The rounds were conditioned on assumed equipment. The caller takes
+  // only candidate inputs, then validates and replays them independently.
+  // None of the knowledge, including an empty domain, can travel with them.
+  if (proposeOnly) return { built, work };
 
   // A side with an Illusion user can have sent it in disguised as a teammate,
   // and the line that gives it away can be one only its own Stat Points

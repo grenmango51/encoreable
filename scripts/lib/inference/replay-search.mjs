@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
 import { HP_FIELD, hpRank, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
-import { maxHpFromLog } from '../replay-source.mjs';
+import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { checkedTeam, hpAt, hpGuess, legalSet, trainingFor } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
@@ -455,7 +455,7 @@ function withoutAssumedItems(formatid, teams, slots) {
   if (changed && empty.every((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { trial: true }))) return empty;
 }
 
-const searchWork = () => ({ rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0 });
+const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0, passes: 0, fallback: 0 });
 
 /**
  * An earlier hit can be explained by changing either participant. A
@@ -463,7 +463,7 @@ const searchWork = () => ({ rebuilds: 0, reused: 0, probes: 0, backtracks: 0, di
  * match. Start again in a different order before giving up, retaining
  * the longest replayed prefix. No trial removes a set from the evidence.
  */
-export async function searchReplay(options) {
+export async function searchReplay(options, propose = null) {
   const start = { ...hypotheses(options), valid: new Map(), misses: new Map() };
   const work = searchWork();
   let best;
@@ -481,7 +481,8 @@ export async function searchReplay(options) {
         local: 'smaller edits', empty: 'empty hidden item slots', repair: 'paired changes to the longest matching replay' };
       options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
     }
-    const trial = await searchOrder(options, { ...start, teams }, order, order === 'repair' ? best.resume : null);
+    const trial = await searchOrder(options, { ...start, teams }, order, order === 'repair' ? best.resume : null,
+      order === (options.known.some(Boolean) ? 'guided' : 'repair') ? propose : null);
     if (order === 'guided') retrace = trial.redirected || trial.capped;
     for (const key of Object.keys(work)) work[key] += trial.work[key];
     capped ||= trial.capped;
@@ -492,7 +493,7 @@ export async function searchReplay(options) {
   return { ...result, work, capped };
 }
 
-async function searchOrder(options, { teams, slots, training, valid, misses }, order, resume) {
+async function searchOrder(options, { teams, slots, training, valid, misses }, order, resume, propose) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const guided = order === 'guided' || order === 'empty';
@@ -969,9 +970,30 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     if (next === best) break;
     best = next;
   }
-  const sets = best.sets.map((team, s) => team.map((set, i) => withBoxes(set, {
+  const unknownSpreads = sets => sets.map((team, s) => team.map((set, i) => withBoxes(set, {
     nature: options.sets[s][i].nature, evs: options.sets[s][i].evs,
   })));
+  if (propose && !best.built.report.complete && Number.isFinite(best.score[2]) && Date.now() < deadline) {
+    onProgress('Trying the simulator’s stat constraints under the current equipment guesses.');
+    // Two hidden parties make a joint nature search expensive. Use
+    // their trial natures as a starting hypothesis for this pass only.
+    const candidate = await propose(known.some(Boolean) ? unknownSpreads(best.sets) : best.sets);
+    for (const k of Object.keys(work)) work[k] += candidate.work[k] || 0;
+    if (candidate.built?.report.complete && Date.now() < deadline) {
+      const players = playerOptionsFromInputLog(candidate.built.inputLog);
+      const proposed = best.sets.map((team, s) => {
+        if (known[s]) return team;
+        const from = Teams.unpack(players[s].team);
+        return team.map((set, i) => withBoxes(set, { evs: fullEvs(from[i].evs), nature: from[i].nature }));
+      });
+      // Take only the investments. Keep the original sets, let the
+      // format validator see the whole team, then try the candidate's
+      // dice with no inherited proofs or exact lines.
+      const fresh = await test(proposed, candidate, 'redraw');
+      if (fresh && better(fresh.score, best.score)) { best = fresh; redirected = true; }
+    }
+  }
+  const sets = unknownSpreads(best.sets);
   const picks = best.sets.map((team, s) => team.map((set, i) => ({
     ...fullEvs(set.evs), ...(!sets[s][i].nature ? { nature: set.nature } : {}),
   })));
