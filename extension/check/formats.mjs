@@ -134,6 +134,23 @@ async function onePlayer(page, id, turn, text) {
       a => a.value.includes('Unknown Nature'))`);
     assert.deepEqual(unknown, [false, true], 'only the other player has hidden sets');
     assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
+    await page.waitFor('!document.querySelector(".enc-team-dialog")');
+
+    // Same species, different version of the team. A teambuilder match
+    // is only a convenience, and cannot prevent a public reconstruction.
+    const wrong = Teams.import(text);
+    wrong[0].moves = ['No Such Move'];
+    const automatic = await page.evaluate(`(async () => {
+      Storage.teams[0].team = ${JSON.stringify(Teams.pack(wrong))};
+      const opened = await encoreable.openReplay(${JSON.stringify(id)}, ${turn});
+      return { turn: opened.turn, banner: document.getElementById('encoreable-banner')?.textContent };
+    })()`);
+    assert.equal(automatic.turn, turn);
+    assert.match(automatic.banner, /Inferred both teams after "My OU team"/);
+    assert(await click(page, '.enc-team-dialog [data-view=evidence]'));
+    assert.deepEqual(await page.evaluate(`Array.from(document.querySelectorAll('.enc-team-panes textarea'),
+      a => a.value.includes('Unknown Nature'))`), [true, true]);
+    assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
   } finally { await page.evaluate('Storage.teams = window.__priorTeams; delete window.__priorTeams'); }
 }
 

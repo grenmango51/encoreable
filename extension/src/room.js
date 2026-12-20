@@ -489,6 +489,7 @@ import { importTeams, installTeamEditor } from './team-editor.js';
       threads: navigator.hardwareConcurrency || 4,
     });
     let built;
+    let teamNote;
     if (ask) {
       banner(null);
       built = await importTeams({
@@ -503,7 +504,27 @@ import { importTeams, installTeamEditor } from './team-editor.js';
       banner(`Rebuilding ${id}. ` + (mine
         ? `Using "${mine.name}" as ${mine.side} and inferring the other team…`
         : 'Inferring both teams from the replay…'));
-      built = await build(teams);
+      if (!mine || VGC.test(formatid)) {
+        built = await build(teams);
+      } else {
+        // Even a unique species match can be a different version of
+        // the team. Only the automatic path may fall back to both hidden.
+        let error;
+        try { built = await build(teams); } catch (e) { error = e; }
+        teamNote = `Used "${mine.name}" for ${mine.side} from your teambuilder.`;
+        if (!built || built.report.verifiedOpening < turn) {
+          banner(`Could not reach turn ${turn} with "${mine.name}". Inferring both teams…`);
+          try {
+            const hidden = await build([null, null]);
+            if (!built || hidden.report.verifiedOpening > built.report.verifiedOpening) {
+              built = hidden;
+              teamNote = `Inferred both teams after "${mine.name}" did not reach turn ${turn}.`;
+            }
+          } catch (other) {
+            if (!built) throw new Error(`${error.message}\nWith both teams hidden, ${other.message}`);
+          }
+        }
+      }
     }
     const rec = built.recording;
     const base = `reconstructed-${id}`;
@@ -520,6 +541,7 @@ import { importTeams, installTeamEditor } from './team-editor.js';
     const set = await withSet(name, rec);
     const opened = await openBranch({ inputLog: rec.inputLog.join('\n'), turn, source: `replay ${id}`, inference: set.inference, teamEvidence: rec.teamEvidence, setup: true });
     banner([`${id}: rebuilt (${rec.complete ? 'matches the replay line for line' : `verified to the start of turn ${reach}`}) and branched at turn ${opened.turn}.`,
+      ...(teamNote ? [teamNote] : []),
       ...(!saved ? ['The recording could not be saved.'] : name !== base ? [`Saved as "${name}".`] : []),
       ...set.said].join(' '), { done: true });
     return opened;
