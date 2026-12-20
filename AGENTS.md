@@ -195,7 +195,8 @@ give way to a lower-priority alternative from the species' move pool.
 For a field announcement in either log the search can revisit
 the item Showdown checked earlier and refit the holder's hit under that item.
 In EV formats it tries items checked on the fewest holders first and
-can repair the last turns before trying another starting team.
+can repair the last turns before trying another starting team. A repair
+that extends the matching prefix can finish within a full start's budget.
 On simultaneous switches it also tries changes to the Pokémon occupying
 those positions when Showdown asked for the choices, including an HP
 change to preserve a previous hit. When a later replacement identifies a disguised

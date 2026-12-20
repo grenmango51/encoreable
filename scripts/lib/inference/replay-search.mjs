@@ -1029,11 +1029,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   const work = searchWork();
   // Don't commit the whole first pass to a local HP improvement.
   // Change to stat edits promptly and keep the original orders available.
-  const ceiling = order === 'joint' ? 128 : order === 'guided' || order === 'finish' ? 192 : 740;
-  if (order === 'finish') order = 'repair';
+  const finishing = order === 'finish';
+  const ceiling = order === 'joint' ? 128 : order === 'guided' ? 192 : 740;
+  if (finishing) order = 'repair';
   const maxTrials = (options.maxTrials ?? Math.min(ceiling, 140 + turns.length * 28)) * budgetScale;
   const trials = () => work.rebuilds + work.reused;
-  const done = () => trials() >= maxTrials || Date.now() >= deadline;
+  // Keep the short endgame repair going when it has already
+  // reproduced more of the log, within a normal start's budget.
+  const done = () => trials() >= maxTrials || Date.now() >= deadline ||
+    finishing && trials() >= 192 * budgetScale && best.score[0] === resume.score[0] && best.score[1] === resume.score[1];
   const pack = (team, s) => {
     const key = Teams.pack(team);
     if (!valid.has(key)) {
