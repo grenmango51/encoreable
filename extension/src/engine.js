@@ -626,7 +626,7 @@ function evidenceText(teams, inference, read, training) {
     const inferred = inference?.inferred?.includes(`p${side + 1}`);
     const known = read?.[side]?.[i];
     if (known?.species === null || p?.species === null) {
-      return `Unseen ${i + 1} · Unknown species\nNever sent out. The entire set is unknown.`;
+      return `${set.name || 'Unseen ' + (i + 1)} · Unknown species\nNever sent out. The entire set is unknown.`;
     }
     const ranges = p?.knowledge?.kind === 'evs' ? p.stats
       : p?.knowledge ? rangesOfValues(valuesOfKnowledge(unpackKnowledge(p.knowledge)).values) : null;

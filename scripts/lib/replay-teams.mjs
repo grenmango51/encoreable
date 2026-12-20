@@ -128,7 +128,11 @@ export function completeRoster(formatid, seen, size, date) {
   for (const species of pool) {
     if (team.length >= size) break;
     if (team.some(m => dex.species.get(m.species).baseSpecies === species.baseSpecies)) continue;
-    const name = `Unseen ${team.length + 1}`;
+    // A real nickname can itself be "Unseen 6", especially when a
+    // previous reconstruction was played on. Keep identities unique.
+    let number = team.length + 1;
+    while (team.some(m => toID(m.name || m.species) === toID(`Unseen ${number}`))) number++;
+    const name = `Unseen ${number}`;
     const blank = {
       name, species: species.name, level: ruleTable.defaultLevel, moves: [], item: '', ability: '',
       nature: '', dynamaxLevel: 0,

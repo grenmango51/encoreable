@@ -430,6 +430,12 @@ const advSeen = teamEvidence({ lines: publicAdv, formatid: adv }, advTeams, [fal
 assert.deepEqual(advSeen[0][0].moves, ['Hidden Power']);
 assert.equal(advSeen[1][1].species, null);
 assert.equal(advSeen[1][1].ability, null);
+const realNickname = publicAdv.map(line => line.replaceAll('p2a: Swampert', 'p2a: Unseen 2'));
+const roster = setsFromLog(realNickname, 'p2', adv, { standIn: true }).sets;
+assert.equal(roster[0].name, 'Unseen 2');
+assert.equal(roster[0].species, 'Swampert');
+assert.notEqual(toID(roster[1].name), toID(roster[0].name));
+assert.equal(roster[1].boxes.species, 'assumed');
 const advBuilt = await reconstruct({
   formatid: adv, packedTeams: advTeams, playerNames: ['A', 'B'], observed: publicAdv, channel: 0, threads: 1,
 });
