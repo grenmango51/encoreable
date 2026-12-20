@@ -143,11 +143,13 @@ function report(dir) {
     const gained = prior && played.filter(r => prior.get(caseKey(r)).result !== 'PASS' && r.result === 'PASS');
     const turns = played.map(r => r.turns).filter(Number.isInteger).sort((a, b) => a - b);
     const events = played.map(r => r.events).filter(Number.isInteger).sort((a, b) => a - b);
+    const cpu = played.map(r => r.cpu).filter(Number.isFinite).sort((a, b) => a - b);
     const quantiles = list => [0.5, 0.9, 0.99, 1].map(q => list[Math.ceil(q * list.length) - 1] ?? null);
     const complete = played.filter(r => r.complete).length;
     const pass = played.filter(r => r.result === 'PASS').length;
     const total = field => played.reduce((sum, r) => sum + (r.stats?.[field] ?? r[field] ?? 0), 0);
     const n = played.length, seen = total('seen');
+    const measured = played.filter(r => Number.isFinite(r.stats?.stored)).reduce((sum, r) => sum + r.stats.seen, 0);
     const mean = (field, d = seen) => d ? +(total(field) / d).toFixed(4) : null;
     const alternative = played.flatMap(r => Object.values(r.alternatives?.byField || {}));
     const alt = field => alternative.reduce((sum, r) => sum + r[field], 0);
@@ -161,9 +163,11 @@ function report(dir) {
       tried: alt('tested'), rejected: alt('rejected'), same: alt('same'), unresolved: alt('unresolved'),
       falseExclusions: played.reduce((n, r) => n + (r.alternatives?.bad?.length || 0), 0),
       ...(prior && { previous: old.commit, losses: losses.map(r => r.id), gains: gained.map(r => r.id) }),
-      eventQuantiles: quantiles(events), turnQuantiles: quantiles(turns),
+      eventQuantiles: quantiles(events), turnQuantiles: quantiles(turns), cpuQuantiles: quantiles(cpu),
+      ...(measured && { measured, stored: mean('stored', measured), storedOnly: mean('storedOnly', measured) }),
       inCut: inCut.length, inCutPass: inCut.filter(r => r.result === 'PASS').length,
-      graded: played.filter(r => r.stats).length, slots: played.reduce((x, r) => x + (r.stats?.slots || 0), 0),
+      graded: played.filter(r => r.stats && r.result !== 'CRASH').length,
+      slots: played.reduce((x, r) => x + (r.stats?.slots || 0), 0),
       wilson95: interval(pass, n), seen, narrowed: mean('narrower'), spreadBits: mean('bits'),
       exact: mean('exact', 6 * seen), bounded: mean('bounded', 6 * seen), natureFixed: mean('natureFixed'),
       itemFixed: mean('itemFixed'), abilityFixed: mean('abilityFixed'), moves: mean('movesRead'),
@@ -224,7 +228,8 @@ async function coverage() {
     const groups = new Set(fixed.map(r => r.group));
     const baseline = new Map(fixed.map(r => [r.id, r]));
     const channels = new Map(views.map(channel => [channel, {
-      channel, pending: 0, queued: 0, graded: 0, complete: 0, full: 0, partial: 0, result: {},
+      channel, pending: 0, queued: 0, finished: 0, graded: 0, complete: 0, full: 0, failed: 0, partial: 0, result: {},
+      timed: 0, cpu: 0, seconds: 0, profiled: 0, profiledEvents: 0, rebuildEvents: 0,
       earlierGrades: 0, lost: 0, commits: {}, broken: 0, removed: 0, events: 0, byMonth: {},
     }]));
     const summary = { ...status, kind, selected: 0, eligible: 0, excluded: {}, folds: {}, sheets: {}, byMonth: {},
@@ -268,10 +273,22 @@ async function coverage() {
           } else if (flags.units) console.log(`timeout -k 15 ${timeout} node scripts/lib/check-replays.mjs --case ${encode(spec)}`);
           continue;
         }
-        totals.graded++;
+        totals.finished++;
+        totals.graded += Number(grade.graded);
         totals.complete += Number(grade.complete);
         totals.full += Number(result === 'PASS');
-        totals.partial += Number(!grade.complete && result !== 'CRASH');
+        totals.failed += Number(result !== 'PASS');
+        totals.partial += Number(grade.graded && !grade.complete);
+        if (Number.isFinite(grade.cpu) && Number.isFinite(grade.seconds)) {
+          totals.timed++;
+          totals.cpu += grade.cpu;
+          totals.seconds += grade.seconds;
+        }
+        if (Number.isFinite(grade.rebuildEvents) && Number.isFinite(grade.events)) {
+          totals.profiled++;
+          totals.profiledEvents += grade.events;
+          totals.rebuildEvents += grade.rebuildEvents;
+        }
         totals.earlierGrades += grade.prior;
         totals.lost += Number(grade.lost);
         totals.removed += Number(!!grade.removed);
@@ -282,6 +299,13 @@ async function coverage() {
       }
     }
     flush();
+    for (const totals of channels.values()) {
+      totals.cpu = +totals.cpu.toFixed(2);
+      totals.seconds = +totals.seconds.toFixed(3);
+      if (totals.finished + totals.pending !== summary.eligible || totals.full + totals.failed !== totals.finished) {
+        throw new Error(`${format}: missing case in channel ${totals.channel}`);
+      }
+    }
     if (intake !== status.unique) throw new Error(`${format}: history changed during the scan, retry`);
     emit(summary);
     if (!flags.units && (status.windows.some(w => w.before) || !status.windows.length || status.unknown ||

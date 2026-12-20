@@ -168,13 +168,17 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     const first = JSON.parse(Buffer.from(commands[0].split(' ').at(-1), 'base64url'));
     fs.writeFileSync(path.join(out, 'spec.json'), JSON.stringify({ cases, commit: 'abc1234' }));
     fs.writeFileSync(path.join(out, 'records.jsonl'), JSON.stringify({
-      unit: 1, records: [{ ...first, complete: false, result: 'INCOMPLETE' }],
+      unit: 1, records: [{ ...first, complete: false, result: 'INCOMPLETE', stats: { seen: 1 },
+        cpu: 1.25, seconds: 1.375, events: 37, rebuildEvents: 29 }],
     }) + '\n{"unit":');
     const active = pending('--runs', out);
     assert.equal(active.commands.length, 0);
     assert.equal(active.summary.channels[0].queued, commands.length - 1);
     assert.equal(active.summary.channels[0].partial, 1);
     assert.equal(active.summary.channels[0].full, 0);
+    const intake = active.summary.channels[0];
+    assert.deepEqual([intake.finished, intake.graded, intake.failed, intake.timed, intake.profiled], [1, 1, 1, 1, 1]);
+    assert.deepEqual([intake.cpu, intake.seconds, intake.profiledEvents, intake.rebuildEvents], [1.25, 1.375, 37, 29]);
     fs.writeFileSync(path.join(out, 'cancel'), '');
     assert.deepEqual(pending('--runs', out).commands, commands.slice(1));
     fs.writeFileSync(path.join(dir, '00000000.jsonl.gz'), gzipRows([{ ...lost, log: '|turn|1\n|win|Recovered' }]));
@@ -211,7 +215,8 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     const partial = path.join(stage, commit, bundle.key + '.progress');
     fs.writeFileSync(partial, gzipRows(results.slice(0, 1)));
     const interrupted = pending('--runs', stage).summary.channels[0];
-    assert.equal(interrupted.graded, 1);
+    assert.equal(interrupted.finished, 1);
+    assert.equal(interrupted.graded, Number(!!results[0].stats));
     assert.equal(interrupted.queued, rows.length - 1);
     fs.writeFileSync(partial, gzipRows([results[1]]));
     assert.throws(() => readAudit(stage), /changed id/);
@@ -221,7 +226,9 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     assert.deepEqual(fs.readFileSync(packedOutput, 'utf8').trim().split('\n').map(l => JSON.parse(l)), [bundle, bundle]);
     fs.writeFileSync(path.join(stage, 'records.jsonl'), JSON.stringify(record) + '\n{"unit":');
     const credited = pending('--runs', stage).summary.channels[0];
-    assert.equal(credited.graded, entries.length);
+    assert.equal(credited.finished, entries.length);
+    assert.equal(credited.graded, results.filter(r => r.stats).length);
+    assert.equal(credited.failed, entries.length);
     assert.equal(credited.queued, rows.length - entries.length);
     assert.equal(credited.full, 0);
     assert.deepEqual(readAudit(stage).rows.slice(1, 3), results);
@@ -233,8 +240,15 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     }) + '\n');
     const combined = pending('--runs', out + ',' + stage).summary.channels[0];
     assert.equal(combined.earlierGrades, 1);
-    assert.equal(combined.graded, 2);
+    assert.equal(combined.finished, 2);
+    assert.equal(combined.graded, results.filter(r => r.stats).length);
     assert.equal(combined.lost, 1);
+    // Early failures count against coverage even without a range grade.
+    fs.writeFileSync(path.join(out, 'records.jsonl'), ['CRASH', 'NO_START', 'INCOMPATIBLE'].map((result, i) =>
+      JSON.stringify({ unit: i + 1, records: [{ ...decode(commands[i].split(' ').at(-1)), result }] })).join('\n') + '\n');
+    const rejected = pending('--runs', out).summary.channels[0];
+    assert.deepEqual([rejected.finished, rejected.failed, rejected.graded, rejected.partial], [3, 3, 0, 0]);
+    assert.equal(rejected.pending, all.length - 3);
     // The compressed first pass shares the same membership, including
     // recovered rows. An unreadable log cannot count as a witness.
     const scan = (...extra) => {

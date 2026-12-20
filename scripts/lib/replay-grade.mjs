@@ -253,10 +253,11 @@ function gradeEvidence(inf, inputs, truth, witness) {
   const { formatid, battleDate, usageFormat, observed, channel, known, sets } = inputs;
   const dex = Dex.forFormat(formatid);
   const snapshot = channel && closedUsageFor(formatid, battleDate, usageFormat);
-  const { cap } = trainingFor(formatid);
+  const { cap, evs } = trainingFor(formatid);
   const missing = [], removed = [], misread = [], outside = [], invalid = [];
   const stats = {
     slots: 0, seen: 0, narrower: 0, bits: 0, exact: 0, bounded: 0,
+    ...(evs && { stored: 0, storedOnly: 0 }),
     items: 0, abilities: 0, itemFixed: 0, abilityFixed: 0, natureFixed: 0, movesRead: 0,
   };
   const hidden = inf.pokemon.filter(p => !p.known);
@@ -283,6 +284,12 @@ function gradeEvidence(inf, inputs, truth, witness) {
       if (!p.seen) continue;
       stats.seen++;
       if (p.from > p.spreads) stats.narrower++;
+      // EV totals count vectors, not their IV/nature combinations.
+      // A useful stored-stat bound need not remove a whole vector.
+      if (evs && Object.keys(p.initialStats || {}).length) {
+        stats.stored++;
+        if (p.from === p.spreads) stats.storedOnly++;
+      }
       if (p.from && p.spreads) stats.bits += Math.log2(p.from / p.spreads);
       for (const stat of STAT_IDS) {
         const r = p.stats[stat];
@@ -439,6 +446,7 @@ export async function gradeReplay(spec, trace = false) {
       if (tail.length > 4) tail.shift();
     } });
     row.events = inf.work?.events;
+    row.rebuildEvents = inf.census?.counts?.['rebuilds events'] ?? 0;
     row.probes = inf.work?.probes;
     row.cpu = inf.cpu;
     row.stop = inf.stop;

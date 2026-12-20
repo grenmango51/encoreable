@@ -237,7 +237,11 @@ published sheets too. The history root works as `--dir` for the grade.
 `node scripts/lib/check-replays.mjs --coverage --dir <history> --regressions <root>
 --runs @<file>` reconciles the published blocks with audit directories
 listed oldest first. It counts every public id, including duplicate content,
-and shows grades by view, month and commit. Use `--commit <sha>` to credit
+and shows grades by view, month and commit. Each returned result counts
+as finished. Graded counts completed evidence readings, including partial
+replays. Every result except PASS counts as failed, including crashes and
+rejected starts. Timings and reconstruction event totals give their own
+sample counts. Use `--commit <sha>` to credit
 one revision. With `--units` it emits only unsubmitted commands, resuming
 canceled runs and leaving active ones alone. Without `--fold` this mode
 covers every fold. Use `--kind mimic` separately for planted truth.
@@ -286,7 +290,9 @@ counted separately. On a failed start the reader reports a rejected public
 preview or Mega Evolution separately from a missing legal guess. Both fail
 the grade, as do an unfinished run, removal, broken proof or partial.
 Add `--compare <prior-run-dir>` to check the same cases and report individual
-gains and losses. A replay whose fresh commands diverge records the first
+gains and losses. The report separates Pokémon with a narrower stored stat
+from those with fewer EV vectors. The two counts can overlap. A replay
+whose fresh commands diverge records the first
 disagreement with the observed channel, even after the last turn opening.
 The VGC reference records oversized internal priority pools and separately
 tests reducing them to a legal team retaining observed and queued moves.
