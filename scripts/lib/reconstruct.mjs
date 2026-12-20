@@ -4946,7 +4946,11 @@ async function reconstructOnce({
     const t = run.badTurn;
 
     onProgress(`turn ${t}: settling draws - observed ${run.diffs[0]?.expected ?? '(nothing)'}`);
-    if (await retryEffect(t)) continue;
+    // The simulator amends a move line as the move plays. Try this
+    // turn's choices and dice first when its user and move agree. An
+    // earlier use of that move can have left several intervals running
+    // and a later line can tell us which one needs to change.
+    if (!sameMoveHead(run.diffs[0]?.expected, run.diffs[0]?.actual) && await retryEffect(t)) continue;
 
     let solved = false;
     // The hidden choices the turn came with: not always the first - a turn
