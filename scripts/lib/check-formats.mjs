@@ -12,9 +12,9 @@ import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
 import { evidencePass } from './inference/evidence.mjs';
-import { containsSpread, freshKnowledge, intersectKnowledge } from './inference/knowledge.mjs';
+import { containsSpread, freshKnowledge, fullEvs, intersectKnowledge } from './inference/knowledge.mjs';
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
-import { fixture } from './replay-grade.mjs';
+import { fixture, playInput } from './replay-grade.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
@@ -326,6 +326,35 @@ assert(live.getDebugLog().includes('|-crit|'));
 assert(snapshot(live).draws > 0);
 stream.destroy();
 console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut and controlled continuation.');
+
+// An unseen choice may need a placeholder from any priority bracket.
+// Use one legal team to reproduce the preview without shrinking the
+// input pools or declaring a specific unseen move known.
+{
+  const formatid = 'gen9championsvgc2026regmd';
+  const { source, inputLog } = await fixture({
+    id: `planted:${formatid}:dev:10`, kind: 'planted', channel: 0, format: formatid, cap: 1,
+  });
+  const preview = await playInput([...inputLog.filter(line => /^>(start |player |p[12] team )/.test(line)), '>forcelose p1']);
+  const observed = battleLines(preview.channels[0]);
+  const sets = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets);
+  const original = sets.map(team => Teams.pack(team));
+  assert(sets.some(team => team.some(set => set.moves.length > 4)));
+  assert(!formatGuesses(formatid, '2026-11-30'));
+  const inf = await searchReplay({
+    formatid, channel: 0, observed, sets, known: [false, false], playerNames: source.players,
+    threads: 1, battleDate: source.battleDate, sampleSeed: 1,
+  }, null, { priorityPools: true });
+  assert(inf.built.report.complete);
+  const fresh = await playInput(inf.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  assert.deepEqual(sets.map(team => Teams.pack(team)), original);
+  for (const [s, team] of inf.sets.entries()) {
+    assert(team.every(set => set.moves.length <= 4 && set.boxes.standIns.length > 0));
+    checkedTeam(formatid, team.map((set, i) => ({ ...set, nature: inf.picks[s][i].nature, evs: fullEvs(inf.picks[s][i]) })), sides[s]);
+  }
+}
+console.log('PASS: Reg M-D hidden spectator preview has legal teams and preserves the priority pools.');
 
 // A regenerated planted battle with a wrong first guess. Two identical
 // partials must never supply a complete witness. Compare the cached

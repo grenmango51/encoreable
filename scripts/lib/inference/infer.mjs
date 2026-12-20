@@ -2474,16 +2474,27 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const { itemClause } = formatItems(formatid);
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
 
-  // With no equipment cut, try validated whole teams before reading any
-  // evidence. A failed trial is never a reason to drop a hidden value.
-  const propose = !options.pin && expandedFormat(formatid) &&
+  // The spectator has neither team to anchor an equipment search. Try
+  // one legal completion of each priority pool first. Keep the original
+  // pools intact for unsettled disguises and when the trial falls short.
+  const spectator = /^gen9championsvgc2026regmd(?:bo3)?$/.test(formatid) && channel === 0 &&
+    !known.some(Boolean) && !options.pin && !options.forced?.length &&
+    options.sets.every(team => team.every(set => set.boxes && !couldDisguise(dex, set)));
+  const propose = !options.pin && (expandedFormat(formatid) || spectator) &&
     !trainingFor(formatid).evs ? async sets => inferOnce({
       ...options, sets, hypotheses: false, noRestarts: true, readings: false, joints: false,
       proposeOnly: true, hidden: null, truth: null, parallel: null, deferSharedAttacks: true, readAhead: true,
       maxRounds: 6, maxProbes: 160, spend: { rebuilds: 18 * budgetScale, fruitless: new Set() },
       eventDeadline: Math.min(options.eventDeadline ?? Infinity, eventsNow() + 550_000 * budgetScale),
     }) : null;
-  const playback = expandedFormat(formatid) ? await searchReplay(options, propose) : null;
+  let playback = expandedFormat(formatid) ? await searchReplay(options, propose) : null;
+  if (spectator) {
+    const trial = await searchReplay(options, propose, { priorityPools: true });
+    if (trial?.built.report.complete) {
+      count('closed legal spectator starts rebuilt');
+      playback = trial;
+    }
+  }
   let currentSets = cloneTeamsWithBoxes(playback?.sets || options.sets);
   const fielded = [];
   const ruled = new Map();

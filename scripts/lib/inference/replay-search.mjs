@@ -9,7 +9,7 @@ import { battleLines } from '../protocol.mjs';
 import { HP_FIELD, hpRank, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { checkedTeam, hpAt, hpGuess, legalSet, trainingFor } from '../replay-teams.mjs';
+import { checkedTeam, guessTeam, hpAt, hpGuess, legalSet, trainingFor } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, closestSpread, defaultSpread, freshKnowledge, fullEvs,
@@ -543,8 +543,14 @@ const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtr
  * match. Start again in a different order before giving up, retaining
  * the longest replayed prefix. No trial removes a set from the evidence.
  */
-export async function searchReplay(options, propose = null) {
+export async function searchReplay(options, propose = null, { priorityPools = false } = {}) {
+  if (priorityPools) {
+    const sets = options.sets.map(team => guessTeam(options.formatid, team, options.battleDate, { trial: true }));
+    if (sets.some(team => team.some(set => !set))) return null;
+    options = { ...options, sets };
+  }
   const start = { ...hypotheses(options), valid: new Map(), misses: new Map() };
+  if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
   let best;
   let capped = false;

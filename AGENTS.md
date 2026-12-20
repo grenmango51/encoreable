@@ -185,6 +185,10 @@ It can also ask the VGC inference rounds for
 investments under guessed equipment and, in spectator views, guessed natures.
 Only the proposed spreads and dice go to the validator and replay. No
 conditional ranges are kept.
+Reg M-D spectators with both teams hidden and no possible disguise also
+try legal whole teams before the closed search. A complete replay seeds the
+same equipment and spread reading. Otherwise the original priority pools
+remain available. This does not change the player's usage cut.
 
 `npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
 eight ladders and Reg M-D including Bo3, each to an empty public search page.
