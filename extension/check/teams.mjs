@@ -162,9 +162,24 @@ export async function run({ root, dist, headful }) {
     await action('cancel');
     const op = key => click(page, '[data-op=' + key + ']');
     const tree = () => page.evaluate('encoreable.branches()[0]');
-    await op('copy');
-    await page.waitFor('encoreable.branches()[0].active===2 && document.querySelector(".enc-team-toolbar")');
     await op('tree');
+    await page.waitFor('document.querySelector(".enc-tree:not([hidden]) section")');
+    check(await page.evaluate(`!document.querySelector('[data-op=copy],[data-op=in],[data-op=out]')`),
+      'branching needs no copy or zoom toolbar');
+    const hover = async selector => {
+      const pos = await page.evaluate(`(() => {
+        const el=document.querySelector(${JSON.stringify(selector)});
+        el.scrollIntoView({block:'nearest',inline:'nearest'});
+        const r=el.getBoundingClientRect();
+        return {x:r.x+r.width/2,y:r.y+r.height/2};
+      })()`);
+      await page.send('Input.dispatchMouseEvent',{ type:'mouseMoved', ...pos });
+    };
+    const from = (id,turn) => `[data-line="${id}"] [data-op=fork][data-turn="${turn}"]`;
+    await hover(from(1,4));
+    check(await page.evaluate(`getComputedStyle(document.querySelector('${from(1,4)} i')).opacity==='1'`),
+      'hovering between turns reveals the branch button');
+    await click(page,from(1,4));
     await page.waitFor('document.querySelector(".enc-tree:not([hidden]) section:nth-child(2)")');
     const jump = async turn => {
       await click(page, '.enc-tree section:nth-child(2) button[title="Turn ' + turn + '"]');
@@ -172,17 +187,24 @@ export async function run({ root, dist, headful }) {
     };
     await jump(2);
     const cursor = await tree();
-    check(cursor.turn === 2 && cursor.lines[1].last === 4 && cursor.lines[0].turn === 4, 'browsing a copy keeps both futures and independent cursors');
+    check(cursor.turn === 2 && cursor.lines[1].last === 4 && cursor.lines[0].turn === 4, 'browsing a fork keeps both futures and independent cursors');
     await jump(4);
     await history('z');
     await page.evaluate('new Promise(resolve => setTimeout(resolve,300))');
     check(JSON.stringify((await page.evaluate(`encoreable.exportLog(${edited.n})`)).inputLog) === JSON.stringify(played.inputLog),
-      'copy preserves the edited input log without inheriting undo history');
-    await op('delete');
+      'forking the current decision preserves the edited log without inheriting undo history');
+    await hover('[data-line="2"] [data-op=select]');
+    await click(page,'[data-line="2"] [data-op=delete]');
     await page.waitFor('encoreable.branches()[0].lines.length===1 && document.querySelector("[data-op=restore]")');
     await op('restore');
     await page.waitFor('encoreable.branches()[0].lines.length===2 && document.querySelectorAll(".enc-tree section").length===2');
     check((await tree()).active === 2 && (await tree()).rooms.length === 1,'restore brings the deleted line back in the same room');
+    await click(page,from(1,2));
+    await page.waitFor('encoreable.branches()[0].active===3 && app.curRoom.battle.turn===2 && document.querySelector(".enc-tree [data-line=\\"3\\"]")');
+    const timeline = await tree();
+    check(timeline.lines.find(l=>l.id===3).last===2 && timeline.lines.filter(l=>l.id!==3).every(l=>l.turn===4 && l.last===4) &&
+      await page.evaluate(`!!document.querySelector('[data-line="3"] .enc-join') && !!app.curRoom.request.active`),
+      'one click on an inactive row starts a playable earlier decision without moving or truncating either source');
     await op('tree');
     const fork = await page.evaluate(`(async () => {
       const call = encoreable.call;

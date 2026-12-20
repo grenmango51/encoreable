@@ -316,23 +316,37 @@ import { installTeamEditor } from './team-editor.js';
     for (const line of result.global) app.receive(line);
   }
 
-  async function action(b, command, id, turn) {
+  async function action(b, command, id, value) {
     if (document.querySelector('.enc-team-dialog[open]')) return;
     if (command === 'reload') return openReplay({ id:b.game.replay },current(b.game).state.turn,b);
-    const game = b.game, line = current(game), index = game.lines.indexOf(line);
-    if (command === 'copy') addLine(game, line.state.turn, line);
-    else if (command === 'jump') {
-      const next = game.lines.find(l => l.id === id);
-      if (!next) return;
+    const game = b.game;
+    const line = id == null ? current(game) : game.lines.find(l => l.id === id);
+    if (!line) return;
+    const index = game.lines.indexOf(line);
+    if (command === 'fork') {
+      const turn = value;
+      const s = line.state, base = game.bases[s.generation];
+      if (!Number.isInteger(turn) || turn < 1 || turn > s.last) return;
+      // Resolve the clicked row directly. Leave its cursor and future intact,
+      // even when forking from a different branch or the finished replay.
+      const opened = turn === s.turn && !s.ended && s.position
+        ? await call('open',s.position)
+        : await call('branch',s.log || base.origin,turn,{ source:s.original ? base.inference?.source : null });
+      addLine(game,turn,line,opened.inputLog);
+      return restore(b,opened);
+    }
+    if (command === 'jump') {
       game.active = id;
+      const turn = value;
       if (turn != null) {
-        const s = next.state;
+        const s = line.state;
         const ended = turn === 'end';
-        next.state = { ...s, turn:ended ? s.last : turn, ended, position:ended || (turn === s.last && !s.finished) ? s.log : null };
+        line.state = { ...s, turn:ended ? s.last : turn, ended, position:ended || (turn === s.last && !s.finished) ? s.log : null };
       }
     } else if (command === 'delete' && game.lines.length > 1) {
       game.deleted = game.lines.splice(index,1)[0];
-      game.active = game.lines[Math.max(0,index-1)].id;
+      if (game.active === id) game.active = game.lines[Math.max(0,index-1)].id;
+      else { b.refresh(); return persist(b); }
     } else if (command === 'restore' && game.deleted) {
       game.lines.push(game.deleted);
       game.active = game.deleted.id;
@@ -340,8 +354,11 @@ import { installTeamEditor } from './team-editor.js';
     } else if (command === 'undo' || command === 'redo') {
       if (!travel(line,command)) return;
     } else {
-      if (command === 'rename') line.name = id.trim().slice(0,32) || line.name;
-      else if (command === 'up' || command === 'down') {
+      if (command === 'rename') {
+        line.name = value.trim().slice(0,32) || line.name;
+        return persist(b);
+      }
+      if (command === 'up' || command === 'down') {
         game.lines.splice(index,1);
         game.lines.splice(index + (command === 'up' ? -1 : 1),0,line);
       }
@@ -467,11 +484,14 @@ import { installTeamEditor } from './team-editor.js';
     b.pending = !result.ended && result.turn === current(b.game).state.turn && cmd !== 'undo';
     b.lastActor = actor;
     if (result.lines.some(Boolean)) deliver(id,result.lines);
-    promptActor(b,result);
     const line = current(b.game);
-    if (result.turn !== line.state.turn || result.ended) {
+    const advanced = result.turn !== line.state.turn || result.ended;
+    if (advanced) {
       commit(line,{ start:b.start, original:false, turn:result.turn, last:result.turn, log:result.inputLog,
         position:result.inputLog, finished:result.ended, ended:result.ended });
+    }
+    promptActor(b,result);
+    if (advanced) {
       await syncRng(b);
       await persist(b);
     }
