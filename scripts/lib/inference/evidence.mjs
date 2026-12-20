@@ -140,58 +140,67 @@ const mcStamp = new Uint32Array(HP_BITS * 2);
 const mcSlot = new Int32Array(HP_BITS * 2);
 let mStamp = 0;
 
-/**
- * Decode a packed `(v * HP_BITS + h2)` transition table row once: raw arrays
- * (for lethal masks), unique `(h2, v)` pairs, and `h2`-grouped 33-bit `v`
- * masks (`h2s`, `vLo`, `vHi`) so the backward walk tests all 33 attacker
- * values for one HP in two bitwise ops.
- */
+// A packed transition has 12 bits of HP and a tag whose value is
+// in 0..32. Most walks only use the mask per destination HP. Keep one
+// copy of each such mask, in first-visit order, even when the row has
+// many rolls or source states with the same outcome.
+const hpDest = new Uint16Array(HP_BITS);
+const hpLow = new Uint32Array(HP_BITS);
+const hpHigh = new Uint8Array(HP_BITS);
 function decodeRow(packs) {
-  const n = packs.length;
-  const after = new Int32Array(n);
-  const at = new Int32Array(n);
-  const uAfter = new Int32Array(n);
-  const uAt = new Int32Array(n);
-  const h2s = new Int32Array(n);
-  const vLo = new Uint32Array(n);
-  const vHi = new Uint8Array(n);
-  let u = 0;
   let nh = 0;
-  if (++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
   if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
-  for (let j = 0; j < n; j++) {
+  for (let j = 0; j < packs.length; j++) {
     const p = packs[j];
     const h2 = p & 4095;
     const tag = p >>> 12;
     const v = tag < SPAN ? tag : tag % SPAN;
-    after[j] = h2;
-    at[j] = v;
     let slot;
     if (hpStamp[h2] !== hStamp) {
       hpStamp[h2] = hStamp;
       slot = nh++;
       hpSlot[h2] = slot;
-      h2s[slot] = h2;
+      hpDest[slot] = h2;
+      hpLow[slot] = hpHigh[slot] = 0;
     } else {
       slot = hpSlot[h2];
     }
-    if (v < 32) vLo[slot] |= (1 << v);
-    else vHi[slot] = 1;
-    const pair = h2 * SPAN + v;
-    if (pairStamp[pair] === stamp) continue;
-    pairStamp[pair] = stamp;
-    uAfter[u] = h2;
-    uAt[u++] = v;
+    if (v < 32) hpLow[slot] |= 1 << v;
+    else hpHigh[slot] = 1;
   }
   return {
-    after,
-    at,
-    uAfter: uAfter.subarray(0, u),
-    uAt: uAt.subarray(0, u),
-    h2s: h2s.subarray(0, nh),
-    vLo: vLo.subarray(0, nh),
-    vHi: vHi.subarray(0, nh),
+    h2s: hpDest.slice(0, nh), vLo: hpLow.slice(0, nh), vHi: hpHigh.slice(0, nh),
+    packs, raw: null, unique: null,
   };
+}
+
+// A lethal mask is indexed by the original roll. Other walks reading
+// the individual pairs need only their first occurrence. Expand either
+// representation on demand from the immutable packed row.
+function rowPairs(row, fatal) {
+  const cached = fatal ? row.raw : row.unique;
+  if (cached) return cached;
+  const packs = row.packs;
+  const after = new Uint16Array(packs.length);
+  const at = new Uint8Array(packs.length);
+  let u = 0;
+  if (!fatal && ++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
+  for (let j = 0; j < packs.length; j++) {
+    const p = packs[j];
+    const h2 = p & 4095;
+    const v = (p >>> 12) % SPAN;
+    if (!fatal) {
+      const pair = h2 * SPAN + v;
+      if (pairStamp[pair] === stamp) continue;
+      pairStamp[pair] = stamp;
+    }
+    after[u] = h2;
+    at[u++] = v;
+  }
+  const pairs = u === packs.length ? { after, at } : { after: after.slice(0, u), at: at.slice(0, u) };
+  if (fatal) row.raw = pairs;
+  else row.unique = pairs;
+  return pairs;
 }
 const EMPTY_DECODED_ROW = decodeRow(new Int32Array(0));
 const decodedRowCache = new WeakMap();
@@ -3310,8 +3319,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                       }
                     }
                   } else {
-                    const after = fatal ? row.after : row.uAfter;
-                    const at = fatal ? row.at : row.uAt;
+                    const { after, at } = rowPairs(row, fatal);
                     for (let j = 0; j < after.length; j++) {
                       if (fatal && !fatal[j]) continue;
                       const h2 = fatal ? 1 : after[j];
@@ -3418,8 +3426,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                   const g = gk * HP_BITS + h;
                   const fatal = fatalOf?.get(g);
                   const row = rowOf(g);
-                  const after = fatal ? row.after : row.uAfter;
-                  const at = fatal ? row.at : row.uAt;
+                  const { after, at } = rowPairs(row, fatal);
                   if (noTrack && !vs && !follows && !fatal && !change.dealtOk) {
                     if (seen) {
                       for (let j = 0; j < after.length; j++) {
@@ -3578,8 +3585,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                     }
                   }
                 } else {
-                  const after = fatal ? row.after : row.uAfter;
-                  const at = fatal ? row.at : row.uAt;
+                  const { after, at } = rowPairs(row, fatal);
                   for (let j = 0; j < after.length; j++) {
                     if (fatal && !fatal[j]) continue;
                     const h2 = fatal ? 1 : after[j];
@@ -13889,8 +13895,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                       }
                     }
                   } else {
-                    const after = fatal ? row.after : row.uAfter;
-                    const at = fatal ? row.at : row.uAt;
+                    const { after, at } = rowPairs(row, fatal);
                     for (let j = 0; j < after.length; j++) {
                       if (fatal && !fatal[j]) continue;
                       const h2 = fatal ? 1 : after[j];
@@ -13996,8 +14001,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   const g = gk * HP_BITS + h;
                   const fatal = fatalOf?.get(g);
                   const row = rowOf(g);
-                  const after = fatal ? row.after : row.uAfter;
-                  const at = fatal ? row.at : row.uAt;
+                  const { after, at } = rowPairs(row, fatal);
                   for (let j = 0; j < after.length; j++) {
                     if (fatal && !fatal[j]) continue;
                     const h2 = fatal ? 1 : after[j];
@@ -14163,8 +14167,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               const g = gk * HP_BITS + h;
               const fatal = fatalOf?.get(g);
               const row = rowOf(g);
-              const after = fatal ? row.after : row.uAfter;
-              const at = fatal ? row.at : row.uAt;
+              const { after, at } = rowPairs(row, fatal);
               for (let j = 0; j < after.length; j++) {
                 if (fatal && !fatal[j]) continue;
                 const h2 = fatal ? 1 : after[j];
