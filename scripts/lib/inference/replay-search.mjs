@@ -590,7 +590,10 @@ async function searchOrder(options, { teams, slots, training }, order) {
       const field = ability ? 'ability' : 'item';
       const current = base.sets[slot.s][slot.i];
       if (toID(current[field]) !== toID(ability || item)) return false;
-      for (const value of ability ? slot.abilities : ['', ...slot.items]) {
+      const offered = ability ? slot.abilities : slot.items;
+      if (!offered.length) return false;
+      const choices = new Set(ability ? offered : ['', ...offered]);
+      for (const value of choices) {
         if (toID(value) === toID(current[field])) continue;
         if (announcements >= 16 || done()) return false;
         const trial = await test(replace(base.sets, slot, { [field]: value }), base);
@@ -598,8 +601,21 @@ async function searchOrder(options, { teams, slots, training }, order) {
         announcements++;
         if (better(trial.score, next.score)) { next = trial; return true; }
         const other = trial.built.report.diffs[0];
-        if (other.turn === diff.turn && other.index === diff.index && other.actual !== actual &&
-            await tryAnnouncement(trial, new Set([...changed, slot]))) return true;
+        if (other.turn !== diff.turn || other.index !== diff.index || other.actual === actual) continue;
+        if (await tryAnnouncement(trial, new Set([...changed, slot]))) return true;
+        // The announced item can prevent a different effect from asking
+        // about equipment. Consult the questions from the empty slot too.
+        if (!ability && !value) {
+          const { equipment } = await statHints(trial, slots, channel);
+          const looked = equipment.get(`${slot.side}:${slot.i}`);
+          for (const events of looked?.values() || []) {
+            for (const event of events) {
+              if (!event.startsWith('#item:')) continue;
+              const candidate = validator.dex.items.get(event.slice(6));
+              if (candidate.exists) choices.add(candidate.name);
+            }
+          }
+        }
       }
       return false;
     };

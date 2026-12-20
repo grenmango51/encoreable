@@ -172,6 +172,42 @@ assert(teraReplay.report.complete, JSON.stringify(teraReplay.report.diffs));
 assert(teraReplay.inputLog.some(line => line.startsWith('>p1 move ') && line.includes('terastallize')));
 console.log('PASS: Generation 9 EVs and IVs, revealed Tera type and singles Tera choice.');
 
+// An inconsistent supplied or revealed item must not become an
+// empty slot just because that would remove an extra announcement.
+const announcedItem = Teams.unpack(svTeams[0]);
+announcedItem[0].item = 'Air Balloon';
+Object.defineProperty(announcedItem[0], 'boxes', { value: { item: 'read' } });
+const fixedItem = await searchReplay({
+  formatid: sv, playerNames: ['Left', 'Right'], observed: publicSv, channel: 0,
+  sets: [announcedItem, Teams.unpack(svTeams[1])], known: [false, true], maxTrials: 4,
+});
+assert(!fixedItem.built.report.complete);
+assert.equal(fixedItem.sets[0][0].item, 'Air Balloon');
+
+// Removing an unshown item may expose another question from Showdown.
+// The switch must avoid both the extra announcement and the HP loss.
+const hazardTeams = [
+  [Teams.unpack(svTeams[1])[0], { ...Teams.unpack(svTeams[0])[0], item: 'Heavy-Duty Boots' }],
+  [{ species: 'Garchomp', ability: 'Rough Skin', nature: 'Jolly', evs: { spe: 252 }, moves: ['Spikes', 'Protect'] }],
+].map((t, i) => checkedTeam(sv, t, sides[i]));
+const hazards = new Battle({ formatid: sv, seed: '1,2,3,4',
+  p1: { name: 'A', team: Teams.pack(hazardTeams[0]) }, p2: { name: 'B', team: Teams.pack(hazardTeams[1]) } });
+hazards.makeChoices('team 12', 'team 1');
+hazards.makeChoices('move 1', 'move 1');
+hazards.makeChoices('switch 2', 'move 2');
+const hazardLog = extractChannelMessages(hazards.log.join('\n'), [0])[0];
+hazards.destroy();
+const mistakenItem = Teams.unpack(Teams.pack(hazardTeams[0]));
+mistakenItem[1].item = 'Air Balloon';
+Object.defineProperty(mistakenItem[1], 'boxes', { value: { item: 'assumed' } });
+const switching = await searchReplay({
+  formatid: sv, playerNames: ['A', 'B'], observed: hazardLog, channel: 0,
+  sets: [mistakenItem, hazardTeams[1]], known: [false, true], maxTrials: 8,
+});
+assert(switching.built.report.complete, JSON.stringify(switching.built.report.diffs));
+assert.equal(toID(switching.sets[0][1].item), 'heavydutyboots');
+console.log('PASS: item retries respect revealed values and follow newly exposed equipment checks.');
+
 // Both transformations are in slot b. Each attacking move has its own
 // explicit target. The two-Pokémon teams use the whole roster.
 const svDoubles = 'gen9doublesou';
