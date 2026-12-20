@@ -3647,6 +3647,7 @@ async function inferOnce({
   // Another reading has a complete witness. This one must still contribute
   // everything its verified prefix permits to the union.
   alternativeReading = false,
+  readingHint = null,
   budgetScale = 1,
   usage = null,
   start = 'default',
@@ -3804,7 +3805,8 @@ async function inferOnce({
     }
     return usual ? { ...usual.evs } : defaultSpread(dex, set, hp);
   }));
-  let picks = playback?.picks || firstGuesses(start);
+  const prior = openSheet && !pin && !readings && start === 'default' && !wide && !widest ? readingHint : null;
+  let picks = playback?.picks || prior?.picks || firstGuesses(start);
   const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !partyLookahead && !noRestarts
     ? parallel.ahead(restarts()) : null;
 
@@ -4259,7 +4261,7 @@ async function inferOnce({
   let floor = 0;
   let reached = null;
   let exact = null;
-  let pins = null;
+  let pins = prior?.pins ?? null;
   const started = Date.now();
   // One seed for every round, so the dice a round hands on land on the same
   // generator: an ordinal nobody pinned draws the same value every time. When
@@ -4447,6 +4449,12 @@ async function inferOnce({
     }
     return out;
   };
+  // Readings of a late switch often replay many identical turns. Start
+  // from the spreads and dice that reached it. The new reading builds
+  // its own knowledge from scratch and replays even that prefix.
+  const guessBefore = turn => openSheet && !pin && turn >= 3 && Number.isFinite(turn)
+    ? { picks: picks.map(team => team.map(p => ({ ...p }))), pins: prefixPins(built.pins, turn - 1) }
+    : null;
   const scaffoldLimit = (chosen, list, maxTurn = Infinity) => {
     let limit = maxTurn;
     for (const o of list) {
@@ -6948,7 +6956,10 @@ async function inferOnce({
       if (stays.canExtend && !stays.canExtend(nextForced)) continue;
       onProgress(`reading the switch-in at line ${at} as the Illusion user`);
       const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id, channel);
-      const other = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true }));
+      const other = absorb(await inferSpreads({
+        ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true,
+        readingHint: guessBefore(turn),
+      }));
       triedReadings.set([...nextForced].sort((a, b) => a - b).join(','), other);
       if (!other.complete) continue;
       const plainImpossible = [...knowledge.values()].some(kn => !kn.known && emptied(kn));
@@ -7270,8 +7281,10 @@ async function inferOnce({
       const key = [...nextForced].sort((a, b) => a - b).join(',');
       if (memo.has(key)) return memo.get(key);
       const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id, channel);
+      const changed = open.filter(at => base.includes(at) !== nextForced.includes(at));
       const out = absorb(await inferSpreads({
         ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true, alternativeReading: res.complete,
+        readingHint: guessBefore(Math.min(...changed.map(turnOf))),
       }));
       memo.set(key, out);
       return out;
