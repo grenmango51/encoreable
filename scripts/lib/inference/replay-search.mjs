@@ -16,6 +16,7 @@ import {
   intersectKnowledge, orderSpeeds, pinKnowledge, restrictKnowledge, spreadAt, tighten, valuesOfKnowledge,
 } from './knowledge.mjs';
 import { applyJoints, indexJoints } from './joints.mjs';
+import { evProposals } from './evs.mjs';
 import { evidencePass } from './evidence.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -172,10 +173,10 @@ function moveVariants(dex, set, prior) {
 }
 
 /** Move investment into one stat without assuming every point was spent. */
-function invest(evs, stat, value, budget, first) {
+function invest(evs, stat, value, budget, first, preserve) {
   const next = { ...evs, [stat]: value };
   let excess = STAT_IDS.reduce((sum, s) => sum + next[s], -budget);
-  const donors = STAT_IDS.filter(s => s !== stat).sort((a, b) =>
+  const donors = STAT_IDS.filter(s => s !== stat && s !== preserve).sort((a, b) =>
     Number(b === first) - Number(a === first) || next[b] - next[a]);
   for (const s of donors) {
     if (excess <= 0) break;
@@ -822,6 +823,38 @@ function extremes(slot, set, stat, dex, fixedNature, training) {
   });
 }
 
+// If one replay shows a knockout, try both participants at the edges
+// of their investments. Keep earlier HP displays intact where possible.
+function pairedEdges(hints, trial, given, dex, training) {
+  const pair = hints.filter(h => h.stat !== 'hp' && !h.slot.pinned).slice(0, 2);
+  if (pair.length !== 2 || pair[0].slot === pair[1].slot) return [];
+  return pair.map(({ slot, stat }) => {
+    const set = trial.sets[slot.s][slot.i];
+    const fixed = given[slot.s][slot.i].nature;
+    const donor = STAT_IDS.filter(k => k !== stat && k !== 'hp').sort((a, b) => set.evs[b] - set.evs[a])[0];
+    const ends = extremes(slot, set, stat, dex, fixed, training);
+    return [training.cap, 0].flatMap((v, i) => {
+      const evs = invest(set.evs, stat, v, training.budget, donor);
+      return [...new Set([set.nature, ends[i].nature])].map(nature => ({ slot, patch: { evs, nature } }));
+    });
+  });
+}
+
+// Sample the nearest fits and both ends of the cost order. The proposal
+// already paid for HP and the other stat as a pair.
+async function* healthEdits(trial, given, slot, diff, channel, training) {
+  const set = trial.sets[slot.s][slot.i];
+  const observed = extractChannelMessages(trial.built.rawLog.join('\n'), [channel])[channel];
+  const rows = await evProposals(trial, given, slot, diff, observed, channel, training);
+  if (!rows.length) return;
+  const candidates = new Set([rows[0], rows.at(-1), rows[1], rows[Math.floor(rows.length / 2)], ...rows]);
+  for (const { hp, ivs, stat, v, nature, estimated } of [...candidates].filter(Boolean).slice(0, 20)) {
+    const spread = stat ? { ...set.evs, [stat]: v } : set.evs;
+    const evs = invest(spread, 'hp', hp, training.budget, null, stat);
+    yield { patch: { evs, nature: nature || set.nature, ...(ivs && { ivs }) }, estimated };
+  }
+}
+
 // Showdown sometimes requires the builder to signal an intentional level
 // or spread. Try a one-point edit to an invalid guess, followed by the
 // validator probe's investment. Never change a supplied or pinned spread.
@@ -962,6 +995,7 @@ function withoutAssumedItems(formatid, teams, slots) {
   if (changed && empty.every((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { trial: true }))) return empty;
 }
 
+const TRIALS_PER_TURN = 28, START_LIMIT = 740;
 const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0, passes: 0, fallback: 0 });
 
 /**
@@ -987,13 +1021,17 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   for (const order of orders) {
     if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
     if (order === 'usage' && !retrace) continue;
-    // Near the end of a long replay try a short repair before
-    // starting again. Keep the ordinary restarts if this fails.
+    // Try a repair near the end of a game, at a named transfer or
+    // on a larger HP discrepancy. Keep the ordinary restarts.
+    let fitHealth = order === 'repair' && start.training.evs;
     if (order === 'finish') {
       if (!start.training.evs) continue;
       const { built, score } = best.resume;
       const nearEnd = score[0] >= 6 && score[0] >= start.turns.length - 4;
-      if (!nearEnd && !(Number.isFinite(score[2]) && namedPartners(built.report.diffs[0], start.slots).length)) continue;
+      if (!nearEnd && !(Number.isFinite(score[2]) && namedPartners(built.report.diffs[0], start.slots).length)) {
+        if (score[0] < 3 || !Number.isFinite(score[2]) || score[2] >= -2) continue;
+        fitHealth = true;
+      }
     }
     if ((order === 'fit' || order === 'joint') && start.training.evs) continue;
     // A knockout gives little guidance on how far off a hit was.
@@ -1058,6 +1096,12 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       // paired edits first. The earlier fit is still available below.
       const paired = order === 'fit' && !Number.isFinite(resume.score[2]);
       const search = { ...options, sampleSeed: resume?.sampleSeed ?? sampleSeed, priorFit: resume === prior };
+      if (fitHealth) {
+        // A successful repair can borrow at most one start from the
+        // allowance for stats, usage, local, trade and empty.
+        const limit = START_LIMIT * (options.budgetScale ?? 1);
+        search.healthBudget = Math.max(0, Math.min(5 * limit - work.rebuilds - work.reused, limit));
+      }
       const suggest = order === 'recover' || order === (options.known.some(Boolean) ? 'guided' : 'repair');
       const trial = await searchOrder(search, { ...start, teams },
         resume && resume === otherHealth ? 'finish' : paired ? 'repair' : order, resume, suggest ? propose : null);
@@ -1102,13 +1146,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   // Don't commit the whole first pass to a local HP improvement.
   // Change to stat edits promptly and keep the original orders available.
   const finishing = order === 'finish';
-  const ceiling = order === 'joint' ? 128 : order === 'guided' ? 192 : 740;
+  const ceiling = order === 'joint' ? 128 : order === 'guided' ? 192 : START_LIMIT;
   if (finishing) order = 'repair';
-  const maxTrials = (options.maxTrials ?? Math.min(ceiling, 140 + turns.length * 28)) * budgetScale;
+  const maxTrials = (options.maxTrials ?? Math.min(ceiling, 140 + turns.length * TRIALS_PER_TURN)) * budgetScale;
   const trials = () => work.rebuilds + work.reused;
-  // Keep the short endgame repair going when it has already
-  // reproduced more of the log, within a normal start's budget.
-  const done = () => trials() >= maxTrials || Date.now() >= deadline ||
+  // Only extend a repair that has reached a later turn.
+  const credit = () => options.healthBudget && resume ? Math.min(options.healthBudget,
+    Math.max(0, best.score[0] - resume.score[0]) * TRIALS_PER_TURN * budgetScale) : 0;
+  const done = () => trials() >= maxTrials + credit() || Date.now() >= deadline ||
     finishing && trials() >= 192 * budgetScale && best.score[0] === resume.score[0] && best.score[1] === resume.score[1];
   const pack = (team, s) => {
     const key = Teams.pack(team);
@@ -1251,6 +1296,49 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         retreats.push({ slot, trial, changedItem: patch.item !== undefined, changedAbility: patch.ability !== undefined });
       }
       return next.score[0] > best.score[0] || next.score[1] > best.score[1];
+    };
+    // Changing an estimated maximum can disturb an earlier attack.
+    // Ask which items the simulator consulted there, keep the ones
+    // that changed the hit, then vary the other investment with them.
+    const refitAttack = async (slot, changed) => {
+      const limit = trials() + 120;
+      const useful = new Map();
+      for (const trial of [changed.at(-1), changed[0], ...changed.slice(1, -1).reverse()]) {
+        if (done() || trials() >= limit) break;
+        const { hints, equipment } = await inspectStats(trial);
+        if (!hints.some(h => h.slot === slot && h.stat === 'hp')) continue;
+        for (const { slot: other, stat } of hints) {
+          if (other === slot || stat === 'hp' || other.pinned) continue;
+          const current = trial.sets[other.s][other.i];
+          let items = useful.get(other);
+          if (!items) {
+            items = new Set([current.item]);
+            useful.set(other, items);
+            const gear = equipment.get(`${other.side}:${other.i}`);
+            const asked = new Set([...(gear?.values() || [])].flatMap(events => [...events]));
+            const matches = other.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked));
+            for (const item of new Set([...matches, ...other.extraItems(gear)])) {
+              if (done() || trials() >= limit) break;
+              if (item === current.item) continue;
+              const altered = await test(replace(trial.sets, other, { item }), trial);
+              if (!altered) continue;
+              if (better(altered.score, next.score)) next = altered;
+              if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+              const prior = difference(trial);
+              const mismatch = difference(altered);
+              if (mismatch?.turn === prior.turn && mismatch.index === prior.index &&
+                  mismatch.actual !== prior.actual) items.add(item);
+            }
+          }
+          for (const item of items) {
+            for (const v of new Set([current.evs[stat], 0, training.cap, 32, 96, 160, 224, 64, 128, 192])) {
+              const evs = invest(current.evs, stat, v, training.budget);
+              if (await tryChange(other, { item, evs }, trial)) return true;
+            }
+          }
+        }
+      }
+      return false;
     };
     // An ability change can undo a prior hit on a different
     // opponent. Try both ends of that opponent's investment before
@@ -1747,6 +1835,39 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
             if (better(trial.score, next.score)) next = trial;
             if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
           }
+        }
+      }
+      if (options.healthBudget != null && Number.isFinite(best.score[2]) && best.built.rawLog &&
+          (want[1] === '-damage' || want[1] === '-heal') && !done()) {
+        if (want[1] === '-damage' && (want[3] === '0 fnt') !== (got[3] === '0 fnt')) {
+          reads ??= await inspectStats(best);
+          const [first, second] = pairedEdges(reads.hints, best, options.sets, validator.dex, training);
+          if (first) for (const edit of first) for (const partner of second) {
+            if (await tryChange(edit.slot, edit.patch, best, partner) || next !== best) break experiments;
+          }
+        }
+        const slot = relevant.find(x => !x.pinned && !x.max && x.side === identSide(want[2]) && x.name === identName(want[2]));
+        if (slot) {
+          const given = options.sets[slot.s][slot.i];
+          const changed = [];
+          for await (const { patch, estimated } of healthEdits(best, given, slot, diff, channel, training)) {
+            const n = retreats.length;
+            if (await tryChange(slot, patch)) break experiments;
+            if (retreats.length === n) continue;
+            const earlier = retreats.at(-1).trial;
+            if (estimated) changed.push(earlier);
+            // A maximum that fits the heal can miss an earlier hit
+            // by a point. Redraw it under the new investment.
+            if (want[1] !== '-heal' || diff.turn - earlier.score[0] > 2 || earlier.score[2] < -2) continue;
+            const prev = difference(earlier);
+            for (const pins of earlierHitPins(earlier.built, prev.turn, prev.expected.split('|')[2])) {
+              if (done()) break;
+              const trial = await test(earlier.sets, { built: { ...earlier.built, pins } }, 'prior');
+              if (trial && better(trial.score, next.score)) next = trial;
+              if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+            }
+          }
+          if (changed.length && want[1] === '-damage' && await refitAttack(slot, changed)) break experiments;
         }
       }
       // A changed item may allow a hit only after moving points into

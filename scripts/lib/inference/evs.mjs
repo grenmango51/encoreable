@@ -515,6 +515,7 @@ function healthPath(chains, rec, maximum, previous, at, input) {
   let supported = 0n;
   const adjacent = prior && prior.at === previous;
   return {
+    proposal: () => ({ axis, maximum, support: union }),
     starts(max, displays, token) {
       return adjacent ? prior.next.get(max)?.keys() : displays.get(token);
     },
@@ -555,7 +556,7 @@ function healthPath(chains, rec, maximum, previous, at, input) {
 // that both print the same percentages. Run its handler for every HP
 // those displays can mean. Only chain consecutive displays of this
 // Pokémon, and only after the actual callback printed the expected line.
-function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, displaysFor, chains) {
+function residualReader({ battle, view, hpLine, events, tainted, suggest }, spaceOf, displaysFor, chains) {
   // Extra post-move questions must leave the end-of-turn budget intact.
   const remaining = { residual: 4800, move: 4800, weather: 4800, condition: 4800 };
   return (rec, effect, ask, afterMove) => {
@@ -610,6 +611,7 @@ function residualReader({ battle, view, hpLine, events, tainted }, spaceOf, disp
         path.keep(j, hp, result);
       }
     }
+    if (suggest?.at === at) return suggest.take(path.proposal());
     if (control === undefined) return;
     return () => {
       if (tainted() || p.hp !== control || battle.log[at] !== line || battle.log.length <= at) return;
@@ -780,13 +782,16 @@ function damageReader(context, spaceOf, displaysFor, chains) {
     }
     return (start, end) => {
       if (tainted() || start !== expected || lineAt >= end) return;
-      if (axes.some(axis => !axis.alive[axis.own]) || !hpAlive[maxima.indexOf(hit.target.maxhp)]) return;
-      const before = new Map(axes.map(({ rec }) => [rec, evSummary(rec.kn)]));
-      if (maxHP && !before.has(target)) before.set(target, evSummary(target.kn));
       if (path) {
         for (const [loss, mask] of rolled) {
           for (const [i, first, last] of exits.get(loss) || []) path.keep(i, first, last, mask);
         }
+        if (context.suggest?.at === lineAt) return context.suggest.take(path.proposal());
+      }
+      if (axes.some(axis => !axis.alive[axis.own]) || !hpAlive[maxima.indexOf(hit.target.maxhp)]) return;
+      const before = new Map(axes.map(({ rec }) => [rec, evSummary(rec.kn)]));
+      if (maxHP && !before.has(target)) before.set(target, evSummary(target.kn));
+      if (path) {
         if (!path.apply()) return;
       } else {
         for (const { rec, stat, space, alive } of axes) project(rec, stat, space, alive);
@@ -1037,4 +1042,119 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     stop: complete ? 'rebuilt' : playback.capped ? 'team search limit' : built.report.stop || 'no matching team found',
     limits: playback.capped && !complete ? ['trial teams'] : [], warnings: issues, lost: [], work,
   };
+}
+
+// A provisional reading for the team search. Use the HP change in
+// this trial to propose maxima that could show it at the desired pair
+// of displays. This is only a guess, even when the change had no roll.
+function guessedMaxima({ battle, hpLine, recs }, id, view, log) {
+  const rec = recs.find(p => p.id === id);
+  const end = view.at(-1), after = hpLine(end.line);
+  if (!rec || !after?.token.includes('/')) return;
+  const before = view.slice(0, -1).reverse().find(e => {
+    const h = hpLine(e.line);
+    return h?.side === rec.side && h.name === rec.name && h.token.includes('/');
+  });
+  const held = e => {
+    if (log[e.at - 2] !== '|split|' + rec.side) return;
+    return Number(hpLine(log[e.at - 1])?.token.split('/')[0]);
+  };
+  if (!before) return;
+  const loss = held(before) - held(end);
+  if (!Number.isFinite(loss)) return;
+  const maximum = inputSpace(battle, rec, 'hp'), support = new Map();
+  const prior = hpLine(before.line).token;
+  for (const max of maximum.values) {
+    const displays = healthDisplays(rec.pokemon, rec.exact, max);
+    const ends = displays.get(after.token);
+    if (ends && displays.get(prior)?.some(hp => ends.includes(hp - loss))) support.set(max, -1n);
+  }
+  return { maximum, support, estimated: true };
+}
+
+// Map a simulator value to its nearest investment at this trial's IV.
+// Values at other IVs remain available in the evidence pass.
+function nearbyInvestments(set, stat, byPair, { cap, ivCap }, iv = set.ivs?.[stat] ?? ivCap) {
+  const values = new Map();
+  const distance = v => Math.abs(v - set.evs[stat]);
+  for (let v = 0; v <= cap; v++) {
+    const index = byPair[v * (ivCap + 1) + iv];
+    if (!values.has(index) || distance(v) < distance(values.get(index))) values.set(index, v);
+  }
+  return values;
+}
+
+// Ask about the desired HP display, under this trial's equipment and the
+// other guessed spreads. The proposal never goes into the evidence. Only
+// a validated, replayed team can supply a witness.
+export async function evProposals(trial, source, slot, diff, observed, channel, training) {
+  const { inputLog, rawLog } = trial.built;
+  const set = trial.sets[slot.s][slot.i];
+  const knowledge = new Map(), id = `${slot.side}:${slot.i}`;
+  for (const [s, team] of trial.sets.entries()) {
+    for (const i of team.keys()) {
+      const pid = `p${s + 1}:${i}`;
+      knowledge.set(pid, evKnowledge(training, pid !== id));
+    }
+  }
+  let match, guess;
+  const read = context => {
+    const start = context.view.findIndex(e => e.line === `|turn|${diff.turn}`);
+    const at = context.view.findIndex((e, j) => j > start && e.line === diff.actual);
+    if (start < 0 || at < 0) return readTraining(context);
+    const view = context.view.slice(0, at + 1);
+    view[at] = { ...view[at], line: diff.expected };
+    guess = guessedMaxima(context, id, view, rawLog);
+    return readTraining({
+      ...context, view,
+      suggest: { at: view[at].at, take(value) { match = value; } },
+    });
+  };
+  await trainingEvidence({ inputLog, observed, channel, knowledge, hidden: {}, readTraining: read });
+  const best = new Map();
+  for (const result of [match, guess]) {
+    if (!result || best.size) continue;
+    const { axis, maximum, support, estimated } = result;
+    if (axis && axis.rec.id !== id) continue;
+    // A previous edit may have lowered the HP IV. Try another one
+    // if no amount of investment at the current IV can reach a match.
+    const fits = iv => nearbyInvestments(set, 'hp', maximum.sets[0].byPair, training, iv);
+    const usable = maxima => [...maxima.keys()].some(i => support.get(maximum.values[i]));
+    let maxima = fits(), ivs;
+    if (!usable(maxima) && source.ivs?.hp == null) {
+      for (const hp of [training.ivCap, 0]) {
+        maxima = fits(hp);
+        if (!usable(maxima)) continue;
+        ivs = { ...set.ivs, hp };
+        break;
+      }
+    }
+    if (!axis) {
+      for (const [index, hp] of maxima) {
+        if (!support.get(maximum.values[index]) || !ivs && hp === set.evs.hp) continue;
+        best.set(index, { hp, ivs, estimated, distance: Math.abs(hp - set.evs.hp) });
+      }
+      continue;
+    }
+    const { stat, space } = axis;
+    const spent = STAT_IDS.reduce((sum, id) => sum + set.evs[id], 0) - set.evs.hp - set.evs[stat];
+    for (const { byPair, natures } of space.sets) {
+      if (source.nature && !natures.includes(source.nature)) continue;
+      const nature = natures.includes(set.nature) ? set.nature : natures[0];
+      const stats = nearbyInvestments(set, stat, byPair, training);
+      for (const [index, hp] of maxima) {
+        const mask = support.get(maximum.values[index]);
+        if (!mask) continue;
+        for (const [k, v] of stats) {
+          if (!(mask & storedBit(k)) || hp + v > training.budget) continue;
+          // Prefer the same nature and avoid paying for this edit from
+          // an unrelated stat, which can disturb an earlier observation.
+          const distance = Math.abs(hp - set.evs.hp) + Math.abs(v - set.evs[stat]) +
+            (nature === set.nature ? 0 : 128) + 4 * Math.max(0, spent + hp + v - training.budget);
+          if (!best.has(index) || best.get(index).distance > distance) best.set(index, { hp, ivs, stat, v, nature, distance });
+        }
+      }
+    }
+  }
+  return [...best.values()].sort((a, b) => a.distance - b.distance);
 }

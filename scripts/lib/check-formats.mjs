@@ -1476,6 +1476,44 @@ for (const [species, ability, move] of [
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[1]).match);
 }
 console.log('PASS: moves gained in battle stay out of the original set, including across switches.');
+// The last HP loss needs a larger maximum, which upsets the first
+// hit. A different item and investment on the earlier attacker let
+// the simulator reproduce both. Never publish the trial's constraints.
+{
+  const teams = [
+    [{ species: 'Registeel', ability: 'Clear Body', item: 'Leftovers', nature: 'Gentle', gender: 'N',
+      moves: ['Counter', 'Amnesia'], evs: { hp: 244, spe: 6 }, ivs: { def: 0 } }],
+    [{ species: 'Metagross', ability: 'Clear Body', item: 'Choice Band', nature: 'Adamant', gender: 'N',
+      moves: ['Earthquake'], evs: { hp: 249, atk: 32, spe: 6 } },
+    { species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', nature: 'Bold', gender: 'F',
+      moves: ['Calm Mind', 'Seismic Toss'], evs: { hp: 252, def: 252, spd: 4 } }],
+  ].map((team, i) => checkedTeam(adv, team, sides[i]));
+  const game = new Battle({ formatid: adv, seed: '1,2,3,10',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  game.makeChoices('move 1', 'move 1');
+  game.makeChoices('', 'switch 2');
+  assert.equal(game.turn, 2);
+  for (let i = 0; i < 3; i++) game.makeChoices('move 2', 'move 1');
+  game.makeChoices('move 2', 'move 2');
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  const hp = observed.filter(line => line.startsWith('|-damage|p1a:')).map(line => line.split('|')[3]);
+  game.destroy();
+  assert.deepEqual(hp, ['18/100', '14/100']);
+  const result = await inferSpreads({ formatid: adv, observed, playerNames: ['A', 'B'], channel: 0,
+    sets: sides.map(side => setsFromLog(observed, side, adv, { standIn: true }).sets),
+    known: [false, false], threads: 1, battleDate: null });
+  assert(result.complete);
+  for (const [s, team] of teams.entries()) {
+    for (const [i, set] of team.entries()) {
+      const reading = result.pokemon.find(p => p.id === sides[s] + ':' + i);
+      assert(reading.contains(set.evs, set.nature, set.ivs));
+    }
+  }
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+}
+console.log('PASS: a new HP maximum can revisit an earlier hit without fixing the guessed spreads.');
+
 // A field callback sees an HP maximum, not the public percentage.
 // The chain crosses an item activation. Only a directly adjacent
 // verified weather loss supplies a starting HP for the next one.

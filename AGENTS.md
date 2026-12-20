@@ -203,7 +203,12 @@ In EV formats it tries items checked on the fewest holders first and
 can repair the last turns before trying another starting team. An HP
 line naming an earlier teammate can trigger the same repair, trying both
 participants' investments and preserving later rolls after a changed hit.
-A repair that extends the matching prefix can finish within a full start's budget.
+For a larger difference in HP, a private trial of the hit can suggest a
+maximum and another investment together, including a different HP IV.
+When the earlier hit no longer matches, the search can try another roll
+or change the earlier attacker's investment and item together. These
+trials never narrow the evidence. A repair that reaches later turns can
+use up to one more start's worth of trials.
 On simultaneous switches it also tries changes to the Pokémon occupying
 those positions when Showdown asked for the choices, including an HP
 change to preserve a previous hit. When a later replacement identifies a disguised
