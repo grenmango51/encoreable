@@ -5757,7 +5757,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         row = cached;
         return cached[0];
       });
-      const canClean = !!(stageMemo && !stageMemo.itemsDiffer && !hit.onReal && !hit.clone.basePowerCallback
+      const canClean = !!(stageMemo && !stageMemo.itemsDiffer && !hit.onReal
+        && (!hit.clone.basePowerCallback || (stageMemo.probePower && stageMemo.scratchMove))
         && !hit.clone.damageCallback && !hit.clone.ohko && !hit.clone.damage
         && hit.source.terastallized !== 'Stellar');
       try {
@@ -7197,6 +7198,45 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               impure: new Set(),
               pureMods: new Map(),
             };
+            // These extra stats were already grouped by the simulator's
+            // BasePower result. Within a group only the attack and defence
+            // vary, and neither was read by the power callback. Ask it on
+            // the first row and reuse only a pure, deterministic answer.
+            // A fresh move in VERIFY_ROWS always runs the original callback.
+            const copy = stageMemo.scratchMove;
+            const power = copy.basePowerCallback;
+            if (hit.bpOnly && hit.bpNoAD && !hiddenSlots.length && !prepared && typeof power === 'function') {
+              stageMemo.probePower = true;
+              let value;
+              copy.basePowerCallback = function (s, t, move) {
+                if (this !== battle || s !== source || t !== target || move !== copy || arguments.length !== 3) {
+                  stageMemo.uncached++;
+                  stageMemo.scratchMove = null;
+                  return power.apply(this, arguments);
+                }
+                if (value !== undefined) return value;
+                stageMemo.uncached++;
+                const before = snapshot(battle).taken;
+                const signature = moveMutSig(copy);
+                let drew = false;
+                const undo = [battle, battle.prng].map(obj => {
+                  const orig = obj.random;
+                  return override(obj, 'random', function (...args) { drew = true; return orig.apply(this, args); });
+                });
+                let result;
+                try { result = power.call(this, s, t, move); } finally {
+                  for (const restore of undo) restore();
+                }
+                if (!drew && Number.isFinite(result) && signature === moveMutSig(copy)
+                    && !snapshotDiff(before, snapshot(battle).taken)) {
+                  value = result;
+                  count('base power callbacks shared within one stat class');
+                } else {
+                  stageMemo.scratchMove = null;
+                }
+                return result;
+              };
+            }
             const origRun = battle.runEvent;
             const runCheckedConst = (ck, evKey, tArg, sArg, eff, relayVar, rest) => {
               const logBefore = battle.log.length;

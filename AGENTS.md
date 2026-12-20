@@ -246,6 +246,9 @@ narrowed HP histories keeps the groups whose keys read the same rows all the way
 On Champions open sheets the simulator's empty Pokemon handler lookups are reusable for
 the same status, volatiles, ability, item, species and slot conditions. Review those inputs
 on pin changes. The probes and rows checks ask Showdown again on every reuse.
+Within a simulator base power class the rows check also runs the original power callback
+when the fast pass shares an answer across attack and defence. Sharing requires that neither
+stat was read at base power, no die was thrown, and the move and battle stayed unchanged.
 
 Open-sheet HP lookahead can suggest spreads and dice together. It tries either side first
 when guessing both, conditions linked teammates on one another and can use the party the
