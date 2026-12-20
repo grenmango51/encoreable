@@ -829,8 +829,9 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
     if (options.team !== undefined) options.team = packedTeams[Number(m[1][1]) - 1];
     return `>player ${m[1]} ${JSON.stringify(options)}`;
   }).join('\n');
-  const observed = extractChannelMessages(s.log.join('\n'), [0])[0];
-  const target = historyLines(observed);
+  // Reseeding the branch prints a room message after the last |turn|.
+  // Planning it as another turn would require an unplayed choice.
+  const target = historyLines(extractChannelMessages(s.log.join('\n'), [0])[0]);
   const probe = new Session();
   let matches = false;
   try {
@@ -845,7 +846,7 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
     if (battle.turn < 2) return { ok: false, message: 'The edited teams did not reproduce team preview and the opening position. The original branch is unchanged.' };
     const built = await reconstruct({
       formatid: battle.format.id, packedTeams, playerNames: battle.sides.map(side => side.name),
-      observed, channel: 0, threads, maxProbes,
+      observed: target, channel: 0, threads, maxProbes,
     });
     if (!built.report.complete) return {
       ok: false, message: `Could not verify the edited teams through turn ${battle.turn - 1} (search stopped: ${built.report.stop}). ` +
