@@ -176,7 +176,9 @@ reproduced prefix. When an HP figure still differs, the search can pay for an
 investment from different stats and try nearby simulator maxima. A changed
 announcement can trigger an earlier redraw, and a final start can leave
 optional hidden items empty. A failed trial with identical packed teams and
-input pins can guide another edit. Only a fresh simulation can supply a witness.
+input pins can guide another edit. A retry from the longest match can change
+both participants in consecutive HP lines or repair a refused choice and an
+earlier hit together. Only a fresh simulation can supply a witness.
 
 `npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>`
 samples each extra format from four search windows per UTC day before the end

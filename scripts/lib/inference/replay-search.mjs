@@ -176,6 +176,30 @@ function nearbyHp(formatid, set, training) {
   } finally { model.destroy(); }
 }
 
+// Consecutive HP lines can show different Pokémon. Changing either
+// maximum can alter both displays. Collect the partners here and in
+// earlier pairs involving this holder. Only the simulator decides
+// whether the amounts are linked.
+function relatedHealth(diff, turns, slots) {
+  const [, kind, who] = String(diff.expected).split('|');
+  if (!HP_FIELD[kind] || diff.index < 0) return [];
+  const identify = name => slots.find(x => x.side === name?.slice(0, 2) && x.name === name.slice(5));
+  const holder = identify(who);
+  const pairs = [];
+  for (let t = diff.turn; t >= 1 && pairs.length < 3; t--) {
+    let subject;
+    for (const line of (turns[t] || []).slice(0, t === diff.turn ? diff.index + 1 : undefined).reverse()) {
+      const [, type, name] = line.split('|');
+      if (['move', 'switch', 'drag', 'cant', 'upkeep'].includes(type)) subject = undefined;
+      if (!HP_FIELD[type] || !type.startsWith('-')) continue;
+      const partner = subject === who ? identify(name) : name === who ? identify(subject) : null;
+      if (partner && partner !== holder && !partner.max && !partner.pinned && !pairs.includes(partner)) pairs.push(partner);
+      subject = name;
+    }
+  }
+  return pairs;
+}
+
 /** Ask the simulator which stats this trial used just before the difference.
  * These are search hints only. For example, an earlier change of item can
  * bring different stats into a hit. They never enter the evidence pass. */
@@ -444,7 +468,7 @@ export async function searchReplay(options) {
   const work = searchWork();
   let best;
   let capped = false;
-  const orders = options.maxTrials == null ? ['guided', 'stats', 'usage', 'local', 'trade', 'empty'] : ['usage'];
+  const orders = options.maxTrials == null ? ['guided', 'stats', 'usage', 'local', 'trade', 'empty', 'repair'] : ['usage'];
   let retrace = true;
   for (const order of orders) {
     if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
@@ -454,20 +478,21 @@ export async function searchReplay(options) {
     if (!teams) continue;
     if (best) {
       const starts = { usage: 'common sets', stats: 'stat changes', trade: 'different investment trades',
-        local: 'smaller edits', empty: 'empty hidden item slots' };
+        local: 'smaller edits', empty: 'empty hidden item slots', repair: 'paired changes to the longest matching replay' };
       options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
     }
-    const trial = await searchOrder(options, { ...start, teams }, order);
+    const trial = await searchOrder(options, { ...start, teams }, order, order === 'repair' ? best.resume : null);
     if (order === 'guided') retrace = trial.redirected || trial.capped;
     for (const key of Object.keys(work)) work[key] += trial.work[key];
     capped ||= trial.capped;
     if (!best || better(score(trial.built, options.channel), score(best.built, options.channel))) best = trial;
     if (best.built.report.complete) break;
   }
-  return { ...best, work, capped };
+  const { resume, ...result } = best;
+  return { ...result, work, capped };
 }
 
-async function searchOrder(options, { teams, slots, training, valid, misses }, order) {
+async function searchOrder(options, { teams, slots, training, valid, misses }, order, resume) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const guided = order === 'guided' || order === 'empty';
@@ -549,7 +574,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     }
     return next;
   };
-  let best = await test(teams);
+  let best = resume || await test(teams);
   const redrawn = new Set();
   while (!best.built.report.complete && !done()) {
     const diff = best.built.report.diffs[0];
@@ -585,8 +610,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
       if (other) sets = replace(sets, other.slot, other.patch);
       const trial = await test(sets, base);
       if (trial && better(trial.score, next.score)) next = trial;
-      else if (trial && base === best && Number.isFinite(trial.score[2]) && trial.score[0] < best.score[0]) {
-        retreats.push({ slot, trial, changedItem: patch.item !== undefined });
+      else if (trial && base === best && Number.isFinite(trial.score[2]) &&
+        (trial.score[0] < best.score[0] || resume && trial.score[1] < best.score[1])) {
+        retreats.push({ slot, trial, changedItem: patch.item !== undefined, changedAbility: patch.ability !== undefined });
       }
       return next.score[0] > best.score[0] || next.score[1] > best.score[1];
     };
@@ -720,6 +746,32 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
       return false;
     };
     experiments: {
+      // An item that disables a choice can appear to fix the order
+      // by moving its replacement later. Try the holder's abilities
+      // before accepting such an apparent gain.
+      if ((order === 'guided' || resume) && want[1] === 'move') {
+        for (const slot of relevant) {
+          for (const ability of slot.abilities) {
+            if (await tryChange(slot, { ability })) { redirected = true; break experiments; }
+            if (slot.items.length && best.sets[slot.s][slot.i].item &&
+                await tryChange(slot, { ability, item: '' })) { redirected = true; break experiments; }
+          }
+        }
+      }
+      if (resume && Number.isFinite(best.score[2])) {
+        const holder = relevant.find(x => !x.pinned && !x.max && x.side === want[2].slice(0, 2) && x.name === want[2].slice(5));
+        const nearby = x => nearbyHp(formatid, best.sets[x.s][x.i], training);
+        const own = holder ? nearby(holder) : [];
+        for (const partner of relatedHealth(diff, turns, slots)) {
+          const other = nearby(partner);
+          for (const patch of other) if (await tryChange(partner, patch)) break experiments;
+          for (const patch of other.slice(0, 4)) {
+            for (const payment of own.slice(0, 8)) {
+              if (await tryChange(partner, patch, best, { slot: holder, patch: payment })) break experiments;
+            }
+          }
+        }
+      }
       const statsFirst = (order === 'stats' || order === 'trade') && Number.isFinite(best.score[2]);
       if (statsFirst && await tryStats(true)) break experiments;
       if (!usageFirst && await tryOrder(best)) break experiments;
@@ -768,6 +820,32 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
           const previous = best.sets[refused.s][refused.i].item;
           const items = new Set(['', ...refused.items, ...refused.extraItems(reads, previous).slice(0, 8),
             ...refused.extraItems(reads).slice(0, 20)]);
+          // A different item on the actor can support the earlier
+          // action only after the other participant also changes.
+          // Rank candidate items by that earlier replay, and spend
+          // the first few paired trials on the closest ones.
+          if (resume) {
+            const related = hints.filter(h => h.slot !== refused);
+            const attempts = [];
+            for (const item of items) {
+              if (done() || !related.length) break;
+              if (item === previous) continue;
+              const trial = item ? await test(replace(free.sets, refused, { item }), free) : free;
+              if (!trial) continue;
+              if (better(trial.score, next.score)) { next = trial; break experiments; }
+              if (Number.isFinite(trial.score[2])) attempts.push(trial);
+            }
+            attempts.sort((a, b) => better(a.score, b.score) ? -1 : better(b.score, a.score) ? 1 : 0);
+            for (const trial of attempts.slice(0, 6)) {
+              for (const { slot, stat } of related) {
+                const current = trial.sets[slot.s][slot.i];
+                const fixed = options.sets[slot.s][slot.i].nature;
+                const patches = stat === 'hp' ? [...neighbours(current, stat, validator.dex, fixed, training)].slice(0, 2)
+                  : [...extremes(slot, current, stat, validator.dex, fixed, training), ...slot.guesses.slice(0, 3)];
+                for (const patch of patches) if (await tryChange(slot, patch, trial)) break experiments;
+              }
+            }
+          }
           for (const item of items) {
             if (item === previous) continue;
             for (const spread of ends) {
@@ -849,16 +927,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
       if (next === best) {
         const seen = new Set();
         let retries = 0;
-        for (const { trial, slot: changed } of retreats.sort((a, b) => Number(b.changedItem) - Number(a.changedItem))) {
+        const priority = r => resume && r.changedAbility ? 2 : Number(r.changedItem);
+        for (const { trial, slot: changed } of retreats.sort((a, b) => priority(b) - priority(a))) {
           if (done() || retries >= 6) break;
           const variant = trial.sets[changed.s][changed.i];
-          const key = [changed.side, changed.i, variant.item, trial.score[0], trial.score[1], trial.score[2]].join('|');
+          const key = [changed.side, changed.i, variant.item, resume && variant.ability, ...trial.score].join('|');
           if (seen.has(key)) continue;
           seen.add(key);
           retries++;
           const { hints: prev } = await statHints(trial, slots, channel);
           for (const { slot, stat } of prev.sort((a, b) => Number(a.slot === changed) - Number(b.slot === changed))) {
             const current = trial.sets[slot.s][slot.i];
+            if (resume && stat !== 'hp') {
+              const fixed = options.sets[slot.s][slot.i].nature;
+              for (const patch of extremes(slot, current, stat, validator.dex, fixed, training)) {
+                if (await tryChange(slot, patch, trial)) break experiments;
+              }
+            }
             for (const patch of [...slot.guesses.slice(0, 3), ...neighbours(current, stat, validator.dex, options.sets[slot.s][slot.i].nature, training)]) {
               if (await tryChange(slot, patch, trial)) break experiments;
             }
@@ -891,5 +976,5 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
     ...fullEvs(set.evs), ...(!sets[s][i].nature ? { nature: set.nature } : {}),
   })));
   onProgress(`${trials()} trial teams: ${best.built.report.complete ? 'rebuilt' : 'stopped at turn ' + best.score[0]}`);
-  return { sets, picks, built: best.built, work, capped: done(), redirected };
+  return { sets, picks, built: best.built, work, capped: done(), redirected, resume: best };
 }
