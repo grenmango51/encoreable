@@ -64,6 +64,20 @@ let livenessDepth = 0;
 
 const HP_BITS = 4096;
 const INV_SPAN = 1 / SPAN;
+// Multiple nature passes through the same scaffold can visit millions
+// of HP groups. Keep the simulator answers in memo(), but bound the
+// optional expansion into per-group transitions. A miss just decodes
+// the same answers again. Charge a row even when it has zero pairs.
+const TRANSITION_CACHE = 96 * 1024 * 1024;
+const transitionCaches = new WeakMap();
+function transitionCache(cache) {
+  let state = transitionCaches.get(cache);
+  if (!state) {
+    state = { byHit: new Map(), remaining: TRANSITION_CACHE };
+    transitionCaches.set(cache, state);
+  }
+  return state;
+}
 let zeroBuf = new Uint8Array(65536);
 const zeroBytes = (n) => {
   if (n > zeroBuf.length) zeroBuf = new Uint8Array(Math.max(n, zeroBuf.length * 2));
@@ -7634,6 +7648,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (hit.classInfo && !hasBackMasks && !hit.alts && !ctx.preparedEvent) {
       const { nSC, nAC, nDC, tIdxOf, sIdxOf, aIdxOf, dIdxOf, classRows } = hit.classInfo;
       const mcPrefix = `mc|${channel}|${hit.ord}${passKey}|${dealt}|${shown ? shown.join('\u0000') : '-'}|${hit.aVals.join(',')}|${hit.sStatesSig}`;
+      const store = hit.natureUnion ? null : transitionCache(cache);
+      let prior = store?.byHit.get(mcPrefix);
       let cap = 64;
       let pairs = new Int32Array(cap);
       let rs = new Uint8Array(cap);
@@ -7650,8 +7666,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let natureOutcomesDecoded = 0;
       let natureHpEntries = 0;
       for (const [g, [hp, d, h]] of groups) {
-        const mcKey = `${mcPrefix}|${g}`;
-        const hitCached = !hit.natureUnion && cache.get(mcKey);
+        const hitCached = prior?.get(g);
         if (hitCached) {
           table.set(g, hitCached.pairs);
           rolls.set(g, hitCached.rs);
@@ -7794,7 +7809,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         const entry = { pairs: pairs.slice(0, n), rs: rs.slice(0, n), fatal: anyFatal ? fatal.slice(0, n) : zeroBytes(n) };
         if (hit.natureUnion) natureHpEntries += n;
-        else if (!hiddenTaint) cache.set(mcKey, entry);
+        else if (!hiddenTaint && store.remaining > 0) {
+          if (!prior) store.byHit.set(mcPrefix, prior = new Map());
+          prior.set(g, entry);
+          store.remaining -= 1024 + n * 16;
+        }
         table.set(g, entry.pairs);
         rolls.set(g, entry.rs);
         lethal.set(g, entry.fatal);
