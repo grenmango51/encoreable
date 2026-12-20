@@ -247,7 +247,7 @@ function earlierPartners(diff, turns, slots, targets) {
 // Choose whole teams using the same evidence pass as the regular
 // rounds. When pursuing an HP change, paying for the new investment
 // with Speed can move several other actors before the disputed hit.
-async function* fitTogether(trial, targets, slots, options, work, finished) {
+async function* fitTogether(trial, targets, slots, options, work, finished, refit = false) {
   const { sets, built } = trial;
   const { observed, channel, formatid } = options;
   const { cap } = trainingFor(formatid);
@@ -263,6 +263,7 @@ async function* fitTogether(trial, targets, slots, options, work, finished) {
   })));
   const pass = await evidencePass({
     inputLog: built.inputLog, observed, channel, knowledge, cache: new Map(), simCache: new Map(), record: false, joints: true,
+    lenient: refit, fixedParty: refit,
   });
   work.passes++;
   for (const r of pass.recs) {
@@ -292,15 +293,16 @@ async function* fitTogether(trial, targets, slots, options, work, finished) {
   }
   // Make the most constrained choice first. After each choice the
   // remaining spreads must still agree with its damage and order.
-  const count = new Map();
+  const maxima = new Map();
   for (const id of actors) {
     const hp = aliveOf(valuesOfKnowledge(knowledge.get(id)).values.hp);
     if (!hp.length) return;
-    count.set(id, hp.length);
+    maxima.set(id, hp);
   }
-  const priority = [...actors].sort((a, b) => count.get(a) - count.get(b));
+  const priority = [...actors].sort((a, b) => maxima.get(a).length - maxima.get(b).length);
   for (const first of priority) {
-    for (const speed of [null, 0, cap >> 1, cap]) {
+    const aims = refit ? maxima.get(first) : [null, 0, cap >> 1, cap];
+    for (const value of aims) {
       if (finished()) return;
       const map = cloneKnowledge(knowledge);
       const edits = [];
@@ -308,8 +310,8 @@ async function* fitTogether(trial, targets, slots, options, work, finished) {
         const slot = variable.get(id);
         const kn = map.get(id);
         const prev = fullEvs(sets[slot.s][slot.i].evs);
-        const aim = speed != null && id === first ? { ...prev, spe: speed } : prev;
-        const evs = closestSpread(kn, aim);
+        const evs = value == null || id !== first ? closestSpread(kn, prev) :
+          refit ? spreadAt(kn, 'hp', value, prev) : closestSpread(kn, { ...prev, spe: value });
         if (!evs) { edits.length = 0; break; }
         if (STAT_IDS.some(k => prev[k] !== evs[k])) edits.push({ slot, patch: { evs } });
         pinKnowledge(kn, evs);
@@ -526,7 +528,7 @@ async function tiedInvestments(base, actors, turn, training) {
 /** Ask the simulator which stats this trial used just before the difference.
  * These are search hints only. For example, an earlier change of item can
  * bring different stats into a hit. They never enter the evidence pass. */
-async function statHints(trial, slots, channel, d) {
+async function statHints(trial, slots, channel, d, earlierHits) {
   const want = String(d.expected || '').split('|');
   // Two switch or residual-effect lines can show different actors. In
   // that case keep the order reads, even though both lines contain HP.
@@ -537,6 +539,8 @@ async function statHints(trial, slots, channel, d) {
   const speedReads = new Map();
   const active = new Map();
   let readingSpeed = false;
+  let readingHit = false;
+  const damageReads = new Map(), statReads = new Map();
   let lookups;
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
@@ -547,6 +551,10 @@ async function statHints(trial, slots, channel, d) {
       const b = stream.battle;
       if (!lookups && b) lookups = installClosedLookups(b, (pid, event) => {
         if (b.turn === d.turn) queries.push({ pid, event, at: b.log.length });
+        if (readingHit && !['#grounded', '#item:*'].includes(event)) {
+          if (!damageReads.has(pid)) damageReads.set(pid, new Set());
+          damageReads.get(pid).add(event);
+        }
         if (readingSpeed && !['#grounded', '#item:*'].includes(event)) {
           if (!speedReads.has(pid)) speedReads.set(pid, new Set());
           speedReads.get(pid).add(event);
@@ -569,6 +577,14 @@ async function statHints(trial, slots, channel, d) {
       }
       if (hooked) continue;
       hooked = true;
+      if (earlierHits) {
+        const damage = b.actions.getDamage;
+        b.actions.getDamage = function (...args) {
+          const previous = readingHit;
+          readingHit = b.turn < d.turn;
+          try { return damage.apply(this, args); } finally { readingHit = previous; }
+        };
+      }
       for (const slot of slots) {
         const mon = b.sides[slot.s].pokemon.find(p => p.set === b.sides[slot.s].team[slot.i]);
         if (!mon) continue;
@@ -578,6 +594,10 @@ async function statHints(trial, slots, channel, d) {
           const base = mon[method];
           mon[method] = function (stat, ...args) {
             if (b.turn === d.turn) hits.push({ slot, stat, at: b.log.length, calculation: method === 'calculateStat' });
+            if (readingHit && method === 'calculateStat') {
+              if (!statReads.has(slot)) statReads.set(slot, new Set());
+              statReads.get(slot).add(stat);
+            }
             const previous = readingSpeed;
             if (stat === 'spe') readingSpeed = true;
             try { return base.call(this, stat, ...args); } finally { readingSpeed = previous; }
@@ -612,7 +632,7 @@ async function statHints(trial, slots, channel, d) {
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    return { hints, equipment, questions, speedReads, active };
+    return { hints, equipment, questions, speedReads, active, damageReads, statReads };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -870,7 +890,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   let redirected = false;
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
-  const inspectStats = trial => statHints(trial, slots, channel, difference(trial));
+  const inspectStats = trial => statHints(trial, slots, channel, difference(trial), order === 'fit');
   const tried = new Set();
   const work = searchWork();
   // Don't commit the whole first pass to a local HP improvement.
@@ -1226,6 +1246,41 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         const stop = () => done() || work.passes >= limit * budgetScale;
         for await (const [edit, ...others] of fitTogether(best, targets, slots, options, work, stop)) {
           if (await tryChange(edit.slot, edit.patch, best, others)) break experiments;
+        }
+        // An earlier hit can need both a different item and a different
+        // spread. Ask which items the simulator consulted there, then
+        // refit all connected spreads over the same commands. A lookahead
+        // may read past HP differences and only proposes fresh trials.
+        const variable = new Set(targets.filter(x => !x.pinned));
+        if (!stop() && variable.size > 1) {
+          reads ??= await inspectStats(best);
+          const until = work.passes + 12;
+          const budget = trials() + 96;
+          const enough = () => stop() || work.passes >= until || trials() >= budget;
+          for (const slot of variable) {
+            const asked = reads.damageReads.get(`${slot.side}:${slot.i}`);
+            const stats = reads.statReads.get(slot);
+            if (!asked || !stats || !slot.items.length || enough()) continue;
+            const set = best.sets[slot.s][slot.i];
+            const matches = slot.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked));
+            const items = [...matches, ...slot.extraItems(new Map([[0, asked]]))];
+            for (const item of items.filter(x => x !== set.item).slice(0, 3)) {
+              for (const stat of stats) {
+                if (enough()) break;
+                const patch = { item, evs: invest(set.evs, stat, 0, training.budget) };
+                const sets = replace(best.sets, slot, patch);
+                const team = pack(sets[slot.s], slot.s);
+                if (!team) continue;
+                const prefix = `>player ${slot.side} `;
+                const inputLog = best.built.inputLog.map(line => !line.startsWith(prefix) ? line :
+                  prefix + JSON.stringify({ ...JSON.parse(line.slice(prefix.length)), team }));
+                const trial = { sets, built: { inputLog } };
+                for await (const edits of fitTogether(trial, targets, slots, options, work, enough, true)) {
+                  if (await tryChange(slot, patch, best, edits)) break experiments;
+                }
+              }
+            }
+          }
         }
         for await (const [edit, other] of fitSpreads(best, targets, options, work, stop)) {
           if (await tryChange(edit.slot, edit.patch, best, other)) break experiments;

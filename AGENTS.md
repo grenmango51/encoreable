@@ -198,6 +198,9 @@ one or two participants against their earlier hits under trial equipment.
 Earlier move targets can suggest partners to try together. A wider trial
 uses the simulator's hit links and Speed orders to adjust the investments
 of a group, choosing one spread at a time under the guessed natures.
+When changing an item consulted during an earlier hit, the trial can
+read past differing HP figures and refit the group's spreads under
+that item. These provisional readings only suggest teams to replay.
 It can also ask the VGC inference rounds for
 investments under guessed equipment and, in spectator views, guessed natures.
 Only the proposed spreads and dice go to the validator and replay. No

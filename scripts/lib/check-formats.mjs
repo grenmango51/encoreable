@@ -1199,7 +1199,9 @@ if (process.argv.includes('--players') && (!selection || selection === bss.forma
   // the other battle reversing the order can undo two earlier hits.
   // The spectator has to explain the earlier order and a later
   // refused choice together without either player's equipment.
-  for (const [n, channel] of [[28, 1], [67, 1], [67, 0], [69, 0]]) {
+  // A later pair of HP figures can require changing an item from an
+  // earlier hit and refitting several spreads under that item.
+  for (const [n, channel] of [[28, 1], [67, 1], [67, 0], [69, 0], [22, 0]]) {
     const row = await gradeReplay({
       id: `fuzz:${bss.formatid}:dev:${n}`, kind: 'fuzz', fold: 'dev', format: bss.formatid,
       channel, cap: 12, audit: 2,
