@@ -263,6 +263,7 @@ export function* corpusRows(root, format, until, blockCount = Infinity) {
   if (!replayFormat(format)) throw new Error(`unsupported panel: ${format}`);
   const dir = path.join(root, format);
   const blocks = bundles(dir);
+  const withheld = withheldIds(dir, format);
   if (blocks.length) {
     const seen = new Set();
     const missing = new Map();
@@ -275,8 +276,9 @@ export function* corpusRows(root, format, until, blockCount = Infinity) {
         for (const [index, row] of rows.entries()) {
           if (ids[index] !== row.id || !publicId(row.id, format)) throw new Error(`${file}: unexpected ${row.id}`);
           if (seen.has(row.id) || until && row.uploadtime >= stamp(until)) continue;
-          const entry = { ...replayIndex(row), file, span, index };
-          if (row.unavailable) {
+          const current = withheld.has(row.id) ? { id: row.id, unavailable: 'withheld' } : row;
+          const entry = { ...replayIndex(current), file, span, index };
+          if (current.unavailable) {
             missing.set(row.id, entry);
           } else {
             seen.add(row.id);
@@ -294,7 +296,7 @@ export function* corpusRows(root, format, until, blockCount = Infinity) {
     const file = path.resolve(dir, name);
     for (const [index, row] of readRows(file).entries()) {
       if (replayFormatId(row.id) !== format) throw new Error(`${file}: wrong format for ${row.id}`);
-      yield { ...replayIndex(row), file, index };
+      yield { ...replayIndex(withheld.has(row.id) ? { id: row.id, unavailable: 'withheld' } : row), file, index };
     }
   }
 }
@@ -350,6 +352,19 @@ const publicId = (id, format) => typeof id === 'string' && !/-[a-z0-9]+pw$/i.tes
 const timestamp = value => new Date(value * 1000).toISOString();
 const bundles = dir => fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => /^\d{8}\.bundle$/.test(name)).sort() : [];
 
+// An archive can predate an owner making a replay private. Keep immutable
+// members and offsets intact, but stop offering that id to any worker,
+// including one that received a command before the change.
+export function withheldIds(dir, format) {
+  const file = path.join(dir, 'withheld.txt');
+  let contents;
+  try { contents = fs.readFileSync(file, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return new Set(); throw error; }
+  const ids = new Set(contents.split(/\r?\n/).filter(Boolean));
+  for (const id of ids) if (!publicId(id, format)) throw new Error(`${file}: invalid withheld id`);
+  return ids;
+}
+
 // Each atomically published directory holds many independently readable
 // gzip members. A single worker reads only its page, a restart reads only
 // the manifests, and a long history doesn't use an inode per replay.
@@ -398,7 +413,7 @@ function openHistory(root, format) {
   const dir = path.resolve(root, format);
   fs.mkdirSync(dir, { recursive: true });
   const state = {
-    format, dir, blocks: 0, ids: new Set(), missing: new Map(), windows: new Map(),
+    format, dir, blocks: 0, ids: new Set(), missing: new Map(), windows: new Map(), withheld: withheldIds(dir, format),
     oldest: Infinity, newest: 0, pages: 0, privateRows: 0, unknown: 0, ties: [], cached: new Map(), scanned: new Map(),
   };
   for (const { members, window, source, imported } of historyBlocks(root, format)) {
@@ -410,6 +425,7 @@ function openHistory(root, format) {
     if (window) state.windows.set(window.end, window);
     if (imported) for (const [file, version] of imported) state.scanned.set(path.join(source, file), version);
   }
+  for (const id of state.withheld) if (state.ids.has(id)) state.missing.set(id, 'withheld');
   return state;
 }
 
@@ -425,6 +441,7 @@ function trackPage(state, page) {
 function progress(s) {
   return {
     format: s.format, unique: s.ids.size, downloaded: s.ids.size - s.missing.size, unavailable: s.missing.size,
+    withheld: [...s.withheld].filter(id => s.ids.has(id)).length,
     olderCachedIdsPending: s.cached.size, blocks: s.blocks, pages: s.pages, privateRows: s.privateRows,
     unknown: s.unknown, saturatedSeconds: s.ties, oldest: isFinite(s.oldest) ? timestamp(s.oldest) : null,
     newest: s.newest ? timestamp(s.newest) : null, windows: [...s.windows.values()],
@@ -454,9 +471,9 @@ function publicGame(format, entry, row) {
 // directories of saved replay JSON without writing any of them. A public
 // id only seen in a search cache is still a lead if it has since vanished.
 async function importHistory(state, sources, end, refresh, signal) {
-  const { format, ids, missing, cached, scanned } = state;
+  const { format, ids, missing, cached, scanned, withheld } = state;
   const offer = row => {
-    if (!row || row.password || row.private || !publicId(row.id, format) || row.uploadtime >= end) return;
+    if (!row || row.password || row.private || !publicId(row.id, format) || withheld.has(row.id) || row.uploadtime >= end) return;
     if (!ids.has(row.id)) cached.set(row.id, {
       id: row.id, uploadtime: row.uploadtime, rating: row.rating ?? null,
     });
@@ -480,7 +497,7 @@ async function importHistory(state, sources, end, refresh, signal) {
       if (pages.length === blockPages * 4) flush();
     };
     function take(row) {
-      if (!publicId(row.id, format) || row.password || row.private || row.uploadtime >= end ||
+      if (!publicId(row.id, format) || row.password || row.private || withheld.has(row.id) || row.uploadtime >= end ||
         seen.has(row.id) || ids.has(row.id) && !missing.has(row.id)) return;
       const game = publicGame(format, row, row);
       if (game.unavailable) { offer(row); return; }
@@ -560,7 +577,7 @@ async function advance(state, window, search, batch, download) {
         }
         page.oldest = Math.min(page.oldest ?? Infinity, r.uploadtime);
         page.newest = Math.max(page.newest ?? 0, r.uploadtime);
-        if (r.private || r.password || /-[a-z0-9]+pw$/i.test(r.id)) { page.privateRows++; continue; }
+        if (r.private || r.password || /-[a-z0-9]+pw$/i.test(r.id) || state.withheld.has(r.id)) { page.privateRows++; continue; }
         if (!publicId(r.id, format)) { page.unknown++; continue; }
         if (ids.has(r.id) || pending.has(r.id)) { page.duplicates++; continue; }
         pending.add(r.id);

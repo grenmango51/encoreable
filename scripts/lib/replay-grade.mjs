@@ -2,11 +2,12 @@
  * Truth is consulted in a separate pass. No guesses, saved dice or search
  * outcomes from the generator are supplied to the inference. */
 import fs from 'node:fs';
+import path from 'node:path';
 import { createRequire } from 'node:module';
 import { battleLines } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
 import { alignedTeam, chosenMovesMissing, loadSource, playerOptionsFromInputLog, replaySource, setsFromLog } from './replay-source.mjs';
-import { hash, readRows } from './replay-corpus.mjs';
+import { hash, readRows, withheldIds } from './replay-corpus.mjs';
 import { verifiedReplay } from './reconstruct.mjs';
 import { mimicRecipe, playMimic, readIntents, usageSpreads } from './mimic.mjs';
 import { playFuzz } from './fuzz.mjs';
@@ -109,8 +110,10 @@ async function reduceControl(inputs, original, inputLog) {
 }
 
 export function sourceGame(spec) {
+  const dir = path.dirname(spec.file);
+  if (withheldIds(spec.span ? path.dirname(dir) : dir, spec.format).has(spec.id)) throw new Error('replay withheld');
   const row = spec.index == null ? JSON.parse(fs.readFileSync(spec.file, 'utf8')) : readRows(spec.file, spec.span)[spec.index];
-  if (row.id !== spec.id || hash(row.log) !== spec.sha256) throw new Error('source changed since selection');
+  if (row.private || row.password || row.id !== spec.id || hash(row.log) !== spec.sha256) throw new Error('source changed since selection');
   const source = replaySource(row);
   if (source.formatid !== spec.format.replace(/bo3$/, '')) throw new Error(`unexpected tier ${source.formatid}`);
   return source;

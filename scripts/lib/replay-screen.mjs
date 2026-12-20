@@ -10,7 +10,7 @@ import readline from 'node:readline';
 import zlib from 'node:zlib';
 import { parseArgs } from 'node:util';
 import { expandedFormat } from './formats.mjs';
-import { gzipRows, hash, historyBlocks, historyFormats, historyStatus, readRows, regressionRows, replayIndex } from './replay-corpus.mjs';
+import { gzipRows, hash, historyBlocks, historyFormats, historyStatus, readRows, regressionRows, replayIndex, withheldIds } from './replay-corpus.mjs';
 
 const strings = 'dir regressions unit format runs trials timeout commit'.split(' ');
 const { values: flags } = parseArgs({ options: {
@@ -24,18 +24,19 @@ const identity = spec => hash(JSON.stringify(spec));
 const increment = (obj, key, n = 1) => { obj[key] = (obj[key] || 0) + n; };
 const simulator = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url))).dependencies['pokemon-showdown'].split('#').at(-1);
 
-function membership(members) {
+function membership(members, withheld) {
   // A later block may recover an unavailable id. Only that block tests it.
-  const ids = members.flatMap(m => m.ids.filter(id => !m.unavailable.some(([x]) => x === id)));
+  const ids = members.flatMap(m => m.ids.filter(id => !withheld.has(id) && !m.unavailable.some(([x]) => x === id)));
   return { games: ids.length, ids: hash(JSON.stringify(ids)) };
 }
 
 async function worker(spec) {
   const { screenGame } = await import('./replay-grade.mjs');
   const { format, file, first, trials } = spec;
+  const withheld = withheldIds(path.dirname(path.dirname(file)), format);
   const [header, ...all] = readRows(path.join(path.dirname(file), 'index.jsonl.gz'));
   const members = all.slice(first, first + membersPerUnit);
-  if (header.format !== format || header.bytes !== fs.statSync(file).size || membership(members).ids !== spec.ids) {
+  if (header.format !== format || header.bytes !== fs.statSync(file).size || membership(members, withheld).ids !== spec.ids) {
     throw new Error('history member changed');
   }
   const fixed = expandedFormat(format) ? regressionRows(spec.regressions, format) : [];
@@ -48,7 +49,7 @@ async function worker(spec) {
     for (const [index, row] of rows.entries()) {
       if (row.id !== ids[index] || !!row.unavailable !== unavailable.some(([id]) => id === row.id) ||
         row.formatid !== format) throw new Error('changed history entry');
-      if (row.unavailable) continue;
+      if (row.unavailable || withheld.has(row.id)) continue;
       const { id, sha256, turns, fold, group, excluded, sheets, day, battleDay, ended } = replayIndex(row);
       const base = { id, sha256, turns, fold: development.has(group) ? 'dev' : fold, sheets, day, battleDay, ended };
       const outcome = excluded ? { result: 'EXCLUDED', excluded } : await screenGame(row, format, trials);
@@ -130,6 +131,7 @@ async function main() {
   const todo = new Map(), summaries = new Map();
   for (const format of formats) {
     const status = historyStatus(flags.dir, format);
+    const withheld = withheldIds(path.join(flags.dir, format), format);
     const summary = {
       ...status, trials, queued: 0, pending: 0, failedUnits: 0, failedGames: 0, screened: 0, excluded: {}, result: {},
       witnesses: 0, attempted: 0, byFold: {}, byMonth: {}, commits: {}, pins: {}, events: 0, ms: 0,
@@ -139,7 +141,7 @@ async function main() {
     for (const { block, members, file } of historyBlocks(flags.dir, format)) {
       if (block >= status.blocks) break;
       for (let first = 0; first < members.length; first += membersPerUnit) {
-        const part = membership(members.slice(first, first + membersPerUnit));
+        const part = membership(members.slice(first, first + membersPerUnit), withheld);
         if (!part.games) continue;
         publicRows += part.games;
         const spec = { format, file, first, ...part, trials,

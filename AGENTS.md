@@ -216,7 +216,10 @@ If the public batch endpoint omits an id, the reader checks its public
 JSON once before recording the gap. Each history block
 publishes its cursor and independently readable gzip members together.
 The search overlaps the oldest second and records a full page in one
-second as a possible gap. Private links stay out. `--kind public` hides
+second as a possible gap. Private links stay out. List formerly public
+ids that must be withheld in `<history>/<format>/withheld.txt`, one
+per line. Refresh the selection after a change. The readers report
+the id as unavailable and leave the saved block intact. `--kind public` hides
 published sheets too. The history root works as `--dir` for the grade.
 `node scripts/lib/check-replays.mjs --coverage --dir <history> --regressions <root>
 --runs @<file>` reconciles the published blocks with audit directories

@@ -15,7 +15,7 @@ import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { containsSpread, freshKnowledge, fullEvs, intersectKnowledge } from './inference/knowledge.mjs';
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
-import { fixture, gradeReplay, playInput } from './replay-grade.mjs';
+import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
@@ -268,6 +268,23 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     assert.equal(progress.commands.length, 0);
     fs.writeFileSync(path.join(queue, 'cancel'), '');
     assert.deepEqual(scan('--runs', queue).commands, chunks.commands.slice(1));
+    // A formerly public id can be withdrawn after queue preparation.
+    // Neither a stale worker nor another archive can put it back.
+    const withheld = path.join(out, format, 'withheld.txt');
+    fs.writeFileSync(withheld, first.id + '\n' + lost.id + '\n');
+    await read('2026-12-01T00:00:02Z');
+    assert.equal(historyStatus(out, format).withheld, 2);
+    assert.equal(historyStatus(out, format).unavailable, 2);
+    assert.equal(pending().summary.excluded.withheld, 2);
+    assert.equal(pending().commands.length, rows.length - 2);
+    assert.throws(() => sourceGame(first), /withheld/);
+    assert.equal(scan().summary.pending, rows.length - 2);
+    const stale = spawnSync(process.execPath, ['scripts/lib/replay-screen.mjs', '--unit', unit], { encoding: 'utf8' });
+    assert.notEqual(stale.status, 0);
+    assert.match(stale.stderr, /history member changed/);
+    assert.equal(readRows(first.file, first.span)[first.index].id, first.id);
+    fs.writeFileSync(withheld, 'bad-id');
+    assert.throws(() => historyStatus(out, format), /invalid withheld id/);
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 }
 console.log('PASS: full history resumes, records saturated timestamps, catches up and reads exact batch members.');
