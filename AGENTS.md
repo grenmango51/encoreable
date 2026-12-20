@@ -265,7 +265,9 @@ When hidden equipment can change move preparation, this pass replays the move fr
 under each relevant assignment and unions the damage and HP rows. It reads the first target of
 a single-target damage batch and widens the change if it cannot evaluate every assignment.
 
-Spectator rebuilds reuse identical plays from a turn's snapshot. `npm run score -- --tier full
+Spectator rebuilds and short trials of additional formats reuse identical
+plays from a turn's snapshot. A short trial can also reuse an identical failed
+play from turn zero. `ENCOREABLE_VERIFY_PROBES=1` reruns both. `npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.
 
 If the default open-sheet search's final rebuild stops on a turn that read the hidden party,

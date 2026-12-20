@@ -4577,7 +4577,7 @@ async function reconstructOnce({
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
     id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
-    turnPlays: channel === 0 && guessed?.length === 2
+    turnPlays: (channel === 0 && guessed?.length === 2) || (stopAtMismatch && expandedFormat(formatid))
       ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
       : null,
     // Every limit that cut a search short somewhere in this rebuild, even one
@@ -4604,7 +4604,36 @@ async function reconstructOnce({
     return out;
   };
 
-  let run = await playThrough({ ...common, why: 'the first', subs });
+  // A short trial often leaves a turn on exactly the choices and
+  // pins it entered with. Replaying it again for the partial and again
+  // for the final report gives the very same rejection. Reuse only
+  // complete runs from turn zero for this one team and observation,
+  // with no exact prefixes, tolerance or choice-radix changes.
+  const failed = stopAtMismatch && expandedFormat(formatid) && !recorded && !localExact && !lookahead &&
+    tally.limit == null ? new Map() : null;
+  const trialKey = () => JSON.stringify([subs, variants, common.radices]);
+  const playTrial = async why => {
+    const key = failed && trialKey();
+    const previous = failed?.get(key);
+    if (previous && !common.turnPlays.verify) {
+      tally.plays++;
+      count('identical failed trials reused');
+      return previous;
+    }
+    const fresh = await playThrough({ ...common, why, subs });
+    if (previous) {
+      if (turnPlaySignature(previous) !== turnPlaySignature(fresh)) {
+        throw new ProbeVerificationError(`VERIFY_PROBES changed failed trial ${why}`);
+      }
+      count('identical failed trials verified');
+    } else if (failed && fresh.badTurn !== null && key === trialKey()) {
+      if (failed.size >= 4) failed.delete(failed.keys().next().value);
+      failed.set(key, { ...fresh, trace: [...fresh.trace] });
+    }
+    return fresh;
+  };
+
+  let run = await playTrial('the first');
   // Before judging or dropping handed-in pins on a turn with unseen choices,
   // try its other variants: a choice the replay never showed - a fainted or
   // flinched Pokemon's move - can need another slot once a Speed moves, while
@@ -4632,7 +4661,7 @@ async function reconstructOnce({
         variants[t] = keep;
         break;
       }
-      run = await playThrough({ ...common, why: 'after a choice advanced', subs });
+      run = await playTrial('after a choice advanced');
     }
   }
   const broken = brokenProof(common, run, pins?.proof);
@@ -4646,7 +4675,7 @@ async function reconstructOnce({
     const clearFrom = held ? t + 1 : t;
     forget(clearFrom);
     for (let k = clearFrom; k < variants.length; k++) variants[k] = 0;
-    run = await playThrough({ ...common, why: 'after clearing a turn', subs });
+    run = await playTrial('after clearing a turn');
   }
 
   // Backtracking throws away turns that were already right, on the chance that a
@@ -5126,7 +5155,7 @@ async function reconstructOnce({
         Object.assign(subs, partial.subs);
         Object.assign(subTurn, partial.subTurn);
       }
-      run = await playThrough({ ...common, why: 'after a carried choice partial', subs });
+      run = await playTrial('after a carried choice partial');
       remember();
     }
 
@@ -5255,14 +5284,14 @@ async function reconstructOnce({
       }
       if (carried) {
         onProgress(`turn ${t}: a choice made on an earlier turn and carried out here gets it further`);
-        run = await playThrough({ ...common, why: 'after a carried choice', subs });
+        run = await playTrial('after a carried choice');
         remember();
         continue;
       }
     }
 
     if (solved) {
-      run = await playThrough({ ...common, why: 'after a turn was solved', subs });
+      run = await playTrial('after a turn was solved');
       remember();
       continue;
     }
@@ -5277,7 +5306,7 @@ async function reconstructOnce({
       variants[t] = entering;
       spent[t] = 0;
       forget(t);
-      run = await playThrough({ ...common, why: 'after a partial exact prefix', subs });
+      run = await playTrial('after a partial exact prefix');
       remember();
       continue;
     }
@@ -5346,7 +5375,7 @@ async function reconstructOnce({
     count(hpFigure ? 'rebuild backtracks over an HP figure' : 'rebuild backtracks over a die');
     for (let i = back + 1; i < variants.length; i++) { variants[i] = 0; spent[i] = 0; }
     const backFrom = eventsNow();
-    run = await playThrough({ ...common, why: 'after a backtrack', subs });
+    run = await playTrial('after a backtrack');
     count('rebuild backtracks events', eventsNow() - backFrom);
     remember();
   }
@@ -5358,7 +5387,8 @@ async function reconstructOnce({
     Object.keys(subs).forEach(key => delete subs[key]);
     Object.assign(subs, best.subs);
     best.variants.forEach((v, i) => { variants[i] = v; });
-    run = await playThrough({ ...common, why: 'the best effort at the end', subs, tolerant: !stopAtMismatch });
+    run = stopAtMismatch ? await playTrial('the best effort at the end') :
+      await playThrough({ ...common, why: 'the best effort at the end', subs, tolerant: true });
   }
 
   // A rebuild that stops on an HP figure can read on: from that turn, a line

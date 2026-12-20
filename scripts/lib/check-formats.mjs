@@ -11,6 +11,8 @@ import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
+import { fixture } from './replay-grade.mjs';
+import { clearCensus, takeCensus } from './inference/census.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
@@ -197,6 +199,38 @@ assert(live.getDebugLog().includes('|-crit|'));
 assert(snapshot(live).draws > 0);
 stream.destroy();
 console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut and controlled continuation.');
+
+// A regenerated planted battle with a wrong first guess. Two identical
+// partials must never supply a complete witness. Compare the cached
+// answer with actually replaying all of its choices in the simulator.
+{
+  const formatid = bss.formatid;
+  const { source, played } = await fixture({
+    id: `planted:${formatid}:dev:1`, kind: 'planted', channel: 1, format: formatid, cap: 1,
+  });
+  const trial = {
+    formatid, battleDate: source.battleDate, channel: 1, observed: source.lines, playerNames: source.players,
+    known: [true, false], maxTrials: 2, threads: 1, sets: [Teams.unpack(played.players[0].team),
+      setsFromLog(source.lines, 'p2', formatid, { standIn: true, channel: 1 }).sets],
+  };
+  const saved = process.env.ENCOREABLE_VERIFY_PROBES;
+  try {
+    clearCensus();
+    process.env.ENCOREABLE_VERIFY_PROBES = '1';
+    const fresh = await searchReplay(trial);
+    assert(takeCensus().counts['identical failed trials verified']);
+    clearCensus();
+    delete process.env.ENCOREABLE_VERIFY_PROBES;
+    const cached = await searchReplay(trial);
+    assert(takeCensus().counts['identical failed trials reused']);
+    assert(!cached.built.report.complete);
+    assert.deepEqual(cached.built.inputLog, fresh.built.inputLog);
+    assert.deepEqual(cached.built.report.diffs, fresh.built.report.diffs);
+  } finally {
+    if (saved == null) delete process.env.ENCOREABLE_VERIFY_PROBES;
+    else process.env.ENCOREABLE_VERIFY_PROBES = saved;
+  }
+}
 
 // A Tera decision and its type are separate parts of the input log. The
 // former must come from the request even if the move has no target.
