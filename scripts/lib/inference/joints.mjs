@@ -3337,24 +3337,46 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         for (const { byKey } of j.pairRows || []) rSig += `,${eOid(byKey.get(k))}`;
       }
       let prof = bRowProfiles.get(rSig);
-      if (!prof) bRowProfiles.set(rSig, prof = { rep: k, mask: new Uint32Array(Wb) });
-      prof.mask[gi >>> 5] |= 1 << (gi & 31);
+      if (!prof) bRowProfiles.set(rSig, prof = { rep: k, groups: [] });
+      prof.groups.push(gi);
     }
     const bProfs = [...bRowProfiles.values()];
 
-    // Precompute non-cross mask once per unique attacker edge-field projection!
+    // Charge the same profile visits before constructing the masks.
+    // A component that cannot finish this edge keeps every possibility,
+    // even if the last few projections are the ones over budget.
+    const projection = sv => {
+      let key = 0;
+      for (const field of edgeAFields) key = key * SPAN + sv[field];
+      return key;
+    };
+    const prepay = aNode.tuples.length * bProfs.length > setupWork.left;
+    if (prepay) {
+      const seen = new Set();
+      for (const { statVals } of aNode.tuples) {
+        const key = projection(statVals);
+        if (seen.has(key)) continue;
+        if ((setupWork.left -= bProfs.length) < 0) return capComponent('edge work');
+        seen.add(key);
+      }
+    }
+    // A row profile shared by only a few groups is cheaper to add
+    // by their indices than by traversing mostly empty words.
+    for (const prof of bProfs) {
+      if (prof.groups.length < Wb) continue;
+      prof.mask = new Uint32Array(Wb);
+      for (const g of prof.groups) prof.mask[g >>> 5] |= 1 << (g & 31);
+    }
     const maskMap = new Map();
     const masks = [];
     const projCache = new Map();
     const maskOfU = new Int32Array(aNode.tuples.length);
     for (let ui = 0; ui < aNode.tuples.length; ui++) {
       const sv = aNode.tuples[ui].statVals;
-      const pSig = edgeAFields.length === 1 ? sv[edgeAFields[0]]
-        : edgeAFields.length === 2 ? sv[edgeAFields[0]] * SPAN + sv[edgeAFields[1]]
-          : edgeAFields.map(f => sv[f]).join(',');
+      const pSig = projection(sv);
       let uid = projCache.get(pSig);
       if (uid === undefined) {
-        if ((setupWork.left -= bProfs.length) < 0) {
+        if (!prepay && (setupWork.left -= bProfs.length) < 0) {
           return capComponent('edge work');
         }
         const mask = new Uint32Array(Wb);
@@ -3380,7 +3402,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
               }
             }
           }
-          if (ok) maskOrInto(mask, prof.mask);
+          if (!ok) continue;
+          if (prof.mask) maskOrInto(mask, prof.mask);
+          else for (const g of prof.groups) mask[g >>> 5] |= 1 << (g & 31);
         }
         const sig = maskSig(mask);
         uid = maskMap.get(sig);
