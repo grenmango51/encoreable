@@ -526,6 +526,37 @@ console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut an
 }
 console.log('PASS: a shorter legal move list restores a refused choice and keeps the original guesses intact.');
 
+// The next public line names the other side. The simulator instead
+// ended a field effect set by a Pokémon that has already switched out.
+{
+  const formatid = 'gen9ou';
+  const teams = [
+    [['Pincurchin', 'Electric Surge', 'Recover', 'Terrain Extender'], ['Toxapex', 'Regenerator', 'Recover']],
+    [['Dondozo', 'Unaware', 'Curse'], ['Ursaluna', 'Guts', 'Protect', 'Flame Orb']],
+  ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(([species, ability, move, item]) =>
+    ({ species, ability, item, moves: [move], nature: 'Serious', evs: { hp: 252, def: 252, spe: 4 } })), sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  game.makeChoices('team 12', 'team 12');
+  for (let t = 1; t <= 5; t++) {
+    game.makeChoices(t === 2 ? 'switch 2' : 'move 1', t === 5 ? 'switch 2' : 'move 1');
+  }
+  const observed = extractChannelMessages(game.log.join('\n'), [2])[2];
+  game.destroy();
+  const hidden = setsFromLog(observed, 'p1', formatid, { standIn: true, channel: 2 }).sets;
+  assert.equal(hidden[0].boxes.item, 'assumed');
+  hidden[0].item = '';
+  const { built } = await searchReplay({
+    formatid, observed, channel: 2, sets: [hidden, Teams.unpack(teams[1])], known: [false, true],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null, maxTrials: 12,
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[2]).match);
+  assert.equal(Teams.unpack(fresh.players[0].team)[0].item, 'Terrain Extender');
+  assert.equal(hidden[0].item, '');
+}
+console.log('PASS: an earlier item can explain an extra field announcement before an opposing status.');
+
 // The replay identifies the chosen partner after it has fainted but
 // no longer prints the slot. The first target guess must suffice.
 {

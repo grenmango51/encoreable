@@ -898,13 +898,18 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
-  let best, firstFit;
+  let best, earlyTrial;
   let capped = false;
-  const orders = options.maxTrials == null ? ['guided', 'stats', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'fit'] : ['usage'];
+  const orders = options.maxTrials == null ?
+    ['guided', 'stats', 'finish', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'fit'] : ['usage'];
   let retrace = true;
   for (const order of orders) {
     if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
     if (order === 'usage' && !retrace) continue;
+    // Near the end of a long replay try a short repair before
+    // starting again. Keep the ordinary restarts if this fails.
+    if (order === 'finish' && (!start.training.evs || best.resume.score[0] < 6 ||
+        best.resume.score[0] < start.turns.length - 4)) continue;
     if ((order === 'fit' || order === 'joint') && start.training.evs) continue;
     // Before changing a locally good explanation of a close display
     // or a different actor, try the interacting spreads together. Keep
@@ -933,7 +938,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (!teams) continue;
     if (best) {
       const starts = { usage: 'common sets', stats: 'stat changes', trade: 'different investment trades',
-        joint: 'a joint fit to the earlier hits', local: 'smaller edits', empty: 'empty hidden item slots',
+        finish: 'a repair of the last few turns', joint: 'a joint fit to the earlier hits',
+        local: 'smaller edits', empty: 'empty hidden item slots',
         repair: 'paired changes to the longest matching replay',
         fit: 'spreads that fit the earlier hits under the current equipment' };
       options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
@@ -941,7 +947,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     // A proposal can advance through several hits at once, committing
     // to a spread that cannot explain a later one. Also fit from the
     // earlier disagreement so those hits can be solved together.
-    const resumes = order === 'repair' || order === 'fit' || order === 'joint' ? [best.resume] : [null];
+    const early = order === 'joint' || order === 'finish';
+    const resumes = early || order === 'repair' || order === 'fit' ? [best.resume] : [null];
     if (order === 'fit' && best.beforeProposal) resumes.push(best.beforeProposal);
     for (const resume of resumes) {
       // A new announcement or rejected request after a proposal needs
@@ -954,8 +961,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       if (order === 'guided') retrace = trial.redirected || trial.capped;
       for (const key of Object.keys(work)) work[key] += trial.work[key];
       capped ||= trial.capped;
-      if (order === 'joint' && !trial.built.report.complete) {
-        firstFit = trial;
+      if (early && !trial.built.report.complete) {
+        earlyTrial = trial;
         continue;
       }
       if (!best || better(trial.resume.score, best.resume.score)) best = trial;
@@ -963,7 +970,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     }
     if (best.built.report.complete) break;
   }
-  if (firstFit && better(firstFit.resume.score, best.resume.score)) best = firstFit;
+  if (earlyTrial && better(earlyTrial.resume.score, best.resume.score)) best = earlyTrial;
   const { resume, beforeProposal, ...result } = best;
   return { ...result, work, capped };
 }
@@ -981,7 +988,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   const work = searchWork();
   // Don't commit the whole first pass to a local HP improvement.
   // Change to stat edits promptly and keep the original orders available.
-  const ceiling = order === 'joint' ? 128 : order === 'guided' ? 192 : 740;
+  const ceiling = order === 'joint' ? 128 : order === 'guided' || order === 'finish' ? 192 : 740;
+  if (order === 'finish') order = 'repair';
   const maxTrials = (options.maxTrials ?? Math.min(ceiling, 140 + turns.length * 28)) * budgetScale;
   const trials = () => work.rebuilds + work.reused;
   const done = () => trials() >= maxTrials || Date.now() >= deadline;
@@ -1405,11 +1413,34 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       return false;
     };
     const namesActor = /p[12][a-d]: /.test([diff.expected, diff.actual].join(' '));
+    // Either log can announce a field change while the other names
+    // the next actor. The earlier holder need not still be active.
+    const field = [diff.expected, diff.actual].some(line => /^\|-/.test(line) && !/p[12][a-d]: /.test(line));
     experiments: {
       // A field effect can outlast the source's stay. Revisit the item
       // Showdown asked about then. If the change disturbs an earlier
       // hit, also vary the source's investment read at that hit.
-      if (order === 'repair' && want[1]?.startsWith('-') && !namesActor) {
+      if (field && training.evs && (guided || order === 'stats')) {
+        reads ??= await inspectStats(best);
+        const tested = new Map();
+        for (const [id, ids] of reads.questions) {
+          const slot = slots.find(s => `${s.side}:${s.i}` === id);
+          if (!slot?.items.length) continue;
+          for (const item of ids) {
+            if (!tested.has(item)) tested.set(item, []);
+            tested.get(item).push(slot);
+          }
+        }
+        // Try the item Showdown checked on the fewest holders first.
+        for (const [id, holders] of [...tested].sort((a, b) => a[1].length - b[1].length)) {
+          for (const slot of holders) {
+            const set = best.sets[slot.s][slot.i];
+            const item = id === toID(set.item) ? '' : validator.dex.items.get(id).name;
+            if (await tryChange(slot, { item })) break experiments;
+          }
+        }
+      }
+      if (order === 'repair' && field) {
         reads ??= await inspectStats(best);
         const limit = trials() + 80;
         const stop = () => done() || trials() >= limit;
@@ -1760,7 +1791,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
       }
-      if (!namesActor) {
+      if (!namesActor || field) {
         for (const slot of slots) {
           if (!slot.items.length) continue;
           for (const id of questions.get(`${slot.side}:${slot.i}`) || []) {

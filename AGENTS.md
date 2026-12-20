@@ -186,8 +186,10 @@ or an earlier order. If the simulator did not offer the observed move,
 the search also tries another item and a shorter legal move list with
 the optional guesses removed. A guessed move that acts too early can
 give way to a lower-priority alternative from the species' move pool.
-For a field effect the search can revisit
+For a field announcement in either log the search can revisit
 the item Showdown checked earlier and refit the holder's hit under that item.
+In EV formats it tries items checked on the fewest holders first and
+can repair the last turns before trying another starting team.
 On simultaneous switches it also tries changes to the Pokémon occupying
 those positions when Showdown asked for the choices, including an HP
 change to preserve a previous hit. When a later replacement identifies a disguised
