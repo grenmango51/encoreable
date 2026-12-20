@@ -542,7 +542,7 @@ function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = nul
     }
     group.keys.push(k);
   }
-  return { kn, groups: [...groups.values()], domains, keyed, keyTies, pairTies, pairWords };
+  return { kn, groups: [...groups.values()], domains, keyed, keyTies, pairTies, pairWords, fitCount: 0 };
 }
 
 function keyedAllow(endpoint, group, { words, keyedPairs }) {
@@ -712,7 +712,7 @@ function feasibleFlat(endpoint, local, flat, work) {
       });
       if (!scanned) return undefined;
     }
-    fit = supportedLo | supportedHi ? { ...fit, lo: supportedLo, hi: supportedHi } : null;
+    fit = supportedLo | supportedHi ? { ...fit, lo: supportedLo, hi: supportedHi, id: endpoint.fitCount++ } : null;
   }
   local.fits.set(flat, fit);
   return fit;
@@ -811,13 +811,13 @@ function sharedSpeedNeighbors(knowledge, neighbors) {
   };
 }
 
+// One exact 33-bit number per fit, including the point above the
+// 32-bit mask. Most matches only need one insertion.
+const HIGH_BIT = 2 ** 32;
 function addMatch(matches, fit, lo, hi) {
-  const words = matches.get(fit);
-  if (!words) matches.set(fit, [lo, hi]);
-  else {
-    words[0] |= lo;
-    words[1] |= hi;
-  }
+  const prev = matches.get(fit) || 0;
+  const next = ((prev | lo) >>> 0) + (hi || prev >= HIGH_BIT ? HIGH_BIT : 0);
+  if (next !== prev) matches.set(fit, next);
 }
 
 function speedMatches(fa, fb, speeds) {
@@ -1063,7 +1063,11 @@ function supportCovers(endpoint, fit, support) {
 // ties. The projection is the one without them, on no more of `work`.
 function projectEndpoint(endpoint, work, keyed = false) {
   const support = new Uint32Array(projectionSize);
-  const allSpeeds = new Map();
+  // Fits are numbered within this endpoint. Keep a single result per
+  // fit directly, and allocate a map only for distinct Speed subsets.
+  const first = new Array(endpoint.fitCount);
+  const firstSpeeds = new Float64Array(endpoint.fitCount);
+  const more = new Map();
   // Support only grows, so a fit it once covered stays covered.
   const covered = new Set();
   let pairs = keyed && endpoint.pairTies.some(Boolean);
@@ -1082,16 +1086,20 @@ function projectEndpoint(endpoint, work, keyed = false) {
       if (pairs && group.flatSupport.length < projectionSize) group.openPairs = true;
       for (let i = 0; i < group.flatSupport.length; i++) support[i] |= group.flatSupport[i];
     }
-    for (const [fit, [lo, hi]] of group.matches) {
+    for (const [fit, speedKey] of group.matches) {
       if (pairs && supportCovers(endpoint, fit, own)) continue;
-      let bySpeeds = allSpeeds.get(fit);
-      if (!bySpeeds) allSpeeds.set(fit, bySpeeds = new Map());
-      const speedKey = (lo >>> 0) * 2 + (hi & 1);
-      let flat = bySpeeds.get(speedKey);
+      const id = fit.id;
+      let flat = first[id];
+      let others;
+      if (flat && firstSpeeds[id] !== speedKey) {
+        others = more.get(id);
+        if (!others) more.set(id, others = new Map());
+        flat = others.get(speedKey);
+      }
       if (!flat) {
         const known = ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)));
         if (known && !pairs) continue;
-        flat = flatSupport(endpoint, fit, lo, hi, known ? extra : work);
+        flat = flatSupport(endpoint, fit, speedKey | 0, +(speedKey >= HIGH_BIT), known ? extra : work);
         if (!flat && !known) return null;
         if (!flat) {
           pairs = false;
@@ -1099,7 +1107,11 @@ function projectEndpoint(endpoint, work, keyed = false) {
           count('joint keyed pair work capped');
           continue;
         }
-        bySpeeds.set(speedKey, flat);
+        if (others) others.set(speedKey, flat);
+        else {
+          first[id] = flat;
+          firstSpeeds[id] = speedKey;
+        }
         if (!known) for (let i = 0; i < flat.length; i++) support[i] |= flat[i];
       }
       for (let i = 0; i < 6; i++) own[i] |= flat[i];
@@ -1713,8 +1725,8 @@ function matchStarArm(a, ca, arm, rows, work) {
   let any = false;
   const support = new Uint32Array(6);
   work.phase = 'arm masks';
-  for (const [fit, [lo, hi]] of fits) {
-    if (!visitFlat(freeFlats, fit, lo, hi, work, (atk, spa, sl, sh) => {
+  for (const [fit, mask] of fits) {
+    if (!visitFlat(freeFlats, fit, mask | 0, +(mask >= HIGH_BIT), work, (atk, spa, sl, sh) => {
       const i = atk * arm.atkStride + spa * arm.spaStride;
       words[i] |= sl;
       words[i + 1] |= sh;
@@ -1767,9 +1779,16 @@ function projectStarArm(arm, work) {
   }
   if (arm.unary >= 0) return projectUnaryPartners(arm, work);
   if (!arm.keyOnly) {
+    // Options distinguished by the focal key may offer the same
+    // partner fits. Forward each newly supported Speed once, in the
+    // order it first reaches each partner.
+    const sent = new Map();
     for (const options of arm.options.values()) {
       for (const { fits, keptLo, keptHi } of options) {
         if (!(keptLo | keptHi)) continue;
+        const prev = sent.get(fits) || 0;
+        if (!(keptLo & ~prev) && (!keptHi || prev >= HIGH_BIT)) continue;
+        addMatch(sent, fits, keptLo, keptHi);
         for (const [cb, fit] of fits) {
           const lo = keptLo & fit.lo;
           const hi = keptHi & fit.hi;
