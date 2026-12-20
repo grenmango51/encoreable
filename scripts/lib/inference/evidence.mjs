@@ -5282,7 +5282,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
               const b = bearing(slots[k], id, looked, forPrepared);
-              if (b === 2) return false;
+              if (b === 2) {
+                // A later reading can try items with their real state from
+                // the start. Only a hint for partitioning: the original
+                // question still has no answer.
+                const slot = slots[k];
+                const separate = slot.kind === 'item' && hidden?.[slot.rec.id]?.statefulItems;
+                if (separate) for (const other of slot.ids) {
+                  if (bearing(slot, other, looked, forPrepared) === 2) separate.add(other);
+                }
+                return false;
+              }
               if (b === 1) { rel[k].add(id); grew = true; }
             }
           }

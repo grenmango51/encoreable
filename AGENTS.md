@@ -342,6 +342,13 @@ base replay per value, each slot its share. Stage 2B budgets the classes at thei
 cost so far and can spend the first reading's estimated savings too. The grade counts
 only the simulator events actually dispatched.
 
+In additional Champions player views a long item list can leave every
+spread open. A final pass can group the surviving items and read each
+group with all remaining abilities and the other hidden slots open.
+An item the simulator found stateful can get its own replay from the
+start. Only a complete cover can narrow the original reading. A group
+left unread or a budget stop leaves it alone.
+
 The evidence probe for a heal calls the same simulator method as the original.
 A direct Pokémon heal must stay direct even when battle-level healing is blocked.
 Evidence also reads, through the simulator: switch-in stat comparisons, end-of-turn heals that do

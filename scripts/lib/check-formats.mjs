@@ -1544,14 +1544,16 @@ if (process.argv.includes('--players') && (!selection || selection === bss.forma
   // earlier hit and refitting several spreads under that item.
   // A guessed knockout can need an ability change and a new spread
   // on the opponent that took an earlier hit.
-  for (const [n, channel] of [[28, 1], [67, 1], [67, 0], [69, 0], [22, 0], [44, 0]]) {
+  // A full legal item list for each of two opponents used to leave
+  // both at the initial spread count when the class budget ran out.
+  for (const [n, channel, cap = 12, minimum = 1] of [[28, 1], [67, 1], [67, 0], [69, 0], [22, 0], [44, 0], [55, 2, 60, 2]]) {
     const row = await gradeReplay({
       id: `fuzz:${bss.formatid}:dev:${n}`, kind: 'fuzz', fold: 'dev', format: bss.formatid,
-      channel, cap: 12, audit: 2,
+      channel, cap, audit: 2,
     });
     assert.equal(row.result, 'PASS', JSON.stringify(row));
-    assert(row.stats.narrower > 0);
-    console.log(`PASS: ${row.id} from ${channel ? 'p1' : 'the spectator'}, hidden sets retained and alternatives audited.`);
+    assert(row.stats.narrower >= minimum);
+    console.log(`PASS: ${row.id} from ${channel ? 'p' + channel : 'the spectator'}, hidden sets retained and alternatives audited.`);
   }
 }
 for (const example of chosen) await checkReplay(example);

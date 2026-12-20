@@ -2468,6 +2468,25 @@ const stage2Question = (best) => {
 // more narrowed for the events than reading fewer classes to the end.
 const QUICK_READ = { maxPasses: 1, naturePasses: false };
 
+function groupedItems(dex, items, separate) {
+  const groups = [];
+  // Spread similar callbacks across groups so that the product
+  // of relevant alternatives is likelier to fit for each hit.
+  const signature = item => Object.keys(dex.items.get(item)).filter(k => k.startsWith('on')).sort().join();
+  const rest = [];
+  for (const item of items) {
+    if (separate.has(toID(item))) groups.push({ item });
+    else rest.push({ item, key: signature(item) });
+  }
+  rest.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  // The number of groups only orders the work. Each prepared hit
+  // still checks its entire product of relevant answers or declines.
+  const pools = Array.from({ length: Math.min(7, rest.length) }, () => []);
+  for (const [k, { item }] of rest.entries()) pools[k % pools.length].push(item);
+  for (const pool of pools) groups.push({ pool });
+  return groups;
+}
+
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
   const player = expandedFormat(formatid) || closedPlayerView(formatid, channel);
@@ -3514,6 +3533,72 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       if (teamFinal.orders?.length) best.orders = teamFinal.orders;
     }
     count('closed 2B team settle events', eventsNow() - tfEv);
+
+    // With no usage cut, hundreds of items can survive. An unread
+    // class leaves the whole spread domain open. Ask the same question
+    // over groups instead, keeping the other hidden slots open. Only
+    // intersect after a complete cover, including every ability.
+    if (expandedFormat(formatid) && channel && known?.[channel - 1]) {
+      const open = fielded.filter(({ s, i }) => {
+        const id = `p${s + 1}:${i}`;
+        return finalHidden[id]?.items?.length > 8 && spreadsLeft(prunedBaseKn.get(id)) === spreadsLeft(blank.get(id));
+      });
+      const groupStart = eventsNow();
+      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + 2_500_000 * budgetScale);
+      const withinGroups = () => Date.now() < deadline && eventsNow() < until;
+      if (open.length && withinGroups()) {
+        // Find stateful items the dry alternatives couldn't read. Missing
+        // a hint can cost a cut, never a candidate.
+        const scout = prunedHiddenOf(bestSets);
+        for (const { s, i } of open) scout[`p${s + 1}:${i}`].statefulItems = new Set();
+        await settleClosedFocus({
+          inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
+          focusId: null, hidden: scout, simCache, disguiseCandidates, deadline, ...QUICK_READ,
+        });
+        targets: for (const { s, i } of open) {
+          const pid = `p${s + 1}:${i}`;
+          const { items, statefulItems, abilities } = scout[pid];
+          const base = prunedBaseKn.get(pid);
+          const before = spreadsLeft(base);
+          let union;
+          for (const { item, pool } of groupedItems(dex, items, statefulItems)) {
+            if (!withinGroups()) break targets;
+            let inputLog = best.built.inputLog;
+            let hidden;
+            if (pool) {
+              const values = [...new Set([bestSets[s][i].item || '', ...pool])];
+              hidden = { ...finalHidden, [pid]: { items: values, abilities } };
+            } else {
+              const changed = cloneTeamsWithBoxes(bestSets, (cs, ci) => cs === s && ci === i ? { item } : {});
+              const candSets = withItemClause(changed, s, i);
+              const patches = diffPatches(candSets);
+              if (patches.length) inputLog = patchInputLogTeams(refBase.rawInput, formatid, patches);
+              hidden = prunedHiddenOf(candSets, pid, true);
+              if (abilities) hidden[pid] = { abilities };
+            }
+            const read = await settleClosedFocus({
+              inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
+              hidden, simCache, disguiseCandidates, deadline, ...QUICK_READ,
+            });
+            if (!withinGroups()) break targets;
+            // As in the single-class pass, a completed empty prefix
+            // under a fixed item supplies no spreads to the union.
+            if (read.empty && !pool) continue;
+            if (read.empty || !read.focusKn || spreadsLeft(read.focusKn) >= before) continue targets;
+            if (!union) union = read.focusKn;
+            else uniteKnowledge(union, read.focusKn);
+          }
+          if (!union) continue;
+          tighten(union);
+          const bound = clampTo(union, base);
+          if (spreadsLeft(bound) >= before) continue;
+          prunedBaseKn.set(pid, bound);
+          for (const c of equipClasses.get(pid) || []) c.knowledge = clampTo(c.knowledge, bound);
+          count('closed grouped item reads narrowed');
+        }
+        count('closed grouped item reads events', eventsNow() - groupStart);
+      }
+    }
 
     refBase.close();
     count('closed stage 2B events', eventsNow() - stage2bStart);
