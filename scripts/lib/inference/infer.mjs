@@ -4450,12 +4450,19 @@ async function inferOnce({
     }
     return out;
   };
-  // Readings of a late switch often replay many identical turns. Start
-  // from the spreads and dice that reached it. The new reading builds
-  // its own knowledge from scratch and replays even that prefix.
-  const guessBefore = turn => openSheet && !pin && turn >= 3 && Number.isFinite(turn)
-    ? { picks: picks.map(team => team.map(p => ({ ...p }))), pins: prefixPins(built.pins, turn - 1) }
-    : null;
+  // An alternate reading can start with the spreads and dice of a
+  // complete witness even for a lead that switched straight back out.
+  // With only a partial witness, reuse guesses before a late switch.
+  // Neither knowledge nor proofs transfer. Replay from the beginning.
+  const guessBefore = (turn, result) => {
+    if (!openSheet || pin || !Number.isFinite(turn)) return null;
+    const witness = result?.complete ? result : null;
+    if (!witness && turn < 3) return null;
+    return {
+      picks: (witness?.picks ?? picks).map(team => team.map(p => ({ ...p }))),
+      pins: prefixPins((witness?.built ?? built).pins, witness ? Infinity : turn - 1),
+    };
+  };
   const scaffoldLimit = (chosen, list, maxTurn = Infinity) => {
     let limit = maxTurn;
     for (const o of list) {
@@ -7351,7 +7358,7 @@ async function inferOnce({
       const changed = open.filter(at => base.includes(at) !== nextForced.includes(at));
       const out = absorb(await inferSpreads({
         ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true, alternativeReading: res.complete,
-        readingHint: guessBefore(Math.min(...changed.map(turnOf))),
+        readingHint: guessBefore(Math.min(...changed.map(turnOf)), res),
       }));
       memo.set(key, out);
       return out;

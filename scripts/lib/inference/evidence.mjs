@@ -213,6 +213,66 @@ function decodeRowCached(packs) {
   }
   return row;
 }
+// A drain or recoil can read the amount of an earlier hit. A large
+// transition row can occur under thousands of keys with different
+// surviving HP lists. Filter it by the allowed amounts once, in roll
+// order, then intersect each list separately. The allowance is local
+// to this hit and this narrowing. A lethal mask still needs each roll.
+function narrowDealtGroups(V, entry, vChange, ok, share) {
+  const rows = new Map();
+  const nextGroups = [];
+  const memoG = new Map();
+  for (const grp of V.chain.groups) {
+    const hs = grp.parent.val;
+    const now = grp.val;
+    const hp = grp.hp;
+    const gk = hp * SPAN + (vChange.dim ? grp[vChange.dim] : 0);
+    let byNow = memoG.get(hs);
+    if (!byNow) { byNow = new Map(); memoG.set(hs, byNow); }
+    let byGk = byNow.get(now);
+    if (!byGk) { byGk = new Map(); byNow.set(now, byGk); }
+    let list = byGk.get(gk);
+    if (list === undefined) {
+      for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 1;
+      const out = new Set();
+      const byHpSet = vChange.dealtByHp ? vChange.dealtByHp.get(hp) : null;
+      for (let hi = 0; hi < hs.length && out.size < now.length; hi++) {
+        const h = hs[hi];
+        const g = gk * HP_BITS + h;
+        const fatal = entry.survived ? vChange.lethal?.get(g) : null;
+        const pairs = vChange.table.get(g) || [];
+        if (share && !fatal && pairs.length >= 64) {
+          let row = rows.get(pairs);
+          if (!row || row.h !== h || row.byHpSet !== byHpSet) {
+            const kept = new Set();
+            for (let j = 0; j < pairs.length; j++) {
+              const h2 = pairs[j] % HP_BITS;
+              const v = Math.floor(pairs[j] / HP_BITS) % SPAN;
+              if (ok.has(v * HP_BITS + h - h2) && (!vChange.dealtByHp || byHpSet?.has(h - h2))) kept.add(h2);
+            }
+            row = { h, byHpSet, kept: [...kept] };
+            rows.set(pairs, row);
+          }
+          for (const h2 of row.kept) if (byHpBool[h2]) out.add(h2);
+          continue;
+        }
+        for (let j = 0; j < pairs.length; j++) {
+          if (fatal && !fatal[j]) continue;
+          const h2 = fatal ? 1 : pairs[j] % HP_BITS;
+          if (!byHpBool[h2]) continue;
+          const v = Math.floor(pairs[j] / HP_BITS) % SPAN;
+          if (ok.has(v * HP_BITS + h - h2) && (!vChange.dealtByHp || byHpSet?.has(h - h2))) out.add(h2);
+        }
+      }
+      for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 0;
+      list = out.size ? (out.size === now.length ? now : [...out]) : null;
+      byGk.set(gk, list);
+    }
+    if (list) nextGroups.push({ ...grp, val: list });
+  }
+  V.chain = new KeyChain(nextGroups);
+}
+
 // Scratch buffers for partitioning a KeyChain group by one stat dimension (0..32).
 const splitCounts = new Int32Array(SPAN);
 const splitOffsets = new Int32Array(SPAN + 1);
@@ -2183,42 +2243,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
     if (!entry || entry.change !== vChange || !vChange.table) return;
     if (entry.pre instanceof KeyChain && entry.pre.groups && V.chain instanceof KeyChain && V.chain.groups
       && V.chain.groups.every(g => g.parent && g.parentChainId === entry.pre.id && (!vChange.dim || g[vChange.dim] >= 0))) {
-      const nextGroups = [];
-      const memoG = new Map();
-      for (const grp of V.chain.groups) {
-        const hs = grp.parent.val;
-        const now = grp.val;
-        const hp = grp.hp;
-        const gk = hp * SPAN + (vChange.dim ? grp[vChange.dim] : 0);
-        let byNow = memoG.get(hs);
-        if (!byNow) { byNow = new Map(); memoG.set(hs, byNow); }
-        let byGk = byNow.get(now);
-        if (!byGk) { byGk = new Map(); byNow.set(now, byGk); }
-        let list = byGk.get(gk);
-        if (list === undefined) {
-          for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 1;
-          const out = new Set();
-          const byHpSet = vChange.dealtByHp ? vChange.dealtByHp.get(hp) : null;
-          for (let hi = 0; hi < hs.length; hi++) {
-            const h = hs[hi];
-            const g = gk * HP_BITS + h;
-            const fatal = entry.survived ? vChange.lethal?.get(g) : null;
-            const pairs = vChange.table.get(g) || [];
-            for (let j = 0; j < pairs.length; j++) {
-              if (fatal && !fatal[j]) continue;
-              const h2 = fatal ? 1 : pairs[j] % HP_BITS;
-              if (!byHpBool[h2]) continue;
-              const v = Math.floor(pairs[j] / HP_BITS) % SPAN;
-              if (ok.has(v * HP_BITS + h - h2) && (!vChange.dealtByHp || byHpSet?.has(h - h2))) out.add(h2);
-            }
-          }
-          for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 0;
-          list = out.size ? (out.size === now.length ? now : [...out]) : null;
-          byGk.set(gk, list);
-        }
-        if (list) nextGroups.push({ ...grp, val: list });
-      }
-      V.chain = new KeyChain(nextGroups);
+      narrowDealtGroups(V, entry, vChange, ok, true);
       return;
     }
     const next = new Map();
@@ -10312,42 +10337,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (entry.pre instanceof KeyChain && entry.pre.groups && V.chain instanceof KeyChain && V.chain.groups
       && !vChange.byKey
       && V.chain.groups.every(g => g.parent && g.parentChainId === entry.pre.id && (!vChange.dim || g[vChange.dim] >= 0))) {
-      const nextGroups = [];
-      const memoG = new Map();
-      for (const grp of V.chain.groups) {
-        const hs = grp.parent.val;
-        const now = grp.val;
-        const hp = grp.hp;
-        const gk = hp * SPAN + (vChange.dim ? grp[vChange.dim] : 0);
-        let byNow = memoG.get(hs);
-        if (!byNow) { byNow = new Map(); memoG.set(hs, byNow); }
-        let byGk = byNow.get(now);
-        if (!byGk) { byGk = new Map(); byNow.set(now, byGk); }
-        let list = byGk.get(gk);
-        if (list === undefined) {
-          for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 1;
-          const out = new Set();
-          const byHpSet = vChange.dealtByHp ? vChange.dealtByHp.get(hp) : null;
-          for (let hi = 0; hi < hs.length; hi++) {
-            const h = hs[hi];
-            const g = gk * HP_BITS + h;
-            const fatal = entry.survived ? vChange.lethal?.get(g) : null;
-            const pairs = vChange.table.get(g) || [];
-            for (let j = 0; j < pairs.length; j++) {
-              if (fatal && !fatal[j]) continue;
-              const h2 = fatal ? 1 : pairs[j] % HP_BITS;
-              if (!byHpBool[h2]) continue;
-              const v = Math.floor(pairs[j] / HP_BITS) % SPAN;
-              if (ok.has(v * HP_BITS + h - h2) && (!vChange.dealtByHp || byHpSet?.has(h - h2))) out.add(h2);
-            }
-          }
-          for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 0;
-          list = out.size ? (out.size === now.length ? now : [...out]) : null;
-          byGk.set(gk, list);
-        }
-        if (list) nextGroups.push({ ...grp, val: list });
-      }
-      V.chain = new KeyChain(nextGroups);
+      narrowDealtGroups(V, entry, vChange, ok, !VERIFY_ROWS && !VERIFY_TRACE);
       if (!record) return;
       const cut = cutOf(V, before);
       if (cut) events.push({ turn: by.turn ?? battle.turn, what: by.what, cuts: [cut] });

@@ -414,6 +414,10 @@ const PLANTED = [
 // and named with what it exposed.
 const SWEPT = [
   // Keep the slow outliers separate from December's independent sample.
+  'mimic:gen9championsvgc2026regmcbo3-2696385809', // mirrored trapping effects and repeated order shuffles
+  'mimic:gen9championsvgc2026regmcbo3-2709604032', // an action tie and a named refusal
+  'mimic:gen9championsvgc2026regmdbo3-2730996458', // a disguised lead and a drain from a transformed target
+  'mimic:smogtours-gen9championsvgc2026regmcbo3-976487', // a power callback reads two speeds over a large damage table
   'mimic:gen9championsvgc2026regmcbo3-2718604690', // successive hits and a poisoned target's end-of-turn heal
   'mimic:gen9championsvgc2026regmcbo3-2721660489', // an outgoing heal followed by the same name in disguise
   'mimic:gen9championsvgc2026regmcbo3-2725844217', // the category is chosen before redirection
