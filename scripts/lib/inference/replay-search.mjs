@@ -11,7 +11,11 @@ import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { checkedTeam, hpAt, hpGuess, legalSet, trainingFor } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
-import { STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
+import {
+  STAT_IDS, aliveOf, candidateNatures, closestSpread, defaultSpread, freshKnowledge, fullEvs,
+  intersectKnowledge, orderSpeeds, spreadAt, tighten, valuesOfKnowledge,
+} from './knowledge.mjs';
+import { evidencePass } from './evidence.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -198,6 +202,82 @@ function relatedHealth(diff, turns, slots) {
     }
   }
   return pairs;
+}
+
+// A one-point disagreement on a later display can need a different
+// maximum, defence AND nature together. Read the matched history and
+// first mismatch with all but one or two of the trial sets held fixed.
+// These assumptions are for proposing another whole team only. The
+// actual evidence pass starts afresh over all possible hidden sets.
+async function* fitSpreads(trial, targets, options, work, finished) {
+  const { sets, built } = trial;
+  const { formatid, observed, channel } = options;
+  const dex = Dex.forFormat(formatid);
+  const candidates = [...new Set(targets)].filter(slot => !slot.pinned).slice(0, 3);
+  const current = slot => sets[slot.s][slot.i];
+  const names = slot => options.sets[slot.s][slot.i].nature ? [current(slot).nature] :
+    [...new Set([current(slot).nature, ...slot.guesses.map(g => g.nature), ...candidateNatures(dex)])];
+  const forSlot = candidates.map(slot => ({
+    slot, id: `${slot.side}:${slot.i}`, names: names(slot), set: current(slot), cache: new Map(),
+  }));
+  const simCache = new Map(), pairCache = new Map();
+  const inspect = async (group, natures, cache) => {
+    const knowledge = new Map(sets.flatMap((team, s) => team.map((set, i) => {
+      const id = `p${s + 1}:${i}`;
+      const at = group.findIndex(x => x.id === id);
+      const kn = freshKnowledge(set, at < 0);
+      if (at >= 0) kn.nature = natures[at];
+      return [id, kn];
+    })));
+    const pass = await evidencePass({
+      inputLog: built.inputLog, observed, channel, knowledge, cache, simCache, record: false,
+    });
+    work.passes++;
+    for (const r of pass.recs) {
+      const kn = knowledge.get(r.id);
+      if (!kn.known) intersectKnowledge(kn, r.keys, r.flat, r.ties);
+    }
+    orderSpeeds(knowledge, pass.orders || []);
+    return group.map(({ slot, id, set }, i) => {
+      const kn = knowledge.get(id);
+      tighten(kn);
+      const prev = fullEvs(set.evs);
+      const evs = closestSpread(kn, prev);
+      if (!evs) return [];
+      const spreads = [evs];
+      if (!slot.max) {
+        const hp = aliveOf(valuesOfKnowledge(kn).values.hp);
+        const nearest = hp.filter(h => h !== evs.hp).sort((a, b) => Math.abs(a - prev.hp) - Math.abs(b - prev.hp));
+        for (const h of new Set([nearest[0], hp[0], hp.at(-1), hp[hp.length >> 1]])) {
+          if (h === undefined || h === evs.hp) continue;
+          const other = spreadAt(kn, 'hp', h, prev);
+          if (other) spreads.push(other);
+        }
+      }
+      return spreads.map(evs => ({ slot, patch: { evs, nature: natures[i] } }));
+    });
+  };
+  for (let n = 0; n < Math.max(0, ...forSlot.map(x => x.names.length)); n++) {
+    for (const x of forSlot) {
+      if (finished()) return;
+      if (n >= x.names.length) continue;
+      const [choices] = await inspect([x], [x.names[n]], x.cache);
+      for (const edit of choices) yield [edit];
+    }
+    if (forSlot.length > 1 && !finished()) {
+      const pair = forSlot.slice(0, 2);
+      for (const at of n ? [1, 0] : [0]) {
+        if (finished()) return;
+        if (n >= pair[at].names.length) continue;
+        const [a, b] = await inspect(pair, pair.map((x, i) => x.names[i === at ? n : 0]), pairCache);
+        if (!n) {
+          for (const left of a) for (const right of b) yield [left, right];
+        } else if (a.length && b.length) {
+          yield [a[0], b[0]];
+        }
+      }
+    }
+  }
 }
 
 /** Ask the simulator which stats this trial used just before the difference.
@@ -468,20 +548,22 @@ export async function searchReplay(options, propose = null) {
   const work = searchWork();
   let best;
   let capped = false;
-  const orders = options.maxTrials == null ? ['guided', 'stats', 'usage', 'local', 'trade', 'empty', 'repair'] : ['usage'];
+  const orders = options.maxTrials == null ? ['guided', 'stats', 'usage', 'local', 'trade', 'empty', 'repair', 'fit'] : ['usage'];
   let retrace = true;
   for (const order of orders) {
     if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
     if (order === 'usage' && !retrace) continue;
-    if (order === 'trade' && !Number.isFinite(score(best.built, options.channel)[2])) continue;
+    if (order === 'fit' && start.training.evs) continue;
+    if ((order === 'trade' || order === 'fit') && !Number.isFinite(score(best.built, options.channel)[2])) continue;
     const teams = order === 'empty' ? withoutAssumedItems(options.formatid, start.teams, start.slots) : start.teams;
     if (!teams) continue;
     if (best) {
       const starts = { usage: 'common sets', stats: 'stat changes', trade: 'different investment trades',
-        local: 'smaller edits', empty: 'empty hidden item slots', repair: 'paired changes to the longest matching replay' };
+        local: 'smaller edits', empty: 'empty hidden item slots', repair: 'paired changes to the longest matching replay',
+        fit: 'spreads that fit the earlier hits under the current equipment' };
       options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
     }
-    const trial = await searchOrder(options, { ...start, teams }, order, order === 'repair' ? best.resume : null,
+    const trial = await searchOrder(options, { ...start, teams }, order, ['repair', 'fit'].includes(order) ? best.resume : null,
       order === (options.known.some(Boolean) ? 'guided' : 'repair') ? propose : null);
     if (order === 'guided') retrace = trial.redirected || trial.capped;
     for (const key of Object.keys(work)) work[key] += trial.work[key];
@@ -577,6 +659,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
   };
   let best = resume || await test(teams);
   const redrawn = new Set();
+  const fitted = new Set();
   while (!best.built.report.complete && !done()) {
     const diff = best.built.report.diffs[0];
     const relevant = focus(diff, turns, slots);
@@ -747,6 +830,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses }, o
       return false;
     };
     experiments: {
+      if (order === 'fit' && Number.isFinite(best.score[2]) && !fitted.has(position)) {
+        fitted.add(position);
+        const targets = [relevant[0], ...relatedHealth(diff, turns, slots), ...relevant].filter(Boolean);
+        const stop = () => done() || work.passes >= 96 * budgetScale;
+        for await (const [edit, other] of fitSpreads(best, targets, options, work, stop)) {
+          if (await tryChange(edit.slot, edit.patch, best, other)) break experiments;
+        }
+      }
       // An item that disables a choice can appear to fix the order
       // by moving its replacement later. Try the holder's abilities
       // before accepting such an apparent gain.

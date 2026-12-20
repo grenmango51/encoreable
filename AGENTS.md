@@ -179,7 +179,9 @@ optional hidden items empty. A failed trial with identical packed teams and
 input pins can guide another edit. A retry from the longest match can change
 both participants in consecutive HP lines or repair a refused choice and an
 earlier hit together. Only a fresh simulation can supply a witness.
-In Champions a stalled HP search can ask the VGC inference rounds for
+In Champions a stalled HP search can vary the natures and investments of
+one or two participants against their earlier hits under trial equipment.
+It can also ask the VGC inference rounds for
 investments under guessed equipment and, in spectator views, guessed natures.
 Only the proposed spreads and dice go to the validator and replay. No
 conditional ranges are kept.
