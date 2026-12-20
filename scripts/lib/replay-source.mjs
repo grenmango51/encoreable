@@ -1552,8 +1552,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
 export function chosenMovesMissing(lines, side, real, read, dex, asRead = read) {
   const sp = dex.species.get(real.species);
   const names = new Set([real.name, real.species, sp.name, sp.baseSpecies].filter(Boolean));
-  const realMoves = new Set((real.moves || []).map(m => toID(m)));
-  const have = new Set([...(read.moves || []), ...(asRead.moves || [])].map(m => toID(m)));
+  // A concrete set can carry a typed variant while the public choice
+  // shows only its common battle ID. Accept either spelling of that
+  // choice, but never let one typed variant stand in for another when
+  // the protocol actually named the variant.
+  const choices = moves => new Set(moves.flatMap(m => [toID(m), dex.moves.get(m).id]));
+  const realMoves = choices(real.moves || []);
+  const have = choices([...(read.moves || []), ...(asRead.moves || [])]);
   const transformed = new Set();
   // The moves shown in each position since its last switch-in, with the name
   // each was shown under, kept until it leaves or a `|replace|` names who

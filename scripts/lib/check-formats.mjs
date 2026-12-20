@@ -19,7 +19,7 @@ import { clearCensus, takeCensus } from './inference/census.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
-import { alignedTeam, crossCheckLog, formatFromTier, loadSource, maxHpFromLog, setsFromLog, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, loadSource, maxHpFromLog, setsFromLog, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
 import { reconstruct, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
@@ -880,6 +880,15 @@ assert.deepEqual(crossCheckLog(publicAdv, 'p1', adv, advTeams[0]), []);
 assert.deepEqual(teamsForSides(publicAdv, [...advTeams].reverse()), advTeams);
 const advSeen = teamEvidence({ lines: publicAdv, formatid: adv }, advTeams, [false, false], 0);
 assert.deepEqual(advSeen[0][0].moves, ['Hidden Power']);
+{
+  const real = { species: 'Zapdos', moves: ['Hidden Power Ice'] };
+  const dex = TeamValidator.get(adv).dex;
+  const other = { moves: ['Hidden Power Grass'] };
+  assert.deepEqual(chosenMovesMissing(publicAdv, 'p1', real, other, dex), []);
+  assert.deepEqual(chosenMovesMissing(publicAdv, 'p1', real, { moves: [] }, dex), ['Hidden Power']);
+  const explicit = publicAdv.map(line => line.replace('|Hidden Power|', '|Hidden Power Ice|'));
+  assert.deepEqual(chosenMovesMissing(explicit, 'p1', real, other, dex), ['Hidden Power Ice']);
+}
 assert.equal(advSeen[1][1].species, null);
 assert.equal(advSeen[1][1].ability, null);
 const realNickname = publicAdv.map(line => line.replaceAll('p2a: Swampert', 'p2a: Unseen 2'));
