@@ -11,9 +11,9 @@ const { BattleStream, Dex } = require('pokemon-showdown');
 const { DexText } = require('pokemon-showdown/dist/sim/dex-text.js');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
-// The startup proof was reviewed on bbd68c4. Include the package entry
+// The startup proof was reviewed on 92cb817. Include the package entry
 // point, code, data, and the dependencies loaded by the simulator and its formats.
-const reviewedFingerprint = 'e059c65968131f0a40cb34f0750d72f94b5d4241c0cc2197010f1729338f5f9f';
+const reviewedFingerprint = '97d7917b2d624ed651d0b9a6b6d4f002cfda0a8d92459afc8cec7b3b88f28e1d';
 const sourceHashes = new Map();
 const simulatorRoot = dirname(require.resolve('pokemon-showdown/package.json'));
 const inSimulator = file => file.startsWith(simulatorRoot + sep);
