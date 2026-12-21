@@ -1088,6 +1088,20 @@ function readTraining(context) {
   });
   return {
     state,
+    spaceOf,
+    damageStarts(target) {
+      const d = healthChange(context, target);
+      if (!d || d.after.kind !== '-damage' || d.tags.from) return;
+      const space = spaceOf(target, 'hp');
+      const starts = [];
+      for (const [j, max] of space.values.entries()) {
+        if (space.allowed && !space.allowed[j]) continue;
+        const displays = displaysFor(target, max);
+        if (!displays.has(d.after.token)) continue;
+        for (const hp of displays.get(d.before.token) || []) starts.push([max, hp]);
+      }
+      return starts;
+    },
     damage: damageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
     recoil: recoilReader(context, spaceOf, displaysFor, chains),

@@ -1598,6 +1598,47 @@ console.log('PASS: National Dex damaging and status Z-Moves, ambiguous base move
 const adv = 'gen3ou';
 assert(replayFormat(adv));
 assert(!TeamValidator.get(adv).ruleTable.has('teampreview'));
+// The recipient's item could change preparation, the calculation or
+// the Damage event. Keep the union under every eligible assignment.
+// Another uncertain draw before the calculation sets the hit aside.
+for (const [formatid, species, move, seed, hp, item] of [
+  [adv, 'Alakazam', 'Psychic', 4, 0, 'Focus Band'],
+  [sv, 'Espeon', 'Psychic', 4, 252, 'Assault Vest'],
+  [sv, 'Gardevoir', 'Focus Blast', 6, 252, 'Assault Vest'],
+]) {
+  const teams = [
+    { species, ability: 'Synchronize', nature: 'Modest', evs: { spa: 120 }, moves: [move] },
+    { species: 'Snorlax', ability: 'Thick Fat', nature: 'Careful', item,
+      evs: { hp, spd: 252, atk: 4 }, moves: ['Body Slam'] },
+  ].map((set, i) => checkedTeam(formatid, [{ gender: 'M', ...set }], sides[i]));
+  const battle = new Battle({ formatid, seed: '1,2,3,' + seed,
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  if (battle.requestState === 'teampreview') battle.makeChoices('team 1', 'team 1');
+  battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [1])[1];
+  battle.destroy();
+  assert(observed.some(l => l.startsWith('|-damage|p2a: Snorlax|')));
+  const seen = setsFromLog(observed, 'p2', formatid, { standIn: true, channel: 1 }).sets;
+  const result = await inferSpreads({ formatid, observed, channel: 1, sets: [teams[0], seen],
+    known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  const real = teams[1][0], recipient = result.pokemon.find(p => p.id === 'p2:0');
+  assert(recipient.contains(fullEvs(real.evs), real.nature, real.ivs));
+  const choices = result.equipment.get(recipient.id);
+  assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
+  assert(choices.abilities.length > 1 && choices.abilities.some(v => toID(v) === toID(real.ability)));
+  if (move === 'Focus Blast') {
+    assert(!result.events.some(e => e.damage));
+  } else {
+    assert(result.events.some(e => e.damage));
+    assert(recipient.spreads < recipient.from);
+  }
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[1]).match);
+}
+console.log('PASS: an unknown item and ability keep the planted defence through move preparation and delivery.');
+
+
 // A legal alternative to a public completion is a second witness.
 // Neither side becomes an answer key for the retention grade.
 {

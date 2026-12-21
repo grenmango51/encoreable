@@ -506,9 +506,13 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   Rows with the same input to modifyDamage can reuse its answer when only
   calculateStat read the changed stats. `ENCOREABLE_VERIFY_ROWS` compares
   each reused table with a fresh one and checks the projection against
-  every stat pair. Hidden equipment that could change
-  move preparation or damage delivery leaves the hit out. Otherwise the
-  guarded calculation still has to agree under every relevant alternative.
+  every stat pair. When hidden equipment can change move preparation
+  or damage delivery, a known attacker can still constrain a hidden
+  defender. Replay preparation under each relevant assignment, try
+  every input to the stored stat, and ask Showdown's Damage event
+  at every possible starting HP. Keep the union including the raw
+  damage. A partial table proves nothing. Otherwise the guarded
+  calculation still has to agree under every relevant alternative.
   A changed form, another stat, an unknown HP dependency or an incomplete
   calculation also leaves the hit out.
   The CLI and Replay evidence also report bounds on the initial stats these
