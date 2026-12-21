@@ -1446,64 +1446,97 @@ function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
     maxProfiles: MAX_PROFILE_FLAT_PROFILES, maxFlatPairs: MAX_PROFILE_FLAT_PAIRS,
   };
   const sideOf = endpoint => {
-    const profiles = new Set();
+    const profileMap = new Map();
+    const profiles = [];
     const types = new Map();
     for (const group of endpoint.groups) {
-      profiles.add(group.rows);
+      let pi = profileMap.get(group.rows);
+      if (pi === undefined) { pi = profiles.length; profileMap.set(group.rows, pi); profiles.push(group.rows); }
+      group.rowsIdx = pi;
       let key = group.local.id;
       for (const i of endpoint.keyed) key = key * SPAN + keyFields[i][group.keys[0]];
       let type = types.get(key);
-      if (!type) types.set(key, type = { first: group, fits: new Map(), groups: [] });
+      if (!type) types.set(key, type = { first: group, fits: null, groups: [] });
       type.groups.push(group);
       group.type = type;
     }
-    return { endpoint, profiles: [...profiles], types: [...types.values()] };
+    return { endpoint, profiles, types: [...types.values()], flatMemo: new Map() };
   };
   const sides = [sideOf(a), sideOf(b)];
+  for (let s = 0; s < 2; s++) {
+    const pLen = sides[1 - s].profiles.length;
+    for (const type of sides[s].types) type.fits = new Array(pLen);
+  }
   // A class type's fit under one of the partner's profiles: null when that
   // profile leaves it nothing, undefined when the work ran out.
-  const fitOf = (side, type, rows) => {
-    let fit = type.fits.get(rows);
+  const fitOf = (side, type, rows, ri) => {
+    let fit = type.fits[ri];
     if (fit !== undefined) return fit;
-    fit = keyedAllow(side.endpoint, type.first, rows) ? feasibleFlat(side.endpoint, type.first.local, rows.flat, work) : null;
-    if (fit !== undefined) type.fits.set(rows, fit);
+    if (!keyedAllow(side.endpoint, type.first, rows)) {
+      type.fits[ri] = null;
+      return null;
+    }
+    const local = type.first.local;
+    let byFlat = side.flatMemo.get(local);
+    if (!byFlat) side.flatMemo.set(local, byFlat = new Map());
+    fit = byFlat.get(rows.flat);
+    if (fit === undefined) {
+      fit = feasibleFlat(side.endpoint, local, rows.flat, work);
+      if (fit !== undefined) byFlat.set(rows.flat, fit);
+    }
+    if (fit !== undefined) type.fits[ri] = fit;
     return fit;
   };
-  // offers[s]: partner profile -> own profile -> the Speeds side s's classes
-  // with that profile can take against that partner profile.
+  // offers[s]: own profile index -> Map(partner profile index -> [lo, hi]).
+  // Built directly indexed by the partner's profile index so the second pass
+  // reads only non-empty entries and avoids repeated Map lookups.
   const offers = sides.map((side, s) => {
     const partner = sides[1 - s];
-    const byPartner = new Map();
-    for (const rows of partner.profiles) {
-      const mine = new Map();
+    const pProfiles = partner.profiles;
+    const byOwn = Array.from({ length: side.profiles.length }, () => new Map());
+    for (let ri = 0; ri < pProfiles.length; ri++) {
+      const rows = pProfiles[ri];
       for (const type of side.types) {
         if ((work.steps -= 1 + type.groups.length) < 0) return null;
-        const fit = fitOf(side, type, rows);
+        const fit = fitOf(side, type, rows, ri);
         if (fit === undefined) return null;
         if (!fit) continue;
-        for (const group of type.groups) {
-          const words = mine.get(group.rows);
-          if (words) { words[0] |= fit.lo; words[1] |= fit.hi; } else mine.set(group.rows, [fit.lo, fit.hi]);
+        const tGroups = type.groups;
+        const flo = fit.lo, fhi = fit.hi;
+        for (let gi = 0; gi < tGroups.length; gi++) {
+          const ownMap = byOwn[tGroups[gi].rowsIdx];
+          const words = ownMap.get(ri);
+          if (words) { words[0] |= flo; words[1] |= fhi; } else ownMap.set(ri, [flo, fhi]);
         }
       }
-      byPartner.set(rows, mine);
     }
-    return byPartner;
+    return byOwn;
   });
   if (!offers[0] || !offers[1]) return null;
-  for (const [s, side] of sides.entries()) {
+  for (let s = 0; s < 2; s++) {
+    const side = sides[s];
     const partner = sides[1 - s];
-    const offered = offers[1 - s];
+    const offeredByPartnerOwn = offers[1 - s];
+    // Transpose offeredByPartnerOwn (partnerOwnIdx -> Map(myProfileIdx -> theirs))
+    // into offeredForMyProfile[myProfileIdx] -> array of [partnerOwnIdx, theirs].
+    const myPLen = side.profiles.length;
+    const offeredForMyProfile = Array.from({ length: myPLen }, () => []);
+    for (let pri = 0; pri < offeredByPartnerOwn.length; pri++) {
+      for (const [myPi, theirs] of offeredByPartnerOwn[pri]) {
+        offeredForMyProfile[myPi].push(pri, theirs);
+      }
+    }
     const speedReach = speeds && s === 1 ? new Map() : null;
+    const pLen = partner.profiles.length;
     for (const group of side.endpoint.groups) {
-      if ((work.steps -= partner.profiles.length) < 0) return null;
-      const offeredForGroup = offered.get(group.rows);
-      for (const rows of partner.profiles) {
-        const theirs = offeredForGroup.get(rows);
-        if (!theirs) continue;
-        const fit = fitOf(side, group.type, rows);
-        if (fit === undefined) return null;
+      if ((work.steps -= pLen) < 0) return null;
+      const list = offeredForMyProfile[group.rowsIdx];
+      const fits = group.type.fits;
+      for (let idx = 0; idx < list.length; idx += 2) {
+        const ri = list[idx];
+        const fit = fits[ri];
         if (!fit) continue;
+        const theirs = list[idx + 1];
         let lo = fit.lo, hi = fit.hi;
         if (speeds && s === 0) {
           lo = 0;
@@ -2890,13 +2923,7 @@ function maskAndInto(dst, src) {
   return any ? (changed ? 1 : 0) : -1;
 }
 function maskOrInto(dst, src) {
-  let changed = false;
-  for (let i = 0; i < dst.length; i++) {
-    const prev = dst[i];
-    const next = (prev | src[i]) >>> 0;
-    if (next !== prev) { dst[i] = next; changed = true; }
-  }
-  return changed;
+  for (let i = 0; i < dst.length; i++) dst[i] |= src[i];
 }
 function maskPopcount(a) {
   let n = 0;
