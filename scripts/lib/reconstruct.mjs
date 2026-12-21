@@ -2516,7 +2516,7 @@ function snapshotFor(common, subs, t) {
  * kept would be replaced at every switch, and each switch would play the
  * battle again from its start.
  */
-const SNAPS_PER_TURN = 4;
+const SNAPS_PER_TURN = 16;
 function keepSnapshot(snaps, k, snap) {
   const key = s => `${s.pins}|${s.variants.join(',')}`;
   const list = (snaps.get(k) || []).filter(s => key(s) !== key(snap));
@@ -4380,9 +4380,23 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       }));
     const subKey = sameSub ? `${expSub[2]}:${expSub[3]}` : null;
     const wasSub = subKey ? run.subHps?.[subKey] : undefined;
+    const findFailSnap = (s) => {
+      const list = common.snaps?.get(failing) || [];
+      for (const snap of list) {
+        let ok = true;
+        for (let k = 0; k < failing; k++) if ((common.variants[k] || 0) !== snap.variants[k]) { ok = false; break; }
+        if (ok && sameDice(snap, s)) return snap;
+      }
+      return null;
+    };
+    const altSnaps = new Map();
+    let baseFailSnap = findFailSnap(subs);
     const subBetter = [];
     for (const option of options) {
-      const afterRun = await runTo(common, { ...subs, ...tried, [option.i]: option.value }, failing);
+      const optSubs = { ...subs, [option.i]: option.value };
+      const afterRun = await runTo(common, { ...optSubs, ...tried }, failing);
+      const fSnap = findFailSnap(optSubs);
+      if (fSnap) altSnaps.set(`${option.i}=${option.value}`, fSnap);
       const after = scoreOf(afterRun, failing);
       if (after[0] > before[0] || (after[0] === before[0] && after[1] > before[1])) {
         moving.push(option);
@@ -4405,11 +4419,25 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       if (moving.length || probes >= budget) break;
       if (alt === keep) continue;
       common.variants[failing] = alt;
-      const was = scoreOf(await runTo(common, subs, failing), failing);
+      const baseAltRun = baseFailSnap
+        ? await playThrough({ ...common, subs, stopAt: failing, from: baseFailSnap })
+        : await runTo(common, subs, failing);
+      if (!baseFailSnap) baseFailSnap = findFailSnap(subs);
+      const was = scoreOf(baseAltRun, failing);
       for (const option of options) {
         if (probes >= budget) { common.limits.add('redrawProbes'); break; }
         probes++;
-        const after = scoreOf(await runTo(common, { ...subs, [option.i]: option.value }, failing), failing);
+        const optKey = `${option.i}=${option.value}`;
+        const optSubs = { ...subs, [option.i]: option.value };
+        const fSnap = altSnaps.get(optKey);
+        const optRun = fSnap
+          ? await playThrough({ ...common, subs: optSubs, stopAt: failing, from: fSnap })
+          : await runTo(common, optSubs, failing);
+        if (!fSnap) {
+          const captured = findFailSnap(optSubs);
+          if (captured) altSnaps.set(optKey, captured);
+        }
+        const after = scoreOf(optRun, failing);
         if (after[0] > was[0] || (after[0] === was[0] && after[1] > was[1])) moving.push(option);
       }
     }
@@ -4621,19 +4649,40 @@ async function reconstructOnce({
       if (!hasDownstreamPins && !pins.proof) break;
       const keep = variants[t] || 0;
       const tVariants = variantList(run.widths?.[t] || 1, common.radices[t] || 0);
+      const recSlotDigits = run.slotDigits?.[t]?.length ? run.slotDigits[t] : null;
+      const recUnseen = common.radices[t] || 0;
+      const recSpecOf = v => (recSlotDigits ? variantSpec(recSlotDigits, recUnseen, v) : null);
+      const seenRecover = [];
+      if (recSlotDigits) {
+        const m0 = computeReadMask(common, run, t, recSlotDigits);
+        if (m0 >= 0) seenRecover.push({ v: keep, spec: recSpecOf(keep), mask: m0 });
+      }
       let advanced = false;
       for (const v of tVariants) {
         if (advanced || Date.now() >= deadline) break;
         if (v === keep) continue;
+        const spec = recSpecOf(v);
+        const rHit = spec ? seenRecover.find(e => sameUnderMask(e.spec, spec, e.mask)) : null;
+        if (rHit && !VERIFY_TARGETS) {
+          count('recover variants skipped, unread target');
+          continue;
+        }
         variants[t] = v;
         const probe = await runTo(common, subs, t);
         advanced = probe.badTurn === null || probe.badTurn > t;
+        if (rHit && VERIFY_TARGETS && advanced) {
+          throw new Error(`VERIFY_TARGETS recover mismatch on turn ${t}: v=${v} advanced while matched v0=${rHit.v} did not`);
+        }
+        if (!advanced && spec) {
+          const m = computeReadMask(common, probe, t, recSlotDigits);
+          if (m >= 0) seenRecover.push({ v, spec, mask: m });
+        }
       }
       if (!advanced) {
         variants[t] = keep;
         break;
       }
-      run = await playThrough({ ...common, why: 'after a choice advanced', subs });
+      run = await playFrom(t, 'after a choice advanced');
     }
   }
   const broken = brokenProof(common, run, pins?.proof);
@@ -4922,6 +4971,8 @@ async function reconstructOnce({
         let heldSubs = base.subs;
         let heldSubTurn = base.subTurn;
         let pruned = false;
+        const m1 = spec ? computeReadMask(common, probe, t, slotDigits) : -1;
+        let m2 = -1;
         if (probe.badTurn === t && score[0] < base.score[0] && cleanDraws.size) {
           // A variant that changes an earlier action on turn `t` can shift the
           // ordinals after it or stop before them; drop turn-`t` pins from
@@ -4950,6 +5001,7 @@ async function reconstructOnce({
             }
             holdFrom(prunedSubs, prunedSubTurn);
             const retry = await runTo(common, subs, t);
+            if (spec && m1 >= 0) m2 = computeReadMask(common, retry, t, slotDigits);
             const retryScore = scoreOf(retry, t);
             if (outranks(retryScore, score)) {
               probe = retry;
@@ -4969,8 +5021,8 @@ async function reconstructOnce({
             throw new Error(`VERIFY_TARGETS rewalk score mismatch on turn ${t} v=${v} vs v0=${rHit.v}: ${score} vs ${rHit.score}`);
           }
         }
-        if (spec && !pruned && !(searchedVariants.has(v) && outranks(score, partial.at.slice(1)))) {
-          const m = computeReadMask(common, probe, t, slotDigits);
+        if (spec && !(searchedVariants.has(v) && outranks(score, partial.at.slice(1)))) {
+          const m = pruned ? (m1 >= 0 && m2 >= 0 ? (m1 | m2) : -1) : m1;
           if (m >= 0) seenRewalk.push({ v, spec, mask: m, score });
         }
         if (score[1] === -1) continue;
