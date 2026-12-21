@@ -1286,6 +1286,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     const { s, i } = slot;
     const next = current.slice();
     const team = next[s] = current[s].slice();
+    // A one-stat change must preserve the other IVs selected by
+    // Showdown for the last legal team, including a typed move.
+    if (patch.ivs && STAT_IDS.some(stat => patch.ivs[stat] == null)) {
+      const packed = pack(team, s);
+      const ivs = packed && Teams.unpack(packed)[i]?.ivs;
+      if (ivs) patch = { ...patch, ivs: { ...ivs, ...patch.ivs } };
+    }
     team[i] = withBoxes(team[i], patch);
     if (patch.item && clause) {
       for (const [j, other] of team.entries()) {
@@ -1949,12 +1956,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
       }
-      // If the first target's hit already matches, keep the attacker
-      // fixed and try the ends of the second target's stat first.
-      const prior = turns[diff.turn]?.[diff.index - 1];
+      // When the previous hit on another target matches, or the
+      // recipient just switched in, first keep the attacker and the
+      // recipient's item fixed. The item can matter on the next turn.
+      const turn = turns[diff.turn];
+      const prior = turn?.[diff.index - 1];
       if (resume && training.evs && want[1] === '-damage' && Number.isFinite(best.score[2]) &&
-          prior?.startsWith('|-damage|') && prior.split('|')[2] !== want[2] &&
-          !tagsOf(diff.expected).from && !tagsOf(prior).from) {
+          !tagsOf(diff.expected).from && (prior?.startsWith('|-damage|') &&
+            prior.split('|')[2] !== want[2] && !tagsOf(prior).from ||
+            turn?.slice(0, diff.index).some(l => l.startsWith(`|switch|${want[2]}|`)))) {
         reads ??= await inspectStats(best);
         for (const { slot, stat } of reads.hints) {
           if (stat === 'hp' || slot.side !== identSide(want[2]) || slot.name !== identName(want[2])) continue;
@@ -2224,7 +2234,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         for (const ability of slot.abilities) if (await tryChange(slot, { ability })) break experiments;
       }
       for (const slot of relevant) {
+        const first = retreats.length;
         for (const spread of slot.guesses) if (await tryChange(slot, spread)) break experiments;
+        // A common spread that fits a new hit can upset a previous
+        // hit by another attacker. Try that attacker's spreads with it.
+        if (order !== 'repair' || !training.evs || next !== best || want[1] !== '-damage' ||
+            tagsOf(diff.expected).from || slot.name !== identName(want[2]) || slot.side !== identSide(want[2])) continue;
+        for (const { trial } of retreats.slice(first)) {
+          const earlier = difference(trial);
+          if (!earlier.expected?.startsWith(`|-damage|${want[2]}|`) || tagsOf(earlier.expected).from) continue;
+          const partner = focus(earlier, turns, slots).find(x => x !== slot && !x.pinned && !relevant.includes(x));
+          if (!partner) continue;
+          for (const spread of partner.guesses.slice(0, 3)) {
+            if (await tryChange(partner, spread, trial)) break experiments;
+          }
+        }
       }
       if (usageFirst && await tryOrder(best)) break experiments;
       reads ??= await inspectStats(best);

@@ -920,8 +920,12 @@ function damageReader(context, spaceOf, displaysFor, chains) {
     let previous, previousAt, current, lineAt;
     for (const { line, at } of view) {
       if (at < expected && /^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.test(line)) {
-        previous = null;
-        continue;
+        // A shared HP change breaks the path for the proof. Only a
+        // private proposal may start from the simulator's resulting HP.
+        if (!context.suggest || !line.startsWith('|-sethp|')) {
+          previous = null;
+          continue;
+        }
       }
       const hp = hpLine(line);
       if (!hp || hp.side !== target.side || hp.name !== target.name) continue;
@@ -929,6 +933,8 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       else { current = hp; lineAt = at; break; }
     }
     if (current?.kind !== '-damage' || !previous?.token.includes('/') || !current.token.includes('/')) return;
+    const shared = previous.kind === '-sethp';
+    if (shared && context.suggest?.at !== lineAt) return;
     const maxHP = target.kn.known ? null : spaceOf(target, 'hp');
     const maxima = maxHP?.values || [target.pokemon.maxhp];
     if (maxHP && target.pokemon.maxhp !== target.pokemon.baseMaxhp) return;
@@ -941,8 +947,10 @@ function damageReader(context, spaceOf, displaysFor, chains) {
     const exits = new Map();
     for (const [i, max] of maxima.entries()) {
       if (maxHP?.allowed && !maxHP.allowed[i]) continue;
+      if (shared && max !== target.pokemon.maxhp) continue;
       const displays = displaysFor(target, max);
-      const starts = path ? path.starts(max, displays, previous.token) : displays.get(previous.token);
+      const starts = shared ? [target.pokemon.hp] :
+        path ? path.starts(max, displays, previous.token) : displays.get(previous.token);
       for (const first of starts || []) {
         for (const last of displays.get(current.token) || []) {
           const loss = first - last;

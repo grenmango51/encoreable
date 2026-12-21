@@ -214,6 +214,12 @@ When one HP line names the next recipient, the search can refit an
 earlier hit on the first holder, including across opposing sides.
 For a larger difference in HP, a private trial of the hit can suggest a
 maximum and another investment together, including a different HP IV.
+A private trial after a shared HP change may try a different defence
+at the same maximum, starting from the simulator's HP. A one-stat IV
+change keeps the other IVs the validator supplied for the team.
+On a hit after a switch, try changing the recipient's investment before
+its item. If the proposed spread disturbs a hit by a different attacker,
+the repair can change both spreads and replay both hits.
 For repeated recoveries, try the same spread with the earlier damage
 rolls that led to that HP. A trial can also reuse the size of an
 unlabelled HP change with the rolls that reached its starting HP.

@@ -2262,6 +2262,74 @@ const trialMove = { species: 'Machamp', ability: 'Guts', moves: ['Hidden Power F
 assert.equal(checkedTeam(adv, [{ ...trialMove, ivs: { hp: 0 } }], 'p1', { trial: true }), null);
 const normalized = Teams.unpack(Teams.pack(checkedTeam(adv, [trialMove], 'p1')));
 assert.equal(TeamValidator.get(adv).validateTeam(normalized), null);
+// The recipient's typed move fixes several IVs during validation.
+// Changing just one defence must leave those other IVs in place.
+{
+  const guessed = { species: 'Aerodactyl', gender: 'F', ability: 'Rock Head', item: 'Choice Band',
+    moves: ['Double-Edge', 'Hidden Power Flying'] };
+  const initial = checkedTeam(adv, [{ ...guessed, nature: 'Naive', evs: { hp: 4, atk: 252, spe: 252 } }], 'p1')[0];
+  const real = { ...initial, ivs: { ...initial.ivs, spd: 0 } };
+  const attacker = { species: 'Zapdos', ability: 'Pressure', item: 'Leftovers', nature: 'Jolly',
+    evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Hidden Power Grass'] };
+  const teams = [[real], [attacker]].map((team, i) => checkedTeam(adv, team, sides[i]));
+  const game = new Battle({ formatid: adv, seed: '1,2,3,2',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  game.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(game.log.join('\n'), [2])[2];
+  game.destroy();
+  assert(observed.includes('|-damage|p1a: Aerodactyl|58/100'));
+  const inf = await inferSpreads({ formatid: adv, observed, channel: 2, sets: [[guessed], teams[1]],
+    known: [false, true], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(inf.complete, JSON.stringify(inf.built.report.diffs));
+  assert(inf.pokemon.find(p => p.id === 'p1:0').contains(fullEvs(real.evs), real.nature, real.ivs));
+  const fresh = await playInput(inf.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[2]).match);
+}
+console.log('PASS: an IV change preserves the other IVs supplied by the validator.');
+// A private proposal may use the simulator's HP immediately after
+// a shared change. That HP stays out of the evidence.
+{
+  const play = def => {
+    const sets = [
+      [{ species: 'Weezing', ability: 'Levitate', nature: 'Serious', evs: { hp: 252, def }, moves: ['Pain Split'] }],
+      [{ species: 'Marowak', ability: 'Rock Head', item: 'Thick Club', nature: 'Serious',
+        evs: { atk: 132, spa: 132 }, moves: ['Rock Slide'] }],
+    ].map((team, i) => Teams.unpack(Teams.pack(checkedTeam(adv, team, sides[i]))));
+    const game = new Battle({ formatid: adv, seed: '1,2,3,4',
+      p1: { name: 'A', team: Teams.pack(sets[0]) }, p2: { name: 'B', team: Teams.pack(sets[1]) } });
+    game.makeChoices('move 1', 'move 1');
+    const built = { inputLog: game.inputLog.slice(), rawLog: game.log.slice() };
+    game.destroy();
+    const observed = extractChannelMessages(built.rawLog.join('\n'), [0])[0];
+    const hit = observed.find(line => line.startsWith('|-damage|p1a: Weezing|'));
+    return { sets, built, observed, hit };
+  };
+  const trial = play(252), real = play(48);
+  assert(trial.observed.some(l => l.startsWith('|-sethp|p1a: Weezing|')));
+  assert(trial.hit && real.hit && trial.hit !== real.hit);
+  const [edit] = await evProposals(trial, {}, { s: 0, i: 0, side: 'p1' },
+    { turn: 1, actual: trial.hit, expected: real.hit }, trial.observed, 0, trainingFor(adv));
+  const [recipient] = trial.sets[0];
+  assert.equal(edit.hp, recipient.evs.hp);
+  assert.equal(edit.stat, 'def');
+  const changed = { ...recipient, nature: edit.nature, evs: { ...recipient.evs, def: edit.v } };
+  const input = trial.built.inputLog.slice();
+  const team = Teams.pack(checkedTeam(adv, [changed], 'p1'));
+  input[input.findIndex(l => l.startsWith('>player p1 '))] = '>player p1 ' + JSON.stringify({ name: 'A', team });
+  input.splice(1, 0, atLine(Object.fromEntries(edit.rolls)));
+  const fresh = await playInput(input);
+  assert(!fresh.errors.length && verifiedReplay(real.observed, fresh.channels[0]).match);
+  const [planted] = real.sets[0];
+  const inf = await inferSpreads({ formatid: adv, observed: real.observed, channel: 0,
+    sets: [[{ ...planted, nature: '', evs: fullEvs({}) }], real.sets[1]], known: [false, true],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(inf.complete, JSON.stringify(inf.built.report.diffs));
+  assert(!inf.events.some(e => e.damage));
+  const kept = inf.pokemon.find(p => p.id === 'p1:0');
+  for (const set of [planted, changed]) assert(kept.contains(set.evs, set.nature, set.ivs));
+}
+console.log('PASS: the hit after a shared HP change guides a fresh trial.');
+
 const advTeams = [
   [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'] }],
   [{ species: 'Swampert', ability: 'Torrent', moves: ['Earthquake'], gender: 'M' },
