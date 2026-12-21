@@ -518,6 +518,17 @@ function* earlierHitPins({ dice, pins, rawLog }, turn, who) {
   }
 }
 
+// A second loss after a direct hit may depend on the first one.
+// Let the simulator link them under the current trial's equipment.
+function precedingHit(diff, turns, slots) {
+  const prior = turns[diff.turn]?.[diff.index - 1];
+  if (!prior?.startsWith('|-damage|') || tagsOf(prior).from ||
+      !diff.expected?.startsWith('|-damage|') || !tagsOf(diff.expected).from) return;
+  const target = prior.split('|')[2];
+  if (target === diff.expected.split('|')[2]) return;
+  return slots.find(x => !x.pinned && !x.max && x.side === identSide(target) && x.name === identName(target));
+}
+
 // Some delayed effects name the earlier teammate without an
 // active slot. Use the label as a hint only, including after a switch.
 function namedPartners(diff, slots) {
@@ -1030,7 +1041,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       const { built, score } = best.resume;
       const nearEnd = score[0] >= 6 && score[0] >= start.turns.length - 4;
       if (!nearEnd && !(Number.isFinite(score[2]) && namedPartners(built.report.diffs[0], start.slots).length)) {
-        if (score[0] < 3 || !Number.isFinite(score[2]) || score[2] >= -2) continue;
+        if (!Number.isFinite(score[2]) || score[2] >= -2 ||
+            score[0] < 3 && !precedingHit(built.report.diffs[0], start.turns, start.slots)) continue;
         fitHealth = true;
       }
     }
@@ -1887,6 +1899,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           const [first, second] = pairedEdges(reads.hints, best, options.sets, validator.dex, training);
           if (first) for (const edit of first) for (const partner of second) {
             if (await tryChange(edit.slot, edit.patch, best, partner) || next !== best) break experiments;
+          }
+        }
+        const partner = training.evs && precedingHit(diff, turns, slots);
+        if (partner) {
+          const given = options.sets[partner.s][partner.i];
+          for await (const { patch } of healthEdits(best, given, partner, diff, channel, training)) {
+            if (await tryChange(partner, patch)) break experiments;
           }
         }
         const slot = relevant.find(x => !x.pinned && !x.max && x.side === identSide(want[2]) && x.name === identName(want[2]));

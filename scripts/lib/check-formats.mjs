@@ -1856,6 +1856,42 @@ for (const [formatid, species, ability] of [
   assert.deepEqual(fullEvs(Teams.unpack(fresh.players[0].team)[0].evs), fullEvs(sets[0][0].evs));
 }
 console.log('PASS: an off-field teammate can account for a recovery with the recipient’s EVs pinned.');
+
+// Damage on one Pokémon can constrain the other's maximum through
+// recoil. Check both versions of the simulator callback. The Gen 9
+// witness needs an earlier hit refitted, even with no incoming damage.
+for (const [formatid, channel] of [[sv, 0], [adv, 2]]) {
+  const teams = [
+    { species: formatid === adv ? 'Snorlax' : 'Staraptor', ability: formatid === adv ? 'Thick Fat' : 'Intimidate',
+      nature: 'Adamant', evs: { atk: 252 }, ivs: { hp: formatid === adv ? 31 : 0 },
+      moves: [formatid === adv ? 'Double-Edge' : 'Brave Bird'] },
+    { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold',
+      evs: { hp: formatid === adv ? 0 : 252, def: 252 }, moves: ['Defense Curl'] },
+  ].map((set, i) => checkedTeam(formatid, [set], sides[i]));
+  const battle = new Battle({ formatid, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  if (formatid === sv) battle.makeChoices('team 1', 'team 1');
+  battle.makeChoices('move 1', 'move 1');
+  assert.equal(battle.turn, 2);
+  const observed = extractChannelMessages(battle.log.join('\n'), [channel])[channel];
+  battle.destroy();
+  const known = sides.map((_, s) => s + 1 === channel);
+  const sets = sides.map((side, s) => known[s] ? teams[s] :
+    setsFromLog(observed, side, formatid, { standIn: true, channel }).sets);
+  const result = await inferSpreads({ formatid, observed, channel, sets, known,
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[channel]).match);
+  for (const [s, [set]] of teams.entries()) {
+    if (known[s]) continue;
+    const p = result.pokemon.find(p => p.id === sides[s] + ':0');
+    assert(p.contains(set.evs, set.nature, set.ivs));
+    assert(p.spreads < p.from);
+    assert(result.events.some(e => e.residual === '-damage' && e.cuts.some(c => c.id === p.id && c.after < c.before)));
+  }
+}
+console.log('PASS: a public hit and its recoil narrow both maxima and keep the planted sets.');
 // An earlier roll can give the same displayed hit but a different
 // recovery many turns later. Hold the teams fixed to isolate the dice.
 for (const [seed, species, ability, move, turn] of [

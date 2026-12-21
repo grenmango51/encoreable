@@ -553,13 +553,13 @@ function healthPath(chains, rec, maximum, previous, at, input) {
 
 // Work from two printed displays of the same Pokémon. Stop at
 // changes that can replace the holder or its maximum.
-function healthChange({ battle, view, hpLine }, rec) {
-  const i = view.findIndex(e => e.at >= battle.log.length);
+function healthChange({ battle, view, hpLine }, rec, start = battle.log.length, faint = false) {
+  const i = view.findIndex(e => e.at >= start);
   if (i < 1) return;
   const { line, at } = view[i];
   const after = hpLine(line);
   if (!after || !['-heal', '-damage'].includes(after.kind) || after.side !== rec.side || after.name !== rec.name ||
-      !after.token.includes('/')) return;
+      !after.token.includes('/') && !(faint && after.token === '0')) return;
   for (let j = i - 1; j >= 0; j--) {
     const e = view[j];
     if (/^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.test(e.line)) return;
@@ -568,6 +568,96 @@ function healthChange({ battle, view, hpLine }, rec) {
     if (before.token.includes('/')) return { line, at, before, previous: e.at, after, tags: tagsOf(line) };
     return;
   }
+}
+
+// The action used one public damage line as the total for a
+// second HP change. Try each compatible total in that same call.
+// Neither participant's rebuilt maximum is a constraint on the other.
+function recoilReader(context, spaceOf, displaysFor, chains) {
+  const { battle, events, tainted } = context;
+  let remaining = 12_000;
+  return (user, hit, total, ask) => {
+    const { rec: target, start, end } = hit;
+    const p = user.pokemon;
+    const { suggest } = context;
+    if (tainted() || !remaining || user === target || user.kn.known && target.kn.known) return;
+    if ([user, target].some(({ pokemon: q, startSpecies }) =>
+      q.transformed || q.species !== startSpecies || q.baseMaxhp !== q.maxhp)) return;
+    const after = healthChange(context, user, battle.log.length, true);
+    if (!after || after.after.kind !== '-damage' || after.tags.from !== 'Recoil') return;
+    if (suggest && (suggest.at !== after.at || target.kn.known)) return;
+    const taken = healthChange(context, target, start, true);
+    if (!taken || taken.at >= end || taken.after.kind !== '-damage' || taken.tags.from) return;
+    const space = rec => rec.kn.known ? { values: [rec.pokemon.maxhp] } : spaceOf(rec, 'hp');
+    const foe = space(target);
+    const own = space(user);
+    const possible = new Map();
+    const earlier = chains.get(target);
+    const prior = earlier?.at === taken.at ? earlier : null;
+    for (const [j, max] of foe.values.entries()) {
+      if (foe.allowed && !foe.allowed[j]) continue;
+      const displays = displaysFor(target, max);
+      const exits = taken.after.token === '0' ? [0] : displays.get(taken.after.token);
+      for (const first of displays.get(taken.before.token) || []) {
+        for (const last of exits || []) {
+          const dealt = first - last;
+          const mask = prior ? prior.next.get(max)?.get(last) : -1n;
+          if (!mask || dealt <= 0) continue;
+          if (!possible.has(dealt)) possible.set(dealt, new Map());
+          const choices = possible.get(dealt);
+          choices.set(j, (choices.get(j) || 0n) | mask);
+        }
+      }
+    }
+    const totals = [...possible.keys()];
+    const original = foe.values.indexOf(target.pokemon.maxhp);
+    if (!possible.get(total)?.has(original)) return;
+    const path = user.kn.known ? null : healthPath(chains, user, own, after.previous, after.at);
+    const support = new Map();
+    const inputs = [];
+    for (const [i, max] of own.values.entries()) {
+      if (own.allowed && !own.allowed[i]) continue;
+      const displays = displaysFor(user, max);
+      const exits = after.after.token === '0' ? [0] : displays.get(after.after.token);
+      if (!exits) continue;
+      const starts = path ? path.starts(max, displays, after.before.token) : displays.get(after.before.token);
+      for (const hp of starts || []) {
+        inputs.push({ i, max, hp, exits });
+        if (inputs.length * totals.length > remaining) return;
+      }
+    }
+    let control;
+    for (const { i, max, hp, exits } of inputs) {
+      remaining -= totals.length;
+      const answers = ask(max, hp, totals);
+      if (!answers) return;
+      for (const [k, last] of answers.entries()) {
+        const dealt = totals[k];
+        if (!exits.includes(last)) continue;
+        if (hp === p.hp && max === p.maxhp && dealt === total) control = last;
+        for (const [j, mask] of possible.get(dealt)) {
+          const value = foe.values[j];
+          support.set(value, (support.get(value) || 0n) | mask);
+        }
+        path?.keep(i, hp, last);
+      }
+    }
+    if (suggest) return suggest.take({ axis: prior?.axis, maximum: foe, support });
+    if (control === undefined || !support.has(target.pokemon.maxhp)) return;
+    return () => {
+      if (tainted() || p.hp !== control || battle.log[after.at] !== after.line || battle.log[taken.at] !== taken.line) return;
+      const before = new Map([user, target].filter(rec => !rec.kn.known).map(rec => [rec, evSummary(rec.kn)]));
+      if (path && !path.apply()) return;
+      if (!target.kn.known && support.size < foe.values.length) {
+        project(target, 'hp', foe, foe.values.map(max => support.has(max)));
+      }
+      const cuts = Array.from(before, ([rec, prior]) => cut(rec, prior));
+      if (cuts.some(c => c.initialStats || c.narrowed.length)) events.push({
+        turn: battle.turn, what: `${user.name}'s recoil after hitting ${target.name}`,
+        shown: `${after.before.token} → ${after.after.token}`, residual: '-damage', cuts,
+      });
+    };
+  };
 }
 
 // A visible change from a held item, ability, status, weather or
@@ -972,6 +1062,7 @@ function readTraining(context) {
     state,
     damage: damageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
+    recoil: recoilReader(context, spaceOf, displaysFor, chains),
     delayed: delayedReader(context, spaceOf, displaysFor, chains),
     finish() {
       state.ended = true;
@@ -1145,7 +1236,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
 function guessedMaxima({ battle, hpLine, recs }, id, view, log) {
   const rec = recs.find(p => p.id === id);
   const end = view.at(-1), after = hpLine(end.line);
-  if (!rec || !after?.token.includes('/')) return;
+  if (!rec || !after?.token.includes('/') || after.side !== rec.side || rec.name !== after.name) return;
   const before = view.slice(0, -1).reverse().find(e => {
     const h = hpLine(e.line);
     return h?.side === rec.side && h.name === rec.name && h.token.includes('/');

@@ -10830,6 +10830,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return real;
   };
 
+  const hitForRecoil = training && new WeakMap();
   const origSpread = battle.spreadDamage;
   battle.spreadDamage = function (damage, targetArray, source, effect, instafaint) {
     if (training && !state.dry && targetArray?.length === 1) {
@@ -10841,6 +10842,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const before = target.hp;
         const start = battle.log.length;
         const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
+        if (effect.recoil && !hit.blockedBySub && result[0] > 0 && result[0] === before - target.hp) {
+          hitForRecoil.set(effect, hitForRecoil.has(effect) ? null : {
+            source, rec: byPokemon.get(target), amount: result[0], start, end: battle.log.length,
+          });
+        }
         if (apply && result[0] === hit.real && before - target.hp === hit.real && target.hp > 0) {
           apply(start, battle.log.length);
         }
@@ -10859,6 +10865,102 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return origSpread.call(this, damage, targetArray, source, effect, instafaint);
   };
   if (training) {
+    // Compare one public HP change against all hidden assignments.
+    // The caller supplies the simulator callback and the inputs that
+    // are allowed to vary. A single coin flip is harmless only when
+    // both branches yield the same answer for every assignment.
+    const readChange = (p, run, read, protect = null) => {
+      const undo = [];
+      const start = battle.log.length;
+      const single = () => channelView(battle.log.slice(start), channel).length === 1;
+      let dependent = false, chance, flipped;
+      const uncertain = () => { dependent = true; };
+      const ask = (max, hp, totals) => {
+        if (!undo.length) {
+          watchTraining(undo, uncertain, uncertain, p);
+          undo.push(override(battle, 'randomChance', () => {
+            if (flipped) uncertain();
+            flipped = true;
+            return chance;
+          }));
+          protect?.(undo, uncertain);
+        }
+        let drew = false;
+        const probe = (face, total) => {
+          chance = face;
+          flipped = false;
+          p.baseMaxhp = p.maxhp = max;
+          p.hp = hp;
+          calculating++;
+          try { run(total); } finally { calculating--; }
+          drew ||= flipped;
+          if (dependent || p.maxhp !== max || p.baseMaxhp !== max || !single()) return null;
+          return p.hp;
+        };
+        // One hidden-assignment check for all totals with the same
+        // starting HP. Keep every line for the comparison, then hand
+        // the simulator back its original state before the next total.
+        const trial = face => {
+          if (!totals) return guarded(() => probe(face));
+          const one = n => {
+            const value = probe(face, n);
+            return value == null ? null : { value, lines: battle.log.slice(start) };
+          };
+          const row = guarded(() => {
+            const restore = totals.length > 1 && snapshot(battle);
+            const answers = [];
+            for (const n of totals) {
+              if (answers.length) restore();
+              const result = one(n);
+              if (!result) return null;
+              answers.push(result);
+            }
+            return answers;
+          });
+          if (VERIFY_ROWS && row && totals.length > 1) {
+            for (const [j, n] of totals.entries()) {
+              const ref = guarded(() => one(n));
+              if (!sameAnswer(row[j], ref)) throw new Error('VERIFY_ROWS changed a recoil answer');
+            }
+          }
+          return row;
+        };
+        const answer = trial(false);
+        if (answer == null || drew && !sameAnswer(trial(true), answer) || dependent) return null;
+        return totals ? answer.map(r => r.value) : answer;
+      };
+      const previous = rowRun;
+      let apply;
+      try {
+        rowRun = { restore: null };
+        apply = independent(() => read(ask), null);
+      } finally {
+        rowRun = previous;
+        for (const restore of undo.reverse()) restore();
+      }
+      return apply && (() => { if (single()) apply(); });
+    };
+
+    // The damage total is public only through the victim's displays.
+    // Require one matching call, one target and the ordinary move.
+    const recoil = actions.applyRecoilDamage;
+    actions.applyRecoilDamage = function (total, move, pokemon) {
+      const run = () => recoil.call(this, total, move, pokemon);
+      if (state.dry || state.ended || !move.recoil || move.multihit || move.spreadHit ||
+          move.isZ || move.isMax || battle.activeMove !== move) return run();
+      const hit = hitForRecoil.get(move);
+      const rec = byPokemon.get(pokemon);
+      const base = battle.dex.moves.get(move.id);
+      if (!rec || !hit?.rec || hit.source !== pokemon || hit.amount !== total || !base.exists ||
+          !battle.log[battle.lastMoveLine]?.startsWith(`|move|${pokemon}|${base.name}|`) ||
+          !sameAnswer(base.recoil, move.recoil)) return run();
+      const apply = readChange(pokemon, dealt => recoil.call(this, dealt, move, pokemon),
+        ask => training.recoil(rec, hit, total, ask));
+      const result = run();
+      apply?.();
+      return result;
+    };
+
     // A slot's Start and End callbacks can have different recipients.
     // Probe only a publicly identified move and newly written numeric
     // state, and require the actual state back at both ends.
@@ -10991,64 +11093,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (p.status !== effect.id || handler.state !== p.statusState || p.statusState.target !== p ||
               Reflect.ownKeys(p.statusState).some(k => !['id', 'target', 'effectOrder', 'source'].includes(k))) return run();
         } else if (liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
-        const undo = [];
-        let dependent = false;
-        const uncertain = () => { dependent = true; };
-        const start = battle.log.length;
-        const single = () => channelView(battle.log.slice(start), channel).length === 1;
-        // A hidden callback may flip a coin even when both branches
-        // leave identical HP. Every dry assignment gets its own flip.
-        // Other randomness is still caught by watchTraining.
-        let chance, flipped;
-        const ask = (max, hp) => {
-          if (!undo.length) {
-            watchTraining(undo, uncertain, uncertain, p);
-            undo.push(override(battle, 'randomChance', () => {
-              if (flipped) uncertain();
-              flipped = true;
-              return chance;
-            }));
-            if (afterMove) {
-              // The public move does not supply the exact damage it
-              // inflicted. A handler that reads that hit cannot project
-              // the holder's maximum from the two displays alone.
-              for (const key of ['totalDamage', 'hitTargets']) {
-                const restore = args[2] && watchProp(args[2], key, () => { if (calculating) uncertain(); });
-                if (restore) undo.push(restore);
-              }
-            }
-            if (status || weather || condition) {
-              // A visible announcement identifies the effect. Its source,
-              // duration and counters can still be unknown.
-              for (const key of Reflect.ownKeys(handler.state)) {
-                if (key === 'id' || key === 'target') continue;
-                const restore = watchProp(handler.state, key, () => { if (calculating) uncertain(); });
-                if (restore) undo.push(restore);
-              }
+        const apply = readChange(p, run, ask => training.residual(rec, effect, ask, afterMove), (undo, uncertain) => {
+          if (afterMove) {
+            // The public move does not supply the exact damage it
+            // inflicted. A handler that reads that hit cannot project
+            // the holder's maximum from the two displays alone.
+            for (const key of ['totalDamage', 'hitTargets']) {
+              const restore = args[2] && watchProp(args[2], key, () => { if (calculating) uncertain(); });
+              if (restore) undo.push(restore);
             }
           }
-          let drew = false;
-          const trial = face => guarded(() => {
-            chance = face;
-            flipped = false;
-            p.baseMaxhp = p.maxhp = max;
-            p.hp = hp;
-            calculating++;
-            try { run(); } finally { calculating--; }
-            drew ||= flipped;
-            if (dependent || p.maxhp !== max || p.baseMaxhp !== max || !single()) return null;
-            return p.hp;
-          });
-          const answer = trial(false);
-          if (answer == null || (drew && trial(true) !== answer) || dependent) return null;
-          return answer;
-        };
-        let apply;
-        try {
-          apply = independent(() => training.residual(rec, effect, ask, afterMove), null);
-        } finally { for (const restore of undo.reverse()) restore(); }
+          if (status || weather || condition) {
+            // A visible announcement identifies the effect. Its source,
+            // duration and counters can still be unknown.
+            for (const key of Reflect.ownKeys(handler.state)) {
+              if (key === 'id' || key === 'target') continue;
+              const restore = watchProp(handler.state, key, () => { if (calculating) uncertain(); });
+              if (restore) undo.push(restore);
+            }
+          }
+        });
         const out = run();
-        if (apply && single()) apply();
+        apply?.();
         return out;
       };
       return handler;

@@ -509,7 +509,12 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   conditions on entry or between turns and a held item after a move,
   replay the callback at every HP the previous display and the surviving
   maxima permit. Skip post-move effects that read a
-  previous damage total or hidden hit targets. Consecutive displays carry
+  previous damage total or hidden hit targets. For recoil after one
+  direct hit, try every damage total compatible with the earlier
+  displays in Showdown's recoil callback. Keep both maxima open when
+  an alternative changes the answer or the table cannot finish.
+  The search can also fit the earlier target's HP and defence under
+  the trial equipment to match the user's loss. Consecutive displays carry
   forward the surviving HP values at each maximum. A condition, status
   or weather effect must match the public cause and HP line. Skip callbacks that
   depend on hidden counters, duration, source or order. If a callback
