@@ -323,9 +323,9 @@ class KeyChain {
  * `[k, v]` iterator tuple allocations while keeping the Map API for callers.
  */
 class FlatKeyMap {
-  constructor() {
+  constructor(cap = 256) {
     this.vals = new Array(KEYS);
-    this.ks = new Int32Array(KEYS);
+    this.ks = new Int32Array(Math.min(KEYS, Math.max(64, cap)));
     this.len = 0;
     this._size = 0;
     this._ver = 0;
@@ -335,6 +335,11 @@ class FlatKeyMap {
   get(k) { return this.vals[k]; }
   set(k, v) {
     if (this.vals[k] === undefined) {
+      if (this.len === this.ks.length) {
+        const grown = new Int32Array(Math.min(KEYS, this.ks.length * 2));
+        grown.set(this.ks);
+        this.ks = grown;
+      }
       this.ks[this.len++] = k;
       this._size++;
     }
@@ -2451,7 +2456,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       }
       next = new KeyChain(nextGroups);
     } else {
-      next = new FlatKeyMap();
+      next = new FlatKeyMap(rec.chain.size);
       const useFlatTie = !!byKey;
       let tieN = 0;
       const dimArr = change.dim ? KEY_DIM[change.dim] : null;
@@ -3073,7 +3078,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         rec.chain = new KeyChain(curGroups);
         continue;
       }
-      let cur = new FlatKeyMap();
+      let cur = new FlatKeyMap(rec.chain.size);
       const firstPre = rec.history[0].pre;
       if (firstPre instanceof KeyChain && firstPre.groups) {
         for (const g of firstPre.groups) {
@@ -3097,7 +3102,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         const { change, token, survived } = entry;
         const afterMap = i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
         if (!proven) {
-          const next = new FlatKeyMap();
+          const next = new FlatKeyMap(cur.size);
           if (afterMap instanceof KeyChain && afterMap.groups) {
             for (const g of afterMap.groups) {
               const ks = g.keys;
@@ -3125,7 +3130,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         const done = new Map();
         const allowAt = new Map();
         const interMemo = new Map();
-        const next = new FlatKeyMap();
+        const next = new FlatKeyMap(cur.size);
         const afterVals = afterMap instanceof FlatKeyMap ? afterMap.vals
           : afterMap instanceof KeyChain ? afterMap._ensureMap() : null;
         let viaLo = 0xffffffff >>> 0;
@@ -3783,6 +3788,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           const allowDimSet = change.allowDims ? change.allowDims.values : null;
           let lastHs = null;
           let lastLater = null;
+          let lastGroup = null;
           let lastGKey = -1;
           let lastHad = undefined;
           const stepBackKey = (k, hs) => {
@@ -3801,21 +3807,26 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             const gKey = held ? tieMask(held, k) * (SPAN * SPAN) + gk : gk;
             let group = null;
             if (shared) {
-              if (hs === lastHs && later === lastLater && gKey === lastGKey) {
-                if (lastHad) {
-                  prevVals[k] = lastHad.keep;
-                  prevKs[prevLen++] = k;
-                  if (wantByKey) { tieFlatKs[flatTieN] = k; tieFlatVals[flatTieN] = lastHad.vs; flatTieN++; }
+              if (hs === lastHs && later === lastLater) {
+                if (gKey === lastGKey) {
+                  if (lastHad) {
+                    prevVals[k] = lastHad.keep;
+                    prevKs[prevLen++] = k;
+                    if (wantByKey) { tieFlatKs[flatTieN] = k; tieFlatVals[flatTieN] = lastHad.vs; flatTieN++; }
+                  }
+                  return;
                 }
-                return;
+                group = lastGroup;
+              } else {
+                let byLater = shared.get(hs);
+                if (!byLater) { byLater = new Map(); shared.set(hs, byLater); }
+                group = byLater.get(later);
+                if (!group) { group = new Map(); byLater.set(later, group); }
+                lastHs = hs; lastLater = later; lastGroup = group; lastGKey = -1;
               }
-              let byLater = shared.get(hs);
-              if (!byLater) { byLater = new Map(); shared.set(hs, byLater); }
-              group = byLater.get(later);
-              if (!group) { group = new Map(); byLater.set(later, group); }
               const had = group.get(gKey);
               if (had !== undefined) {
-                lastHs = hs; lastLater = later; lastGKey = gKey; lastHad = had;
+                lastGKey = gKey; lastHad = had;
                 if (had) {
                   prevVals[k] = had.keep;
                   prevKs[prevLen++] = k;
@@ -3981,7 +3992,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             const entry = keep.size ? { keep, vs } : null;
             if (group) {
               group.set(gKey, entry);
-              lastHs = hs; lastLater = later; lastGKey = gKey; lastHad = entry;
+              lastGKey = gKey; lastHad = entry;
             }
             if (entry) {
               prevVals[k] = keep;
@@ -6784,10 +6795,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hiddenSafe++;
     let shape;
     try {
-    const probeHitSig = buildHitSig(source, target, hit);
-    const probeMem = probeHitSig
-      ? (fn) => rawSimMemo(`hprobe|${internHitSig(probeHitSig, rawSimCache)}|${hit.onReal ? 1 : 0}`, fn)
-      : (fn) => memo(`hprobe|${ord}|${hit.onReal ? 1 : 0}`, fn);
+    const hprobeLocalKey = `hprobe|${ord}|${hit.onReal ? 1 : 0}`;
+    const probeMem = (fn) => memo(hprobeLocalKey, () => {
+      const probeHitSig = buildHitSig(source, target, hit);
+      if (probeHitSig) return rawSimMemo(`hprobe|${internHitSig(probeHitSig, rawSimCache)}|${hit.onReal ? 1 : 0}`, fn);
+      return fn();
+    });
     const probedShape = probeMem(() => {
       // Which stats and HP stages the calculation reads, observed rather than
       // assumed: Body Press, Foul Play and Psyshock read something else, and
@@ -14466,7 +14479,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         rec.chain = new KeyChain(curGroups);
         continue;
       }
-      let cur = new FlatKeyMap();
+      let cur = new FlatKeyMap(rec.chain.size);
       const firstPre = rec.history[0].pre;
       if (firstPre instanceof KeyChain && firstPre.groups) {
         for (const g of firstPre.groups) {
@@ -14490,7 +14503,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const { change, token, survived } = entry;
         const afterMap = i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
         if (!proven) {
-          const next = new FlatKeyMap();
+          const next = new FlatKeyMap(cur.size);
           if (afterMap instanceof KeyChain && afterMap.groups) {
             for (const g of afterMap.groups) {
               const ks = g.keys;
@@ -14532,7 +14545,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const done = new Map();
         const allowAt = new Map();
         const interMemo = new Map();
-        const next = new FlatKeyMap();
+        const next = new FlatKeyMap(cur.size);
         const afterVals = afterMap instanceof FlatKeyMap ? afterMap.vals
           : afterMap instanceof KeyChain ? afterMap._ensureMap() : null;
         let viaLo = 0xffffffff >>> 0;
@@ -15372,6 +15385,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         let seenHiAll = 0;
         let lastHs = null;
         let lastLater = null;
+        let lastGroup = null;
         let lastGKey = null;
         let lastHad = undefined;
         const stepBackKey = (k, hs) => {
@@ -15392,22 +15406,27 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             : (held ? tieMask(held, k) * (SPAN * SPAN) + gk : gk);
           let group = null;
           if (shared) {
-            if (hs === lastHs && later === lastLater && gKey === lastGKey) {
-              if (lastHad) {
-                prevVals[k] = lastHad.keep;
-                prevKs[prevLen++] = k;
-                if (wantByKey) { tieFlatKs[flatTieN] = k; tieFlatVals[flatTieN] = lastHad.vs; flatTieN++; }
-                if (wantExtraByKey) { tieFlatExtraKs[flatExtraTieN] = k; tieFlatExtraVals[flatExtraTieN] = lastHad.extraVs; flatExtraTieN++; }
+            if (hs === lastHs && later === lastLater) {
+              if (gKey === lastGKey) {
+                if (lastHad) {
+                  prevVals[k] = lastHad.keep;
+                  prevKs[prevLen++] = k;
+                  if (wantByKey) { tieFlatKs[flatTieN] = k; tieFlatVals[flatTieN] = lastHad.vs; flatTieN++; }
+                  if (wantExtraByKey) { tieFlatExtraKs[flatExtraTieN] = k; tieFlatExtraVals[flatExtraTieN] = lastHad.extraVs; flatExtraTieN++; }
+                }
+                return;
               }
-              return;
+              group = lastGroup;
+            } else {
+              let byLater = shared.get(hs);
+              if (!byLater) { byLater = new Map(); shared.set(hs, byLater); }
+              group = byLater.get(later);
+              if (!group) { group = new Map(); byLater.set(later, group); }
+              lastHs = hs; lastLater = later; lastGroup = group; lastGKey = null;
             }
-            let byLater = shared.get(hs);
-            if (!byLater) { byLater = new Map(); shared.set(hs, byLater); }
-            group = byLater.get(later);
-            if (!group) { group = new Map(); byLater.set(later, group); }
             const had = group.get(gKey);
             if (had !== undefined) {
-              lastHs = hs; lastLater = later; lastGKey = gKey; lastHad = had;
+              lastGKey = gKey; lastHad = had;
               if (had) {
                 prevVals[k] = had.keep;
                 prevKs[prevLen++] = k;
@@ -15620,7 +15639,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const entry = keep.size ? { keep, vs, extraVs } : null;
           if (group) {
             group.set(gKey, entry);
-            lastHs = hs; lastLater = later; lastGKey = gKey; lastHad = entry;
+            lastGKey = gKey; lastHad = entry;
           }
           if (entry) {
             prevVals[k] = keep;
@@ -16666,7 +16685,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     },
     result() {
       state.watchReal('the result');
-      const packTables = by => (by ? Object.fromEntries(Object.entries(by).map(([n, t]) => [n, Array.from(t)])) : undefined);
+      const packedArr = new Map();
+      const packArr = (t) => {
+        let a = packedArr.get(t);
+        if (!a) {
+          a = new Array(t.length);
+          for (let i = 0; i < t.length; i++) a[i] = t[i];
+          packedArr.set(t, a);
+        }
+        return a;
+      };
+      const packTables = (by) => {
+        if (!by) return undefined;
+        const out = {};
+        for (const n in by) out[n] = packArr(by[n]);
+        return out;
+      };
       // An unresolved question outside a registered proof leaves its
       // dependencies unknown, so there is no evidence to return.
       if (hiddenTaint) {
@@ -16711,7 +16745,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // In the order they were applied: every HP event as the battle ran, then
         // the whole-path check, then speed order, which needs every turn's sort.
         orders: speedOrders.map(r => ({
-          fast: r.fast.id, slow: r.slow.id, tf: Array.from(r.tf), ts: Array.from(r.ts),
+          fast: r.fast.id, slow: r.slow.id, tf: packArr(r.tf), ts: packArr(r.ts),
           ...(r.actors ? { actors: r.actors } : {}),
           ...(r.tfByNature ? { tfByNature: packTables(r.tfByNature) } : {}),
           ...(r.tsByNature ? { tsByNature: packTables(r.tsByNature) } : {}),
@@ -16719,7 +16753,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         })),
         // The order the rebuild itself ran in: no evidence, only what a guess must keep for its dice to play again.
         scaffoldOrders: speed.scaffold().map(r => ({
-          fast: r.fast.id, slow: r.slow.id, tf: Array.from(r.tf), ts: Array.from(r.ts),
+          fast: r.fast.id, slow: r.slow.id, tf: packArr(r.tf), ts: packArr(r.ts),
           ...(r.tfByNature ? { tfByNature: packTables(r.tfByNature) } : {}),
           ...(r.tsByNature ? { tsByNature: packTables(r.tsByNature) } : {}),
           ...(r.strict ? { strict: true } : {}), turn: r.turn,

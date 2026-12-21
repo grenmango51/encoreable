@@ -242,28 +242,115 @@ const wordValues = (lo, hi) => {
  * needs a value each tie allows beside it, and a tied value needs a key that
  * allows it.
  */
+const supBufA = new Int32Array(KEYS);
+const supBufB = new Int32Array(KEYS);
 export function supported(keys, dom, ties = {}) {
   const tied = FLAT.filter(s => ties?.[s]);
   const pairs = pairsOf(ties);
   const keyed = keyedOf(ties);
-  if (!tied.length && !pairs.length && !keyed.length) return { keys: Array.isArray(keys) ? keys : [...keys], dom };
-  let list = [...keys];
+  if (!tied.length && !pairs.length && !keyed.length) {
+    return { keys: (Array.isArray(keys) || ArrayBuffer.isView(keys)) ? keys : [...keys], dom };
+  }
+  let cur = supBufA;
+  let nxt = supBufB;
+  let len = 0;
+  if (Array.isArray(keys) || ArrayBuffer.isView(keys)) {
+    len = keys.length;
+    for (let i = 0; i < len; i++) cur[i] = keys[i];
+  } else {
+    for (const k of keys) cur[len++] = k;
+  }
   const out = { ...dom };
+  const nTied = tied.length;
   for (let round = 0; round < 8; round++) {
     let changed = false;
-    const words = tied.map(s => maskWords(out[s]));
-    const next = list.filter(k => tied.every((s, j) => ((ties[s][2 * k] & words[j][0]) | (ties[s][2 * k + 1] & words[j][1])) !== 0));
-    if (next.length !== list.length) changed = true;
-    list = next;
-    for (const s of tied) {
-      let lo = 0;
-      let hi = 0;
-      for (const k of list) { lo |= ties[s][2 * k]; hi |= ties[s][2 * k + 1]; }
-      const mask = out[s].slice();
-      for (let v = 0; v < SPAN; v++) {
-        if (mask[v] && !(v < 32 ? (lo >>> v) & 1 : hi & 1)) { mask[v] = 0; changed = true; }
+    if (nTied === 1) {
+      const s0 = tied[0];
+      const t0 = ties[s0];
+      const [w0Lo, w0Hi] = maskWords(out[s0]);
+      let n = 0;
+      let lo0 = 0, hi0 = 0;
+      for (let i = 0; i < len; i++) {
+        const k = cur[i];
+        const aLo = t0[2 * k];
+        const aHi = t0[2 * k + 1];
+        if ((aLo & w0Lo) | (aHi & w0Hi)) {
+          nxt[n++] = k;
+          lo0 |= aLo;
+          hi0 |= aHi;
+        }
       }
-      out[s] = mask;
+      if (n !== len) changed = true;
+      len = n;
+      const tmp = cur; cur = nxt; nxt = tmp;
+      const mask = out[s0].slice();
+      for (let v = 0; v < SPAN; v++) {
+        if (mask[v] && !(v < 32 ? (lo0 >>> v) & 1 : hi0 & 1)) { mask[v] = 0; changed = true; }
+      }
+      out[s0] = mask;
+    } else if (nTied === 2) {
+      const s0 = tied[0], s1 = tied[1];
+      const t0 = ties[s0], t1 = ties[s1];
+      const [w0Lo, w0Hi] = maskWords(out[s0]);
+      const [w1Lo, w1Hi] = maskWords(out[s1]);
+      let n = 0;
+      let lo0 = 0, hi0 = 0, lo1 = 0, hi1 = 0;
+      for (let i = 0; i < len; i++) {
+        const k = cur[i];
+        const aLo = t0[2 * k], aHi = t0[2 * k + 1];
+        if (!((aLo & w0Lo) | (aHi & w0Hi))) continue;
+        const bLo = t1[2 * k], bHi = t1[2 * k + 1];
+        if (!((bLo & w1Lo) | (bHi & w1Hi))) continue;
+        nxt[n++] = k;
+        lo0 |= aLo; hi0 |= aHi;
+        lo1 |= bLo; hi1 |= bHi;
+      }
+      if (n !== len) changed = true;
+      len = n;
+      const tmp = cur; cur = nxt; nxt = tmp;
+      const m0 = out[s0].slice();
+      for (let v = 0; v < SPAN; v++) if (m0[v] && !(v < 32 ? (lo0 >>> v) & 1 : hi0 & 1)) { m0[v] = 0; changed = true; }
+      out[s0] = m0;
+      const m1 = out[s1].slice();
+      for (let v = 0; v < SPAN; v++) if (m1[v] && !(v < 32 ? (lo1 >>> v) & 1 : hi1 & 1)) { m1[v] = 0; changed = true; }
+      out[s1] = m1;
+    } else if (nTied > 2) {
+      const tArr = tied.map(s => ties[s]);
+      const wLo = new Int32Array(nTied);
+      const wHi = new Int32Array(nTied);
+      const uLo = new Int32Array(nTied);
+      const uHi = new Int32Array(nTied);
+      for (let j = 0; j < nTied; j++) {
+        const [a, b] = maskWords(out[tied[j]]);
+        wLo[j] = a; wHi[j] = b;
+      }
+      let n = 0;
+      for (let i = 0; i < len; i++) {
+        const k = cur[i];
+        let ok = true;
+        for (let j = 0; j < nTied; j++) {
+          const t = tArr[j];
+          if (!((t[2 * k] & wLo[j]) | (t[2 * k + 1] & wHi[j]))) { ok = false; break; }
+        }
+        if (ok) {
+          nxt[n++] = k;
+          for (let j = 0; j < nTied; j++) {
+            const t = tArr[j];
+            uLo[j] |= t[2 * k];
+            uHi[j] |= t[2 * k + 1];
+          }
+        }
+      }
+      if (n !== len) changed = true;
+      len = n;
+      const tmp = cur; cur = nxt; nxt = tmp;
+      for (let j = 0; j < nTied; j++) {
+        const s = tied[j];
+        const mask = out[s].slice();
+        const lo = uLo[j], hi = uHi[j];
+        for (let v = 0; v < SPAN; v++) if (mask[v] && !(v < 32 ? (lo >>> v) & 1 : hi & 1)) { mask[v] = 0; changed = true; }
+        out[s] = mask;
+      }
     }
     for (const { a, b, m } of pairs) {
       const ma = out[a].slice();
@@ -291,19 +378,20 @@ export function supported(keys, dom, ties = {}) {
       const ta = ties[a];
       const tb = ties[b];
       const memo = new Map();
-      let keepA = [0, 0];
-      let keepB = [0, 0];
-      const kept = [];
-      for (const k of list) {
+      let keepA0 = 0, keepA1 = 0, keepB0 = 0, keepB1 = 0;
+      let n = 0;
+      for (let i = 0; i < len; i++) {
+        const k = cur[i];
         const xLo = ta ? (ta[2 * k] & aLo) >>> 0 : aLo;
         const xHi = ta ? ta[2 * k + 1] & aHi : aHi;
         const yLo = tb ? (tb[2 * k] & bLo) >>> 0 : bLo;
         const yHi = tb ? tb[2 * k + 1] & bHi : bHi;
-        let got;
-        if (!at[k]) got = [xLo, xHi, yLo, yHi];
-        else {
+        let g0, g1, g2, g3;
+        if (!at[k]) {
+          g0 = xLo; g1 = xHi; g2 = yLo; g3 = yHi;
+        } else {
           const sig = `${at[k]}|${xLo}|${xHi}|${yLo}|${yHi}`;
-          got = memo.get(sig);
+          let got = memo.get(sig);
           if (!got) {
             const table = tables[at[k]];
             got = [0, 0, 0, 0];
@@ -318,24 +406,25 @@ export function supported(keys, dom, ties = {}) {
             }
             memo.set(sig, got);
           }
+          g0 = got[0]; g1 = got[1]; g2 = got[2]; g3 = got[3];
         }
-        if (!((got[0] | got[1]) && (got[2] | got[3]))) { changed = true; continue; }
-        kept.push(k);
-        keepA = [(keepA[0] | got[0]) >>> 0, keepA[1] | got[1]];
-        keepB = [(keepB[0] | got[2]) >>> 0, keepB[1] | got[3]];
+        if (!((g0 | g1) && (g2 | g3))) { changed = true; continue; }
+        nxt[n++] = k;
+        keepA0 |= g0; keepA1 |= g1;
+        keepB0 |= g2; keepB1 |= g3;
       }
-      list = kept;
-      for (const [stat, [lo, hi]] of [[a, keepA], [b, keepB]]) {
-        const mask = out[stat].slice();
-        for (let v = 0; v < SPAN; v++) {
-          if (mask[v] && !(v < 32 ? (lo >>> v) & 1 : hi & 1)) { mask[v] = 0; changed = true; }
-        }
-        out[stat] = mask;
-      }
+      len = n;
+      const tmp = cur; cur = nxt; nxt = tmp;
+      const mA = out[a].slice();
+      for (let v = 0; v < SPAN; v++) if (mA[v] && !(v < 32 ? (keepA0 >>> v) & 1 : keepA1 & 1)) { mA[v] = 0; changed = true; }
+      out[a] = mA;
+      const mB = out[b].slice();
+      for (let v = 0; v < SPAN; v++) if (mB[v] && !(v < 32 ? (keepB0 >>> v) & 1 : keepB1 & 1)) { mB[v] = 0; changed = true; }
+      out[b] = mB;
     }
     if (!changed) break;
   }
-  return { keys: list, dom: out };
+  return { keys: cur.slice(0, len), dom: out };
 }
 
 // ------------------------------------------------------------ what is known
@@ -560,14 +649,61 @@ function reach(masks) {
   return out;
 }
 
+// Keys sorted by ascending KEY_SUM so !spent budget checks find min/max key
+// sums in O(1) expected time instead of scanning all 35,937 keys.
+const KEYS_BY_SUM = (() => {
+  const maxS = 3 * (SPAN - 1);
+  const cnt = new Int32Array(maxS + 1);
+  for (let k = 0; k < KEYS; k++) cnt[KEY_SUM[k]]++;
+  const off = new Int32Array(maxS + 1);
+  for (let s = 1; s <= maxS; s++) off[s] = off[s - 1] + cnt[s - 1];
+  const out = new Int32Array(KEYS);
+  for (let k = 0; k < KEYS; k++) out[off[KEY_SUM[k]]++] = k;
+  return out;
+})();
+
 function budgetTestFromMask(mask, dom, spent) {
+  if (!spent) {
+    const firstOf = (arr) => {
+      for (let v = 0; v < SPAN; v++) if (arr[v]) return v;
+      return -1;
+    };
+    const m0 = firstOf(dom.atk);
+    const m1 = firstOf(dom.spa);
+    const m2 = firstOf(dom.spe);
+    let minKey = -1;
+    for (let i = 0; i < KEYS; i++) {
+      const k = KEYS_BY_SUM[i];
+      if (mask[k]) { minKey = KEY_SUM[k]; break; }
+    }
+    let maxKey = -1;
+    if (minKey >= 0) {
+      for (let i = KEYS - 1; i >= 0; i--) {
+        const k = KEYS_BY_SUM[i];
+        if (mask[k]) { maxKey = KEY_SUM[k]; break; }
+      }
+    }
+    const flatOk = m0 >= 0 && m1 >= 0 && m2 >= 0;
+    const maxOkKeySum = flatOk ? BUDGET - (m0 + m1 + m2) : -1;
+    const anyKeyCut = maxKey > maxOkKeySum;
+    const keyOkBySum = new Uint8Array(3 * (SPAN - 1) + 1);
+    if (flatOk) {
+      const lim = Math.min(maxOkKeySum, keyOkBySum.length - 1);
+      for (let s = 0; s <= lim; s++) keyOkBySum[s] = 1;
+    }
+    const max0 = (minKey >= 0 && m1 >= 0 && m2 >= 0) ? BUDGET - minKey - m1 - m2 : -1;
+    const max1 = (minKey >= 0 && m0 >= 0 && m2 >= 0) ? BUDGET - minKey - m0 - m2 : -1;
+    const max2 = (minKey >= 0 && m0 >= 0 && m1 >= 0) ? BUDGET - minKey - m0 - m1 : -1;
+    return {
+      anyKeyCut,
+      keyOkBySum,
+      flat: [v => v <= max0, v => v <= max1, v => v <= max2],
+    };
+  }
   const keySums = new Uint8Array(3 * (SPAN - 1) + 1);
   for (let k = 0; k < KEYS; k++) if (mask[k]) keySums[KEY_SUM[k]] = 1;
   const within = (sums) => {
-    if (spent) return need => need >= 0 && need < sums.length && sums[need] === 1;
-    const upTo = new Uint8Array(sums.length);
-    for (let t = 0, any = 0; t < sums.length; t++) { any |= sums[t]; upTo[t] = any; }
-    return need => need >= 0 && upTo[Math.min(need, sums.length - 1)] === 1;
+    return need => need >= 0 && need < sums.length && sums[need] === 1;
   };
   const flatFits = within(reach(FLAT.map(s => dom[s])));
   const keyOkBySum = new Uint8Array(3 * (SPAN - 1) + 1);
@@ -982,9 +1118,15 @@ const natureTableKey = tables => {
   return key;
 };
 
+const orderKeyCache = new WeakMap();
 export function speedOrderKey(o, byTurn = false) {
-  const nature = o.tfByNature || o.tsByNature ? `|${natureTableKey(o.tfByNature)}|${natureTableKey(o.tsByNature)}` : '';
-  return `${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.tf}|${o.ts}${nature}${byTurn ? `|${o.turn}` : ''}`;
+  let base = orderKeyCache.get(o);
+  if (base === undefined) {
+    const nature = o.tfByNature || o.tsByNature ? `|${natureTableKey(o.tfByNature)}|${natureTableKey(o.tsByNature)}` : '';
+    base = `${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.tf}|${o.ts}${nature}`;
+    orderKeyCache.set(o, base);
+  }
+  return byTurn ? `${base}|${o.turn}` : base;
 }
 
 /**
@@ -1183,10 +1325,11 @@ export function spreadCount(keys, dom, ties = {}) {
   return { total, spent };
 }
 
+const maskKeysBuf = new Int32Array(KEYS);
 export const maskKeys = (mask) => {
-  const out = [];
-  for (let k = 0; k < KEYS; k++) if (mask[k]) out.push(k);
-  return out;
+  let n = 0;
+  for (let k = 0; k < KEYS; k++) if (mask[k]) maskKeysBuf[n++] = k;
+  return maskKeysBuf.slice(0, n);
 };
 
 /** Signature shared by two keys whose ties allow the same flat values. */
