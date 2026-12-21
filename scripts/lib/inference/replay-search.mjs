@@ -1378,15 +1378,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     // A better fit for one holder can spoil a recovery on the
     // other side. Replay the edited commands with the proposed dice
     // before the ordinary reconstruction redraws those earlier hits.
-    const editedTrial = async (sets, slot, pins, allowChangedEnd = false) => {
-      const prefix = `>player ${slot.side} `;
-      if (!pins?.subs) return;
-      const team = pack(sets[slot.s], slot.s);
-      if (!team || !best.built.inputLog.some(line => line.startsWith('>rng at '))) return;
+    const editedTrial = async (sets, slot, pins, allowChangedEnd = false, also = null) => {
+      if (!pins?.subs || !best.built.inputLog.some(line => line.startsWith('>rng at '))) return;
+      const replacements = new Map();
+      for (const { side, s } of also ? [slot, also] : [slot]) {
+        const team = pack(sets[s], s);
+        if (!team) return;
+        replacements.set(`>player ${side} `, team);
+      }
       const inputLog = best.built.inputLog.map(line => {
         if (line.startsWith('>rng at ')) return atLine(pins.subs);
-        if (!line.startsWith(prefix)) return line;
-        return prefix + JSON.stringify({ ...JSON.parse(line.slice(prefix.length)), team });
+        for (const [prefix, team] of replacements) {
+          if (line.startsWith(prefix)) return prefix + JSON.stringify({ ...JSON.parse(line.slice(prefix.length)), team });
+        }
+        return line;
       });
       const rawLog = await replayRaw(inputLog);
       if (!allowChangedEnd && rawLog.length !== best.built.rawLog.length) return;
@@ -1493,7 +1498,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           const first = await edits(base, source);
           if (!first.length) continue;
           const second = await edits(base, partner);
-          if (!second.length) second.push(null);
+          if (!second.length) {
+            second.push(null);
+            // The partner's earlier hit may have needed a guessed
+            // item only under the old ability. Refit without it too.
+            if (!done() && work.passes < 36 * budgetScale &&
+                partner?.items.includes('') && offered[partner.s][partner.i].item) {
+              const plain = replace(offered, partner, { item: '' });
+              const replay = await editedTrial(plain, holder, best.built.pins, true, partner);
+              if (replay) for (const edit of await edits(replay, partner)) {
+                second.push({ ...edit, patch: { ...edit.patch, item: '' } });
+              }
+            }
+          }
           for (const a of first) for (const b of second) {
             if (done()) return;
             let teams = replace(offered, source, a.patch);
@@ -2187,13 +2204,40 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
         const victim = training.evs && precedingHit(diff, turns, slots);
+        let slot = relevant.find(x => !x.pinned && !x.max && x.side === identSide(want[2]) && x.name === identName(want[2]));
         if (victim) {
           const given = options.sets[victim.s][victim.i];
+          // A second loss can require different rolls on the preceding
+          // recipient and a new investment on the one showing this line.
+          if (order === 'repair' && slot && !known.some(Boolean) && work.passes + 2 <= 36 * budgetScale &&
+              repeatedDamage(turns, diff, prior.split('|')[2])) {
+            work.passes += 2;
+            const previousLog = best.built.rawLog;
+            const changes = [null];
+            for await (const { patch } of healthEdits(best, options.sets[slot.s][slot.i], slot, diff, channel, training)) {
+              changes.push(patch);
+              if (changes.length === 5) break;
+            }
+            let left = 4;
+            const linked = healthEdits(best, given, victim, diff, channel, training, { previousLog });
+            for await (const { patch, pins, repeated } of linked) {
+              if (done() || !left) break;
+              if (!repeated || !pins) continue;
+              left--;
+              const proposed = replace(best.sets, victim, patch);
+              for (const change of changes) {
+                if (done()) break;
+                const sets = change ? replace(proposed, slot, change) : proposed;
+                const trial = await test(sets, { built: { ...best.built, pins } }, 'prior');
+                if (trial && better(trial.score, next.score)) next = trial;
+                if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+              }
+            }
+          }
           for await (const { patch } of healthEdits(best, given, victim, diff, channel, training)) {
             if (await tryChange(victim, patch)) break experiments;
           }
         }
-        let slot = relevant.find(x => !x.pinned && !x.max && x.side === identSide(want[2]) && x.name === identName(want[2]));
         if (!slot && outgoing) {
           reads ??= await inspectStats(best);
           slot = reads.hints.find(h => h.stat !== 'hp' && !h.slot.pinned && h.slot.side !== identSide(want[2]))?.slot;
