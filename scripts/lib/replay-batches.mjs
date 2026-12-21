@@ -235,6 +235,7 @@ export async function historyGrades(runs, { revision, formats, kind, audit, view
         graded: !!row.stats && row.result !== 'CRASH', cpu: row.cpu, seconds: row.seconds,
         rebuildEvents: row.rebuildEvents,
         turns: row.turns, opening: row.opening, error: row.error?.slice(0, 400), diff: row.diff,
+        ...(row.conflict && { conflict: row.conflict }),
         removed: row.removed?.length || row.misread?.length || row.invalid?.length ||
           row.alternatives?.bad?.length || row.witnessAlternatives?.bad?.length || 0,
         broken: row.broken || 0, prior: (grade?.prior || 0) + Number(!!grade),

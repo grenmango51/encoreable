@@ -295,13 +295,18 @@ console.log('PASS: replay sample resumption, tied cursors, withheld links, unava
     assert.equal(combined.graded, results.filter(r => r.stats).length);
     assert.equal(combined.lost, 1);
     // Early failures count against coverage even without a range grade.
-    fs.writeFileSync(path.join(out, 'records.jsonl'), ['CRASH', 'NO_START', 'INCOMPATIBLE'].map((result, i) =>
+    const conflicts = [
+      { line: '|poke|p1|Spectrier|', species: 'Spectrier', reason: 'banned species' },
+      { line: '|move|p2a: T|Yawn|p1a: S', move: 'Yawn', reason: 'banned move' },
+    ];
+    fs.writeFileSync(path.join(out, 'records.jsonl'), ['CRASH', 'NO_START', 'INCOMPATIBLE', 'INCOMPATIBLE'].map((result, i) =>
       JSON.stringify(i === 0 ? { unit: 1, error: 'command exited with 124' } :
-        { unit: i + 1, records: [{ ...decode(commands[i].split(' ').at(-1)), result }] })).join('\n') + '\n');
+        { unit: i + 1, records: [{ ...decode(commands[i].split(' ').at(-1)), result, conflict: conflicts[i - 2] }] })).join('\n') + '\n');
     const rejected = pending('--runs', out).summary.channels[0];
-    assert.deepEqual([rejected.finished, rejected.failed, rejected.graded, rejected.partial], [3, 3, 0, 0]);
+    assert.deepEqual([rejected.finished, rejected.failed, rejected.graded, rejected.partial], [4, 4, 0, 0]);
+    assert.deepEqual(rejected.conflicts, { abc1234: { species: { Spectrier: 1 }, moves: { Yawn: 1 } } });
     assert.equal(rejected.timeouts, 1);
-    assert.equal(rejected.pending, all.length - 3);
+    assert.equal(rejected.pending, all.length - 4);
     // The compressed first pass shares the same membership, including
     // recovered rows. An unreadable log cannot count as a witness.
     const scan = (...extra) => {

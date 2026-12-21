@@ -231,7 +231,7 @@ async function coverage() {
     const channels = new Map(views.map(channel => [channel, {
       channel, pending: 0, queued: 0, finished: 0, graded: 0, complete: 0, full: 0, failed: 0, partial: 0, result: {},
       timeouts: 0, timed: 0, cpu: 0, seconds: 0, profiled: 0, profiledEvents: 0, rebuildEvents: 0,
-      earlierGrades: 0, lost: 0, commits: {}, broken: 0, removed: 0, events: 0, byMonth: {},
+      earlierGrades: 0, lost: 0, commits: {}, conflicts: {}, broken: 0, removed: 0, events: 0, byMonth: {},
     }]));
     const summary = { ...status, kind, selected: 0, eligible: 0, excluded: {}, folds: {}, sheets: {}, byMonth: {},
       beforeChampionsPatch: 0, noBattleDate: 0, duplicateContents: 0, channels: [...channels.values()] };
@@ -279,6 +279,15 @@ async function coverage() {
         totals.complete += Number(grade.complete);
         totals.full += Number(result === 'PASS');
         totals.failed += Number(result !== 'PASS');
+        // A validator can change between runs. Count only conflicts
+        // backed by a public line, under the revision that checked it.
+        // A failed search alone says nothing about historical legality.
+        if (result === 'INCOMPATIBLE' && grade.conflict?.line) {
+          const { species, move } = grade.conflict;
+          const rules = totals.conflicts[grade.commit] ||= { species: {}, moves: {} };
+          if (species) increment(rules.species, species);
+          if (move) increment(rules.moves, move);
+        }
         totals.timeouts += Number(timedOut(grade));
         totals.partial += Number(grade.graded && !grade.complete);
         if (Number.isFinite(grade.cpu) && Number.isFinite(grade.seconds)) {
