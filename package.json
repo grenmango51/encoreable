@@ -25,6 +25,6 @@
     "postinstall": "node node_modules/pokemon-showdown/build"
   },
   "dependencies": {
-    "pokemon-showdown": "github:smogon/pokemon-showdown#bbd68c4f94134dda37434b8be0590e90b29db18a"
+    "pokemon-showdown": "github:smogon/pokemon-showdown#92cb81761aa1b00f6d1a5f9d768f4168fa5404b2"
   }
 }

@@ -31,6 +31,8 @@ Random battles and Gen 9 VGC are out of scope.
 - `git pull` first. Work on `main` or a short branch merged into it, and push what you finish:
   the owner works from several devices.
 - Node 22.18+ (`C:\Program Files\nodejs` on the Windows laptop), then `npm install` once.
+  After a pin change use `npm ci`. Move the old `runtime/` aside, reprovision with
+  `node scripts/provision-local-server.mjs`, and copy its logs back.
 - Heavy runs never go on our devices. They go to the Aalto workstations, as
   `~/.agents/AALTO_COMPUTE.md` says (outside the repo, beside the global `AGENTS.md`).
 
