@@ -5678,8 +5678,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const undoPatch = patchAll(patches);
       let row = null;
       if (stageMemo) { stageMemo.uncached = 0; stageMemo.inModify = false; }
-      const origModify = actions.modifyDamage;
-      const undoModify = override(actions, 'modifyDamage', function (base, pokemon, target, move, suppress) {
+      const runModify = function (base, pokemon, target, move, suppress) {
         let cached = post.get(base);
         if (!cached) {
           if (stageMemo) stageMemo.uncached++;
@@ -5708,7 +5707,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         row = cached;
         return cached[0];
-      });
+      };
+      const hoistedMod = rowRun && rowRun.origModify && !rowRun.onModify;
+      const origModify = hoistedMod ? rowRun.origModify : actions.modifyDamage;
+      let undoModify = null;
+      if (hoistedMod) {
+        rowRun.onModify = runModify;
+      } else {
+        undoModify = override(actions, 'modifyDamage', runModify);
+      }
       const canClean = !!(stageMemo && !stageMemo.itemsDiffer && !hit.onReal && !hit.clone.basePowerCallback
         && !hit.clone.damageCallback && !hit.clone.ohko && !hit.clone.damage
         && hit.source.terastallized !== 'Stellar');
@@ -5725,16 +5732,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const out = withRoll(0, () => {
           if (canClean && stageMemo.scratchMove) {
             const copy = stageMemo.scratchMove;
-            copy.moveHitData = hit.hitData
-              ? Object.fromEntries(Object.entries(hit.hitData).map(([k, v]) => [k, { ...v }]))
-              : undefined;
+            const entries = hit.hitDataEntries;
+            if (entries) {
+              const hd = {};
+              for (let i = 0; i < entries.length; i++) hd[entries[i][0]] = { ...entries[i][1] };
+              copy.moveHitData = hd;
+            } else {
+              copy.moveHitData = undefined;
+            }
             return runWithMove(copy);
           }
           return onMove(hit, runWithMove);
         }, hit.draws);
         return row || new Array(ROLLS).fill(typeof out === 'number' ? out : null);
       } finally {
-        undoModify();
+        if (hoistedMod) rowRun.onModify = null;
+        else undoModify();
         undoPatch();
         const isClean = canClean && stageMemo.uncached === 0 && battle.log.length === logBefore;
         if (stageMemo) stageMemo.lastClean = isClean;
@@ -6149,7 +6162,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const S = byPokemon.get(source);
     const T = byPokemon.get(target);
     const ord = prepared?.ord ?? hitOrdinal++;
-    const hit = { S, T, source, target, move, clone, crit, real, items, getDamage, draws, ord, supported: false, hitData: carriedHitData(move, target) };
+    const hitData = carriedHitData(move, target);
+    const hit = { S, T, source, target, move, clone, crit, real, items, getDamage, draws, ord, supported: false, hitData, hitDataEntries: hitData ? Object.entries(hitData) : null };
     clone.willCrit = crit;
     if (!T.chain) initChain(T);
     const what = `${named(S)}'s ${clone.name} hit ${named(T)}`;
@@ -6823,7 +6837,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         return () => { for (const u of undoHp.reverse()) u(); };
       };
 
-      const pureEventModifier = (origRun, eventid, tArg, sArg, eff, rest) => {
+      const pureEventModifier = (origRun, eventid, tArg, sArg, eff, rest, snap = hit.items, watchStats = null) => {
         let relayRead = false;
         const spy = {
           [Symbol.toPrimitive]() { relayRead = true; return 100; },
@@ -6831,6 +6845,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           toString() { relayRead = true; return '100'; },
         };
         let capturedMod = 1;
+        let statRead = false;
         const depth = battle.eventDepth + 1;
         const origChain = battle.chainModify;
         const undoChain = override(battle, 'chainModify', function (...cArgs) {
@@ -6838,10 +6853,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (this.eventDepth === depth && this.event?.id === eventid) capturedMod = this.event.modifier;
           return res;
         });
+        const callOrig = (rv) => {
+          if (!watchStats) return origRun.call(battle, eventid, tArg, sArg, eff, rv, ...rest);
+          const u = watchStats(() => { statRead = true; });
+          try { return origRun.call(battle, eventid, tArg, sArg, eff, rv, ...rest); } finally { u(); }
+        };
         try {
-          restoreItems(hit.items);
-          const out = origRun.call(battle, eventid, tArg, sArg, eff, spy, ...rest);
-          if (relayRead || out !== spy || !sameSnap(hit.items)) return null;
+          restoreItems(snap);
+          const out = callOrig(spy);
+          if (statRead || relayRead || out !== spy || !sameSnap(snap)) return null;
           let mod0 = 1;
           const undoChain0 = override(battle, 'chainModify', function (...cArgs) {
             const res = origChain.apply(this, cArgs);
@@ -6850,13 +6870,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           });
           let out0;
           try {
-            restoreItems(hit.items);
-            out0 = origRun.call(battle, eventid, tArg, sArg, eff, 0, ...rest);
+            restoreItems(snap);
+            out0 = callOrig(0);
           } finally {
             undoChain0();
           }
-          restoreItems(hit.items);
-          if (out0 !== 0 || mod0 !== capturedMod) return null;
+          restoreItems(snap);
+          if (statRead || out0 !== 0 || mod0 !== capturedMod) return null;
           return capturedMod;
         } finally {
           undoChain();
@@ -7484,12 +7504,107 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 }
                 return altActiveSnap;
               };
-              rowRun = { restore: null };
+              const probeAltSourceSig = (sM, sH, xVec, xSig) => guarded(() => {
+                const snap = getAltActiveSnap();
+                const sp = { pokemon: source, maxhp: sM, hp: sH, stats: {} };
+                const tp = { pokemon: target, stats: {} };
+                for (let i = 0; i < xReaders.length; i++) (xReaders[i].who === 'source' ? sp : tp).stats[xReaders[i].key] = xVec[i];
+                const undoPatch = patchAll([sp, tp]);
+                let stage = 'pre';
+                let bad = false;
+                let gotBp = false;
+                let bpVal = null;
+                let atkPure = true;
+                let atkMod = 1;
+                let enteredMod = false;
+                let inPurityProbe = false;
+                const watchBoth = (cb) => watchAD(cb, cb);
+                const origRun = battle.runEvent;
+                const undoRun = override(battle, 'runEvent', function (eventid, tArg, sArg, eff, relayVar, ...rest) {
+                  if (!calculating || inPurityProbe) return origRun.call(this, eventid, tArg, sArg, eff, relayVar, ...rest);
+                  const prev = stage;
+                  if (eventid === 'BasePower' && prev === 'pre') stage = 'bp';
+                  else if ((eventid === 'ModifyAtk' || eventid === 'ModifySpA') && prev === 'between') stage = 'atk';
+                  else if ((eventid === 'ModifyDef' || eventid === 'ModifySpD') && prev === 'between') stage = 'def';
+                  else if (stage !== 'mod' && stage !== 'bp' && stage !== 'atk' && stage !== 'def') stage = 'other';
+                  try {
+                    if ((eventid === 'ModifyAtk' || eventid === 'ModifySpA') && prev === 'between') {
+                      inPurityProbe = true;
+                      let pureMod;
+                      try { pureMod = pureEventModifier(origRun, eventid, tArg, sArg, eff, rest, snap, watchBoth); } finally { inPurityProbe = false; }
+                      if (pureMod === null) atkPure = false;
+                      else atkMod = pureMod;
+                    }
+                    const out = origRun.call(this, eventid, tArg, sArg, eff, relayVar, ...rest);
+                    if (eventid === 'BasePower' && prev === 'pre') { gotBp = true; bpVal = out; }
+                    return out;
+                  } finally {
+                    stage = eventid === 'BasePower' && prev === 'pre' ? 'between' : prev;
+                  }
+                });
+                const undoActMod = override(actions, 'modifyDamage', () => { enteredMod = true; return 0; });
+                const undoSHp = watchHp(source, () => { if (stage !== 'bp' && stage !== 'atk') bad = true; });
+                const undoTHp = watchHp(target, () => { if (stage === 'bp' || stage === 'atk') bad = true; });
+                const undoSt = watchAD(
+                  () => { if (stage === 'pre' || stage === 'bp' || stage === 'atk' || stage === 'other') bad = true; },
+                  () => { if (stage === 'pre' || stage === 'bp' || stage === 'atk' || stage === 'other') bad = true; },
+                );
+                try {
+                  restoreItems(snap);
+                  let sameMove = true;
+                  withRoll(0, () => onMove(hit, m => {
+                    const beforeMove = moveMutSig(m);
+                    const un = wrapBp(m, () => stage, v => { stage = v; });
+                    calculating++;
+                    try { hit.getDamage.call(actions, source, target, m, true); } finally { calculating--; un(); }
+                    sameMove = moveMutSig(m) === beforeMove;
+                  }), hit.draws);
+                  if (bad || !sameMove || !sameSnap(snap) || !enteredMod || !gotBp || !atkPure) {
+                    return `raw:${sM}:${sH}:${xSig}`;
+                  }
+                  return `as:${bpVal}:${atkMod}:${xSig}`;
+                } finally {
+                  undoSt();
+                  undoTHp();
+                  undoSHp();
+                  undoActMod();
+                  undoRun();
+                  undoPatch();
+                  restoreItems(snap);
+                }
+              });
+              let altSGroups;
+              if (hit.sourceHp && !hit.sKeys && nSC > 1) {
+                altSGroups = [];
+                const bySig = new Map();
+                for (let si = 0; si < nSC; si++) {
+                  const uS = uSs[si];
+                  const s = uS.s;
+                  const xSig = uS.xVec.join(',');
+                  const sig = s && s[0] !== null && s[1] >= 1
+                    ? altCacheSim(`assig|${s[0]}:${s[1]}|${xSig}`, () => probeAltSourceSig(s[0], s[1], uS.xVec, xSig))
+                    : uS.sig;
+                  let grp = bySig.get(sig);
+                  if (!grp) { grp = { sig, uS, members: [] }; bySig.set(sig, grp); altSGroups.push(grp); }
+                  grp.members.push(si);
+                }
+              } else {
+                altSGroups = uSs.map((uS, si) => ({ sig: uS.sig, uS, members: [si] }));
+              }
+              const runOrigMod = actions.modifyDamage;
+              const run = { restore: null, origModify: runOrigMod, onModify: null };
+              const undoRunMod = override(actions, 'modifyDamage', function (...args) {
+                return run.onModify ? run.onModify.apply(this, args) : runOrigMod.apply(this, args);
+              });
+              rowRun = run;
               try {
                 for (let ti = 0; ti < nTC; ti++) {
                   const uT = uTs[ti];
-                  for (let si = 0; si < nSC; si++) {
-                    const uS = uSs[si];
+                  for (let gi = 0; gi < altSGroups.length; gi++) {
+                    const sGrp = altSGroups[gi];
+                    const uS = sGrp.uS;
+                    const sSig = sGrp.sig;
+                    const sMembers = sGrp.members;
                     const altPost = new Map();
                     let altPostImpure = false;
                     let stageMemo = null;
@@ -7505,7 +7620,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                       undoStageRun = created.undoStageRun;
                       return stageMemo;
                     };
-                    const altRowFor = (uA, uD) => altCacheSim(`r|${uT.sig}|${uS.sig}|${uA.sig}|${uD.sig}`, () => {
+                    const altRowFor = (uA, uD) => altCacheSim(`r|${uT.sig}|${sSig}|${uA.sig}|${uD.sig}`, () => {
                       count('class rows computed');
                       if (hit.natureUnion) count('nature damage class rows computed');
                       const patches = rowPatches(uT, uS, uA, uD);
@@ -7528,19 +7643,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                         const uA = uAs[ai];
                         for (let di = 0; di < nDC; di++) {
                           const uD = uDs[di];
-                          const idx = ((ti * nSC + si) * nAC + ai) * nDC + di;
                           if (!hit.natureUnion) {
                             const r = altRowFor(uA, uD);
-                            if (nAlts === 1) {
-                              classRows[idx] = r;
-                            } else {
-                              const b = altBuckets[idx];
-                              for (let k = 0; k < r.length; k++) b.push(r[k]);
+                            for (let mi = 0; mi < sMembers.length; mi++) {
+                              const idx = ((ti * nSC + sMembers[mi]) * nAC + ai) * nDC + di;
+                              if (nAlts === 1) {
+                                classRows[idx] = r;
+                              } else {
+                                const b = altBuckets[idx];
+                                for (let k = 0; k < r.length; k++) b.push(r[k]);
+                              }
                             }
                             continue;
                           }
-                          if (altIdx === 0) natureRowVisits += (uA.variants?.length || 1) * (uD.variants?.length || 1);
-                          const amounts = altSets[idx];
+                          if (altIdx === 0) natureRowVisits += sMembers.length * (uA.variants?.length || 1) * (uD.variants?.length || 1);
                           const byAmount = hit.natureAxis?.byAmount[di];
                           const aList = uA.variants || [uA];
                           const dList = uD.variants || [uD];
@@ -7549,15 +7665,34 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                             for (let vd = 0; vd < dList.length; vd++) {
                               const d = dList[vd];
                               const r = altRowFor(a, d);
-                              for (let k = 0; k < r.length; k++) {
-                                const dmg = r[k];
-                                amounts.add(dmg);
-                                if (byAmount) {
-                                  let s = byAmount.get(dmg);
-                                  if (!s) { s = new Set(); byAmount.set(dmg, s); }
-                                  s.add((hit.natureAxis.attack ? a : d).vec[0]);
+                              for (let mi = 0; mi < sMembers.length; mi++) {
+                                const idx = ((ti * nSC + sMembers[mi]) * nAC + ai) * nDC + di;
+                                const amounts = altSets[idx];
+                                for (let k = 0; k < r.length; k++) {
+                                  const dmg = r[k];
+                                  amounts.add(dmg);
+                                  if (byAmount) {
+                                    let s = byAmount.get(dmg);
+                                    if (!s) { s = new Set(); byAmount.set(dmg, s); }
+                                    s.add((hit.natureAxis.attack ? a : d).vec[0]);
+                                  }
                                 }
                               }
+                            }
+                          }
+                        }
+                      }
+                      if (VERIFY_ROWS && sMembers.length > 1) {
+                        for (let mi = 1; mi < sMembers.length; mi++) {
+                          const mUS = uSs[sMembers[mi]];
+                          for (const [ai, di] of [[0, 0], [nAC - 1, nDC - 1]]) {
+                            if (hit.natureUnion) continue;
+                            const rep = altRowFor(uAs[ai], uDs[di]);
+                            if (stageMemo) { stageMemo.active = false; stageMemo.lastClean = false; }
+                            let full;
+                            try { full = dryRow(hit, rowPatches(uT, mUS, uAs[ai], uDs[di]), new Map()); } finally { if (stageMemo) stageMemo.active = true; }
+                            if (full.length !== rep.length || full.some((v, i) => v !== rep[i])) {
+                              throw new Error(`a merged alt source HP row differs from its own: ${what}`);
                             }
                           }
                         }
@@ -7568,6 +7703,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   }
                 }
               } finally {
+                undoRunMod();
                 rowRun = null;
               }
             });
@@ -7605,7 +7741,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         }
       } else {
-      rowRun = { restore: null };
+      const openOrigMod = actions.modifyDamage;
+      const openRun = { restore: null, origModify: openOrigMod, onModify: null };
+      const undoOpenMod = override(actions, 'modifyDamage', function (...args) {
+        return openRun.onModify ? openRun.onModify.apply(this, args) : openOrigMod.apply(this, args);
+      });
+      rowRun = openRun;
       try {
       for (let ti = 0; ti < nTC; ti++) {
         const uT = uTs[ti];
@@ -7660,6 +7801,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
       } finally {
+        undoOpenMod();
         rowRun = null;
       }
       }

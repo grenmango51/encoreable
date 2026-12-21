@@ -812,11 +812,14 @@ function sharedSpeedNeighbors(knowledge, neighbors) {
 }
 
 function addMatch(matches, fit, lo, hi) {
-  const words = matches.get(fit);
-  if (!words) matches.set(fit, [lo, hi]);
-  else {
-    words[0] |= lo;
-    words[1] |= hi;
+  const prev = matches.get(fit);
+  if (prev === undefined) {
+    matches.set(fit, (lo >>> 0) + (hi & 1 ? 4294967296 : 0));
+  } else {
+    const nLo = (prev | 0) | lo;
+    const nHi = (prev >= 4294967296 ? 1 : 0) | (hi & 1);
+    const next = (nLo >>> 0) + (nHi ? 4294967296 : 0);
+    if (next !== prev) matches.set(fit, next);
   }
 }
 
@@ -1100,7 +1103,26 @@ function projectEndpoint(endpoint, work, keyed = false) {
   endpoint.keyedPairs = pairs;
   for (let gi = 0; gi < endpoint.groups.length; gi++) {
     const group = endpoint.groups[gi];
-    if (!group.matches.size && !group.flatSupport) continue;
+    const mSize = group.matches.size;
+    if (!mSize && !group.flatSupport) continue;
+    if (mSize === 1 && !group.flatSupport) {
+      const first = group.matches.entries().next().value;
+      const fit = first[0];
+      const speedKey = first[1];
+      let bySpeeds = allSpeeds.get(fit);
+      if (!bySpeeds) allSpeeds.set(fit, bySpeeds = new Map());
+      let flat = bySpeeds.get(speedKey);
+      if (!flat) {
+        const lo = speedKey | 0;
+        const hi = speedKey >= 4294967296 ? 1 : 0;
+        flat = flatSupport(endpoint, fit, lo, hi, work);
+        if (!flat) return null;
+        bySpeeds.set(speedKey, flat);
+        for (let i = 0; i < flat.length; i++) support[i] |= flat[i];
+      }
+      group.support = flat;
+      continue;
+    }
     const own = new Uint32Array(pairs ? projectionSize : 6);
     if (group.flatSupport) {
       const fs = group.flatSupport;
@@ -1109,21 +1131,20 @@ function projectEndpoint(endpoint, work, keyed = false) {
       if (pairs && fs.length < projectionSize) group.openPairs = true;
       for (let i = 0; i < fs.length; i++) support[i] |= fs[i];
     }
-    for (const [fit, words] of group.matches) {
+    for (const [fit, speedKey] of group.matches) {
       if (pairs) {
         if (supportCovers(endpoint, fit, own)) continue;
       } else if (ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)))) {
         continue;
       }
-      const lo = words[0];
-      const hi = words[1];
       let bySpeeds = allSpeeds.get(fit);
       if (!bySpeeds) allSpeeds.set(fit, bySpeeds = new Map());
-      const speedKey = (lo >>> 0) * 2 + (hi & 1);
       let flat = bySpeeds.get(speedKey);
       if (!flat) {
         const known = ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)));
         if (known && !pairs) continue;
+        const lo = speedKey | 0;
+        const hi = speedKey >= 4294967296 ? 1 : 0;
         flat = flatSupport(endpoint, fit, lo, hi, known ? extra : work);
         if (!flat && !known) return null;
         if (!flat) {
@@ -1732,7 +1753,9 @@ function matchStarArm(a, ca, arm, rows, work) {
   work.phase = 'arm masks';
   const armAtk = arm.atkStride;
   const armSpa = arm.spaStride;
-  for (const [fit, [lo, hi]] of fits) {
+  for (const [fit, packed] of fits) {
+    const lo = packed | 0;
+    const hi = packed >= 4294967296 ? 1 : 0;
     if (simpleFlats(freeFlats, fit) && fit.room >= 3 * (SPAN - 1) && !(armAtk && armSpa)) {
       const sl = fit.minSpeed >= 32 ? 0 : (lo & (-1 << fit.minSpeed)) >>> 0;
       const sh = fit.minSpeed >= SPAN ? 0 : hi;
