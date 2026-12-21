@@ -529,6 +529,17 @@ function precedingHit(diff, turns, slots) {
   return slots.find(x => !x.pinned && !x.max && x.side === identSide(target) && x.name === identName(target));
 }
 
+// When the first HP line names the recipient of the second, the
+// simulator can depend on both investments even across opposing sides.
+function priorHolder(diff, turns, slots) {
+  const [, kind, who] = String(diff.expected).split('|');
+  const line = turns[diff.turn]?.[diff.index - 1];
+  if (!HP_FIELD[kind] || !line?.startsWith('|-') || tagsOf(line).of !== who) return;
+  const [, type, donor] = line.split('|');
+  if (HP_FIELD[type]) return slots.find(x => !x.pinned && !x.max &&
+    x.side === identSide(donor) && x.name === identName(donor));
+}
+
 // Some delayed effects name the earlier teammate without an
 // active slot. Use the label as a hint only, including after a switch.
 function namedPartners(diff, slots) {
@@ -539,7 +550,7 @@ function namedPartners(diff, slots) {
     x.name !== identName(who) && labels.has(x.name));
 }
 
-function* partnerEdits(teams, partner, who, hints, training, replace) {
+function* partnerEdits(teams, partner, who, hints, training, replace, stats) {
   const set = teams[partner.s][partner.i];
   const sizes = new Set([training.cap, 0, ...partner.guesses.map(g => g.evs.hp),
     ...[16, -16, 32, -32, 48, -48].map(n => set.evs.hp + n)]);
@@ -547,6 +558,21 @@ function* partnerEdits(teams, partner, who, hints, training, replace) {
     replace(current, partner, { evs: invest(set.evs, 'hp', hp, training.budget) });
   for (const hp of sizes) {
     if (hp >= 0 && hp <= training.cap) yield changeHP(teams, hp);
+  }
+  // Changing the other maximum can break an earlier hit. Also
+  // change one of the investments read in its damage calculation.
+  if (stats?.size) {
+    for (const step of [32, -32, 64, -64, 96, -96, 16, -16]) {
+      for (const stat of stats) {
+        const value = set.evs[stat] + step;
+        if (value < 0 || value > training.cap) continue;
+        for (const hp of sizes) {
+          if (hp < 0 || hp > training.cap) continue;
+          const evs = invest({ ...set.evs, [stat]: value }, 'hp', hp, training.budget, null, stat);
+          yield replace(teams, partner, { evs });
+        }
+      }
+    }
   }
   // The recipient may need a different maximum too, with points
   // transferred to or from a stat Showdown read during a hit.
@@ -1166,7 +1192,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   let redirected = false;
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
-  const inspectStats = trial => statHints(trial, slots, channel, difference(trial), order === 'fit');
+  const inspectStats = (trial, earlier = order === 'fit') =>
+    statHints(trial, slots, channel, difference(trial), earlier);
   const tried = new Set();
   const work = searchWork();
   // Don't commit the whole first pass to a local HP improvement.
@@ -1879,10 +1906,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
       }
-      if (order === 'repair' && training.evs && Number.isFinite(best.score[2])) {
-        for (const partner of namedPartners(diff, slots)) {
-          reads ??= await inspectStats(best);
-          for (const teams of partnerEdits(best.sets, partner, want[2], reads.hints, training, replace)) {
+      if (training.evs && Number.isFinite(best.score[2]) && (order === 'repair' || order === 'usage' && best.score[2] >= -2)) {
+        const prior = priorHolder(diff, turns, slots);
+        const partners = order === 'repair' ? namedPartners(diff, slots) : [];
+        if (prior && !partners.includes(prior)) partners.unshift(prior);
+        for (const partner of partners) {
+          if (partner === prior) reads = await inspectStats(best, true);
+          else reads ??= await inspectStats(best);
+          const stats = partner === prior && reads.statReads.get(partner);
+          for (const teams of partnerEdits(best.sets, partner, want[2], reads.hints, training, replace, stats)) {
             if (done()) break;
             let trial = await test(teams, best);
             if (!trial) continue;

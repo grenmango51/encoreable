@@ -1862,6 +1862,34 @@ for (const [formatid, species, ability] of [
 }
 console.log('PASS: an off-field teammate can account for a recovery with the recipient’s EVs pinned.');
 
+// The recipient's exact HP can expose a one-point difference on
+// the other side. Changing that maximum alone loses the earlier hit.
+{
+  const teams = [
+    { species: 'Regigigas', ability: 'Slow Start', nature: 'Hardy', item: 'Leftovers',
+      evs: { def: 236, atk: 44 }, moves: ['Facade', 'Wide Guard'] },
+    { species: 'Comfey', ability: 'Triage', nature: 'Brave', gender: 'F',
+      evs: { hp: 80, atk: 52, def: 90, spa: 161, spd: 9, spe: 117 }, moves: ['Acrobatics', 'Leech Seed'] },
+  ].map((set, i) => checkedTeam(sv, [set], sides[i]));
+  const battle = new Battle({ formatid: sv, seed: '1,2,3,6',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 1', 'team 1');
+  battle.makeChoices('move 1', 'move 1');
+  battle.makeChoices('move 2', 'move 2');
+  assert.equal(battle.turn, 3);
+  const observed = extractChannelMessages(battle.log.join('\n'), [2])[2];
+  battle.destroy();
+  const seen = setsFromLog(observed, 'p1', sv, { standIn: true, channel: 2 }).sets;
+  const result = await inferSpreads({ formatid: sv, observed, channel: 2, sets: [seen, teams[1]],
+    known: [false, true], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  const real = teams[0][0];
+  assert(result.pokemon.find(p => p.id === 'p1:0').contains(real.evs, real.nature, real.ivs));
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[2]).match);
+}
+console.log('PASS: a transfer between opponents can refit an earlier hit and replay both HP displays.');
+
 // Damage on one Pokémon can constrain the other's maximum through
 // recoil. Check both versions of the simulator callback. The Gen 9
 // witness needs an earlier hit refitted, even with no incoming damage.

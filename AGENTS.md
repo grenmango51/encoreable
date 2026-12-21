@@ -206,6 +206,8 @@ In EV formats it tries items checked on the fewest holders first and
 can repair the last turns before trying another starting team. An HP
 line naming an earlier teammate can trigger the same repair, trying both
 participants' investments and preserving later rolls after a changed hit.
+When one HP line names the next recipient, the search can refit an
+earlier hit on the first holder, including across opposing sides.
 For a larger difference in HP, a private trial of the hit can suggest a
 maximum and another investment together, including a different HP IV.
 When the earlier hit no longer matches, the search can try another roll
