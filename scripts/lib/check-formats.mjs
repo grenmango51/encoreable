@@ -1939,6 +1939,33 @@ console.log('PASS: an off-field teammate can account for a recovery with the rec
 }
 console.log('PASS: a transfer between opponents can refit an earlier hit and replay both HP displays.');
 
+// Four separate hits and the recovery between them. The last
+// percentage needs earlier rolls that fit the same investment.
+{
+  const teams = [
+    { species: 'Weavile', ability: 'Pressure', nature: 'Jolly', evs: { atk: 248 },
+      moves: ['Ice Spinner', 'Brick Break', 'Agility'] },
+    { species: 'Comfey', ability: 'Triage', nature: 'Brave', item: 'Leftovers',
+      evs: { hp: 16, def: 96, atk: 4 }, moves: ['Calm Mind'] },
+  ].map((set, i) => checkedTeam(sv, [{ gender: 'F', ...set }], sides[i]));
+  const battle = new Battle({ formatid: sv, seed: '1,2,3,17',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 1', 'team 1');
+  for (const n of [1, 3, 2, 3, 3, 2, 3, 2, 3, 3]) battle.makeChoices('move ' + n, 'move 1');
+  assert.equal(battle.turn, 11);
+  const observed = extractChannelMessages(battle.log.join('\n'), [1])[1];
+  battle.destroy();
+  const seen = setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 }).sets;
+  const result = await inferSpreads({ formatid: sv, observed, channel: 1, sets: [teams[0], seen],
+    known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  const real = teams[1][0];
+  assert(result.pokemon.find(p => p.id === 'p2:0').contains(real.evs, real.nature, real.ivs));
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[1]).match);
+}
+console.log('PASS: a new spread with different earlier rolls reproduces all ten turns and keeps the planted set.');
+
 // Damage on one Pokémon can constrain the other's maximum through
 // recoil. Check both versions of the simulator callback. The Gen 9
 // witness needs an earlier hit refitted, even with no incoming damage.

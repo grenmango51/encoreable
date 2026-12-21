@@ -501,12 +501,32 @@ function readHP({ view, recs, byIdent, hpLine, events }, spaceOf, displaysFor) {
   }
 }
 
+// When proposing a new spread, keep the faces that supported it
+// through the earlier displays. These paths only order private trials.
+// Keep no back pointers for the actual evidence reading.
+function supportingRolls(trail, max, k) {
+  const rolls = [];
+  let hp;
+  const bit = storedBit(k);
+  for (let link = trail; link; link = link.prior) {
+    const step = link.steps.get(max)?.find(step =>
+      (hp === undefined || hp === step.last) && (step.mask & bit));
+    if (!step) break;
+    if (link.roll) {
+      const face = link.roll.rows[k]?.indexOf(step.first - step.last);
+      if (face >= 0) rolls.push([link.roll.at, face]);
+    }
+    hp = link.adjacent ? step.first : undefined;
+  }
+  return rolls;
+}
+
 // Each compatible HP value remembers which values of one stored
 // stat could reach it. A later hit on the same stat must follow one
 // of those paths, even with a recovery or other observed callback in
 // between. Keep only the union at the maximum after a gap, and drop
 // the stat link when a hit reads a different input.
-function healthPath(chains, rec, maximum, previous, at, input) {
+function healthPath(chains, rec, maximum, previous, at, input, roll) {
   const prior = chains.get(rec);
   const same = !input || prior?.axis?.space === input.space;
   const axis = input || prior?.axis;
@@ -514,8 +534,10 @@ function healthPath(chains, rec, maximum, previous, at, input) {
   const alive = new Uint8Array(maximum.values.length);
   let supported = 0n;
   const adjacent = prior && prior.at === previous;
+  const trail = roll || (same && prior?.trail) ?
+    { roll, adjacent, prior: same ? prior?.trail : null, steps: new Map() } : null;
   return {
-    proposal: () => ({ axis, maximum, support: union }),
+    proposal: () => ({ axis, maximum, support: union, trail }),
     starts(max, displays, token) {
       return adjacent ? prior.next.get(max)?.keys() : displays.get(token);
     },
@@ -523,6 +545,10 @@ function healthPath(chains, rec, maximum, previous, at, input) {
       const max = maximum.values[i];
       if (same && prior) mask &= (adjacent ? prior.next.get(max)?.get(first) : prior.union.get(max)) ?? 0n;
       if (!mask) return;
+      if (trail) {
+        if (!trail.steps.has(max)) trail.steps.set(max, []);
+        trail.steps.get(max).push({ first, last, mask });
+      }
       if (!next.has(max)) next.set(max, new Map());
       const exits = next.get(max);
       exits.set(last, (exits.get(last) || 0n) | mask);
@@ -534,7 +560,7 @@ function healthPath(chains, rec, maximum, previous, at, input) {
       const { maxhp, hp } = rec.pokemon;
       const control = next.get(maxhp)?.get(hp);
       if (!control || axis && !(control & storedBit(axis.own))) return false;
-      chains.set(rec, { at, next, union, axis });
+      chains.set(rec, { at, next, union, axis, trail });
       if (axis) {
         const links = (rec.links ??= new Map());
         const old = links.get(axis.stat);
@@ -908,8 +934,9 @@ function damageReader(context, spaceOf, displaysFor, chains) {
     const losses = new Map();
     // With just one unknown input every row is evaluated. A two-input
     // search can leave pairs unasked, so keep its marginal proof only.
+    const roll = context.suggest && hit.rollAt != null ? { at: hit.rollAt, rows: [] } : null;
     const path = maxHP && axes.length === 1 && axes[0].rec === target ?
-      healthPath(chains, target, maxHP, previousAt, lineAt, axes[0]) : null;
+      healthPath(chains, target, maxHP, previousAt, lineAt, axes[0], roll) : null;
     const exits = new Map();
     for (const [i, max] of maxima.entries()) {
       if (maxHP?.allowed && !maxHP.allowed[i]) continue;
@@ -932,6 +959,7 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       if (remaining <= reserved) return;
       remaining--;
       const row = ask(values);
+      if (path && roll) roll.rows[i] = row;
       if (row && path) for (const n of row) rolled.set(n, (rolled.get(n) || 0n) | storedBit(i));
       return row;
     });
@@ -1337,9 +1365,15 @@ export async function evProposals(trial, source, slot, diff, observed, channel, 
           // an unrelated stat, which can disturb an earlier observation.
           const distance = Math.abs(hp - set.evs.hp) + Math.abs(v - set.evs[stat]) +
             (nature === set.nature ? 0 : 128) + 4 * Math.max(0, spent + hp + v - training.budget);
-          if (!best.has(index) || best.get(index).distance > distance) best.set(index, { hp, ivs, stat, v, nature, distance });
+          if (!best.has(index) || best.get(index).distance > distance) {
+            best.set(index, { hp, ivs, stat, v, nature, distance, k });
+          }
         }
       }
+    }
+    for (const [index, edit] of best) {
+      edit.rolls = supportingRolls(result.trail, maximum.values[index], edit.k);
+      delete edit.k;
     }
   }
   return [...best.values()].sort((a, b) => a.distance - b.distance);

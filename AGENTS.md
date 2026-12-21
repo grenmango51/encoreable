@@ -210,6 +210,9 @@ When one HP line names the next recipient, the search can refit an
 earlier hit on the first holder, including across opposing sides.
 For a larger difference in HP, a private trial of the hit can suggest a
 maximum and another investment together, including a different HP IV.
+For repeated recoveries, try the same spread with the earlier damage
+rolls that led to that HP. When the first of two hits already matches,
+try adjusting a stat Showdown read on the second target first.
 When the earlier hit no longer matches, the search can try another roll
 or change the earlier attacker's investment and item together. These
 trials never narrow the evidence. A repair that reaches later turns can
