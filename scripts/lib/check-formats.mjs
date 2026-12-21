@@ -1939,22 +1939,26 @@ console.log('PASS: an off-field teammate can account for a recovery with the rec
 }
 console.log('PASS: a transfer between opponents can refit an earlier hit and replay both HP displays.');
 
-// Four separate hits and the recovery between them. The last
-// percentage needs earlier rolls that fit the same investment.
-{
+// The last percentage needs earlier rolls that fit the same
+// investment. In the second game the transfer has no public amount.
+for (const { atk, hp, def, iv, seed, turns, transfer } of [
+  { atk: 248, hp: 16, def: 96, iv: 31, seed: 17, turns: [1, 3, 2, 3, 3, 2, 3, 2, 3, 3] },
+  { atk: 110, hp: 80, def: 24, iv: 0, seed: 6, turns: [1, 3, 2, 3, 3, 3, 3, 3], transfer: 6 },
+]) {
   const teams = [
-    { species: 'Weavile', ability: 'Pressure', nature: 'Jolly', evs: { atk: 248 },
+    { species: 'Weavile', ability: 'Pressure', nature: 'Jolly', evs: { atk },
       moves: ['Ice Spinner', 'Brick Break', 'Agility'] },
     { species: 'Comfey', ability: 'Triage', nature: 'Brave', item: 'Leftovers',
-      evs: { hp: 16, def: 96, atk: 4 }, moves: ['Calm Mind'] },
+      evs: { hp, def, atk: 4 }, ivs: { hp: iv }, moves: transfer ? ['Calm Mind', 'Leech Seed'] : ['Calm Mind'] },
   ].map((set, i) => checkedTeam(sv, [{ gender: 'F', ...set }], sides[i]));
-  const battle = new Battle({ formatid: sv, seed: '1,2,3,17',
+  const battle = new Battle({ formatid: sv, seed: '1,2,3,' + seed,
     p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
   battle.makeChoices('team 1', 'team 1');
-  for (const n of [1, 3, 2, 3, 3, 2, 3, 2, 3, 3]) battle.makeChoices('move ' + n, 'move 1');
-  assert.equal(battle.turn, 11);
+  for (const n of turns) battle.makeChoices('move ' + n, battle.turn === transfer ? 'move 2' : 'move 1');
+  assert.equal(battle.turn, turns.length + 1);
   const observed = extractChannelMessages(battle.log.join('\n'), [1])[1];
   battle.destroy();
+  if (transfer) assert(observed.includes('|-heal|p2a: Comfey|75/100|[silent]'));
   const seen = setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 }).sets;
   const result = await inferSpreads({ formatid: sv, observed, channel: 1, sets: [teams[0], seen],
     known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null });
@@ -1964,7 +1968,7 @@ console.log('PASS: a transfer between opponents can refit an earlier hit and rep
   const fresh = await playInput(result.built.inputLog);
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[1]).match);
 }
-console.log('PASS: a new spread with different earlier rolls reproduces all ten turns and keeps the planted set.');
+console.log('PASS: a new spread with different earlier rolls reproduces both recoveries and keeps both planted sets.');
 
 // Damage on one Pokémon can constrain the other's maximum through
 // recoil. Check both versions of the simulator callback. The Gen 9

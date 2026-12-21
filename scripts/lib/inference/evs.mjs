@@ -1094,6 +1094,7 @@ function readTraining(context) {
     delayed: delayedReader(context, spaceOf, displaysFor, chains),
     finish() {
       state.ended = true;
+      context.suggest?.finish(chains);
       const rules = speed.rules();
       if (tainted()) return;
       speed.apply(rules);
@@ -1278,12 +1279,28 @@ function guessedMaxima({ battle, hpLine, recs }, id, view, log) {
   if (!Number.isFinite(loss)) return;
   const maximum = inputSpace(battle, rec, 'hp'), support = new Map();
   const prior = hpLine(before.line).token;
-  for (const max of maximum.values) {
+  const pairs = [];
+  for (const [j, max] of maximum.values.entries()) {
     const displays = healthDisplays(rec.pokemon, rec.exact, max);
     const ends = displays.get(after.token);
-    if (ends && displays.get(prior)?.some(hp => ends.includes(hp - loss))) support.set(max, -1n);
+    if (!ends) continue;
+    for (const hp of displays.get(prior) || []) {
+      if (!ends.includes(hp - loss)) continue;
+      support.set(max, -1n);
+      pairs.push([j, hp, hp - loss]);
+    }
   }
-  return { maximum, support, estimated: true };
+  // An unlabelled change may still be the same size after a spread
+  // edit. Try that guess with the rolls that reached its first HP.
+  // Never apply it to the knowledge or the links used for evidence.
+  const follow = chains => {
+    const chain = chains.get(rec);
+    if (!chain?.axis || chain.at !== before.at) return;
+    const path = healthPath(chains, rec, maximum, before.at, end.at);
+    for (const pair of pairs) path.keep(...pair);
+    return { ...path.proposal(), estimated: true };
+  };
+  return { maximum, support, estimated: true, follow };
 }
 
 // Map a simulator value to its nearest investment at this trial's IV.
@@ -1311,7 +1328,7 @@ export async function evProposals(trial, source, slot, diff, observed, channel, 
       knowledge.set(pid, evKnowledge(training, pid !== id));
     }
   }
-  let match, guess;
+  let match, linked, guess;
   const read = context => {
     const start = context.view.findIndex(e => e.line === `|turn|${diff.turn}`);
     const at = context.view.findIndex((e, j) => j > start && e.line === diff.actual);
@@ -1321,12 +1338,16 @@ export async function evProposals(trial, source, slot, diff, observed, channel, 
     guess = guessedMaxima(context, id, view, rawLog);
     return readTraining({
       ...context, view,
-      suggest: { at: view[at].at, take(value) { match = value; } },
+      suggest: {
+        at: view[at].at,
+        take(value) { match = value; },
+        finish(chains) { linked = guess?.follow(chains); },
+      },
     });
   };
   await trainingEvidence({ inputLog, observed, channel, knowledge, hidden: {}, readTraining: read });
   const best = new Map();
-  for (const result of [match, guess]) {
+  for (const result of [match, linked, guess]) {
     if (!result || best.size) continue;
     const { axis, maximum, support, estimated } = result;
     if (axis && axis.rec.id !== id) continue;
