@@ -880,10 +880,10 @@ function pairedEdges(hints, trial, given, dex, training) {
 
 // Sample the nearest fits and both ends of the cost order. The proposal
 // already paid for HP and the other stat as a pair.
-async function* healthEdits(trial, given, slot, diff, channel, training) {
+async function* healthEdits(trial, given, slot, diff, channel, training, outgoing = false) {
   const set = trial.sets[slot.s][slot.i];
   const observed = extractChannelMessages(trial.built.rawLog.join('\n'), [channel])[channel];
-  const rows = await evProposals(trial, given, slot, diff, observed, channel, training);
+  const rows = await evProposals(trial, given, slot, diff, observed, channel, training, outgoing);
   if (!rows.length) return;
   const candidates = new Set([rows[0], rows.at(-1), rows[1], rows[Math.floor(rows.length / 2)], ...rows]);
   for (const { hp, ivs, stat, v, nature, estimated, rolls } of [...candidates].filter(Boolean).slice(0, 20)) {
@@ -926,12 +926,20 @@ function legalStart(validator, set, guesses, training) {
 
 // Two otherwise identical announcements can name different stats. Rank
 // trials for the named stat first, leaving Showdown to decide what plays.
-function* namedStatTrials(diff, slot, set, dex, fixedNature, training) {
+function namedStat(diff, slot) {
   const wanted = String(diff.expected).split('|'), got = String(diff.actual).split('|');
   if (slot.pinned || !wanted[3] || wanted[2] !== got[2] || wanted[1] !== got[1] ||
     !wanted[2]?.startsWith(slot.side) || !wanted[2].endsWith(': ' + slot.name)) return;
   const stat = STAT_IDS.find(s => wanted[3].endsWith(s));
-  if (!stat || !STAT_IDS.some(s => s !== stat && wanted[3].slice(0, -stat.length) + s === got[3])) return;
+  if (!stat) return;
+  const other = STAT_IDS.find(s => s !== stat && wanted[3].slice(0, -stat.length) + s === got[3]);
+  if (other) return { stat, other };
+}
+
+function* namedStatTrials(diff, slot, set, dex, fixedNature, training) {
+  const hint = namedStat(diff, slot);
+  if (!hint) return;
+  const { stat } = hint;
   const natures = fixedNature ? [] : dex.natures.all().filter(n => n.plus === stat).map(n => n.name);
   const evs = invest(set.evs, stat, training.cap, training.budget);
   for (const nature of [set.nature, ...natures]) yield { nature, evs };
@@ -1961,7 +1969,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       // earlier rolls changed together under a new investment.
       const followHits = order === 'guided' && training.evs && known.some(Boolean) &&
         want[1] === '-heal' && diff.turn >= 3 && best.score[2] >= -2;
-      if ((followHits || options.healthBudget != null) && Number.isFinite(best.score[2]) && best.built.rawLog &&
+      // A supplied team's exact loss can instead suggest a change
+      // to the opposing attacker, including the rolls on earlier hits.
+      const outgoing = training.evs && known[channel - 1] && want[1] === '-damage' &&
+        identSide(want[2]) === 'p' + channel && !tagsOf(diff.expected).from &&
+        want[3]?.includes('/') && (got[3]?.includes('/') || got[3] === '0 fnt');
+      if ((followHits || outgoing && order === 'guided' || options.healthBudget != null) &&
+          Number.isFinite(best.score[2]) && best.built.rawLog &&
           (want[1] === '-damage' || want[1] === '-heal') && !done()) {
         if (want[1] === '-damage' && (want[3] === '0 fnt') !== (got[3] === '0 fnt')) {
           reads ??= await inspectStats(best);
@@ -1977,18 +1991,33 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
             if (await tryChange(partner, patch)) break experiments;
           }
         }
-        const slot = relevant.find(x => !x.pinned && !x.max && x.side === identSide(want[2]) && x.name === identName(want[2]));
+        let slot = relevant.find(x => !x.pinned && !x.max && x.side === identSide(want[2]) && x.name === identName(want[2]));
+        if (!slot && outgoing) {
+          reads ??= await inspectStats(best);
+          slot = reads.hints.find(h => h.stat !== 'hp' && !h.slot.pinned && h.slot.side !== identSide(want[2]))?.slot;
+        }
         if (slot) {
           const given = options.sets[slot.s][slot.i];
           const changed = [];
-          for await (const { patch, estimated, pins } of healthEdits(best, given, slot, diff, channel, training)) {
+          for await (const { patch, estimated, pins } of healthEdits(best, given, slot, diff, channel, training, outgoing)) {
             const n = retreats.length;
-            if (await tryChange(slot, patch)) break experiments;
-            if (pins && !done()) {
+            if (!outgoing && await tryChange(slot, patch)) break experiments;
+            if ((pins || outgoing) && !done()) {
+              const base = pins ? { built: { ...best.built, pins } } : best;
               const teams = replace(best.sets, slot, patch);
-              const played = await test(teams, { built: { ...best.built, pins } }, 'prior');
+              const played = await test(teams, base, pins ? 'prior' : undefined);
               if (played && better(played.score, next.score)) next = played;
               if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+              // The new investment can disturb an earlier announcement.
+              // If it now names another stat, try lowering that one too.
+              const hint = outgoing && played && namedStat(difference(played), slot);
+              if (hint && patch.evs[hint.other] && !done()) {
+                const evs = { ...patch.evs, [hint.other]: 0 };
+                const again = await test(replace(best.sets, slot, { ...patch, evs }), base, 'prior');
+                if (again && better(again.score, next.score)) next = again;
+                if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+              }
+              if (outgoing && pins && await tryChange(slot, patch)) break experiments;
             }
             if (retreats.length === n) continue;
             const earlier = retreats.at(-1).trial;

@@ -899,6 +899,7 @@ function damageReader(context, spaceOf, displaysFor, chains) {
   // Do not spend the share of a later hit that would have fitted
   // under the full-product accounting. Use the rows saved so far.
   let reserved = remaining;
+  const attacks = context.suggest?.outgoing && new Map();
   return (hit, inputs, ask) => {
     const target = byPokemon.get(hit.target);
     if (tainted() || !unchanged(target) || !remaining) return;
@@ -959,7 +960,7 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       if (remaining <= reserved) return;
       remaining--;
       const row = ask(values);
-      if (path && roll) roll.rows[i] = row;
+      if (roll && (path || attacks)) roll.rows[i] = row;
       if (row && path) for (const n of row) rolled.set(n, (rolled.get(n) || 0n) | storedBit(i));
       return row;
     });
@@ -992,6 +993,16 @@ function damageReader(context, spaceOf, displaysFor, chains) {
           for (const [i, first, last] of exits.get(loss) || []) path.keep(i, first, last, mask);
         }
         if (context.suggest?.at === lineAt) return context.suggest.take(path.proposal());
+      }
+      // A private trial can instead vary just the other participant.
+      // Remember the faces on earlier hits using the same stored stat.
+      if (roll && attacks && target.kn.known && axes.length === 1 && axes[0].rec.pokemon === hit.source) {
+        const [axis] = axes;
+        const earlier = attacks.get(axis.space) || [];
+        const faces = roll.rows.map(row => row?.findIndex(n => losses.has(n)));
+        const hits = [...earlier, { at: roll.at, faces }];
+        if (context.suggest.at === lineAt) return context.suggest.take({ axis, hits });
+        if (axis.alive[axis.own]) attacks.set(axis.space, hits);
       }
       if (axes.some(axis => !axis.alive[axis.own]) || !hpAlive[maxima.indexOf(hit.target.maxhp)]) return;
       const before = new Map(axes.map(({ rec }) => [rec, evSummary(rec.kn)]));
@@ -1102,6 +1113,7 @@ function readTraining(context) {
       }
       return starts;
     },
+    outgoing: context.suggest?.outgoing,
     damage: damageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
     recoil: recoilReader(context, spaceOf, displaysFor, chains),
@@ -1329,10 +1341,37 @@ function nearbyInvestments(set, stat, byPair, { cap, ivCap }, iv = set.ivs?.[sta
   return values;
 }
 
+// A hit on a supplied team can have an exact loss. Ask which
+// investments produced it and keep one roll per earlier hit on
+// the same stat. Only a fresh replay can certify a proposed team.
+function attacksAt({ axis, hits }, set, source, training) {
+  const { stat, space, alive } = axis;
+  const given = set.ivs?.[stat] ?? training.ivCap;
+  const width = training.ivCap + 1;
+  const found = new Map();
+  for (const { byPair, natures } of space.sets) {
+    if (source.nature && !natures.includes(source.nature)) continue;
+    const nature = natures.includes(set.nature) ? set.nature : natures[0];
+    for (let j = 0; j < byPair.length; j++) {
+      const k = byPair[j];
+      if (!alive[k]) continue;
+      const iv = j % width;
+      if (iv !== given && source.ivs?.[stat] != null) continue;
+      const v = (j - iv) / width;
+      const distance = Math.abs(v - set.evs[stat]) + 4 * Math.abs(iv - given) + (nature === set.nature ? 0 : 128);
+      if (found.has(k) && found.get(k).distance <= distance) continue;
+      const ivs = iv === given ? undefined : { ...set.ivs, [stat]: iv };
+      const rolls = hits.filter(h => h.faces[k] >= 0).map(h => [h.at, h.faces[k]]);
+      found.set(k, { hp: set.evs.hp, stat, v, ivs, nature, rolls, distance });
+    }
+  }
+  return [...found.values()].sort((a, b) => a.distance - b.distance);
+}
+
 // Ask about the desired HP display, under this trial's equipment and the
 // other guessed spreads. The proposal never goes into the evidence. Only
 // a validated, replayed team can supply a witness.
-export async function evProposals(trial, source, slot, diff, observed, channel, training) {
+export async function evProposals(trial, source, slot, diff, observed, channel, training, outgoing = false) {
   const { inputLog, rawLog } = trial.built;
   const set = trial.sets[slot.s][slot.i];
   const knowledge = new Map(), id = `${slot.side}:${slot.i}`;
@@ -1349,17 +1388,18 @@ export async function evProposals(trial, source, slot, diff, observed, channel, 
     if (start < 0 || at < 0) return readTraining(context);
     const view = context.view.slice(0, at + 1);
     view[at] = { ...view[at], line: diff.expected };
-    guess = guessedMaxima(context, id, view, rawLog);
+    if (!outgoing) guess = guessedMaxima(context, id, view, rawLog);
     return readTraining({
       ...context, view,
       suggest: {
-        at: view[at].at,
+        outgoing, at: view[at].at,
         take(value) { match = value; },
         finish(chains) { linked = guess?.follow(chains); },
       },
     });
   };
   await trainingEvidence({ inputLog, observed, channel, knowledge, hidden: {}, readTraining: read });
+  if (outgoing) return match?.hits && match.axis.rec.id === id ? attacksAt(match, set, source, training) : [];
   const best = new Map();
   for (const result of [match, linked, guess]) {
     if (!result || best.size) continue;

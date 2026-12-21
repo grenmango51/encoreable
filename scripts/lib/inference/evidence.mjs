@@ -10743,8 +10743,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // The simulator told us which draw came from randomizer. The
     // observed critical result is fixed on the dry move below.
     const face = draws.find(d => d.i === hit.rollAt && d.from === ROLLS && d.to === -1);
-    if (!face || (!collect && target.hp <= real) || hit.blockedBySub || source === target ||
-        move.isZ || move.isMax || move.multihit || move.noFaint || move.spreadHit ||
+    // A proposed attack only asks which raw roll might fit the
+    // requested loss. Even a hit that currently knocks the target
+    // out or triggers Damage can guide a trial. It is never a proof.
+    if (!face || (!collect && !training.outgoing && target.hp <= real) || hit.blockedBySub || source === target ||
+        move.isZ || move.isMax || (move.multihit && !training.outgoing) || move.noFaint || move.spreadHit ||
         move.basePowerCallback || move.damageCallback || move.damage || move.ohko ||
         move.onModifyMove || move.onModifyType || move.onBasePower || move.onDamage) return;
     const handlers = () => battle.findEventHandlers(target, 'Damage', source);
@@ -10758,7 +10761,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (out.length || bears(prepLooked.trainingSlots, prepLooked.names) || bears(liveSlots(), looked)) {
         return storedAlternatives(hit);
       }
-    } else if (!collect && handlers().length) return;
+    } else if (!collect && !training.outgoing && handlers().length) return;
     const undo = [];
     let dependent = false;
     const readers = new Map();
@@ -11010,7 +11013,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             source, rec: byPokemon.get(target), amount: result[0], start, end: battle.log.length,
           });
         }
-        if (apply && result[0] === hit.real && before - target.hp === hit.real && target.hp > 0) {
+        if (apply && (training.outgoing || result[0] === hit.real && before - target.hp === hit.real && target.hp > 0)) {
           apply(start, battle.log.length);
         }
         return result;

@@ -213,6 +213,11 @@ maximum and another investment together, including a different HP IV.
 For repeated recoveries, try the same spread with the earlier damage
 rolls that led to that HP. A trial can also reuse the size of an
 unlabelled HP change with the rolls that reached its starting HP.
+For an exact hit on a supplied team, try the opposing attacker's
+investment with one compatible roll for each earlier hit on the
+same stat. A changed stat announcement can suggest lowering a second
+investment. Even a trial hit that knocks out the recipient can
+suggest an edit for a nonlethal hit.
 When the first of two hits already matches,
 try adjusting a stat Showdown read on the second target first.
 When the earlier hit no longer matches, the search can try another roll

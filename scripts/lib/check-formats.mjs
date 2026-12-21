@@ -1598,6 +1598,34 @@ console.log('PASS: National Dex damaging and status Z-Moves, ambiguous base move
 const adv = 'gen3ou';
 assert(replayFormat(adv));
 assert(!TeamValidator.get(adv).ruleTable.has('teampreview'));
+// Two rolls can require the same changed attack. The new spread
+// must also keep the stat Showdown announced when the attacker entered.
+for (const [seed, spa, iv, hp] of [[7, 8, 31, 0], [78, 12, 20, 208]]) {
+  const teams = [
+    { species: 'Deoxys-Speed', ability: 'Pressure', nature: 'Timid', item: 'Focus Sash',
+      evs: { hp, def: 4, spe: 252 }, moves: ['Spikes'] },
+    { species: 'Iron Crown', ability: 'Quark Drive', nature: 'Bold', item: 'Booster Energy',
+      evs: { spa, spe: 12, hp: 20 }, ivs: { spa: iv }, moves: ['Tachyon Cutter'] },
+  ].map((set, i) => checkedTeam(sv, [set], sides[i]));
+  const battle = new Battle({ formatid: sv, seed: '1,2,3,' + seed,
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 1', 'team 1');
+  battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [1])[1];
+  battle.destroy();
+  assert(observed.includes('|-start|p2a: Iron Crown|quarkdrivespa'));
+  assert.equal(observed.filter(l => l.startsWith('|-damage|p1a: Deoxys|')).length, 2);
+  const seen = setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 }).sets;
+  const result = await inferSpreads({ formatid: sv, observed, channel: 1, sets: [teams[0], seen],
+    known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[1]).match);
+  const real = teams[1][0];
+  assert(result.pokemon.find(p => p.id === 'p2:0').contains(fullEvs(real.evs), real.nature, real.ivs));
+}
+console.log('PASS: two hits on a supplied team keep the earlier stat announcement and the real attacker.');
+
 // The recipient's item could change preparation, the calculation or
 // the Damage event. Keep the union under every eligible assignment.
 // Another uncertain draw before the calculation sets the hit aside.
