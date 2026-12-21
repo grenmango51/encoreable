@@ -2297,6 +2297,45 @@ console.log('PASS: a transfer between opponents can refit an earlier hit and rep
 }
 console.log('PASS: an investment and its earlier rolls reproduce entry damage and a delayed recovery.');
 
+// A change of ability affects hits from two attackers, and saving the
+// last hit requires a different roll on the same actor's earlier hit.
+{
+  const formatid = 'gen9nationaldex';
+  const planted = [[
+    { species: 'Clefable', gender: 'F', ability: 'Magic Guard', nature: 'Adamant', moves: ['Flamethrower'],
+      evs: { hp: 28, def: 227, spa: 3, spd: 4 }, ivs: { spa: 6 } },
+    { species: 'Mew', ability: 'Synchronize', nature: 'Bold', item: 'Life Orb', moves: ['Fire Punch', 'Double-Edge', 'Psychic'],
+      evs: { hp: 176, atk: 3, spe: 79 }, ivs: { atk: 11 } },
+  ], [
+    { species: 'Snorlax', gender: 'F', ability: 'Immunity', nature: 'Timid', moves: ['Sleep Talk'],
+      evs: { hp: 139, spd: 4 }, ivs: { def: 0, atk: 0 } },
+  ]].map((team, i) => checkedTeam(formatid, team, sides[i]));
+  const game = new Battle({ formatid, seed: '1,2,3,5',
+    p1: { name: 'A', team: Teams.pack(planted[0]) }, p2: { name: 'B', team: Teams.pack(planted[1]) } });
+  game.makeChoices('team 12', 'team 1');
+  for (const action of ['move 1', 'switch 2', 'move 1', 'move 2']) game.makeChoices(action, 'move 1');
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  assert(observed.some(l => l === '|-crit|p2a: Snorlax'));
+  const sets = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true, channel: 0 }).sets);
+  assert.equal(sets[1][0].boxes.ability, 'assumed');
+  assert.notEqual(sets[1][0].ability, planted[1][0].ability);
+  const result = await inferSpreads({ formatid, observed, channel: 0, sets, known: [false, false],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  for (const [s, team] of planted.entries()) for (const [i, set] of team.entries()) {
+    const id = `${sides[s]}:${i}`;
+    const slot = result.pokemon.find(p => p.id === id);
+    assert(slot.contains(fullEvs(set.evs), set.nature, set.ivs));
+    const { items, abilities } = result.equipment.get(id);
+    assert(items.some(v => toID(v) === toID(set.item)));
+    assert(abilities.some(v => toID(v) === toID(set.ability)));
+  }
+}
+console.log('PASS: refitting a guessed ability and two attackers keeps the three planted sets.');
+
 // A later recovery on one participant requires different rolls on
 // several earlier hits. They also move the other participant's heals.
 // The guesses for both histories must survive a fresh public replay.

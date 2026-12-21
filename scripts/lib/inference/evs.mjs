@@ -998,6 +998,13 @@ function damageReader(context, spaceOf, displaysFor, chains) {
     const path = maxHP && axes.length === 1 && axes[0].rec === target ?
       healthPath(chains, target, maxHP, previousAt, lineAt, axes[0], roll) : null;
     const exits = new Map();
+    // Changing an ability can spoil several HP displays. Reaching the
+    // same internal HP as the earlier trial can also keep its later
+    // rolls useful. This only ranks proposals for a new simulation.
+    const prior = context.suggest?.previousLog;
+    const preferred = prior && new Set();
+    const oldStart = prior && trialHP(prior, previousAt, target, hpLine);
+    const oldEnd = prior && lineAt !== context.suggest.at && trialHP(prior, lineAt, target, hpLine);
     for (const [i, max] of maxima.entries()) {
       if (maxHP?.allowed && !maxHP.allowed[i]) continue;
       if (shared && max !== target.pokemon.maxhp) continue;
@@ -1007,6 +1014,7 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       for (const first of starts || []) {
         for (const last of displays.get(current.token) || []) {
           const loss = first - last;
+          if (preferred && first === oldStart && (!Number.isInteger(oldEnd) || last === oldEnd)) preferred.add(loss);
           if (!losses.has(loss)) losses.set(loss, []);
           losses.get(loss).push(i);
           if (path) {
@@ -1065,7 +1073,15 @@ function damageReader(context, spaceOf, displaysFor, chains) {
         const [axis] = axes;
         const earlier = attacks.get(axis.space) || [];
         const faces = roll.rows.map(row => row?.findIndex(n => losses.has(n)));
-        const hits = [...earlier, { at: roll.at, faces }];
+        const sameHP = preferred && roll.rows.map(row => row?.findIndex(n => preferred.has(n)));
+        const hits = [...earlier, { at: roll.at, faces, sameHP }];
+        if (context.suggest.refit) {
+          attacks.set(axis.space, hits);
+          if (context.suggest.refit === axis.rec.id && (!context.suggest.lastHit || context.suggest.at === lineAt)) {
+            context.suggest.take({ axis, hits, refit: true });
+          }
+          return;
+        }
         if (context.suggest.at === lineAt) return context.suggest.take({ axis, hits });
         if (axis.alive[axis.own]) attacks.set(axis.space, hits);
       }
@@ -1412,7 +1428,7 @@ function nearbyInvestments(set, stat, byPair, { cap, ivCap }, iv = set.ivs?.[sta
 // A hit on a supplied team can have an exact loss. Ask which
 // investments produced it and keep one roll per earlier hit on
 // the same stat. Only a fresh replay can certify a proposed team.
-function attacksAt({ axis, hits }, set, source, training) {
+function attacksAt({ axis, hits, refit }, set, source, training) {
   const { stat, space, alive } = axis;
   const given = set.ivs?.[stat] ?? training.ivCap;
   const width = training.ivCap + 1;
@@ -1429,11 +1445,13 @@ function attacksAt({ axis, hits }, set, source, training) {
       const distance = Math.abs(v - set.evs[stat]) + 4 * Math.abs(iv - given) + (nature === set.nature ? 0 : 128);
       if (found.has(k) && found.get(k).distance <= distance) continue;
       const ivs = iv === given ? undefined : { ...set.ivs, [stat]: iv };
-      const rolls = hits.filter(h => h.faces[k] >= 0).map(h => [h.at, h.faces[k]]);
-      found.set(k, { hp: set.evs.hp, stat, v, ivs, nature, rolls, distance });
+      const rolls = hits.filter(h => h.faces[k] >= 0).map(h => [h.at, h.sameHP?.[k] >= 0 ? h.sameHP[k] : h.faces[k]]);
+      if (refit && rolls.length !== hits.length) continue;
+      const misses = refit ? hits.filter(h => h.sameHP[k] < 0).length : 0;
+      found.set(k, { hp: set.evs.hp, stat, v, ivs, nature, rolls, distance, misses });
     }
   }
-  return [...found.values()].sort((a, b) => a.distance - b.distance);
+  return [...found.values()].sort((a, b) => a.misses - b.misses || a.distance - b.distance);
 }
 
 // A trial edit can fix a later change but disturb an earlier one on
@@ -1509,7 +1527,7 @@ function transferPath(context, id, actual, wanted, history, spaceOf, displaysFor
 // Ask about the desired HP display, under this trial's equipment and the
 // other guessed spreads. The proposal never goes into the evidence. Only
 // a validated, replayed team can supply a witness.
-export async function evProposals(trial, source, slot, diff, observed, channel, training, { outgoing, previousLog } = {}) {
+export async function evProposals(trial, source, slot, diff, observed, channel, training, { outgoing, previousLog, lastHit } = {}) {
   const { inputLog, rawLog } = trial.built;
   const set = trial.sets[slot.s][slot.i];
   const knowledge = new Map(), id = `${slot.side}:${slot.i}`;
@@ -1523,13 +1541,26 @@ export async function evProposals(trial, source, slot, diff, observed, channel, 
   const read = context => {
     if (previousLog) {
       const start = previousLog.indexOf(`|turn|${diff.turn}`);
-      const stop = previousLog.indexOf(diff.actual, start + 1);
+      // On a knockout the two split lines can be identical. Use the
+      // one in the observed channel, even if the new trial survived.
+      const stop = context.view.find(e => e.at > start && previousLog[e.at] === diff.actual)?.at ?? -1;
       if (start < 0 || stop < 0) return readTraining(context);
       const wanted = previousLog.slice(0, stop + 1);
       wanted[stop] = diff.expected;
       const actual = context.view.filter(e => e.at <= stop);
       if (actual.at(-1)?.at !== stop) return readTraining(context);
       const view = actual.map(e => ({ ...e, line: wanted[e.at] }));
+      if (outgoing) {
+        const recipient = diff.expected.split('|')[2];
+        if (!actual.at(-1).line.startsWith(`|-damage|${recipient}|`)) return readTraining(context);
+        return readTraining({
+          ...context, view, suggest: {
+            previousLog, refit: id, outgoing, lastHit, at: stop,
+            take(value) { match = value; },
+            finish() {},
+          },
+        });
+      }
       const history = new Map();
       return readTraining({ ...context, view, suggest: {
         history,

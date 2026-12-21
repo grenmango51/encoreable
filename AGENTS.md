@@ -220,6 +220,9 @@ change keeps the other IVs the validator supplied for the team.
 On a hit after a switch, try changing the recipient's investment before
 its item. If the proposed spread disturbs a hit by a different attacker,
 the repair can change both spreads and replay both hits.
+If an ability changes earlier hits, try changing the attack stats
+Showdown read on two teammates, preferring rolls that restore the earlier HP.
+A different knockout can change the lines that follow that hit.
 For repeated recoveries, try the same spread with the earlier damage
 rolls that led to that HP. When two recipients share an attacker,
 try its investment with earlier rolls for both. Recalculate entry
