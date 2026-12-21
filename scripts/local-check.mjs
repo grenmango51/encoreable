@@ -209,7 +209,7 @@ console.log(`PASS: every action kind the simulator queues is read (${ACTION_KIND
 // choice parser's delegates. A changed nested type or helper must stop a pin
 // upgrade even if the outer request fields and Side.choose are unchanged.
 const oracleSources = {
-  'sim/side.ts': '56c7a29703644d080e25267a71e75a926dc63259138d9484d99385e9865f3b72',
+  'sim/side.ts': '789e9ddfd76bb38b17c00d99faa6d835fbefe737cf35dd6e694e6a5dca18b9c1',
   'sim/battle.ts': '1dce17358654dc2d0448468724666e0d703749d4cedb855412b137e5192afc09',
   'sim/battle-queue.ts': '029c257b2a8ef4ada6c96d63319b4d2290ad3f6b4ee168b18c232e4d05b98b87',
   'sim/pokemon.ts': 'd94a6fdee0990f49f800fdf7320e17ea3aeb5c1cd0fff6133fe10ed3077504aa',
@@ -218,7 +218,7 @@ const oracleSources = {
   'sim/dex.ts': 'e4541bdef8f8256e045549969b6b20a27083fd7078af91f59ac378335efee2b5',
   'sim/dex-data.ts': '6721e00d27766f1f981bd8c67a119cb838a5cd52de54520b807ac3e78eb80b6b',
   'sim/dex-moves.ts': '050374504829be3c0d449629de2e9e8a02330b293462b694e868ded28d18b1b8',
-  'sim/dex-formats.ts': 'd2297e9e0a320ac536ed62f85008e5f093e2a5cbf89dbf9a4a5e5bc82fbcd5ad',
+  'sim/dex-formats.ts': 'a72e468312e27f6a67f9563c717f6119f72236b5c23b144ae769e3fa3168e425',
   'lib/utils.ts': 'b4a8ff445c043c97dfcbe85cfdf3b39c298ffb186ed3bec9bd86324d962b0978',
   'data/mods/champions/scripts.ts': '9271e6fdbbc66adeb6c0ae3e449b0b6e2542f50ddb97c3f6389059abc6d373ae',
   'data/mods/championsregmb/scripts.ts': 'efebc59baa78aa99cf6d98d7bf572b8141abbff804d1f9f6d17b77de479b0919',
