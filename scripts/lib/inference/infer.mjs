@@ -2557,7 +2557,7 @@ async function settleClosedFocus({
 const STAGE2_SCALE = 1;
 // Stage 2's budgets grow with the question: the events of the inference whose
 // rebuild it reads, times this, whatever the climb spent finding that rebuild.
-const STAGE2_QUESTION = 2;
+const STAGE2_QUESTION = 5;
 const stage2Question = (best) => {
   const events = Math.max(1, STAGE2_QUESTION * (best?.work?.events || 0));
   count('closed stage 2 budget basis', events);

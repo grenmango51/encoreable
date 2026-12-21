@@ -140,25 +140,35 @@ const mcStamp = new Uint32Array(HP_BITS * 2);
 const mcSlot = new Int32Array(HP_BITS * 2);
 let mStamp = 0;
 
-/**
- * Decode a packed `(v * HP_BITS + h2)` transition table row once: raw arrays
- * (for lethal masks), unique `(h2, v)` pairs, and `h2`-grouped 33-bit `v`
- * masks (`h2s`, `vLo`, `vHi`) so the backward walk tests all 33 attacker
- * values for one HP in two bitwise ops.
- */
-function decodeRow(packs) {
+// Dedicated scratch for decodeRow / decodeSourceRow so they never alias callers' hpStamp.
+const drHpStamp = new Uint32Array(HP_BITS);
+const drHpSlot = new Int32Array(HP_BITS);
+let drHStamp = 0;
+const drH2 = new Int32Array(HP_BITS);
+const drVLo = new Uint32Array(HP_BITS);
+const drVHi = new Uint8Array(HP_BITS);
+const rawH2List = new Int32Array(HP_BITS);
+const rawH2Lo = new Uint32Array(HP_BITS);
+const rawH2Hi = new Uint8Array(HP_BITS);
+const ONE_ZERO_SI = new Int32Array([0]);
+let srSiCounts = new Int32Array(256);
+let srSiToSlot = new Int32Array(256);
+let srCsrCursor = new Int32Array(256);
+let srSiOf = new Int32Array(4096);
+let srGrouped = new Int32Array(4096);
+let srOutH2 = new Int32Array(4096);
+let srOutLo = new Uint32Array(4096);
+let srOutHi = new Uint8Array(4096);
+
+function decodeRowExtra(packs, row) {
+  if (row._extra) return row._extra;
   const n = packs.length;
   const after = new Int32Array(n);
   const at = new Int32Array(n);
   const uAfter = new Int32Array(n);
   const uAt = new Int32Array(n);
-  const h2s = new Int32Array(n);
-  const vLo = new Uint32Array(n);
-  const vHi = new Uint8Array(n);
   let u = 0;
-  let nh = 0;
   if (++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
-  if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
   for (let j = 0; j < n; j++) {
     const p = packs[j];
     const h2 = p & 4095;
@@ -166,32 +176,56 @@ function decodeRow(packs) {
     const v = tag < SPAN ? tag : tag % SPAN;
     after[j] = h2;
     at[j] = v;
-    let slot;
-    if (hpStamp[h2] !== hStamp) {
-      hpStamp[h2] = hStamp;
-      slot = nh++;
-      hpSlot[h2] = slot;
-      h2s[slot] = h2;
-    } else {
-      slot = hpSlot[h2];
-    }
-    if (v < 32) vLo[slot] |= (1 << v);
-    else vHi[slot] = 1;
     const pair = h2 * SPAN + v;
     if (pairStamp[pair] === stamp) continue;
     pairStamp[pair] = stamp;
     uAfter[u] = h2;
     uAt[u++] = v;
   }
-  return {
-    after,
-    at,
-    uAfter: uAfter.subarray(0, u),
-    uAt: uAt.subarray(0, u),
-    h2s: h2s.subarray(0, nh),
-    vLo: vLo.subarray(0, nh),
-    vHi: vHi.subarray(0, nh),
+  const ex = { after, at, uAfter: uAfter.subarray(0, u), uAt: uAt.subarray(0, u) };
+  row._extra = ex;
+  return ex;
+}
+
+/**
+ * Decode a packed `(v * HP_BITS + h2)` transition table row once: `h2`-grouped
+ * 33-bit `v` masks (`h2s`, `vLo`, `vHi`) so walks test all 33 attacker values
+ * for one HP in two bitwise ops, with lazy raw/unique arrays only when needed.
+ */
+function decodeRow(packs) {
+  const n = packs.length;
+  let nh = 0;
+  if (++drHStamp >= 0xffffffff) { drHpStamp.fill(0); drHStamp = 1; }
+  for (let j = 0; j < n; j++) {
+    const p = packs[j];
+    const h2 = p & 4095;
+    const tag = p >>> 12;
+    const v = tag < SPAN ? tag : tag % SPAN;
+    let slot;
+    if (drHpStamp[h2] !== drHStamp) {
+      drHpStamp[h2] = drHStamp;
+      slot = nh++;
+      drHpSlot[h2] = slot;
+      drH2[slot] = h2;
+      drVLo[slot] = 0;
+      drVHi[slot] = 0;
+    } else {
+      slot = drHpSlot[h2];
+    }
+    if (v < 32) drVLo[slot] |= (1 << v);
+    else drVHi[slot] = 1;
+  }
+  const row = {
+    h2s: drH2.slice(0, nh),
+    vLo: drVLo.slice(0, nh),
+    vHi: drVHi.slice(0, nh),
+    _extra: null,
+    get after() { return decodeRowExtra(packs, this).after; },
+    get at() { return decodeRowExtra(packs, this).at; },
+    get uAfter() { return decodeRowExtra(packs, this).uAfter; },
+    get uAt() { return decodeRowExtra(packs, this).uAt; },
   };
+  return row;
 }
 const EMPTY_DECODED_ROW = decodeRow(new Int32Array(0));
 const decodedRowCache = new WeakMap();
@@ -203,6 +237,124 @@ function decodeRowCached(packs) {
     decodedRowCache.set(packs, row);
   }
   return row;
+}
+
+const EMPTY_SOURCE_ROW = {
+  sis: new Int32Array(0),
+  siOff: new Int32Array([0]),
+  h2s: new Int32Array(0),
+  vLo: new Uint32Array(0),
+  vHi: new Uint8Array(0),
+};
+const decodedSourceRowCache = new WeakMap();
+/**
+ * Decode a packed `((si * SPAN + v) * HP_BITS + h2)` row grouped by `si`,
+ * collapsing all duplicate damage rolls and packing all 33 `v` values per
+ * `(si, h2)` into a 33-bit `(vLo, vHi)` mask.
+ */
+function decodeSourceRowCached(packs) {
+  if (!packs || !packs.length) return EMPTY_SOURCE_ROW;
+  let sr = decodedSourceRowCache.get(packs);
+  if (sr) return sr;
+  const n = packs.length;
+  if (n > srSiOf.length) srSiOf = new Int32Array(Math.max(n, srSiOf.length * 2));
+  let maxSi = 0;
+  let lastTag = -1;
+  let lastSi = 0;
+  for (let j = 0; j < n; j++) {
+    const tag = packs[j] >>> 12;
+    let si;
+    if (tag === lastTag) {
+      si = lastSi;
+    } else {
+      lastTag = tag;
+      si = tag < SPAN ? 0 : (tag * INV_SPAN) | 0;
+      lastSi = si;
+      if (si > maxSi) maxSi = si;
+    }
+    srSiOf[j] = si;
+  }
+  if (maxSi === 0) {
+    const r = decodeRowCached(packs);
+    sr = { sis: ONE_ZERO_SI, siOff: new Int32Array([0, r.h2s.length]), h2s: r.h2s, vLo: r.vLo, vHi: r.vHi };
+    decodedSourceRowCache.set(packs, sr);
+    return sr;
+  }
+  if (maxSi >= srSiCounts.length) {
+    const sz = Math.max(maxSi + 1, srSiCounts.length * 2);
+    srSiCounts = new Int32Array(sz);
+    srSiToSlot = new Int32Array(sz);
+    srCsrCursor = new Int32Array(sz);
+  } else {
+    srSiCounts.fill(0, 0, maxSi + 1);
+  }
+  for (let j = 0; j < n; j++) srSiCounts[srSiOf[j]]++;
+  let nSi = 0;
+  for (let si = 0; si <= maxSi; si++) if (srSiCounts[si]) nSi++;
+  const sis = new Int32Array(nSi);
+  const csrOff = new Int32Array(nSi + 1);
+  let pos = 0;
+  let q = 0;
+  for (let si = 0; si <= maxSi; si++) {
+    const c = srSiCounts[si];
+    if (!c) continue;
+    sis[q] = si;
+    srSiToSlot[si] = q;
+    csrOff[q] = pos;
+    srCsrCursor[q] = pos;
+    pos += c;
+    q++;
+  }
+  csrOff[nSi] = pos;
+  if (n > srGrouped.length) srGrouped = new Int32Array(Math.max(n, srGrouped.length * 2));
+  for (let j = 0; j < n; j++) {
+    const slot = srSiToSlot[srSiOf[j]];
+    srGrouped[srCsrCursor[slot]++] = packs[j];
+  }
+  const siOff = new Int32Array(nSi + 1);
+  let totalH = 0;
+  for (let qi = 0; qi < nSi; qi++) {
+    const si = sis[qi];
+    const tagBase = si * SPAN;
+    const start = csrOff[qi];
+    const end = csrOff[qi + 1];
+    const maxNeed = totalH + Math.min(HP_BITS, end - start);
+    if (maxNeed > srOutH2.length) {
+      const sz = Math.max(maxNeed, srOutH2.length * 2);
+      const nh2 = new Int32Array(sz); nh2.set(srOutH2.subarray(0, totalH)); srOutH2 = nh2;
+      const nlo = new Uint32Array(sz); nlo.set(srOutLo.subarray(0, totalH)); srOutLo = nlo;
+      const nhi = new Uint8Array(sz); nhi.set(srOutHi.subarray(0, totalH)); srOutHi = nhi;
+    }
+    if (++drHStamp >= 0xffffffff) { drHpStamp.fill(0); drHStamp = 1; }
+    for (let p = start; p < end; p++) {
+      const packed = srGrouped[p];
+      const h2 = packed & 4095;
+      const v = (packed >>> 12) - tagBase;
+      let slot;
+      if (drHpStamp[h2] !== drHStamp) {
+        drHpStamp[h2] = drHStamp;
+        slot = totalH++;
+        drHpSlot[h2] = slot;
+        srOutH2[slot] = h2;
+        srOutLo[slot] = 0;
+        srOutHi[slot] = 0;
+      } else {
+        slot = drHpSlot[h2];
+      }
+      if (v < 32) srOutLo[slot] |= (1 << v);
+      else srOutHi[slot] = 1;
+    }
+    siOff[qi + 1] = totalH;
+  }
+  sr = {
+    sis,
+    siOff,
+    h2s: srOutH2.slice(0, totalH),
+    vLo: srOutLo.slice(0, totalH),
+    vHi: srOutHi.slice(0, totalH),
+  };
+  decodedSourceRowCache.set(packs, sr);
+  return sr;
 }
 // Scratch buffers for partitioning a KeyChain group by one stat dimension (0..32).
 const splitCounts = new Int32Array(SPAN);
@@ -1584,8 +1736,146 @@ function buildRawRow(
   const needPayload = needTags || needAmt || needSis;
   const pAfter = rawScratch(6, packs.length);
   const pAt = rawScratch(7, packs.length);
+  const canFastSr = !fatal && !amounts && !tagAllow && !dealtVictimOk && !dealtOk && !hasDealtByHp && !needTags && !needAmt;
   let row;
-  if (!needPayload) {
+  if (canFastSr && !needSis) {
+    const sr = decodeSourceRowCached(packs);
+    let viaLo = -1;
+    let viaHi = 1;
+    if (viaAllow) {
+      viaLo = 0; viaHi = 0;
+      for (let v = 0; v < 32; v++) if (viaAllow[v]) viaLo |= (1 << v);
+      if (viaAllow[32]) viaHi = 1;
+    }
+    const { sis: srSis, siOff, h2s, vLo, vHi } = sr;
+    let nh = 0;
+    if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+    for (let qi = 0; qi < srSis.length; qi++) {
+      if (siOk && !siOk[srSis[qi]]) continue;
+      for (let p = siOff[qi], end = siOff[qi + 1]; p < end; p++) {
+        const lo = vLo[p] & viaLo;
+        const hi = vHi[p] & viaHi;
+        if (!(lo | hi)) continue;
+        const h2 = h2s[p];
+        if (hpStamp[h2] !== hStamp) {
+          hpStamp[h2] = hStamp;
+          rawH2List[nh++] = h2;
+          rawH2Lo[h2] = lo;
+          rawH2Hi[h2] = hi;
+        } else {
+          rawH2Lo[h2] |= lo;
+          rawH2Hi[h2] |= hi;
+        }
+      }
+    }
+    let np = 0;
+    for (let i = 0; i < nh; i++) {
+      const h2 = rawH2List[i];
+      let lo = rawH2Lo[h2];
+      while (lo) {
+        const bit = lo & -lo;
+        pAfter[np] = h2;
+        pAt[np] = 31 - Math.clz32(bit);
+        np++;
+        lo ^= bit;
+      }
+      if (rawH2Hi[h2]) {
+        pAfter[np] = h2;
+        pAt[np] = 32;
+        np++;
+      }
+    }
+    row = np === 0 ? EMPTY_RAW_ROW : {
+      pAfter: pAfter.slice(0, np),
+      pAt: pAt.slice(0, np),
+      pStart: null,
+      pTags: null,
+      pAmt: null,
+      pSis: null,
+      pDone: new Uint8Array(np),
+    };
+  } else if (canFastSr && needSis) {
+    const sr = decodeSourceRowCached(packs);
+    let viaLo = -1;
+    let viaHi = 1;
+    if (viaAllow) {
+      viaLo = 0; viaHi = 0;
+      for (let v = 0; v < 32; v++) if (viaAllow[v]) viaLo |= (1 << v);
+      if (viaAllow[32]) viaHi = 1;
+    }
+    const { sis: srSis, siOff, h2s, vLo, vHi } = sr;
+    const sis = rawScratch(4, packs.length);
+    const pairOf = rawScratch(5, packs.length);
+    let u = 0;
+    let np = 0;
+    if (++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
+    for (let qi = 0; qi < srSis.length; qi++) {
+      const si = srSis[qi];
+      if (siOk && !siOk[si]) continue;
+      for (let p = siOff[qi], end = siOff[qi + 1]; p < end; p++) {
+        let lo = vLo[p] & viaLo;
+        const hi = vHi[p] & viaHi;
+        if (!(lo | hi)) continue;
+        const h2 = h2s[p];
+        const pairBase = h2 * SPAN;
+        while (lo) {
+          const bit = lo & -lo;
+          const v = 31 - Math.clz32(bit);
+          const pair = pairBase + v;
+          let slot;
+          if (pairStamp[pair] !== stamp) {
+            pairStamp[pair] = stamp;
+            slot = np++;
+            pairSlot[pair] = slot;
+            pAfter[slot] = h2;
+            pAt[slot] = v;
+          } else {
+            slot = pairSlot[pair];
+          }
+          pairOf[u] = slot;
+          sis[u] = si;
+          u++;
+          lo ^= bit;
+        }
+        if (hi) {
+          const pair = pairBase + 32;
+          let slot;
+          if (pairStamp[pair] !== stamp) {
+            pairStamp[pair] = stamp;
+            slot = np++;
+            pairSlot[pair] = slot;
+            pAfter[slot] = h2;
+            pAt[slot] = 32;
+          } else {
+            slot = pairSlot[pair];
+          }
+          pairOf[u] = slot;
+          sis[u] = si;
+          u++;
+        }
+      }
+    }
+    if (u === 0) {
+      row = EMPTY_RAW_ROW;
+    } else {
+      const pStart = new Int32Array(np + 1);
+      for (let j = 0; j < u; j++) pStart[pairOf[j] + 1]++;
+      for (let q = 0; q < np; q++) pStart[q + 1] += pStart[q];
+      const fill = rawScratch(8, np);
+      for (let q = 0; q < np; q++) fill[q] = pStart[q];
+      const pSis = new Int32Array(u);
+      for (let j = 0; j < u; j++) pSis[fill[pairOf[j]]++] = sis[j];
+      row = {
+        pAfter: pAfter.slice(0, np),
+        pAt: pAt.slice(0, np),
+        pStart,
+        pTags: null,
+        pAmt: null,
+        pSis,
+        pDone: new Uint8Array(np),
+      };
+    }
+  } else if (!needPayload) {
     let np = 0;
     if (++stamp >= 0xffffffff) { pairStamp.fill(0); stamp = 1; }
     for (let j = 0; j < packs.length; j++) {
@@ -2205,6 +2495,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
     }
     const fastDecode = !!(change.table && !change.dealtOf && !survived
       && !sourceOk && !passed && !filterTags && !siLive);
+    const fastSourceDecode = !fastDecode && !!(change.table && !change.dealtOf && !survived && !filterTags);
     const evalDone = (g, h, M, allow) => {
       let res = done.get(g);
       if (!res) {
@@ -2268,6 +2559,89 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) via.push(v);
             if (sHi) via.push(32);
             res.via = via;
+          }
+        } else if (fastSourceDecode) {
+          const sr = decodeSourceRowCached(change.table.get(g));
+          const { sis: srSis, siOff, h2s, vLo, vHi } = sr;
+          if (srSis.length) {
+            const aLo = allow ? allow[0] : 0;
+            const aHi = allow ? allow[1] : HP_BITS;
+            const hs = [];
+            let sLo = 0;
+            let sHi = 0;
+            const pLo = tied ? [] : null;
+            const pHi = tied ? [] : null;
+            if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+            for (let qi = 0; qi < srSis.length; qi++) {
+              const si = srSis[qi];
+              if (siLive && !siLive[si]) continue;
+              const tagBase = passed ? si * SPAN : 0;
+              let siHit = false;
+              let stLo = 0;
+              let stHi = 0;
+              for (let p = siOff[qi], end = siOff[qi + 1]; p < end; p++) {
+                const h2 = h2s[p];
+                if (h2 < aLo || h2 > aHi) continue;
+                const lo = vLo[p] & viaLo;
+                const hi = vHi[p] & viaHi;
+                if (!(lo | hi)) continue;
+                siHit = true;
+                stLo |= lo;
+                stHi |= hi;
+                sLo |= lo;
+                sHi |= hi;
+                let slot;
+                if (hpStamp[h2] !== hStamp) {
+                  hpStamp[h2] = hStamp;
+                  slot = hs.length;
+                  hpSlot[h2] = slot;
+                  hs.push(h2);
+                  if (pLo) { pLo.push(lo); pHi.push(hi); }
+                } else if (pLo) {
+                  slot = hpSlot[h2];
+                  pLo[slot] |= lo;
+                  pHi[slot] |= hi;
+                }
+                if (passed || dealtByV) {
+                  const d = h - h2;
+                  let b = lo;
+                  while (b) {
+                    const bit = b & -b;
+                    const v = 31 - Math.clz32(bit);
+                    if (passed) passed.add(tagBase + v);
+                    if (dealtByV) {
+                      let s = dealtByV[v];
+                      if (!s) s = dealtByV[v] = new Set();
+                      s.add(d);
+                    }
+                    b ^= bit;
+                  }
+                  if (hi) {
+                    if (passed) passed.add(tagBase + 32);
+                    if (dealtByV) {
+                      let s = dealtByV[32];
+                      if (!s) s = dealtByV[32] = new Set();
+                      s.add(d);
+                    }
+                  }
+                }
+              }
+              if (siHit) {
+                if (sourceOk) sourceOk[si] = 1;
+                if (sourceTiedLo) {
+                  sourceTiedLo[si] |= stLo;
+                  sourceTiedHi[si] |= stHi;
+                }
+              }
+            }
+            res.hs = hs;
+            if (tied) { res.h2s = hs; res.vLo = pLo; res.vHi = pHi; }
+            if (supportedArr && !tied) {
+              const via = [];
+              if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) via.push(v);
+              if (sHi) via.push(32);
+              res.via = via;
+            }
           }
         } else {
           const pairs = change.table.get(g);
@@ -2947,7 +3321,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           }
           const viaOk = viaAliveOf(change.via);
           const validTags = change.allowedTags ? change.allowedTags() : null;
-          const siOk = sourceMaskOf(change);
+          const rawSiOk = sourceMaskOf(change);
+          const siOk = rawSiOk && rawSiOk.includes(0) ? rawSiOk : null;
           const shared = new Map();
           const done = new Map();
           const allowAt = new Map();
@@ -2962,6 +3337,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           }
           const fastPrune = !!(change.table && !change.dealtOf && !survived
             && !change.dealtOk && !change.dealtByHp && !validTags && !siOk);
+          const fastSourcePrune = !fastPrune && !!(change.table && !change.dealtOf && !survived
+            && !change.dealtOk && !change.dealtByHp && !validTags);
           for (let gi = 0; gi < curGroups.length; gi++) {
             const grp = curGroups[gi];
             const hs = grp.val;
@@ -3008,6 +3385,23 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                       const h2 = h2s[j];
                       if (h2 < aLo || h2 > aHi) continue;
                       if ((vLo[j] & viaLo) | (vHi[j] & viaHi)) res.push(h2);
+                    }
+                  } else if (fastSourcePrune) {
+                    const sr = decodeSourceRowCached(change.table.get(g));
+                    const { sis: srSis, siOff, h2s, vLo, vHi } = sr;
+                    const aLo = allow ? allow[0] : 0;
+                    const aHi = allow ? allow[1] : HP_BITS;
+                    if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+                    for (let qi = 0; qi < srSis.length; qi++) {
+                      if (siOk && !siOk[srSis[qi]]) continue;
+                      for (let p = siOff[qi], end = siOff[qi + 1]; p < end; p++) {
+                        const h2 = h2s[p];
+                        if (h2 < aLo || h2 > aHi || hpStamp[h2] === hStamp) continue;
+                        if ((vLo[p] & viaLo) | (vHi[p] & viaHi)) {
+                          hpStamp[h2] = hStamp;
+                          res.push(h2);
+                        }
+                      }
                     }
                   } else {
                     const pairs = change.table.get(g);
@@ -3123,7 +3517,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         }
         const viaOk = viaAliveOf(change.via);
         const validTags = change.allowedTags ? change.allowedTags() : null;
-        const siOk = sourceMaskOf(change);
+        const rawSiOk = sourceMaskOf(change);
+        const siOk = rawSiOk && rawSiOk.includes(0) ? rawSiOk : null;
         const tied = tiedStat(rec, change);
         const held = tied ? rec.ties[tied] : null;
         const shared = new Map();
@@ -3142,6 +3537,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         }
         const fastPrune = !!(change.table && !change.dealtOf && !survived
           && !change.dealtOk && !change.dealtByHp && !validTags && !siOk);
+        const fastSourcePrune = !fastPrune && !!(change.table && !change.dealtOf && !survived
+          && !change.dealtOk && !change.dealtByHp && !validTags);
         const dimArr = change.dim ? KEY_DIM[change.dim] : null;
         const allowDimArr = change.allowDims ? KEY_DIM[change.allowDims.dim] : null;
         const allowDimSet = change.allowDims ? change.allowDims.values : null;
@@ -3222,6 +3619,39 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                     }
                     res.hs = rhs;
                     if (tied) { res.h2s = pH2s; res.vLo = pLo; res.vHi = pHi; }
+                  } else if (fastSourcePrune) {
+                    const sr = decodeSourceRowCached(change.table.get(g));
+                    const { sis: srSis, siOff, h2s, vLo, vHi } = sr;
+                    const aLo = allow ? allow[0] : 0;
+                    const aHi = allow ? allow[1] : HP_BITS;
+                    const rhs = [];
+                    const pLo = tied ? [] : null;
+                    const pHi = tied ? [] : null;
+                    if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+                    for (let qi = 0; qi < srSis.length; qi++) {
+                      if (siOk && !siOk[srSis[qi]]) continue;
+                      for (let p = siOff[qi], end = siOff[qi + 1]; p < end; p++) {
+                        const h2 = h2s[p];
+                        if (h2 < aLo || h2 > aHi) continue;
+                        if (!pLo && hpStamp[h2] === hStamp) continue;
+                        const lo = vLo[p] & viaLo;
+                        const hi2 = vHi[p] & viaHi;
+                        if (!(lo | hi2)) continue;
+                        if (hpStamp[h2] !== hStamp) {
+                          hpStamp[h2] = hStamp;
+                          const slot = rhs.length;
+                          hpSlot[h2] = slot;
+                          rhs.push(h2);
+                          if (pLo) { pLo.push(lo); pHi.push(hi2); }
+                        } else if (pLo) {
+                          const slot = hpSlot[h2];
+                          pLo[slot] |= lo;
+                          pHi[slot] |= hi2;
+                        }
+                      }
+                    }
+                    res.hs = rhs;
+                    if (tied) { res.h2s = rhs; res.vLo = pLo; res.vHi = pHi; }
                   } else {
                     const pairs = change.table.get(g);
                     if (pairs && pairs.length) {
@@ -4710,12 +5140,20 @@ function keep(obj, depth, shallow = null) {
   ownReads++;
   try { return keepNow(obj, depth, shallow); } finally { ownReads--; }
 }
+const EMPTY_SUBS = [];
 function keepNow(obj, depth, shallow) {
-  const subs = [];
+  let subs = null;
   if (Array.isArray(obj)) {
     const vals = obj.slice();
-    if (depth > 0) for (let i = 0; i < vals.length; i++) if (isPlain(vals[i])) subs.push(keepNow(vals[i], depth - 1, null));
-    return { obj, keys: null, vals, subs };
+    if (depth > 0) {
+      for (let i = 0; i < vals.length; i++) {
+        if (isPlain(vals[i])) {
+          if (!subs) subs = [];
+          subs.push(keepNow(vals[i], depth - 1, null));
+        }
+      }
+    }
+    return { obj, keys: null, vals, subs: subs || EMPTY_SUBS, keySet: null };
   }
   const keys = Object.keys(obj);
   const vals = new Array(keys.length);
@@ -4723,35 +5161,37 @@ function keepNow(obj, depth, shallow) {
     const k = keys[i];
     const v = obj[k];
     vals[i] = v;
-    if (depth > 0 && isPlain(v) && !shallow?.has(k)) subs.push(keepNow(v, depth - 1, null));
+    if (depth > 0 && isPlain(v) && !shallow?.has(k)) {
+      if (!subs) subs = [];
+      subs.push(keepNow(v, depth - 1, null));
+    }
   }
-  return { obj, keys, vals, subs };
+  return { obj, keys, vals, subs: subs || EMPTY_SUBS, keySet: null };
 }
 
 function putBack(kept) {
   ownReads++;
   try { putBackNow(kept); } finally { ownReads--; }
 }
-function putBackNow({ obj, keys, vals, subs }) {
+function putBackNow(kept) {
+  const { obj, keys, vals, subs } = kept;
   if (!keys) {
     if (obj.length !== vals.length) obj.length = vals.length;
     for (let i = 0; i < vals.length; i++) if (obj[i] !== vals[i]) obj[i] = vals[i];
   } else {
     const nKeys = keys.length;
-    let idx = 0;
-    let same = true;
-    for (const k in obj) {
-      if (idx < nKeys && k === keys[idx]) {
-        if (obj[k] !== vals[idx]) obj[k] = vals[idx];
-        idx++;
-      } else {
-        same = false;
-        break;
+    const now = Object.keys(obj);
+    let same = now.length === nKeys;
+    if (same) {
+      for (let i = 0; i < nKeys; i++) {
+        const k = keys[i];
+        if (now[i] !== k) { same = false; break; }
+        if (obj[k] !== vals[i]) obj[k] = vals[i];
       }
     }
-    if (!same || idx !== nKeys) {
-      const now = Object.keys(obj);
-      const had = new Set(keys);
+    if (!same) {
+      let had = kept.keySet;
+      if (!had) kept.keySet = had = new Set(keys);
       for (let i = 0; i < now.length; i++) if (!had.has(now[i])) delete obj[now[i]];
       for (let i = 0; i < nKeys; i++) {
         const k = keys[i];
@@ -8943,7 +9383,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (hit.classInfo && !hasBackMasks && !hit.alts && !ctx.preparedEvent) {
       const { nSC, nAC, nDC, tIdxOf, sIdxOf, aIdxOf, dIdxOf, classRows } = hit.classInfo;
       const mcPrefix = `mc|${channel}|${hit.ord}${passKey}|${dealt}|${shown ? shown.join('\u0000') : '-'}|${hit.aVals.join(',')}|${hit.sStatesSig}`;
-      let cap = 64;
+      let cap = Math.max(256, hit.aVals.length * nS * 4);
       let pairs = new Int32Array(cap);
       let rs = new Uint8Array(cap);
       let fatal = new Uint8Array(cap);
@@ -8956,6 +9396,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let decLefts = new Int32Array(decCap);
       let decFatals = new Uint8Array(decCap);
       let decFirstRs = new Uint8Array(decCap);
+      const noOutMemo = !support ? new Map() : null;
       let natureOutcomesDecoded = 0;
       let natureHpEntries = 0;
       for (const [g, [hp, d, h]] of groups) {
@@ -8970,10 +9411,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const M = maxHp(T, hp);
         const tIdx = tIdxOf(hp, h);
         const dIdx = dIdxOf[d];
+        const tdhKey = noOutMemo && tIdx >= 0 && dIdx >= 0 ? (tIdx * nDC + dIdx) * HP_BITS + h : -1;
+        if (tdhKey >= 0) {
+          const sharedEntry = noOutMemo.get(tdhKey);
+          if (sharedEntry) {
+            if (hit.natureUnion) natureHpEntries += sharedEntry.pairs.length;
+            else if (!hiddenTaint) cache.set(mcKey, sharedEntry);
+            table.set(g, sharedEntry.pairs);
+            rolls.set(g, sharedEntry.rs);
+            lethal.set(g, sharedEntry.fatal);
+            continue;
+          }
+        }
         let n = 0;
         let anyFatal = false;
+        let outcomes = null;
         if (tIdx >= 0 && dIdx >= 0) {
-          let outcomes = null;
           const outcome = (value) => {
             if (!outcomes) outcomes = new Map();
             let o = outcomes.get(value);
@@ -9102,6 +9555,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         }
         const entry = { pairs: pairs.slice(0, n), rs: rs.slice(0, n), fatal: anyFatal ? fatal.slice(0, n) : zeroBytes(n) };
+        if (tdhKey >= 0 && !outcomes) noOutMemo.set(tdhKey, entry);
         if (hit.natureUnion) natureHpEntries += n;
         else if (!hiddenTaint) cache.set(mcKey, entry);
         table.set(g, entry.pairs);
@@ -10832,6 +11286,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     const fastDecode = !!(change.table && !dealtOk && !survived && !tied && !tExtraStat
       && !sourceOk && !passed && !siLive && !change.perKey);
+    const fastSourceDecode = !fastDecode && !!(change.table && !dealtOk && !survived && !tExtraStat && !change.perKey);
     const evalDone = (g, h, M, allow, k) => {
       let res = change.perKey ? null : done.get(g);
       if (!res) {
@@ -10891,6 +11346,102 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) via.push(v);
             if (sHi) via.push(32);
             res.via = via;
+          }
+        } else if (fastSourceDecode) {
+          const sr = decodeSourceRowCached(change.table.get(g));
+          const { sis: srSis, siOff, h2s, vLo, vHi } = sr;
+          if (srSis.length) {
+            const aLo = allow ? allow[0] : 0;
+            const aHi = allow ? allow[1] : HP_BITS;
+            const hs = [];
+            let sLo = 0;
+            let sHi = 0;
+            const pLo = tied ? [] : null;
+            const pHi = tied ? [] : null;
+            if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+            for (let qi = 0; qi < srSis.length; qi++) {
+              const si = srSis[qi];
+              if (siLive && !siLive[si]) continue;
+              const tagBase = passed ? si * SPAN : 0;
+              let siHit = false;
+              let stLo = 0;
+              let stHi = 0;
+              for (let p = siOff[qi], end = siOff[qi + 1]; p < end; p++) {
+                const h2 = h2s[p];
+                if (h2 < aLo || h2 > aHi) continue;
+                const lo = vLo[p] & viaLo;
+                const hi = vHi[p] & viaHi;
+                if (!(lo | hi)) continue;
+                siHit = true;
+                stLo |= lo;
+                stHi |= hi;
+                sLo |= lo;
+                sHi |= hi;
+                let slot;
+                if (hpStamp[h2] !== hStamp) {
+                  hpStamp[h2] = hStamp;
+                  slot = hs.length;
+                  hpSlot[h2] = slot;
+                  hs.push(h2);
+                  if (pLo) { pLo.push(lo); pHi.push(hi); }
+                } else if (pLo) {
+                  slot = hpSlot[h2];
+                  pLo[slot] |= lo;
+                  pHi[slot] |= hi;
+                }
+                if (passed || dealtByV) {
+                  const d = h - h2;
+                  let b = lo;
+                  while (b) {
+                    const bit = b & -b;
+                    const v = 31 - Math.clz32(bit);
+                    if (passed) passed.add(tagBase + v);
+                    if (dealtByV) {
+                      let s = dealtByV[v];
+                      if (!s) s = dealtByV[v] = new Set();
+                      s.add(d);
+                    }
+                    b ^= bit;
+                  }
+                  if (hi) {
+                    if (passed) passed.add(tagBase + 32);
+                    if (dealtByV) {
+                      let s = dealtByV[32];
+                      if (!s) s = dealtByV[32] = new Set();
+                      s.add(d);
+                    }
+                  }
+                }
+              }
+              if (siHit) {
+                if (sourceOk) sourceOk[si] = 1;
+                if (sourceTiedLo) {
+                  sourceTiedLo[si] |= stLo;
+                  sourceTiedHi[si] |= stHi;
+                }
+              }
+            }
+            res.hs = hs;
+            if (supported) {
+              const via = [];
+              if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) via.push(v);
+              if (sHi) via.push(32);
+              res.via = via;
+            }
+            if (pLo) {
+              const pv = [];
+              for (let j = 0; j < hs.length; j++) {
+                const h2 = hs[j];
+                let lo = pLo[j];
+                while (lo) {
+                  const bit = lo & -lo;
+                  pv.push(h2, 31 - Math.clz32(bit));
+                  lo ^= bit;
+                }
+                if (pHi[j]) pv.push(h2, 32);
+              }
+              res.pv = pv;
+            }
           }
         } else {
           const pairs = change.table.get(g);
@@ -14347,7 +14898,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
           const viaOk = viaAliveOf(change.via);
           const validTags = change.allowedTags ? change.allowedTags() : null;
-          const siOk = sourceMaskOf(change);
+          const rawSiOk = sourceMaskOf(change);
+          const siOk = rawSiOk && rawSiOk.includes(0) ? rawSiOk : null;
           const shared = new Map();
           const done = new Map();
           const allowAt = new Map();
@@ -14362,6 +14914,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
           const fastPrune = !!(change.table && !change.dealtOf && !survived
             && !change.dealtOk && !change.dealtByHp && !validTags && !siOk);
+          const fastSourcePrune = !fastPrune && !!(change.table && !change.dealtOf && !survived
+            && !change.dealtOk && !change.dealtByHp && !validTags);
           for (let gi = 0; gi < curGroups.length; gi++) {
             const grp = curGroups[gi];
             const hs = grp.val;
@@ -14409,6 +14963,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                       const h2 = h2s[j];
                       if (h2 < aLo || h2 > aHi) continue;
                       if ((vLo[j] & viaLo) | (vHi[j] & viaHi)) res.push(h2);
+                    }
+                  } else if (fastSourcePrune) {
+                    const sr = decodeSourceRowCached(change.table.get(g));
+                    const { sis: srSis, siOff, h2s, vLo, vHi } = sr;
+                    const aLo = allow ? allow[0] : 0;
+                    const aHi = allow ? allow[1] : HP_BITS;
+                    if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+                    for (let qi = 0; qi < srSis.length; qi++) {
+                      if (siOk && !siOk[srSis[qi]]) continue;
+                      for (let p = siOff[qi], end = siOff[qi + 1]; p < end; p++) {
+                        const h2 = h2s[p];
+                        if (h2 < aLo || h2 > aHi || hpStamp[h2] === hStamp) continue;
+                        if ((vLo[p] & viaLo) | (vHi[p] & viaHi)) {
+                          hpStamp[h2] = hStamp;
+                          res.push(h2);
+                        }
+                      }
                     }
                   } else {
                     const pairs = change.table.get(g);
@@ -14557,6 +15128,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         const fastPrune = !!(change.table && !change.dealtOf && !survived && !tExtraStat
           && !change.dealtOk && !change.dealtByHp && !validTags && !siOk && !change.perKey);
+        const fastSourcePrune = !fastPrune && !!(change.table && !change.dealtOf && !survived && !tExtraStat
+          && !change.dealtOk && !change.dealtByHp && !validTags && !change.perKey);
         let lastHs = null;
         let lastGKey = null;
         let lastList = undefined;
@@ -14641,6 +15214,39 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                     }
                     res.hs = rhs;
                     if (tied) { res.h2s = pH2s; res.vLo = pLo; res.vHi = pHi; }
+                  } else if (fastSourcePrune) {
+                    const sr = decodeSourceRowCached(change.table.get(g));
+                    const { sis: srSis, siOff, h2s, vLo, vHi } = sr;
+                    const aLo = allow ? allow[0] : 0;
+                    const aHi = allow ? allow[1] : HP_BITS;
+                    const rhs = [];
+                    const pLo = tied ? [] : null;
+                    const pHi = tied ? [] : null;
+                    if (++hStamp >= 0xffffffff) { hpStamp.fill(0); hStamp = 1; }
+                    for (let qi = 0; qi < srSis.length; qi++) {
+                      if (siOk && !siOk[srSis[qi]]) continue;
+                      for (let p = siOff[qi], end = siOff[qi + 1]; p < end; p++) {
+                        const h2 = h2s[p];
+                        if (h2 < aLo || h2 > aHi) continue;
+                        if (!pLo && hpStamp[h2] === hStamp) continue;
+                        const lo = vLo[p] & viaLo;
+                        const hi2 = vHi[p] & viaHi;
+                        if (!(lo | hi2)) continue;
+                        if (hpStamp[h2] !== hStamp) {
+                          hpStamp[h2] = hStamp;
+                          const slot = rhs.length;
+                          hpSlot[h2] = slot;
+                          rhs.push(h2);
+                          if (pLo) { pLo.push(lo); pHi.push(hi2); }
+                        } else if (pLo) {
+                          const slot = hpSlot[h2];
+                          pLo[slot] |= lo;
+                          pHi[slot] |= hi2;
+                        }
+                      }
+                    }
+                    res.hs = rhs;
+                    if (tied) { res.h2s = rhs; res.vLo = pLo; res.vHi = pHi; }
                   } else {
                     const pairs = change.table.get(g);
                     if (pairs && pairs.length) {

@@ -1129,6 +1129,97 @@ export function speedOrderKey(o, byTurn = false) {
   return byTurn ? `${base}|${o.turn}` : base;
 }
 
+const hasAnyTie = (t) => {
+  if (!t) return false;
+  if (t[KEYED]) return true;
+  for (const k in t) if (t[k]) return true;
+  return false;
+};
+
+/**
+ * Lightweight per-nature Speed view of `kn` intersected with `(keys, flat, ties)`,
+ * for `applySpeed` which only reads back the union `dom.spe`. Avoids cloning or
+ * scanning 35,937-byte key arrays across all 25 natures unless a nature actually
+ * narrows and has ties.
+ */
+export function intersectSpeByNature(kn, keys, flat, ties = {}) {
+  const isMask = keys instanceof Uint8Array && keys.length === KEYS;
+  const recHasTies = hasAnyTie(ties);
+  const fSpe = flat.spe;
+  let preStamp = 0;
+  const outNatures = new Map();
+  for (const [nat, sub] of kn.natures) {
+    const sSpe = sub.dom.spe;
+    let anySpe = false;
+    for (let v = 0; v < SPAN; v++) if (sSpe[v] && fSpe[v]) { anySpe = true; break; }
+    if (!anySpe) continue;
+    const sKeys = sub.keys;
+    let anyKey = false;
+    if (isMask) {
+      for (let k = 0; k < KEYS; k++) if (sKeys[k] && keys[k]) { anyKey = true; break; }
+    } else {
+      for (let i = 0; i < keys.length; i++) if (sKeys[keys[i]]) { anyKey = true; break; }
+    }
+    if (!anyKey) continue;
+    const spe = new Uint8Array(SPAN);
+    for (let v = 0; v < SPAN; v++) if (sSpe[v] && fSpe[v]) spe[v] = 1;
+    let lazyCopy = null;
+    const tightenLazy = () => {
+      if (!recHasTies && !hasAnyTie(sub.ties)) {
+        const sAtk = sub.dom.atk;
+        const fAtk = flat.atk;
+        const sSpa = sub.dom.spa;
+        const fSpa = flat.spa;
+        if (!sub.spent) {
+          let minA = SPAN;
+          for (let v = 0; v < SPAN; v++) if (sAtk[v] && fAtk[v]) { minA = v; break; }
+          if (minA === SPAN) { spe.fill(0); return; }
+          let minS = SPAN;
+          for (let v = 0; v < SPAN; v++) if (sSpa[v] && fSpa[v]) { minS = v; break; }
+          if (minS === SPAN) { spe.fill(0); return; }
+          let minK = BUDGET + 1;
+          if (isMask) {
+            for (let k = 0; k < KEYS; k++) {
+              if (sKeys[k] && keys[k]) {
+                const ks = KEY_SUM[k];
+                if (ks < minK) { minK = ks; if (minK === 0) break; }
+              }
+            }
+          } else {
+            for (let i = 0; i < keys.length; i++) {
+              const k = keys[i];
+              if (sKeys[k]) {
+                const ks = KEY_SUM[k];
+                if (ks < minK) { minK = ks; if (minK === 0) break; }
+              }
+            }
+          }
+          const maxSpe = BUDGET - minK - minA - minS;
+          for (let v = Math.max(0, maxSpe + 1); v < SPAN; v++) spe[v] = 0;
+          if (maxSpe < 0) spe.fill(0);
+          return;
+        }
+      }
+      if (!lazyCopy) {
+        lazyCopy = cloneSingle(sub);
+        if (!isMask && !preStamp) preStamp = stampKeys(keys);
+        intersectSingle(lazyCopy, keys, flat, ties, null, preStamp);
+      }
+      lazyCopy.dom.spe.set(spe);
+      tightenSingle(lazyCopy);
+      if (!lazyCopy.keys.includes(1)) spe.fill(0);
+      else spe.set(lazyCopy.dom.spe);
+    };
+    outNatures.set(nat, { dom: { spe }, _speOnly: true, _tightenLazy: tightenLazy });
+  }
+  const domSpe = new Uint8Array(SPAN);
+  for (const s of outNatures.values()) {
+    const sp = s.dom.spe;
+    for (let v = 0; v < SPAN; v++) if (sp[v]) domSpe[v] = 1;
+  }
+  return { natures: outNatures, dom: { spe: domSpe }, _speOnly: true };
+}
+
 /**
  * Speed orders kept from earlier rounds, each `{ fast, slow, tf, ts }` as
  * evidence.mjs hands them on: the ids of the Pokemon whose Stat Points the two
@@ -1140,16 +1231,39 @@ export function speedOrderKey(o, byTurn = false) {
  * two lines that prove it. Returns whether anything went.
  */
 export function orderSpeeds(map, orders) {
-  const slicesFor = (kn) => {
+  const sliceCache = new Map();
+  const buildSlices = (kn) => {
     if (!kn) return null;
     if (!kn.natures) return kn.dom?.spe ? [{ sub: null, dom: kn.dom.spe, nat: kn.nature ? canonicalNatureName(kn.nature) : null }] : null;
     const out = [];
     for (const [nat, sub] of kn.natures) {
-      if (sub.keys.includes(1) && sub.dom.spe.includes(1)) out.push({ sub, dom: sub.dom.spe, nat });
+      if ((sub._speOnly || sub.keys.includes(1)) && sub.dom.spe.includes(1)) out.push({ sub, dom: sub.dom.spe, nat });
     }
     return out;
   };
+  const slicesFor = (kn) => {
+    if (!kn) return null;
+    let list = sliceCache.get(kn);
+    if (list === undefined) {
+      list = buildSlices(kn);
+      sliceCache.set(kn, list);
+      return list;
+    }
+    if (!list || !kn.natures) return list;
+    let w = 0;
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      if (s.dom.includes(1) && (s.sub._speOnly || s.sub.keys.includes(1))) list[w++] = s;
+    }
+    list.length = w;
+    return list;
+  };
   const tableFor = (nat, table, byNature) => (nat && byNature?.[nat]) || table;
+  const tightenSub = (sub, kn) => {
+    if (sub._speOnly) sub._tightenLazy();
+    else tightenSingle(sub);
+    touched.add(kn);
+  };
   const self = [];
   const byPair = new Map();
   const seenRule = new Set();
@@ -1177,9 +1291,16 @@ export function orderSpeeds(map, orders) {
       for (let v = 0; v < SPAN; v++) {
         if (dom[v] && (strict ? tFast[v] <= tSlow[v] : tFast[v] < tSlow[v])) { dom[v] = 0; any = true; subMoved = true; }
       }
-      if (subMoved && sub) { tightenSingle(sub); touched.add(fKn); }
+      if (subMoved && sub) tightenSub(sub, fKn);
     }
   }
+  const tblIds = new WeakMap();
+  let nextTblId = 1;
+  const tid = (t) => {
+    let id = tblIds.get(t);
+    if (id === undefined) { id = nextTblId++; tblIds.set(t, id); }
+    return id;
+  };
   for (let moved = true; moved;) {
     moved = false;
     for (const { a, b, rules } of byPair.values()) {
@@ -1193,78 +1314,142 @@ export function orderSpeeds(map, orders) {
         const [fKn, sKn, fList, sList] = fast === a ? [aKn, bKn, saList, sbList] : [bKn, aKn, sbList, saList];
         let maxFast = -Infinity;
         let minSlow = Infinity;
-        for (const { dom, nat } of fList) {
+        for (let i = 0; i < fList.length; i++) {
+          const { dom, nat } = fList[i];
           const t = tableFor(nat, tf, tfByNature);
-          for (let v = 0; v < SPAN; v++) if (dom[v]) maxFast = Math.max(maxFast, t[v]);
+          for (let v = 0; v < SPAN; v++) if (dom[v] && t[v] > maxFast) maxFast = t[v];
         }
-        for (const { dom, nat } of sList) {
+        for (let i = 0; i < sList.length; i++) {
+          const { dom, nat } = sList[i];
           const t = tableFor(nat, ts, tsByNature);
-          for (let v = 0; v < SPAN; v++) if (dom[v]) minSlow = Math.min(minSlow, t[v]);
+          for (let v = 0; v < SPAN; v++) if (dom[v] && t[v] < minSlow) minSlow = t[v];
         }
-        for (const { sub, dom, nat } of fList) {
+        for (let i = 0; i < fList.length; i++) {
+          const { sub, dom, nat } = fList[i];
           const t = tableFor(nat, tf, tfByNature);
           let subMoved = false;
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && (strict ? t[v] <= minSlow : t[v] < minSlow)) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(fKn); }
+          if (subMoved && sub) tightenSub(sub, fKn);
         }
-        for (const { sub, dom, nat } of sList) {
+        for (let i = 0; i < sList.length; i++) {
+          const { sub, dom, nat } = sList[i];
           const t = tableFor(nat, ts, tsByNature);
           let subMoved = false;
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && (strict ? t[v] >= maxFast : t[v] > maxFast)) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(sKn); }
+          if (subMoved && sub) tightenSub(sub, sKn);
         }
         continue;
       }
-      const okA = saList.map(() => new Uint8Array(SPAN));
-      const okB = sbList.map(() => new Uint8Array(SPAN));
-      for (let ia = 0; ia < saList.length; ia++) {
-        const sa = saList[ia];
-        for (let va = 0; va < SPAN; va++) {
-          if (!sa.dom[va]) continue;
-          for (let ib = 0; ib < sbList.length; ib++) {
-            const sb = sbList[ib];
-            for (let vb = 0; vb < SPAN; vb++) {
-              if (!sb.dom[vb]) continue;
+      const nr = rules.length;
+      const aIsFast = new Uint8Array(nr);
+      const stricts = new Uint8Array(nr);
+      for (let r = 0; r < nr; r++) {
+        aIsFast[r] = rules[r].fast === a ? 1 : 0;
+        stricts[r] = rules[r].strict ? 1 : 0;
+      }
+      const groupSlices = (list, isA) => {
+        const gMap = new Map();
+        const groups = [];
+        for (let idx = 0; idx < list.length; idx++) {
+          const s = list[idx];
+          const dom = s.dom;
+          let dLo = 0;
+          for (let v = 0; v < 32; v++) if (dom[v]) dLo |= (1 << v);
+          const dHi = dom[32] ? 1 : 0;
+          const tbls = new Array(nr);
+          let sig = `${dLo}:${dHi}`;
+          for (let r = 0; r < nr; r++) {
+            const o = rules[r];
+            const t = (isA ? aIsFast[r] : !aIsFast[r])
+              ? tableFor(s.nat, o.tf, o.tfByNature)
+              : tableFor(s.nat, o.ts, o.tsByNature);
+            tbls[r] = t;
+            sig += `|${tid(t)}`;
+          }
+          let grp = gMap.get(sig);
+          if (!grp) {
+            const vals = [];
+            for (let v = 0; v < SPAN; v++) if (dom[v]) vals.push(v);
+            grp = { vals, tbls, members: [], ok: new Uint8Array(SPAN) };
+            gMap.set(sig, grp);
+            groups.push(grp);
+          }
+          grp.members.push(idx);
+        }
+        return groups;
+      };
+      const gaList = groupSlices(saList, true);
+      const gbList = groupSlices(sbList, false);
+      for (let ga = 0; ga < gaList.length; ga++) {
+        const A = gaList[ga];
+        const aVals = A.vals;
+        const tA = A.tbls;
+        const okA = A.ok;
+        for (let gb = 0; gb < gbList.length; gb++) {
+          const B = gbList[gb];
+          const bVals = B.vals;
+          const tB = B.tbls;
+          const okB = B.ok;
+          for (let ai = 0; ai < aVals.length; ai++) {
+            const va = aVals[ai];
+            const aDone = okA[va];
+            for (let bi = 0; bi < bVals.length; bi++) {
+              const vb = bVals[bi];
+              if (aDone && okB[vb]) continue;
               let ok = true;
-              for (let r = 0; r < rules.length; r++) {
-                const o = rules[r];
-                const lhs = o.fast === a
-                  ? tableFor(sa.nat, o.tf, o.tfByNature)[va]
-                  : tableFor(sb.nat, o.tf, o.tfByNature)[vb];
-                const rhs = o.fast === a
-                  ? tableFor(sb.nat, o.ts, o.tsByNature)[vb]
-                  : tableFor(sa.nat, o.ts, o.tsByNature)[va];
-                if (o.strict ? lhs <= rhs : lhs < rhs) { ok = false; break; }
+              for (let r = 0; r < nr; r++) {
+                const av = tA[r][va];
+                const bv = tB[r][vb];
+                if (aIsFast[r]) {
+                  if (stricts[r] ? av <= bv : av < bv) { ok = false; break; }
+                } else if (stricts[r] ? bv <= av : bv < av) { ok = false; break; }
               }
-              if (ok) { okA[ia][va] = 1; okB[ib][vb] = 1; }
+              if (ok) { okA[va] = 1; okB[vb] = 1; }
             }
           }
         }
       }
-      for (let ia = 0; ia < saList.length; ia++) {
-        const { sub, dom } = saList[ia];
-        let subMoved = false;
-        for (let v = 0; v < SPAN; v++) {
-          if (dom[v] && !okA[ia][v]) { dom[v] = 0; moved = true; subMoved = true; }
+      for (let ga = 0; ga < gaList.length; ga++) {
+        const { members, ok } = gaList[ga];
+        for (let mi = 0; mi < members.length; mi++) {
+          const { sub, dom } = saList[members[mi]];
+          let subMoved = false;
+          for (let v = 0; v < SPAN; v++) {
+            if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; subMoved = true; }
+          }
+          if (subMoved && sub) tightenSub(sub, aKn);
         }
-        if (subMoved && sub) { tightenSingle(sub); touched.add(aKn); }
       }
-      for (let ib = 0; ib < sbList.length; ib++) {
-        const { sub, dom } = sbList[ib];
-        let subMoved = false;
-        for (let v = 0; v < SPAN; v++) {
-          if (dom[v] && !okB[ib][v]) { dom[v] = 0; moved = true; subMoved = true; }
+      for (let gb = 0; gb < gbList.length; gb++) {
+        const { members, ok } = gbList[gb];
+        for (let mi = 0; mi < members.length; mi++) {
+          const { sub, dom } = sbList[members[mi]];
+          let subMoved = false;
+          for (let v = 0; v < SPAN; v++) {
+            if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; subMoved = true; }
+          }
+          if (subMoved && sub) tightenSub(sub, bKn);
         }
-        if (subMoved && sub) { tightenSingle(sub); touched.add(bKn); }
       }
     }
     any = any || moved;
   }
-  for (const kn of touched) syncKnowledge(kn);
+  for (const kn of touched) {
+    if (kn._speOnly) {
+      const domSpe = kn.dom.spe;
+      domSpe.fill(0);
+      for (const s of kn.natures.values()) {
+        const sp = s.dom.spe;
+        for (let v = 0; v < SPAN; v++) if (sp[v]) domSpe[v] = 1;
+      }
+    } else {
+      syncKnowledge(kn);
+    }
+  }
   return any;
 }
 

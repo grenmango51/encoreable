@@ -10,7 +10,7 @@
 
 import { battleLines } from '../protocol.mjs';
 import { ACTION_START, SOFT_PRETURN, identName, identSide, override, sameButHp as sameDisplay, tagsOf } from '../reconstruct.mjs';
-import { SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
+import { SPAN, canonicalNatureName, intersectSpeByNature, orderSpeeds } from './knowledge.mjs';
 
 const OPENS_MOVE = /^\|(move|cant)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
 const MEGA = new Set(['megaEvo', 'megaEvoX', 'megaEvoY']);
@@ -1745,7 +1745,7 @@ export function attachSpeed(battle, {
    * simulator's speeds at that sort, so Trick Room's reversal, Tailwind,
    * paralysis and boosts are already in them. Returns whether anything went.
    */
-  function bound({ fast, slow, tf, ts, tfByNature, tsByNature, strict }) {
+  function bound({ fast, slow, tf, ts, tfByNature, tsByNature, strict }, aliveNats = null) {
     if (!fast.kn.known && fast.kn.nature) fast.natureReadMask |= 16;
     if (!slow.kn.known && slow.kn.nature) slow.natureReadMask |= 16;
     if (fast === slow) {
@@ -1768,24 +1768,44 @@ export function attachSpeed(battle, {
     let maxFast = -Infinity;
     let minSlow = Infinity;
     if (multiFast) {
-      for (const [n, sub] of fast.kn.natures) {
-        if (!sub.keys.includes(1) || !sub.dom.spe.includes(1)) continue;
-        const t = tfByNature[n];
-        if (!t) continue;
-        for (let v = 0; v < SPAN; v++) if (sub.dom.spe[v]) maxFast = Math.max(maxFast, t[v]);
+      const list = aliveNats?.get(fast) || null;
+      if (list) {
+        for (let i = 0; i < list.length; i++) {
+          const [n, spe] = list[i];
+          const t = tfByNature[n];
+          if (!t) continue;
+          for (let v = 0; v < SPAN; v++) if (spe[v] && t[v] > maxFast) maxFast = t[v];
+        }
+      } else {
+        for (const [n, sub] of fast.kn.natures) {
+          if (!sub.keys.includes(1) || !sub.dom.spe.includes(1)) continue;
+          const t = tfByNature[n];
+          if (!t) continue;
+          for (let v = 0; v < SPAN; v++) if (sub.dom.spe[v] && t[v] > maxFast) maxFast = t[v];
+        }
       }
     } else {
-      for (let v = 0; v < fast.flat.spe.length; v++) if (fast.flat.spe[v]) maxFast = Math.max(maxFast, tFast[v]);
+      for (let v = 0; v < fast.flat.spe.length; v++) if (fast.flat.spe[v] && tFast[v] > maxFast) maxFast = tFast[v];
     }
     if (multiSlow) {
-      for (const [n, sub] of slow.kn.natures) {
-        if (!sub.keys.includes(1) || !sub.dom.spe.includes(1)) continue;
-        const t = tsByNature[n];
-        if (!t) continue;
-        for (let v = 0; v < SPAN; v++) if (sub.dom.spe[v]) minSlow = Math.min(minSlow, t[v]);
+      const list = aliveNats?.get(slow) || null;
+      if (list) {
+        for (let i = 0; i < list.length; i++) {
+          const [n, spe] = list[i];
+          const t = tsByNature[n];
+          if (!t) continue;
+          for (let v = 0; v < SPAN; v++) if (spe[v] && t[v] < minSlow) minSlow = t[v];
+        }
+      } else {
+        for (const [n, sub] of slow.kn.natures) {
+          if (!sub.keys.includes(1) || !sub.dom.spe.includes(1)) continue;
+          const t = tsByNature[n];
+          if (!t) continue;
+          for (let v = 0; v < SPAN; v++) if (sub.dom.spe[v] && t[v] < minSlow) minSlow = t[v];
+        }
       }
     } else {
-      for (let v = 0; v < slow.flat.spe.length; v++) if (slow.flat.spe[v]) minSlow = Math.min(minSlow, tSlow[v]);
+      for (let v = 0; v < slow.flat.spe.length; v++) if (slow.flat.spe[v] && tSlow[v] < minSlow) minSlow = tSlow[v];
     }
     let moved = false;
     if (!multiFast) {
@@ -1808,21 +1828,32 @@ export function attachSpeed(battle, {
    * many orders as link them.
    */
   function applySpeed(rules) {
+    if (!rules.length) return;
+    const linked = [...new Set(rules.flatMap(rule => [rule.fast, rule.slow]))];
+    const aliveNats = new Map();
+    for (const rec of linked) {
+      if (rec.kn.natures && !rec.kn.nature) {
+        const list = [];
+        for (const [n, sub] of rec.kn.natures) {
+          if (sub.dom.spe.includes(1) && sub.keys.includes(1)) list.push([n, sub.dom.spe]);
+        }
+        aliveNats.set(rec, list);
+      }
+    }
     for (const rule of rules) {
       const before = record ? [measure(rule.fast), measure(rule.slow)] : null;
-      bound(rule);
+      bound(rule, aliveNats);
       state.watchReal?.(`the order ${rule.what || ''} (turn ${rule.turn})`);
       if (before) {
         const cuts = [cutOf(rule.fast, before[0]), cutOf(rule.slow, before[1])].filter(Boolean);
         if (cuts.length) events.push({ turn: rule.turn, what: rule.what || `${label(rule.fast)} acted before ${label(rule.slow)}`, cuts });
       }
     }
-    const linked = [...new Set(rules.flatMap(rule => [rule.fast, rule.slow]))];
     const before = record ? new Map(linked.map(rec => [rec, measure(rec)])) : null;
     if (speedInputs) {
       // These indices are distinct stored Speed values. No Champion-style
       // nature or budget table is involved in propagating their bounds.
-      while (rules.some(bound)) { /* each pass drops at least one value */ }
+      while (rules.some(r => bound(r, aliveNats))) { /* each pass drops at least one value */ }
       if (before) {
         const cuts = linked.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
         if (cuts.length) events.push({ turn: battle.turn, what: 'the speed orders together', cuts });
@@ -1833,9 +1864,8 @@ export function attachSpeed(battle, {
     for (const rec of linked) {
       if (!rec.kn.known && rec.kn.nature) rec.natureReadMask |= 16;
       if (rec.kn.natures && !rec.kn.nature) {
-        const cloned = cloneKnowledge(new Map([[rec.id, rec.kn]])).get(rec.id);
-        intersectKnowledge(cloned, rec.chain ? (rec.chain.toKeys ? rec.chain.toKeys() : [...rec.chain.keys()]) : rec.knKeys, rec.flat, rec.ties);
-        speedMap.set(rec.id, cloned);
+        const ks = rec.chain ? (rec.chain.toKeys ? rec.chain.toKeys() : [...rec.chain.keys()]) : rec.knKeys;
+        speedMap.set(rec.id, intersectSpeByNature(rec.kn, ks, rec.flat, rec.ties));
       } else {
         speedMap.set(rec.id, { ...(rec.kn.nature ? { nature: rec.kn.nature } : {}), dom: rec.flat });
       }
