@@ -536,7 +536,9 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
   const adjacent = prior && prior.at === previous;
   const trail = roll || (same && prior?.trail) ?
     { roll, adjacent, prior: same ? prior?.trail : null, steps: new Map() } : null;
+  const remember = () => chains.set(rec, { at, next, union, axis, trail });
   return {
+    remember,
     proposal: () => ({ axis, maximum, support: union, trail }),
     starts(max, displays, token) {
       return adjacent ? prior.next.get(max)?.keys() : displays.get(token);
@@ -560,7 +562,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       const { maxhp, hp } = rec.pokemon;
       const control = next.get(maxhp)?.get(hp);
       if (!control || axis && !(control & storedBit(axis.own))) return false;
-      chains.set(rec, { at, next, union, axis, trail });
+      remember();
       if (axis) {
         const links = (rec.links ??= new Map());
         const old = links.get(axis.stat);
@@ -749,6 +751,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     const own = space.values.indexOf(p.maxhp);
     if (own < 0) return;
     const path = healthPath(chains, rec, space, previous, at);
+    const transfers = suggest?.history && [];
     let control;
     for (const [j, max] of space.values.entries()) {
       if (space.allowed && !space.allowed[j]) continue;
@@ -763,8 +766,13 @@ function residualReader(context, spaceOf, displaysFor, chains) {
         if (result == null) return;
         if (!ends.includes(result)) continue;
         if (j === own && hp === p.hp) control = result;
-        path.keep(j, hp, result);
+        if (transfers) transfers.push([j, hp, result]);
+        else path.keep(j, hp, result);
       }
+    }
+    if (transfers) {
+      suggest.history.set(at, { transfers });
+      return;
     }
     if (suggest?.at === at) return suggest.take(path.proposal());
     if (control === undefined) return;
@@ -791,10 +799,13 @@ function delayedReader(context, spaceOf, displaysFor, chains) {
     rec.pokemon.species === rec.startSpecies && rec.pokemon.maxhp === rec.pokemon.baseMaxhp;
   return {
     prepare(rec, move, ask) {
-      if (!remaining || tainted() || suggest || !eligible(rec)) return;
+      if (!remaining || tainted() || !rec) return;
+      // In a private refit, use the other holder's trial maximum.
+      // An actual reading still needs the entire eligible domain.
+      if (suggest ? !suggest.history : !eligible(rec)) return;
       const [, kind, who, name] = String(battle.log.at(-1)).split('|');
       if (kind !== 'move' || identSide(who) !== rec.side || identName(who) !== rec.name || name !== move.name) return;
-      const space = spaceOf(rec, 'hp'), writes = new Map();
+      const space = rec.kn.known ? { values: [rec.pokemon.maxhp] } : spaceOf(rec, 'hp'), writes = new Map();
       for (const [i, max] of space.values.entries()) {
         if (space.allowed && !space.allowed[i]) continue;
         const state = ask(max);
@@ -826,6 +837,7 @@ function delayedReader(context, spaceOf, displaysFor, chains) {
       const constant = !prepared.variable.length && rec !== user;
       const alternatives = [...source.values.entries()].filter(([k, from]) =>
         (!constant || from === prepared.own) && writes.has(from) && (!source.allowed || source.allowed[k]));
+      const transfers = suggest?.history && [];
       let control;
       for (const [j, max] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
@@ -845,9 +857,14 @@ function delayedReader(context, spaceOf, displaysFor, chains) {
             const [k, from] = users[index];
             if (max === p.maxhp && hp === p.hp && from === prepared.own) control = result;
             alive[k] = 1;
-            path.keep(j, hp, result);
+            if (transfers) transfers.push([j, hp, result]);
+            else path.keep(j, hp, result);
           }
         }
+      }
+      if (transfers) {
+        suggest.history.set(at, { transfers });
+        return;
       }
       if (control === undefined) return;
       return () => {
@@ -1033,6 +1050,10 @@ function damageReader(context, spaceOf, displaysFor, chains) {
     return (start, end) => {
       if (tainted() || start !== expected || lineAt >= end) return;
       if (path) {
+        if (context.suggest?.history && roll) {
+          context.suggest.history.set(lineAt, { axis: axes[0], roll });
+          return;
+        }
         for (const [loss, mask] of rolled) {
           for (const [i, first, last] of exits.get(loss) || []) path.keep(i, first, last, mask);
         }
@@ -1159,6 +1180,7 @@ function readTraining(context) {
     },
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
+    trialHistory: !!context.suggest?.history,
     damage: damageReader(context, spaceOf, displaysFor, chains),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
@@ -1166,7 +1188,7 @@ function readTraining(context) {
     delayed: delayedReader(context, spaceOf, displaysFor, chains),
     finish() {
       state.ended = true;
-      context.suggest?.finish(chains);
+      context.suggest?.finish(chains, spaceOf, displaysFor);
       const rules = speed.rules();
       if (tainted()) return;
       speed.apply(rules);
@@ -1331,6 +1353,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   };
 }
 
+function trialHP(log, at, rec, hpLine) {
+  if (log[at - 2] === '|split|' + rec.side) return Number(hpLine(log[at - 1])?.token.split('/')[0]);
+}
+
 // A provisional reading for the team search. Use the HP change in
 // this trial to propose maxima that could show it at the desired pair
 // of displays. This is only a guess, even when the change had no roll.
@@ -1342,12 +1368,8 @@ function guessedMaxima({ battle, hpLine, recs }, id, view, log) {
     const h = hpLine(e.line);
     return h?.side === rec.side && h.name === rec.name && h.token.includes('/');
   });
-  const held = e => {
-    if (log[e.at - 2] !== '|split|' + rec.side) return;
-    return Number(hpLine(log[e.at - 1])?.token.split('/')[0]);
-  };
   if (!before) return;
-  const loss = held(before) - held(end);
+  const loss = trialHP(log, before.at, rec, hpLine) - trialHP(log, end.at, rec, hpLine);
   if (!Number.isFinite(loss)) return;
   const maximum = inputSpace(battle, rec, 'hp'), support = new Map();
   const prior = hpLine(before.line).token;
@@ -1414,10 +1436,80 @@ function attacksAt({ axis, hits }, set, source, training) {
   return [...found.values()].sort((a, b) => a.distance - b.distance);
 }
 
+// A trial edit can fix a later change but disturb an earlier one on
+// the second participant. Replay that edit, asking for rolls against
+// the second participant. Use the other observed sizes as guesses.
+function transferPath(context, id, actual, wanted, history, spaceOf, displaysFor) {
+  const { recs, hpLine, view } = context;
+  const rec = recs.find(x => x.id === id);
+  if (!rec || !history.size) return;
+  const maximum = spaceOf(rec, 'hp');
+  const chains = new Map();
+  // Fit the stat read on the most hits. Other inputs keep the
+  // trial's stored value and can still use another roll.
+  const counts = new Map();
+  for (const { axis } of history.values()) if (axis) {
+    const row = counts.get(axis.space) || { axis, n: 0 };
+    row.n++;
+    counts.set(axis.space, row);
+  }
+  const main = [...counts.values()].sort((a, b) => b.n - a.n)[0]?.axis;
+  if (!main) return;
+  let before, lastPath;
+  for (const { line, at } of view) {
+    const hp = hpLine(line);
+    if (!hp || hp.side !== rec.side || hp.name !== rec.name) continue;
+    const goal = hpLine(wanted[at]);
+    if (goal?.side !== hp.side || goal.name !== hp.name || goal.kind !== hp.kind ||
+        !goal.token.includes('/')) return;
+    const held = trialHP(actual, at, rec, hpLine);
+    if (!Number.isInteger(held)) return;
+    // The guessed HP can still be the same at the next entrance.
+    if (hp.kind === 'switch' && before?.held === held && before.token === goal.token) continue;
+    if (before && ['-heal', '-damage'].includes(hp.kind)) {
+      let { axis, roll, transfers } = history.get(at) || {};
+      if (axis && axis.space !== main.space) {
+        const row = roll.rows[axis.own];
+        if (!row) return;
+        roll = { at: roll.at, rows: Array(main.space.values.length).fill(row) };
+        axis = main;
+      }
+      const masks = new Map();
+      // A guessed change to the other holder can move several
+      // transfers at once. Try their new sizes between direct hits.
+      if (axis) {
+        for (const [k, row] of roll.rows.entries()) {
+          for (const n of row || []) masks.set(n, (masks.get(n) || 0n) | storedBit(k));
+        }
+      } else {
+        masks.set(before.held - held, -1n);
+      }
+      const path = healthPath(chains, rec, maximum, before.at, at, axis, roll);
+      if (transfers) {
+        for (const [j, first, last] of transfers) path.keep(j, first, last);
+      } else for (const [i, max] of maximum.values.entries()) {
+        const displays = displaysFor(rec, max);
+        const exits = displays.get(goal.token);
+        if (!exits) continue;
+        for (const first of path.starts(max, displays, before.token) || []) {
+          for (const last of exits) {
+            const mask = masks.get(first - last);
+            if (mask) path.keep(i, first, last, mask);
+          }
+        }
+      }
+      path.remember();
+      lastPath = path.proposal();
+    }
+    before = { at, held, token: goal.token };
+  }
+  if (lastPath?.axis) return lastPath;
+}
+
 // Ask about the desired HP display, under this trial's equipment and the
 // other guessed spreads. The proposal never goes into the evidence. Only
 // a validated, replayed team can supply a witness.
-export async function evProposals(trial, source, slot, diff, observed, channel, training, outgoing = false) {
+export async function evProposals(trial, source, slot, diff, observed, channel, training, { outgoing, previousLog } = {}) {
   const { inputLog, rawLog } = trial.built;
   const set = trial.sets[slot.s][slot.i];
   const knowledge = new Map(), id = `${slot.side}:${slot.i}`;
@@ -1429,6 +1521,23 @@ export async function evProposals(trial, source, slot, diff, observed, channel, 
   }
   let match, linked, guess;
   const read = context => {
+    if (previousLog) {
+      const start = previousLog.indexOf(`|turn|${diff.turn}`);
+      const stop = previousLog.indexOf(diff.actual, start + 1);
+      if (start < 0 || stop < 0) return readTraining(context);
+      const wanted = previousLog.slice(0, stop + 1);
+      wanted[stop] = diff.expected;
+      const actual = context.view.filter(e => e.at <= stop);
+      if (actual.at(-1)?.at !== stop) return readTraining(context);
+      const view = actual.map(e => ({ ...e, line: wanted[e.at] }));
+      const history = new Map();
+      return readTraining({ ...context, view, suggest: {
+        history,
+        finish(chains, spaceOf, displaysFor) {
+          match = transferPath({ ...context, view: actual }, id, rawLog, wanted, history, spaceOf, displaysFor);
+        },
+      } });
+    }
     const start = context.view.findIndex(e => e.line === `|turn|${diff.turn}`);
     const at = context.view.findIndex((e, j) => j > start && e.line === diff.actual);
     if (start < 0 || at < 0) return readTraining(context);

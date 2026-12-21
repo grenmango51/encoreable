@@ -545,14 +545,16 @@ const survivor = (line) => {
 
 // -------------------------------------------------------- one evidence pass
 
-async function replayRaw(lines) {
+export async function replayRaw(lines) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
-  for (const line of lines) await stream.write(line);
-  const raw = [...stream.battle.log];
-  stream.destroy?.();
-  await Promise.race([drain, Promise.resolve()]);
-  return raw;
+  try {
+    for (const line of lines) await stream.write(line);
+    return [...stream.battle.log];
+  } finally {
+    stream.destroy();
+    await Promise.race([drain, Promise.resolve()]);
+  }
 }
 
 /**
@@ -11384,7 +11386,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const afterMove = callbackName === 'onAfterMoveSecondarySelf' && effect?.effectType === 'Item';
       const weather = callbackName === 'onWeather' && effect?.effectType === 'Weather' && effectHolder === battle.field;
       const condition = effect?.effectType === 'Condition' &&
-        (callbackName === 'onResidual' || callbackName === 'onSwitchIn');
+        (callbackName === 'onResidual' || callbackName === 'onSwitchIn' ||
+          training.trialHistory && callbackName === 'onEntryHazard');
       if (state.dry || state.ended || typeof callback !== 'function' ||
           !weather && !condition && ((!afterMove && callbackName !== 'onResidual') ||
             !['Item', 'Ability', 'Status'].includes(effect?.effectType) || !byPokemon.has(effectHolder))) return handler;
@@ -11421,7 +11424,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (restore) undo.push(restore);
             }
           }
-          if (status || weather || condition) watchState(handler.state, undo, uncertain);
+          // Only proposed teams may assume the trial's condition state.
+          if (!training.trialHistory && (status || weather || condition)) watchState(handler.state, undo, uncertain);
         });
         const out = run();
         apply?.();

@@ -2206,6 +2206,82 @@ console.log('PASS: an off-field teammate can account for a recovery with the rec
 }
 console.log('PASS: a transfer between opponents can refit an earlier hit and replay both HP displays.');
 
+// Fit three hits on the same recipient across entry
+// damage and a delayed recovery from a teammate.
+{
+  const play = (hp, def) => {
+    const sets = [
+      [{ species: 'Snorlax', ability: 'Thick Fat', nature: 'Serious', evs: { hp, def }, moves: ['Amnesia'] },
+        { species: 'Vaporeon', ability: 'Water Absorb', nature: 'Bold', evs: { hp: 204, def: 252 }, moves: ['Wish'] }],
+      [{ species: 'Skarmory', ability: 'Keen Eye', nature: 'Adamant', evs: { hp: 252, atk: 252, spe: 4 },
+        moves: ['Drill Peck', 'Spikes'] }],
+    ].map((team, i) => Teams.unpack(Teams.pack(checkedTeam(adv, team, sides[i]))));
+    const game = new Battle({ formatid: adv, seed: '1,2,3,4',
+      p1: { name: 'A', team: Teams.pack(sets[0]) }, p2: { name: 'B', team: Teams.pack(sets[1]) } });
+    for (const [left, right] of [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 1'],
+      ['switch 2', 'move 2'], ['move 1', 'move 2'], ['switch 2', 'move 1']]) game.makeChoices(left, right);
+    const built = { inputLog: game.inputLog.slice(), rawLog: game.log.slice() };
+    game.destroy();
+    const observed = extractChannelMessages(built.rawLog.join('\n'), [0])[0];
+    const heal = observed.find(l => l.startsWith('|-heal|p1a: Snorlax|'));
+    return { sets, built, observed, heal };
+  };
+  const trial = play(192, 252), real = play(80, 212);
+  assert(real.observed.some(l => l.startsWith('|-damage|p1a: Snorlax|') && l.endsWith('[from] Spikes')));
+  assert(trial.heal && real.heal?.endsWith('[wisher] Vaporeon') && trial.heal !== real.heal);
+  // Only the percentages in the previous trial are supplied. The
+  // new commands must reproduce the whole observed public history.
+  const previousLog = real.built.rawLog.map(l => l === real.heal ? trial.heal : l);
+  const [edit] = await evProposals(trial, {}, { s: 0, i: 0, side: 'p1' },
+    { turn: 6, actual: trial.heal, expected: real.heal }, trial.observed, 0, trainingFor(adv), { previousLog });
+  assert(edit);
+  assert.equal(edit.stat, 'def');
+  assert.equal(edit.rolls.length, 3);
+  const [recipient, ally] = trial.sets[0];
+  assert.notEqual(edit.hp, recipient.evs.hp);
+  const changed = { ...recipient, nature: edit.nature, evs: { ...recipient.evs, hp: edit.hp, def: edit.v } };
+  const input = trial.built.inputLog.slice();
+  const team = Teams.pack(checkedTeam(adv, [changed, ally], 'p1'));
+  input[input.findIndex(l => l.startsWith('>player p1 '))] = '>player p1 ' + JSON.stringify({ name: 'A', team });
+  input.splice(1, 0, atLine(Object.fromEntries(edit.rolls)));
+  const fresh = await playInput(input);
+  assert(!fresh.errors.length && verifiedReplay(real.observed, fresh.channels[0]).match);
+}
+console.log('PASS: an investment and its earlier rolls reproduce entry damage and a delayed recovery.');
+
+// A later recovery on one participant requires different rolls on
+// several earlier hits. They also move the other participant's heals.
+// The guesses for both histories must survive a fresh public replay.
+{
+  const teams = [
+    { species: 'Milotic', gender: 'M', ability: 'Marvel Scale', nature: 'Bold',
+      item: 'Leftovers', evs: { hp: 251, spa: 67, spe: 6 }, moves: ['Surf'] },
+    { species: 'Gengar', gender: 'M', ability: 'Levitate', nature: 'Careful',
+      item: 'Leftovers', evs: { hp: 132, spa: 213, spd: 159, spe: 6 }, moves: ['Giga Drain', 'Mean Look'] },
+  ].map((set, i) => checkedTeam(adv, [set], sides[i]));
+  const battle = new Battle({ formatid: adv, seed: '1,2,3,66',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('move 1', 'move 2');
+  for (let i = 0; i < 3; i++) battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  assert.equal(observed.filter(l => l.startsWith('|-heal|p2a: Gengar|') && l.includes('[of] p1a: Milotic')).length, 3);
+  const sets = sides.map(side => setsFromLog(observed, side, adv, { standIn: true, channel: 0 }).sets);
+  const inf = await inferSpreads({ formatid: adv, observed, channel: 0, sets, known: [false, false],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(inf.complete, JSON.stringify(inf.built.report.diffs));
+  const fresh = await playInput(inf.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  for (const [i, [real]] of teams.entries()) {
+    const p = inf.pokemon.find(p => p.id === sides[i] + ':0');
+    assert(p.contains(fullEvs(real.evs), real.nature, real.ivs));
+    const { items, abilities } = inf.equipment.get(p.id);
+    assert(items.some(v => toID(v) === toID(real.item)));
+    assert(abilities.some(v => toID(v) === toID(real.ability)));
+  }
+}
+console.log('PASS: two hidden recipients can refit their earlier rolls and replay the later transfers.');
+
 // The last percentage needs earlier rolls that fit the same
 // investment. In the second game the transfer has no public amount.
 for (const { atk, hp, def, iv, seed, turns, transfer } of [

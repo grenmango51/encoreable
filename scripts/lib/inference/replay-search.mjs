@@ -18,7 +18,8 @@ import {
 } from './knowledge.mjs';
 import { applyJoints, indexJoints } from './joints.mjs';
 import { evProposals } from './evs.mjs';
-import { evidencePass } from './evidence.mjs';
+import { atLine } from '../rng-control.mjs';
+import { evidencePass, replayRaw } from './evidence.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -518,6 +519,20 @@ function* earlierHitPins({ dice, pins, rawLog }, turn, who) {
   }
 }
 
+// Count public hits, regardless of how many private HP lines
+// the simulator emitted alongside each one.
+function repeatedDamage(turns, diff, recipient) {
+  let n = 0;
+  const prefix = `|-damage|${recipient}|`;
+  for (let t = 0; t <= diff.turn; t++) {
+    const lines = turns[t] || [];
+    for (let i = 0; i < lines.length && (t < diff.turn || i <= diff.index); i++) {
+      if (lines[i].startsWith(prefix) && ++n >= 2) return true;
+    }
+  }
+  return false;
+}
+
 // A second loss after a direct hit may depend on the first one.
 // Let the simulator link them under the current trial's equipment.
 function precedingHit(diff, turns, slots) {
@@ -716,7 +731,8 @@ async function statHints(trial, slots, channel, d, earlierHits) {
   const active = new Map();
   let unavailable;
   let readingSpeed = false;
-  let readingHit = false;
+  let readingHit;
+  const earlierTargets = new Map(), owners = new Map();
   const damageReads = new Map(), statReads = new Map();
   let lookups;
   const stream = new BattleStream({ keepAlive: true });
@@ -769,13 +785,14 @@ async function statHints(trial, slots, channel, d, earlierHits) {
         const damage = b.actions.getDamage;
         b.actions.getDamage = function (...args) {
           const previous = readingHit;
-          readingHit = b.turn < d.turn;
+          readingHit = b.turn < d.turn && { source: args[0], target: owners.get(args[1]) };
           try { return damage.apply(this, args); } finally { readingHit = previous; }
         };
       }
       for (const slot of slots) {
         const mon = b.sides[slot.s].pokemon.find(p => p.set === b.sides[slot.s].team[slot.i]);
         if (!mon) continue;
+        if (earlierHits) owners.set(mon, slot);
         lookups.hookMon(mon, `${slot.side}:${slot.i}`);
         if (slot.pinned) continue;
         for (const method of ['calculateStat', 'getStat']) {
@@ -785,6 +802,12 @@ async function statHints(trial, slots, channel, d, earlierHits) {
             if (readingHit && method === 'calculateStat') {
               if (!statReads.has(slot)) statReads.set(slot, new Set());
               statReads.get(slot).add(stat);
+              if (readingHit.source === mon && readingHit.target && readingHit.target.side !== slot.side) {
+                if (!earlierTargets.has(slot)) earlierTargets.set(slot, new Map());
+                const byStat = earlierTargets.get(slot);
+                if (!byStat.has(stat)) byStat.set(stat, new Set());
+                byStat.get(stat).add(readingHit.target);
+              }
             }
             const previous = readingSpeed;
             if (stat === 'spe') readingSpeed = true;
@@ -820,7 +843,7 @@ async function statHints(trial, slots, channel, d, earlierHits) {
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    return { hints, equipment, questions, speedReads, active, damageReads, statReads, unavailable };
+    return { hints, equipment, questions, speedReads, active, damageReads, statReads, earlierTargets, unavailable };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -880,10 +903,10 @@ function pairedEdges(hints, trial, given, dex, training) {
 
 // Sample the nearest fits and both ends of the cost order. The proposal
 // already paid for HP and the other stat as a pair.
-async function* healthEdits(trial, given, slot, diff, channel, training, outgoing = false) {
+async function* healthEdits(trial, given, slot, diff, channel, training, options) {
   const set = trial.sets[slot.s][slot.i];
   const observed = extractChannelMessages(trial.built.rawLog.join('\n'), [channel])[channel];
-  const rows = await evProposals(trial, given, slot, diff, observed, channel, training, outgoing);
+  const rows = await evProposals(trial, given, slot, diff, observed, channel, training, options);
   if (!rows.length) return;
   const candidates = new Set([rows[0], rows.at(-1), rows[1], rows[Math.floor(rows.length / 2)], ...rows]);
   for (const { hp, ivs, stat, v, nature, estimated, rolls } of [...candidates].filter(Boolean).slice(0, 20)) {
@@ -1352,6 +1375,84 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     }
     let next = best;
     const retreats = [];
+    // A better fit for one holder can spoil a recovery on the
+    // other side. Replay the edited commands with the proposed dice
+    // before the ordinary reconstruction redraws those earlier hits.
+    const editedTrial = async (sets, slot, pins) => {
+      const prefix = `>player ${slot.side} `;
+      if (!pins?.subs) return;
+      const team = pack(sets[slot.s], slot.s);
+      if (!team || !best.built.inputLog.some(line => line.startsWith('>rng at '))) return;
+      const inputLog = best.built.inputLog.map(line => {
+        if (line.startsWith('>rng at ')) return atLine(pins.subs);
+        if (!line.startsWith(prefix)) return line;
+        return prefix + JSON.stringify({ ...JSON.parse(line.slice(prefix.length)), team });
+      });
+      const rawLog = await replayRaw(inputLog);
+      if (rawLog.length !== best.built.rawLog.length) return;
+      return { sets, built: { inputLog, rawLog, pins } };
+    };
+    const refitTransfer = async (sets, slot, other, pins) => {
+      const base = await editedTrial(sets, slot, pins);
+      if (!base) return;
+      const previousLog = best.built.rawLog;
+      work.passes++;
+      const given = options.sets[other.s][other.i];
+      for await (const edit of healthEdits(base, given, other, diff, channel, training, { previousLog })) {
+        if (done()) break;
+        const teams = replace(sets, other, edit.patch);
+        const trial = { built: { ...best.built, pins: edit.pins || pins } };
+        const played = await test(teams, trial, 'prior');
+        if (played && better(played.score, next.score)) next = played;
+        if (played?.built.report.complete) return true;
+      }
+      return next.score[0] > best.score[0] || next.score[1] > best.score[1];
+    };
+    // Two recipients can depend on one earlier attack stat. Try a
+    // change there with the previous hits on both recipients refitted.
+    const refitPair = async (slot, links) => {
+      for (const [source, byStat] of links) for (const [stat, hit] of byStat) {
+        if (hit.size < 2 || !hit.has(slot)) continue;
+        const other = [...hit].find(p => p !== slot && !p.max && !p.pinned);
+        if (!other) continue;
+        const set = best.sets[source.s][source.i];
+        if (source.pinned || source.max || !Number.isInteger(set.evs[stat])) continue;
+        for (const step of [-8, -16, -32, -64, 8, 16, 32, 64]) {
+          if (done() || work.passes >= 36 * budgetScale) return;
+          const value = set.evs[stat] + step;
+          if (value < 0 || value > training.cap) continue;
+          const evs = invest(set.evs, stat, value, training.budget);
+          const base = await editedTrial(replace(best.sets, source, { evs }), source, best.built.pins);
+          if (!base) continue;
+          let trials = [{ sets: base.sets, pins: base.built.pins }];
+          for (const target of [slot, other]) {
+            const given = options.sets[target.s][target.i];
+            const fits = [];
+            work.passes++;
+            const prior = { previousLog: best.built.rawLog };
+            for await (const edit of healthEdits(base, given, target, diff, channel, training, prior)) {
+              for (const hold of trials) {
+                const pins = { ...hold.pins, subs: { ...hold.pins.subs } };
+                for (const [i, v] of Object.entries(edit.pins?.subs || {})) {
+                  if (base.built.pins.subs[i] !== v) pins.subs[i] = v;
+                }
+                fits.push({ sets: replace(hold.sets, target, edit.patch), pins });
+              }
+              if (fits.length >= 4) break;
+            }
+            if (fits.length || target === slot) trials = fits;
+            if (!trials.length) break;
+          }
+          for (const { sets, pins } of trials) {
+            if (done()) return;
+            const played = await test(sets, { built: { ...best.built, pins } }, 'prior');
+            if (played && better(played.score, next.score)) next = played;
+            if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+          }
+        }
+        break;
+      }
+    };
     const tryChange = async (slot, patch, base = best, other = null, tiedOrders = null) => {
       if (done()) return true;
       let sets = replace(base.sets, slot, patch);
@@ -1975,9 +2076,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
       }
-      // A repeated recovery on a player's screen can need several
-      // earlier rolls changed together under a new investment.
-      const followHits = order === 'guided' && training.evs && known.some(Boolean) &&
+      // A repeated recovery can need several earlier rolls changed
+      // together under a new investment. Also try this if both
+      // participants are hidden and a recovery names the other one.
+      let partner;
+      if (training.evs && want[1] === '-heal' && !known.some(Boolean)) {
+        for (const line of best.built.rawLog || []) {
+          if (!line.startsWith('|-heal|') || tagsOf(line).of !== want[2]) continue;
+          const name = line.split('|')[2];
+          partner = slots.find(x => x.side !== identSide(want[2]) && !x.max && !x.pinned &&
+            x.side === identSide(name) && x.name === identName(name));
+          if (partner) break;
+        }
+      }
+      const followHits = order === 'guided' && training.evs && (known.some(Boolean) || partner) &&
         want[1] === '-heal' && diff.turn >= 3 && best.score[2] >= -2;
       // A supplied team's exact loss can instead suggest a change
       // to the opposing attacker, including the rolls on earlier hits.
@@ -2006,7 +2118,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
             h.stat !== 'hp' && !h.slot.pinned && h.slot.side !== identSide(want[2]))?.slot;
           if (attacker) {
             const given = options.sets[attacker.s][attacker.i];
-            for await (const { patch, pins, repeated } of healthEdits(best, given, attacker, diff, channel, training, true)) {
+            for await (const { patch, pins, repeated } of healthEdits(best, given, attacker, diff, channel, training, { outgoing: true })) {
               if (done()) break;
               if (!repeated || !pins) continue;
               const trial = await test(replace(best.sets, attacker, patch), { built: { ...best.built, pins } }, 'prior');
@@ -2015,11 +2127,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
             }
           }
         }
-        const partner = training.evs && precedingHit(diff, turns, slots);
-        if (partner) {
-          const given = options.sets[partner.s][partner.i];
-          for await (const { patch } of healthEdits(best, given, partner, diff, channel, training)) {
-            if (await tryChange(partner, patch)) break experiments;
+        const victim = training.evs && precedingHit(diff, turns, slots);
+        if (victim) {
+          const given = options.sets[victim.s][victim.i];
+          for await (const { patch } of healthEdits(best, given, victim, diff, channel, training)) {
+            if (await tryChange(victim, patch)) break experiments;
           }
         }
         let slot = relevant.find(x => !x.pinned && !x.max && x.side === identSide(want[2]) && x.name === identName(want[2]));
@@ -2029,8 +2141,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         }
         if (slot) {
           const given = options.sets[slot.s][slot.i];
+          const linked = order === 'repair' && !outgoing && !known.some(Boolean) &&
+            (want[1] === '-heal' || repeatedDamage(turns, diff, want[2]));
+          const tracks = linked ? [{ previousLog: best.built.rawLog }, { outgoing }] : [{ outgoing }];
           const changed = [];
-          for await (const { patch, estimated, pins } of healthEdits(best, given, slot, diff, channel, training, outgoing)) {
+          for (const mode of tracks) for await (const edit of healthEdits(best, given, slot, diff, channel, training, mode)) {
+            const { patch, estimated, pins, repeated } = edit;
+            if (done()) break;
             const n = retreats.length;
             if (!outgoing && await tryChange(slot, patch)) break experiments;
             if ((pins || outgoing) && !done()) {
@@ -2039,6 +2156,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
               const played = await test(teams, base, pins ? 'prior' : undefined);
               if (played && better(played.score, next.score)) next = played;
               if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+              if (partner && repeated && pins && !done()) {
+                if (await refitTransfer(teams, slot, partner, pins)) break experiments;
+                partner = null;
+              }
               // The new investment can disturb an earlier announcement.
               // If it now names another stat, try lowering that one too.
               const hint = outgoing && played && namedStat(difference(played), slot);
@@ -2063,6 +2184,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
               if (trial && better(trial.score, next.score)) next = trial;
               if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
             }
+          }
+          if (linked && want[1] === '-damage' && best.score[2] >= -4 && !done()) {
+            const { earlierTargets } = await inspectStats(best, true);
+            if (await refitPair(slot, earlierTargets)) break experiments;
           }
           if (changed.length && want[1] === '-damage' && await refitAttack(slot, changed)) break experiments;
         }
