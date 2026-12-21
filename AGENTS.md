@@ -230,7 +230,11 @@ A trial can also reuse the size of an
 unlabelled HP change with the rolls that reached its starting HP.
 When the same recipient takes another hit or recovers in that turn,
 private trials can also use earlier rolls on spread targets. Those
-rows cannot narrow ranges. A public item consumption can supply an
+rows cannot narrow ranges. When a move calls another move,
+the search can try its index in the array Showdown sampled. A locked
+continuation still needs a choice in the replay. Its release gives
+no further evidence about starting move slots.
+A public item consumption can supply an
 HP reading through Showdown's Eat callback if the holder, effect and
 single change agree and no unresolved input affects the answer.
 A direct hit without a damage roll or an unknown stat read can

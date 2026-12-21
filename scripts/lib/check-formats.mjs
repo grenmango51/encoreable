@@ -481,6 +481,54 @@ console.log('PASS: an unseen wildcard keeps its uncertainty when the validator a
 }
 console.log('PASS: a public choice can establish a move ban independently of starting guesses.');
 
+// A called move can finish on the next turn. Its forced release
+// belongs in the action sequence without taking up a starting slot.
+{
+  const formatid = 'gen9nationaldex';
+  const moves = ['Metronome', 'Moonblast', 'Soft-Boiled', 'Flamethrower'];
+  const teams = [['Clefable', 'Magic Guard', moves], ['Blissey', 'Natural Cure', ['Soft-Boiled']]]
+    .map(([species, ability, moves], i) => Teams.pack(checkedTeam(formatid, [
+      { species, ability, moves, gender: 'F', nature: 'Serious', evs: { hp: 252, def: 252, spe: 4 } },
+    ], sides[i])));
+  const game = new Battle({ formatid, seed: '3718,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  game.makeChoices('team 1', 'team 1');
+  for (const n of [1, 1, 2, 3, 4]) game.makeChoices(`move ${n}`, 'move 1');
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  assert(observed.some(l => l.includes('|Dive||[from] move: Metronome')));
+  assert(observed.some(l => l.includes('|Dive|p2a: Blissey|[from] lockedmove')));
+  const { boxes } = setsFromLog(observed, 'p1', formatid, { standIn: true });
+  assert.deepEqual(boxes[0].shownMoves, moves);
+  clearCensus();
+  const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams,
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0 });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  assert(takeCensus().counts['called move samples read'] > 0);
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+
+  // The caller can also know the move. Only the later direct choice
+  // establishes that slot, both for the reader and for its grader.
+  const [user] = checkedTeam(formatid, [
+    { species: 'Mew', ability: 'Synchronize', nature: 'Serious', evs: { hp: 4 }, moves: ['Metronome', 'Dive'] },
+  ], 'p1');
+  const duel = new Battle({ formatid, seed: '3718,2,3,4',
+    p1: { name: 'A', team: Teams.pack([user]) }, p2: { name: 'B', team: teams[1] } });
+  duel.makeChoices('team 1', 'team 1');
+  for (const n of [1, 1, 2, 1]) duel.makeChoices(`move ${n}`, 'move 1');
+  const all = extractChannelMessages(duel.log.join('\n'), [0])[0];
+  const before = all.slice(0, all.indexOf('|turn|3'));
+  const read = lines => setsFromLog(lines, 'p1', formatid, { standIn: true }).boxes[0].shownMoves;
+  const missing = lines => chosenMovesMissing(lines, 'p1', user, { moves: ['Metronome'] }, duel.dex);
+  assert(before.some(l => l.includes('|Dive|p2a: Blissey|[from] lockedmove')));
+  assert.deepEqual(read(before), ['Metronome']);
+  assert.deepEqual(missing(before), []);
+  assert.deepEqual(read(all), ['Metronome', 'Dive']);
+  assert.deepEqual(missing(all), ['Dive']);
+  duel.destroy();
+}
+console.log('PASS: the simulator repeats a called move without a fifth move slot.');
+
 const doubles = TeamValidator.get('gen9championsdoublesou');
 assert.equal(doubles.format.gameType, 'doubles');
 assert.equal(doubles.ruleTable.pickedTeamSize, null);

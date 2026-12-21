@@ -1343,9 +1343,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         }
         // A status Z-Move also names the underlying move in the log.
         if (tags.anim) addMove(ms, tags.anim);
-      } else if (!from || from === 'lockedmove') addMove(movesetOf(sKey), p[3]);
-      // A move another one called from its user's own slots (Sleep Talk's).
-      else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
+      } else if (!from) {
+        // A locked release can be the continuation of a called move.
+        // Count the original choice on the line where it was made.
+        addMove(movesetOf(sKey), p[3]);
+      } else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
+        // A move called from the user's own slots (as by Sleep Talk).
         addMove(movesetOf(sKey), p[3]);
       }
     }
@@ -1685,7 +1688,7 @@ export function chosenMovesMissing(lines, side, real, read, dex, asRead = read) 
     const shown = p[1] === 'move' ? p[3] : p[1] === 'cant' && p[4] && !/^ability: /.test(p[3] || '') ? p[4] : null;
     if (!shown || transformed.has(pos)) continue;
     const from = /\|\[from\]\s*([^|]*)/.exec(line)?.[1] || '';
-    if (from && from !== 'lockedmove') continue;
+    if (from) continue;
     const move = toID(shown);
     if (move === 'struggle' || !realMoves.has(move) || have.has(move)) continue;
     if (!pending.has(pos)) pending.set(pos, []);
