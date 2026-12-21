@@ -522,7 +522,13 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   each reused table with a fresh one and checks the projection against
   every stat pair. When hidden equipment can change move preparation
   or damage delivery, a known attacker can still constrain a hidden
-  defender. Replay preparation under each relevant assignment, try
+  defender. An exact hit on a supplied team can also constrain the
+  hidden attacker. If a changed critical-hit chance is the only
+  difference in a draw, replay the public outcome. Before a holder's
+  first attack, try its attack condition both absent and freshly
+  initialised by its item. The replay itself can also apply a condition
+  during the hit. A possible accumulated counter leaves the hit out.
+  Replay preparation under each relevant assignment, try
   every input to the stored stat, and ask Showdown's Damage event
   at every possible starting HP. Keep the union including the raw
   damage. A partial table proves nothing. Otherwise the guarded

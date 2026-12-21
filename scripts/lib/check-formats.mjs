@@ -1714,6 +1714,55 @@ for (const [formatid, species, move, seed, hp, item] of [
 console.log('PASS: an unknown item and ability keep the planted defence through move preparation and delivery.');
 
 
+// The player's exact HP can also constrain the hidden attacker.
+// The holder acts second. A different first action must not supply
+// a counter on its item. A changed critical-hit chance still has to
+// account for the critical hit on the player's screen.
+for (const [formatid, seed, atk, item, reserve = false] of [
+  [adv, 7, 252, 'Choice Band'],
+  [sv, 7, 252, 'Choice Band'],
+  [sv, 22, 204, 'Metronome'],
+  [sv, 11, 232, 'Silk Scarf'],
+  [sv, 7, 252, 'Choice Band', true],
+]) {
+  const teams = [
+    { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold',
+      evs: { hp: 252, def: 252, spe: 4 }, moves: ['Calm Mind'] },
+    { species: 'Donphan', ability: 'Sturdy', nature: 'Adamant', gender: 'F', item,
+      evs: { atk, hp: 32, spe: 4 }, moves: [reserve ? 'Earthquake' : 'Rapid Spin'] },
+  ].map((set, i) => checkedTeam(formatid, [set], sides[i]));
+  if (reserve) teams[1] = checkedTeam(formatid, [
+    { species: 'Slowking', ability: 'Regenerator', nature: 'Bold', evs: { hp: 252, def: 120 }, moves: ['Slack Off'] },
+    ...teams[1],
+  ], 'p2');
+  const battle = new Battle({ formatid, seed: '1,2,3,' + seed,
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  if (battle.requestState === 'teampreview') battle.makeChoices('team 1', reserve ? 'team 12' : 'team 1');
+  if (reserve) battle.makeChoices('move 1', 'switch 2');
+  battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [1])[1];
+  const attack = battle.p2.pokemon[0].storedStats.atk;
+  battle.destroy();
+  assert(observed.find(l => l.startsWith('|move|')).startsWith('|move|p1a: Blissey|'));
+  assert.equal(observed.some(l => l.startsWith('|-crit|p1a: Blissey')), seed === 11);
+  const seen = setsFromLog(observed, 'p2', formatid, { standIn: true, channel: 1 }).sets;
+  const result = await inferSpreads({ formatid, observed, channel: 1, sets: [teams[0], seen],
+    known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  const slot = reserve ? 1 : 0;
+  const real = teams[1][slot], source = result.pokemon.find(p => p.id === 'p2:' + slot);
+  assert(source.contains(fullEvs(real.evs), real.nature, real.ivs));
+  const choices = result.equipment.get(source.id);
+  assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
+  assert(choices.abilities.some(v => toID(v) === toID(real.ability)));
+  const bounds = source.initialStats?.atk;
+  assert(bounds && bounds.min <= attack && attack <= bounds.max);
+  if (item === 'Choice Band') assert(source.spreads < source.from);
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[1]).match);
+}
+console.log('PASS: an exact hit retains the hidden attacker across critical hits and opening item conditions.');
+
 // A legal alternative to a public completion is a second witness.
 // Neither side becomes an answer key for the retention grade.
 {
