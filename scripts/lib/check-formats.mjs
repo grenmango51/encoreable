@@ -1413,8 +1413,27 @@ assert(attack.contains(plantedHit.evs, plantedHit.nature, plantedHit.ivs));
 const unknownHit = await inferHit(setsFromLog(defenderLog, 'p1', sv, { standIn: true, channel: 2 }).sets[0]);
 assert(unknownHit.complete);
 assert(unknownHit.equipment.get('p1:0').items.length > 1);
-assert(!unknownHit.events.some(e => e.damage));
-assert.equal(unknownHit.pokemon[0].stats.spa.min, 0);
+assert(unknownHit.events.some(e => e.damage));
+const uncertainAttack = unknownHit.pokemon[0];
+assert.equal(uncertainAttack.stats.spa.min, 0);
+assert(uncertainAttack.contains(plantedHit.evs, plantedHit.nature, plantedHit.ivs));
+assert(uncertainAttack.spreads > attack.spreads);
+// A second legal attacker produces exactly the same private view.
+// Knowing the first item rules this spread out. Hiding it must keep both.
+const otherHit = checkedTeam(sv, [{ ...plantedHit, item: 'Spell Tag', nature: 'Serious',
+  evs: { hp: 4, spa: 128, spe: 252 } }], 'p1')[0];
+const otherBattle = new Battle({ formatid: sv, seed: '1,2,3,4',
+  p1: { name: 'A', team: Teams.pack([otherHit]) }, p2: { name: 'B', team: Teams.pack(damageTeams[1]) } });
+otherBattle.makeChoices('team 1', 'team 1');
+otherBattle.makeChoices('move 1', 'move 1');
+const otherView = extractChannelMessages(otherBattle.log.join('\n'), [2])[2];
+otherBattle.destroy();
+assert(verifiedReplay(defenderLog, otherView).match);
+assert(!attack.contains(otherHit.evs, otherHit.nature, otherHit.ivs));
+assert(uncertainAttack.contains(otherHit.evs, otherHit.nature, otherHit.ivs));
+for (const set of [plantedHit, otherHit]) {
+  assert(unknownHit.equipment.get('p1:0').items.some(item => toID(item) === toID(set.item)));
+}
 console.log('PASS: damage projects a stored stat back to EVs and IVs and leaves unresolved equipment open.');
 
 // An unshown item on a partner can leave every step of a hit
@@ -1436,7 +1455,8 @@ for (const item of ['Life Orb', 'Spell Tag']) {
   const attacker = inf.pokemon.find(p => p.id === 'p1:0');
   assert(inf.complete);
   assert(inf.equipment.get('p1:1').items.length > 1);
-  assert.equal(inf.events.some(e => e.damage), item === 'Life Orb');
+  assert(inf.events.some(e => e.damage));
+  assert(inf.equipment.get('p1:0').items.some(value => toID(value) === toID(item)));
   assert.equal(attacker.stats.spa.min > 0, item === 'Life Orb');
   assert(attacker.contains(teams[0][0].evs, teams[0][0].nature, teams[0][0].ivs));
 }
@@ -1961,8 +1981,9 @@ for (const item of ['Leftovers', 'Magnet']) {
     sets, known: [false, true], threads: 1, battleDate: '2026-12-19' });
   const real = teams[0][0], zapdos = inf.pokemon.find(p => p.id === 'p1:0');
   assert(inf.complete && zapdos.contains(real.evs, real.nature, real.ivs));
-  assert.equal(inf.events.some(e => e.damage), item === 'Leftovers');
-  assert.equal(zapdos.stats.spa.min > 0, item === 'Leftovers');
+  assert(inf.events.some(e => e.damage));
+  assert(zapdos.stats.spa.min > 0);
+  assert(inf.equipment.get('p1:0').items.some(value => toID(value) === toID(item)));
   assert.equal(inf.equipment.get('p1:0').items.length === 1, item === 'Leftovers');
 }
 console.log('PASS: Gen 3 damage and critical draws with the same range.');
