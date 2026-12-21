@@ -881,6 +881,39 @@ for (const ability of ['Infiltrator', 'Prankster']) {
 }
 console.log('PASS: random targets skip only unobserved priority draws.');
 
+// The first two leads must keep their original order even after
+// one leaves. The third turn then tests the two outgoing speeds.
+{
+  const formatid = 'gen9championsdoublesou';
+  const groups = [
+    [{ species: 'Rotom-Wash', ability: 'Levitate', nature: 'Timid',
+      moves: ['Light Screen', 'Reflect'], gender: 'N', evs: { spe: 8 } },
+      { species: 'Rillaboom', ability: 'Grassy Surge', nature: 'Jolly', moves: ['Swords Dance'] },
+      { species: 'Heatran', ability: 'Flash Fire', moves: ['Earth Power'], evs: { spe: 32 } },
+      { species: 'Incineroar', ability: 'Intimidate', moves: ['Fake Out'] }],
+    [{ species: 'Kingambit', ability: 'Defiant', moves: ['Protect', 'Swords Dance'] },
+      { species: 'Pelipper', ability: 'Drizzle', moves: ['Protect', 'Tailwind'] }],
+  ];
+  const teams = groups.map((group, s) => checkedTeam(formatid, [...group, ...groups[1 - s]].map(set =>
+    ({ gender: 'M', nature: 'Serious', evs: { hp: 4 }, ...set })), sides[s]));
+  const battle = new Battle({ formatid, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 123456', 'team 123456');
+  battle.makeChoices('move 1, move 1', 'move 1, move 1');
+  battle.makeChoices('move 2, switch 3', 'move 1, move 1');
+  battle.makeChoices('switch 3, switch 4', 'move 2, move 2');
+  assert.equal(battle.turn, 4);
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const { built } = await searchReplay({
+    formatid, observed, channel: 0, sets: teams, known: [false, true], playerNames: ['A', 'B'], sampleSeed: 1,
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  const replay = await playInput(built.inputLog);
+  assert(!replay.errors.length && verifiedReplay(observed, replay.channels[0]).match);
+}
+console.log('PASS: a double switch preserves the earlier order with a third actor.');
+
 // With one wrong attacking spread, the reader tries the other targets
 // after the right one fails. A roll after the printed target cannot
 // repair the target. Compare the entire failed search and a real success.

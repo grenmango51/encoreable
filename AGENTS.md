@@ -211,7 +211,9 @@ trials never narrow the evidence. A repair that reaches later turns can
 use up to one more start's worth of trials.
 On simultaneous switches it also tries changes to the Pokémon occupying
 those positions when Showdown asked for the choices, including an HP
-change to preserve a previous hit. When a later replacement identifies a disguised
+change to preserve a previous hit. A change to both outgoing investments
+can require adjusting a third actor to keep an earlier order.
+When a later replacement identifies a disguised
 actor, the trial edits follow that identity back to the earlier lines.
 At a hit it can try an item with a different investment in a stat
 Showdown read. It can fit a new Speed investment to the earlier hits
@@ -231,7 +233,9 @@ of a group, choosing one spread at a time under the guessed natures.
 With few possible maxima it tries a maximum and a defence together
 before choosing spreads. A repeated hit can suggest a different nature
 and an earlier roll. A close HP display or a different actor can trigger
-a short early attempt at fitting the group. When a trial tie leaves a
+a short early attempt at fitting the group. For changes involving two
+HP displays, a fit that reaches a later turn can retry that disagreement
+before leaving the group. When a trial tie leaves a
 third actor ahead, it also tries moving that actor.
 When changing an item consulted during an earlier hit, the trial can
 read past differing HP figures and refit the group's spreads under
