@@ -225,6 +225,7 @@ class KeyChain {
     this.groups = groups;
     this._size = -1;
     this._byKey = null;
+    this._ver = 0;
   }
   get size() {
     if (this._size < 0) {
@@ -258,6 +259,7 @@ class KeyChain {
     if (arr[k] === undefined && this._size >= 0) this._size++;
     arr[k] = v;
     this.groups = null;
+    this._ver++;
   }
   delete(k) {
     const arr = this._ensureMap();
@@ -265,6 +267,7 @@ class KeyChain {
     arr[k] = undefined;
     this.groups = null;
     if (this._size >= 0) this._size--;
+    this._ver++;
     return true;
   }
   toKeys() {
@@ -325,6 +328,7 @@ class FlatKeyMap {
     this.ks = new Int32Array(KEYS);
     this.len = 0;
     this._size = 0;
+    this._ver = 0;
   }
   get size() { return this._size; }
   has(k) { return this.vals[k] !== undefined; }
@@ -335,11 +339,13 @@ class FlatKeyMap {
       this._size++;
     }
     this.vals[k] = v;
+    this._ver++;
   }
   delete(k) {
     if (this.vals[k] === undefined) return false;
     this.vals[k] = undefined;
     this._size--;
+    this._ver++;
     return true;
   }
   toKeys() {
@@ -1723,6 +1729,7 @@ function applySourceTiedBits(S, stat, sourceTiedLo, sourceTiedHi, membersOf, all
     const had = S.ties[name];
     if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
     else S.ties[name] = m;
+    if (bumpTieVer) S.tieVer = (S.tieVer || 0) + 1;
   }
   if (!allowSet && !sDimEx) return;
   const anyHp = [];
@@ -2612,6 +2619,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         const had = R.ties[name];
         if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
         else R.ties[name] = m;
+        R.tieVer = (R.tieVer || 0) + 1;
       }
       for (const ex of exList) {
         if (ex.dim && ex.rec !== S) {
@@ -5243,8 +5251,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // The same, marked with whose it is, inside a description: `result` turns
   // the marks into each name's place in the text and its Pokemon's id.
   const named = rec => `${MARK}${rec.id}${MARK_END}${label(rec)}`;
-  const countOf = (rec) => {
-    const count = spreadCount(rec.chain ? rec.chain.keys() : rec.knKeys, rec.flat, rec.ties);
+  const countOf = (rec, keys = null) => {
+    const ks = keys || (rec.chain ? (rec.chain instanceof KeyChain || rec.chain instanceof FlatKeyMap ? rec.chain.toKeys() : [...rec.chain.keys()]) : rec.knKeys);
+    const count = spreadCount(ks, rec.flat, rec.ties);
     return rec.kn.spent ? count.spent : count.total;
   };
 
@@ -5252,10 +5261,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // stat's range after, which of those ranges it moved, and - where it read
   // HP, Defence and Special Defence together - which HP goes with which
   // Defence and which Special Defence after it.
+  const flatMask33 = (arr) => {
+    let lo = 0;
+    for (let i = 0; i < 32; i++) if (arr[i]) lo |= (1 << i);
+    return ((lo >>> 0) + (arr[32] ? WORD : 0));
+  };
   const measure = (rec) => {
-    const keys = rec.chain ? rec.chain.keys() : rec.knKeys;
+    const chain = rec.chain;
+    const chainVer = chain ? (chain._ver !== undefined ? chain._ver : chain.size) : -1;
+    const tieVer = rec.tieVer || 0;
+    const aM = flatMask33(rec.flat.atk);
+    const sM = flatMask33(rec.flat.spa);
+    const pM = flatMask33(rec.flat.spe);
+    const mc = rec._mCache;
+    if (mc && mc.chain === chain && mc.chainVer === chainVer && mc.tieVer === tieVer
+      && mc.aM === aM && mc.sM === sM && mc.pM === pM) {
+      return mc.res;
+    }
+    const keys = chain ? (chain instanceof KeyChain || chain instanceof FlatKeyMap ? chain.toKeys() : [...chain.keys()]) : rec.knKeys;
     const { values, grids } = valuesOf(keys, rec.flat, rec.kn.spent, rec.ties);
-    return { count: countOf(rec), keyCount: rec.chain ? rec.chain.size : rec.knKeys.length, stats: rangesOfValues(values), grids, real: holdsReal(rec) };
+    const res = { count: countOf(rec, keys), keyCount: keys.length, stats: rangesOfValues(values), grids, real: holdsReal(rec) };
+    rec._mCache = { chain, chainVer, tieVer, aM, sM, pM, res };
+    return res;
   };
   // Whether a Pokemon's real spread, where a grader gave it (`truth`), is
   // still among what the pass keeps for it - ties aside. Only ever reported.
@@ -5285,7 +5312,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const sameGrid = (a, b) => a.every((v, i) => v === b[i]);
   function cutOf(rec, before) {
     const after = measure(rec);
-    if (after.count === before.count) return null;
+    if (after === before || after.count === before.count) return null;
     const paired = after.keyCount !== before.keyCount
       && (!sameGrid(after.grids.def, before.grids.def) || !sameGrid(after.grids.spd, before.grids.spd));
     return {
@@ -6475,13 +6502,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const post = snapItems([source, target]);
     restoreItems(hit.items);
     try {
-      const patchedStats = new Set(hit.readers.map(r => `${r.who}|${r.key}`));
+      const readers = hit.readers || [];
+      const patchedStats = new Set(readers.map(r => `${r.who}|${r.key}`));
       const bKeys = Object.keys(battle).filter(k => !HIT_SIG_SKIP_BATTLE.has(k)).sort();
       const qActions = battle.queue.list.map(a => (a && typeof a === 'object' && 'speed' in a ? { ...a, speed: 0 } : a));
       const parts = [
         battle.format?.id || String(battle.format), battle.gen,
         source.fullname, target.fullname, hit.crit ? 1 : 0,
-        hit.readers.map(r => `${r.who}:${r.key}:${r.bys.join('/')}`).join(','),
+        readers.map(r => `${r.who}:${r.key}:${r.bys.join('/')}`).join(','),
         bKeys.map(k => `${k}:${serState(battle[k])}`).join(','),
         serState(battle.field), serState(qActions),
         serState(hit.clone), serState(hit.hitData), serState(hit.draws),
@@ -6756,7 +6784,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hiddenSafe++;
     let shape;
     try {
-    const probedShape = memo(`hprobe|${ord}|${hit.onReal ? 1 : 0}`, () => {
+    const probeHitSig = buildHitSig(source, target, hit);
+    const probeMem = probeHitSig
+      ? (fn) => rawSimMemo(`hprobe|${internHitSig(probeHitSig, rawSimCache)}|${hit.onReal ? 1 : 0}`, fn)
+      : (fn) => memo(`hprobe|${ord}|${hit.onReal ? 1 : 0}`, fn);
+    const probedShape = probeMem(() => {
       // Which stats and HP stages the calculation reads, observed rather than
       // assumed: Body Press, Foul Play and Psyshock read something else, and
       // Wonder Room swaps.
@@ -11146,6 +11178,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const had = R.ties[name];
         if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
         else R.ties[name] = m;
+        R.tieVer = (R.tieVer || 0) + 1;
       }
       for (const ex of exList) {
         if (ex.dim && ex.rec !== S) {
@@ -13529,6 +13562,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const had = rec.ties[name];
         if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
         else rec.ties[name] = m;
+        rec.tieVer = (rec.tieVer || 0) + 1;
       }
       const cut = record ? cutOf(rec, before) : null;
       if (cut) events.push({ turn, what: said, cuts: [cut] });
@@ -13661,6 +13695,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const had = rec.ties[name];
         if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
         else rec.ties[name] = m;
+        rec.tieVer = (rec.tieVer || 0) + 1;
       }
       const cut = record ? cutOf(rec, before) : null;
       if (cut) events.push({ turn, what: said, cuts: [cut] });
@@ -14156,6 +14191,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const had = rec.ties[name];
         if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
         else rec.ties[name] = m;
+        rec.tieVer = (rec.tieVer || 0) + 1;
       } else if (FLAT.includes(best) || FLAT.includes(o)) {
         const [flat, keyed] = FLAT.includes(best) ? [best, o] : [o, best];
         const byKey = new Map();

@@ -4106,7 +4106,7 @@ async function inferOnce({
             if (!aliveSub(seedSub)) continue;
             liveEntries.push([n, sub, seedSub]);
           }
-          const canDedup = !needRecord && liveEntries.length > 1;
+          const canDedup = liveEntries.length > 1;
           const subGroups = canDedup ? groupNatureSubs(liveEntries.map(([n, , seedSub]) => [n, seedSub])) : null;
           const cachedResults = [];
           for (const [n, sub, seedSub] of liveEntries) {
@@ -4122,6 +4122,7 @@ async function inferOnce({
               count('nature subpasses reused across equivalent natures');
               r = hit.r;
               checks = hit.checks;
+              if (needRecord) byNat.set(n, hit.events);
             } else {
               const passKn = new Map(knowledge);
               for (const otherId of activeMulti) {
@@ -4136,16 +4137,23 @@ async function inferOnce({
               work.passes++;
               r = subPass.recs.find(x => x.id === id);
               checks = subPass.checks || [];
+              const subEvs = needRecord ? (subPass.events || []) : null;
               if (hit) {
                 assertSameRecResult(hit.r, r, `settle ${id} ${n} vs ${hit.nat} mask=${hit.mask}`);
+                if (needRecord) {
+                  const idCutsOf = evs => evs.map(ev => [ev.turn, ev.what, ev.cuts.find(c => c.id === id) || null]);
+                  if (JSON.stringify(idCutsOf(hit.events)) !== JSON.stringify(idCutsOf(subEvs))) {
+                    throw new Error(`VERIFY_NATURE_DEDUP events mismatch for ${id} ${n} vs ${hit.nat} mask=${hit.mask}`);
+                  }
+                }
               } else if (canDedup && !keepLinks && r && !r.natureReadExact && !subPass.hiddenTaint) {
-                cachedResults.push({ sg, nat: n, mask: r.natureReadMask ?? 31, r, checks });
+                cachedResults.push({ sg, nat: n, mask: r.natureReadMask ?? 31, r, checks, events: subEvs });
               }
               for (const j of subPass.readJoints?.() || []) {
                 if (j.attacker !== id && j.defender !== id) continue;
                 if (jointSlice(passKn.get(j.attacker)) && jointSlice(passKn.get(j.defender))) natureJoints.set(jointKey(j), j);
               }
-              if (needRecord) byNat.set(n, subPass.events || []);
+              if (needRecord) byNat.set(n, subEvs);
             }
             if (r) {
               for (const l of r.lent || []) extraLent.get(id)?.add(l);
