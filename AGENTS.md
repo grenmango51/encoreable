@@ -215,6 +215,11 @@ maximum and another investment together, including a different HP IV.
 For repeated recoveries, try the same spread with the earlier damage
 rolls that led to that HP. A trial can also reuse the size of an
 unlabelled HP change with the rolls that reached its starting HP.
+When the same recipient takes another hit or recovers in that turn,
+private trials can also use earlier rolls on spread targets. Those
+rows cannot narrow ranges. A public item consumption can supply an
+HP reading through Showdown's Eat callback if the holder, effect and
+single change agree and no unresolved input affects the answer.
 For an exact hit on a supplied team, try the opposing attacker's
 investment with one compatible roll for each earlier hit on the
 same stat. A changed stat announcement can suggest lowering a second

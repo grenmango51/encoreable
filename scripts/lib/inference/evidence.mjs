@@ -10747,7 +10747,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // requested loss. Even a hit that currently knocks the target
     // out or triggers Damage can guide a trial. It is never a proof.
     if (!face || (!collect && !training.outgoing && target.hp <= real) || hit.blockedBySub || source === target ||
-        move.isZ || move.isMax || (move.multihit && !training.outgoing) || move.noFaint || move.spreadHit ||
+        move.isZ || move.isMax || (move.multihit && !training.outgoing) || move.noFaint ||
+        (move.spreadHit && !training.repeatHit) ||
         move.basePowerCallback || move.damageCallback || move.damage || move.ohko ||
         move.onModifyMove || move.onModifyType || move.onBasePower || move.onDamage) return;
     const handlers = () => battle.findEventHandlers(target, 'Damage', source);
@@ -10998,6 +10999,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const hitForRecoil = training && new WeakMap();
   const origSpread = battle.spreadDamage;
   battle.spreadDamage = function (damage, targetArray, source, effect, instafaint) {
+    // When fitting successive HP lines, ask about each participant
+    // before applying the spread hit. Its targets can interact during
+    // Damage, so these rows only suggest edits for a fresh replay.
+    if (training?.repeatHit && !state.dry && !state.ended && targetArray?.length > 1) {
+      const start = battle.log.length;
+      const edits = [];
+      for (const [i, target] of targetArray.entries()) {
+        const hit = target && pendingHits.get(target);
+        if (!hit || hit.source !== source || hit.move !== effect || hit.real !== damage[i]) continue;
+        pendingHits.delete(target);
+        const apply = independent(() => trainingRows(hit), null);
+        if (apply) edits.push(apply);
+      }
+      const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
+      for (const apply of edits) apply(start, battle.log.length);
+      return result;
+    }
     if (training && !state.dry && targetArray?.length === 1) {
       const target = targetArray[0];
       const hit = pendingHits.get(target);
@@ -11127,13 +11145,37 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return result;
     };
 
-    // A slot's Start and End callbacks can have different recipients.
-    // Probe only a publicly identified move and newly written numeric
-    // state, and require the actual state back at both ends.
+    // A visible announcement identifies the effect. Its source,
+    // duration and counters can still be unknown.
+    const watchState = (slot, undo, uncertain) => {
+      for (const key of Reflect.ownKeys(slot)) {
+        if (key === 'id' || key === 'target') continue;
+        const restore = watchProp(slot, key, () => { if (calculating) uncertain(); });
+        if (restore) undo.push(restore);
+      }
+    };
     const preparations = new WeakMap();
     const single = battle.singleEvent;
     battle.singleEvent = function (name, effect, slot, p, source, move, ...rest) {
       const run = () => single.apply(this, arguments);
+      // Showdown calls Eat with the item's own state before clearing
+      // the slot. Require the public consumption and the same holder
+      // and item. Only a single matching HP change can supply evidence.
+      if (name === 'Eat' && !state.dry && !state.ended && effect?.effectType === 'Item' &&
+          byPokemon.has(p) && slot === p.itemState && effect.id === p.item) {
+        const rec = byPokemon.get(p);
+        const [, command, actor, item, tag] = battle.log.at(-1)?.split('|') || [];
+        if (command !== '-enditem' || tag !== '[eat]' || actor !== String(p) || item !== effect.name ||
+            liveSlots().some(s => s.kind === 'item' && s.rec === rec)) return run();
+        const apply = readChange(p, run, ask => training.residual(rec, effect, ask, false),
+          (undo, uncertain) => watchState(slot, undo, uncertain));
+        const out = run();
+        apply?.();
+        return out;
+      }
+      // A slot's Start and End callbacks can have different recipients.
+      // Probe only a publicly identified move and newly written numeric
+      // state, and require the actual state back at both ends.
       if (state.dry || state.ended || !slot?.isSlotCondition || !byPokemon.has(p) ||
           effect?.effectType !== 'Condition' || !effect.onEnd || slot.id !== effect.id ||
           slot !== p.side.slotConditions[p.position]?.[effect.id]) return run();
@@ -11269,15 +11311,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (restore) undo.push(restore);
             }
           }
-          if (status || weather || condition) {
-            // A visible announcement identifies the effect. Its source,
-            // duration and counters can still be unknown.
-            for (const key of Reflect.ownKeys(handler.state)) {
-              if (key === 'id' || key === 'target') continue;
-              const restore = watchProp(handler.state, key, () => { if (calculating) uncertain(); });
-              if (restore) undo.push(restore);
-            }
-          }
+          if (status || weather || condition) watchState(handler.state, undo, uncertain);
         });
         const out = run();
         apply?.();

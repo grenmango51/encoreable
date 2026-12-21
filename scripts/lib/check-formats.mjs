@@ -19,13 +19,13 @@ import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
-import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
+import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, loadSource, maxHpFromLog, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
-import { checkedTeam, guessTeam, hpGuess, replayMovePool } from './replay-teams.mjs';
+import { checkedTeam, guessTeam, hpGuess, replayMovePool, trainingFor } from './replay-teams.mjs';
 import { reconstruct, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
-import { armLine, parseSpec, snapshot } from './rng-control.mjs';
+import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
 import { battleLines } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
@@ -1143,6 +1143,48 @@ const duoReplay = await reconstruct({
 });
 assert(duoReplay.report.complete, JSON.stringify(duoReplay.report.diffs));
 assert.equal(duoReplay.inputLog.filter(l => /, move protect terastallize$/.test(l)).length, 2);
+
+// Two spread attacks followed by an item recovery. The proposed HP
+// edit needs an earlier roll to keep both printed damage lines.
+{
+  const teams = [
+    [
+      { species: 'Magnezone', ability: 'Magnet Pull', item: 'Air Balloon', nature: 'Timid',
+        evs: { hp: 7, atk: 59, def: 102, spa: 53, spd: 71, spe: 17 }, moves: ['Electroweb'] },
+      { species: 'Gouging Fire', ability: 'Protosynthesis', item: 'Life Orb', nature: 'Bold',
+        evs: { hp: 96, atk: 48, def: 73, spa: 49, spd: 30, spe: 96 }, moves: ['Breaking Swipe'] },
+    ], [
+      { species: 'Araquanid', ability: 'Water Absorb', item: 'Sitrus Berry', nature: 'Hasty', gender: 'F',
+        evs: { hp: 25, atk: 4, def: 61, spa: 4, spd: 14, spe: 48 }, moves: ['Sticky Web'] },
+      { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold',
+        evs: { hp: 252, def: 252, spe: 4 }, moves: ['Calm Mind'] },
+    ],
+  ].map((team, i) => checkedTeam(svDoubles, team, sides[i]));
+  const battle = new Battle({ formatid: svDoubles, seed: '1,2,3,4',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 12', 'team 12');
+  battle.makeChoices('move 1, move 1', 'move 1, move 1');
+  const built = { inputLog: battle.inputLog.slice(), rawLog: battle.log.slice() };
+  battle.destroy();
+  const observed = extractChannelMessages(built.rawLog.join('\n'), [1])[1];
+  const actual = '|-heal|p2a: Araquanid|61/100|[from] item: Sitrus Berry';
+  const expected = actual.replace('61/100', '60/100');
+  assert(observed.includes(actual));
+  assert.equal(observed.filter(l => l.startsWith('|-damage|p2a: Araquanid|')).length, 2);
+  const edits = await evProposals({ sets: teams, built }, {}, { s: 1, i: 0, side: 'p2' },
+    { turn: 1, actual, expected }, observed, 1, trainingFor(svDoubles));
+  const edit = edits.find(e => e.rolls?.length);
+  assert(edit);
+  const [victim, ally] = teams[1];
+  const set = { ...victim, nature: edit.nature, evs: { ...victim.evs, hp: edit.hp, [edit.stat]: edit.v } };
+  const input = built.inputLog.slice();
+  const team = Teams.pack(checkedTeam(svDoubles, [set, ally], 'p2'));
+  input[input.findIndex(l => l.startsWith('>player p2 '))] = '>player p2 ' + JSON.stringify({ name: 'B', team });
+  input.splice(1, 0, atLine(Object.fromEntries(edit.rolls)));
+  const fresh = await playInput(input);
+  assert(!fresh.errors.length && verifiedReplay(observed.map(l => l === actual ? expected : l), fresh.channels[1]).match);
+}
+console.log('PASS: a new recovery keeps both spread hits under the proposed investments and rolls.');
 
 // A forced move has no target in this request. Showdown accepts
 // the slot, but reading the serialized move name can require a target.

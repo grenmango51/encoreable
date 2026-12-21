@@ -1113,6 +1113,7 @@ function readTraining(context) {
       }
       return starts;
     },
+    repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     damage: damageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
@@ -1389,10 +1390,14 @@ export async function evProposals(trial, source, slot, diff, observed, channel, 
     const view = context.view.slice(0, at + 1);
     view[at] = { ...view[at], line: diff.expected };
     if (!outgoing) guess = guessedMaxima(context, id, view, rawLog);
+    // A later display on a spread target can need rolls from several
+    // hits this turn. Only ask for those rows in this private trial.
+    const recipient = diff.expected.split('|')[2];
+    const repeatHit = !outgoing && view.slice(start, at).some(e => e.line.startsWith(`|-damage|${recipient}|`));
     return readTraining({
       ...context, view,
       suggest: {
-        outgoing, at: view[at].at,
+        outgoing, repeatHit, at: view[at].at,
         take(value) { match = value; },
         finish(chains) { linked = guess?.follow(chains); },
       },
