@@ -2088,12 +2088,12 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       for (let v = 0; v < 32; v++) if (viaOk[v]) viaLo |= (1 << v);
       if (viaOk[32]) viaHi = 1;
     }
-    const fastDecode = !!(change.table && !change.dealtOf && !survived && !tied
+    const fastDecode = !!(change.table && !change.dealtOf && !survived
       && !sourceOk && !passed && !filterTags && !siLive);
     const evalDone = (g, h, M, allow) => {
       let res = done.get(g);
       if (!res) {
-        res = { hs: [], via: [], pv: null };
+        res = { hs: [], via: [], pv: null, h2s: null, vLo: null, vHi: null };
         if (change.same) {
           const fits = (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h));
           if (fits && (!allow || (h >= allow[0] && h <= allow[1]))) res.hs.push(h);
@@ -2114,6 +2114,9 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           let sLo = 0;
           let sHi = 0;
           const hs = [];
+          const pH2s = tied ? [] : null;
+          const pLo = tied ? [] : null;
+          const pHi = tied ? [] : null;
           for (let j = 0; j < h2s.length; j++) {
             const h2 = h2s[j];
             if (h2 < aLo || h2 > aHi) continue;
@@ -2121,6 +2124,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             const hi = vHi[j] & viaHi;
             if (lo | hi) {
               hs.push(h2);
+              if (tied) { pH2s.push(h2); pLo.push(lo); pHi.push(hi); }
               sLo |= lo;
               sHi |= hi;
               if (dealtByV) {
@@ -2143,7 +2147,8 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             }
           }
           res.hs = hs;
-          if (supportedArr) {
+          if (tied) { res.h2s = pH2s; res.vLo = pLo; res.vHi = pHi; }
+          if (supportedArr && !tied) {
             const via = [];
             if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) via.push(v);
             if (sHi) via.push(32);
@@ -2327,9 +2332,27 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         const out = [];
         if (++gStamp >= 0xffffffff) { grpHpStamp.fill(0); gStamp = 1; }
         const vs = byKey ? new Set() : null;
+        const hLo = held ? (held[2 * k] | 0) : -1;
+        const hHi = held ? (held[2 * k + 1] & 1) : 1;
+        let vsLo = 0;
+        let vsHi = 0;
         for (const h of hs) {
           const res = evalDone(gk * HP_BITS + h, h, M, allow);
-          if (tied && res.pv) {
+          if (tied && res.h2s) {
+            const rh2s = res.h2s;
+            const rvLo = res.vLo;
+            const rvHi = res.vHi;
+            for (let j = 0; j < rh2s.length; j++) {
+              const lo = rvLo[j] & hLo;
+              const hi = rvHi[j] & hHi;
+              if (lo | hi) {
+                const h2 = rh2s[j];
+                if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
+                vsLo |= lo;
+                vsHi |= hi;
+              }
+            }
+          } else if (tied && res.pv) {
             for (let j = 0; j < res.pv.length; j += 2) {
               const v = res.pv[j + 1];
               if (held && !tieHas(held, k, v)) continue;
@@ -2345,6 +2368,20 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
               if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
             }
             if (supportedArr) for (let j = 0; j < res.via.length; j++) supportedArr[res.via[j]] = 1;
+          }
+        }
+        if (vsLo | vsHi) {
+          let b = vsLo;
+          while (b) {
+            const bit = b & -b;
+            const v = 31 - Math.clz32(bit);
+            if (vs) vs.add(v);
+            if (supportedArr) supportedArr[v] = 1;
+            b ^= bit;
+          }
+          if (vsHi) {
+            if (vs) vs.add(32);
+            if (supportedArr) supportedArr[32] = 1;
           }
         }
         const list = out.length ? out : null;
@@ -2888,7 +2925,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           for (let v = 0; v < 32; v++) if (viaOk[v]) viaLo |= (1 << v);
           if (viaOk[32]) viaHi = 1;
         }
-        const fastPrune = !!(change.table && !change.dealtOf && !survived && !tied
+        const fastPrune = !!(change.table && !change.dealtOf && !survived
           && !change.dealtOk && !change.dealtByHp && !validTags && !siOk);
         for (const [k, hs] of cur) {
           const oldHs = afterMap.get(k);
@@ -2910,11 +2947,13 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           if (list === undefined) {
             const out = [];
             if (++gStamp >= 0xffffffff) { grpHpStamp.fill(0); gStamp = 1; }
+            const hLo = held ? (held[2 * k] | 0) : -1;
+            const hHi = held ? (held[2 * k + 1] & 1) : 1;
             for (const h of hs) {
               const g = gk * HP_BITS + h;
               let res = done.get(g);
               if (!res) {
-                res = { hs: [], pv: null };
+                res = { hs: [], pv: null, h2s: null, vLo: null, vHi: null };
                 if (change.same) {
                   const fits = (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h));
                   if (fits && (!allow || (h >= allow[0] && h <= allow[1]))) res.hs.push(h);
@@ -2933,12 +2972,21 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                   const aLo = allow ? allow[0] : 0;
                   const aHi = allow ? allow[1] : HP_BITS;
                   const rhs = [];
+                  const pH2s = tied ? [] : null;
+                  const pLo = tied ? [] : null;
+                  const pHi = tied ? [] : null;
                   for (let j = 0; j < h2s.length; j++) {
                     const h2 = h2s[j];
                     if (h2 < aLo || h2 > aHi) continue;
-                    if ((vLo[j] & viaLo) | (vHi[j] & viaHi)) rhs.push(h2);
+                    const lo = vLo[j] & viaLo;
+                    const hi = vHi[j] & viaHi;
+                    if (lo | hi) {
+                      rhs.push(h2);
+                      if (tied) { pH2s.push(h2); pLo.push(lo); pHi.push(hi); }
+                    }
                   }
                   res.hs = rhs;
+                  if (tied) { res.h2s = pH2s; res.vLo = pLo; res.vHi = pHi; }
                 } else {
                   const pairs = change.table.get(g);
                   if (pairs && pairs.length) {
@@ -2973,7 +3021,17 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                 }
                 done.set(g, res);
               }
-              if (tied && res.pv) {
+              if (tied && res.h2s) {
+                const rh2s = res.h2s;
+                const rvLo = res.vLo;
+                const rvHi = res.vHi;
+                for (let j = 0; j < rh2s.length; j++) {
+                  if ((rvLo[j] & hLo) | (rvHi[j] & hHi)) {
+                    const h2 = rh2s[j];
+                    if (grpHpStamp[h2] !== gStamp) { grpHpStamp[h2] = gStamp; out.push(h2); }
+                  }
+                }
+              } else if (tied && res.pv) {
                 for (let j = 0; j < res.pv.length; j += 2) {
                   if (held && !tieHas(held, k, res.pv[j + 1])) continue;
                   const h2 = res.pv[j];
@@ -3420,6 +3478,17 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           }
         } else {
           if (aliveGroups !== null) alive = materializeAlive();
+          let viaLo = 0xffffffff | 0;
+          let viaHi = 1;
+          if (viaAllow) {
+            viaLo = 0; viaHi = 0;
+            for (let v = 0; v < 32; v++) if (viaAllow[v]) viaLo |= (1 << v);
+            if (viaAllow[32]) viaHi = 1;
+          }
+          const fullLo = full | 0;
+          const fullHi = full >= WORD ? 1 : 0;
+          let seenLoAll = 0;
+          let seenHiAll = 0;
           for (const [k, hs] of pre) {
             const later = alive.get(k);
             if (!later) continue;
@@ -3451,6 +3520,10 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
             }
             const keep = new Map();
             const vs = byKey ? new Set() : null;
+            let vsLo = 0;
+            let vsHi = 0;
+            const aLo = held ? (viaLo & held[2 * k]) : viaLo;
+            const aHi = held ? (viaHi & (held[2 * k + 1] & 1)) : viaHi;
             const span = change.band ? bandSpan(later, change.band, M, allow) : null;
             let byHp = null;
             if (!change.same && !span) {
@@ -3499,32 +3572,71 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                 const g = gk * HP_BITS + h;
                 const fatal = fatalOf?.get(g);
                 const row = rowOf(g);
-                if (!fatal && !change.dealtOk && !held && !follows && !vs && !track) {
+                if (!fatal && !change.dealtOk) {
                   const { h2s, vLo, vHi } = row;
-                  let aLo = 0xffffffff >>> 0;
-                  let aHi = 1;
-                  if (viaAllow) {
-                    aLo = 0; aHi = 0;
-                    for (let v = 0; v < 32; v++) if (viaAllow[v]) aLo |= (1 << v);
-                    if (viaAllow[32]) aHi = 1;
-                  }
-                  if (seen) {
+                  if (!track) {
+                    if (seen || vs) {
+                      let sLo = 0;
+                      let sHi = 0;
+                      for (let j = 0; j < h2s.length; j++) {
+                        const h2 = h2s[j];
+                        if (!(h2 <= M + 1 ? byHp[h2] : later.get(h2))) continue;
+                        const lo = vLo[j] & aLo;
+                        const hi = vHi[j] & aHi;
+                        if (lo | hi) { m = full; sLo |= lo; sHi |= hi; }
+                      }
+                      if (seen) { seenLoAll |= sLo; seenHiAll |= sHi; }
+                      if (vs) { vsLo |= sLo; vsHi |= sHi; }
+                    } else {
+                      for (let j = 0; j < h2s.length; j++) {
+                        const h2 = h2s[j];
+                        if (!(h2 <= M + 1 ? byHp[h2] : later.get(h2))) continue;
+                        if ((vLo[j] & aLo) | (vHi[j] & aHi)) { m = full; break; }
+                      }
+                    }
+                  } else if (follows) {
+                    let mLo = 0;
+                    let mHi = 0;
+                    for (let j = 0; j < h2s.length; j++) {
+                      const h2 = h2s[j];
+                      const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
+                      if (!mx) continue;
+                      const lo = vLo[j] & aLo & (mx | 0);
+                      const hi = vHi[j] & aHi & (mx >= WORD ? 1 : 0);
+                      if (lo | hi) {
+                        mLo |= lo;
+                        mHi |= hi;
+                        if (!seen && !vs && mLo === fullLo && mHi === fullHi) break;
+                      }
+                    }
+                    if (mLo | mHi) {
+                      m = ((mLo >>> 0) + (mHi ? WORD : 0));
+                      if (seen) { seenLoAll |= mLo; seenHiAll |= mHi; }
+                      if (vs) { vsLo |= mLo; vsHi |= mHi; }
+                    }
+                  } else {
+                    let mLo = 0;
+                    let mHi = 0;
                     let sLo = 0;
                     let sHi = 0;
                     for (let j = 0; j < h2s.length; j++) {
                       const h2 = h2s[j];
-                      if (!(h2 <= M + 1 ? byHp[h2] : later.get(h2))) continue;
+                      const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
+                      if (!mx) continue;
                       const lo = vLo[j] & aLo;
                       const hi = vHi[j] & aHi;
-                      if (lo | hi) { m = full; sLo |= lo; sHi |= hi; }
+                      if (lo | hi) {
+                        mLo |= (mx | 0);
+                        mHi |= (mx >= WORD ? 1 : 0);
+                        sLo |= lo;
+                        sHi |= hi;
+                        if (!seen && !vs && mLo === fullLo && mHi === fullHi) break;
+                      }
                     }
-                    if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) seen[v] = 1;
-                    if (sHi) seen[32] = 1;
-                  } else {
-                    for (let j = 0; j < h2s.length; j++) {
-                      const h2 = h2s[j];
-                      if (!(h2 <= M + 1 ? byHp[h2] : later.get(h2))) continue;
-                      if ((vLo[j] & aLo) | (vHi[j] & aHi)) { m = full; break; }
+                    if (mLo | mHi) {
+                      m = ((mLo >>> 0) + (mHi ? WORD : 0));
+                      if (seen) { seenLoAll |= sLo; seenHiAll |= sHi; }
+                      if (vs) { vsLo |= sLo; vsHi |= sHi; }
                     }
                   }
                 } else {
@@ -3549,12 +3661,30 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
               }
               if (m) keep.set(h, m);
             }
+            if (vs && (vsLo | vsHi)) {
+              let b = vsLo;
+              while (b) {
+                const bit = b & -b;
+                vs.add(31 - Math.clz32(bit));
+                b ^= bit;
+              }
+              if (vsHi) vs.add(32);
+            }
             if (byHp) for (const x of later.keys()) if (x <= M + 1) byHp[x] = 0;
             if (group) group.set(gKey, keep.size ? { keep, vs } : null);
             if (keep.size) {
               prev.set(k, keep);
               if (byKey) byKey.set(k, vs);
             }
+          }
+          if (seen && (seenLoAll | seenHiAll)) {
+            let b = seenLoAll;
+            while (b) {
+              const bit = b & -b;
+              seen[31 - Math.clz32(bit)] = 1;
+              b ^= bit;
+            }
+            if (seenHiAll) seen[32] = 1;
           }
         }
         if (byKey && tie(rec, tied, byKey)) moved = true;

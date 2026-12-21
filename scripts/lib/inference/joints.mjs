@@ -637,6 +637,9 @@ function simpleSpeed(fit, lo, hi) {
   ];
 }
 
+const vfSpaLo = new Int32Array(SPAN);
+const vfSpaHi = new Uint8Array(SPAN);
+
 // A fixed Attack and Special Attack leave a mask of Speeds. Each minimum
 // touching Speed and the budget give inclusive bounds on that same mask.
 function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
@@ -658,6 +661,19 @@ function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
   const localAtkSpa = lk ? lk[0] : null;
   const localAtkSpe = lk ? lk[1] : null;
   const localSpaSpe = lk ? lk[2] : null;
+  const hasSpaSpe = !!(spaSpe || linkedSpaSpe || localSpaSpe);
+  if (hasSpaSpe) {
+    for (let si = 0; si < nSpas; si++) {
+      const spa = spas[si];
+      vfSpaLo[si] = (spaSpe ? spaSpe[spa][0] : -1)
+        & (linkedSpaSpe ? linkedSpaSpe[2 * spa] : -1)
+        & (localSpaSpe ? localSpaSpe[2 * spa] : -1);
+      vfSpaHi[si] = (spaSpe ? spaSpe[spa][1] : 1)
+        & (linkedSpaSpe ? linkedSpaSpe[2 * spa + 1] : 1)
+        & (localSpaSpe ? localSpaSpe[2 * spa + 1] : 1);
+    }
+  }
+  const hasAtkSpa = !!(atkSpa || linkedAtkSpa || localAtkSpa);
   const room = fit.room;
   const minSpeed = fit.minSpeed;
   const spent = !!endpoint.kn.spent;
@@ -667,28 +683,29 @@ function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
     const atkHi = speedHi & (atkSpe ? atkSpe[atk][1] : 1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk + 1] : 1) & (localAtkSpe ? localAtkSpe[2 * atk + 1] : 1);
     if (!(atkLo | atkHi)) continue;
     if (isStar ? !spendStar(work, 'flat', nSpas) : (work.flatPairs += nSpas) > maxFP) return false;
-    const atkSpaRow = atkSpa ? atkSpa[atk] : null;
-    const linkedAtkOff = linkedAtkSpa ? 2 * atk : 0;
-    const localAtkOff = localAtkSpa ? 2 * atk : 0;
+    const atkSpaLo = hasAtkSpa
+      ? (atkSpa ? atkSpa[atk][0] : -1) & (linkedAtkSpa ? linkedAtkSpa[2 * atk] : -1) & (localAtkSpa ? localAtkSpa[2 * atk] : -1)
+      : -1;
+    const atkSpaHi = hasAtkSpa
+      ? (atkSpa ? atkSpa[atk][1] : 1) & (linkedAtkSpa ? linkedAtkSpa[2 * atk + 1] : 1) & (localAtkSpa ? localAtkSpa[2 * atk + 1] : 1)
+      : 1;
     const minFromAtk = minAtkSpe - atk;
     const baseMin = minSpeed > minFromAtk ? minSpeed : minFromAtk;
     const roomAtk = room - atk;
+    const minSpaNeed = minAtkSpa - atk;
     for (let si = 0; si < nSpas; si++) {
       const spa = spas[si];
-      if (atk + spa < minAtkSpa || (atkSpaRow && !bit(atkSpaRow, spa))
-        || (linkedAtkSpa && !bit(linkedAtkSpa, spa, linkedAtkOff))
-        || (localAtkSpa && !bit(localAtkSpa, spa, localAtkOff))) continue;
+      if (spa < minSpaNeed) continue;
+      if (hasAtkSpa && !(spa < 32 ? (atkSpaLo & (1 << spa)) : atkSpaHi)) continue;
       const left = roomAtk - spa;
       let min = baseMin;
       const mSpa = minSpaSpe - spa;
       if (mSpa > min) min = mSpa;
       if (spent && left > min) min = left;
       if (left < min || min >= SPAN) continue;
-      const lo = min >= 32 ? 0 : atkLo & (spaSpe ? spaSpe[spa][0] : -1)
-        & (linkedSpaSpe ? linkedSpaSpe[2 * spa] : -1) & (localSpaSpe ? localSpaSpe[2 * spa] : -1)
+      const lo = min >= 32 ? 0 : atkLo & (hasSpaSpe ? vfSpaLo[si] : -1)
         & (-1 << min) & (left >= 31 ? -1 : (1 << (left + 1)) - 1);
-      const hi = left < 32 ? 0 : atkHi & (spaSpe ? spaSpe[spa][1] : 1)
-        & (linkedSpaSpe ? linkedSpaSpe[2 * spa + 1] : 1) & (localSpaSpe ? localSpaSpe[2 * spa + 1] : 1);
+      const hi = left < 32 ? 0 : atkHi & (hasSpaSpe ? vfSpaHi[si] : 1);
       if ((lo | hi) && visit(atk, spa, lo, hi)) return true;
     }
   }
@@ -917,35 +934,112 @@ function flatSupport(endpoint, fit, lo, hi, work, pairTies = endpoint.pairTies) 
     }
     return support;
   }
-  if (!hasPairTies) {
-    if (!visitFlat(endpoint, fit, lo, hi, work, (atk, spa, speedLo, speedHi) => {
-      support[atk < 32 ? 0 : 1] |= 1 << (atk & 31);
-      support[spa < 32 ? 2 : 3] |= 1 << (spa & 31);
-      support[4] |= speedLo;
-      support[5] |= speedHi;
-    })) return null;
-    return support;
+  if (!fit || !(lo | hi)) return support;
+  const atks = fit.atks;
+  const spas = fit.spas;
+  const nAtks = atks.length;
+  const nSpas = spas.length;
+  const isStar = !!work.star;
+  if (isStar && !spendStar(work, 'flat', nAtks)) return null;
+  const maxFP = work.maxFlatPairs ?? MAX_FLAT_PAIRS;
+  const [atkSpa, atkSpe, spaSpe] = endpoint.pairWords;
+  const [minAtkSpa, minAtkSpe, minSpaSpe] = fit.sums;
+  const lf = fit.linkedFlats;
+  const linkedAtkSpa = lf ? lf[0] : null;
+  const linkedAtkSpe = lf ? lf[1] : null;
+  const linkedSpaSpe = lf ? lf[2] : null;
+  const lk = fit.localKeyed;
+  const localAtkSpa = lk ? lk[0] : null;
+  const localAtkSpe = lk ? lk[1] : null;
+  const localSpaSpe = lk ? lk[2] : null;
+  const hasSpaSpe = !!(spaSpe || linkedSpaSpe || localSpaSpe);
+  if (hasSpaSpe) {
+    for (let si = 0; si < nSpas; si++) {
+      const spa = spas[si];
+      vfSpaLo[si] = (spaSpe ? spaSpe[spa][0] : -1)
+        & (linkedSpaSpe ? linkedSpaSpe[2 * spa] : -1)
+        & (localSpaSpe ? localSpaSpe[2 * spa] : -1);
+      vfSpaHi[si] = (spaSpe ? spaSpe[spa][1] : 1)
+        & (linkedSpaSpe ? linkedSpaSpe[2 * spa + 1] : 1)
+        & (localSpaSpe ? localSpaSpe[2 * spa + 1] : 1);
+    }
   }
-  const p0 = !!pairTies[0];
-  const p1 = !!pairTies[1];
-  const p2 = !!pairTies[2];
-  if (!visitFlat(endpoint, fit, lo, hi, work, (atk, spa, speedLo, speedHi) => {
-    support[atk < 32 ? 0 : 1] |= 1 << (atk & 31);
-    support[spa < 32 ? 2 : 3] |= 1 << (spa & 31);
-    support[4] |= speedLo;
-    support[5] |= speedHi;
-    if (p0) support[6 + atk * 2 + (spa >>> 5)] |= 1 << (spa & 31);
-    if (p1) {
-      const o1 = 6 + (SPAN + atk) * 2;
-      support[o1] |= speedLo;
-      support[o1 + 1] |= speedHi;
+  const hasAtkSpa = !!(atkSpa || linkedAtkSpa || localAtkSpa);
+  const room = fit.room;
+  const minSpeed = fit.minSpeed;
+  const spent = !!endpoint.kn.spent;
+  const p0 = hasPairTies && !!pairTies[0];
+  const p1 = hasPairTies && !!pairTies[1];
+  const p2 = hasPairTies && !!pairTies[2];
+  let sup0 = 0, sup1 = 0, sup2 = 0, sup3 = 0, sup4 = 0, sup5 = 0;
+  for (let ai = 0; ai < nAtks; ai++) {
+    const atk = atks[ai];
+    const atkLo = lo & (atkSpe ? atkSpe[atk][0] : -1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk] : -1) & (localAtkSpe ? localAtkSpe[2 * atk] : -1);
+    const atkHi = hi & (atkSpe ? atkSpe[atk][1] : 1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk + 1] : 1) & (localAtkSpe ? localAtkSpe[2 * atk + 1] : 1);
+    if (!(atkLo | atkHi)) continue;
+    if (isStar ? !spendStar(work, 'flat', nSpas) : (work.flatPairs += nSpas) > maxFP) return null;
+    const atkSpaLo = hasAtkSpa
+      ? (atkSpa ? atkSpa[atk][0] : -1) & (linkedAtkSpa ? linkedAtkSpa[2 * atk] : -1) & (localAtkSpa ? localAtkSpa[2 * atk] : -1)
+      : -1;
+    const atkSpaHi = hasAtkSpa
+      ? (atkSpa ? atkSpa[atk][1] : 1) & (linkedAtkSpa ? linkedAtkSpa[2 * atk + 1] : 1) & (localAtkSpa ? localAtkSpa[2 * atk + 1] : 1)
+      : 1;
+    const minFromAtk = minAtkSpe - atk;
+    const baseMin = minSpeed > minFromAtk ? minSpeed : minFromAtk;
+    const roomAtk = room - atk;
+    const minSpaNeed = minAtkSpa - atk;
+    let hitAtkLo = 0;
+    let hitAtkHi = 0;
+    let hitSpaLo = 0;
+    let hitSpaHi = 0;
+    for (let si = 0; si < nSpas; si++) {
+      const spa = spas[si];
+      if (spa < minSpaNeed) continue;
+      if (hasAtkSpa && !(spa < 32 ? (atkSpaLo & (1 << spa)) : atkSpaHi)) continue;
+      const left = roomAtk - spa;
+      let min = baseMin;
+      const mSpa = minSpaSpe - spa;
+      if (mSpa > min) min = mSpa;
+      if (spent && left > min) min = left;
+      if (left < min || min >= SPAN) continue;
+      const sLo = min >= 32 ? 0 : atkLo & (hasSpaSpe ? vfSpaLo[si] : -1)
+        & (-1 << min) & (left >= 31 ? -1 : (1 << (left + 1)) - 1);
+      const sHi = left < 32 ? 0 : atkHi & (hasSpaSpe ? vfSpaHi[si] : 1);
+      if (sLo | sHi) {
+        hitAtkLo |= sLo;
+        hitAtkHi |= sHi;
+        if (spa < 32) hitSpaLo |= 1 << spa; else hitSpaHi = 1;
+        if (p2) {
+          const o2 = 6 + (2 * SPAN + spa) * 2;
+          support[o2] |= sLo;
+          support[o2 + 1] |= sHi;
+        }
+      }
     }
-    if (p2) {
-      const o2 = 6 + (2 * SPAN + spa) * 2;
-      support[o2] |= speedLo;
-      support[o2 + 1] |= speedHi;
+    if (hitAtkLo | hitAtkHi) {
+      if (atk < 32) sup0 |= 1 << atk; else sup1 = 1;
+      sup2 |= hitSpaLo;
+      sup3 |= hitSpaHi;
+      sup4 |= hitAtkLo;
+      sup5 |= hitAtkHi;
+      if (p0) {
+        const o0 = 6 + atk * 2;
+        support[o0] |= hitSpaLo;
+        support[o0 + 1] |= hitSpaHi;
+      }
+      if (p1) {
+        const o1 = 6 + (SPAN + atk) * 2;
+        support[o1] |= hitAtkLo;
+        support[o1 + 1] |= hitAtkHi;
+      }
     }
-  })) return null;
+  }
+  support[0] = sup0;
+  support[1] = sup1;
+  support[2] = sup2;
+  support[3] = sup3;
+  support[4] = sup4;
+  support[5] = sup5;
   return support;
 }
 
