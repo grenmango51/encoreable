@@ -35,7 +35,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { announcedMove, battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllusion } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
-import { install, traceOn, markDraws, atLine } from './rng-control.mjs';
+import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
 import { hpAt, trainingFor } from './replay-teams.mjs';
@@ -2766,6 +2766,9 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   const prefix = from && stopAt === undefined && trialPrefixes?.get(from);
   if (prefix) {
     battle.inputLog = prefix.inputLog.slice();
+    // Installing the dice also wrapped the original log's push. A new
+    // array needs the same wrapper for forced choices in doubles.
+    keepTargets(battle);
     if (battle.inputLog[1]?.startsWith('>rng at ')) battle.inputLog.splice(1, 1);
     if (Object.keys(subs).length) battle.inputLog.splice(1, 0, atLine(subs));
   }

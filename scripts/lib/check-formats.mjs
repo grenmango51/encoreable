@@ -1143,6 +1143,55 @@ const duoReplay = await reconstruct({
 });
 assert(duoReplay.report.complete, JSON.stringify(duoReplay.report.diffs));
 assert.equal(duoReplay.inputLog.filter(l => /, move protect terastallize$/.test(l)).length, 2);
+
+// A forced move has no target in this request. Showdown accepts
+// the slot, but reading the serialized move name can require a target.
+{
+  const packedTeams = [
+    [
+      { species: 'Espeon', ability: 'Synchronize', moves: ['Calm Mind'], gender: 'M' },
+      { species: 'Regigigas', ability: 'Slow Start', moves: ['Giga Impact'] },
+    ],
+    [
+      { species: 'Snorlax', ability: 'Thick Fat', moves: ['Curse'], gender: 'M' },
+      { species: 'Comfey', ability: 'Triage', moves: ['Calm Mind', 'Draining Kiss'], gender: 'F' },
+    ],
+  ].map((team, i) => Teams.pack(checkedTeam(svDoubles,
+    team.map(set => ({ ...set, nature: 'Serious', evs: { hp: 4 } })), sides[i])));
+  const battle = new Battle({ formatid: svDoubles, seed: '1,2,3,6',
+    p1: { name: 'A', team: packedTeams[0] }, p2: { name: 'B', team: packedTeams[1] } });
+  battle.makeChoices('team 12', 'team 12');
+  battle.makeChoices('move 1, move 1 +1', 'move 1, move 1');
+  assert.equal(battle.p1.activeRequest.active[1].moves[0].target, undefined);
+  battle.makeChoices('move 1, move 1', 'move 1, move 2 +1');
+  assert.equal(battle.turn, 3);
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const options = { formatid: svDoubles, packedTeams, observed, channel: 0, playerNames: ['A', 'B'],
+    sampleSeed: 1, threads: 1, guessed: sides, maxVariants: 8, maxBacktracks: 1, maxDieBacktracks: 0,
+    maxProbes: 100, stopAtMismatch: true, fixedReadings: true };
+  const full = await reconstruct(options);
+  assert(full.report.complete);
+  // A failed trial with a pin on turn two retries from the snapshot.
+  // Search hints depend on replaying that trial's commands correctly.
+  const pins = full.pins;
+  const last = full.dice.filter(d => d.mark === 2).at(-1);
+  pins.subs[last.i] = last.value;
+  const foe = Teams.unpack(packedTeams[1]);
+  Object.assign(foe[1], { evs: { spa: 252 }, nature: 'Modest' });
+  packedTeams[1] = Teams.pack(checkedTeam(svDoubles, foe, 'p2'));
+  const original = await reconstruct({ ...options, pins });
+  clearCensus();
+  const resumed = await reconstruct({ ...options, pins, trialPlan: {}, snapshotHint: 2 });
+  const { counts } = takeCensus();
+  assert(counts['trial continuations reused'] || counts['trial continuations verified']);
+  assert.equal(resumed.report.diffs[0].turn, 2);
+  assert.deepEqual(resumed.inputLog, original.inputLog);
+  const fresh = await playInput(resumed.inputLog);
+  assert(!fresh.errors.length && fresh.channels[0].includes('|turn|3'));
+}
+console.log('PASS: a forced move keeps its target when replaying a failed doubles trial from a snapshot.');
+
 // The validator accepts this item with the observed moves, but the
 // request rejects a choice before any of the four actors can print a
 // line. Include another usable move so this really is a refused choice.

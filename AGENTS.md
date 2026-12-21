@@ -549,7 +549,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   can have several typed variants. Ask the Dex and validator for the names and IVs.
 - **Never send `/choose default`:** it records a move without its target, and the input log
   cannot be replayed. A hidden disable can force Struggle, recorded as `move struggle`, which no
-  request offered.
+  request offered. On a doubles trial resumed from a snapshot, attach
+  the target recorder to the copied input log too. Search hints replay
+  the commands of failed trials.
 - **Comparing protocol:** go through `battleLines()` in `protocol.mjs`, which normalises room
   noise, including player updates, and the newer wording of the ladder. Public replays come from
   upstream's latest simulator, not our pin.
