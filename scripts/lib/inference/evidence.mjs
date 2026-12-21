@@ -11400,8 +11400,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     for (const c of rec.pending.splice(0)) apply(rec, c, null);
     const change = (hit.supported && independent(() => {
       const dmg = cutoffDamageEvent(pokemon, pokemon, probed.effect, Math.max(1, probed.d), pre, beforeHp);
-      const ctx = { effect: probed.effect, source: pokemon, items: pre, dice: dmg.failDraws, lines: null, before: beforeHp, shown: !surv && !dmg.failDraws.length ? [] : null };
-      return moveChange(rec, hit, dmg.value, ctx);
+      if (dmg === null) return null;
+      const ctx = { effect: probed.effect, source: pokemon, items: pre, dice: [], lines: null, before: beforeHp, shown: surv ? null : [] };
+      return moveChange(rec, hit, dmg, ctx);
     }, null)) || band('down', hit.what);
     change.turn = battle.turn;
     change.logAt = battle.log.length;
