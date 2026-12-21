@@ -35,7 +35,7 @@ import {
 } from '../reconstruct.mjs';
 import { previewDisguiseRuledOut, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
-  BUDGET, FLAT, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
+  BUDGET, FLAT, KEYED, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
@@ -2375,6 +2375,89 @@ function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
   return changedAny;
 }
 
+const VERIFY_NATURE_DEDUP = !!globalThis.process?.env?.ENCOREABLE_VERIFY_NATURE_DEDUP;
+const NATURE_MULT_CACHE = new Map();
+function natureMults(nat) {
+  let m = NATURE_MULT_CACHE.get(nat);
+  if (!m) {
+    const info = Dex.natures.get(nat);
+    m = [
+      info.plus === 'atk' ? 2 : info.minus === 'atk' ? 0 : 1,
+      info.plus === 'def' ? 2 : info.minus === 'def' ? 0 : 1,
+      info.plus === 'spa' ? 2 : info.minus === 'spa' ? 0 : 1,
+      info.plus === 'spd' ? 2 : info.minus === 'spd' ? 0 : 1,
+      info.plus === 'spe' ? 2 : info.minus === 'spe' ? 0 : 1,
+    ];
+    NATURE_MULT_CACHE.set(nat, m);
+  }
+  return m;
+}
+function natureMaskCode(nat, mask) {
+  if (!mask) return 0;
+  const m = natureMults(nat);
+  let code = 0;
+  if (mask & 1) code = code * 3 + m[0];
+  if (mask & 2) code = code * 3 + m[1];
+  if (mask & 4) code = code * 3 + m[2];
+  if (mask & 8) code = code * 3 + m[3];
+  if (mask & 16) code = code * 3 + m[4];
+  return code;
+}
+function sameSubKnowledge(a, b) {
+  if (a === b) return true;
+  if (!!a.known !== !!b.known || !!a.spent !== !!b.spent) return false;
+  for (let i = 0; i < 3; i++) {
+    const s = FLAT[i];
+    const da = a.dom[s];
+    const db = b.dom[s];
+    for (let v = 0; v < SPAN; v++) if (da[v] !== db[v]) return false;
+  }
+  const ka = a.keys;
+  const kb = b.keys;
+  for (let k = 0; k < ka.length; k++) if (ka[k] !== kb[k]) return false;
+  const ta = a.ties || {};
+  const tb = b.ties || {};
+  if (ta[KEYED] || tb[KEYED]) return false;
+  const tka = Object.keys(ta);
+  const tkb = Object.keys(tb);
+  if (tka.length !== tkb.length) return false;
+  for (let i = 0; i < tka.length; i++) {
+    const k = tka[i];
+    const va = ta[k];
+    const vb = tb[k];
+    if (!vb || va.length !== vb.length) return false;
+    for (let j = 0; j < va.length; j++) if (va[j] !== vb[j]) return false;
+  }
+  return true;
+}
+function groupNatureSubs(list) {
+  const reps = [];
+  const groups = new Map();
+  for (const [nat, sub] of list) {
+    let g = -1;
+    for (let i = 0; i < reps.length; i++) {
+      if (sameSubKnowledge(reps[i], sub)) { g = i; break; }
+    }
+    if (g < 0) { g = reps.length; reps.push(sub); }
+    groups.set(nat, g);
+  }
+  return groups;
+}
+function assertSameRecResult(a, b, label) {
+  if (!!a !== !!b) throw new Error(`nature dedup mismatch (${label}): presence`);
+  if (!a) return;
+  const ak = a.keys.slice().sort((x, y) => x - y);
+  const bk = b.keys.slice().sort((x, y) => x - y);
+  if (ak.length !== bk.length || ak.some((v, i) => v !== bk[i])) {
+    throw new Error(`nature dedup mismatch (${label}): keys ${ak.length} vs ${bk.length}`);
+  }
+  for (const s of FLAT) {
+    for (let v = 0; v < SPAN; v++) {
+      if (a.flat[s][v] !== b.flat[s][v]) throw new Error(`nature dedup mismatch (${label}): flat.${s}[${v}]`);
+    }
+  }
+}
+
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, simCache, disguiseCandidates, deadline,
   eventDeadline = Infinity, maxPasses = 2, naturePasses = true, rawLog = null,
@@ -2415,17 +2498,36 @@ async function settleClosedFocus({
       if (pass > 0 && !moved && !runOnly?.size) continue;
       let subMoved = false;
       const movedSet = new Set();
+      const liveEntries = [];
       for (const [nat, sub] of k.natures) {
         if (isEmptiedKn(sub)) continue;
         if (runOnly && !runOnly.has(nat)) continue;
+        liveEntries.push([nat, sub]);
+      }
+      const subGroups = groupNatureSubs(liveEntries);
+      const cachedResults = [];
+      for (const [nat, sub] of liveEntries) {
         if (Date.now() >= deadline || eventsNow() >= eventDeadline) { cutShort = true; break; }
-        const passKn = new Map(kn);
-        passKn.set(id, sub);
-        const subPass = await readEvidence({
-          inputLog, observed, channel, knowledge: passKn, cache, simCache, record: false,
-          joints: false, hidden: activeHidden, natureHits: id, disguiseCandidates,
-        });
-        const r = subPass.recs.find(x => x.id === id);
+        const sg = subGroups.get(nat);
+        const hit = cachedResults.find(e => e.sg === sg && natureMaskCode(e.nat, e.mask) === natureMaskCode(nat, e.mask));
+        let r;
+        if (hit && !VERIFY_NATURE_DEDUP) {
+          count('nature subpasses reused across equivalent natures');
+          r = hit.r;
+        } else {
+          const passKn = new Map(kn);
+          passKn.set(id, sub);
+          const subPass = await readEvidence({
+            inputLog, observed, channel, knowledge: passKn, cache, simCache, record: false,
+            joints: false, hidden: activeHidden, natureHits: id, disguiseCandidates,
+          });
+          r = subPass.recs.find(x => x.id === id);
+          if (hit) {
+            assertSameRecResult(hit.r, r, `closed ${id} ${nat} vs ${hit.nat} mask=${hit.mask}`);
+          } else if (r && !r.natureReadExact && !subPass.hiddenTaint) {
+            cachedResults.push({ sg, nat, mask: r.natureReadMask ?? 31, r });
+          }
+        }
         if (r && intersectKnowledge(sub, r.keys, r.flat, r.ties)) {
           tighten(sub);
           subMoved = true;
@@ -3998,35 +4100,58 @@ async function inferOnce({
           const kn = knowledge.get(id);
           let subMoved = false;
           const byNat = new Map();
+          const liveEntries = [];
           for (const [n, sub] of kn.natures) {
             const seedSub = needRecord ? preBase.get(id).natures.get(n) : sub;
             if (!aliveSub(seedSub)) continue;
+            liveEntries.push([n, sub, seedSub]);
+          }
+          const canDedup = !needRecord && liveEntries.length > 1;
+          const subGroups = canDedup ? groupNatureSubs(liveEntries.map(([n, , seedSub]) => [n, seedSub])) : null;
+          const cachedResults = [];
+          for (const [n, sub, seedSub] of liveEntries) {
             if (overBudget()) { markBudgetLimit(); break; }
-            const passKn = new Map(knowledge);
-            for (const otherId of activeMulti) {
-              if (otherId === id) continue;
-              const only = onlyLiveNature(knowledge.get(otherId));
-              if (only) passKn.set(otherId, only);
-            }
-            passKn.set(id, seedSub);
-            // A joint from a conditional reading stands only if the nature it
-            // assumed is forced. Other pinned natures already meet that test.
             const keepLinks = wantJoints && onlyLiveNature(kn) === sub;
-            // Hits on this Pokemon are read across the natures still open for the
-            // others, as the base pass reads them on the final scaffold.
-            const subPass = await evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false, hidden, natureHits: who === 'final' && !first ? id : false });
-            work.passes++;
-            const r = subPass.recs.find(x => x.id === id);
+            const sg = subGroups ? subGroups.get(n) : -1;
+            const hit = canDedup && !keepLinks
+              ? cachedResults.find(e => e.sg === sg && natureMaskCode(e.nat, e.mask) === natureMaskCode(n, e.mask))
+              : null;
+            let r;
+            let checks;
+            if (hit && !VERIFY_NATURE_DEDUP) {
+              count('nature subpasses reused across equivalent natures');
+              r = hit.r;
+              checks = hit.checks;
+            } else {
+              const passKn = new Map(knowledge);
+              for (const otherId of activeMulti) {
+                if (otherId === id) continue;
+                const only = onlyLiveNature(knowledge.get(otherId));
+                if (only) passKn.set(otherId, only);
+              }
+              passKn.set(id, seedSub);
+              // Hits on this Pokemon are read across the natures still open for the
+              // others, as the base pass reads them on the final scaffold.
+              const subPass = await evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false, hidden, natureHits: who === 'final' && !first ? id : false });
+              work.passes++;
+              r = subPass.recs.find(x => x.id === id);
+              checks = subPass.checks || [];
+              if (hit) {
+                assertSameRecResult(hit.r, r, `settle ${id} ${n} vs ${hit.nat} mask=${hit.mask}`);
+              } else if (canDedup && !keepLinks && r && !r.natureReadExact && !subPass.hiddenTaint) {
+                cachedResults.push({ sg, nat: n, mask: r.natureReadMask ?? 31, r, checks });
+              }
+              for (const j of subPass.readJoints?.() || []) {
+                if (j.attacker !== id && j.defender !== id) continue;
+                if (jointSlice(passKn.get(j.attacker)) && jointSlice(passKn.get(j.defender))) natureJoints.set(jointKey(j), j);
+              }
+              if (needRecord) byNat.set(n, subPass.events || []);
+            }
             if (r) {
               for (const l of r.lent || []) extraLent.get(id)?.add(l);
               if (aliveSub(sub) && intersectKnowledge(sub, r.keys, r.flat, r.ties)) { tighten(sub); subMoved = true; }
             }
-            for (const j of subPass.readJoints?.() || []) {
-              if (j.attacker !== id && j.defender !== id) continue;
-              if (jointSlice(passKn.get(j.attacker)) && jointSlice(passKn.get(j.defender))) natureJoints.set(jointKey(j), j);
-            }
-            if (needRecord) byNat.set(n, subPass.events || []);
-            for (const c of subPass.checks || []) {
+            for (const c of checks) {
               const ck = `${c.turn}|${c.what}|${c.reason}`;
               if (!checkKeys.has(ck)) { checkKeys.add(ck); extraChecks.push(c); }
             }

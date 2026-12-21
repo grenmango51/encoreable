@@ -346,6 +346,7 @@ export function attachSpeed(battle, {
   // lowest (`hi`, `lo`), so it holds whichever was real.
   const speedsUnder = (rec, read) => (hidden ? hidden.speeds(read, r => speedsOf(rec, r)) : speedsOf(rec, read));
   const speedMemo = (prefixKey, rec, read) => {
+    if (!rec.kn.known && rec.kn.nature) rec.natureReadMask |= 16;
     if (!rec.deps.spe && !rec.unmapped.has('spe') && !rec.kn.known) {
       if (rec.kn.nature) {
         const multi = memo(`${prefixKey}|${rec.id}|*`, () => undefined);
@@ -1745,6 +1746,8 @@ export function attachSpeed(battle, {
    * paralysis and boosts are already in them. Returns whether anything went.
    */
   function bound({ fast, slow, tf, ts, tfByNature, tsByNature, strict }) {
+    if (!fast.kn.known && fast.kn.nature) fast.natureReadMask |= 16;
+    if (!slow.kn.known && slow.kn.nature) slow.natureReadMask |= 16;
     if (fast === slow) {
       if (fast.kn.natures && !fast.kn.nature && (tfByNature || tsByNature)) return false;
       const fastNat = fast.kn.nature && canonicalNatureName(fast.kn.nature);
@@ -1828,9 +1831,10 @@ export function attachSpeed(battle, {
     }
     const speedMap = new Map();
     for (const rec of linked) {
+      if (!rec.kn.known && rec.kn.nature) rec.natureReadMask |= 16;
       if (rec.kn.natures && !rec.kn.nature) {
         const cloned = cloneKnowledge(new Map([[rec.id, rec.kn]])).get(rec.id);
-        intersectKnowledge(cloned, rec.chain ? [...rec.chain.keys()] : rec.knKeys, rec.flat, rec.ties);
+        intersectKnowledge(cloned, rec.chain ? (rec.chain.toKeys ? rec.chain.toKeys() : [...rec.chain.keys()]) : rec.knKeys, rec.flat, rec.ties);
         speedMap.set(rec.id, cloned);
       } else {
         speedMap.set(rec.id, { ...(rec.kn.nature ? { nature: rec.kn.nature } : {}), dom: rec.flat });

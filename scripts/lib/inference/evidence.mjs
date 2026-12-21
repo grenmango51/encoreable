@@ -4507,6 +4507,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     ties: kn.known ? {} : Object.fromEntries(Object.entries(kn.ties || {}).map(([x, t]) => [x, t.slice()])),
   }])) : null;
 
+  const NATURE_BIT = { atk: 1, def: 2, spa: 4, spd: 8, spe: 16 };
   const recs = [];
   const byPokemon = new Map();
   const byIdent = new Map();
@@ -4541,6 +4542,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         kn,
         unpinned: !!kn.natures && !kn.nature && !onlyNat,
         needsNaturePass: false,
+        natureReadMask: 0,
+        natureReadExact: false,
         knKeys: readTraining ? null : maskKeys(kn.keys),
         exact: channel === -1 || side.id === `p${channel}`,
         chain: null,
@@ -4584,6 +4587,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // A stat as the simulator computes it for this Pokemon's current forme,
         // or for the forme it had when another Pokemon copied the stat.
         stat(stat, sp, forme = pokemon.species) {
+          if (stat !== 'hp') this.natureReadMask |= NATURE_BIT[stat] || 0;
           return this.statFor(candidateNature, stat, sp, forme);
         },
       };
@@ -4698,6 +4702,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (rec.deps[stat]) return rec.deps[stat];
     if (rec.kn.known) return CONSTANT;
     if (stat !== 'hp' && rec.unpinned) { rec.needsNaturePass = true; return null; }
+    if (stat !== 'hp') rec.natureReadMask |= NATURE_BIT[stat] || 0;
     // The forme it is now: a copy Transform kept stays what it was when
     // copied after the original Mega Evolves or changes forme.
     const forme = rec.pokemon.species;
@@ -6208,7 +6213,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hiddenSafe++;
     let shape;
     try {
-    shape = memo(`hit|${ord}${passKey}${natureHits ? `|nature${natureFocus ? `:${natureFocus}` : ''}` : ''}`, () => {
+    const probedShape = memo(`hprobe|${ord}|${hit.onReal ? 1 : 0}`, () => {
       // Which stats and HP stages the calculation reads, observed rather than
       // assumed: Body Press, Foul Play and Psyshock read something else, and
       // Wonder Room swaps.
@@ -6260,16 +6265,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const p of new Set([source, target])) {
         const calc = p.calculateStat;
         const get = p.getStat;
+        const who = p === source ? 'source' : 'target';
         undo.push(override(p, 'calculateStat', function (stat, ...rest) {
           const id = toID(stat);
-          if (trackingReads) reads.push([p, id, pastBp]);
-          if (calculating) readStages.push([p, id, stage]);
+          if (trackingReads) reads.push([who, id, pastBp]);
+          if (calculating) readStages.push([who, id, stage]);
           return calc.call(this, stat, ...rest);
         }));
         undo.push(override(p, 'getStat', function (stat, ...rest) {
           const id = toID(stat);
-          if (trackingReads) reads.push([p, id, pastBp]);
-          if (calculating) readStages.push([p, id, stage]);
+          if (trackingReads) reads.push([who, id, pastBp]);
+          if (calculating) readStages.push([who, id, stage]);
           return get.call(this, stat, ...rest);
         }));
         for (const prop of ['hp', 'maxhp', 'baseMaxhp']) {
@@ -6321,6 +6327,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       } finally {
         for (const u of undo.reverse()) u();
       }
+      const backSlots = [...back].map(p => [battle.sides.indexOf(p.side), p.side.pokemon.indexOf(p)]);
+      return { reads, readStages, sStages, tStages, allEnteredMod, sawBp, dryExtraDraw, backSlots, targetHp, sourceHp };
+    });
+    shape = memo(`hit|${ord}${passKey}${natureHits ? `|nature${natureFocus ? `:${natureFocus}` : ''}` : ''}`, () => {
+      const { reads, readStages, sStages, tStages, allEnteredMod, sawBp, dryExtraDraw, backSlots, targetHp, sourceHp } = probedShape;
+      const back = new Set(backSlots.map(([si, pi]) => battle.sides[si]?.pokemon[pi]).filter(Boolean));
 
       const physical = clone.category === 'Physical';
       const wantDef = clone.overrideDefensiveStat || (physical ? 'def' : 'spd');
@@ -6330,7 +6342,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const moved = new Set();
       const unresolvedNature = new Set();
       let missingDep = false;
-      for (const [p, s, afterBp] of reads) {
+      for (const [who, s, afterBp] of reads) {
+        const p = who === 'source' ? source : target;
         const rec = byPokemon.get(p);
         const key = roomStat(s);
         const dep = damageDep(rec, key);
@@ -6348,7 +6361,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const entry = vars.get(v);
           if (afterBp) entry.postBp = true; else entry.preBp = true;
         }
-        const who = p === source ? 'source' : 'target';
         if (!readList.some(r => r.who === who && r.key === key)) readList.push({ who, key, ds });
       }
       const isDim = x => x.stat === 'def' || x.stat === 'spd';
@@ -6373,8 +6385,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const readers = readList.map(r => ({ who: r.who, key: r.key, bys: r.ds.map(byOf) }));
 
       const statStages = { a: new Set(), d: new Set(), x: new Set() };
-      for (const [p, s, st] of readStages) {
-        const who = p === source ? 'source' : 'target';
+      for (const [who, s, st] of readStages) {
         const key = roomStat(s);
         const r = readers.find(q => q.who === who && q.key === key);
         if (r) {
@@ -13144,6 +13155,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     const candNat = rec.kn.nature;
     if (!candNat) return eatSingle.call(this, eventid, effect, effectState, target, source, ...rest);
+    rec.natureReadExact = true;
     const targetIdent = String(target);
     const isTargetConf = l => {
       const p = String(l || '').split('|');
@@ -13338,6 +13350,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         rec.needsNaturePass = true;
         return real;
       }
+      rec.natureReadMask |= 31;
       // Which of two stats wins, for every pair of their values, asked now,
       // while the Pokemon stands as it did for the pick.
       const ord = bestCount++;
@@ -15487,6 +15500,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             ties: Object.fromEntries(Object.entries(rec.kn.ties || {}).map(([x, t]) => [x, t.slice()])),
             seen: !!rec.chain,
             needsNaturePass: false,
+            natureReadMask: 31,
+            natureReadExact: true,
             lent: [],
             partners: [],
           })),
@@ -15508,6 +15523,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           ties: rec.ties,
           seen: !!rec.chain,
           needsNaturePass: !!rec.needsNaturePass,
+          natureReadMask: rec.natureReadMask,
+          natureReadExact: !!rec.natureReadExact,
           ...(rec.natureSupport && { natureSupport: rec.natureSupport }),
           lent: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled])],
           partners: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled, ...rec.partners])],
