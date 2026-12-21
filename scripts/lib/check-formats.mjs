@@ -481,6 +481,54 @@ console.log('PASS: an unseen wildcard keeps its uncertainty when the validator a
 }
 console.log('PASS: a public choice can establish a move ban independently of starting guesses.');
 
+// A called move can finish on the next turn. Its forced release
+// belongs in the action sequence without taking up a starting slot.
+{
+  const formatid = 'gen9nationaldex';
+  const moves = ['Metronome', 'Moonblast', 'Soft-Boiled', 'Flamethrower'];
+  const teams = [['Clefable', 'Magic Guard', moves], ['Blissey', 'Natural Cure', ['Soft-Boiled']]]
+    .map(([species, ability, moves], i) => Teams.pack(checkedTeam(formatid, [
+      { species, ability, moves, gender: 'F', nature: 'Serious', evs: { hp: 252, def: 252, spe: 4 } },
+    ], sides[i])));
+  const game = new Battle({ formatid, seed: '3718,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  game.makeChoices('team 1', 'team 1');
+  for (const n of [1, 1, 2, 3, 4]) game.makeChoices(`move ${n}`, 'move 1');
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  assert(observed.some(l => l.includes('|Dive||[from] move: Metronome')));
+  assert(observed.some(l => l.includes('|Dive|p2a: Blissey|[from] lockedmove')));
+  const { boxes } = setsFromLog(observed, 'p1', formatid, { standIn: true });
+  assert.deepEqual(boxes[0].shownMoves, moves);
+  clearCensus();
+  const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams,
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0 });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  assert(takeCensus().counts['called move samples read'] > 0);
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+
+  // The caller can also know the move. Only the later direct choice
+  // establishes that slot, both for the reader and for its grader.
+  const [user] = checkedTeam(formatid, [
+    { species: 'Mew', ability: 'Synchronize', nature: 'Serious', evs: { hp: 4 }, moves: ['Metronome', 'Dive'] },
+  ], 'p1');
+  const duel = new Battle({ formatid, seed: '3718,2,3,4',
+    p1: { name: 'A', team: Teams.pack([user]) }, p2: { name: 'B', team: teams[1] } });
+  duel.makeChoices('team 1', 'team 1');
+  for (const n of [1, 1, 2, 1]) duel.makeChoices(`move ${n}`, 'move 1');
+  const all = extractChannelMessages(duel.log.join('\n'), [0])[0];
+  const before = all.slice(0, all.indexOf('|turn|3'));
+  const read = lines => setsFromLog(lines, 'p1', formatid, { standIn: true }).boxes[0].shownMoves;
+  const missing = lines => chosenMovesMissing(lines, 'p1', user, { moves: ['Metronome'] }, duel.dex);
+  assert(before.some(l => l.includes('|Dive|p2a: Blissey|[from] lockedmove')));
+  assert.deepEqual(read(before), ['Metronome']);
+  assert.deepEqual(missing(before), []);
+  assert.deepEqual(read(all), ['Metronome', 'Dive']);
+  assert.deepEqual(missing(all), ['Dive']);
+  duel.destroy();
+}
+console.log('PASS: the simulator repeats a called move without a fifth move slot.');
+
 const doubles = TeamValidator.get('gen9championsdoublesou');
 assert.equal(doubles.format.gameType, 'doubles');
 assert.equal(doubles.ruleTable.pickedTeamSize, null);
@@ -2248,6 +2296,45 @@ console.log('PASS: a transfer between opponents can refit an earlier hit and rep
   assert(!fresh.errors.length && verifiedReplay(real.observed, fresh.channels[0]).match);
 }
 console.log('PASS: an investment and its earlier rolls reproduce entry damage and a delayed recovery.');
+
+// A change of ability affects hits from two attackers, and saving the
+// last hit requires a different roll on the same actor's earlier hit.
+{
+  const formatid = 'gen9nationaldex';
+  const planted = [[
+    { species: 'Clefable', gender: 'F', ability: 'Magic Guard', nature: 'Adamant', moves: ['Flamethrower'],
+      evs: { hp: 28, def: 227, spa: 3, spd: 4 }, ivs: { spa: 6 } },
+    { species: 'Mew', ability: 'Synchronize', nature: 'Bold', item: 'Life Orb', moves: ['Fire Punch', 'Double-Edge', 'Psychic'],
+      evs: { hp: 176, atk: 3, spe: 79 }, ivs: { atk: 11 } },
+  ], [
+    { species: 'Snorlax', gender: 'F', ability: 'Immunity', nature: 'Timid', moves: ['Sleep Talk'],
+      evs: { hp: 139, spd: 4 }, ivs: { def: 0, atk: 0 } },
+  ]].map((team, i) => checkedTeam(formatid, team, sides[i]));
+  const game = new Battle({ formatid, seed: '1,2,3,5',
+    p1: { name: 'A', team: Teams.pack(planted[0]) }, p2: { name: 'B', team: Teams.pack(planted[1]) } });
+  game.makeChoices('team 12', 'team 1');
+  for (const action of ['move 1', 'switch 2', 'move 1', 'move 2']) game.makeChoices(action, 'move 1');
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  assert(observed.some(l => l === '|-crit|p2a: Snorlax'));
+  const sets = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true, channel: 0 }).sets);
+  assert.equal(sets[1][0].boxes.ability, 'assumed');
+  assert.notEqual(sets[1][0].ability, planted[1][0].ability);
+  const result = await inferSpreads({ formatid, observed, channel: 0, sets, known: [false, false],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  for (const [s, team] of planted.entries()) for (const [i, set] of team.entries()) {
+    const id = `${sides[s]}:${i}`;
+    const slot = result.pokemon.find(p => p.id === id);
+    assert(slot.contains(fullEvs(set.evs), set.nature, set.ivs));
+    const { items, abilities } = result.equipment.get(id);
+    assert(items.some(v => toID(v) === toID(set.item)));
+    assert(abilities.some(v => toID(v) === toID(set.ability)));
+  }
+}
+console.log('PASS: refitting a guessed ability and two attackers keeps the three planted sets.');
 
 // A later recovery on one participant requires different rolls on
 // several earlier hits. They also move the other participant's heals.

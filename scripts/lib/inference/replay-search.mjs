@@ -1378,7 +1378,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     // A better fit for one holder can spoil a recovery on the
     // other side. Replay the edited commands with the proposed dice
     // before the ordinary reconstruction redraws those earlier hits.
-    const editedTrial = async (sets, slot, pins) => {
+    const editedTrial = async (sets, slot, pins, allowChangedEnd = false) => {
       const prefix = `>player ${slot.side} `;
       if (!pins?.subs) return;
       const team = pack(sets[slot.s], slot.s);
@@ -1389,7 +1389,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         return prefix + JSON.stringify({ ...JSON.parse(line.slice(prefix.length)), team });
       });
       const rawLog = await replayRaw(inputLog);
-      if (rawLog.length !== best.built.rawLog.length) return;
+      if (!allowChangedEnd && rawLog.length !== best.built.rawLog.length) return;
       return { sets, built: { inputLog, rawLog, pins } };
     };
     const refitTransfer = async (sets, slot, other, pins) => {
@@ -1451,6 +1451,65 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
         break;
+      }
+    };
+    // A hit can require both a different ability on its recipient and
+    // different rolls on previous hits taken under that ability. Ask
+    // about the repeated attack stat first, then an earlier teammate.
+    const refitAbility = async (holder, history) => {
+      const current = best.sets[holder.s][holder.i];
+      const events = history.damageReads.get(`${holder.side}:${holder.i}`);
+      const source = history.hints.find(({ slot, stat }) =>
+        history.earlierTargets.get(slot)?.get(stat)?.has(holder))?.slot;
+      if (!events || !source || source.max || source.pinned) return;
+      const seen = ability => effectMatchesLooked(validator.dex, 'ability', ability, events);
+      const partner = [...history.earlierTargets].find(([p, byStat]) =>
+        p !== source && !p.pinned && !p.max && [...byStat.values()].some(t => t.has(holder)))?.[0];
+      const stat = history.hints.find(h => h.slot === holder && h.stat !== 'hp')?.stat;
+      const changes = [{}];
+      if (stat && current.ivs?.[stat] != null && current.ivs[stat] !== training.ivCap &&
+          options.sets[holder.s][holder.i].ivs?.[stat] == null) {
+        changes.push({ ivs: { [stat]: training.ivCap } });
+      }
+      const edits = async (base, slot) => {
+        if (!slot || done() || work.passes >= 36 * budgetScale) return [];
+        const given = options.sets[slot.s][slot.i];
+        const mode = { outgoing: true, previousLog: best.built.rawLog, lastHit: slot === source };
+        const found = [];
+        work.passes++;
+        for await (const edit of healthEdits(base, given, slot, diff, channel, training, mode)) {
+          if (slot !== source || edit.repeated) found.push(edit);
+          if (found.length === 4) break;
+        }
+        return found;
+      };
+      for (const ability of holder.abilities) {
+        if (ability === current.ability || !seen(current.ability) && !seen(ability)) continue;
+        for (const patch of changes) {
+          if (done() || work.passes >= 36 * budgetScale) return;
+          const offered = replace(best.sets, holder, { ability, ...patch });
+          const base = await editedTrial(offered, holder, best.built.pins, true);
+          if (!base) continue;
+          const first = await edits(base, source);
+          if (!first.length) continue;
+          const second = await edits(base, partner);
+          if (!second.length) second.push(null);
+          for (const a of first) for (const b of second) {
+            if (done()) return;
+            let teams = replace(offered, source, a.patch);
+            if (b) teams = replace(teams, partner, b.patch);
+            const pins = base.built.pins;
+            const subs = { ...pins.subs, ...a.pins?.subs };
+            for (const [k, v] of Object.entries(b?.pins?.subs || {})) {
+              if (v !== pins.subs[k]) subs[k] = v;
+            }
+            const prior = { built: { ...best.built, pins: { ...pins, subs } } };
+            const trial = await test(teams, prior, 'prior');
+            if (trial && better(trial.score, next.score)) next = trial;
+            if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+          }
+          break;
+        }
       }
     };
     const tryChange = async (slot, patch, base = best, other = null, tiedOrders = null) => {
@@ -2141,6 +2200,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         }
         if (slot) {
           const given = options.sets[slot.s][slot.i];
+          if (training.evs && order === 'repair' && !outgoing && !known.some(Boolean) && want[1] === '-damage' &&
+              !tagsOf(diff.expected).from && want[3]?.includes('/') && best.score[2] <= -4 &&
+              slot.abilities.length > 1 && repeatedDamage(turns, diff, want[2])) {
+            if (await refitAbility(slot, await inspectStats(best, true))) break experiments;
+          }
           const linked = order === 'repair' && !outgoing && !known.some(Boolean) &&
             (want[1] === '-heal' || repeatedDamage(turns, diff, want[2]));
           const tracks = linked ? [{ previousLog: best.built.rawLog }, { outgoing }] : [{ outgoing }];

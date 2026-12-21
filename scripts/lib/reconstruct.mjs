@@ -1473,6 +1473,7 @@ function candidates(draw, steer = null, wide = false) {
   if (draw.noop) return [];
   const { i, lo, hi, value, chance } = draw;
   const fits = steer?.get(i);
+  if (fits?.suggestion) return [...new Set([...fits.reps, ...candidates(draw, null, wide)])];
   if (fits) return fits.reps;
   const flip = chanceFlip(draw);
   if (flip !== null) return flip;
@@ -2205,7 +2206,24 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         secondaryScope.current.sample = { i: st.draws, items: items.slice() };
       }
     }
-    return origSample.call(this, items);
+    const i = st.draws;
+    const sampled = origSample.call(this, items);
+    // A wide draw can select a move. Try the face Showdown offered for
+    // the very next call in the log, retaining the usual fallback faces.
+    if (!st.dry && at.k === turn && frame?.emitted && frame.preMove?.callsMove &&
+        items.length > ROLLS && sampled?.effectType === 'Move' && expandedFormat(battle.format.id) &&
+        st.draws === i + 1 && items[faceOf(i)] === sampled) {
+      const now = standing();
+      const line = now?.wantHard[now.from];
+      if (line?.startsWith('|move|') && tagsOf(line).from === 'move: ' + frame.preMove.name) {
+        const [, , actor, name] = line.split('|');
+        const index = items.findIndex(m => m.name === name);
+        if (actor === String(battle.activePokemon) && index >= 0 && items[index] !== sampled) {
+          frame.called = { i, index, sampled: sampled.id, user: battle.activePokemon };
+        }
+      }
+    }
+    return sampled;
   };
   const origRandom = battle.random;
   battle.random = function (m, n) {
@@ -2301,6 +2319,13 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     if (at.k !== turn || st.dry) return origUseMoveInner.call(this, moveOrMoveName, pokemon, options);
     const nested = !frame || frame.emitted;
     const prev = frame;
+    // Confirm that the caller used the actual selection for this user.
+    if (prev?.called && prev.called.user === pokemon && prev.called.sampled === toID(moveOrMoveName)) {
+      const { i, index } = prev.called;
+      out.set(i, { reps: [index], groups: new Map(), wrong: true, shifts: true, suggestion: true });
+      count('called move samples read');
+      prev.called = null;
+    }
     if (nested) frame = { emitted: false, draw: null, preMove: null, retarget: null };
     frame.preMove = cloneMove(this.dex.getActiveMove(moveOrMoveName));
     try {
@@ -4115,6 +4140,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
       const endsOf = (d, steer = null) => {
         if (d.noop) return [];
         const fits = steer?.get(d.i);
+        if (fits?.suggestion) return candidates(d, steer);
         if (fits) return fits.reps;
         const flip = chanceFlip(d);
         if (flip !== null) return flip;
