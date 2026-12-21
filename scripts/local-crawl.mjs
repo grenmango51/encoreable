@@ -3,7 +3,15 @@
  * and the spreads people run from Smogon's usage stats.
  *
  *   npm run crawl                                 the last 2 days of Reg M-D and M-C replays, Bo1 and Bo3, into .cache/crawl/
- *   npm run crawl -- --days 30 --out <dir>        reach back 30 days (the search keeps about a month)
+ *   npm run crawl -- --days 30 --out <dir>        reach back 30 days
+ *   npm run crawl -- --history --until <UTC> --out <dir> [--from dir1,dir2,...] [--formats ids]
+ *       Walk all available history, including Reg M-D and Bo3. Reuse earlier panels,
+ *       daily stores or saved JSON. Repeat to resume or set a newer cutoff to catch up.
+ *   npm run crawl -- --regressions --out <dir> [--from <dir>]   verify the original replay panel
+ *   npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>
+ *       freeze a replay panel for each additional ladder, before a UTC date.
+ *       Repeat the same command to resume, raise the sample to extend it.
+ *       --fill-gaps <ids> also walks the cursor for these comma-separated ladders.
  *   npm run crawl -- --usage 2026-09              rewrite scripts/fixtures/usage-spreads.json from that month's stats
  *   npm run crawl -- --usage-formats 2026-11 --formats gen9championsbssregmc  refresh replay search guesses
  *   npm run crawl -- --usage-equipment 2026-10,2026-11  update the closed-sheet equipment snapshots
@@ -42,6 +50,7 @@ import { createRequire } from 'module';
 
 import { MIMIC_DIR, USAGE_FILE, mimicRecipe, playMimic } from './lib/mimic.mjs';
 import { REPLAY_FORMATS } from './lib/formats.mjs';
+import { collectHistory, collectPanel, collectRegressions } from './lib/replay-corpus.mjs';
 import { EQUIPMENT_USAGE_FILE, FORMAT_USAGE_FILE, broughtSpecies, equipmentUsage } from './lib/inference/usage.mjs';
 import { loadSource } from './lib/replay-source.mjs';
 
@@ -74,12 +83,23 @@ function flag(name, fallback = null) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** A URL's JSON, retried with a growing wait on a refusal or a server error; null on a 404. */
-async function getJson(url) {
+async function getJson(url, batch = false, beforeRequest) {
   for (let attempt = 1; ; attempt++) {
+    if (beforeRequest) await beforeRequest();
     try {
-      const res = await fetch(url, { headers: { 'user-agent': 'encoreable-crawl (github.com/grenmango51/encoreable)' } });
+      const res = await fetch(url, { signal: AbortSignal.timeout(45000),
+        headers: { 'user-agent': 'encoreable-crawl (github.com/grenmango51/encoreable)' } });
       if (res.status === 404) return null;
-      if (res.ok) return await res.json();
+      if (res.ok) {
+        // The public batch action uses Showdown's JSON dispatch prefix.
+        if (batch) return JSON.parse((await res.text()).replace(/^\]/, ''));
+        return await res.json();
+      }
+      if (res.status === 429) {
+        const delay = res.headers.get('retry-after');
+        const wait = Number(delay) * 1000 || Date.parse(delay) - Date.now();
+        if (wait > 0) await sleep(wait);
+      }
       if (attempt >= 6 || (res.status < 500 && res.status !== 429)) throw new Error(`${url}: HTTP ${res.status}`);
     } catch (err) {
       if (attempt >= 6) throw err;
@@ -122,9 +142,10 @@ function readBundle(file) {
 
 /**
  * Hold the store for one crawl: two crawls appending to one bundle on a shared
- * disk can interleave. A lock older than two days is a crawl that died.
+ * disk can interleave. A full history can take longer than the stale-lock
+ * interval. Refresh its lease and release only the lock we still own.
  */
-function lock(out) {
+function lock(out, stop) {
   const at = path.join(out, '.lock');
   try {
     fs.mkdirSync(at);
@@ -135,10 +156,23 @@ function lock(out) {
     fs.rmSync(at, { recursive: true, force: true });
     fs.mkdirSync(at);
   }
-  fs.writeFileSync(path.join(at, 'owner'), `${os.hostname()} ${process.pid} ${new Date().toISOString()}\n`);
-  const release = () => fs.rmSync(at, { recursive: true, force: true });
+  const file = path.join(at, 'owner'), owner = `${os.hostname()} ${process.pid} ${new Date().toISOString()}\n`;
+  fs.writeFileSync(file, owner);
+  const mine = () => fs.existsSync(file) && fs.readFileSync(file, 'utf8') === owner;
+  const heartbeat = setInterval(() => {
+    if (!mine()) throw new Error('lost crawl lock ' + at);
+    const now = new Date();
+    fs.utimesSync(at, now, now);
+  }, 60000).unref();
+  const release = () => {
+    clearInterval(heartbeat);
+    if (mine()) fs.rmSync(at, { recursive: true, force: true });
+  };
   process.on('exit', release);
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(1));
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => {
+    if (!stop || stop.signal.aborted) process.exit(1);
+    stop.abort(new Error(`interrupted by ${signal} after the last complete page`));
+  });
   return release;
 }
 
@@ -376,7 +410,38 @@ async function pick({ out, n, day, to = path.join(ROOT, MIMIC_DIR), format = PIC
 // ------------------------------------------------------------------ main
 
 const out = path.resolve(flag('out', path.join(ROOT, '.cache/crawl')));
-if (flag('usage-formats')) await refreshGuesses(flag('usage-formats'), flag('formats')?.split(',') || [...new Set(Object.values(REPLAY_FORMATS).flat())]);
+if (flag('sample') || process.argv.includes('--regressions') || process.argv.includes('--history')) {
+  fs.mkdirSync(out, { recursive: true });
+  const stop = process.argv.includes('--history') ? new AbortController() : null;
+  if (!lock(out, stop)) throw new Error(`another crawl holds ${out}`);
+  const delay = Number(flag('delay', 1000));
+  if (!Number.isFinite(delay) || delay < 1000) throw new Error('use at least one second between panel requests');
+  // Only one request in flight. Space starts, including retries, so a
+  // slow download also counts toward the interval between requests.
+  let next = performance.now() + delay;
+  const pace = async () => {
+    while (performance.now() < next) await sleep(Math.ceil(next - performance.now()));
+    stop?.signal.throwIfAborted();
+    next = performance.now() + delay;
+  };
+  const request = (url, batch) => getJson(url, batch, pace);
+  if (process.argv.includes('--history')) await collectHistory({
+    out, formats: flag('formats')?.split(','), until: flag('until'), sources: flag('from')?.split(','), signal: stop.signal,
+    search: (format, before) => request(`${SEARCH}?format=${format}&before=${before}`),
+    batch: ids => request(`${REPLAY}/api/replays/batch?ids=${ids.join(',')}`, true),
+    download: id => request(`${REPLAY}/${id}.json`),
+  });
+  else if (process.argv.includes('--regressions')) await collectRegressions({
+    out, from: flag('from'), download: id => request(`${REPLAY}/${id}.json`),
+  });
+  else await collectPanel({
+    out, formats: flag('formats')?.split(',') || Object.keys(REPLAY_FORMATS), days: Number(flag('days', 35)),
+    until: flag('until'), windows: Number(flag('windows', 4)), limit: Number(flag('sample')),
+    fill: flag('fill-gaps')?.split(','),
+    search: (format, before) => request(`${SEARCH}?format=${format}&before=${before}`),
+    download: id => request(`${REPLAY}/${id}.json`),
+  });
+} else if (flag('usage-formats')) await refreshGuesses(flag('usage-formats'), flag('formats')?.split(',') || [...new Set(Object.values(REPLAY_FORMATS).flat())]);
 else if (flag('usage')) await usage(flag('usage'));
 else if (flag('usage-equipment')) await refreshEquipmentUsage(flag('usage-equipment'));
 else if (flag('pick')) {

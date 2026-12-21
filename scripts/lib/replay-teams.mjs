@@ -82,11 +82,13 @@ export function legalSet(validator, set) {
 }
 
 /** Validate a copy. Showdown rewrites levels, formes and sometimes moves. */
-export function checkedTeam(formatid, team, side, { trial = false } = {}) {
+export function checkedTeam(formatid, team, side, { trial = false, noStart = false } = {}) {
   const copy = team.map(copySet);
   const errors = TeamValidator.get(formatid).validateTeam(copy);
   if (errors?.length && trial) return null;
-  if (errors?.length) throw new Error(`${side} is not legal in ${Dex.formats.get(formatid).name}: ${errors.join(' ')}`);
+  if (errors?.length) throw Object.assign(new Error(
+    `${side} is not legal in ${Dex.formats.get(formatid).name}: ${errors.join(' ')}`
+  ), { noStart });
   return copy;
 }
 
@@ -148,19 +150,95 @@ export function completeRoster(formatid, seen, size, date) {
     const probe = [...team, set].map(m => ({ ...m, nature: 'Serious', evs: { hp: 1 } }));
     if (checkedTeam(formatid, probe, 'trial', { trial: true })) team.push(set);
   }
-  if (team.length !== size) throw new Error('No legal completion of the hidden roster was found. Supply the team to try another.');
+  if (team.length !== size) throw Object.assign(new Error(
+    'No legal completion of the hidden roster was found. Supply the team to try another.'
+  ), { noStart: true });
   return team;
+}
+
+function rejectedPreview(validator, set, lines, side) {
+  const { dex } = validator;
+  const species = dex.species.get(set.species);
+  if (!species.exists || set.boxes.maskedForm) return;
+  const preview = lines.find(line => line.startsWith(`|poke|${side}|`) &&
+    dex.species.get(line.split('|')[3].split(',')[0]).id === species.id);
+  if (!preview) return;
+  // A base species is sometimes allowed with one of its items. Require
+  // the actual form change or check even the other forms' tier tags.
+  const evolution = set.boxes.item === 'read' && lines.find(line => {
+    const [, kind, who, name, item] = line.split('|');
+    return kind === '-mega' && who.slice(0, 2) === side && dex.species.get(name).id === species.id &&
+      toID(item) === toID(set.item);
+  });
+  const related = dex.species.all().filter(sp => sp.baseSpecies === species.baseSpecies);
+  let first;
+  for (const form of formesShownAs(dex, species.name)) {
+    for (const ability of Object.values(form.abilities)) {
+      const candidate = { species: form.name, name: species.name, ability, item: evolution ? set.item : '', moves: [] };
+      const { tierSpecies } = validator.getValidationSpecies(candidate);
+      if (evolution && !tierSpecies.isMega) return;
+      for (const tier of evolution ? [tierSpecies] : [tierSpecies, ...related]) {
+        const reason = validator.checkSpecies(candidate, form, tier, {});
+        if (!reason) return;
+        first ??= { line: evolution || preview, species: tier.name, reason };
+      }
+    }
+  }
+  return first;
+}
+
+function rejectedChoice(validator, set, lines, side) {
+  // A format-wide move ban can reject a public choice independently
+  // of guesses about the species or its moveset. Called moves and
+  // choices attributed only provisionally cannot establish this.
+  if (!set.boxes.shownMoves?.length) return;
+  for (const line of lines) {
+    if (!line.startsWith(`|move|${side}`) || line.includes('|[from]')) continue;
+    const [, , ident, name] = line.split('|');
+    if (!ident.endsWith(': ' + set.name) || !set.boxes.shownMoves.includes(name)) continue;
+    const move = validator.dex.moves.get(name);
+    if (!move.exists || !validator.ruleTable.check('move:' + move.id)) continue;
+    const reason = validator.checkMove(set, move, {});
+    if (reason) return { line, move: move.name, reason };
+  }
+}
+
+// A set can pass validateSet and still break a team rule on its
+// own. If dropping the guessed fillers lets the entire team pass,
+// restore as many as it accepts. Keep every observed move in place.
+function legalFillers(validator, team) {
+  const valid = team => !validator.validateTeam(team.map(set => ({
+    ...copySet(set), nature: 'Serious', evs: { hp: 1 },
+  })))?.length;
+  if (!team.some(m => m.boxes.standIns.length) || valid(team)) return team;
+  const subset = (set, moves) => Object.defineProperty({ ...set, moves }, 'boxes', {
+    value: { ...set.boxes, standIns: set.boxes.standIns.filter(m => moves.includes(m)) },
+  });
+  const result = team.map(set => {
+    const required = set.moves.filter(m => !set.boxes.standIns.includes(m));
+    return subset(set, required.length ? required : set.moves.slice(0, 1));
+  });
+  if (!valid(result)) return team;
+  for (const [i, set] of team.entries()) {
+    for (const move of set.boxes.standIns) {
+      const current = result[i];
+      if (current.moves.includes(move)) continue;
+      result[i] = subset(set, [...current.moves, move]);
+      if (!valid(result)) result[i] = current;
+    }
+  }
+  return result;
 }
 
 /** A search move is never evidence. In particular, Showdown must accept
  * the complete movepool on the witness, including moves it never used. */
-export function guessTeam(formatid, sets, date, { trial = false } = {}) {
+export function guessTeam(formatid, sets, date, { trial = false, lines = [], side } = {}) {
   const validator = TeamValidator.get(formatid);
   const { dex, ruleTable } = validator;
   const usage = formatGuesses(formatid, date);
   const held = sets.filter(set => set.boxes.item === 'read');
   const clause = ruleTable.has('itemclause') && dex.formats.get('itemclause').onValidateTeam;
-  return sets.map(set => {
+  const guess = (set, retry = false, keepGender = set.gender === 'M' || set.gender === 'F') => {
     const species = dex.species.get(set.species);
     const prior = usage?.sets[broughtSpecies(dex, species.name)];
     const { boxes } = set;
@@ -190,11 +268,16 @@ export function guessTeam(formatid, sets, date, { trial = false } = {}) {
     ]).filter(couldHold);
     const guesses = unique([...possible, ...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
       ...(replayMovePool(dex, formatid, species.id) || [])].filter(Boolean))
-      .map(m => dex.moves.get(m)).filter(m => m.exists && !moves.some(shown => dex.moves.get(shown).id === m.id));
+      .map(m => dex.moves.get(m)).filter(m => m.exists && !boxes.acquired?.includes(m.id) &&
+        !moves.some(shown => dex.moves.get(shown).id === m.id));
     // The test spread is incidental. Stat inference supplies the witness's
     // own investment, which is checked again on the whole team.
-    const legal = (candidate, offered) =>
-      legalSet(validator, { ...candidate, moves: offered, nature: 'Serious', evs: { hp: 1 } });
+    const legal = (candidate, offered) => {
+      // A legal event set can silently change the gender shown on
+      // preview. Prefer guesses that survive validation as displayed.
+      const copy = copySet({ ...candidate, moves: offered, nature: 'Serious', evs: { hp: 1 } });
+      return !validator.validateSet(copy, {})?.length && (!keepGender || copy.gender === set.gender);
+    };
     for (const item of items) {
       for (const ability of abilities) {
         const candidate = {
@@ -221,7 +304,29 @@ export function guessTeam(formatid, sets, date, { trial = false } = {}) {
         return candidate;
       }
     }
-    if (trial) return null;
-    throw new Error(`No legal starting set found for ${species.name} in ${validator.format.name}. The replay may hide a forme or a move.`);
-  });
+    // A wildcard is still a wildcard if the base forme is banned.
+    // Ask the same validator about its siblings without claiming that
+    // the replay revealed the first one it accepts.
+    if (!retry && boxes.maskedForm && !boxes.entered) {
+      for (const form of dex.species.all()) {
+        if (form.baseSpecies !== species.baseSpecies || form.id === species.id || form.battleOnly) continue;
+        const other = { ...set, name: form.name, species: form.name };
+        Object.defineProperty(other, 'boxes', { value: boxes });
+        const candidate = guess(other, true, keepGender);
+        if (candidate) return candidate;
+      }
+    }
+    if (!retry && keepGender) return guess(set, false, false);
+    if (retry || trial) return null;
+    // A failed starting guess by itself cannot establish a rules conflict.
+    // Ask about the public preview separately, with no guess supplied.
+    const conflict = rejectedPreview(validator, set, lines, side) || rejectedChoice(validator, set, lines, side);
+    if (conflict) throw Object.assign(new Error(
+      `The current ${validator.format.name} validator rejects this replay. ${conflict.reason} The rules may have changed since the battle.`
+    ), { conflict });
+    throw Object.assign(new Error(`No legal starting set found for ${species.name} in ${validator.format.name}. The replay may hide a forme or a move.`),
+      { noStart: true });
+  };
+  const team = sets.map(set => guess(set));
+  return trial ? team : legalFillers(validator, team);
 }

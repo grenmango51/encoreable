@@ -19,9 +19,11 @@ export const FORMAT_USAGE_FILE = 'scripts/fixtures/usage-formats.json';
 
 /** A short list of starting guesses, never an equipment cut or evidence. */
 export function formatGuesses(formatid, battleDate) {
-  if (!Object.hasOwn(REPLAY_FORMATS, formatid) || !battleDate || !Number.isFinite(Date.parse(battleDate))) return;
+  const sources = Object.hasOwn(REPLAY_FORMATS, formatid) ? REPLAY_FORMATS[formatid] :
+    /^gen9championsvgc2026regmd(?:bo3)?$/.test(formatid) ? [formatid, 'gen9championsvgc2026regmcbo3'] : null;
+  if (!sources || !battleDate || !Number.isFinite(Date.parse(battleDate))) return;
   const month = new Date(battleDate).toISOString().slice(0, 7);
-  for (const id of REPLAY_FORMATS[formatid]) {
+  for (const id of sources) {
     const row = guesses[id];
     if (row && row.month < month) return { ...row, format: id };
   }

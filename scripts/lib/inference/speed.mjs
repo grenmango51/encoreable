@@ -1596,15 +1596,20 @@ export function attachSpeed(battle, {
    * simulator's speeds at that sort, so Trick Room's reversal, Tailwind,
    * paralysis and boosts are already in them. Returns whether anything went.
    */
-  function bound({ fast, slow, tf, ts, tfByNature, tsByNature, strict }) {
+  function bound({ fast, slow, tf, ts, tfByNature, tsByNature, strict }, beforeChange) {
+    let moved = false;
+    const drop = (rec, v) => {
+      if (!moved) beforeChange?.();
+      rec.flat.spe[v] = 0;
+      moved = true;
+    };
     if (fast === slow) {
       if (fast.kn.natures && !fast.kn.nature && (tfByNature || tsByNature)) return false;
       const fastNat = fast.kn.nature && canonicalNatureName(fast.kn.nature);
       const tFast = (fastNat && tfByNature?.[fastNat]) || tf;
       const tSlow = (fastNat && tsByNature?.[fastNat]) || ts;
-      let moved = false;
       for (let v = 0; v < fast.flat.spe.length; v++) {
-        if (fast.flat.spe[v] && (strict ? tFast[v] <= tSlow[v] : tFast[v] < tSlow[v])) { fast.flat.spe[v] = 0; moved = true; }
+        if (fast.flat.spe[v] && (strict ? tFast[v] <= tSlow[v] : tFast[v] < tSlow[v])) drop(fast, v);
       }
       return moved;
     }
@@ -1636,15 +1641,14 @@ export function attachSpeed(battle, {
     } else {
       for (let v = 0; v < slow.flat.spe.length; v++) if (slow.flat.spe[v]) minSlow = Math.min(minSlow, tSlow[v]);
     }
-    let moved = false;
     if (!multiFast) {
       for (let v = 0; v < fast.flat.spe.length; v++) {
-        if (fast.flat.spe[v] && (strict ? tFast[v] <= minSlow : tFast[v] < minSlow)) { fast.flat.spe[v] = 0; moved = true; }
+        if (fast.flat.spe[v] && (strict ? tFast[v] <= minSlow : tFast[v] < minSlow)) drop(fast, v);
       }
     }
     if (!multiSlow) {
       for (let v = 0; v < slow.flat.spe.length; v++) {
-        if (slow.flat.spe[v] && (strict ? tSlow[v] >= maxFast : tSlow[v] > maxFast)) { slow.flat.spe[v] = 0; moved = true; }
+        if (slow.flat.spe[v] && (strict ? tSlow[v] >= maxFast : tSlow[v] > maxFast)) drop(slow, v);
       }
     }
     return moved;
@@ -1658,8 +1662,11 @@ export function attachSpeed(battle, {
    */
   function applySpeed(rules) {
     for (const rule of rules) {
-      const before = record ? [measure(rule.fast), measure(rule.slow)] : null;
-      bound(rule);
+      // Counting all spreads and collecting the two grids costs far
+      // more than applying an order. Only measure when the rule drops a
+      // Speed, immediately before its first change to either participant.
+      let before;
+      bound(rule, record ? () => { before = [measure(rule.fast), measure(rule.slow)]; } : null);
       state.watchReal?.(`the order ${rule.what || ''} (turn ${rule.turn})`);
       if (before) {
         const cuts = [cutOf(rule.fast, before[0]), cutOf(rule.slow, before[1])].filter(Boolean);
@@ -1671,7 +1678,7 @@ export function attachSpeed(battle, {
     if (speedInputs) {
       // These indices are distinct stored Speed values. No Champion-style
       // nature or budget table is involved in propagating their bounds.
-      while (rules.some(bound)) { /* each pass drops at least one value */ }
+      while (rules.some(rule => bound(rule))) { /* each pass drops at least one value */ }
       if (before) {
         const cuts = linked.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
         if (cuts.length) events.push({ turn: battle.turn, what: 'the speed orders together', cuts });

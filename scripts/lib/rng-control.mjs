@@ -7,7 +7,7 @@
  * `<outcome> <subject> [move] [target]` into the input-log line that arms it,
  * and replays a controlled log headlessly to read the accounting back.
  *
- * `install`, `traceOn`, `markDraws` and `atLine` are re-exported for
+ * `install`, `traceOn`, `markDraws`, `atLine` and `keepTargets` are re-exported for
  * `reconstruct.mjs`, which addresses the same interceptor by draw ordinal
  * instead of by rule. Importing this module anywhere in a Node process is what
  * teaches `>rng` to every `BattleStream` in it.
@@ -27,7 +27,7 @@ const engine = require('../server/rng-command.js');
 
 engine.teachStream(BattleStream);
 
-export const { OUTCOME_WORDS, snapshot, install, traceOn, markDraws, atLine } = engine;
+export const { OUTCOME_WORDS, snapshot, install, traceOn, markDraws, atLine, keepTargets } = engine;
 
 export { freshSeed };
 

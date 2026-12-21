@@ -48,6 +48,11 @@ function logFromReplayHtml(html) {
     .map(line => line.replace(/\\\//g, '/').replace(/\r$/, ''));
 }
 
+export function customRules(lines) {
+  return lines.some(line =>
+    /^\|raw\|<div class="infobox"><details[^>]*><summary><strong>\d+ custom rules?:<\/strong>/.test(line));
+}
+
 /** `|tier|[Gen 9 Champions] VGC 2026 Reg M-B (Bo3)` -> `gen9championsvgc2026regmb` */
 export function formatFromTier(lines) {
   const tier = lines.find(l => l.startsWith('|tier|'));
@@ -57,8 +62,7 @@ export function formatFromTier(lines) {
   // Showdown keeps the ladder's tier label even when a tournament
   // changes its bans or clauses. Never run those teams under the base
   // rules and never execute format instructions taken from a saved page.
-  if (expandedFormat(formatid) && lines.some(line =>
-    /^\|raw\|<div class="infobox"><details[^>]*><summary><strong>\d+ custom rules?:<\/strong>/.test(line))) {
+  if (expandedFormat(formatid) && customRules(lines)) {
     throw new Error(`This battle changed the rules of ${name}. Only the standard format is supported. Choose a replay without custom rules.`);
   }
   return formatid;
@@ -725,6 +729,38 @@ function callerNeedsOwnMove(dex, formatid, callerName, moveName) {
   return needs;
 }
 
+const slotWrites = new Map();
+
+// A move line can name a slot the player acquired during the battle.
+// Ask the caller's own callback to reproduce the announcement and
+// inspect both slot arrays. The printed effect can differ from the
+// caller, even when the recipient and the acquired move are explicit.
+function acquiredMove(dex, formatid, used, parts) {
+  const [, kind, , effect, name] = parts;
+  if (!used || !name || (kind !== '-activate' && kind !== '-start')) return;
+  const caller = dex.moves.get(used), move = dex.moves.get(name);
+  if (typeof caller.onHit !== 'function' || !move.exists || caller.id === move.id) return;
+  const key = [formatid, caller.id, kind, effect, name].join('|');
+  if (slotWrites.has(key)) return slotWrites.get(key);
+  const { battle, pokemon } = priorityProbe(formatid, dex.species.get('Wobbuffet'), [caller.name]);
+  let result;
+  try {
+    const user = battle.p2.active[0];
+    const active = battle.dex.getActiveMove(caller);
+    pokemon.lastMove = battle.dex.getActiveMove(move);
+    const start = battle.log.length;
+    battle.singleEvent('Hit', active, {}, pokemon, user, active);
+    if (user.moveSlots[0]?.id === move.id &&
+        battle.log.slice(start).includes(`|${kind}|${user}|${effect}|${name}`)) {
+      result = { id: move.id, permanent: user.baseMoveSlots[0]?.id === move.id };
+    }
+  } catch {
+    // A probe that cannot reproduce the line supplies no replacement.
+  } finally { battle.destroy(); }
+  slotWrites.set(key, result);
+  return result;
+}
+
 /**
  * At most `count` stand-ins for choices that never ran. The priority-0 one
  * comes first unless a move already shown takes priority 0 in every world
@@ -928,6 +964,44 @@ export function previewDisguiseRuledOut(lines, formatid, side, index) {
   const entries = lines.filter(l => l.startsWith(`|switch|${side}`) || l.startsWith(`|drag|${side}`));
   if (!entries.length || illusionStays(lines, sheets).length !== entries.length) return false;
   return !unmaskIllusion(lines, sheets).disguises[side].length && !unsettledStays(lines, sheets).length;
+}
+
+// A public replacement names the original actor back to its entrance.
+// An inferred replacement, a missing name, an unaccounted entrance or
+// a swap leaves the identities unresolved. Use the full legal move pools.
+export function settledEntrances(lines, formatid, side, index) {
+  const sheets = illusionSheetsFromLog(lines, formatid, side);
+  const members = sheets[side]?.members;
+  if (!members?.[index]?.illusion || new Set(members.map(m => m.name)).size !== members.length) return false;
+  const name = members[index].name;
+  if (lines.some(l => l.startsWith(`|swap|${side}`))) return false;
+  const dex = Dex.forFormat(formatid);
+  const family = details => dex.species.get(parseDetails(details).species.replace(/-\*$/, '')).baseSpecies;
+  const roster = lines.filter(l => l.startsWith(`|poke|${side}|`));
+  const families = new Map(members.map((m, i) => [m.name, family(roster[i].split('|')[3])]));
+  const revealed = unmaskIllusion(lines).lines;
+  const stays = new Set(illusionStays(revealed, sheets).map(s => s.at));
+  const pending = new Map();
+  let entered = false;
+  for (const [at, line] of lines.entries()) {
+    const [, kind, where] = line.split('|');
+    if (!['switch', 'drag', 'replace'].includes(kind)) continue;
+    const who = identOf(where);
+    if (who?.side !== side) continue;
+    const slot = where.slice(0, 3);
+    if (kind === 'replace') {
+      if (who.name !== name || !pending.get(slot)) return false;
+      pending.delete(slot);
+      continue;
+    }
+    entered = true;
+    const [, , actor, details] = revealed[at].split('|');
+    const shown = identOf(actor);
+    if (!shown || !families.has(shown.name) || family(details) !== families.get(shown.name)) return false;
+    if (shown.name !== name && !stays.has(at)) return false;
+    pending.set(slot, who.name !== name && shown.name === name);
+  }
+  return entered && !unmaskIllusion(revealed, sheets).disguises[side].length && !unsettledStays(revealed, sheets).length;
 }
 
 /**
@@ -1153,6 +1227,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const addMove = (ms, name, assumed = false) => {
     const move = dex.moves.get(name);
     if (!ms?.origin || !move.exists || move.id === 'struggle') return;
+    if (ms.acquired?.has(move.id)) return;
     if (ms.ambiguous || assumed) {
       for (const key of [ms.origin, ms.ambiguous].filter(Boolean)) {
         const mon = monOf(key);
@@ -1184,7 +1259,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const startedAt = new Map();
   const slotOf = ident => /^(p\d[a-d]?):/.exec(String(ident || ''))?.[1] || null;
 
-  let lastMover = null;
+  let lastMover = null, lastMove = null;
+  const permanent = new Map();
   let trick = null;
   let transit = null;
   const eating = new Map();
@@ -1199,7 +1275,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const sKey = keyOf(identOf(p[2]));
     const oKey = keyOf(identOf(tags.of));
     if (['switch', 'drag', 'replace', 'detailschange'].includes(kind) && sKey) shownAs.set(sKey, parseDetails(p[3]).species);
-    if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) ateOwn.clear();
+    if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) {
+      ateOwn.clear();
+      lastMove = null;
+    }
 
     // A Pokemon switched in has the ability and moveset it brought, or once it
     // has Mega Evolved, the Mega's ability: what Transform or another ability
@@ -1214,7 +1293,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       else ambiguousStay.delete(sKey);
       const token = ambiguous ? { origin: sKey, ambiguous } : { origin: sKey };
       abilities.set(sKey, switchedIn.get(sKey) || token);
-      movesets.set(sKey, ambiguous ? { origin: sKey, ambiguous } : { origin: sKey });
+      movesets.set(sKey, permanent.has(sKey) ? { ...token, acquired: permanent.get(sKey) } : token);
       if (ambiguous) {
         held.set(sKey, { origin: sKey, ambiguous });
       } else if (trackItemOrigins || !held.has(sKey) || held.get(sKey)?.ambiguous || wasAmbiguous) {
@@ -1236,9 +1315,21 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (expandedFormat(formatid) && sKey) {
       const announced = announcedMove(dex, p, from);
       if (announced) addMove(movesetOf(sKey), announced.name, true);
+      if (sKey === lastMover && p[4] && (kind === '-start' || kind === '-activate')) {
+        const acquired = acquiredMove(dex, formatid, lastMove, p);
+        if (acquired) {
+          const ms = movesetOf(sKey);
+          const ids = new Set(ms.acquired).add(acquired.id);
+          movesets.set(sKey, { ...ms, acquired: ids });
+          if (acquired.permanent) permanent.set(sKey, new Set(permanent.get(sKey)).add(acquired.id));
+          const mon = ms.origin && monOf(ms.origin);
+          if (mon) (mon.acquired ??= new Set()).add(acquired.id);
+        }
+      }
     }
     if (kind === 'move') {
       lastMover = sKey;
+      lastMove = p[3];
       if (powering.delete(sKey)) {
         const ms = movesetOf(sKey);
         const mon = ms?.origin && monOf(ms.origin);
@@ -1476,7 +1567,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       teraType: mon.teraType ? 'read' : 'assumed',
       ...(expandedFormat(formatid) && {
         shownMoves: mon.moves.slice(), entered: !!mon.name,
-        ...(mon.species.endsWith('-*') && { maskedForm: mon.species }),
+        ...(mon.acquired && { acquired: [...mon.acquired] }),
+        ...(mon.species.endsWith('-*') && {
+          maskedForm: mon.species, species: 'assumed', ability: mon.ability ? 'read' : 'assumed',
+        }),
       }),
       ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
@@ -1522,14 +1616,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   }
   if (standIn && expandedFormat(formatid)) {
     const date = battleDateOf(lines);
-    const seen = guessTeam(formatid, sets, date);
+    const seen = guessTeam(formatid, sets, date, { lines, side });
     const guessed = hiddenRoster && teamSize > seen.length ? completeRoster(formatid, seen, teamSize, date) : seen;
     return {
       sets: guessed, boxes: guessed.map(set => set.boxes),
       assumed: guessed.map((set, i) => ({
         name: set.name, notes: [
           ...(assumed[i]?.notes || []).filter(note => /move(s)? seen|suggested by the log|nature/.test(note)),
-          ...(set.boxes.species === 'assumed' ? [`species ${set.species} (never sent out)`] : []),
+          ...(set.boxes.maskedForm ? [`forme ${set.species} (preview shows ${set.boxes.maskedForm})`] :
+            set.boxes.species === 'assumed' ? [`species ${set.species} (never sent out)`] : []),
           ...(set.boxes.item === 'assumed' ? [`item ${set.item || '(none)'}`] : []),
           ...(set.boxes.ability === 'assumed' ? [`ability ${set.ability}`] : []),
           ...(set.boxes.standIns.length ? [`unseen moves guessed: ${set.boxes.standIns.join(', ')}`] : []),
@@ -1548,8 +1643,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
 export function chosenMovesMissing(lines, side, real, read, dex, asRead = read) {
   const sp = dex.species.get(real.species);
   const names = new Set([real.name, real.species, sp.name, sp.baseSpecies].filter(Boolean));
-  const realMoves = new Set((real.moves || []).map(m => toID(m)));
-  const have = new Set([...(read.moves || []), ...(asRead.moves || [])].map(m => toID(m)));
+  // A concrete set can carry a typed variant while the public choice
+  // shows only its common battle ID. Accept either spelling of that
+  // choice, but never let one typed variant stand in for another when
+  // the protocol actually named the variant.
+  const choices = moves => new Set(moves.flatMap(m => [toID(m), dex.moves.get(m).id]));
+  const realMoves = choices(real.moves || []);
+  const have = choices([...(read.moves || []), ...(asRead.moves || [])]);
   const transformed = new Set();
   // The moves shown in each position since its last switch-in, with the name
   // each was shown under, kept until it leaves or a `|replace|` names who
@@ -1765,26 +1865,31 @@ export function loadSource(file) {
     const lines = link
       ? String(link.log || '').split('\n').map(line => line.replace(/\r$/, ''))
       : logFromReplayHtml(raw);
-    const formatid = formatFromTier(lines);
-    const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
-    return {
-      kind: 'replay',
-      file,
-      formatid,
-      usageFormat: link?.formatid || (bo3 ? `${formatid}bo3` : formatid),
-      battleDate: battleDateOf(lines),
-      players: playersFromLog(lines),
-      packedTeams: [null, null], // a replay never carries stat points
-      sheets: sheetsFromLog(lines),
-      // a page the client's Download button saved names its replay, and a link's
-      // .json is the replay, a private one's password apart
-      replayId: link ? (link.password ? `${link.id}-${link.password}pw` : link.id || null)
-        : /<input\b[^>]*\bname="replayid"[^>]*\bvalue="([^"]+)"/.exec(raw)?.[1] || null,
-      lines,
-      inputLog: null,
-      seed: null,
-    };
+    return replaySource(link, lines, file, raw);
   }
 
   throw new Error(`unsupported source "${file}" - expected a .log.json, a saved .html replay or a replay link's .json`);
+}
+
+/** Share the replay reader between a downloaded file and a corpus entry. */
+export function replaySource(link, lines = String(link.log || '').split('\n').map(line => line.replace(/\r$/, '')), file = null, raw = '') {
+  const formatid = formatFromTier(lines);
+  const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
+  return {
+    kind: 'replay',
+    file,
+    formatid,
+    usageFormat: link?.formatid || (bo3 ? `${formatid}bo3` : formatid),
+    battleDate: battleDateOf(lines),
+    players: playersFromLog(lines),
+    packedTeams: [null, null], // a replay never carries stat points
+    sheets: sheetsFromLog(lines),
+    // a page the client's Download button saved names its replay, and a link's
+    // .json is the replay, a private one's password apart
+    replayId: link ? (link.password ? `${link.id}-${link.password}pw` : link.id || null)
+      : /<input\b[^>]*\bname="replayid"[^>]*\bvalue="([^"]+)"/.exec(raw)?.[1] || null,
+    lines,
+    inputLog: null,
+    seed: null,
+  };
 }

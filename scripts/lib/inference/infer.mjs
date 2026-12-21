@@ -42,7 +42,7 @@ import {
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
-import { SURVIVAL, evidencePass as readEvidence } from './evidence.mjs';
+import { SURVIVAL, evidencePass as readEvidence, reusedRowEvents } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
@@ -2452,11 +2452,14 @@ async function settleClosedFocus({
 
 // Every closed Stage 2 budget, times this.
 const STAGE2_SCALE = 1;
-// Stage 2's budgets grow with the question: the events of the inference whose
-// rebuild it reads, times this, whatever the climb spent finding that rebuild.
+// Stage 2's budgets grow with the question, independently of the climb
+// to the witness. Include the measured cost of repeated equipment rows
+// so sharing the work across natures does not starve the later proofs.
 const STAGE2_QUESTION = 2;
+const rowSavings = new WeakMap();
 const stage2Question = (best) => {
-  const events = Math.max(1, STAGE2_QUESTION * (best?.work?.events || 0));
+  const prior = (best?.work?.events || 0) + (rowSavings.get(best) || 0);
+  const events = Math.max(1, STAGE2_QUESTION * prior);
   count('closed stage 2 budget basis', events);
   return events;
 };
@@ -2464,6 +2467,25 @@ const stage2Question = (best) => {
 // open, none read again a nature at a time. Reading each class so leaves
 // more narrowed for the events than reading fewer classes to the end.
 const QUICK_READ = { maxPasses: 1, naturePasses: false };
+
+function groupedItems(dex, items, separate) {
+  const groups = [];
+  // Spread similar callbacks across groups so that the product
+  // of relevant alternatives is likelier to fit for each hit.
+  const signature = item => Object.keys(dex.items.get(item)).filter(k => k.startsWith('on')).sort().join();
+  const rest = [];
+  for (const item of items) {
+    if (separate.has(toID(item))) groups.push({ item });
+    else rest.push({ item, key: signature(item) });
+  }
+  rest.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  // The number of groups only orders the work. Each prepared hit
+  // still checks its entire product of relevant answers or declines.
+  const pools = Array.from({ length: Math.min(7, rest.length) }, () => []);
+  for (const [k, { item }] of rest.entries()) pools[k % pools.length].push(item);
+  for (const pool of pools) groups.push({ pool });
+  return groups;
+}
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
@@ -2474,9 +2496,27 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const { itemClause } = formatItems(formatid);
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
 
-  // With no equipment cut, try validated whole teams before reading any
-  // evidence. A failed trial is never a reason to drop a hidden value.
-  const playback = expandedFormat(formatid) ? await searchReplay(options) : null;
+  // The spectator has neither team to anchor an equipment search. Try
+  // one legal completion of each priority pool first. Keep the original
+  // pools intact for unsettled disguises and when the trial falls short.
+  const spectator = /^gen9championsvgc2026regmd(?:bo3)?$/.test(formatid) && channel === 0 &&
+    !known.some(Boolean) && !options.pin && !options.forced?.length &&
+    options.sets.every(team => team.every(set => set.boxes && !couldDisguise(dex, set)));
+  const propose = !options.pin && (expandedFormat(formatid) || spectator) &&
+    !trainingFor(formatid).evs ? async sets => inferOnce({
+      ...options, sets, hypotheses: false, noRestarts: true, readings: false, joints: false,
+      proposeOnly: true, hidden: null, truth: null, parallel: null, deferSharedAttacks: true, readAhead: true,
+      maxRounds: 6, maxProbes: 160, spend: { rebuilds: 18 * budgetScale, fruitless: new Set() },
+      eventDeadline: Math.min(options.eventDeadline ?? Infinity, eventsNow() + 550_000 * budgetScale),
+    }) : null;
+  let playback = expandedFormat(formatid) ? await searchReplay(options, propose) : null;
+  if (spectator) {
+    const trial = await searchReplay(options, propose, { priorityPools: true });
+    if (trial?.built.report.complete) {
+      count('closed legal spectator starts rebuilt');
+      playback = trial;
+    }
+  }
   let currentSets = cloneTeamsWithBoxes(playback?.sets || options.sets);
   const fielded = [];
   const ruled = new Map();
@@ -3213,13 +3253,17 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     };
     const partitions = fielded.map(({ s, i }) => partitionOf(s, i));
     // Stage 2B's budget grows with its question: the classes to read, each
-    // at what the reads so far cost on average, up to half of the work
-    // before Stage 2 (and never below the flat cap).
+    // at what the reads so far cost on average. Never reduce the
+    // initial budget.
     const classReads = partitions.reduce((n, p) => n + (!p.trivial && p.rawClasses.length > 1
       ? p.rawClasses.filter(c => !c.unread).length : 0), 0);
     let classReadsDone = 0;
     let classReadEvents = 0;
-    const stage2bMax = STAGE2_SCALE * Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
+    // The first reading and this class search each get a share of
+    // the same work. Let the class search spend the first reading's
+    // savings as well as keeping its own share.
+    const share = Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
+    const stage2bMax = STAGE2_SCALE * (share + (rowSavings.get(best) || 0));
     const classRead = async (fn) => {
       const from = eventsNow();
       try { return await fn(); } finally {
@@ -3490,6 +3534,88 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     count('closed 2B team settle events', eventsNow() - tfEv);
 
+    // With no usage cut, hundreds of items can survive. An unread
+    // class leaves the whole spread domain open. Ask the same question
+    // over groups instead, keeping the other hidden slots open. Only
+    // intersect after a complete cover, including every ability.
+    if (expandedFormat(formatid) && channel && known?.[channel - 1]) {
+      const open = fielded.filter(({ s, i }) => {
+        const id = `p${s + 1}:${i}`;
+        return finalHidden[id]?.items?.length > 8 && spreadsLeft(prunedBaseKn.get(id)) === spreadsLeft(blank.get(id));
+      });
+      const groupStart = eventsNow();
+      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + 2_500_000 * budgetScale);
+      const withinGroups = () => Date.now() < deadline && eventsNow() < until;
+      if (open.length && withinGroups()) {
+        // Find stateful items the dry alternatives couldn't read. Missing
+        // a hint can cost a cut, never a candidate.
+        const scout = prunedHiddenOf(bestSets);
+        for (const { s, i } of open) scout[`p${s + 1}:${i}`].statefulItems = new Set();
+        await settleClosedFocus({
+          inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
+          focusId: null, hidden: scout, simCache, disguiseCandidates, deadline, ...QUICK_READ,
+        });
+        const agenda = open.map(({ s, i }) => {
+          const pid = `p${s + 1}:${i}`;
+          const { items, statefulItems, abilities } = scout[pid];
+          return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
+        });
+        targets: for (const task of agenda) {
+          const { s, i, pid, abilities, groups } = task;
+          const base = prunedBaseKn.get(pid);
+          const before = spreadsLeft(base);
+          let union = task.union;
+          while (groups.length) {
+            const { item, pool } = groups.shift();
+            if (!withinGroups()) break targets;
+            let inputLog = best.built.inputLog;
+            let hidden;
+            if (pool) {
+              const values = [...new Set([bestSets[s][i].item || '', ...pool])];
+              hidden = { ...finalHidden, [pid]: { items: values, abilities } };
+            } else {
+              const changed = cloneTeamsWithBoxes(bestSets, (cs, ci) => cs === s && ci === i ? { item } : {});
+              const candSets = withItemClause(changed, s, i);
+              const patches = diffPatches(candSets);
+              if (patches.length) inputLog = patchInputLogTeams(refBase.rawInput, formatid, patches);
+              hidden = prunedHiddenOf(candSets, pid, true);
+              if (abilities) hidden[pid] = { abilities };
+            }
+            const read = await settleClosedFocus({
+              inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
+              hidden, simCache, disguiseCandidates, deadline, ...QUICK_READ,
+            });
+            if (!withinGroups()) break targets;
+            // As in the single-class pass, a completed empty prefix
+            // under a fixed item supplies no spreads to the union.
+            if (read.empty && !pool) continue;
+            if (read.empty || !read.focusKn) continue targets;
+            if (spreadsLeft(read.focusKn) >= before) {
+              // A large product of hidden callbacks can leave a hit
+              // unread. Try both halves after the other holders have
+              // had their first pass. The entire cover must still fit.
+              if (pool?.length > 1) {
+                count('closed item groups split');
+                groups.unshift({ pool: pool.filter((_, n) => n % 2 === 0) }, { pool: pool.filter((_, n) => n % 2 === 1) });
+                agenda.push({ ...task, union });
+              }
+              continue targets;
+            }
+            if (!union) union = read.focusKn;
+            else uniteKnowledge(union, read.focusKn);
+          }
+          if (!union) continue;
+          tighten(union);
+          const bound = clampTo(union, base);
+          if (spreadsLeft(bound) >= before) continue;
+          prunedBaseKn.set(pid, bound);
+          for (const c of equipClasses.get(pid) || []) c.knowledge = clampTo(c.knowledge, bound);
+          count('closed grouped item reads narrowed');
+        }
+        count('closed grouped item reads events', eventsNow() - groupStart);
+      }
+    }
+
     refBase.close();
     count('closed stage 2B events', eventsNow() - stage2bStart);
     if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
@@ -3659,6 +3785,7 @@ async function inferOnce({
   joints = 'final',
   hypotheses = true,
   playback = null,
+  proposeOnly = false,
   // One inferred Pokémon's fixed Stat Points. Its nature is still read from
   // the set or inferred, just as it would be without the pin.
   pin = null,
@@ -5971,7 +6098,7 @@ async function inferOnce({
   };
   if (playback) {
     Object.assign(work, playback.work);
-    rounds = work.rounds = 1;
+    rounds = work.rounds = 1 + (playback.work.rounds || 0);
     for (const limit of built.cost.limits) limits.add(limit);
     if (!built.report.complete) stop = playback.capped ? 'trialTeams' : 'searches';
   }
@@ -6598,6 +6725,11 @@ async function inferOnce({
   }
   if (stop !== 'complete' && stop !== 'impossible') limits.add(stop);
 
+  // The rounds were conditioned on assumed equipment. The caller takes
+  // only candidate inputs, then validates and replays them independently.
+  // None of the knowledge, including an empty domain, can travel with them.
+  if (proposeOnly) return { built, work };
+
   // A side with an Illusion user can have sent it in disguised as a teammate,
   // and the line that gives it away can be one only its own Stat Points
   // explain - a Speed no Stat Point of the teammate reaches. The rebuild alone
@@ -7157,7 +7289,7 @@ export async function inferSpreads(options) {
   if (expandedFormat(options.formatid) && !options.deferSharedAttacks) {
     options = { ...options, usage: formatGuesses(options.formatid, options.battleDate)?.spreads || null };
   }
-  const from = meter();
+  const from = meter(), reused = reusedRowEvents;
   // The census counts the outermost inference on this thread, the ones it
   // runs inside included.
   if (!inferring++) clearCensus();
@@ -7175,6 +7307,7 @@ export async function inferSpreads(options) {
   } finally { inferring--; }
   const used = since(from);
   if (res?.work) res.work.events = used.events;
+  if (res && reusedRowEvents > reused) rowSavings.set(res, reusedRowEvents - reused);
   if (res) res.cpu = used.cpu === null ? null : Number(used.cpu.toFixed(2));
   if (res && !inferring) res.census = takeCensus();
   return res;

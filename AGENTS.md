@@ -83,8 +83,11 @@ Random battles and Gen 9 VGC are out of scope.
   unresolved item change carries through switches. For the additional formats, a move shown
   under an unsettled disguise is offered to both candidate sets where legal. It cannot
   be required on both. Illusion in preview allows a complete
-  closed player reading only if every entrance is settled as shown, with the simulator's
-  full move pools for all possible formes and no forced disguise. A complete
+  closed player reading only if every entrance is settled, with the simulator's
+  full move pools for all possible formes and no forced disguise. In EV formats
+  a public replacement can settle the actor back to its entrance. Unresolved
+  stays, duplicate names and swaps on that side leave the stat reading open.
+  A possible disguise still skips the EV equipment refuter. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
   pass Showdown's Item Clause.
   The final reading unions each hit's damage and each speed across the candidates. An unresolved
@@ -173,10 +176,218 @@ the whole support keeps and the key's room fits, they become a keyed pair tie: a
 held under `KEYED` in a ties object, so code that copies ties by name drops it and keeps more.
 Scans only those ties need spend work of their own, and stop the ties, not the search.
 
+In the additional formats, a callback that reproduces a move-slot change
+can show whether the acquired move survives a switch. It stays out of
+the original moves. A wildcard preview can try other legal formes before
+the first entrance. Prefer guesses whose gender still matches the
+preview after validation. Guessed moves can be dropped to pass a team rule.
+Different opening announcements can suggest an order for the leads.
+When a third lead announces first after a trial change, try moving it too.
 The additional formats retry legal teams in several orders, retaining the longest
-reproduced prefix. When an HP figure still differs, the search can pay for an
-investment from different stats. A failed trial with identical packed teams and
-input pins can guide another edit. Only a fresh simulation can supply a witness.
+reproduced prefix. A blocked status can still produce an announcement. If the recording
+lacks that line, try the other outcome of the secondary draw.
+When an HP figure still differs, the search can pay for an
+investment from different stats and try nearby simulator maxima. A changed
+announcement can trigger an earlier redraw, and a final start can leave
+optional hidden items empty. A failed trial with identical packed teams and
+input pins can guide another edit. A retry from the longest match can change
+both participants in consecutive HP lines or repair a refused choice and an
+earlier hit together, including a different ability on the other participant.
+When a Champions spectator sees a different knockout, the search can
+try another ability and adjust the earlier opponent's investment before
+asking for new spreads under the proposed equipment.
+A Speed edit can also require a second change to preserve a previous
+order. At a different order the search can pair a change of
+item, guided by Showdown's Speed reads, with another Pokémon's investment
+or an earlier order. When resuming a trial after team selection, a refused choice
+points back to the original preview slot. If the simulator did not offer the observed move,
+the search also tries another item and a shorter legal move list with
+the optional guesses removed. A guessed move that acts too early can
+give way to a lower-priority alternative from the species' move pool.
+For a field announcement in either log the search can revisit
+the item Showdown checked earlier and refit the holder's hit under that item.
+In EV formats it tries items checked on the fewest holders first and
+can repair the last turns before trying another starting team. An HP
+line naming an earlier teammate can trigger the same repair, trying both
+participants' investments and preserving later rolls after a changed hit.
+When one HP line names the next recipient, the search can refit an
+earlier hit on the first holder, including across opposing sides.
+For a larger difference in HP, a private trial of the hit can suggest a
+maximum and another investment together, including a different HP IV.
+A private trial after a shared HP change may try a different defence
+at the same maximum, starting from the simulator's HP. A one-stat IV
+change keeps the other IVs the validator supplied for the team.
+On a hit after a switch, try changing the recipient's investment before
+its item. If the proposed spread disturbs a hit by a different attacker,
+the repair can change both spreads and replay both hits.
+For repeated recoveries, try the same spread with the earlier damage
+rolls that led to that HP. When two recipients share an attacker,
+try its investment with earlier rolls for both. Recalculate entry
+hazards and delayed heals in Showdown under the trial state. A
+change to a recovery can also need a new spread on the other side.
+These guesses only propose teams and dice for a fresh replay.
+A trial can also reuse the size of an
+unlabelled HP change with the rolls that reached its starting HP.
+When the same recipient takes another hit or recovers in that turn,
+private trials can also use earlier rolls on spread targets. Those
+rows cannot narrow ranges. A public item consumption can supply an
+HP reading through Showdown's Eat callback if the holder, effect and
+single change agree and no unresolved input affects the answer.
+A direct hit without a damage roll or an unknown stat read can
+constrain the recipient's maximum. Use the simulator's returned amounts
+under all relevant equipment and check both HP displays. An extra PP
+charge during preparation can read the attacker's slot. Any other
+unresolved slot read still drops the proof.
+For an exact hit on a supplied team, try the opposing attacker's
+investment with one compatible roll for each earlier hit on the
+same stat. A repeated action in consecutive turns can suggest the same
+repair under a guessed maximum when both parties are hidden.
+A changed stat announcement can suggest lowering a second
+investment. Even a trial hit that knocks out the recipient can
+suggest an edit for a nonlethal hit.
+When the first of two hits already matches,
+try adjusting a stat Showdown read on the second target first.
+When the earlier hit no longer matches, the search can try another roll
+or change the earlier attacker's investment and item together. These
+trials never narrow the evidence. A repair that reaches later turns can
+use up to one more start's worth of trials.
+On simultaneous switches it also tries changes to the Pokémon occupying
+those positions when Showdown asked for the choices, including an HP
+change to preserve a previous hit. A change to both outgoing investments
+can require adjusting a third actor to keep an earlier order.
+When a later replacement identifies a disguised
+actor, the trial edits follow that identity back to the earlier lines.
+At a hit it can try an item with a different investment in a stat
+Showdown read. It can fit a new Speed investment to the earlier hits
+and try investments giving both actors the same action Speed. If an
+earlier tie disappears, later turns can reuse the old rolls at new indices.
+An extra announcement before an HP line can trigger a fresh seed for
+the next investment search. A missing announcement between actions can
+also lead to another face of an earlier draw in the simulator's trace.
+When an HP display is close the search can also revisit rolls on earlier
+hits to the same recipient, including before a switch.
+Only a fresh simulation can supply a witness.
+In Champions a stalled HP search can vary the natures and investments of
+one or two participants against their earlier hits under trial equipment.
+Earlier move targets can suggest partners to try together. A wider trial
+uses the simulator's hit links and Speed orders to adjust the investments
+of a group, choosing one spread at a time under the guessed natures.
+With few possible maxima it tries a maximum and a defence together
+before choosing spreads. A repeated hit can suggest a different nature
+and an earlier roll. A close HP display or a different actor can trigger
+a short early attempt at fitting the group. For changes involving two
+HP displays, a fit that reaches a later turn can retry that disagreement
+before leaving the group. When a trial tie leaves a
+third actor ahead, it also tries moving that actor.
+When changing an item consulted during an earlier hit, the trial can
+read past differing HP figures and refit the group's spreads under
+that item, following earlier hits to other participants. These
+provisional readings only suggest teams to replay.
+It can also ask the VGC inference rounds for
+investments under guessed equipment and, in spectator views, guessed natures.
+Only the proposed spreads and dice go to the validator and replay. No
+conditional ranges are kept. If a proposal advances past an earlier hit
+but stalls later, first retry from before the proposal, fitting spreads
+under the original equipment. The later disagreement still gets the
+wider search over defences and items if needed.
+Reg M-D spectators with both teams hidden and no possible disguise also
+try legal whole teams before the closed search. A complete replay seeds the
+same equipment and spread reading. Otherwise the original priority pools
+remain available. This does not change the player's usage cut.
+
+`npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
+eight ladders and Reg M-D including Bo3, each to an empty public search page.
+Use an exclusive UTC date or a timestamp ending in Z. Repeat to resume or
+advance the cutoff to catch up. The optional comma-separated input roots
+hold earlier panels, daily bundles or saved replay JSON. New numbered gzip
+batches under a format directory can join the walk between search blocks.
+On restart, unchanged batches already imported in full can be skipped.
+Rows beyond the cutoff and missing logs keep their source open for a later run.
+If the public batch endpoint omits an id, the reader checks its public
+JSON once before recording the gap. Each history block
+publishes its cursor and independently readable gzip members together.
+The search overlaps the oldest second and records a full page in one
+second as a possible gap. Private links stay out. List formerly public
+ids that must be withheld in `<history>/<format>/withheld.txt`, one
+per line. Refresh the selection after a change. The readers report
+the id as unavailable and leave the saved block intact. `--kind public` hides
+published sheets too. The history root works as `--dir` for the grade.
+`node scripts/lib/check-replays.mjs --coverage --dir <history> --regressions <root>
+--runs @<file>` reconciles the published blocks with audit directories
+listed oldest first. It counts every public id, including duplicate content,
+and shows grades by view, month and commit. Each returned result counts
+as finished. Graded counts completed evidence readings, including partial
+replays. Every result except PASS counts as failed, including crashes and
+rejected starts. Coverage counts validator conflicts with a public line by
+commit and species or move. `--failures` includes the line and reason.
+The timeout count includes single commands and packed
+cases that reached their deadlines. Timings and reconstruction event totals give their own
+sample counts. Use `--commit <sha>` to credit
+one revision. With `--units` it emits only unsubmitted commands, resuming
+canceled runs and leaving active ones alone. Without `--fold` this mode
+covers every fold. Use `--kind mimic` separately for planted truth.
+Add `--pack 32 --stage <dir>` to `--coverage --units` to group cases of a
+history block for the shared queue. Keep the staged manifests with the
+runs. Each case still gets a fresh process and its own timeout. A
+preempted unit can resume its finished cases on the same commit, and
+coverage reads the compressed results one history block at a time.
+
+`node scripts/lib/replay-screen.mjs --dir <history> --regressions <root>
+--units` emits compressed public audit jobs over every downloaded game.
+Use `--runs @<file>` as above, `--retry` for crashed units, and omit
+`--units` to report. `--failures` shows individual development cases.
+The screen tries one legal starting pair (`--trials <n>` to try more)
+and checks complete witnesses from fresh commands. It grades playback
+only. Hidden-set quality and the full search use `check-replays.mjs`.
+
+`npm run crawl -- --sample 5000 --until 2026-12-20 --days 35 --windows 4 --out <dir>`
+samples each extra format from four search windows per UTC day before the end
+date. `scripts/lib/replay-corpus.mjs` caches search pages, fixes the order by date
+and replay ID and saves small gzip batches, including withdrawn games as unavailable.
+Repeat with the same dates to resume. A busy ladder's search windows are a sample.
+For sparse ladders, `--fill-gaps <ids>` also walks the search cursor, appending
+the new IDs once and recording timestamp boundaries without a secondary cursor.
+`npm run crawl -- --regressions --out <dir> [--from <saved-dir>]` restores and
+verifies the separate original 172 against `scripts/fixtures/replay-regressions.json`.
+Its completion flags record the first grade, never permission to pass a partial.
+Public panels keep each preview matchup (player pair without preview) in one
+fold, half for development and four held-out eighths. Repeated games of the
+regression matchups stay in development. Sampling balances date and rating.
+`node scripts/lib/check-replays.mjs --units --dir <panel> --regressions <root>
+--format <id> --fold dev` writes audit.sh commands. Use `--kind regression`
+for the original cases, `--kind mimic` for a simulator battle following the
+public choices where legal (published teams in VGC, planted teams seeded by
+the preview and actions elsewhere). `--kind recorded` grades local input logs
+in all three views, reporting any change since recording or incompatible
+team separately. `--kind planted` and `--kind fuzz` use
+independent seeded legal teams from `scripts/lib/replay-plants.mjs`, the latter
+with a wider draw of species, equipment, moves and investments. `--first <n>
+--count <n>` selects seeds per fold. One seed in five plays up to 60 turns,
+the rest up to 12. The grade distinguishes a capped log from a natural finish. The default is the public spectator, both teams hidden.
+`--report <background-run-dir> [--failures]` grades every submitted case, with
+player views separate, against fresh commands and the format validator in
+`scripts/lib/replay-grade.mjs`. Unavailable, custom-rule and no-turn inputs are
+counted separately. On a failed start the reader reports a rejected public
+preview, Mega Evolution or directly chosen banned move separately from
+a missing legal guess. Both fail
+the grade, as do an unfinished run, removal, broken proof or partial.
+Add `--compare <prior-run-dir>` to check the same cases and report individual
+gains and losses. Pending views remain in the submission total. The
+finished counts and their Wilson interval leave out pending and excluded
+views. Only independently known teams contribute to true-set retention,
+with the VGC usage cut shown separately. Successful views have their
+own narrowing and bits per seen Pokémon, with standard errors grouped
+by battle. The report separates Pokémon with a narrower stored stat
+from those with fewer EV vectors. The two counts can overlap. A replay
+whose fresh commands diverge records the first
+disagreement with the observed channel, even after the last turn opening.
+The VGC reference records oversized internal priority pools and separately
+tests reducing them to a legal team retaining observed and queued moves.
+`--audit <n>` tries up to n legal changes per hidden field and view.
+It uses the original commands on known teams. For a public replay it
+uses the verified completion and reports those tests separately under
+`witnessAlternatives`. A fresh match can disprove an exclusion. A miss
+remains unresolved.
 
 In closed-sheet player views, after a rebuild (an incomplete one up to the lines it shares with
 the replay), each unshown item and ability that bears on the replay is played in the rebuild in
@@ -198,11 +409,23 @@ swapped log replays), and never rebuilt: one that shows otherwise keeps what its
 settle after Stage 2A refutes something, and a class read again, read the same way. A class of one item keeps it off its teammates' hidden lists (Item
 Clause), so its Speed orders do not union their speeds over it. A class read before a teammate's
 item was ruled out is read again on the narrower lists. Each class keeps its own knowledge and
-orders, clamped to the knowledge before the split. Both stages' budgets grow with the question,
-up to the events of the inference whose rebuild they read, whatever the climb spent finding it:
-Stage 2A a base replay per value to try, each slot its share; Stage 2B the classes to read at their
-average cost so far.
+orders, clamped to the knowledge before the split. Both stages' budgets grow with the cost
+of reading the rebuild, independent of the search for it. A reused hidden equipment row
+contributes the cost of its original simulator query to this estimate. Stage 2A budgets a
+base replay per value, each slot its share. Stage 2B budgets the classes at their average
+cost so far and can spend the first reading's estimated savings too. The grade counts
+only the simulator events actually dispatched.
 
+In additional Champions player views a long item list can leave every
+spread open. A final pass can group the surviving items and read each
+group with all remaining abilities and the other hidden slots open.
+An item the simulator found stateful can get its own replay from the
+start. A group that leaves every spread open can be split again after
+the other holders have had a turn. Only a complete cover can narrow
+the original reading. A group left unread or a budget stop leaves it alone.
+
+The evidence probe for a heal calls the same simulator method as the original.
+A direct Pokémon heal must stay direct even when battle-level healing is blocked.
 Evidence also reads, through the simulator: switch-in stat comparisons, end-of-turn heals that do
 nothing at full HP, a pinch berry's confusion (which settles the nature, unless hidden equipment on
 the field could stop it), HP thresholds of the user's own moves and of multi-hit gates, and recoil
@@ -217,7 +440,8 @@ when the simulator could remove that entry.
 At a divergent switch, the order reader requires the first switch shown for a candidate slot in
 that sequence to match. It checks the replay's prior lines for both outgoing identities and sets
 aside the pair if either could be a disguise. The HP reader sets aside a divergent switch-in if
-either log could be showing a disguise.
+either log could be showing a disguise. For a matched HP display in disguise it remembers
+which Pokémon printed the line, even when the entrant fainted before the display was read.
 
 The final closed-sheet evidence pass can read a hit across the allowed natures when it reads
 one stat per unresolved Pokémon. A source HP read confined to base power or attack
@@ -238,7 +462,43 @@ When hidden equipment can change move preparation, this pass replays the move fr
 under each relevant assignment and unions the damage and HP rows. It reads the first target of
 a single-target damage batch and widens the change if it cannot evaluate every assignment.
 
-Spectator rebuilds reuse identical plays from a turn's snapshot. `npm run score -- --tier full
+HP transitions that share a simulator result use the same immutable table.
+The decoder builds HP masks and pair lists separately on first use.
+The per-scaffold transition cache is bounded. An uncached group is
+expanded again from the same simulator results. A damage class can
+share a row at equal current HP across maxima when it ran no Damage
+event. Hidden assignments are installed only on a fresh event query.
+Within one input log, nature passes can reuse a hit's damage rows for
+identical stat and HP patches and the same ordered equipment assignments.
+For a prepared move the key includes the assignment already installed
+when Showdown prepared that branch. These answers share a bounded cache.
+For the evidence display a Speed order needs before and after counts
+only when it drops a value. A measurement can be reused within one pass
+when the keys, domains, budget flag and numeric ties match exactly.
+`ENCOREABLE_VERIFY_ROWS` compares the measurements, shared class rows and event answers.
+For fleet verification pass `--verify trace,rows,targets` through the
+score script. The worker takes the verification settings of each job.
+Spectator rebuilds with both teams guessed and short trials of additional
+formats reuse identical plays from a turn's snapshot. In those searches
+a short trial can also reuse an identical failed
+play from turn zero and take a snapshot of its own team at the previous
+trial's divergent turn. A restart that clears the dice on a turn
+can take another snapshot there. Resume only with the same
+earlier dice and choices, including the choice layout for a nonzero
+variant. A success is always replayed from the start. Trials with no
+disguise user can share a plan for identical public lines and the same
+preview permutations. When visible targets and hidden choices share a
+turn, try the carried choice again after the simulator reveals how many
+choices are hidden. `ENCOREABLE_VERIFY_PROBES=1` replays each reuse.
+In short doubles trials for additional formats, skip rerolling a target
+sampled solely to resolve priority when Showdown finds no callback
+for any of its alternatives. `ENCOREABLE_VERIFY_TARGETS=1` tries every
+other face and compares the resulting play, including the other dice.
+When the simulator calculates a hit after naming a different recipient
+on a bare move line, a trial can reuse the failing score across damage
+rolls if no target reads remain to check. The same switch replays those
+probes and compares the scores and move lines.
+`npm run score -- --tier full
 --views both@spectator --verify probes` replays each reuse and compares the simulator answer.
 
 If the default open-sheet search's final rebuild stops on a turn that read the hidden party,
@@ -264,19 +524,62 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   ranges and linked sliders require a common nature under the format's total EV
   limit. A vector counts once across all natures. Ranges can include combinations
   without a whole-battle witness. An EV-only pin starts with compatible IVs and
-  natures. A whole-set pin fixes those and the exact move variants.
+  natures. A whole-set pin fixes those and the exact move variants. Missing
+  investments count as zero in the pin and in the packed witness.
   The EV reader uses the shared simulator damage rows for direct nonlethal hits that
-  read at most one unresolved stored stat per participant. Pair the rolls for every
-  combination with all HP losses the two displays allow. A changed form,
-  unresolved active equipment, another stat, an unknown HP
-  dependency or an incomplete calculation leaves the hit out.
+  read at most one unresolved stored stat per participant. Pair the rolls with
+  all HP losses the two displays allow. Once a pair can add no new support
+  to either stat or any maximum, the reader can skip it. The saved rows go
+  to later hits without spending what their full products would have had.
+  When the sole unknown input is the recipient's stored stat, carry
+  that stat with each possible current HP at each maximum, including
+  through visible recovery. A gap loses the exact HP. For counts, slider
+  edits and pins, keep the strongest of those stat links to HP on each
+  Pokémon. Other links still contribute their individual stat bounds.
+  Showdown's randomizer distinguishes damage from other dice of the same size.
+  Rows with the same input to modifyDamage can reuse its answer when only
+  calculateStat read the changed stats. `ENCOREABLE_VERIFY_ROWS` compares
+  each reused table with a fresh one and checks the projection against
+  every stat pair. When hidden equipment can change move preparation
+  or damage delivery, a known attacker can still constrain a hidden
+  defender. An exact hit on a supplied team can also constrain the
+  hidden attacker. If a changed critical-hit chance is the only
+  difference in a draw, replay the public outcome. Before a holder's
+  first attack, try its attack condition both absent and freshly
+  initialised by its item. The replay itself can also apply a condition
+  during the hit. A possible accumulated counter leaves the hit out.
+  Replay preparation under each relevant assignment, try
+  every input to the stored stat, and ask Showdown's Damage event
+  at every possible starting HP. Keep the union including the raw
+  damage. A partial table proves nothing. Otherwise the guarded
+  calculation still has to agree under every relevant alternative.
+  A changed form, another stat, an unknown HP dependency or an incomplete
+  calculation also leaves the hit out.
   The CLI and Replay evidence also report bounds on the initial stats these
   observations narrow, including when every EV investment still fits.
-  For a visible end-of-turn item or ability that changes its holder's HP,
-  replay its callback at every HP the previous display permits. Consecutive
-  such displays carry forward the surviving HP values at each maximum.
+  For visible HP changes from items, abilities, status, weather,
+  conditions on entry or between turns and a held item after a move,
+  replay the callback at every HP the previous display and the surviving
+  maxima permit. Skip post-move effects that read a
+  previous damage total or hidden hit targets. For recoil after one
+  direct hit, try every damage total compatible with the earlier
+  displays in Showdown's recoil callback. Keep both maxima open when
+  an alternative changes the answer or the table cannot finish.
+  The search can also fit the earlier target's HP and defence under
+  the trial equipment to match the user's loss. Consecutive displays carry
+  forward the surviving HP values at each maximum. A condition, status
+  or weather effect must match the public cause and HP line. Skip callbacks that
+  depend on hidden counters, duration, source or order. If a callback
+  asks one yes-or-no question of the generator, check both answers
+  under the hidden alternatives and require the same HP. For a delayed heal
+  naming a teammate, ask what the slot condition stored at each possible
+  maximum, then replay its end for the recipient's possible HP values.
+  Only fresh numeric writes can link the two. The generation's callbacks
+  decide whose HP matters. `ENCOREABLE_VERIFY_ROWS` also checks each
+  grouped answer against a separate dry run.
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
-  protocol. A Z-Move's displayed name can match multiple base moves. Check Showdown's
+  protocol. An executed move may name a fainted ally without its position.
+  Try legal targets on that side first. A Z-Move's displayed name can match multiple base moves. Check Showdown's
   `canZMove` options and keep unobserved bases as guesses. A queued move may
   announce itself before its user acts or execute during a switch. Use the Dex's
   callback and that announcement to order guesses. Turn boundaries cannot be
@@ -295,7 +598,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   can have several typed variants. Ask the Dex and validator for the names and IVs.
 - **Never send `/choose default`:** it records a move without its target, and the input log
   cannot be replayed. A hidden disable can force Struggle, recorded as `move struggle`, which no
-  request offered.
+  request offered. On a doubles trial resumed from a snapshot, attach
+  the target recorder to the copied input log too. Search hints replay
+  the commands of failed trials.
 - **Comparing protocol:** go through `battleLines()` in `protocol.mjs`, which normalises room
   noise, including player updates, and the newer wording of the ladder. Public replays come from
   upstream's latest simulator, not our pin.
