@@ -914,8 +914,34 @@ function flatSupport(endpoint, fit, lo, hi, work, pairTies = endpoint.pairTies) 
     }
     return support;
   }
+  if (!hasPairTies) {
+    if (!visitFlat(endpoint, fit, lo, hi, work, (atk, spa, speedLo, speedHi) => {
+      support[atk < 32 ? 0 : 1] |= 1 << (atk & 31);
+      support[spa < 32 ? 2 : 3] |= 1 << (spa & 31);
+      support[4] |= speedLo;
+      support[5] |= speedHi;
+    })) return null;
+    return support;
+  }
+  const p0 = !!pairTies[0];
+  const p1 = !!pairTies[1];
+  const p2 = !!pairTies[2];
   if (!visitFlat(endpoint, fit, lo, hi, work, (atk, spa, speedLo, speedHi) => {
-    addFlatSupport(support, pairTies, atk, spa, speedLo, speedHi);
+    support[atk < 32 ? 0 : 1] |= 1 << (atk & 31);
+    support[spa < 32 ? 2 : 3] |= 1 << (spa & 31);
+    support[4] |= speedLo;
+    support[5] |= speedHi;
+    if (p0) support[6 + atk * 2 + (spa >>> 5)] |= 1 << (spa & 31);
+    if (p1) {
+      const o1 = 6 + (SPAN + atk) * 2;
+      support[o1] |= speedLo;
+      support[o1 + 1] |= speedHi;
+    }
+    if (p2) {
+      const o2 = 6 + (2 * SPAN + spa) * 2;
+      support[o2] |= speedLo;
+      support[o2 + 1] |= speedHi;
+    }
   })) return null;
   return support;
 }
@@ -1067,19 +1093,30 @@ function projectEndpoint(endpoint, work, keyed = false) {
   // Support only grows, so a fit it once covered stays covered.
   const covered = new Set();
   let pairs = keyed && endpoint.pairTies.some(Boolean);
+  const p0 = !!endpoint.pairTies[0];
+  const p1 = !!endpoint.pairTies[1];
+  const p2 = !!endpoint.pairTies[2];
   const extra = pairs && { flatPairs: 0, maxFlatPairs: work.maxFlatPairs ?? MAX_FLAT_PAIRS };
   endpoint.keyedPairs = pairs;
-  for (const group of endpoint.groups) {
+  for (let gi = 0; gi < endpoint.groups.length; gi++) {
+    const group = endpoint.groups[gi];
     if (!group.matches.size && !group.flatSupport) continue;
     const own = new Uint32Array(pairs ? projectionSize : 6);
     if (group.flatSupport) {
-      own.set(group.flatSupport.subarray(0, own.length));
+      const fs = group.flatSupport;
+      own.set(fs.subarray(0, own.length));
       // A support with no pair masks leaves this group's pairs open.
-      if (pairs && group.flatSupport.length < projectionSize) group.openPairs = true;
-      for (let i = 0; i < group.flatSupport.length; i++) support[i] |= group.flatSupport[i];
+      if (pairs && fs.length < projectionSize) group.openPairs = true;
+      for (let i = 0; i < fs.length; i++) support[i] |= fs[i];
     }
-    for (const [fit, [lo, hi]] of group.matches) {
-      if (pairs && supportCovers(endpoint, fit, own)) continue;
+    for (const [fit, words] of group.matches) {
+      if (pairs) {
+        if (supportCovers(endpoint, fit, own)) continue;
+      } else if (ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)))) {
+        continue;
+      }
+      const lo = words[0];
+      const hi = words[1];
       let bySpeeds = allSpeeds.get(fit);
       if (!bySpeeds) allSpeeds.set(fit, bySpeeds = new Map());
       const speedKey = (lo >>> 0) * 2 + (hi & 1);
@@ -1098,13 +1135,34 @@ function projectEndpoint(endpoint, work, keyed = false) {
         bySpeeds.set(speedKey, flat);
         if (!known) for (let i = 0; i < flat.length; i++) support[i] |= flat[i];
       }
-      for (let i = 0; i < 6; i++) own[i] |= flat[i];
+      own[0] |= flat[0];
+      own[1] |= flat[1];
+      own[2] |= flat[2];
+      own[3] |= flat[3];
+      own[4] |= flat[4];
+      own[5] |= flat[5];
       // A fit's pair rows are empty outside its own first values.
       if (pairs) {
-        for (let i = 0; i < flatPairs.length; i++) {
-          if (!endpoint.pairTies[i]) continue;
-          for (const v of flatPairs[i][0] === 0 ? fit.atks : fit.spas) {
-            const at = pairOffset(i, v);
+        if (p0 || p1) {
+          const atks = fit.atks;
+          for (let j = 0; j < atks.length; j++) {
+            const v = atks[j];
+            if (p0) {
+              const at = 6 + v * 2;
+              own[at] |= flat[at];
+              own[at + 1] |= flat[at + 1];
+            }
+            if (p1) {
+              const at = 6 + (SPAN + v) * 2;
+              own[at] |= flat[at];
+              own[at + 1] |= flat[at + 1];
+            }
+          }
+        }
+        if (p2) {
+          const spas = fit.spas;
+          for (let j = 0; j < spas.length; j++) {
+            const at = 6 + (2 * SPAN + spas[j]) * 2;
             own[at] |= flat[at];
             own[at + 1] |= flat[at + 1];
           }
@@ -1321,10 +1379,12 @@ function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
   for (const [s, side] of sides.entries()) {
     const partner = sides[1 - s];
     const offered = offers[1 - s];
+    const speedReach = speeds && s === 1 ? new Map() : null;
     for (const group of side.endpoint.groups) {
       if ((work.steps -= partner.profiles.length) < 0) return null;
+      const offeredForGroup = offered.get(group.rows);
       for (const rows of partner.profiles) {
-        const theirs = offered.get(group.rows).get(rows);
+        const theirs = offeredForGroup.get(rows);
         if (!theirs) continue;
         const fit = fitOf(side, group.type, rows);
         if (fit === undefined) return null;
@@ -1340,15 +1400,20 @@ function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
           }
           if (fit.hi && ((speeds[64] & t0) | (speeds[65] & t1))) hi = 1;
         } else if (speeds) {
-          let reachLo = 0, reachHi = 0;
-          for (let w = theirs[0]; w; w &= w - 1) {
-            const v = 31 - Math.clz32(w & -w);
-            reachLo |= speeds[2 * v];
-            reachHi |= speeds[2 * v + 1];
+          let reach = speedReach.get(theirs);
+          if (!reach) {
+            let reachLo = 0, reachHi = 0;
+            for (let w = theirs[0]; w; w &= w - 1) {
+              const v = 31 - Math.clz32(w & -w);
+              reachLo |= speeds[2 * v];
+              reachHi |= speeds[2 * v + 1];
+            }
+            if (theirs[1]) { reachLo |= speeds[64]; reachHi |= speeds[65]; }
+            reach = [reachLo, reachHi];
+            speedReach.set(theirs, reach);
           }
-          if (theirs[1]) { reachLo |= speeds[64]; reachHi |= speeds[65]; }
-          lo &= reachLo;
-          hi &= reachHi;
+          lo &= reach[0];
+          hi &= reach[1];
         }
         if (lo | hi) addMatch(group.matches, fit, lo, hi);
       }
@@ -1665,9 +1730,45 @@ function matchStarArm(a, ca, arm, rows, work) {
   let any = false;
   const support = new Uint32Array(6);
   work.phase = 'arm masks';
+  const armAtk = arm.atkStride;
+  const armSpa = arm.spaStride;
   for (const [fit, [lo, hi]] of fits) {
+    if (simpleFlats(freeFlats, fit) && fit.room >= 3 * (SPAN - 1) && !(armAtk && armSpa)) {
+      const sl = fit.minSpeed >= 32 ? 0 : (lo & (-1 << fit.minSpeed)) >>> 0;
+      const sh = fit.minSpeed >= SPAN ? 0 : hi;
+      if (!(sl | sh) || !fit.atks.length || !fit.spas.length) continue;
+      if (armAtk) {
+        const atks = fit.atks;
+        if (!spendStar(work, 'flat', atks.length)) return null;
+        for (let ai = 0; ai < atks.length; ai++) {
+          const i = atks[ai] * armAtk;
+          words[i] |= sl;
+          words[i + 1] |= sh;
+        }
+      } else if (armSpa) {
+        const spas = fit.spas;
+        if (!spendStar(work, 'flat', spas.length)) return null;
+        for (let si = 0; si < spas.length; si++) {
+          const i = spas[si] * armSpa;
+          words[i] |= sl;
+          words[i + 1] |= sh;
+        }
+      } else {
+        if (!spendStar(work, 'flat', 1)) return null;
+        words[0] |= sl;
+        words[1] |= sh;
+      }
+      support[0] |= fit.atkLo;
+      support[1] |= fit.atkHi;
+      support[2] |= fit.spaLo;
+      support[3] |= fit.spaHi;
+      support[4] |= sl;
+      support[5] |= sh;
+      any = true;
+      continue;
+    }
     if (!visitFlat(freeFlats, fit, lo, hi, work, (atk, spa, sl, sh) => {
-      const i = atk * arm.atkStride + spa * arm.spaStride;
+      const i = atk * armAtk + spa * armSpa;
       words[i] |= sl;
       words[i + 1] |= sh;
       addFlatSupport(support, null, atk, spa, sl, sh);
@@ -1701,8 +1802,38 @@ function projectStarArm(arm, work) {
       let focal = byFit.get(fit);
       if (!focal) {
         focal = { lo: 0, hi: 0 };
-        if (!visitFlat(freeFlats, fit, fit.speedLo, fit.speedHi, work, (atk, spa, sl, sh) => {
-          const i = atk * arm.atkStride + spa * arm.spaStride;
+        const armAtk = arm.atkStride;
+        const armSpa = arm.spaStride;
+        if (simpleFlats(freeFlats, fit) && fit.room >= 3 * (SPAN - 1) && !(armAtk && armSpa)) {
+          const sl = fit.minSpeed >= 32 ? 0 : (fit.speedLo & (-1 << fit.minSpeed)) >>> 0;
+          const sh = fit.minSpeed >= SPAN ? 0 : fit.speedHi;
+          if ((sl | sh) && fit.atks.length && fit.spas.length) {
+            if (armAtk) {
+              const atks = fit.atks;
+              if (!spendStar(work, 'flat', atks.length)) return false;
+              for (let ai = 0; ai < atks.length; ai++) {
+                const i = atks[ai] * armAtk;
+                focal.lo |= sl & live[i];
+                focal.hi |= sh & live[i + 1];
+                if (!arm.speeds ? (focal.lo | focal.hi) : (focal.lo === fit.speedLo && focal.hi === fit.speedHi)) break;
+              }
+            } else if (armSpa) {
+              const spas = fit.spas;
+              if (!spendStar(work, 'flat', spas.length)) return false;
+              for (let si = 0; si < spas.length; si++) {
+                const i = spas[si] * armSpa;
+                focal.lo |= sl & live[i];
+                focal.hi |= sh & live[i + 1];
+                if (!arm.speeds ? (focal.lo | focal.hi) : (focal.lo === fit.speedLo && focal.hi === fit.speedHi)) break;
+              }
+            } else {
+              if (!spendStar(work, 'flat', 1)) return false;
+              focal.lo |= sl & live[0];
+              focal.hi |= sh & live[1];
+            }
+          }
+        } else if (!visitFlat(freeFlats, fit, fit.speedLo, fit.speedHi, work, (atk, spa, sl, sh) => {
+          const i = atk * armAtk + spa * armSpa;
           focal.lo |= sl & live[i];
           focal.hi |= sh & live[i + 1];
           return !arm.speeds ? !!(focal.lo | focal.hi) : focal.lo === fit.speedLo && focal.hi === fit.speedHi;
@@ -1998,11 +2129,21 @@ function scanStarFocal(a, spokes, arms, support, work) {
       }
     } else {
       const fit = fitFor(ca.local, allowed);
-      if (!intersectStarFlats(a, fit, arms, matches, work, (atk, spa, lo, hi, offsets) => {
-        addFlatSupport(ca.support ||= new Uint32Array(6), null, atk, spa, lo, hi);
-        addFlatSupport(support, a.pairTies, atk, spa, lo, hi);
-        keepArmMasks(matches, offsets, lo, hi);
-      })) return result;
+      if (!fit) { result.empty.push(ca); continue; }
+      const mKey = matches.map(m => m.id).join('|');
+      let byMatch = slicedSupport.get(fit);
+      if (!byMatch) slicedSupport.set(fit, byMatch = new Map());
+      if (byMatch.has(mKey)) {
+        const cached = byMatch.get(mKey);
+        if (cached) ca.support = cached.slice();
+      } else {
+        if (!intersectStarFlats(a, fit, arms, matches, work, (atk, spa, lo, hi, offsets) => {
+          addFlatSupport(ca.support ||= new Uint32Array(6), null, atk, spa, lo, hi);
+          addFlatSupport(support, a.pairTies, atk, spa, lo, hi);
+          keepArmMasks(matches, offsets, lo, hi);
+        })) return result;
+        byMatch.set(mKey, ca.support ? ca.support.slice() : null);
+      }
     }
     if (ca.support) result.solved.push(ca);
     else result.empty.push(ca);

@@ -2377,12 +2377,13 @@ function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
 
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, simCache, disguiseCandidates, deadline,
-  eventDeadline = Infinity, maxPasses = 2, naturePasses = true,
+  eventDeadline = Infinity, maxPasses = 2, naturePasses = true, rawLog = null,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
   let cutShort = false;
   const activeHidden = hidden && Object.keys(hidden).length ? hidden : null;
   const cache = new Map();
+  if (rawLog) cache.set('raw', rawLog);
   let orders = [];
   let anyMoved = false;
   let prevMovedNatures = null;
@@ -3125,6 +3126,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const reSettled = await settleClosedFocus({
         inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
         focusId: null, hidden: prunedBaseHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+        rawLog: best.built.rawLog,
         ...QUICK_READ,
       });
       for (const p of best.pokemon) {
@@ -3257,6 +3259,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const res = await settleClosedFocus({
             inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
             focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+            rawLog: patches.length ? null : best.built.rawLog,
             ...QUICK_READ,
           });
           if (!res.empty && res.focusKn) {
@@ -3315,6 +3318,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const pre = await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+          rawLog: patches.length ? null : best.built.rawLog,
           ...QUICK_READ,
         }));
         const preOutcome = pre.empty ? 'emptied' : pre.focusKn && spreadsLeft(pre.focusKn) < entry.beforeSp ? 'narrower' : 'as wide';
@@ -3471,7 +3475,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const teamFinal = await settleClosedFocus({
         inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
         focusId: null, hidden: finalHidden, simCache, disguiseCandidates, deadline,
-        eventDeadline: stage2EventDeadline, maxPasses: 1,
+        eventDeadline: stage2EventDeadline, maxPasses: 1, rawLog: best.built.rawLog,
       });
       for (const [pid, tkn] of teamFinal.knowledge) {
         const bkn = prunedBaseKn.get(pid);
@@ -4462,10 +4466,13 @@ async function inferOnce({
   const readsAhead = oneSide || readAhead || partyLookahead;
   const lookahead = async (diff) => {
     const log = built?.ahead?.inputLog || built?.inputLog;
+    const raw = built?.ahead?.inputLog ? built.ahead.rawLog : built?.rawLog;
     if (!readsAhead || !/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
     const ahead = cloneKnowledge(knowledge);
+    const lCache = new Map();
+    if (raw) lCache.set('raw', raw);
     // One pass: the guess it steers is proved on the verified turns anyway.
-    const read = await settle(log, ahead, new Map(), false, false, [], Infinity, 'lookahead', true, true);
+    const read = await settle(log, ahead, lCache, false, false, [], Infinity, 'lookahead', true, true);
     const unknown = [...ahead].filter(([, kn]) => !kn.known);
     if (!read.hpOnly) { count('lookaheads that read no further'); return null; }
     count('lookahead turns read past the stop', (read.reach ?? splitTurns(lines).length) - (diff.turn ?? 0));
@@ -6036,6 +6043,7 @@ async function inferOnce({
     if (overBudget()) { stop = Date.now() >= deadline ? 'deadline' : 'eventCap'; break; }
 
     const cache = new Map();
+    if (built.rawLog) cache.set('raw', built.rawLog);
     const evidenceStart = Date.now();
     const passesBefore = work.passes;
     evidenceTurn = Math.max(evidenceTurn, diff?.turn ?? 0);
@@ -6134,6 +6142,10 @@ async function inferOnce({
     // one another. Read the same scaffold after pinning a guess, with its own
     // cache: neither these cuts nor its party choice are evidence.
     const aheadCache = partyLookahead && hint ? new Map() : null;
+    if (aheadCache) {
+      const aRaw = built.ahead?.inputLog ? built.ahead.rawLog : built.rawLog;
+      if (aRaw) aheadCache.set('raw', aRaw);
+    }
     const settlePicker = (cond, beforeTurn, who, onePass = false) => (
       aheadCache && steered && beforeTurn === Infinity
         ? settle(built.ahead?.inputLog || built.inputLog, cond, aheadCache, false, false, keep, Infinity, who, true, true)
@@ -6654,6 +6666,7 @@ async function inferOnce({
   watched = final;
   wantJoints = joints === true || joints === 'final';
   const finalCache = new Map();
+  if (built.rawLog) finalCache.set('raw', built.rawLog);
   const skipFinal = !built.report.complete && (finalIfRebuilt || Boolean(focusId && overBudget()));
   const result = skipFinal
     ? { events: [], orders: [], checks: [], cutoff: null, seen: new Set(), passes: 0, joints: [], afterFirst: null }

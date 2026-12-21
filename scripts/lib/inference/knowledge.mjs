@@ -246,8 +246,8 @@ export function supported(keys, dom, ties = {}) {
   const tied = FLAT.filter(s => ties?.[s]);
   const pairs = pairsOf(ties);
   const keyed = keyedOf(ties);
+  if (!tied.length && !pairs.length && !keyed.length) return { keys: Array.isArray(keys) ? keys : [...keys], dom };
   let list = [...keys];
-  if (!tied.length && !pairs.length && !keyed.length) return { keys: list, dom };
   const out = { ...dom };
   for (let round = 0; round < 8; round++) {
     let changed = false;
@@ -386,18 +386,33 @@ export function syncKnowledge(kn) {
   kn.keys.fill(0);
   for (const s of FLAT) kn.dom[s].fill(0);
   kn.ties = {};
-  let first = true;
+  const live = [];
+  let anyTies = false;
   for (const sub of kn.natures.values()) {
-    if (!sub.keys.includes(1) || FLAT.some(s => !sub.dom[s].includes(1))) continue;
-    if (first) {
-      kn.keys.set(sub.keys);
-      for (const s of FLAT) kn.dom[s].set(sub.dom[s]);
-      kn.ties = cloneTies(sub.ties);
-      first = false;
-    } else {
-      uniteSingleKnowledge(kn, sub);
-    }
+    if (sub.keys.indexOf(1) < 0 || FLAT.some(s => sub.dom[s].indexOf(1) < 0)) continue;
+    live.push(sub);
+    if (!anyTies && hasTies(sub.ties)) anyTies = true;
   }
+  if (!live.length) return;
+  if (!anyTies) {
+    const dst = kn.keys;
+    dst.set(live[0].keys);
+    for (const s of FLAT) kn.dom[s].set(live[0].dom[s]);
+    for (let li = 1; li < live.length; li++) {
+      const src = live[li].keys;
+      for (let k = 0; k < KEYS; k++) if (src[k]) dst[k] = 1;
+      for (const s of FLAT) {
+        const d = kn.dom[s];
+        const o = live[li].dom[s];
+        for (let v = 0; v < SPAN; v++) if (o[v]) d[v] = 1;
+      }
+    }
+    return;
+  }
+  kn.keys.set(live[0].keys);
+  for (const s of FLAT) kn.dom[s].set(live[0].dom[s]);
+  kn.ties = cloneTies(live[0].ties);
+  for (let li = 1; li < live.length; li++) uniteSingleKnowledge(kn, live[li]);
 }
 
 export function freshKnowledge(set, known, spent = false, dex = null) {
@@ -439,24 +454,55 @@ export function pinKnowledge(kn, evs) {
   kn.ties = {};
 }
 
-function intersectSingle(kn, keys, flat, ties = {}, support = null) {
+const intersectKeep = new Uint32Array(KEYS);
+let intersectStamp = 0;
+function stampKeys(keys) {
+  if (++intersectStamp >= 0xffffffff) { intersectKeep.fill(0); intersectStamp = 1; }
+  const st = intersectStamp;
+  if (Array.isArray(keys) || ArrayBuffer.isView(keys)) {
+    for (let i = 0; i < keys.length; i++) intersectKeep[keys[i]] = st;
+  } else {
+    for (const k of keys) intersectKeep[k] = st;
+  }
+  return st;
+}
+
+function intersectSingle(kn, keys, flat, ties = {}, support = null, preStamp = 0) {
   let moved = false;
-  const keep = new Uint8Array(KEYS);
+  const isMask = !preStamp && keys instanceof Uint8Array && keys.length === KEYS;
+  const st = preStamp || (isMask ? 0 : stampKeys(keys));
+  const knKeys = kn.keys;
   // A nature-specific hit can tie a defence to the same key's HP.
-  if (support?.def || support?.spd) {
-    for (const k of keys) {
-      const base = KEY_HP[k] * SPAN;
-      if (support.def && !support.def[base + KEY_DEF[k]]) continue;
-      if (support.spd && !support.spd[base + KEY_SPD[k]]) continue;
-      keep[k] = 1;
+  const supDef = support?.def;
+  const supSpd = support?.spd;
+  if (isMask) {
+    if (supDef || supSpd) {
+      for (let k = 0; k < KEYS; k++) {
+        if (!knKeys[k]) continue;
+        if (!keys[k] || (supDef && !supDef[KEY_HP[k] * SPAN + KEY_DEF[k]]) || (supSpd && !supSpd[KEY_HP[k] * SPAN + KEY_SPD[k]])) {
+          knKeys[k] = 0;
+          moved = true;
+        }
+      }
+    } else {
+      for (let k = 0; k < KEYS; k++) if (knKeys[k] && !keys[k]) { knKeys[k] = 0; moved = true; }
+    }
+  } else if (supDef || supSpd) {
+    for (let k = 0; k < KEYS; k++) {
+      if (!knKeys[k]) continue;
+      if (intersectKeep[k] !== st || (supDef && !supDef[KEY_HP[k] * SPAN + KEY_DEF[k]]) || (supSpd && !supSpd[KEY_HP[k] * SPAN + KEY_SPD[k]])) {
+        knKeys[k] = 0;
+        moved = true;
+      }
     }
   } else {
-    for (const k of keys) keep[k] = 1;
+    for (let k = 0; k < KEYS; k++) if (knKeys[k] && intersectKeep[k] !== st) { knKeys[k] = 0; moved = true; }
   }
-  for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !keep[k]) { kn.keys[k] = 0; moved = true; }
   for (const s of FLAT) {
     const allowed = support?.[s];
-    for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && (!flat[s][v] || (allowed && !allowed[v]))) { kn.dom[s][v] = 0; moved = true; }
+    const dom = kn.dom[s];
+    const f = flat[s];
+    for (let v = 0; v < SPAN; v++) if (dom[v] && (!f[v] || (allowed && !allowed[v]))) { dom[v] = 0; moved = true; }
   }
   kn.ties ||= {};
   for (const [s, tie] of Object.entries(ties || {})) {
@@ -466,7 +512,7 @@ function intersectSingle(kn, keys, flat, ties = {}, support = null) {
     for (let i = 0; i < mine.length; i++) {
       const both = (mine[i] & tie[i]) >>> 0;
       if (both === mine[i]) continue;
-      if (pair || kn.keys[i >> 1]) moved = true;
+      if (pair || knKeys[i >> 1]) moved = true;
       mine[i] = both;
     }
   }
@@ -482,18 +528,19 @@ export function intersectKnowledge(kn, keys, flat, ties = {}, natures = null, na
     for (const [n, sub] of kn.natures) {
       const other = natures.get(n);
       if (!other) {
-        if (sub.keys.includes(1) || FLAT.some(s => sub.dom[s].includes(1))) {
+        if (sub.keys.indexOf(1) >= 0 || FLAT.some(s => sub.dom[s].indexOf(1) >= 0)) {
           sub.keys.fill(0);
           for (const s of FLAT) sub.dom[s].fill(0);
           sub.ties = {};
           moved = true;
         }
       } else {
-        moved = intersectSingle(sub, maskKeys(other.keys), other.dom, other.ties) || moved;
+        moved = intersectSingle(sub, other.keys, other.dom, other.ties) || moved;
       }
     }
   } else {
-    for (const [n, sub] of kn.natures) moved = intersectSingle(sub, keys, flat, ties, natureSupport?.get(n)) || moved;
+    const preStamp = keys instanceof Uint8Array && keys.length === KEYS ? 0 : stampKeys(keys);
+    for (const [n, sub] of kn.natures) moved = intersectSingle(sub, keys, flat, ties, natureSupport?.get(n), preStamp) || moved;
   }
   if (moved) syncKnowledge(kn);
   return moved;
@@ -653,24 +700,56 @@ function tiedBudget(keys, dom, ties, spent) {
       if (!by) {
         const { lists } = listsFor(k, dom, ties, words);
         const vals = FLAT.map(x => lists[x] || aliveOf(dom[x]));
-        const any = new Uint8Array(TOTALS);
-        const at = FLAT.map(() => new Array(SPAN).fill(null));
-        eachTriple(vals, keyedRows(rows, keyed, k), (a, b, c) => {
-          const t = a + b + c;
-          any[t] = 1;
-          (at[0][a] ||= new Uint8Array(TOTALS))[t] = 1;
-          (at[1][b] ||= new Uint8Array(TOTALS))[t] = 1;
-          (at[2][c] ||= new Uint8Array(TOTALS))[t] = 1;
-        });
-        by = { any, at, rooms: new Map() };
+        if (!spent) {
+          let minAny = TOTALS;
+          const minAt = [new Uint8Array(SPAN).fill(TOTALS), new Uint8Array(SPAN).fill(TOTALS), new Uint8Array(SPAN).fill(TOTALS)];
+          eachTriple(vals, keyedRows(rows, keyed, k), (a, b, c) => {
+            const t = a + b + c;
+            if (t < minAny) minAny = t;
+            if (t < minAt[0][a]) minAt[0][a] = t;
+            if (t < minAt[1][b]) minAt[1][b] = t;
+            if (t < minAt[2][c]) minAt[2][c] = t;
+          });
+          by = { minAny, minAt, rooms: new Map() };
+        } else {
+          const any = new Uint8Array(TOTALS);
+          const at = FLAT.map(() => new Array(SPAN).fill(null));
+          eachTriple(vals, keyedRows(rows, keyed, k), (a, b, c) => {
+            const t = a + b + c;
+            any[t] = 1;
+            (at[0][a] ||= new Uint8Array(TOTALS))[t] = 1;
+            (at[1][b] ||= new Uint8Array(TOTALS))[t] = 1;
+            (at[2][c] ||= new Uint8Array(TOTALS))[t] = 1;
+          });
+          by = { any, at, rooms: new Map() };
+        }
         memo.set(sig, by);
       }
       let ok = by.rooms.get(room);
       if (ok === undefined) {
-        const fits = totals => totals.some((x, t) => x === 1 && fit(t, room));
-        ok = fits(by.any);
-        by.rooms.set(room, ok);
-        if (ok) for (const [j, x] of FLAT.entries()) for (let w = 0; w < SPAN; w++) if (by.at[j][w] && fits(by.at[j][w])) flatOk[x][w] = 1;
+        if (!spent) {
+          ok = by.minAny <= room;
+          by.rooms.set(room, ok);
+          if (ok) {
+            for (let j = 0; j < 3; j++) {
+              const x = FLAT[j];
+              const m = by.minAt[j];
+              const fo = flatOk[x];
+              for (let w = 0; w < SPAN; w++) if (m[w] <= room) fo[w] = 1;
+            }
+          }
+        } else {
+          ok = room < TOTALS && by.any[room] === 1;
+          by.rooms.set(room, ok);
+          if (ok) {
+            for (let j = 0; j < 3; j++) {
+              const x = FLAT[j];
+              const a = by.at[j];
+              const fo = flatOk[x];
+              for (let w = 0; w < SPAN; w++) if (a[w] && a[w][room] === 1) fo[w] = 1;
+            }
+          }
+        }
       }
       if (ok) keyOkStamps[k] = stampOf;
     }
@@ -1242,16 +1321,48 @@ export function valuesOf(keys, dom, spent = false, ties = {}) {
   return { values, grids };
 }
 
+function accumulateValues(sub, values, grids) {
+  if (sub.keys.indexOf(1) < 0 || FLAT.some(s => sub.dom[s].indexOf(1) < 0)) return;
+  if (!hasTies(sub.ties)) {
+    const bt = budgetTestFromMask(sub.keys, sub.dom, sub.spent);
+    const keyOk = bt.keyOkBySum;
+    const mask = sub.keys;
+    let any = false;
+    const vHp = values.hp, vDef = values.def, vSpd = values.spd, gDef = grids.def, gSpd = grids.spd;
+    for (let k = 0; k < KEYS; k++) {
+      if (!mask[k] || !keyOk[KEY_SUM[k]]) continue;
+      any = true;
+      const hp = KEY_HP[k], def = KEY_DEF[k], spd = KEY_SPD[k];
+      vHp[hp] = 1;
+      vDef[def] = 1;
+      vSpd[spd] = 1;
+      gDef[hp * SPAN + def] = 1;
+      gSpd[hp * SPAN + spd] = 1;
+    }
+    if (!any) return;
+    for (let j = 0; j < 3; j++) {
+      const s = FLAT[j];
+      const d = sub.dom[s];
+      const fn = bt.flat[j];
+      const vs = values[s];
+      for (let v = 0; v < SPAN; v++) if (d[v] && fn(v)) vs[v] = 1;
+    }
+    return;
+  }
+  const got = valuesOf(maskKeys(sub.keys), sub.dom, sub.spent, sub.ties);
+  for (const s of STAT_IDS) for (let v = 0; v < SPAN; v++) if (got.values[s][v]) values[s][v] = 1;
+  for (const d of ['def', 'spd']) for (let i = 0; i < SPAN * SPAN; i++) if (got.grids[d][i]) grids[d][i] = 1;
+}
+
 /** `valuesOf` across every surviving nature of `kn`, or on `kn` directly when its nature is fixed. */
 export function valuesOfKnowledge(kn) {
-  if (!kn.natures) return valuesOf(maskKeys(kn.keys), kn.dom, kn.spent, kn.ties);
   const values = Object.fromEntries(STAT_IDS.map(s => [s, new Uint8Array(SPAN)]));
   const grids = { def: new Uint8Array(SPAN * SPAN), spd: new Uint8Array(SPAN * SPAN) };
-  for (const sub of kn.natures.values()) {
-    const got = valuesOf(maskKeys(sub.keys), sub.dom, sub.spent, sub.ties);
-    for (const s of STAT_IDS) for (let v = 0; v < SPAN; v++) if (got.values[s][v]) values[s][v] = 1;
-    for (const d of ['def', 'spd']) for (let i = 0; i < SPAN * SPAN; i++) if (got.grids[d][i]) grids[d][i] = 1;
+  if (!kn.natures) {
+    accumulateValues(kn, values, grids);
+    return { values, grids };
   }
+  for (const sub of kn.natures.values()) accumulateValues(sub, values, grids);
   return { values, grids };
 }
 

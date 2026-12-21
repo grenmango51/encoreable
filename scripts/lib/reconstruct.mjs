@@ -2425,7 +2425,7 @@ const pinsBefore = (subs, draws) => Object.keys(subs || {})
  * refuses, and it is installed again on restore. A battle the serializer cannot
  * take gets no snapshot, and its probes replay from the start as before.
  */
-function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides }) {
+function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides, choices, invisiblePrios }) {
   const st = battle.__rng;
   let json;
   delete battle.__rng;
@@ -2454,6 +2454,8 @@ function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes,
     hidden: hidden.slice(),
     party: party.slice(),
     partySides: partySides ? partySides.slice() : [],
+    choices: choices ? choices.slice() : [],
+    invisiblePrios: invisiblePrios ? invisiblePrios.slice(0, k) : [],
   };
 }
 
@@ -2859,7 +2861,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   watchParty(battle, at, party, partySides);
   // Each choice written, with how long the log was when it was: like a die, a
   // choice cannot change a line written before it.
-  const choices = [];
+  const choices = from?.choices ? from.choices.slice() : [];
   const diffs = [];
   const widths = from ? from.widths.slice() : [];
   const starts = from ? from.starts.slice() : [];
@@ -2870,8 +2872,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   let logAt = from ? from.logAt : 0;
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
-    if (snaps && (!from || k > from.turn) && k === stopAt && k >= 1) {
-      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides });
+    if (snaps && (!from || k > from.turn) && (stopAt === undefined || k === stopAt) && k >= 1) {
+      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides, choices, invisiblePrios });
       if (snap) keepSnapshot(snaps, k, snap);
     }
     markDraws(battle, k);
@@ -2910,8 +2912,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       variantWidth: 1,
       unseenWidth: 1,
       guard: 0,
-      recordDigits: k >= 1 && !from,
-      slotDigits: k >= 1 && !from ? [] : null,
+      recordDigits: k >= 1 && (stopAt === undefined || !from),
+      slotDigits: k >= 1 && (stopAt === undefined || !from) ? [] : null,
       nextVariantDigit(radix, hidden = false, slotKey = null, specOpts = null) {
         if (radix <= 1) return 0;
         if (this.recordDigits) {
@@ -4577,9 +4579,7 @@ async function reconstructOnce({
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
     id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
-    turnPlays: channel === 0 && guessed?.length === 2
-      ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
-      : null,
+    turnPlays: { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES },
     // Every limit that cut a search short somewhere in this rebuild, even one
     // that later got past the turn some other way (`report.limits`).
     limits,
@@ -4604,6 +4604,7 @@ async function reconstructOnce({
     return out;
   };
 
+  const playFrom = (t, why, extra = {}) => playThrough({ ...common, why, subs, from: t >= 1 ? snapshotFor(common, subs, t) : null, ...extra });
   let run = await playThrough({ ...common, why: 'the first', subs });
   // Before judging or dropping handed-in pins on a turn with unseen choices,
   // try its other variants: a choice the replay never showed - a fainted or
@@ -4646,7 +4647,7 @@ async function reconstructOnce({
     const clearFrom = held ? t + 1 : t;
     forget(clearFrom);
     for (let k = clearFrom; k < variants.length; k++) variants[k] = 0;
-    run = await playThrough({ ...common, why: 'after clearing a turn', subs });
+    run = await playFrom(clearFrom, 'after clearing a turn');
   }
 
   // Backtracking throws away turns that were already right, on the chance that a
@@ -5126,7 +5127,7 @@ async function reconstructOnce({
         Object.assign(subs, partial.subs);
         Object.assign(subTurn, partial.subTurn);
       }
-      run = await playThrough({ ...common, why: 'after a carried choice partial', subs });
+      run = await playFrom(t, 'after a carried choice partial');
       remember();
     }
 
@@ -5262,7 +5263,7 @@ async function reconstructOnce({
     }
 
     if (solved) {
-      run = await playThrough({ ...common, why: 'after a turn was solved', subs });
+      run = await playFrom(t, 'after a turn was solved');
       remember();
       continue;
     }
@@ -5346,19 +5347,27 @@ async function reconstructOnce({
     count(hpFigure ? 'rebuild backtracks over an HP figure' : 'rebuild backtracks over a die');
     for (let i = back + 1; i < variants.length; i++) { variants[i] = 0; spent[i] = 0; }
     const backFrom = eventsNow();
-    run = await playThrough({ ...common, why: 'after a backtrack', subs });
+    run = await playFrom(back, 'after a backtrack');
     count('rebuild backtracks events', eventsNow() - backFrom);
     remember();
   }
 
   const complete = run.badTurn === null;
-  if (!complete) {
+  if (complete && !run.inputLog) {
+    run = await playThrough({ ...common, why: 'after a turn was solved', subs });
+  } else if (!complete) {
     // Best effort: drive every turn regardless, so the artifact exists and the
     // divergence is visible rather than the whole run being lost.
+    const sameBest = run.inputLog && stopAtMismatch
+      && best.variants.length === variants.length && best.variants.every((v, i) => v === variants[i])
+      && Object.keys(best.subs).length === Object.keys(subs).length
+      && Object.keys(best.subs).every(k => best.subs[k] === subs[k]);
     Object.keys(subs).forEach(key => delete subs[key]);
     Object.assign(subs, best.subs);
     best.variants.forEach((v, i) => { variants[i] = v; });
-    run = await playThrough({ ...common, why: 'the best effort at the end', subs, tolerant: !stopAtMismatch });
+    if (!sameBest) {
+      run = await playThrough({ ...common, why: 'the best effort at the end', subs, tolerant: !stopAtMismatch });
+    }
   }
 
   // A rebuild that stops on an HP figure can read on: from that turn, a line
@@ -5375,16 +5384,26 @@ async function reconstructOnce({
     const from = eventsNow();
     common.lenientFrom = run.diffs[0].turn;
     common.id = ++contextCount;
-    let read = await playThrough({ ...common, why: 'reading on past HP figures', subs });
+    let read = await playFrom(common.lenientFrom, 'reading on past HP figures');
     const searched = new Set();
     while (read.badTurn !== null && !searched.has(read.badTurn) && read.diffs[0]?.index !== -1 && Date.now() < deadline) {
       const t = read.badTurn;
       searched.add(t);
       const got = await resolveTurn(t, common, subs, subTurn, sample, LOOKAHEAD_PROBES, { why: 'a turn read past HP figures' });
       if (!got.solved) break;
-      read = await playThrough({ ...common, why: 'reading on past HP figures', subs });
+      read = await playFrom(t, 'reading on past HP figures');
     }
-    readOn = { inputLog: read.inputLog, through: read.badTurn ?? segments.length };
+    if (!read.inputLog) {
+      const unchanged = Object.keys(subs).length === Object.keys(kept.subs).length
+        && Object.keys(subs).every(k => subs[k] === kept.subs[k])
+        && variants.every((v, i) => v === kept.variants[i]);
+      if (unchanged && !stopAtMismatch && run.inputLog) {
+        read = { ...read, inputLog: run.inputLog, rawLog: run.rawLog };
+      } else {
+        read = await playThrough({ ...common, why: 'reading on past HP figures', subs });
+      }
+    }
+    readOn = { inputLog: read.inputLog, rawLog: read.rawLog, through: read.badTurn ?? segments.length };
     count('lookahead turns rebuilt past the stop', readOn.through - common.lenientFrom);
     count('lookahead rebuild events', eventsNow() - from);
     common.lenientFrom = Infinity;

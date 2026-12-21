@@ -135,6 +135,131 @@ export function attachSpeed(battle, {
    * the battle really uses. Run dry, and keyed by id so a cached one outlives
    * the pass that made it.
    */
+  const VERIFY_SPEED = !!globalThis.process?.env?.ENCOREABLE_VERIFY_SPEED;
+  const withSpeedMemo = (p, fn) => {
+    const origRun = battle.runEvent;
+    const baseDepth = battle.eventDepth;
+    let inProbe = false;
+    let boostDone = false;
+    let boostCached = null;
+    let speDone = false;
+    let speMod = null;
+    const watchSpe = (run) => {
+      const stored = p.storedStats;
+      const desc = Object.getOwnPropertyDescriptor(stored, 'spe');
+      if (!desc || !('value' in desc)) return { read: true, out: run() };
+      let val = desc.value;
+      let read = false;
+      Object.defineProperty(stored, 'spe', {
+        configurable: true, enumerable: desc.enumerable,
+        get() { read = true; return val; },
+        set(v) { val = v; },
+      });
+      try {
+        return { read, out: run() };
+      } finally {
+        Object.defineProperty(stored, 'spe', { configurable: true, enumerable: desc.enumerable, writable: true, value: val });
+      }
+    };
+    const undo = override(battle, 'runEvent', function (eventid, tArg, sArg, eff, relayVar, ...rest) {
+      if (inProbe || this.eventDepth !== baseDepth || tArg !== p || sArg !== null || eff !== null) {
+        return origRun.call(this, eventid, tArg, sArg, eff, relayVar, ...rest);
+      }
+      if (eventid === 'ModifyBoost' && relayVar && typeof relayVar === 'object') {
+        if (boostDone) {
+          if (boostCached) return { ...boostCached };
+          return origRun.call(this, eventid, tArg, sArg, eff, relayVar, ...rest);
+        }
+        boostDone = true;
+        const logBefore = battle.log.length;
+        const hintsBefore = battle.hints.size;
+        const itemBefore = p.item, abilBefore = p.ability, statBefore = p.status;
+        let drew = false;
+        const origRand = battle.random, origChance = battle.randomChance;
+        const undoR = override(battle, 'random', function (...a) { drew = true; return origRand.apply(this, a); });
+        const undoC = override(battle, 'randomChance', function (...a) { drew = true; return origChance.apply(this, a); });
+        inProbe = true;
+        let res;
+        try {
+          res = watchSpe(() => origRun.call(this, eventid, tArg, sArg, eff, relayVar, ...rest));
+        } finally {
+          inProbe = false;
+          undoC();
+          undoR();
+        }
+        if (!drew && !res.read && res.out && typeof res.out === 'object'
+          && battle.log.length === logBefore && battle.hints.size === hintsBefore
+          && p.item === itemBefore && p.ability === abilBefore && p.status === statBefore) {
+          boostCached = { ...res.out };
+        }
+        return res.out;
+      }
+      if (eventid === 'ModifySpe' && typeof relayVar === 'number') {
+        if (!speDone) {
+          speDone = true;
+          const logBefore = battle.log.length;
+          const hintsBefore = battle.hints.size;
+          const itemBefore = p.item, abilBefore = p.ability, statBefore = p.status;
+          let drew = false;
+          let relayRead = false;
+          const spy = {
+            [Symbol.toPrimitive]() { relayRead = true; return 100; },
+            valueOf() { relayRead = true; return 100; },
+            toString() { relayRead = true; return '100'; },
+          };
+          let capturedMod = 1;
+          const depth = baseDepth + 1;
+          const origChain = battle.chainModify;
+          const origRand = battle.random, origChance = battle.randomChance;
+          const undoR = override(battle, 'random', function (...a) { drew = true; return origRand.apply(this, a); });
+          const undoC = override(battle, 'randomChance', function (...a) { drew = true; return origChance.apply(this, a); });
+          const undoCh = override(battle, 'chainModify', function (...cArgs) {
+            const r = origChain.apply(this, cArgs);
+            if (this.eventDepth === depth && this.event?.id === 'ModifySpe') capturedMod = this.event.modifier;
+            return r;
+          });
+          inProbe = true;
+          try {
+            const r1 = watchSpe(() => origRun.call(this, 'ModifySpe', p, null, null, spy, ...rest));
+            if (!drew && !relayRead && !r1.read && r1.out === spy
+              && battle.log.length === logBefore && battle.hints.size === hintsBefore
+              && p.item === itemBefore && p.ability === abilBefore && p.status === statBefore) {
+              let mod0 = 1;
+              const undoCh0 = override(battle, 'chainModify', function (...cArgs) {
+                const r = origChain.apply(this, cArgs);
+                if (this.eventDepth === depth && this.event?.id === 'ModifySpe') mod0 = this.event.modifier;
+                return r;
+              });
+              let r0;
+              try {
+                r0 = watchSpe(() => origRun.call(this, 'ModifySpe', p, null, null, 0, ...rest));
+              } finally {
+                undoCh0();
+              }
+              if (!drew && !r0.read && r0.out === 0 && mod0 === capturedMod
+                && battle.log.length === logBefore && battle.hints.size === hintsBefore
+                && p.item === itemBefore && p.ability === abilBefore && p.status === statBefore) {
+                speMod = capturedMod;
+              }
+            }
+          } catch {
+            speMod = null;
+          } finally {
+            inProbe = false;
+            undoCh();
+            undoC();
+            undoR();
+          }
+        }
+        if (speMod !== null && relayVar === Math.abs(Math.floor(relayVar))) {
+          return battle.modify(relayVar, speMod);
+        }
+      }
+      return origRun.call(this, eventid, tArg, sArg, eff, relayVar, ...rest);
+    });
+    try { return fn(); } finally { undo(); }
+  };
+
   const speedsOf = (rec, read) => guarded(() => {
     const p = rec.pokemon;
     const real = read();
@@ -147,17 +272,29 @@ export function attachSpeed(battle, {
         p.storedStats.spe = rec.ownStat('spe', forme);
         ownSpe = read();
         if (ownSpe === real) {
-          const byStat = new Map();
-          const tables = {};
-          for (const n of rec.kn.natures.keys()) {
-            const t = new Float64Array(SPAN);
-            for (let s = 0; s < SPAN; s++) {
-              const st = rec.statFor(n, 'spe', s, forme);
-              let v = byStat.get(st);
-              if (v === undefined) { p.storedStats.spe = st; v = read(); byStat.set(st, v); }
-              t[s] = v;
+          const fillTables = () => {
+            const byStat = new Map();
+            const tables = {};
+            for (const n of rec.kn.natures.keys()) {
+              const t = new Float64Array(SPAN);
+              for (let s = 0; s < SPAN; s++) {
+                const st = rec.statFor(n, 'spe', s, forme);
+                let v = byStat.get(st);
+                if (v === undefined) { p.storedStats.spe = st; v = read(); byStat.set(st, v); }
+                t[s] = v;
+              }
+              tables[n] = t;
             }
-            tables[n] = t;
+            return tables;
+          };
+          const tables = withSpeedMemo(p, fillTables);
+          if (VERIFY_SPEED) {
+            const full = fillTables();
+            for (const n of Object.keys(full)) {
+              for (let s = 0; s < SPAN; s++) {
+                if (tables[n][s] !== full[n][s]) throw new Error(`VERIFY_SPEED nature mismatch on ${rec.id} ${n} s=${s}: ${tables[n][s]} vs ${full[n][s]}`);
+              }
+            }
           }
           return { owner: rec.id, table: tables.Serious || Object.values(tables)[0], tables, ownSpeed: ownSpe };
         }
@@ -174,10 +311,21 @@ export function attachSpeed(battle, {
     if (dep && !dep.owner && !dep.deps) return { owner: rec.id, table: new Float64Array(SPAN).fill(real), ownSpeed: real };
     if (dep && dep.owner && dep.stat === 'spe') {
       const saved = p.storedStats.spe;
-      const table = new Float64Array(SPAN);
       let ownSpe;
+      let table;
       try {
-        for (let s = 0; s < SPAN; s++) { p.storedStats.spe = dep.at(s); table[s] = read(); }
+        const fillTable = () => {
+          const t = new Float64Array(SPAN);
+          for (let s = 0; s < SPAN; s++) { p.storedStats.spe = dep.at(s); t[s] = read(); }
+          return t;
+        };
+        table = withSpeedMemo(p, fillTable);
+        if (VERIFY_SPEED) {
+          const full = fillTable();
+          for (let s = 0; s < SPAN; s++) {
+            if (table[s] !== full[s]) throw new Error(`VERIFY_SPEED mismatch on ${rec.id} s=${s}: ${table[s]} vs ${full[s]}`);
+          }
+        }
         const ownIdx = ownValue(dep);
         if (dep.own !== undefined && dep.own !== dep.at(ownIdx)) {
           p.storedStats.spe = dep.own;
