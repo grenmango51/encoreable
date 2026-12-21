@@ -1663,6 +1663,43 @@ console.log('PASS: National Dex damaging and status Z-Moves, ambiguous base move
 // No preview request. A move whose typed variant the log did not reveal
 // still has to match an import, including Showdown's corresponding IVs.
 const adv = 'gen3ou';
+
+// A refused secondary can still print a message. The two recordings
+// differ in just the last secondary draw. Preserve both outcomes.
+{
+  const teams = [
+    [{ species: 'Zapdos', ability: 'Pressure', nature: 'Modest', evs: { hp: 252, spa: 60, spe: 196 },
+      ivs: { spa: 30, atk: 30 }, moves: ['Thunderbolt'] },
+    { species: 'Blissey', ability: 'Natural Cure', gender: 'F', nature: 'Modest',
+      evs: { def: 252, spa: 252, spe: 4 }, moves: ['Soft-Boiled'] }],
+    [{ species: 'Vaporeon', ability: 'Water Absorb', gender: 'M', nature: 'Bold',
+      evs: { hp: 252, def: 228, spd: 28 }, moves: ['Ice Beam'] }],
+  ].map((team, i) => checkedTeam(adv, team.map(set => ({ ...set, item: 'Leftovers' })), sides[i]));
+  for (const face of [0, 99]) {
+    const input = [
+      '>start ' + JSON.stringify({ formatid: adv, seed: '1,2,3,33' }),
+      atLine({ 3: 7, 4: 99, 6: 0, 7: 8, 8: 0, 12: 15, 13: 2, 14: face }),
+      ...teams.map((team, i) => '>player ' + sides[i] + ' ' + JSON.stringify({ name: 'AB'[i], team: Teams.pack(team) })),
+      '>p1 move 1', '>p2 move 1', '>p1 switch 2', '>p2 move 1',
+    ];
+    const game = await playInput(input);
+    assert.deepEqual(game.errors, []);
+    const observed = game.channels[0];
+    assert(observed.includes('|-status|p1a: Zapdos|frz'));
+    assert.equal(observed.includes('|-message|Freeze Clause activated.'), face === 0);
+    const sets = sides.map(side => setsFromLog(observed, side, adv, { standIn: true, channel: 0 }).sets);
+    const result = await inferSpreads({ formatid: adv, observed, channel: 0, sets, known: [false, false],
+      playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+    assert(result.complete, JSON.stringify(result.built.report.diffs));
+    const fresh = await playInput(result.built.inputLog);
+    assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+    for (const [i, team] of teams.entries()) for (const [j, set] of team.entries()) {
+      assert(result.pokemon.find(p => p.id === sides[i] + ':' + j).contains(fullEvs(set.evs), set.nature, set.ivs));
+    }
+  }
+}
+console.log('PASS: a refused status may still announce itself before the next HP change.');
+
 assert(replayFormat(adv));
 assert(!TeamValidator.get(adv).ruleTable.has('teampreview'));
 // Two rolls can require the same changed attack. The new spread

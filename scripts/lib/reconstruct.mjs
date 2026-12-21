@@ -2047,7 +2047,10 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     if (cur.sec.status && !boosts && !cur.sec.volatileStatus && !cur.sec.onHit) {
       if (chance !== undefined && chance < 100) {
         const want = moveStatusOf(slice) === cur.sec.status;
-        if (procced && moveStatusOf(cur.emitted) !== cur.sec.status) out.set(cur.roll, none(false));
+        // A refused status can still have printed a public line. If
+        // that line is absent in the recording, try the other outcome.
+        if (procced && moveStatusOf(cur.emitted) !== cur.sec.status &&
+            !cur.emitted.some(line => !slice.includes(line))) out.set(cur.roll, none(false));
         else {
           const entry = chanceEntry({ i: cur.roll, n: chance, d: 100 }, want);
           if (entry) out.set(cur.roll, entry);

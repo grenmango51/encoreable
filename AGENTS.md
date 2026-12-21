@@ -184,7 +184,9 @@ preview after validation. Guessed moves can be dropped to pass a team rule.
 Different opening announcements can suggest an order for the leads.
 When a third lead announces first after a trial change, try moving it too.
 The additional formats retry legal teams in several orders, retaining the longest
-reproduced prefix. When an HP figure still differs, the search can pay for an
+reproduced prefix. A blocked status can still produce an announcement. If the recording
+lacks that line, try the other outcome of the secondary draw.
+When an HP figure still differs, the search can pay for an
 investment from different stats and try nearby simulator maxima. A changed
 announcement can trigger an earlier redraw, and a final start can leave
 optional hidden items empty. A failed trial with identical packed teams and
