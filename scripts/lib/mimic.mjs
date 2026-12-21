@@ -17,10 +17,11 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
+import { gunzipSync } from 'node:zlib';
 
 import { FuzzPlayer, broughtAs, playFuzz, randomSpread, seedFor } from './fuzz.mjs';
 import { unmaskIllusion } from './protocol.mjs';
-import { loadSource, setsFromSheet } from './replay-source.mjs';
+import { loadSource, parseSource, setsFromSheet } from './replay-source.mjs';
 
 const require = createRequire(import.meta.url);
 const { Dex, TeamValidator, toID } = require('pokemon-showdown');
@@ -32,6 +33,66 @@ const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const dex = Dex.forFormat(FORMAT);
 
 export const MIMIC_DIR = 'recordings/showdown/others-open';
+
+/**
+ * A sweep may read saved replay files or a frozen JSON Lines bundle.
+ * Index each bundle once per worker. Only the most recently read bundle
+ * stays in memory. An id names the same recipe in either representation.
+ */
+const bundleIndexes = new Map();
+let currentBundle;
+function bundleBytes(file) {
+  if (currentBundle?.file !== file) {
+    const raw = fs.readFileSync(file);
+    currentBundle = { file, bytes: file.endsWith('.gz') ? gunzipSync(raw) : raw };
+  }
+  return currentBundle.bytes;
+}
+
+function bundleIndex(file) {
+  if (!/\.jsonl(?:\.gz)?$/.test(file)) return null;
+  if (bundleIndexes.has(file)) return bundleIndexes.get(file);
+  const index = new Map();
+  const bytes = bundleBytes(file);
+  let start = 0;
+  while (start < bytes.length) {
+    const nl = bytes.indexOf(10, start);
+    const end = nl < 0 ? bytes.length : nl;
+    const line = bytes.toString('utf8', start, end);
+    if (line.trim()) {
+      const { id } = JSON.parse(line);
+      if (typeof id !== 'string' || !id) throw new Error(`${file} has a replay without an id at byte ${start}`);
+      if (index.has(id)) throw new Error(`${file} repeats replay ${id}`);
+      index.set(id, [start, end]);
+    }
+    start = end + 1;
+  }
+  bundleIndexes.set(file, index);
+  return index;
+}
+
+export function mimicNames(file) {
+  const index = bundleIndex(file);
+  return (index ? [...index.keys()] : fs.readdirSync(file).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5))).sort();
+}
+
+export function mimicSource(files, name) {
+  for (const file of files) {
+    const index = bundleIndex(file);
+    if (index) {
+      const span = index.get(name);
+      if (!span) continue;
+      const raw = bundleBytes(file).toString('utf8', ...span);
+      const replay = parseSource(`${name}.json`, raw);
+      if (JSON.parse(raw).id !== name) throw new Error(`${file} changed during the sweep at ${name}`);
+      return replay;
+    }
+    const full = path.join(file, `${name}.json`);
+    if (fs.existsSync(full)) return loadSource(full);
+  }
+  throw new Error(`No source for mimic:${name} in ${files.join(', ')}`);
+}
+
 export const USAGE_FILE = 'scripts/fixtures/usage-spreads.json';
 // A mimic battle stops where the real game did, and never later than this.
 export const MIMIC_TURNS = 12;
@@ -144,7 +205,7 @@ const numberOf = id => Number.parseInt(crypto.createHash('sha256').update(id).di
  * file alone (or a source already loaded). Null when the replay is no game to
  * mimic: a side without a sheet, or a team the format refuses.
  */
-export function mimicRecipe(id, source = loadSource(path.join(ROOT, MIMIC_DIR, `${id.replace(/^mimic:/, '')}.json`))) {
+export function mimicRecipe(id, source = loadSource(path.join(ROOT, MIMIC_DIR, `${id.replace(/^mimic:/, '')}.json`)), refused = null) {
   const replayId = id.replace(/^mimic:/, '');
   if (!source.sheets[0] || !source.sheets[1]) return null;
   const n = numberOf(id);
@@ -161,7 +222,13 @@ export function mimicRecipe(id, source = loadSource(path.join(ROOT, MIMIC_DIR, `
     return { ...sheetSet, evs: spreadFor(sheetSet, rng, spreads) };
   }));
   const validator = TeamValidator.get(FORMAT);
-  if (sides.some(team => validator.validateTeam(team)?.length)) return null;
+  for (const [s, team] of sides.entries()) {
+    const problems = validator.validateTeam(team);
+    if (problems?.length) {
+      refused?.push(`p${s + 1} under ${FORMAT}: ${problems.join(' ')}`);
+      return null;
+    }
+  }
   const intents = readIntents(source.lines);
   return {
     id, replayId, sides, intents, seed: seedFor(n, 2), ai: [seedFor(n, 3), seedFor(n, 4)],

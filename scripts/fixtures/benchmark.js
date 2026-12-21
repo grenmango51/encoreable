@@ -21,6 +21,11 @@ const QUICK = new Set([
   'fuzz:101', 'fuzz:102', 'fuzz:103', 'fuzz:104', 'fuzz:105',
   'fuzz:106', 'fuzz:107', 'fuzz:108', 'fuzz:109', 'fuzz:110',
   'fuzz:1005', 'fuzz:1009', 'fuzz:1016',
+  'mimic:gen9championsvgc2026regmcbo3-2697435503',
+  'mimic:gen9championsvgc2026regmcbo3-2710985957',
+  'mimic:gen9championsvgc2026regmcbo3-2721660489',
+  'mimic:gen9championsvgc2026regmcbo3-2725844217',
+  'mimic:gen9championsvgc2026regmdbo3-2730129094',
   'mimic:gen9championsvgc2026regmcbo3-2706771017',
   'mimic:gen9championsvgc2026regmcbo3-2706680632',
   'mimic:gen9championsvgc2026regmcbo3-2706851242',
@@ -239,6 +244,140 @@ const MIMIC_MD = [
   'mimic:gen9championsvgc2026regmdbo3-2723471021',
 ];
 
+// Reg M-D, 14–18 December 2026. Each day in order, 10 Bo1 then 15 Bo3
+// (all game numbers), in ascending SHA-256 order of replay id. At least
+// three turns, teams accepted by Showdown, skipping any player or packed team already in this sample.
+// The first of each format on the first day goes in the quick slice too.
+const DECEMBER = [
+  'mimic:gen9championsvgc2026regmd-2729029399',
+  'mimic:gen9championsvgc2026regmd-2728891239',
+  'mimic:gen9championsvgc2026regmd-2728616376',
+  'mimic:gen9championsvgc2026regmd-2728972612',
+  'mimic:gen9championsvgc2026regmd-2728638367',
+  'mimic:gen9championsvgc2026regmd-2728597021',
+  'mimic:gen9championsvgc2026regmd-2728593343',
+  'mimic:gen9championsvgc2026regmd-2728957019',
+  'mimic:gen9championsvgc2026regmd-2728633567',
+  'mimic:gen9championsvgc2026regmd-2728949735',
+  'mimic:gen9championsvgc2026regmdbo3-2729079320',
+  'mimic:gen9championsvgc2026regmdbo3-2729105904',
+  'mimic:gen9championsvgc2026regmdbo3-2729015666',
+  'mimic:gen9championsvgc2026regmdbo3-2728883292',
+  'mimic:gen9championsvgc2026regmdbo3-2729046802',
+  'mimic:gen9championsvgc2026regmdbo3-2728770664',
+  'mimic:gen9championsvgc2026regmdbo3-2728776114',
+  'mimic:gen9championsvgc2026regmdbo3-2728957127',
+  'mimic:gen9championsvgc2026regmdbo3-2729003318',
+  'mimic:gen9championsvgc2026regmdbo3-2728817135',
+  'mimic:gen9championsvgc2026regmdbo3-2728600423',
+  'mimic:gen9championsvgc2026regmdbo3-2728831761',
+  'mimic:gen9championsvgc2026regmdbo3-2728663399',
+  'mimic:gen9championsvgc2026regmdbo3-2729077957',
+  'mimic:gen9championsvgc2026regmdbo3-2728580501',
+  'mimic:gen9championsvgc2026regmd-2729163071',
+  'mimic:gen9championsvgc2026regmd-2729388687',
+  'mimic:gen9championsvgc2026regmd-2729482634',
+  'mimic:gen9championsvgc2026regmd-2729313514',
+  'mimic:gen9championsvgc2026regmd-2729666052',
+  'mimic:gen9championsvgc2026regmd-2729197091',
+  'mimic:gen9championsvgc2026regmd-2729580189',
+  'mimic:gen9championsvgc2026regmd-2729236572',
+  'mimic:gen9championsvgc2026regmd-2729575626',
+  'mimic:gen9championsvgc2026regmd-2729391560',
+  'mimic:gen9championsvgc2026regmdbo3-2729579763',
+  'mimic:gen9championsvgc2026regmdbo3-2729620264',
+  'mimic:gen9championsvgc2026regmdbo3-2729425276',
+  'mimic:gen9championsvgc2026regmdbo3-2729377711',
+  'mimic:gen9championsvgc2026regmdbo3-2729525731',
+  'mimic:gen9championsvgc2026regmdbo3-2729439844',
+  'mimic:gen9championsvgc2026regmdbo3-2729335659',
+  'mimic:gen9championsvgc2026regmdbo3-2729385721',
+  'mimic:gen9championsvgc2026regmdbo3-2729211124',
+  'mimic:gen9championsvgc2026regmdbo3-2729574696',
+  'mimic:gen9championsvgc2026regmdbo3-2729612520',
+  'mimic:gen9championsvgc2026regmdbo3-2729539390',
+  'mimic:gen9championsvgc2026regmdbo3-2729206787',
+  'mimic:gen9championsvgc2026regmdbo3-2729207578',
+  'mimic:gen9championsvgc2026regmdbo3-2729626847',
+  'mimic:gen9championsvgc2026regmd-2730118670',
+  'mimic:gen9championsvgc2026regmd-2729950413',
+  'mimic:gen9championsvgc2026regmd-2729755674',
+  'mimic:gen9championsvgc2026regmd-2729757692',
+  'mimic:gen9championsvgc2026regmd-2729957217',
+  'mimic:gen9championsvgc2026regmd-2729767308',
+  'mimic:gen9championsvgc2026regmd-2729811293',
+  'mimic:gen9championsvgc2026regmd-2729674706',
+  'mimic:gen9championsvgc2026regmd-2730109046',
+  'mimic:gen9championsvgc2026regmd-2730096986',
+  'mimic:gen9championsvgc2026regmdbo3-2729680527',
+  'mimic:gen9championsvgc2026regmdbo3-2730050956',
+  'mimic:gen9championsvgc2026regmdbo3-2730016065',
+  'mimic:gen9championsvgc2026regmdbo3-2729686898',
+  'mimic:gen9championsvgc2026regmdbo3-2729943033',
+  'mimic:gen9championsvgc2026regmdbo3-2730185812',
+  'mimic:gen9championsvgc2026regmdbo3-2730089493',
+  'mimic:gen9championsvgc2026regmdbo3-2730194860',
+  'mimic:gen9championsvgc2026regmdbo3-2729889075',
+  'mimic:gen9championsvgc2026regmdbo3-2730129976',
+  'mimic:gen9championsvgc2026regmdbo3-2729682122',
+  'mimic:gen9championsvgc2026regmdbo3-2729948365',
+  'mimic:gen9championsvgc2026regmdbo3-2730078514',
+  'mimic:gen9championsvgc2026regmdbo3-2729684123',
+  'mimic:gen9championsvgc2026regmdbo3-2729765402',
+  'mimic:gen9championsvgc2026regmd-2730501884',
+  'mimic:gen9championsvgc2026regmd-2730342785',
+  'mimic:gen9championsvgc2026regmd-2730688388',
+  'mimic:gen9championsvgc2026regmd-2730485678',
+  'mimic:gen9championsvgc2026regmd-2730677860',
+  'mimic:gen9championsvgc2026regmd-2730278220',
+  'mimic:gen9championsvgc2026regmd-2730205921',
+  'mimic:gen9championsvgc2026regmd-2730310273',
+  'mimic:gen9championsvgc2026regmd-2730210365',
+  'mimic:gen9championsvgc2026regmd-2730411426',
+  'mimic:gen9championsvgc2026regmdbo3-2730689526',
+  'mimic:gen9championsvgc2026regmdbo3-2730287461',
+  'mimic:gen9championsvgc2026regmdbo3-2730686379',
+  'mimic:gen9championsvgc2026regmdbo3-2730698257',
+  'mimic:gen9championsvgc2026regmdbo3-2730252562',
+  'mimic:gen9championsvgc2026regmdbo3-2730204628',
+  'mimic:gen9championsvgc2026regmdbo3-2730594543',
+  'mimic:gen9championsvgc2026regmdbo3-2730251133',
+  'mimic:gen9championsvgc2026regmdbo3-2730513208',
+  'mimic:gen9championsvgc2026regmdbo3-2730204074',
+  'mimic:gen9championsvgc2026regmdbo3-2730525175',
+  'mimic:gen9championsvgc2026regmdbo3-2730239329',
+  'mimic:gen9championsvgc2026regmdbo3-2730538367',
+  'mimic:gen9championsvgc2026regmdbo3-2730697151',
+  'mimic:gen9championsvgc2026regmdbo3-2730238045',
+  'mimic:gen9championsvgc2026regmd-2730773780',
+  'mimic:gen9championsvgc2026regmd-2730930014',
+  'mimic:gen9championsvgc2026regmd-2730774408',
+  'mimic:gen9championsvgc2026regmd-2730985934',
+  'mimic:gen9championsvgc2026regmd-2730960546',
+  'mimic:gen9championsvgc2026regmd-2731009240',
+  'mimic:gen9championsvgc2026regmd-2730822192',
+  'mimic:gen9championsvgc2026regmd-2730932943',
+  'mimic:gen9championsvgc2026regmd-2730760313',
+  'mimic:gen9championsvgc2026regmd-2731228475',
+  'mimic:gen9championsvgc2026regmdbo3-2731210825',
+  'mimic:gen9championsvgc2026regmdbo3-2730753312',
+  'mimic:gen9championsvgc2026regmdbo3-2730955920',
+  'mimic:gen9championsvgc2026regmdbo3-2731057138',
+  'mimic:gen9championsvgc2026regmdbo3-2731237758',
+  'mimic:gen9championsvgc2026regmdbo3-2731119194',
+  'mimic:gen9championsvgc2026regmdbo3-2731100351',
+  'mimic:gen9championsvgc2026regmdbo3-2731005292',
+  'mimic:gen9championsvgc2026regmdbo3-2731198473',
+  'mimic:gen9championsvgc2026regmdbo3-2731191322',
+  'mimic:gen9championsvgc2026regmdbo3-2730752519',
+  'mimic:gen9championsvgc2026regmdbo3-2730853625',
+  'mimic:gen9championsvgc2026regmdbo3-2731158478',
+  'mimic:gen9championsvgc2026regmdbo3-2731155033',
+  'mimic:gen9championsvgc2026regmdbo3-2731143414',
+];
+QUICK.add(DECEMBER[0]);
+QUICK.add(DECEMBER[10]);
+
 // Battles that catch a planted bug no battle above caught (`npm run mutate`,
 // sample 270 of seed 1 at 7f44a5f, hunted on fuzz 1001-1030): each named
 // with the mutants it catches and how.
@@ -275,6 +414,43 @@ const PLANTED = [
 // (`npm run score -- --mimic-dir`), each in recordings/showdown/others-open/
 // and named with what it exposed.
 const SWEPT = [
+  // Keep the slow outliers separate from December's independent sample.
+  'mimic:gen9championsvgc2026regmcbo3-2710985957', // a non-critical damage probe with another die in base power
+  'mimic:gen9championsvgc2026regmdbo3-2731663782', // an earlier Speed tie and a hidden priority together explain a refusal
+  'mimic:gen9championsvgc2026regmc-2696088172', // an earlier spread hit hides which move the simulator refused
+  'mimic:gen9championsvgc2026regmcbo3-2691984203', // a visible target and a hidden priority both determine the order
+  'mimic:gen9championsvgc2026regmcbo3-2693949624', // a recoil mismatch after a knockout and a stat write
+  'mimic:gen9championsvgc2026regmcbo3-2701363921', // an ally heals as the last replacement enters
+  'mimic:gen9championsvgc2026regmcbo3-2720543885', // the same pair of spreads must fit hits on consecutive turns
+  'mimic:gen9championsvgc2026regmcbo3-2721218544', // a weather knockout needs both the order and the HP
+  'mimic:gen9championsvgc2026regmc-2720299542', // an actor has left the queue by the time the refusal is seen
+  'mimic:gen9championsvgc2026regmdbo3-2725965183', // a damage line in place of an immunity
+  'mimic:gen9championsvgc2026regmdbo3-2726604383', // recoil on consecutive hits against a Substitute
+  'mimic:gen9championsvgc2026regmdbo3-2728031168', // drain depends on what an earlier hit left
+  'mimic:gen9championsvgc2026regmdbo3-2729471310', // the Substitute's own handler calculates the heal
+  'mimic:gen9championsvgc2026regmcbo3-2696385809', // mirrored trapping effects and repeated order shuffles
+  'mimic:gen9championsvgc2026regmcbo3-2709604032', // an action tie and a named refusal
+  'mimic:gen9championsvgc2026regmdbo3-2730996458', // a disguised lead and a drain from a transformed target
+  'mimic:smogtours-gen9championsvgc2026regmcbo3-976487', // a power callback reads two speeds over a large damage table
+  'mimic:gen9championsvgc2026regmcbo3-2718604690', // successive hits and a poisoned target's end-of-turn heal
+  'mimic:gen9championsvgc2026regmcbo3-2721660489', // an outgoing heal followed by the same name in disguise
+  'mimic:gen9championsvgc2026regmcbo3-2725844217', // the category is chosen before redirection
+  'mimic:gen9championsvgc2026regmdbo3-2723929663', // a freeze changes the status on a terrain heal
+  'mimic:gen9championsvgc2026regmdbo3-2730619066', // a terrain heal after a missed poison
+  'mimic:gen9championsvgc2026regmcbo3-2691342223', // an unseen choice shifts the first two rolls
+  'mimic:gen9championsvgc2026regmcbo3-2697435503', // a heal after a missing status line still rules out full HP
+  'mimic:gen9championsvgc2026regmcbo3-2700086573', // an action tie and an earlier duration
+  'mimic:gen9championsvgc2026regmcbo3-2720080053', // a hidden choice changes the die after an unwanted secondary
+  'mimic:gen9championsvgc2026regmcbo3-2721463505', // a team consistency table too wide to finish
+  'mimic:gen9championsvgc2026regmd-2728782324', // a refused choice that the replay names
+  'mimic:gen9championsvgc2026regmdbo3-2730129094', // the same pair act in opposite orders after changing forme
+  'mimic:gen9championsvgc2026regmcbo3-2693359885', // a late order that earlier sorts constrain
+  'mimic:gen9championsvgc2026regmdbo3-2722812798', // many HP histories for a Substitute
+  'mimic:gen9championsvgc2026regmdbo3-2723057005', // a double replacement after the two leads exchanged places in the order
+  'mimic:gen9championsvgc2026regmdbo3-2723703781', // competing readings of a disguised switch
+  'mimic:gen9championsvgc2026regmdbo3-2724401361', // both sides guessed through repeated joint searches
+  'mimic:gen9championsvgc2026regmdbo3-2727688736', // a move announced just before its action line
+  'mimic:gen9championsvgc2026regmdbo3-2731136986', // a charge target stored through a slot swap
   'mimic:gen9championsvgc2026regmcbo3-2701697350', // 2026-10-20: Acupressure on the partner, a target the rebuild never offered
   'mimic:gen9championsvgc2026regmcbo3-2701439305', // 2026-10-20: a hit to exactly 1 HP with the Focus Sash kept, probed apart from the sash's roll
   'mimic:gen9championsvgc2026regmcbo3-2701411559', // 2026-10-20: a flinched Follow Me found under the first search's dice before the budget ran out
@@ -323,7 +499,7 @@ const SWEPT = [
 const gradeBattleDate = id => id === TRANSFORM_PROBE ? '2026-12-06'
   : /^(?:fuzz|mimic):/.test(id) ? '2026-12-07' : null;
 
-const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...PLANTED, ...SWEPT].map(id => ({
+const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...DECEMBER, ...PLANTED, ...SWEPT].map(id => ({
   id,
   quick: QUICK.has(id),
   closed: CLOSED.has(id),
