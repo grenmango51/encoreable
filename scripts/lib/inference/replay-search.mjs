@@ -899,7 +899,7 @@ async function* healthEdits(trial, given, slot, diff, channel, training, outgoin
         pins = { ...original, subs };
       }
     }
-    yield { patch: { evs, nature: nature || set.nature, ...(ivs && { ivs }) }, estimated, pins };
+    yield { patch: { evs, nature: nature || set.nature, ...(ivs && { ivs }) }, estimated, pins, repeated: rolls?.length > 1 };
   }
 }
 
@@ -1992,6 +1992,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           const [first, second] = pairedEdges(reads.hints, best, options.sets, validator.dex, training);
           if (first) for (const edit of first) for (const partner of second) {
             if (await tryChange(edit.slot, edit.patch, best, partner) || next !== best) break experiments;
+          }
+        }
+        // The same attack in consecutive turns may need different
+        // earlier rolls and a new investment on its user. The other
+        // participant's maximum is only a guess in this trial.
+        const action = turn?.slice(0, diff.index).findLast(line => line.startsWith('|move|'));
+        if (order === 'repair' && action && turns[diff.turn - 1]?.includes(action) &&
+            !known.some(Boolean) && want[1] === '-damage' &&
+            !tagsOf(diff.expected).from && want[3]?.includes('/') && got[3]?.includes('/') && best.score[2] <= -4) {
+          reads ??= await inspectStats(best);
+          const attacker = reads.hints.find(h =>
+            h.stat !== 'hp' && !h.slot.pinned && h.slot.side !== identSide(want[2]))?.slot;
+          if (attacker) {
+            const given = options.sets[attacker.s][attacker.i];
+            for await (const { patch, pins, repeated } of healthEdits(best, given, attacker, diff, channel, training, true)) {
+              if (done()) break;
+              if (!repeated || !pins) continue;
+              const trial = await test(replace(best.sets, attacker, patch), { built: { ...best.built, pins } }, 'prior');
+              if (trial && better(trial.score, next.score)) next = trial;
+              if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+            }
           }
         }
         const partner = training.evs && precedingHit(diff, turns, slots);

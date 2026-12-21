@@ -1771,6 +1771,50 @@ for (const [formatid, species, move, seed, hp, item] of [
 console.log('PASS: an unknown item and ability keep the planted defence through move preparation and delivery.');
 
 
+// Neither participant is required to reveal an item. Two legal
+// investments give identical public hits even though their maxima
+// differ. A third gives a different display. Charging extra PP while
+// preparing the hit must leave the suspended move and its slots intact.
+for (const [formatid, channel] of [[adv, 0], [sv, 1], [sv, 0]]) {
+  const play = (hp, iv) => {
+    const teams = [
+      { species: 'Blissey', ability: 'Natural Cure', gender: 'F', nature: 'Bold',
+        evs: { hp: 252, def: 252, spe: 4 }, moves: ['Seismic Toss'] },
+      { species: 'Zapdos', ability: 'Pressure', nature: 'Timid', item: 'Focus Band',
+        evs: { hp, spa: 16, spe: 232 }, ivs: { hp: iv }, moves: ['Agility'] },
+    ].map((set, i) => checkedTeam(formatid, [set], sides[i]));
+    const battle = new Battle({ formatid, seed: '1,2,3,111',
+      p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+    if (battle.requestState === 'teampreview') battle.makeChoices('team 1', 'team 1');
+    for (let i = 0; i < 2; i++) battle.makeChoices('move 1', 'move 1');
+    const lines = extractChannelMessages(battle.log.join('\n'), [channel])[channel];
+    const max = battle.p2.pokemon[0].maxhp;
+    battle.destroy();
+    return { lines, teams, max };
+  };
+  const real = play(204, 27), alternate = play(192, 28), other = play(0, 0);
+  assert.notEqual(real.max, alternate.max);
+  const observed = real.lines;
+  assert(verifiedReplay(observed, alternate.lines).match);
+  assert(!verifiedReplay(observed, other.lines).match);
+  const sets = sides.map((side, s) => channel === s + 1 ? real.teams[s] :
+    setsFromLog(observed, side, formatid, { standIn: true, channel }).sets);
+  const result = await inferSpreads({ formatid, observed, channel, sets, known: [channel === 1, false],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(result.complete && !result.warnings.length);
+  const target = result.pokemon.find(p => p.id === 'p2:0');
+  const accepts = ({ teams: [, [set]] }) => target.contains(fullEvs(set.evs), set.nature, set.ivs);
+  assert(accepts(real) && accepts(alternate) && !accepts(other));
+  assert(target.spreads < target.from);
+  assert(result.events.filter(e => e.damage).length >= (formatid === sv && !channel ? 1 : 2));
+  const items = result.equipment.get(target.id).items;
+  assert(items.length > 1 && items.some(item => toID(item) === 'focusband'));
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[channel]).match);
+}
+console.log('PASS: hits without a damage roll retain both possible HP maxima under hidden equipment.');
+
+
 // The player's exact HP can also constrain the hidden attacker.
 // The holder acts second. A different first action must not supply
 // a counter on its item. A changed critical-hit chance still has to

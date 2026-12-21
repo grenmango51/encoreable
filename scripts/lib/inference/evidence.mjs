@@ -5053,6 +5053,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       prepLooked = prep;
       try {
         const probe = prep.trainingSlots?.length && (byPokemon.get(pokemon)?.kn.known ||
+          (training?.fixedDamage && battle.dex.moves.get(move).damage) ||
           recs.some(rec => rec.kn.known && rec.exact && rec.pokemon.isActive));
         const slots = (natureHits || probe) && !outer && battle.dex.moves.get(move).category !== 'Status' ? liveSlots() : [];
         if (!slots.length) return useMove.call(this, move, pokemon, options);
@@ -7575,7 +7576,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (training && rec && !rec.kn.known) {
           const reject = () => { if (!ownReads && reading === 'preparation') throw UNRESOLVED_DRY; };
           watchTrainingFields(rec, (obj, key) => {
-            const restore = watchProp(obj, key, reject);
+            const restore = watchProp(obj, key, key === 'moveSlots' && p === source ? () => {
+              if (ownReads || reading !== 'preparation') return;
+              // useMoveInner charges extra PP and ignores the result.
+              // Later reads of a slot must still abort the question.
+              const frames = new Error().stack?.split('\n');
+              if (!frames?.[3]?.includes('Pokemon.getMoveData') || !frames[4]?.includes('Pokemon.deductPP') ||
+                  !frames[5]?.includes('BattleActions.useMoveInner')) reject();
+            } : reject);
             if (restore) undo.push(restore);
           }, reject, reject);
         }
@@ -10665,12 +10673,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Never publish the union of a prefix of the assignments or rows.
   // Keep the existing allowance for a hidden defender even in games
   // where several opposing attacks reach their own limit first.
-  const preparationBudgets = [0, 1].map(() => ({ branches: 128, rows: 16_000, probes: 240_000 }));
+  const preparationBudget = (branches = 128) => ({ branches, rows: 16_000, probes: 240_000 });
+  const forDefender = preparationBudget(), forAttacker = preparationBudget();
+  // A fixed hit asks one amount per assignment. Allow a second
+  // preparation for the possible opening condition of a held item.
+  const forFixed = preparationBudget(MAX_HIDDEN_COMBOS * 2);
   function storedAlternatives(hit) {
     const prep = prepLooked;
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
-    const budget = preparationBudgets[target.kn.known ? 1 : 0];
+    const fixedDamage = !!hit.move.damage;
+    if (fixedDamage && target.kn.known) return;
+    const budget = fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
     if (!budget.rows || !budget.branches) return;
     const participant = target.kn.known ? byPokemon.get(hit.source) : target;
     if (!participant || participant.kn.known || (target.kn.known && !target.exact)) return;
@@ -10681,6 +10695,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
     const table = (_, inputs, ask) => {
+      if (fixedDamage) {
+        if (inputs.length) throw UNRESOLVED_DRY;
+        return new Map([[null, ask([])]]);
+      }
       if (inputs.length !== 1 || inputs[0].rec !== participant || (input && input.stat !== inputs[0].stat)) throw UNRESOLVED_DRY;
       input = inputs[0];
       const space = training.spaceOf(participant, input.stat);
@@ -10725,7 +10743,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     });
     if (!replay) return;
-    const first = target.kn.known && prep.firstMove === hit.source ? hit.source : null;
+    const first = (target.kn.known || fixedDamage) && prep.firstMove === hit.source ? hit.source : null;
     const ask = assign => {
       replay(assign, true, 1);
       if (first) for (const [slot, id] of assign) {
@@ -10734,7 +10752,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     };
     const choices = hiddenAlternatives(null, prep.slots, ask, { fixedCrit, first });
-    if (choices === false || !input) return;
+    if (choices === false || !aggregate.size) return;
     if (seen) {
       // Check even the individual alternatives the lookup recorder
       // considered inert. Verification must not spend the proof budget.
@@ -10754,6 +10772,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       } finally { hiddenSafe--; }
     }
+    if (fixedDamage) return training.fixedDamage(hit, aggregate.get(null));
     return training.damage(hit, [input], ([value]) => {
       if (!aggregate.has(value)) throw UNRESOLVED_DRY;
       return [...aggregate.get(value)];
@@ -10823,10 +10842,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // A proposed attack only asks which raw roll might fit the
     // requested loss. Even a hit that currently knocks the target
     // out or triggers Damage can guide a trial. It is never a proof.
-    if (!face || (!collect && !training.outgoing && target.hp <= real) || hit.blockedBySub || source === target ||
+    const fixedDamage = !face && !draws.length && !!move.damage && !!training.fixedDamage;
+    if ((!face && !fixedDamage) || (!collect && !training.outgoing && target.hp <= real) || hit.blockedBySub || source === target ||
         move.isZ || move.isMax || (move.multihit && !training.outgoing) || move.noFaint ||
         (move.spreadHit && !training.repeatHit) ||
-        move.basePowerCallback || move.damageCallback || move.damage || move.ohko ||
+        move.basePowerCallback || move.damageCallback || (move.damage && !fixedDamage) || move.ohko ||
         move.onModifyMove || move.onModifyType || move.onBasePower || move.onDamage) return;
     const handlers = () => battle.findEventHandlers(target, 'Damage', source);
     if (!collect && hiddenSlots.length) {
@@ -10898,6 +10918,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           return row;
         } finally { trainingRoll = null; }
       };
+      if (fixedDamage) {
+        // With no roll, no stored stat and no other unresolved input,
+        // ask getDamage for the amount. The prepared reader can still
+        // supply several answers if the Damage event changes it.
+        trainingRoll = uncertain;
+        try {
+          const row = dryRow(hit, [], new Map());
+          if (!dependent && !readers.size && Number.isInteger(real) && real > 0 && row.every(n => n === real)) {
+            return collect ? collect(hit, [], () => row) : training.fixedDamage(hit, new Set(row));
+          }
+          return;
+        } finally { trainingRoll = null; }
+      }
       const check = rowAt([]);
       if (!readers.size || check?.[face.value] !== real) return;
       fixed = true;

@@ -228,9 +228,16 @@ private trials can also use earlier rolls on spread targets. Those
 rows cannot narrow ranges. A public item consumption can supply an
 HP reading through Showdown's Eat callback if the holder, effect and
 single change agree and no unresolved input affects the answer.
+A direct hit without a damage roll or an unknown stat read can
+constrain the recipient's maximum. Use the simulator's returned amounts
+under all relevant equipment and check both HP displays. An extra PP
+charge during preparation can read the attacker's slot. Any other
+unresolved slot read still drops the proof.
 For an exact hit on a supplied team, try the opposing attacker's
 investment with one compatible roll for each earlier hit on the
-same stat. A changed stat announcement can suggest lowering a second
+same stat. A repeated action in consecutive turns can suggest the same
+repair under a guessed maximum when both parties are hidden.
+A changed stat announcement can suggest lowering a second
 investment. Even a trial hit that knocks out the recipient can
 suggest an edit for a nonlethal hit.
 When the first of two hits already matches,

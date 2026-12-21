@@ -596,6 +596,42 @@ function healthChange({ battle, view, hpLine }, rec, start = battle.log.length, 
   }
 }
 
+// A hit with no roll and no unknown stat read can still constrain
+// the recipient's maximum. Compare the two printed displays against
+// the amount returned by Showdown, including their possible exact HP.
+function fixedDamageReader(context, spaceOf, displaysFor, chains) {
+  const { battle, events, byPokemon, tainted } = context;
+  return (hit, amounts) => {
+    const target = byPokemon.get(hit.target);
+    const p = hit.target;
+    if (tainted() || !target || target.kn.known || p.transformed ||
+        p.species !== target.startSpecies || p.baseMaxhp !== p.maxhp) return;
+    const change = healthChange(context, target);
+    if (!change || change.after.kind !== '-damage' || change.tags.from) return;
+    const { line, at, before, previous, after } = change;
+    const space = spaceOf(target, 'hp');
+    const path = healthPath(chains, target, space, previous, at);
+    for (const [j, max] of space.values.entries()) {
+      if (space.allowed && !space.allowed[j]) continue;
+      const displays = displaysFor(target, max);
+      const exits = displays.get(after.token);
+      if (!exits) continue;
+      for (const first of path.starts(max, displays, before.token) || []) {
+        for (const last of exits) if (amounts.has(first - last)) path.keep(j, first, last);
+      }
+    }
+    return (start, end) => {
+      if (tainted() || at < start || at >= end || battle.log[at] !== line) return;
+      const prior = evSummary(target.kn);
+      if (!path.apply()) return;
+      events.push({
+        turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
+        shown: `${before.token} → ${after.token}`, damage: true, cuts: [cut(target, prior)],
+      });
+    };
+  };
+}
+
 // The action used one public damage line as the total for a
 // second HP change. Try each compatible total in that same call.
 // Neither participant's rebuilt maximum is a constraint on the other.
@@ -1124,6 +1160,7 @@ function readTraining(context) {
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     damage: damageReader(context, spaceOf, displaysFor, chains),
+    fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
     recoil: recoilReader(context, spaceOf, displaysFor, chains),
     delayed: delayedReader(context, spaceOf, displaysFor, chains),
