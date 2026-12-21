@@ -179,7 +179,8 @@ can show whether the acquired move survives a switch. It stays out of
 the original moves. A wildcard preview can try other legal formes before
 the first entrance. Prefer guesses whose gender still matches the
 preview after validation. Guessed moves can be dropped to pass a team rule.
-Even different opening announcements can suggest an order for the leads.
+Different opening announcements can suggest an order for the leads.
+When a third lead announces first after a trial change, try moving it too.
 The additional formats retry legal teams in several orders, retaining the longest
 reproduced prefix. When an HP figure still differs, the search can pay for an
 investment from different stats and try nearby simulator maxima. A changed

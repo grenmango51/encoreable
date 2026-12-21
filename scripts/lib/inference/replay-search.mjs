@@ -1568,14 +1568,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         }
       }
       if (edits.every(list => list.length)) {
+        const displaced = leads ? [] : null;
         for (const i of [0, 1]) {
-          if (await tryChange(actors[0], edits[0][i], base, { slot: actors[1], patch: edits[1][1 - i] })) return true;
+          if (await tryChange(actors[0], edits[0][i], base, { slot: actors[1], patch: edits[1][1 - i] }, displaced)) return true;
           if (training.evs) {
             // Some move variants constrain IVs. Also try this order
             // leaving both sets' original IVs to the validator.
             const keep = ({ evs, nature }) => ({ evs, nature });
-            if (await tryChange(actors[0], keep(edits[0][i]), base, { slot: actors[1], patch: keep(edits[1][1 - i]) })) return true;
+            if (await tryChange(actors[0], keep(edits[0][i]), base, { slot: actors[1], patch: keep(edits[1][1 - i]) }, displaced)) return true;
           }
+        }
+        // The lead that went first may have been hiding a third
+        // announcement. Keep this pair while trying the new actor.
+        if (displaced) for (const trial of displaced) {
+          if (await tryOrder(trial, false, actors)) return true;
         }
         if (usageFirst) return false;
         // Both extreme orders can conflict with the entrance order of

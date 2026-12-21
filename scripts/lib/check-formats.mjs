@@ -924,7 +924,8 @@ console.log('PASS: a double switch preserves the earlier order with a third acto
     [{ species: 'Chien-Pao', ability: 'Sword of Ruin', nature: 'Brave', gender: 'N', evs: { hp: 252 } },
       { species: 'Regigigas', ability: 'Slow Start', nature: 'Jolly', gender: 'N', evs: { spe: 252 } },
       { species: 'Greninja', ability: 'Torrent', moves: ['Ice Beam'] }],
-    [{ species: 'Amoonguss', ability: 'Regenerator' }, { species: 'Clefairy', ability: 'Friend Guard' }],
+    [{ species: 'Ogerpon-Hearthflame', item: 'Hearthflame Mask', ability: 'Mold Breaker' },
+      { species: 'Clefairy', ability: 'Friend Guard' }],
   ].map((team, s) => checkedTeam(formatid, team.map(set =>
     ({ gender: 'F', nature: 'Serious', evs: { hp: 4 }, moves: ['Protect'], ...set })), sides[s]));
   const battle = new Battle({ formatid, seed: '1,2,3,4',
@@ -932,17 +933,21 @@ console.log('PASS: a double switch preserves the earlier order with a third acto
   battle.makeChoices('team 123', 'team 12');
   battle.makeChoices('move 1, move 1', 'move 1, move 1');
   assert.equal(battle.turn, 2);
-  const observed = extractChannelMessages(battle.log.join('\n'), [2])[2];
+  const logs = extractChannelMessages(battle.log.join('\n'), [0, 2]);
   battle.destroy();
-  const seen = setsFromLog(observed, 'p1', formatid, { standIn: true, channel: 2 }).sets;
-  const first = guessTeam(formatid, seen, battleDate);
-  const probe = first.map(set => ({ ...set, nature: 'Serious', evs: { hp: 1 } }));
-  assert.equal(checkedTeam(formatid, probe, 'p1')[2].gender, 'F');
-  const trial = await searchReplay({ formatid, battleDate, observed, channel: 2, sets: [first, teams[1]],
-    known: [false, true], playerNames: ['A', 'B'], sampleSeed: 1 });
-  assert(trial.built.report.complete, JSON.stringify(trial.built.report.diffs));
-  const replay = await playInput(trial.built.inputLog);
-  assert(!replay.errors.length && verifiedReplay(observed, replay.channels[2]).match);
+  for (const channel of [2, 0]) {
+    const observed = logs[channel];
+    const known = [false, channel === 2];
+    const sets = sides.map((side, s) => known[s] ? teams[s] :
+      guessTeam(formatid, setsFromLog(observed, side, formatid, { standIn: true, channel }).sets, battleDate));
+    const probe = sets[0].map(set => ({ ...set, nature: 'Serious', evs: { hp: 1 } }));
+    assert.equal(checkedTeam(formatid, probe, 'p1')[2].gender, 'F');
+    const trial = await searchReplay({ formatid, battleDate, observed, channel, sets, known,
+      playerNames: ['A', 'B'], sampleSeed: 1 });
+    assert(trial.built.report.complete, JSON.stringify(trial.built.report.diffs));
+    const replay = await playInput(trial.built.inputLog);
+    assert(!replay.errors.length && verifiedReplay(observed, replay.channels[channel]).match);
+  }
 }
 console.log('PASS: a hidden team keeps the preview gender and the order of distinct lead announcements.');
 
