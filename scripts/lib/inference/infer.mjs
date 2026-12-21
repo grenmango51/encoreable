@@ -5461,7 +5461,9 @@ async function inferOnce({
             if (found || ahead || !affordable()) break;
             if (value === d.now) continue;
             const changes = accompany([{ ...d, value }]);
-            const got = await probe(changes);
+            // The new speed may tie the refused actor. Sorting the
+            // hidden choice and settling the tie can both need dice.
+            const got = await probe(changes, knowledge, { tie: true });
             if (got?.b && !got.cached) judge(changes, got);
             // Paying for Speed can change the damage the preceding
             // move dealt. If that hid the order we were testing, try

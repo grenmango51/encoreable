@@ -158,6 +158,9 @@ for an individual key group, and completed reverse scans of individual partners.
 them after the ordinary sweep, focal proofs first, charging visits and table writes to the
 key budget the sweep left unused.
 
+At a critical hit absent from the replay, a non-critical damage probe can read the replay's
+HP line only when no other die besides the damage roll enters the answer.
+
 After an open-sheet rebuild, a bounded projection joins two Pokémon with damage rows that read
 the same stat of a third, when a hit, a Speed rule or both join the two. The projection uses one
 shared stat value for both rows and intersects only completed support. The third keeps only the

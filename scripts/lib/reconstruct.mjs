@@ -5037,8 +5037,10 @@ async function reconstructOnce({
     function* attempts() {
       for (const { d, draw } of pending) {
         for (const value of candidates(draw)) yield { d, value };
+        // A tie can mask the effect of this draw. Try the paired pins
+        // before spending the rest of the budget on less relevant dice.
+        if (paired.length) yield* paired.splice(0);
       }
-      yield* paired;
     }
     for (const { d, value, order, face } of attempts()) {
       if (effectProbes[t] >= Math.min(8, maxProbes)) { common.limits.add('effectProbes'); return false; }
@@ -5601,6 +5603,7 @@ async function reconstructOnce({
           }
           return 1;
         };
+        movePass.sort((a, b) => dirRank(a) - dirRank(b));
         firstPass.sort((a, b) => dirRank(a) - dirRank(b) || (outranks(b.score, a.score) ? 1 : outranks(a.score, b.score) ? -1 : a.v - b.v));
       }
       orderedRanked = [firstItem, ...movePass, ...firstPass, ...secondPass];

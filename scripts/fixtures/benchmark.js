@@ -22,6 +22,7 @@ const QUICK = new Set([
   'fuzz:106', 'fuzz:107', 'fuzz:108', 'fuzz:109', 'fuzz:110',
   'fuzz:1005', 'fuzz:1009', 'fuzz:1016',
   'mimic:gen9championsvgc2026regmcbo3-2697435503',
+  'mimic:gen9championsvgc2026regmcbo3-2710985957',
   'mimic:gen9championsvgc2026regmcbo3-2721660489',
   'mimic:gen9championsvgc2026regmcbo3-2725844217',
   'mimic:gen9championsvgc2026regmdbo3-2730129094',
@@ -414,6 +415,8 @@ const PLANTED = [
 // and named with what it exposed.
 const SWEPT = [
   // Keep the slow outliers separate from December's independent sample.
+  'mimic:gen9championsvgc2026regmcbo3-2710985957', // a non-critical damage probe with another die in base power
+  'mimic:gen9championsvgc2026regmdbo3-2731663782', // an earlier Speed tie and a hidden priority together explain a refusal
   'mimic:gen9championsvgc2026regmc-2696088172', // an earlier spread hit hides which move the simulator refused
   'mimic:gen9championsvgc2026regmcbo3-2691984203', // a visible target and a hidden priority both determine the order
   'mimic:gen9championsvgc2026regmcbo3-2693949624', // a recoil mismatch after a knockout and a stat write

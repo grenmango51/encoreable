@@ -9735,8 +9735,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           let damage = info.d;
           if (hit.cutoff) {
             const dmg = cutoffDamageEvent(rec.pokemon, ctx.source, effect, Math.max(1, hit.real), ctx.items, info.before);
-            hitCtx = { ...hitCtx, dice: dmg.failDraws, lines: null, shown: !hit.cutoff.survived && !dmg.failDraws.length ? [] : null };
-            damage = dmg.value;
+            if (dmg === null) return unread;
+            hitCtx = { ...hitCtx, dice: [], lines: null, shown: hit.cutoff.survived ? null : [] };
+            damage = dmg;
           }
           if (!hit.supported) return carriedChange(rec, hit, hitCtx);
           try {
@@ -10719,22 +10720,31 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return null;
   }
 
-  /**
-   * Run `Damage` dry at the scaffold's own stats for a hit read ahead of the
-   * cutoff, with every random chance in it failing so Focus Band stays silent
-   * when no survival line was shown.
-   */
+  // A dry draw never enters the interceptor's real trace. At a critical
+  // hit the replay didn't show, only the damage roll is free to vary.
+  // Let the interceptor identify that roll. If a callback asks for any
+  // other die we don't know the non-critical answer.
+  function damageRollOnly(fn) {
+    let extra = false;
+    const dry = st.dry;
+    st.dry = {
+      roll: 0,
+      ahead(from, to, size, offset) { extra = true; return offset; },
+    };
+    try {
+      const value = fn();
+      return extra ? null : value;
+    } finally {
+      st.dry = dry;
+    }
+  }
+
   function cutoffDamageEvent(pokemon, source, effect, x, items, before) {
     return guarded(() => {
       const undo = patchAll([{ pokemon, hp: before }]);
       try {
         restoreItems(items);
-        const { value, thrown } = withDice(st, () => withRoll(0, () => battle.runEvent('Damage', pokemon, source, effect, x, true)));
-        const failDraws = thrown.map(d => ({ from: d.from, to: d.to, value: d.to === -1 ? d.from - 1 : d.to - 1 }));
-        if (!failDraws.length) return { value, failDraws };
-        restoreItems(items);
-        pokemon.hp = before;
-        return { value: withRoll(0, () => battle.runEvent('Damage', pokemon, source, effect, x, true), failDraws), failDraws };
+        return damageRollOnly(() => battle.runEvent('Damage', pokemon, source, effect, x, true));
       } finally {
         undo();
       }
@@ -10999,13 +11009,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           c.moveHitData = carriedHitData(move, target);
           c.willCrit = false;
           try {
-            return withDice(st, () => withRoll(0, () => origGetDamage.call(actions, source, target, c, true)));
+            return damageRollOnly(() => origGetDamage.call(actions, source, target, c, true));
           } finally {
             undo();
           }
         }), null);
-        if (typeof probe?.value === 'number' && probe.thrown.every(d => d.from === ROLLS && d.to === -1)) {
-          hit = independent(() => analyseHit(source, target, move, clone, false, probe.value, pre, origGetDamage, probe.thrown, hpBefore, blockedBySub),
+        if (typeof probe === 'number') {
+          hit = independent(() => analyseHit(source, target, move, clone, false, probe, pre, origGetDamage, [], hpBefore, blockedBySub),
             { supported: false });
           hit.rollAt = null;
           hit.cutoff = nonCrit;
