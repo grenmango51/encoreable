@@ -177,7 +177,9 @@ Scans only those ties need spend work of their own, and stop the ties, not the s
 In the additional formats, a callback that reproduces a move-slot change
 can show whether the acquired move survives a switch. It stays out of
 the original moves. A wildcard preview can try other legal formes before
-the first entrance. Guessed moves can be dropped to pass a team rule.
+the first entrance. Prefer guesses whose gender still matches the
+preview after validation. Guessed moves can be dropped to pass a team rule.
+Even different opening announcements can suggest an order for the leads.
 The additional formats retry legal teams in several orders, retaining the longest
 reproduced prefix. When an HP figure still differs, the search can pay for an
 investment from different stats and try nearby simulator maxima. A changed

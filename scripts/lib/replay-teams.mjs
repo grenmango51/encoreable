@@ -238,7 +238,7 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
   const usage = formatGuesses(formatid, date);
   const held = sets.filter(set => set.boxes.item === 'read');
   const clause = ruleTable.has('itemclause') && dex.formats.get('itemclause').onValidateTeam;
-  const guess = (set, retry = false) => {
+  const guess = (set, retry = false, keepGender = set.gender === 'M' || set.gender === 'F') => {
     const species = dex.species.get(set.species);
     const prior = usage?.sets[broughtSpecies(dex, species.name)];
     const { boxes } = set;
@@ -272,8 +272,12 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
         !moves.some(shown => dex.moves.get(shown).id === m.id));
     // The test spread is incidental. Stat inference supplies the witness's
     // own investment, which is checked again on the whole team.
-    const legal = (candidate, offered) =>
-      legalSet(validator, { ...candidate, moves: offered, nature: 'Serious', evs: { hp: 1 } });
+    const legal = (candidate, offered) => {
+      // A legal event set can silently change the gender shown on
+      // preview. Prefer guesses that survive validation as displayed.
+      const copy = copySet({ ...candidate, moves: offered, nature: 'Serious', evs: { hp: 1 } });
+      return !validator.validateSet(copy, {})?.length && (!keepGender || copy.gender === set.gender);
+    };
     for (const item of items) {
       for (const ability of abilities) {
         const candidate = {
@@ -308,10 +312,11 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
         if (form.baseSpecies !== species.baseSpecies || form.id === species.id || form.battleOnly) continue;
         const other = { ...set, name: form.name, species: form.name };
         Object.defineProperty(other, 'boxes', { value: boxes });
-        const candidate = guess(other, true);
+        const candidate = guess(other, true, keepGender);
         if (candidate) return candidate;
       }
     }
+    if (!retry && keepGender) return guess(set, false, false);
     if (retry || trial) return null;
     // A failed starting guess by itself cannot establish a rules conflict.
     // Ask about the public preview separately, with no guess supplied.

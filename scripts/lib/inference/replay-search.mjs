@@ -1395,7 +1395,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       });
       const actions = lines.every(p => p[1] === 'move' || p[1] === 'cant');
       const switching = lines.every(p => p[1] === 'switch');
-      if (!actions && !switching && !(lines[0][1] === lines[1][1] && lines[0][1]?.startsWith('-'))) return false;
+      // Different effects can announce the two leads. Treat their
+      // public subjects as order hints, whatever each line calls them.
+      const leads = d.turn === 0 && expandedFormat(formatid) && lines.every(p => p[1]?.startsWith('-'));
+      if (!actions && !switching && !leads && !(lines[0][1] === lines[1][1] && lines[0][1]?.startsWith('-'))) return false;
       if (!lines.every(p => /^p[12][a-d]: /.test(p[2])) || lines[0][2] === lines[1][2]) return false;
       // A voluntary switch announces the incoming set. Ask the simulator
       // who occupied the position when the choices were made.
