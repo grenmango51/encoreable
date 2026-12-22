@@ -41,7 +41,7 @@ import { shownAbilities } from './inference/usage.mjs';
 import { hpAt, trainingFor } from './replay-teams.mjs';
 
 const require = createRequire(import.meta.url);
-const { Battle, BattleStream, Dex, Teams, toID } = require('pokemon-showdown');
+const { Battle, BattleStream, Dex, Pokemon, Teams, toID } = require('pokemon-showdown');
 // Not re-exported by `sim/index.ts`. This is the sim's
 // own resolver for the secret/public split, so no percentage arithmetic of ours
 // exists anywhere in this project.
@@ -224,7 +224,10 @@ function planSegment(segment, dex, readAnnouncements) {
       const side = identSide(parts[2]);
       const from = identSlot(parts[2]);
       const to = Number(parts[3]);
-      if (startOf[side] && from >= 0 && to >= 0) [startOf[side][from], startOf[side][to]] = [startOf[side][to], startOf[side][from]];
+      if (startOf[side] && from >= 0 && to >= 0) {
+        [startOf[side][from], startOf[side][to]] = [startOf[side][to], startOf[side][from]];
+        plan.startOf = startOf;
+      }
       continue;
     }
 
@@ -268,7 +271,11 @@ function planSegment(segment, dex, readAnnouncements) {
     if (kind === 'cant') {
       const side = identSide(parts[2]);
       const orig = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
-      if (left[side] && orig >= 0 && !left[side].has(orig)) plan.order.push({ side, slot: orig, kind: 'cant' });
+      if (left[side] && orig >= 0 && !left[side].has(orig)) {
+        // A refusal can name the move the player tried to use. Treat
+        // this only as a hint among choices offered by this request.
+        plan.order.push({ side, slot: orig, kind: 'cant', tried: toID(parts[4] || '') });
+      }
       continue;
     }
 
@@ -348,12 +355,17 @@ function recoverChargeTargets(plans) {
     for (const side of ['p1', 'p2']) {
       for (const [slot, action] of plan.actions[side].entries()) {
         if (!action || action.target || !action.needsTarget) continue;
-        for (const later of plans.slice(k + 1)) {
-          const match = later.actions[side][slot];
+        // The stored choice follows its user through position swaps. The
+        // next request names the slot it occupied at the end of this turn.
+        let current = slot;
+        for (let j = k + 1; j < plans.length; j++) {
+          const slots = plans[j - 1].startOf?.[side];
+          if (slots) current = slots.indexOf(current);
+          const match = plans[j].actions[side][current];
           if (match?.moveid === action.moveid && match.target) {
             action.target = match.target;
             action.recovered = true;
-            action.landsOn = plans.indexOf(later);
+            action.landsOn = j;
             break;
           }
         }
@@ -901,11 +913,15 @@ export function sampler(sampleSeed) {
 // ----------------------------------------------------------------- the driver
 
 /** Relative target location: positive for a foe, negative for an ally. */
-function targetLoc(actorSide, targetIdent) {
-  const side = identSide(targetIdent);
+function targetLoc(side, targetIdent) {
+  const ally = identSide(targetIdent) === side.id;
   const slot = identSlot(targetIdent);
-  if (slot < 0) return null;
-  return side === actorSide ? -(slot + 1) : slot + 1;
+  if (slot >= 0) return ally ? -(slot + 1) : slot + 1;
+  // A fainted ally can still occupy a slot in the request. Showdown
+  // prints its name without the slot on a [notarget] move. Offer that
+  // location to validTargetLoc first and keep the other choices.
+  const at = ally ? side.active.findIndex(p => p?.fainted && p.fullname === targetIdent) : -1;
+  return at < 0 ? null : -(at + 1);
 }
 
 /**
@@ -1202,8 +1218,12 @@ function choiceFor(side, plan, state, notes) {
         }
         if (minPrio > maxPrio) { minPrio = -Infinity; maxPrio = Infinity; }
       }
-      const loc = action?.recovered && action.target ? targetLoc(sideId, action.target) : null;
-      const hint = plan.hints?.[sideId][i];
+      // When something changed the choice before it ran, the move the
+      // replay names and the position it hit are still good first tries.
+      // Keep every other legal move and target in the radix.
+      const shown = action?.recovered || (state.openSheet && action?.target);
+      const loc = shown && action.target ? targetLoc(side, action.target) : null;
+      const hint = plan.hints?.[sideId][i] || (state.openSheet && order[at]?.tried);
       const usable = slot.moves
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
@@ -1212,7 +1232,7 @@ function choiceFor(side, plan, state, notes) {
         })
         .filter(m => !m.disabled)
         .sort((a, b) => Number(b.id === hint) - Number(a.id === hint) || a.miss - b.miss
-          || (action?.recovered ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
+          || (shown ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
           || Math.abs(a.prio) - Math.abs(b.prio)
           || state.selfSwitchLast(a, b)
           || a.j - b.j);
@@ -1250,11 +1270,9 @@ function choiceFor(side, plan, state, notes) {
     const moveTarget = offered[at].target;
     let suffix = '';
     if (moveTarget && CHOOSABLE_TARGETS.has(moveTarget)) {
-      // `|move|…|Shadow Ball|p2: Glalie|[notarget]` names a *side*, not a slot -
-      // the chosen target had already left the field, so there is no slot to
-      // read. Where the log does name a slot, that is only where the move
-      // *landed*, which is the best guess and not a fact.
-      const loc = action.target ? targetLoc(sideId, action.target) : null;
+      // The target shown is where the move landed. Redirection can
+      // make the player's choice different, so try that slot first.
+      const loc = action.target ? targetLoc(side, action.target) : null;
       const options = targetOptions(side, i, moveTarget, loc);
       // A fainted target can lose the letter of its position but
       // still name the ally's side. Prefer a legal choice on that side.
@@ -1428,6 +1446,67 @@ export function override(obj, name, fn) {
   return () => { if (had) obj[name] = prev; else delete obj[name]; };
 }
 
+// Showdown asks for a listener on each active Pokemon several times per
+// event. Only remember an empty list. A listener itself carries mutable
+// state, a holder, ordering information and a callback into that battle.
+// The reviewed Champions findPokemonEventHandlers looks at these effect
+// identities only, except on duration queries. Look them up afresh even
+// within a single event: calling a handler can change any of them.
+const missesByDex = new WeakMap();
+function sameEffects(entry, p, slots) {
+  if (entry.species !== p.baseSpecies || entry.status !== p.status ||
+      entry.ability !== p.ability || entry.item !== p.item) return false;
+  let i = 0;
+  for (const id in p.volatiles) if (entry.volatiles[i++] !== id) return false;
+  if (i !== entry.volatiles.length) return false;
+  i = 0;
+  for (const id in slots) if (entry.slots[i++] !== id) return false;
+  return i === entry.slots.length;
+}
+
+export function rememberEmptyHandlers(battle, verify) {
+  const find = battle.findPokemonEventHandlers;
+  const dex = battle.dex;
+  if (dex.currentMod !== 'champions' || find !== Battle.prototype.findPokemonEventHandlers ||
+      battle.getCallback !== Battle.prototype.getCallback) return;
+  let bySpecies = missesByDex.get(dex);
+  if (!bySpecies) missesByDex.set(dex, bySpecies = new WeakMap());
+  const last = new WeakMap();
+  const lookup = function (p, name, key) {
+    if (key || name === 'onSwitchIn' || this !== battle || p.battle !== battle ||
+        p.getStatus !== Pokemon.prototype.getStatus || p.getItem !== Pokemon.prototype.getItem ||
+        p.getAbility !== Pokemon.prototype.getAbility) return find.call(this, p, name, key);
+    const slots = p.side.slotConditions[p.position];
+    let entry = last.get(p);
+    if (!entry || !sameEffects(entry, p, slots)) {
+      let states = bySpecies.get(p.baseSpecies);
+      if (!states) bySpecies.set(p.baseSpecies, states = []);
+      entry = states.find(e => sameEffects(e, p, slots));
+      if (!entry) {
+        entry = {
+          species: p.baseSpecies, status: p.status, ability: p.ability, item: p.item,
+          volatiles: Object.keys(p.volatiles), slots: slots ? Object.keys(slots) : [], empty: new Set(),
+        };
+        if (states.length >= 16) states.shift();
+        states.push(entry);
+      }
+      last.set(p, entry);
+    }
+    if (entry.empty.has(name)) {
+      if (verify && find.call(this, p, name, key).length) {
+        throw new Error(`Simulator found a handler for a cached miss on ${p.fullname} ${name}`);
+      }
+      // findEventHandlers appends other listeners to the returned array.
+      return [];
+    }
+    const handlers = find.call(this, p, name, key);
+    if (!handlers.length) entry.empty.add(name);
+    return handlers;
+  };
+  // Keep the hook out of snapshots and state signatures.
+  Object.defineProperty(battle, 'findPokemonEventHandlers', { value: lookup, configurable: true, writable: true });
+}
+
 // ------------------------------------------------------------ per-draw control
 
 /**
@@ -1447,6 +1526,40 @@ function drawsOf(trace, seg) {
     rows.push({ i, lo, hi, value, at, chance: !!chance, chanceNum: chanceNum ?? null, noop: !!noop });
   }
   return rows;
+}
+
+// A different unseen choice can change how many dice Showdown throws
+// before the very first move. Find a settled draw at the same log line
+// with the same shape. Never carry the rest of a shifted suffix blind.
+// These are guesses only. The new play must beat the old one.
+function shiftedPins(base, draws, t, cut) {
+  const pins = {}, turns = {};
+  let shifted = false;
+  for (const [k, value] of Object.entries(base.subs)) {
+    if (base.subTurn[k] === t && Number(k) >= cut) continue;
+    pins[k] = value;
+    turns[k] = base.subTurn[k];
+  }
+  // An unforced face from the original play can be just as important
+  // as a pinned one when the generator is now several draws ahead.
+  let start = 0;
+  for (const x of base.trace) {
+    if (x.i < cut || x.noop) continue;
+    while (start < draws.length && draws[start].at < x.at) start++;
+    for (let i = start; i < draws.length && draws[i].at === x.at; i++) {
+      const d = draws[i];
+      if (d.i < cut || d.noop || d.lo !== x.lo || d.hi !== x.hi ||
+          d.chance !== x.chance || d.chanceNum !== x.chanceNum) continue;
+      start = i + 1;
+      if (d.i !== x.i && d.value !== x.value) shifted = true;
+      if (d.i !== x.i || base.subTurn[x.i] === t) {
+        pins[d.i] = x.value;
+        turns[d.i] = t;
+      }
+      break;
+    }
+  }
+  return shifted ? { pins, turns } : null;
 }
 
 /**
@@ -1513,6 +1626,9 @@ export function sameButHp(a, b) {
   return x.every((part, i) => (i === at ? status(part) === status(y[i]) : part === y[i]));
 }
 
+const pastHp = (want, got) => got.map((line, i) =>
+  line !== want[i] && i < want.length && sameButHp(want[i], line) ? want[i] : line);
+
 /**
  * A turn as the observed log has it (`wantHard`) and as the rebuilt one printed
  * it (`gotHard`), on the lines the comparison is made on. From turn
@@ -1539,7 +1655,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     exactUpTo = known.partial ? proved.length : Infinity;
     provedUpTo = known.proved === undefined ? exactUpTo : hard(known.lines.slice(0, known.proved)).length;
   }
-  if (k >= lenientFrom) gotHard = gotHard.map((line, i) => (line !== wantHard[i] && i < wantHard.length && sameButHp(wantHard[i], line) ? wantHard[i] : line));
+  if (k >= lenientFrom) gotHard = pastHp(wantHard, gotHard);
   return { wantHard, gotHard, exactUpTo, provedUpTo };
 }
 
@@ -1567,7 +1683,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
  * cannot be placed - the turn already disagrees, a Substitute took it, a roll
  * the dry run cannot answer - gets no entry and is searched in full.
  */
-function steerDice(battle, { at, turn, compare, channel, out, announced }) {
+function steerDice(battle, { at, turn, compare, channel, out, announced, openSheet }) {
   const st = battle.__rng;
   const actions = battle.actions;
   let draws = null;
@@ -1650,7 +1766,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
    * Where the observed turn stands when a hit starts: whether the hit's target
    * is shown a crit and which line is its HP line, before the next action.
    */
-  function expect(target) {
+  function expect(target, from = null) {
     const now = standing();
     if (!now) return null;
     const ident = String(target);
@@ -1662,7 +1778,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       if (parts[1] === '-crit') crit = true;
       if ((parts[1] === '-end' && parts[3] === 'Substitute')
         || (parts[1] === '-activate' && parts[3] === 'move: Substitute' && parts[4] === '[damage]')) break;
-      if (parts[1] === '-damage' && parts.length === 4) line = i;
+      if (parts[1] === '-damage' && (from ? tagsOf(now.wantHard[i]).from === from : parts.length === 4)) line = i;
     }
     return { ...now, crit, line };
   }
@@ -1684,7 +1800,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
 
   const none = wrong => ({ reps: [], groups: new Map(), wrong });
 
-  function bracket(source, target, move, clone, items, seen, current, real, thrown) {
+  function bracket(source, target, move, clone, items, seen, current, real, thrown, selfHit = null) {
     // No HP line for this target before the next action: the hit landed on
     // nothing the log shows, and its roll has nothing to fix - unless a
     // Substitute took it, whose breaking the roll does decide.
@@ -1711,6 +1827,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         // A fresh copy each time, so no dry run sees another's changes.
         let x = dry(() => {
           restoreItems(items);
+          if (selfHit) return selfHit();
           const copy = cloneMove(clone);
           copy.moveHitData = through;
           return origGetDamage.call(actions, source, target, copy, true);
@@ -1975,6 +2092,48 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   };
 
   const origGetDamage = actions.getDamage;
+  if (openSheet) {
+    // A self-hit takes its roll outside getDamage. Read it when the
+    // simulator hands the result to damage, so the dry calculation
+    // uses the same event source and effect as the real hit.
+    const self = actions.getConfusionDamage;
+    const damage = battle.damage;
+    let pending = null;
+    actions.getConfusionDamage = function (pokemon, power) {
+      if (at.k !== turn || st.dry || draws) return self.call(this, pokemon, power);
+      const seen = expect(pokemon, battle.effect?.id);
+      if (!seen || seen.line < 0) return self.call(this, pokemon, power);
+      const items = snapItems([pokemon]);
+      const calc = () => self.call(this, pokemon, power);
+      const got = [];
+      draws = got;
+      try {
+        const { value, thrown } = withDice(st, calc);
+        if (got.length === 1 && typeof value === 'number') {
+          pending = { pokemon, value, seen, items, calc, thrown, i: got[0] };
+        }
+        return value;
+      } finally {
+        draws = null;
+      }
+    };
+    battle.damage = function (value, target, source, effect) {
+      const hit = pending;
+      pending = null;
+      if (hit && at.k === turn && !st.dry && target === hit.pokemon && source === target &&
+          value === hit.value && effect && typeof effect === 'object') {
+        const current = faceOf(hit.i);
+        if (current !== undefined) {
+          const fits = bracket(source, target, effect, null, hit.items, hit.seen, current, value, hit.thrown, hit.calc);
+          if (fits) {
+            out.set(hit.i, fits);
+            count('self-hit rolls read from the simulator');
+          }
+        }
+      }
+      return damage.apply(this, arguments);
+    };
+  }
   actions.getDamage = function (source, target, move, suppress) {
     if (at.k !== turn || st.dry || draws || typeof move !== 'object' || !move || move.category === 'Status') {
       return origGetDamage.call(this, source, target, move, suppress);
@@ -2059,13 +2218,15 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       }
     } else if (cur.sec.volatileStatus === 'flinch' && !cur.sec.status && !boosts && !cur.sec.onHit) {
       if (chance !== undefined && chance < 100) {
-        if (!cur.willMove || cur.hadFlinch || (procced && !cur.gotFlinch)) out.set(cur.roll, none(false));
+        if (cur.hadFlinch || (procced && !cur.gotFlinch)) out.set(cur.roll, none(false));
         else {
+          // A Pokemon that has already acted can be called back into
+          // action later this turn, even with no move left in the queue.
           const want = flinchOutcome(now, ident);
           if (want !== null) {
             const entry = chanceEntry({ i: cur.roll, n: chance, d: 100 }, want);
             if (entry) out.set(cur.roll, entry);
-          }
+          } else if (!cur.willMove) out.set(cur.roll, none(false));
         }
       }
     } else if (cur.sec.volatileStatus === 'confusion' && !cur.sec.status && !boosts && !cur.sec.onHit) {
@@ -2800,6 +2961,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (battle.inputLog[1]?.startsWith('>rng at ')) battle.inputLog.splice(1, 1);
     if (Object.keys(subs).length) battle.inputLog.splice(1, 0, atLine(subs));
   }
+  if (state0.openSheet) rememberEmptyHandlers(battle, !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES);
   const sendLine = stream
     ? line => stream.write(line)
     : (line) => {
@@ -2840,7 +3002,15 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // Each draw also records how long the log was when it was thrown: a die
   // cannot change a line written before it.
   const push = trace.push;
-  trace.push = row => push.call(trace, { ...row, at: battle.log.length });
+  trace.push = row => push.call(trace, {
+    ...row, at: battle.log.length,
+    shuffle: !!battle.__rng?.shuffle,
+    // An effect can reveal a random interval or a sample several turns
+    // later. Its id only orders probes, never decides a die.
+    effect: row.chance ? undefined : battle.effect?.id,
+    holder: !row.chance && battle.effect?.id ? battle.effectState?.target?.fullname : undefined,
+    move: row.chance || row.to < 0 ? undefined : battle.activeMove?.id,
+  });
   if (!from && subs && Object.keys(subs).length) await stream.write(atLine(subs));
 
   const compare = (k, slice) => compareTurn({ segments, exact, channel, lenientFrom }, k, slice);
@@ -2961,6 +3131,12 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   };
   const origSpeedSort = battle.speedSort;
   battle.speedSort = function (list, cmp) {
+    if (state0.openSheet && list === battle.queue.list && !battle.__rng?.dry) {
+      const start = trace.length;
+      const sorted = origSpeedSort.call(this, list, cmp);
+      for (let j = start; j < trace.length; j++) trace[j].actionOrder = true;
+      return sorted;
+    }
     const frame = eachStack.length ? eachStack[eachStack.length - 1] : null;
     if (frame && !frame.sortingDone && !battle.__rng?.dry) {
       const d0 = battle.__rng?.draws ?? 0;
@@ -2997,7 +3173,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   };
   const steered = steer === null ? null : new Map();
   const announced = steered && lateRolls && battle.activePerHalf === 2 ? new Map() : null;
-  if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered, announced });
+  if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered, announced, openSheet: state0.openSheet });
   if (!from) await stream.write(header.slice(1).join('\n'));
 
   const notes = from ? from.notes.slice() : [];
@@ -3019,6 +3195,12 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   const layouts = trialPrefixes && !from ? [] : null;
   let targetRead = null;
   let badTurn = null;
+  // The best-effort replay already plays through HP differences. Keep
+  // its prefix to the first non-HP stop, exactly where lookahead starts
+  // searching. A refused choice or a new radix can change a second
+  // play, so in those cases let lookahead run from the start as usual.
+  let reading = tolerant && state0.openSheet;
+  let ahead = null;
   let logAt = from ? from.logAt : 0;
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
@@ -3062,6 +3244,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     let low = unseen ? variant % unseen : 0;
     let high = unseen ? Math.floor(variant / unseen) : variant;
     const state = {
+      openSheet: state0.openSheet,
       reveal: state0.reveal,
       previews: state0.previews,
       sizes: state0.sizes,
@@ -3171,10 +3354,14 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
 
     widths[k] = state.variantWidth;
     invisiblePrios[k] = state.invisiblePrios;
-    if (state.slotDigits) slotDigitsByTurn[k] = state.slotDigits;
     // Only a turn with more variants than the search walks needs the unseen
     // choices first; every variant of any other turn is walked anyway.
     if (radices && !radices[k] && state.unseenWidth > 1 && state.variantWidth > maxVariants) radices[k] = state.unseenWidth;
+    // A pin can start this turn on a nonzero variant before its first
+    // play has established the hidden-choice radix. The same number may
+    // now name different moves. Never attribute that play's target reads
+    // to choices decoded with the newly learned radix.
+    if (state.slotDigits && (!variant || unseen === (radices?.[k] || 0))) slotDigitsByTurn[k] = state.slotDigits;
     if (state.invisible && !hidden.includes(k)) hidden.push(k);
     const slice = battle.log.slice(logAt);
     logAt = battle.log.length;
@@ -3195,6 +3382,14 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '',
         ...(state.refused?.length ? { refused: state.refused } : {}), ...(state.cap ? { cap: state.cap } : {}) }) : found;
 
+    if (reading && (state.unsatisfied || (variant && unseen !== (radices?.[k] || 0)))) reading = false;
+    if (reading && diff) {
+      const other = firstDivergence(wantHard, pastHp(wantHard, gotHard));
+      if (other) {
+        ahead = { badTurn: k, diffs: [{ turn: k, ...other }], inputLog: [...battle.inputLog], rawLog: [...battle.log], trace: [...trace] };
+        reading = false;
+      }
+    }
     if (diff) {
       diffs.push({ turn: k, ...diff });
       badTurn = k;
@@ -3237,6 +3432,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     ended: battle.ended,
     winner: battle.winner || null,
   };
+  if (reading) ahead = { badTurn: null, diffs: [], inputLog: result.inputLog, rawLog: result.rawLog, trace };
+  if (ahead) result.ahead = ahead;
 
   if (stream) {
     stream.destroy?.();
@@ -3527,6 +3724,10 @@ function prober(common, t) {
   const keyOf = subs => Object.keys(subs).map(Number).sort((a, b) => a - b).map(i => `${i}=${subs[i]}`).join(' ');
   return {
     ahead(list) {
+      // A single probe has nothing to overlap. Don't start a second
+      // simulator until this search has work for it.
+      if (list.length < 2 || common.threads < 3) return;
+      common.pool ||= probePool(common.threads, common.formatid);
       if (!common.pool) return;
       for (const subs of list) {
         const key = keyOf(subs);
@@ -3536,7 +3737,7 @@ function prober(common, t) {
       }
     },
     async get(subs) {
-      const job = jobs.get(keyOf(subs));
+      const job = jobs.size && jobs.get(keyOf(subs));
       // The search itself only ever waits on promises, so a worker's messages
       // are read only when it yields: once, before a queued probe is taken back.
       if (job?.state === 'queued') await new Promise(resolve => setImmediate(resolve));
@@ -3808,6 +4009,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   // turn's stall line is carried into `rewalk`; speculative `fallback` commits
   // at a stall never mask another choice variant.
   let clean = { score, subs: { ...subs }, subTurn: { ...subTurn }, trace: drawsOf(run.trace, t) };
+  let choiceHint;
   const noteClean = () => {
     if (score[0] > clean.score[0]) {
       const stopLog = failAt(remember(run));
@@ -3935,6 +4137,17 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     // alone brings the line any closer. Flipping an accuracy or hit-count die
     // adds or drops the damage rolls after it, so those wait for the next pass.
     const rawFixes = all.filter(d => subs[d.i] === undefined && reach(d) && wrong(d) && run.steer.get(d.i).reps.length);
+    // At the smallest budget, hand an HP mismatch back to the spread
+    // picker if the simulator found no matching roll. A different earlier
+    // die or choice can still fix this, so signal the cut and let a later
+    // search ask that question.
+    const diff = run.diffs[0];
+    if (common.directed && diff && sameButHp(diff.expected, diff.actual) && !rawFixes.length
+      && all.some(d => reach(d) && wrong(d) && !run.steer.get(d.i).reps.length)) {
+      count('HP stops handed back after checking the roll');
+      cut = 'probes';
+      break;
+    }
     const shiftFix = rawFixes.find(d => run.steer.get(d.i).shifts);
     const fixes = shiftFix
       ? rawFixes.filter(d => d.i <= shiftFix.i || (run.steer.get(shiftFix.i).accuracy && run.steer.get(d.i).accuracy))
@@ -3978,7 +4191,15 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
         }
       }
       if (shiftAt === Infinity && after.length < all.length) shiftAt = all[after.length].i;
-      const kept = fixes.filter(d => d.i < shiftAt);
+      // Changing an earlier target's outcome can add a line before the
+      // next target's check. If Showdown threw the same dice at those
+      // ordinals and used every pin, keep the whole advancing trial.
+      // Neither half alone need change the amended move line.
+      const applied = common.state0.openSheet && shiftAt < Infinity && scoreOf(probe, t)[0] > score[0]
+        && fixes.every(d => after.some(q => q.i === d.i && q.value === trial[d.i] &&
+          q.lo === d.lo && q.hi === d.hi && q.chance === d.chance && q.chanceNum === d.chanceNum));
+      const kept = applied ? fixes : fixes.filter(d => d.i < shiftAt);
+      if (applied && fixes.some(d => d.i >= shiftAt)) count('steered pins kept after a log offset changed');
       if (kept.length === fixes.length && outranks(scoreOf(probe, t), score)) {
         ask.cancel();
         const prevLines = score[0];
@@ -4015,7 +4236,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
       }
     }
 
-    for (const draw of order) {
+    single: for (const draw of order) {
       if (subs[draw.i] !== undefined || !reach(draw)) continue;
       const same = v => run.steer?.get(draw.i)?.groups.get(v) || [v];
 
@@ -4054,6 +4275,45 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
           }
           probes++;
           found.set(key, rec);
+          // A secondary may be gone, yet the very next line is still
+          // wrong because the simulator ran a different hidden move.
+          // Keep the steered die for a separate walk of those choices.
+          // Do not mix it into the pins proved by a longer prefix.
+          if (common.state0.openSheet && wrong(draw) && slotDigits?.some(d => d.hidden) &&
+              rec.score[0] === score[0] && diff?.expected?.startsWith('|cant|') &&
+              rec.diffs[0]?.actual !== diff.actual &&
+              rec.diffs[0]?.actual?.split('|')[2] === diff.expected.split('|')[2]) {
+            choiceHint = { score: rec.score, actual: rec.diffs[0].actual, subs: { ...subs, [draw.i]: v },
+              subTurn: { ...subTurn, [draw.i]: t }, trace: drawsOf(rec.trace, t) };
+          }
+          // A spread hit can write two unwanted lines before either
+          // target's HP. Removing just the first leaves the second at the
+          // same offset. Its die was beyond the original divergence, so
+          // steer again from this probe and try the two pins together.
+          if (common.state0.openSheet && wrong(draw) && draw.chance && probes + 2 <= budget
+            && rec.score[0] === score[0] && rec.diffs[0]?.actual !== diff?.actual) {
+            const next = { ...subs, [draw.i]: v };
+            const flipped = await runTo(common, next, t, t);
+            probes++;
+            const reaches = canReach(common, flipped, t, { strictMove: true });
+            for (const later of drawsOf(flipped.trace, t)) {
+              if (later.i <= draw.i || next[later.i] !== undefined || !reaches(later)) continue;
+              const fix = flipped.steer?.get(later.i);
+              if (!fix?.wrong || !fix.reps.length) continue;
+              const face = fix.reps[0];
+              const paired = await ask.get({ ...next, [later.i]: face });
+              probes++;
+              if (scoreOf(paired, t)[0] > score[0]) {
+                const faces = fix.groups.get(face) || [face];
+                commit(draw.i, v, shapeOf(draw));
+                commit(later.i, faces[sample.pick(faces.length)], shapeOf(later));
+                count('turns advanced by a newly reachable draw');
+                committed = true;
+                break single;
+              }
+              break;
+            }
+          }
         }
         const reach = rec.score;
         if (outranks(reach, best)) { best = reach; winners.length = 0; winners.push(...same(v)); }
@@ -4426,6 +4686,9 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     score = scoreOf(run, t);
   }
 
+  if (common.state0.openSheet && run.diffs[0]?.expected?.startsWith('|cant|') && clean.score[0] === score[0]) {
+    clean.actual = run.diffs[0].actual;
+  }
   count('turns searched');
   count(score[0] === Infinity ? 'probes on turns the search solved' : 'probes on turns it left unsolved', probes);
   if (score[0] !== Infinity) count('turns left unsolved');
@@ -4441,7 +4704,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     probes,
     score,
     tried,
-    clean,
+    clean: choiceHint?.score[0] === score[0] ? { ...clean, choiceHint } : clean,
     diff: run.diffs[0] || null,
     unionReadMask,
     sampled,
@@ -4536,7 +4799,8 @@ function exactHp(rawLog, who) {
  * later turn inherits, and it is the same uniform draw over the same consistent
  * set that the forward pass makes.
  */
-async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict = false, failing = null, tried = null, alternatives = []) {
+async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict = false, failing = null, tried = null, alternatives = [], spend = () => true) {
+  if (!spend(1)) return false;
   const run = await runTo(common, subs, t, t);
   if (scoreOf(run, t)[0] !== Infinity) return false;
   const was = who ? exactHp(run.rawLog, who) : null;
@@ -4549,7 +4813,7 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
   ask.ahead(draws.flatMap(draw => candidates(draw, run.steer).map(v => ({ ...subs, [draw.i]: v }))).slice(0, budget));
   for (const draw of draws) {
     for (const v of candidates(draw, run.steer)) {
-      if (probes >= budget) { common.limits.add('redrawProbes'); break; }
+      if (probes >= budget || !spend(1)) { common.limits.add('redrawProbes'); break; }
       const probe = await ask.get({ ...subs, [draw.i]: v });
       probes++;
       if (scoreOf(probe, t)[0] !== Infinity) continue;
@@ -4568,7 +4832,7 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
   // ones that bring the failing turn closer to the observation - or leave a
   // Substitute that fails on a later hit closer to holding or breaking there -
   // are the ones worth a backtrack.
-  if (!moving.length && failing !== null && failing > t && options.length) {
+  if (!moving.length && failing !== null && failing > t && options.length && spend(1)) {
     const beforeRun = await runTo(common, { ...subs, ...tried }, failing);
     const before = scoreOf(beforeRun, failing);
     const subLine = l => /^\|(-end|-activate)\|(p[1-4])[a-d]?: ([^|]+)\|(?:move: )?Substitute(\||$)/.exec(String(l || ''));
@@ -4583,6 +4847,7 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
     const wasSub = subKey ? run.subHps?.[subKey] : undefined;
     const subBetter = [];
     for (const option of options) {
+      if (!spend(failing - t + 1)) break;
       const afterRun = await runTo(common, { ...subs, ...tried, [option.i]: option.value }, failing);
       const after = scoreOf(afterRun, failing);
       if (after[0] > before[0] || (after[0] === before[0] && after[1] > before[1])) {
@@ -4605,10 +4870,11 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
     for (const alt of alternatives) {
       if (moving.length || probes >= budget) break;
       if (alt === keep) continue;
+      if (!spend(1)) break;
       common.variants[failing] = alt;
       const was = scoreOf(await runTo(common, subs, failing), failing);
       for (const option of options) {
-        if (probes >= budget) { common.limits.add('redrawProbes'); break; }
+        if (probes >= budget || !spend(failing - t + 1)) { common.limits.add('redrawProbes'); break; }
         probes++;
         const after = scoreOf(await runTo(common, { ...subs, [option.i]: option.value }, failing), failing);
         if (after[0] > was[0] || (after[0] === was[0] && after[1] > was[1])) moving.push(option);
@@ -4734,6 +5000,7 @@ async function reconstructOnce({
   packedTeams,
   // The sides whose spreads are guesses, whose max HP proves nothing alone.
   guessed = null,
+  openSheet = false,
   playerNames,
   observed,
   forced = null,
@@ -4747,6 +5014,11 @@ async function reconstructOnce({
   sampleSeed = 1,
   maxProbes = 4000,
   maxVariants = MAX_VARIANTS,
+  variantBudget = maxVariants,
+  redrawBudget = Infinity,
+  directed = false,
+  samplePriorities = false,
+  preferredChoice = null,
   maxBacktracks = 6,
   maxDieBacktracks = DIE_BACKTRACKS,
   exact = null,
@@ -4761,7 +5033,7 @@ async function reconstructOnce({
 }) {
   const VERIFY_TARGETS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TARGETS;
   const dex = Dex.forFormat(formatid);
-  const { segments, plans, cutEarly, state0, avatar } = readTurns({
+  const { segments, plans, cutEarly, state0: read, avatar } = readTurns({
     formatid, packedTeams, channel, guessed, forced, observed, throughTurn, dex, trialPlan,
   });
   const sample = sampler(sampleSeed);
@@ -4772,6 +5044,7 @@ async function reconstructOnce({
     `>player p2 ${JSON.stringify({ name: playerNames[1], avatar: avatar.p2, team: packedTeams[1] })}`,
   ];
 
+  const state0 = { ...read, openSheet };
   const reseeds = new Array(segments.length).fill(null);
   const variants = new Array(segments.length).fill(0);
   for (const [k, v] of Object.entries(pins?.variants || {})) {
@@ -4803,10 +5076,11 @@ async function reconstructOnce({
   const localExact = exact ? new Map(exact) : null;
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
-    id: ++contextCount, snaps: new Map(), pool: probePool(threads, formatid), tally, radices: {}, maxVariants, recorded,
+    directed,
+    id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: {}, maxVariants, recorded,
     unusedPriorityDraws: stopAtMismatch && expandedFormat(formatid),
     lateRolls: !!trialPlan && stopAtMismatch && expandedFormat(formatid),
-    turnPlays: (channel === 0 && guessed?.length === 2) || (stopAtMismatch && expandedFormat(formatid))
+    turnPlays: openSheet || (channel === 0 && guessed?.length === 2) || (stopAtMismatch && expandedFormat(formatid))
       ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
       : null,
     // Every limit that cut a search short somewhere in this rebuild, even one
@@ -4817,16 +5091,26 @@ async function reconstructOnce({
   // A backtrack to a die proved to bring the failing turn closer costs a few
   // probes, not a guess, so it has a budget of its own.
   let dieBacktracks = 0;
+  // Changing an earlier die can replay every turn between it and the
+  // failure, under every face and again under every invisible choice.
+  // Charge that distance across all the scans of this rebuild.
+  let redrawsLeft = redrawBudget;
+  const spendRedraw = cost => {
+    if (redrawsLeft >= cost) { redrawsLeft -= cost; return true; }
+    redrawsLeft = 0;
+    common.limits.add('redrawProbes');
+    return false;
+  };
   let forcedDraws = 0;
 
-  // Every variant walked on a turn: up to `maxVariants`, and when unseen
+  // Every variant walked on a turn: up to `variantBudget`, and when unseen
   // choices fill the low digits (`radices`), each visible target choice at
   // `low = 0` (`h * unseen`) too, so unseen moves never starve a target.
-  const variantList = (all, unseen) => {
-    const w = Math.min(all, maxVariants);
+  const variantList = (all, unseen, cap = variantBudget) => {
+    const w = Math.min(all, cap);
     const out = [...Array(w).keys()];
     if (unseen > 1) {
-      for (let v = unseen; v < all && out.length < w + maxVariants; v += unseen) {
+      for (let v = unseen; v < all && out.length < w + cap; v += unseen) {
         if (v >= w) out.push(v);
       }
     }
@@ -4941,14 +5225,36 @@ async function reconstructOnce({
       }
       const hasDownstreamPins = Object.keys(subs).some(i => subTurn[i] >= t) || variants.slice(t + 1).some(Boolean);
       if (!hasDownstreamPins && !pins.proof) break;
-      const tVariants = variantList(run.widths?.[t] || 1, common.radices[t] || 0);
+      // Check the whole ordinary choice walk before judging a proof, even
+      // in a cheap round. Reuse a failure only where the changed targets
+      // went unread up to that failure, with these same pins.
+      const unseen = common.radices[t] || 0;
+      const tVariants = variantList(run.widths?.[t] || 1, unseen, pins.proof && known ? maxVariants : variantBudget);
+      const digits = run.slotDigits?.[t];
+      const failed = [];
+      const remember = (v, r) => {
+        const mask = computeReadMask(common, r, t, digits);
+        if (mask >= 0) failed.push({ mask, spec: variantSpec(digits, unseen, v) });
+      };
+      remember(keep, run);
       let advanced = false;
       for (const v of tVariants) {
         if (advanced || Date.now() >= deadline) break;
         if (v === keep) continue;
+        const spec = failed.length && variantSpec(digits, unseen, v);
+        const hit = spec && failed.some(e => sameUnderMask(e.spec, spec, e.mask));
+        if (hit && !VERIFY_TARGETS) {
+          count('pin recovery plays skipped, unread target');
+          continue;
+        }
         variants[t] = v;
+        const from = eventsNow();
         const probe = await runTo(common, subs, t);
+        count('pin recovery plays');
+        count('pin recovery plays events', eventsNow() - from);
         advanced = probe.badTurn === null || probe.badTurn > t;
+        if (hit && advanced) throw new Error(`VERIFY_TARGETS pin recovery mismatch on turn ${t} v=${v}`);
+        if (!hit && !advanced) remember(v, probe);
       }
       if (!advanced) {
         variants[t] = keep;
@@ -5005,11 +5311,112 @@ async function reconstructOnce({
   // How often each failing HP line has been backtracked from, to blame each
   // turn that moved its Pokemon's HP in its turn.
   const blamed = new Map();
+  // When an effect prints a different line, try its earlier interval
+  // draws before searching every unseen choice of this turn. An ordinary
+  // replay from the beginning must pass the line and the entire prefix.
+  const checkedEffects = new Set();
+  // An earlier draw may not be visible until the turn's last line,
+  // after rolling the current turn exhausted its own probe allowance.
+  const effectProbes = new Uint8Array(segments.length);
+  const retryEffect = async (t, diff = run.diffs[0], settled = false) => {
+    if (!openSheet || t < 2) return false;
+    if (!diff || diff.index < 0 || sameButHp(diff.expected, diff.actual)) return false;
+    // Two different actors are often a matter of unseen priority. Give
+    // those choices a chance before spending the earlier-draw allowance.
+    // A later discrepancy under the better choice may name the same
+    // effect on a different Pokemon.
+    const acting = line => /^\|(?:move|cant)\|(p[12][a-d]):/.exec(line)?.[1];
+    // Include a line that starts a Pokémon's action before its move
+    // is announced. Its hidden choice can still change its priority.
+    const actor = line => opensMoveAct(line) ? line.split('|')[2]?.slice(0, 3) : acting(line);
+    const a = actor(diff.expected), b = actor(diff.actual);
+    if (a && b && a !== b && (!settled || (acting(diff.expected) && acting(diff.actual)))) return false;
+    const holders = new Set([diff.expected, diff.actual].map(l => String(l || '').split('|')[2]?.replace(/^(p[12])[a-d]:/, '$1:')));
+    const names = new Set([diff.expected, diff.actual].flatMap(l => String(l || '').split('|').slice(3)
+      .map(x => toID(x.replace(/^\[from\] /, '').replace(/^(?:move|ability|item): /, '')))));
+    names.delete('');
+    const pending = [];
+    for (let j = run.trace.length - 1; j >= 0; j--) {
+      const d = run.trace[j];
+      if (d.noop || d.mark >= t || !(d.mark >= 0)) continue;
+      // When one effect expires it may announce a different one. A short
+      // interval drawn for the same holder is worth replaying too. Keep
+      // bare dice (including damage rolls) out of this wider search.
+      const interval = d.holder && holders.has(d.holder) && d.from > 0 && d.to > d.from && d.to - d.from <= 8;
+      if (!interval && !names.has(d.effect) && !names.has(d.move)) continue;
+      const key = `${t}|${diff.index}|${d.i}|${d.effect}|${variants[t]}`;
+      if (checkedEffects.has(key)) continue;
+      checkedEffects.add(key);
+      const draw = drawsOf([d], d.mark)[0];
+      if (draw) pending.push({ d, draw });
+    }
+    // A shuffle inside an effect carries its name too. Try its own
+    // rolls first, then the shuffles. Prefer smaller choices over a
+    // large roll for an amount already fixed by a previous line.
+    const relevance = ({ d }) => (d.shuffle ? -4 : 0) + (names.has(d.effect) ? 2 : 0)
+      + (d.holder && holders.has(d.holder) ? 1 : 0);
+    pending.sort((a, b) => relevance(b) - relevance(a) || (a.draw.hi - a.draw.lo) - (b.draw.hi - b.draw.lo));
+    const paired = [];
+    function* attempts() {
+      for (const { d, draw } of pending) {
+        for (const value of candidates(draw)) yield { d, value };
+        // A tie can mask the effect of this draw. Try the paired pins
+        // before spending the rest of the budget on less relevant dice.
+        if (paired.length) yield* paired.splice(0);
+      }
+    }
+    for (const { d, value, order, face } of attempts()) {
+      if (effectProbes[t] >= Math.min(8, maxProbes)) { common.limits.add('effectProbes'); return false; }
+      if (Date.now() >= deadline) return false;
+      effectProbes[t]++;
+      const changes = { ...subs, [d.i]: value };
+      if (order) changes[order.i] = face;
+      const why = order ? 'an earlier draw and a tied action' : 'an earlier draw of the differing effect';
+      const probe = await playThrough({ ...common, why, subs: changes });
+      const passed = scoreOf(probe, t)[0];
+      if (passed <= diff.index) {
+        // A tied action can hide the earlier die's effect. Try a shuffle
+        // the simulator actually threw with that die changed. The two
+        // pins together must reproduce a longer prefix.
+        if (!order && passed === diff.index && (a || b) && names.has(d.effect) && holders.has(d.holder) &&
+            holders.size === 2 && probe.diffs[0]?.actual === diff.actual) {
+          const reaches = canReach(common, probe, t, { strictMove: true });
+          const shuffles = probe.trace.filter(r => r.mark === t && r.actionOrder && reaches(r));
+          for (const tie of drawsOf(shuffles, t).reverse()) {
+            for (const v of candidates(tie)) paired.push({ d, value, order: tie, face: v });
+          }
+        }
+        continue;
+      }
+      count('stops passed by ' + why);
+      // The newly reached action can throw more dice. As for a
+      // carried choice, let it search them even if the earlier stop
+      // spent the turn's last probe. The effect limit still applies.
+      spent[t] = 0;
+      if (subs[d.i] === undefined) forcedDraws++;
+      subs[d.i] = value;
+      subTurn[d.i] = d.mark;
+      if (order) {
+        if (subs[order.i] === undefined) forcedDraws++;
+        subs[order.i] = face;
+        subTurn[order.i] = t;
+      }
+      run = probe;
+      remember();
+      return true;
+    }
+    return false;
+  };
   while (run.badTurn !== null) {
     if (Date.now() >= deadline) { stop = 'deadline'; common.limits.add('deadline'); break; }
     const t = run.badTurn;
 
     onProgress(`turn ${t}: settling draws - observed ${run.diffs[0]?.expected ?? '(nothing)'}`);
+    // The simulator amends a move line as the move plays. Try this
+    // turn's choices and dice first when its user and move agree. An
+    // earlier use of that move can have left several intervals running
+    // and a later line can tell us which one needs to change.
+    if (!sameMoveHead(run.diffs[0]?.expected, run.diffs[0]?.actual) && await retryEffect(t)) continue;
 
     let solved = false;
     // The hidden choices the turn came with: not always the first - a turn
@@ -5051,7 +5458,7 @@ async function reconstructOnce({
       Object.assign(subTurn, enteringSubTurn);
     };
     const allVariants = run.widths?.[t] || 1;
-    const turnVariants = variantList(allVariants, common.radices[t] || 0);
+    let turnVariants = variantList(allVariants, common.radices[t] || 0);
     const hasHidden = (run.hidden || []).includes(t) && turnVariants.length > 1;
     const slotDigits = run.slotDigits?.[t]?.length ? run.slotDigits[t] : null;
     const unseenForT = common.radices[t] || 0;
@@ -5062,6 +5469,66 @@ async function reconstructOnce({
       if (!s) { s = variantSpec(slotDigits, unseenForT, v); specCache.set(v, s); }
       return s;
     };
+    // When the actors disagree, first try changing how the invisible
+    // choices sort. The wider search still walks the visible targets.
+    const differentActors = diff => {
+      const a = /^\|(move|cant)\|(p[12][a-d]):/.exec(diff?.expected);
+      const b = /^\|(move|cant)\|(p[12][a-d]):/.exec(diff?.actual);
+      return a && b && a[2] !== b[2];
+    };
+    const orderFirst = samplePriorities && !maxBacktracks && differentActors(run.diffs[0]);
+    // A choice the replay never showed often matters only by where it
+    // sorted. In early rounds try one of each simulator priority with
+    // each visible target choice. This orders guesses, never excludes a
+    // move. The full search and the check of a handed proof stay separate.
+    if (samplePriorities && hasHidden && slotDigits) {
+      // Form the product directly. A hidden slot's first choice at a
+      // different priority can lie beyond the entire linear probe budget,
+      // and the usual radix is still in effect on smaller turns.
+      const digits = [...slotDigits].sort((a, b) => Number(b.hidden) - Number(a.hidden));
+      const strides = new Map();
+      let stride = 1;
+      for (const d of unseenForT ? digits : slotDigits) {
+        strides.set(d, stride);
+        stride *= d.options.length;
+      }
+      // The order can already be right while the move's target or
+      // outcome is wrong. Another slot's unseen choice can change that
+      // outcome even at the same priority. Try each move before walking
+      // the visible targets, as we do for a refused action.
+      const onMove = sameMoveHead(run.diffs[0]?.expected, run.diffs[0]?.actual);
+      const refused = new Set(plans[t].order.filter(a => a.kind === 'cant').map(a => `${a.side}:${a.slot}`));
+      // When the move itself agrees, vary its target before the other
+      // visible choices. Leave the strides in the simulator's order.
+      if (openSheet && onMove) {
+        const actor = run.diffs[0].expected.split('|')[2];
+        const key = `${identSide(actor)}:${identSlot(actor)}`;
+        const rank = d => d.hidden ? 0 : d.slotKey === key ? 1 : 2;
+        digits.sort((a, b) => rank(a) - rank(b));
+      }
+      let sampled = [0];
+      for (const d of digits) {
+        const { hidden, slotKey, options } = d;
+        if (orderFirst && !hidden) continue;
+        const seen = new Set();
+        const next = [];
+        for (const [i, opt] of options.entries()) {
+          const key = !orderFirst && (onMove || refused.has(slotKey)) ? opt.base : opt.prio;
+          if (hidden && seen.has(key)) continue;
+          seen.add(key);
+          for (const v of sampled) {
+            next.push(v + i * strides.get(d));
+            if (next.length >= variantBudget) break;
+          }
+          if (next.length >= variantBudget) break;
+        }
+        sampled = next;
+      }
+      if (sampled.length < allVariants) {
+        turnVariants = sampled;
+        count('turns sampled by invisible choice priority');
+      }
+    }
     const turnPinsKey = (s, st) => Object.keys(s)
       .filter(k => st[k] === t)
       .map(Number)
@@ -5081,7 +5548,27 @@ async function reconstructOnce({
     // guessed spreads are the likeliest cause, and
     // the evidence pass settles them next. The turn is searched as it was
     // played and the other choices walked only when a round gets no further.
-    const firstTry = maxBacktracks === 0 && !hasHidden && /^\|-(damage|heal|sethp)\|/.test(String(run.diffs[0]?.expected || ''));
+    // A hidden choice can make the simulator announce a different
+    // effect instead of the expected HP change. Walk those choices
+    // under the settled dice before blaming the guessed spreads.
+    const hpMismatch = diff => ((!openSheet || !hasHidden || /^\|-(damage|heal|sethp)\|/.test(diff?.actual)) &&
+        /^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')))
+      || (openSheet && diff && sameButHp(diff.expected, diff.actual));
+    // Two switches in the opposite order can also be the first hint
+    // that a spread needs changing. Let the picker try the order before
+    // walking targets of all the moves that led up to the replacements.
+    const switched = diff => openSheet && samplePriorities &&
+      diff?.expected?.startsWith('|switch|') && diff.actual?.startsWith('|switch|') &&
+      diff.expected.split('|')[2]?.slice(0, 3) !== diff.actual.split('|')[2]?.slice(0, 3);
+    const firstTry = maxBacktracks === 0 && (!hasHidden || variantBudget < maxVariants) &&
+      (hpMismatch(run.diffs[0]) || switched(run.diffs[0]));
+    // On a partially matched turn a previous round may already have
+    // found a hidden move (e.g. one the simulator later refused). Try it
+    // first when it ties the default. The ordinary proof and pin checks
+    // above never rely on a choice from an unverified turn.
+    const preferred = hasHidden && preferredChoice?.turn === t && preferredChoice.variant < allVariants
+      ? preferredChoice.variant : entering;
+    if (preferred !== entering && !turnVariants.includes(preferred)) turnVariants.unshift(preferred);
     if (firstTry && turnVariants.length > 1) count('turns searched as first played, their other choices left');
     const seenInitial = [];
     if (slotDigits && enteringPinsEmpty) {
@@ -5094,7 +5581,7 @@ async function reconstructOnce({
         });
       }
     }
-    for (const v of firstTry ? [] : turnVariants) {
+    for (const v of firstTry ? [preferred] : turnVariants) {
       if (solved) break;
       if (v === entering) continue;
       const spec = specOf(v);
@@ -5140,7 +5627,7 @@ async function reconstructOnce({
       }
     }
     ranked.sort((a, b) => (outranks(b.score, a.score) ? 1 : outranks(a.score, b.score) ? -1
-      : (a.v === entering ? -1 : b.v === entering ? 1 : a.v - b.v)));
+      : (a.v === preferred ? -1 : b.v === preferred ? 1 : a.v === entering ? -1 : b.v === entering ? 1 : a.v - b.v)));
 
     let hitProbes = false;
     const searchedVariants = new Set();
@@ -5183,6 +5670,7 @@ async function reconstructOnce({
         if (w) w.searched = got.score;
         if (got.solved) solved = true;
         else {
+          if (await retryEffect(t, got.diff, !hasHidden)) continue;
           consider(got.score, first.v, got.tried, got.clean);
           noteDeadResolved(first.v, got, Math.min(rem, cap), fromEmpty);
         }
@@ -5195,8 +5683,9 @@ async function reconstructOnce({
     // likeliest cause is the guessed spreads, which the evidence pass settles
     // next; the turn's other choices are walked only when a round gets no
     // further (a search that stops early proves nothing either way).
-    const quick = !solved && maxBacktracks === 0 && /^\|-(damage|heal|sethp)\|/.test(String(firstStopDiff?.expected || ''));
-    if (quick) count('turns handed on after their best choice stopped on an HP figure');
+    const quick = !solved && maxBacktracks === 0 && (hpMismatch(firstStopDiff) || switched(firstStopDiff));
+    if (quick) count(switched(firstStopDiff) ? 'switch orders handed on after the first choice'
+      : 'turns handed on after their best choice stopped on an HP figure');
 
     // The dice the search settled under one hidden choice can be the ones
     // another needs: the damage roll found under a substituted move is the roll
@@ -5217,7 +5706,15 @@ async function reconstructOnce({
     const rewalk = async (shareFn) => {
       if (solved || !partial || turnVariants.length <= 1 || partial === rewalkedFrom) return false;
       rewalkedFrom = partial;
-      const base = partial.clean;
+      const { clean } = partial;
+      if (clean.choiceHint) {
+        count('hidden choices tested under a steered draw');
+        if (await rewalkUnder(shareFn, clean.choiceHint)) return true;
+        if (solved) return false;
+      }
+      return rewalkUnder(shareFn, clean);
+    };
+    const rewalkUnder = async (shareFn, base) => {
       const baseKey = turnPinsKey(base.subs, base.subTurn);
       if (rewalkedKeys.has(baseKey)) {
         count('rewalks skipped, same pins');
@@ -5226,6 +5723,7 @@ async function reconstructOnce({
       rewalkedKeys.add(baseKey);
       const cleanDraws = new Map((base.trace || []).map(d => [d.i, d]));
       const seenRewalk = [];
+      const shifted = new Set();
       let better = null;
       for (const v of turnVariants) {
         if (solved) break;
@@ -5250,7 +5748,8 @@ async function reconstructOnce({
           const start = probe.starts?.[t] ?? 0;
           const stopLog = turnFailLogAt(common, t, start, probe.rawLog.slice(start), score[0], false, score[1] === -1);
           let cutOrd = Infinity;
-          for (const d of drawsOf(probe.trace, t)) {
+          const observed = drawsOf(probe.trace, t);
+          for (const d of observed) {
             const was = cleanDraws.get(d.i);
             if (was && (d.lo !== was.lo || d.hi !== was.hi || d.chance !== was.chance)) {
               cutOrd = Math.min(cutOrd, d.i);
@@ -5278,6 +5777,30 @@ async function reconstructOnce({
               heldSubs = prunedSubs;
               heldSubTurn = prunedSubTurn;
             }
+            if (openSheet && hasHidden && spec && !rHit && spent[t] < maxProbes && score[0] < base.score[0]) {
+              const moves = spec.map(o => o.base).join('|');
+              // Restoring an earlier roll can bring the next die back
+              // into view. Continue only on a strictly longer prefix.
+              let moved = !shifted.has(moves) && shiftedPins(base, observed, t, cutOrd);
+              while (moved && spent[t] < maxProbes) {
+                shifted.add(moves);
+                spent[t]++;
+                count('rewalks with shifted dice');
+                holdFrom(moved.pins, moved.turns);
+                const replay = await runTo(common, subs, t);
+                const movedScore = scoreOf(replay, t);
+                if (movedScore[0] <= score[0]) {
+                  holdFrom(heldSubs, heldSubTurn);
+                  break;
+                }
+                probe = replay;
+                score = movedScore;
+                heldSubs = moved.pins;
+                heldSubTurn = moved.turns;
+                count('rewalks advanced by shifted dice');
+                moved = score[0] < base.score[0] && shiftedPins(base, drawsOf(probe.trace, t), t, cutOrd);
+              }
+            }
           }
         }
         if (probe.badTurn === null || probe.badTurn > t) {
@@ -5297,7 +5820,15 @@ async function reconstructOnce({
         if (score[1] === -1) continue;
         const rKey = `${v}|${JSON.stringify(heldSubs)}`;
         if (rewalkTried.has(rKey)) continue;
-        const advances = score[0] > partial.at[1] || (!searchedVariants.has(v) && outranks(score, partial.at.slice(1)));
+        // A different invisible move can expose a die at exactly the
+        // same line, for the same actor. The number of matching fields
+        // need not change. Let the usual die search try that move once.
+        const diff = probe.diffs[0];
+        const refused = openSheet && hasHidden && base.actual && diff?.expected?.startsWith('|cant|') &&
+          diff.actual !== base.actual && diff.actual?.split('|')[2] === diff.expected.split('|')[2] &&
+          ties(score, partial.at.slice(1));
+        const advances = score[0] > partial.at[1] || (!searchedVariants.has(v) &&
+          (outranks(score, partial.at.slice(1)) || refused));
         if (advances && (!better || outranks(score, better.score))) {
           better = { v, score, subs: heldSubs, subTurn: heldSubTurn, rKey };
         }
@@ -5327,6 +5858,7 @@ async function reconstructOnce({
       const firstItem = ranked[0];
       const basePrio = new Map((firstItem.prios || []).map(p => [p.key, p.prio]));
       const prioDir = new Map();
+      let refusedSlot = -1;
       if (firstStopDiff) {
         const slotKeyOf = (line) => {
           const ident = String(line || '').split('|')[2] || '';
@@ -5336,20 +5868,46 @@ async function reconstructOnce({
         };
         const expParts = String(firstStopDiff.expected || '').split('|');
         const actParts = String(firstStopDiff.actual || '').split('|');
+        if (openSheet && slotDigits && expParts[1] === 'cant' && actParts[1] === 'move') {
+          const sk = slotKeyOf(firstStopDiff.expected);
+          refusedSlot = slotDigits.findIndex(d => d.hidden && d.slotKey === sk);
+        }
         if (actParts[1] === 'move' && expParts[2] && actParts[2] !== expParts[2]) {
           const sk = slotKeyOf(firstStopDiff.actual);
           if (sk && basePrio.has(sk)) prioDir.set(sk, -1);
-        } else if (expParts[1] === 'cant' && actParts[1] === 'move' && actParts[2] !== expParts[2]) {
+        }
+        // The expected actor's choice can be hidden even when the
+        // move we got belongs to a visible slot. A choice that moved it
+        // *too* early on the initial dice may match after settling a tie.
+        if (openSheet && (expParts[1] === 'cant' || opensMoveAct(firstStopDiff.expected)) &&
+            actParts[1] === 'move' && actParts[2] !== expParts[2]) {
           const sk = slotKeyOf(firstStopDiff.expected);
           if (sk && basePrio.has(sk)) prioDir.set(sk, 1);
         }
       }
       repSet.add(firstItem.v);
       const seenOutcomes = new Set([`${highOf(firstItem.v)}|${prioSig(firstItem.prios)}|${firstItem.score.join(',')}|${firstItem.actual}`]);
+      // The first dice may stop every choice on the very same earlier
+      // hit. Once past it, try one of each move the simulator might
+      // refuse, holding all the other slots at their best choices.
+      const firstSpec = refusedSlot >= 0 ? specOf(firstItem.v) : null;
+      const triedMoves = firstSpec && new Set([firstSpec[refusedSlot].base]);
+      const movePass = [];
       const firstPass = [];
       const secondPass = [];
       for (const item of ranked.slice(1)) {
         const key = `${highOf(item.v)}|${prioSig(item.prios)}|${item.score.join(',')}|${item.actual}`;
+        if (firstSpec) {
+          const spec = specOf(item.v);
+          const move = spec[refusedSlot].base;
+          if (!triedMoves.has(move) && spec.every((o, i) => i === refusedSlot || o === firstSpec[i])) {
+            triedMoves.add(move);
+            seenOutcomes.add(key);
+            repSet.add(item.v);
+            movePass.push(item);
+            continue;
+          }
+        }
         if (!seenOutcomes.has(key)) {
           seenOutcomes.add(key);
           repSet.add(item.v);
@@ -5368,9 +5926,10 @@ async function reconstructOnce({
           }
           return 1;
         };
+        movePass.sort((a, b) => dirRank(a) - dirRank(b));
         firstPass.sort((a, b) => dirRank(a) - dirRank(b) || (outranks(b.score, a.score) ? 1 : outranks(a.score, b.score) ? -1 : a.v - b.v));
       }
-      orderedRanked = [firstItem, ...firstPass, ...secondPass];
+      orderedRanked = [firstItem, ...movePass, ...firstPass, ...secondPass];
     } else {
       for (const item of ranked) repSet.add(item.v);
     }
@@ -5398,6 +5957,14 @@ async function reconstructOnce({
       }
       const fromEmpty = v !== entering || enteringPinsEmpty;
       const rem = maxProbes - spent[t];
+      // With no probes left this would play the same unaltered choice
+      // again. We already walked it and have at least as good a partial.
+      if (openSheet && rem <= 0 && partial && !outranks(score, partial.at.slice(1))) {
+        hitProbes = true;
+        searchedVariants.add(v);
+        count('turn searches left out with no probes');
+        continue;
+      }
       const cap = shareOf(v);
       const effCap = Math.min(rem, cap);
       const spec = fromEmpty ? specOf(v) : null;
@@ -5425,7 +5992,7 @@ async function reconstructOnce({
         while (await rewalk(() => shareOf())) { /* advance immediately when a bracket settles dice another needs */ }
       }
     }
-    if (!solved && allVariants > maxVariants) common.limits.add('variants');
+    if (!solved && (allVariants > variantBudget || (samplePriorities && turnVariants.length < allVariants))) common.limits.add('variants');
 
     while (!quick && await rewalk(() => shareOf())) { /* re-check if a later variant settled dice another needs */ }
 
@@ -5450,6 +6017,7 @@ async function reconstructOnce({
       }
       run = await playTrial('after a carried choice partial');
       remember();
+      if (run.badTurn === t && await retryEffect(t, run.diffs[0], true)) continue;
     }
 
     // A choice an earlier turn made and this one carried out - a charging
@@ -5568,7 +6136,7 @@ async function reconstructOnce({
         }
         if (carried) { spent[t] = 0; break; }
         variants[k] = keep;
-        if ((run.widths?.[k] || 1) > maxVariants) common.limits.add('variants');
+        if ((run.widths?.[k] || 1) > variantBudget) common.limits.add('variants');
       }
       if (!carried && carriers.length) {
         if (savedSnap) common.snaps.set(t, savedSnap);
@@ -5642,10 +6210,21 @@ async function reconstructOnce({
       blamed.set(key, n + 1);
       back = turns[n % turns.length];
     }
+    // Choosing an earlier die can entail replaying every turn under every
+    // face. Once the budget is spent, no such choice can be played. Report
+    // the limit before making that last scan, including on the first round
+    // where the HP budget is zero.
+    if (openSheet && back >= 0 && (hpFigure ? backtracks >= maxBacktracks : dieBacktracks >= maxDieBacktracks)) {
+      stop = hpFigure ? 'backtracks' : 'dieBacktracks';
+      common.limits.add(stop);
+      count('redraw scans left out at the backtrack limit');
+      break;
+    }
     // The failing turn's hidden choices, one for each score its search saw.
     const outcomes = [...new Map((variantsAt.get(t) || []).map(w => [JSON.stringify(w.score), w.variant])).values()].slice(0, MAX_OUTCOMES);
     let moved = false;
     while (back >= 0 && !moved) {
+      if (!redrawsLeft) { common.limits.add('redrawProbes'); break; }
       // The later turns keep the dice they settled while a die is judged, so
       // the failing turn gets as far as the line in question: an HP backtrack
       // settles them again afterwards, for the HP it moved, but judges a die
@@ -5653,9 +6232,13 @@ async function reconstructOnce({
       // off it reads - against them as they were.
       const later = Object.fromEntries(Object.entries(subs).filter(([key]) => subTurn[key] > back));
       if (hpFigure) forget(back + 1);
+      const redrawFrom = eventsNow();
       moved = hpFigure
-        ? await redrawTurn(back, common, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later)
-        : await redrawTurn(back, common, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes);
+        ? await redrawTurn(back, common, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later, [], spendRedraw)
+        : await redrawTurn(back, common, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes, spendRedraw);
+      const kind = hpFigure ? 'redraw scans for HP' : 'redraw scans for other lines';
+      count(kind);
+      count(`${kind} events`, eventsNow() - redrawFrom);
       if (!moved) back--;
     }
     if (!moved) { stop = 'stuck'; break; }
@@ -5698,7 +6281,20 @@ async function reconstructOnce({
     const from = eventsNow();
     common.lenientFrom = run.diffs[0].turn;
     common.id = ++contextCount;
-    let read = await playThrough({ ...common, why: 'reading on past HP figures', subs });
+    let read = run.ahead;
+    if (!read || common.turnPlays?.verify) {
+      const fresh = await playThrough({ ...common, why: 'reading on past HP figures', subs });
+      if (read) {
+        const { badTurn, diffs, inputLog, rawLog, trace } = fresh;
+        if (turnPlaySignature(read) !== turnPlaySignature({ badTurn, diffs, inputLog, rawLog, trace })) {
+          throw new ProbeVerificationError('VERIFY_PROBES mismatch reading past HP figures');
+        }
+      }
+      read = fresh;
+    } else {
+      common.tally.plays++;
+      count('lookaheads using the best-effort replay');
+    }
     const searched = new Set();
     while (read.badTurn !== null && !searched.has(read.badTurn) && read.diffs[0]?.index !== -1 && Date.now() < deadline) {
       const t = read.badTurn;
@@ -5707,7 +6303,12 @@ async function reconstructOnce({
       if (!got.solved) break;
       read = await playThrough({ ...common, why: 'reading on past HP figures', subs });
     }
-    readOn = { inputLog: read.inputLog, through: read.badTurn ?? segments.length };
+    readOn = {
+      inputLog: read.inputLog, rawLog: read.rawLog, through: read.badTurn ?? segments.length,
+      ...(openSheet ? { hints: {
+        subs: { ...subs }, turns: Object.fromEntries(read.trace.map(r => [r.i, r.mark])), variants: [...variants],
+      } } : {}),
+    };
     count('lookahead turns rebuilt past the stop', readOn.through - common.lenientFrom);
     count('lookahead rebuild events', eventsNow() - from);
     common.lenientFrom = Infinity;

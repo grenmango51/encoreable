@@ -1386,6 +1386,9 @@ export function closestSpread(kn, prev) {
     }
     return best ? best.spread : null;
   }
+  // Every moved point has positive cost. If the aim itself survives,
+  // it is the unique zero-cost answer, including under keyed ties.
+  if (legalSpread(prev, kn.spent) && containsSpread(kn, prev)) return fullEvs(prev);
   if (pairsOf(kn.ties).length || kn.ties?.[KEYED]) return closestPaired(kn, prev);
   if (FLAT.some(s => kn.ties?.[s])) return closestTied(kn, prev);
   const A = aliveOf(kn.dom.atk);

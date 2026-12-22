@@ -3290,7 +3290,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       if (rawClasses.length <= 1 || !withinStage2()) {
         // Still apply single-class exact knowledge when all surviving equipment is inert (1 class)!
-        if (rawClasses.length === 1 && withinStage2()) {
+        if (rawClasses.length === 1 && !rawClasses[0].unread && withinStage2()) {
           const only = rawClasses[0];
           const candSets = withItemClause(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item: only.repItem, ability: only.repAbil } : {})), s, i);
           const classHidden = prunedHiddenOf(candSets, pid, only.items.length === 1);
@@ -3673,7 +3673,7 @@ function onlyLiveNature(kn) {
 const jointSlice = kn => kn && !kn.known ? (kn.natures ? onlyLiveNature(kn) : kn) : null;
 const jointKey = j => `${j.attacker}|${j.stat}|${j.defender}`;
 
-function settleJointSupport(knowledge, joints, orders) {
+function settleJointSupport(knowledge, joints, orders, stars = new Map()) {
   const index = indexJoints(joints);
   const hasNatures = index.length > 0 && [...knowledge.values()].some(kn => kn.natures);
   let moved = false;
@@ -3681,7 +3681,7 @@ function settleJointSupport(knowledge, joints, orders) {
   for (let n = 0; n < 8; n++) {
     const slices = hasNatures ? new Map([...knowledge].map(([id, kn]) => [id, kn.natures ? onlyLiveNature(kn) : kn])
       .filter(([, slice]) => slice)) : knowledge;
-    const cut = index.length && applyJoints(slices, index, orders, idle);
+    const cut = index.length && applyJoints(slices, index, orders, idle, stars);
     if (cut && hasNatures) {
       for (const id of slices.keys()) syncKnowledge(knowledge.get(id));
     }
@@ -3770,12 +3770,16 @@ async function inferOnce({
   // would mix evidence read under two readings; the readings are inferred
   // each on its own instead (`spareDisguises`).
   fixedReadings = true,
+  // Another reading has a complete witness. This one must still contribute
+  // everything its verified prefix permits to the union.
+  alternativeReading = false,
+  readingHint = null,
   budgetScale = 1,
   usage = null,
   start = 'default',
   wide = false,
   widest = false,
-  // The lookahead with both sides guessed too: the `ahead` start (`restarts`).
+  // The alternate spectator search uses the other choice of HP lookahead.
   readAhead = false,
   partyLookahead = false,
   noRestarts = false,
@@ -3827,7 +3831,11 @@ async function inferOnce({
   maxRounds *= S;
   // The sides inferred: their spreads in a rebuild are guesses.
   const guessed = [0, 1].filter(s => !known?.[s]).map(s => `p${s + 1}`);
-  const searchLimits = { maxVariants: MAX_VARIANTS * S, maxDieBacktracks: DIE_BACKTRACKS * S, fixedReadings, guessed };
+  // Closed-sheet searches spend a simulator-event allowance on equipment.
+  // Keep their search and event accounting independent of open-sheet probes.
+  const openSheet = !hiddenFinal && sets.every(team => team.every(set => set.nature && !set.boxes));
+  let partyHint = partyLookahead;
+  const searchLimits = { maxVariants: MAX_VARIANTS * S, maxDieBacktracks: DIE_BACKTRACKS * S, fixedReadings, guessed, openSheet };
   const dex = Dex.forFormat(formatid);
   // `passes`: every evidence pass, the settles' and the guess picker's - the
   // work a round spends besides its rebuilds, counted as they are.
@@ -3924,7 +3932,8 @@ async function inferOnce({
     }
     return usual ? { ...usual.evs } : defaultSpread(dex, set, hp);
   }));
-  let picks = playback?.picks || firstGuesses(start);
+  const prior = openSheet && !pin && !readings && start === 'default' && !wide && !widest ? readingHint : null;
+  let picks = playback?.picks || prior?.picks || firstGuesses(start);
   const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !partyLookahead && !noRestarts
     ? parallel.ahead(restarts()) : null;
 
@@ -4026,7 +4035,7 @@ async function inferOnce({
         // tables before running another simulation.
         readJoints = null;
         const before = watch ? cloneKnowledge(knowledge) : null;
-        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient, fixedParty: lenient && partyLookahead, joints: wantJoints ? 'deferred' : false, hidden });
+        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient, fixedParty: lenient && partyHint, joints: wantJoints ? 'deferred' : false, hidden });
         if (pass.readJoints) {
           readJoints = pass.readJoints;
           delete pass.readJoints;
@@ -4345,6 +4354,7 @@ async function inferOnce({
       cutoff: first.cutoff,
       scaffoldOrders: first.scaffoldOrders || [],
       cutoffSpeeds: first.cutoffSpeeds || [],
+      noTrace: first.noTrace,
       seen: new Set(first.recs.filter(r => r.seen).map(r => r.id)),
       lent: new Map(first.recs.map(r => [r.id, r.lent || []])),
       partners: new Map(first.recs.map(r => [r.id, r.partners || []])),
@@ -4379,7 +4389,7 @@ async function inferOnce({
   let floor = 0;
   let reached = null;
   let exact = null;
-  let pins = null;
+  let pins = prior?.pins ?? null;
   const started = Date.now();
   // One seed for every round, so the dice a round hands on land on the same
   // generator: an ordinal nobody pinned draws the same value every time. When
@@ -4396,18 +4406,64 @@ async function inferOnce({
   // and a bigger one is only spent on a guess the evidence has no quarrel with.
   // The last resort samples differently: the search's own uniform choices can
   // corner it where a different draw of them would not.
+  const playerSheet = openSheet && guessed.length === 1;
+  // Compare just the public switch identity and details. A disguise can
+  // account for a different status as well as a different amount of HP.
+  // This is a search hint only. The log still has to match in full.
+  const switchReading = (diff, witness = built) => {
+    if (!openSheet || !(readings || alternativeReading) || !fixedReadings || wide || widest || start !== 'default'
+      || !diff) return false;
+    if (!/^\|(switch|drag)\|/.test(diff.expected)) {
+      // We already have a complete witness. A different entrant can
+      // change an announcement immediately after the switch, too. On
+      // a repeated stop there keep this reading's verified prefix in
+      // the union, even if a wider dice search might play further.
+      if (!alternativeReading || diff.turn !== prior?.turn) return false;
+      const { action } = locate(splitTurns(lines)[diff.turn] || [], diff);
+      return action.length > 1 && /^\|(switch|drag)\|/.test(action[0]);
+    }
+    const expected = diff.expected.split('|');
+    const actual = String(diff.actual || '').split('|');
+    if (expected.length !== actual.length || !expected.every((v, i) => i === 4 || actual[i] === v)) return false;
+    if (alternativeReading) return true;
+    return disguisableStays(formatid, packOf(picks), channel, observed, guessed)
+      .some(({ at, turn }) => turn === diff.turn && !witness?.forced?.includes(at) && lines[at]?.split('|')[2] === expected[2]);
+  };
+  const preferredChoice = b => {
+    const turn = b?.report.diffs[0]?.turn;
+    const variant = b?.pins.variants[turn];
+    return openSheet && variant && b.report.hidden?.includes(turn) ? { turn, variant } : null;
+  };
+  const lastProbes = openSheet ? Math.min(maxProbes, (playerSheet ? 144 : 96) * S) : maxProbes;
   const budgets = [
-    { maxProbes: Math.min(maxProbes, 150 * S), maxBacktracks: 0 },
-    { maxProbes: Math.min(maxProbes, 600 * S), maxBacktracks: 2 * S },
-    { maxProbes, maxBacktracks: 6 * S },
-    { maxProbes, maxBacktracks: 6 * S, resample: 1 },
+    { maxProbes: Math.min(maxProbes, (playerSheet ? 10 : openSheet ? 12 : 150) * S), maxBacktracks: 0 },
+    { maxProbes: Math.min(maxProbes, (playerSheet ? 48 : openSheet ? 32 : 600) * S), maxBacktracks: 2 * S },
+    { maxProbes: lastProbes, maxBacktracks: 6 * S },
+    { maxProbes: lastProbes, maxBacktracks: 6 * S, resample: 1 },
   ];
+  // A turn's hidden choice number must have the same meaning on every
+  // round. Limit how many we walk independently of the decoding radix.
+  const searchAt = (budget) => {
+    if (!openSheet) return searchLimits;
+    if (playerSheet) {
+      if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 12 * S, maxDieBacktracks: 0, directed: true, samplePriorities: true };
+      if (budget === budgets[1]) return { ...searchLimits, variantBudget: 24 * S, maxDieBacktracks: S, redrawBudget: 20 * S, samplePriorities: true };
+      return { ...searchLimits, variantBudget: 64 * S, redrawBudget: 64 * S };
+    }
+    if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 8 * S, maxDieBacktracks: 0, directed: true, samplePriorities: true };
+    if (budget === budgets[1]) return { ...searchLimits, variantBudget: 20 * S, maxDieBacktracks: S, redrawBudget: 16 * S, samplePriorities: true };
+    return { ...searchLimits, variantBudget: 48 * S, redrawBudget: 56 * S };
+  };
 
   // What the fallback found: each line no evidence hook reads, and each stat
   // coordinate it moved to get past a failing line, kept on that Pokemon's next
   // guesses while the rest of its spread stays free to move and released once
   // later evidence overrides it or a downstream stall contradicts it.
   const gaps = new Map();
+  // A stalled guess can ask the same fallback again on a later round.
+  // Keep the search allowance and its limits identical on a cache hit.
+  // An exact reading has a separate scaffold and is never shared here.
+  const recentFallbacks = new Map();
   const gap = (mark, entry, found = false, verify = null) => gaps.set(mark, { entry, at: mark.split('|').slice(0, 2).map(Number), found, verify });
   const searched = new Map();
   // The fixes the fallback took at each failing line, by how often: one the
@@ -4530,6 +4586,20 @@ async function inferOnce({
     }
     return out;
   };
+  // An alternate reading can start with the spreads and dice of a
+  // complete witness even for a lead that switched straight back out.
+  // With only a partial witness, reuse guesses before a late switch.
+  // Neither knowledge nor proofs transfer. Replay from the beginning.
+  const guessBefore = (turn, result) => {
+    if (!openSheet || pin || !Number.isFinite(turn)) return null;
+    const witness = result?.complete ? result : null;
+    if (!witness && turn < 3) return null;
+    return {
+      turn,
+      picks: (witness?.picks ?? picks).map(team => team.map(p => ({ ...p }))),
+      pins: prefixPins((witness?.built ?? built).pins, witness ? Infinity : turn - 1),
+    };
+  };
   const scaffoldLimit = (chosen, list, maxTurn = Infinity) => {
     let limit = maxTurn;
     for (const o of list) {
@@ -4580,19 +4650,25 @@ async function inferOnce({
   // only another HP figure (a lenient settle, `evidencePass`): what is still
   // possible narrowed further by the hits there, never kept. Null when the
   // round stopped on anything but an HP figure, or the reading added nothing.
-  // With one side's spreads guessed, or both in the `ahead` start: with both,
-  // every HP is a percentage and every hit a guess against a guess, and a pass
-  // over the longer log costs more than the rounds it saves in a search that
-  // rebuilds (2026-11-28, full tier: spectator rounds x0.81, events x1.07),
-  // but it rebuilds some that give up from every other start.
+  // Try reading past HP first for a spectator too. A separate start still
+  // guesses from the verified prefix alone if the lookahead led nowhere.
   const oneSide = sets.filter((_, s) => !known[s]).length === 1;
-  const readsAhead = oneSide || readAhead || partyLookahead;
-  const lookahead = async (diff) => {
+  const readsAhead = oneSide || partyLookahead ||
+    (openSheet && start === 'default' && !wide && !widest ? !readAhead : readAhead);
+  // The rebuild that wrote this recipe already produced its raw lines.
+  // Never reuse them under another recipe, including a different guess.
+  const passCache = b => openSheet && b?.rawLog ? new Map([['scaffold', b]]) : new Map();
+  const lookahead = async (diff, prepared = null) => {
     const log = built?.ahead?.inputLog || built?.inputLog;
     if (!readsAhead || !/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
     const ahead = cloneKnowledge(knowledge);
     // One pass: the guess it steers is proved on the verified turns anyway.
-    const read = await settle(log, ahead, new Map(), false, false, [], Infinity, 'lookahead', true, true);
+    const read = prepared || await settle(log, ahead, passCache(built.ahead || built), false, false, [], Infinity, 'lookahead', true, true);
+    if (prepared) {
+      for (const r of read.recs) intersectKnowledge(ahead.get(r.id), r.keys, r.flat, r.ties);
+      orderSpeeds(ahead, [...orders.values(), ...read.orders]);
+      for (const kn of ahead.values()) tighten(kn);
+    }
     const unknown = [...ahead].filter(([, kn]) => !kn.known);
     if (!read.hpOnly) { count('lookaheads that read no further'); return null; }
     count('lookahead turns read past the stop', (read.reach ?? splitTurns(lines).length) - (diff.turn ?? 0));
@@ -4608,6 +4684,118 @@ async function inferOnce({
       count('lookaheads that ruled out a real spread');
     }
     return ahead;
+  };
+  // Try to cross several hits in one rebuild. A lookahead can suggest
+  // both a spread and the rolls that went with it. Pin one side at a
+  // time on a private copy, so the second side sees the first side's
+  // damage rows. Never learn an order, a spread or an exact turn here.
+  const followHint = async (read, guideGuess) => {
+    if (!read.hpOnly || !guideGuess) { count('lookaheads without a usable trace'); return null; }
+    const cond = cloneKnowledge(knowledge);
+    const trial = picks.map(team => team.slice());
+    const rules = [...orders.values(), ...read.orders, ...read.scaffoldOrders];
+    const narrow = (cond, recs) => {
+      for (const r of recs) intersectKnowledge(cond.get(r.id), r.keys, r.flat, r.ties);
+      orderSpeeds(cond, rules);
+      for (const kn of cond.values()) {
+        if (kn.known) continue;
+        tighten(kn);
+        if (emptied(kn)) return false;
+      }
+      return true;
+    };
+    if (!narrow(cond, read.recs)) { count('lookaheads empty before choosing a side'); return null; }
+    const choose = (cond, s, { reverse = false, quantile, end } = {}) => {
+      const team = trial[s];
+      const pinned = new Set();
+      for (const i of reverse ? [...team.keys()].reverse() : team.keys()) {
+        const id = `p${s + 1}:${i}`;
+        // A hit on an ally can join two spreads within the side we are
+        // pinning. Condition that ally's guess on the partner already
+        // chosen, just as we do for the other team.
+        if (read.guideGuess && read.recs.find(r => r.id === id)?.partners?.some(p => pinned.has(p))) {
+          const recs = read.guideGuess(cond, false);
+          if (!recs || !narrow(cond, recs)) return false;
+          count('lookahead guesses conditioned on a teammate');
+        }
+        const kn = cond.get(id);
+        const prev = picks[s][i];
+        let chosen = quantile === undefined && containsSpread(kn, prev)
+          ? prev : closestSpread(kn, aimFor(kn, prev, quantile));
+        if (!chosen) return false;
+        if (end) {
+          const [stat, at] = end;
+          const values = aliveOf(kn.dom[stat]);
+          if (values.length < SPAN && values.length && values.at(at) !== chosen[stat]) {
+            chosen = spreadAt(kn, stat, values.at(at), chosen) || chosen;
+          }
+        }
+        team[i] = chosen;
+        pinKnowledge(kn, chosen);
+        pinned.add(id);
+        if (orderSpeeds(cond, rules) && !narrow(cond, [])) return false;
+      }
+      return true;
+    };
+    const trySide = async (work, first, preference) => {
+      if (!choose(work, first, preference)) return null;
+      if (!known[1 - first]) {
+        const recs = await guideGuess(work, false);
+        if (!recs || !narrow(work, recs)) { count('lookaheads empty after choosing a side'); return null; }
+        if (!choose(work, 1 - first, preference)) return null;
+      }
+      if (!ordersAllow(trial, rules)) return null;
+      return guideGuess(work, true);
+    };
+    // Pinning the wrong side first can leave its opponent no common
+    // spread across multiple hits. Reverse the conditioning before
+    // going back to the full guess picker.
+    const ally = oneSide && read.guideGuess && read.recs.some(r =>
+      !cond.get(r.id).known && r.partners?.some(p => p !== r.id && p.startsWith(r.id.slice(0, 3))));
+    const first = known[0] ? 1 : 0;
+    const retry = (side, preference) => trySide(cloneKnowledge(cond), side, preference);
+    let rolls = await retry(first);
+    if (!rolls && ally && !overBudget()) rolls = await retry(first, { reverse: true });
+    if (!rolls && !oneSide && !overBudget()) {
+      rolls = await retry(1);
+      if (rolls) count('lookaheads recovered by choosing the other side first');
+    }
+    // The forward read can leave independently plausible values whose
+    // rolls do not fit one HP history. Walk the recorded rows backwards
+    // before trying other points in the surviving ranges. On a run of
+    // hits the same attack has to fit every roll. Try the ends of its
+    // range while staying close to the original bulk. When guessing
+    // both teams, try the cheaper quantiles first and condition each
+    // side on the other's attack. These are all reads of stored rows.
+    if (!rolls && read.guideGuess && !overBudget()) {
+      const recs = read.guideGuess(cond, false);
+      if (recs && narrow(cond, recs)) {
+        const tryEnds = async () => {
+          for (const end of [['atk', -1], ['spa', -1], ['atk', 0], ['spa', 0]]) {
+            if (rolls || overBudget()) break;
+            if (!oneSide) rolls = await retry(1, { end });
+            if (!rolls && !overBudget()) rolls = await retry(first, { end });
+          }
+        };
+        if (oneSide) await tryEnds();
+        for (const quantile of [0.5, 0.125, 0.875]) {
+          if (rolls || overBudget()) break;
+          rolls = await retry(first, { quantile });
+          if (!rolls && !oneSide && !overBudget()) rolls = await retry(1, { quantile });
+        }
+        if (!oneSide && !rolls) await tryEnds();
+        count(rolls ? 'lookaheads recovered by varying the spread' : 'lookaheads still missing rolls after varying the spread');
+      }
+    }
+    if (!rolls) { count('lookaheads without matching rolls'); return null; }
+    const hints = built.ahead.hints;
+    const given = prefixPins(hints, read.reach ?? Infinity);
+    for (const [i, r] of rolls) {
+      if (hints.turns[i] === undefined) continue;
+      given.subs[i] = r;
+      given.turns[i] = hints.turns[i];
+    }
+    return { trial, given };
   };
   const certifyPrefix = async (fromBuilt, chosen, scaffoldList, maxBeforeTurn, sharedCache = new Map(), witness = null) => {
     if (Date.now() >= deadline) { limits.add('deadline'); return { exact: null, pins: null, coupledAt: 0 }; }
@@ -4673,7 +4861,8 @@ async function inferOnce({
    * @param proven the guesses the evidence chose, with the exact turns and the
    *               dice it proved for them, or null
    * @returns `{ picks, pins, held, level }` - guesses that reproduce the
-   *          failing line, the dice that rebuilt it, the spreads of the
+   *          failing line (or settle its order for another HP guess),
+   *          the dice that rebuilt it, the spreads of the
    *          Pokemon whose guess it moved and the dice budget the rebuild
    *          needed - or null, when the turn is the dice search's or nothing
    *          gets past the line.
@@ -4727,10 +4916,23 @@ async function inferOnce({
     const rebuild = async (chosen, budget, { upToTurn = throughTurn, given = handed, exact: ex = null, resample: rs = 0 } = {}) => {
       spent++;
       spend.rebuilds--;
-      return counted(await reconstruct({
-        formatid, packedTeams: packOf(chosen), playerNames, observed, throughTurn: upToTurn, channel, exact: ex, forced: built.forced,
-        seed: roundSeed, pins: given, sampleSeed: roundSample + rs, maxProbes: budget.maxProbes, maxBacktracks: budget.maxBacktracks, threads, deadline, ...searchLimits,
-      }), true, ex);
+      const request = {
+        packedTeams: packOf(chosen), throughTurn: upToTurn, forced: built.forced,
+        preferredChoice: preferredChoice(built),
+        seed: roundSeed, pins: given, sampleSeed: roundSample + rs,
+        maxProbes: budget.maxProbes, maxBacktracks: budget.maxBacktracks, ...searchAt(budget),
+      };
+      const key = openSheet && !ex && !given?.proof && !overBudget() ? JSON.stringify(request) : null;
+      let out = key && recentFallbacks.get(key);
+      if (out) count('duplicate fallback rebuilds reused');
+      else {
+        out = await reconstruct({ formatid, playerNames, observed, channel, exact: ex, threads, deadline, ...request });
+        if (key && !out.cost.limits.includes('deadline')) {
+          if (recentFallbacks.size >= 48) recentFallbacks.delete(recentFallbacks.keys().next().value);
+          recentFallbacks.set(key, out);
+        }
+      }
+      return counted(out, true, ex);
     };
     const maxNonResample = budgets.findLastIndex(b => !b.resample);
     const levelOf = bgt => (bgt === budgets[0] ? 0 : bgt.maxBacktracks <= budgets[1].maxBacktracks ? 1 : maxNonResample);
@@ -4772,16 +4974,28 @@ async function inferOnce({
     const segment = turns[t] || [];
     const place = locate(segment, diff);
     const names = list => new Set(list.flatMap(l => [...namedIn(l)]));
-    // Who stood in each slot as the turn began: a switch is the action of the
-    // Pokemon it takes out, and any of them can move an order.
-    const stood = new Map();
-    for (const l of turns.slice(0, t).flat()) {
-      const [, kind, ident] = String(l).split('|');
-      if (['switch', 'drag', 'replace'].includes(kind) && /^p[1-4][a-d]: /.test(ident || '')) stood.set(ident.slice(0, 3), `|switch|${ident}`);
-    }
-    const leaving = [diff.expected, diff.actual].filter(l => ['switch', 'drag'].includes(String(l || '').split('|')[1]))
-      .map(l => stood.get(String(l).split('|')[2].slice(0, 3)));
+    // A switch is the action of the Pokemon it takes out. Follow swaps
+    // and earlier replacements up to this sequence of switches so the
+    // fallback tries the two participants in the simulator's sort.
     const cut = place.at >= 0 ? place.at : Math.max(0, segment.indexOf(place.action?.[0]));
+    const switchOrder = openSheet && [diff.expected, diff.actual].every(l => l?.startsWith('|switch|'));
+    const stood = new Map();
+    const beforeSwitch = turns.slice(0, t).flat();
+    if (switchOrder) beforeSwitch.push(...segment.slice(0, cut));
+    for (const l of beforeSwitch) {
+      const [, kind, ident, to] = String(l).split('|');
+      if (['switch', 'drag', 'replace'].includes(kind) && /^p[1-4][a-d]: /.test(ident || '')) stood.set(ident.slice(0, 3), `|switch|${ident}`);
+      if (switchOrder && kind === 'swap' && /^p[1-4][a-d]: /.test(ident) && /^[0-3]$/.test(to)) {
+        const from = ident.slice(0, 3);
+        const other = ident.slice(0, 2) + 'abcd'[to];
+        const a = stood.get(from);
+        stood.set(from, stood.get(other));
+        stood.set(other, a);
+      }
+    }
+    const outgoing = line => stood.get(String(line || '').split('|')[2]?.slice(0, 3));
+    const leaving = [diff.expected, diff.actual].filter(l => ['switch', 'drag'].includes(String(l || '').split('|')[1]))
+      .map(outgoing);
     // A `|cant|` line (a flinch, a status) can owe both its condition and the
     // bracket its unseen move ran in to an earlier move of the turn, which the
     // line itself does not name: a Fake Out before `|cant|...|flinch`.
@@ -5015,7 +5229,14 @@ async function inferOnce({
       const me = dex.moves.get(String(diff.expected).split('|')[3]);
       return ma.exists && me.exists && ma.priority !== me.priority && !ma.onModifyPriority && !me.onModifyPriority && !priorityShifter;
     })();
-    const order = !crossPriority && isOrder(diff.actual, diff.expected);
+    // The simulator can announce a move before it prints the move line.
+    // Such an announcement against another actor's move is worth trying
+    // as an order discrepancy too. This only ranks guesses in the fallback.
+    const following = openSheet && !opensAction(diff.expected) && opensAction(diff.actual)
+      ? battleLines(segment)[diff.index + 1] : null;
+    const announcesAction = !!following && kind(following) === 'move' && who(following) === who(diff.expected)
+      && isOrder(diff.actual, following);
+    const order = !crossPriority && (isOrder(diff.actual, diff.expected) || announcesAction);
     const hpDiff = ['-damage', '-heal', '-sethp'].includes(kind(diff.expected));
     const statOrder = !order && !hpDiff ? ['spe', 'hp', 'def', 'spd', 'atk', 'spa'] : STAT_IDS;
     const hasCategory = (u, cat) => (sets[u.s][u.i].moves || []).some(m => dex.moves.get(m).category === cat);
@@ -5231,12 +5452,56 @@ async function inferOnce({
       const values = valuesOfKnowledge(kn).values;
       return { ...u, stat, alive: aliveOf(values[stat]), now: start[u.s][u.i][stat] };
     })();
+    // A previous sort may have tied one of the proposed speeds to another
+    // Pokemon, even one no longer on the field. Propagate through those
+    // orders before paying to rebuild a guess that breaks an earlier turn.
+    // Work on fresh Speed domains. Only the simulator judges the new guess.
+    const accompany = (moves) => {
+      if (!openSheet || !orders.size) return moves;
+      const fixed = new Map(moves.map(d => [d.id, d.value]));
+      const rules = [...orders.values()];
+      const domains = new Map();
+      for (const [id, kn] of knowledge) {
+        const value = fixed.get(id) ?? (kn.known ? evOf(start, id)?.spe : null);
+        const spe = value == null ? kn.dom.spe.slice() : new Uint8Array(SPAN);
+        if (value != null) spe[value] = 1;
+        domains.set(id, { dom: { spe } });
+      }
+      const out = moves.slice();
+      for (;;) {
+        orderSpeeds(domains, rules);
+        const other = unknown.find(u => !domains.get(u.id).dom.spe[start[u.s][u.i].spe] && !fixed.has(u.id));
+        if (!other) return out;
+        const mask = domains.get(other.id).dom.spe;
+        const d = dimOf(other, 'spe');
+        const value = d.alive.filter(v => mask[v]).sort((a, b) => Math.abs(a - d.now) - Math.abs(b - d.now))[0];
+        if (value === undefined) return moves;
+        fixed.set(other.id, value);
+        mask.fill(0);
+        mask[value] = 1;
+        out.push({ ...d, value });
+      }
+    };
     const escort = async (moves, got, prevStop = base.report.diffs[0]) => {
       const stop = got.b?.report.diffs[0];
       const earlier = stop && prevStop && further([prevStop.turn, prevStop.index], [stop.turn, stop.index]);
       const swapped = stop && prevStop && stop.turn === prevStop.turn && stop.index === prevStop.index && who(stop.actual) !== who(prevStop.actual);
       if (moves.length >= 4 || moves.some(c => c.stat !== 'spe') || (!earlier && !swapped) || !isOrder(stop.actual, stop.expected)) return;
-      for (const id of namedIn(`|${who(stop.expected)}|${who(stop.actual)}`)) {
+      const actors = namedIn(`|${who(stop.expected)}|${who(stop.actual)}`);
+      // The failing order can be a consequence of an earlier tie. Moving
+      // just one participant changes the earlier turn instead. Try both
+      // ends together, letting the simulator check both orders.
+      if (openSheet && earlier && actors.size === 2 && moves.some(c => actors.has(c.id))) {
+        const pair = [...actors].map(id => dimOf(unknown.find(u => u.id === id), 'spe'));
+        for (const end of [0, -1]) {
+          if (found || ahead || !affordable()) return;
+          const changes = pair.map(d => ({ ...d, value: d.alive.at(end) }));
+          if (changes.some(c => c.value === undefined)) continue;
+          const trial = await probe(changes);
+          if (trial?.b) judge(changes, trial);
+        }
+      }
+      for (const id of actors) {
         if (moves.some(c => c.id === id)) continue;
         const u = unknown.find(x => x.id === id);
         if (!u) continue;
@@ -5279,7 +5544,7 @@ async function inferOnce({
         for (const [i, set] of team.entries()) allPokemon.push({ s, i, id: `p${s + 1}:${i}`, name: set.name || set.species });
       }
       const idOfLine = (l) => {
-        const src = kind(l) === 'switch' ? stood.get(String(l || '').split('|')[2]?.slice(0, 3)) : l;
+        const src = kind(l) === 'switch' ? outgoing(l) : l;
         const first = String(src || '').split('|')[2] || '';
         const ident = /^p[1-4][a-d]?: /.test(first) ? first : tagsOf(String(src || '')).of;
         const m = /^(p[1-4])[a-d]?: (.+)$/.exec(ident || '');
@@ -5311,6 +5576,38 @@ async function inferOnce({
         }
         return map;
       };
+      // The refusal may belong to a hidden choice sorted with the move
+      // immediately before it. That actor has already left the queue
+      // and can be absent from the cutoff tables. Try moving its Speed
+      // before walking the candidates still in the queue.
+      if (openSheet && kind(diff.expected) === 'cant') {
+        const prior = battleLines(segment).slice(0, diff.index).findLast(l => kind(l) === 'move');
+        const d = prior && spe(idOfLine(prior));
+        if (d?.alive.length > 1) {
+          for (const value of [d.alive.at(-1), d.alive[0]]) {
+            if (found || ahead || !affordable()) break;
+            if (value === d.now) continue;
+            const changes = accompany([{ ...d, value }]);
+            // The new speed may tie the refused actor. Sorting the
+            // hidden choice and settling the tie can both need dice.
+            const got = await probe(changes, knowledge, { tie: true });
+            if (got?.b && !got.cached) judge(changes, got);
+            // Paying for Speed can change the damage the preceding
+            // move dealt. If that hid the order we were testing, try
+            // the same Speed once with its attacking stats held.
+            if (!found && !ahead && got?.b && sideOf(got) === 'early' && affordable()) {
+              const stop = got.b.report.diffs[0];
+              if (!stop || !sameButHp(stop.expected, stop.actual)) continue;
+              const before = start[d.s][d.i];
+              const keep = ['atk', 'spa'].filter(stat => got.chosen[d.s][d.i][stat] !== before[stat]);
+              if (!keep.length) continue;
+              const together = changes.concat(keep.map(stat => ({ ...dimOf(d, stat), value: before[stat] })));
+              const retry = await probe(together);
+              if (retry?.b && !retry.cached) judge(together, retry);
+            }
+          }
+        }
+      }
       const tableOf = (fx, ownerId) => {
         const nat = evOf(start, ownerId)?.nature;
         return (nat && fx.byNature?.[canonicalNatureName(nat)]) || fx.table;
@@ -5363,17 +5660,34 @@ async function inferOnce({
           ties.sort(rankPair);
           if (strict.length && !found && !ahead && affordable()) {
             const { va, vb } = strict[0];
-            const changes = [{ ...da, value: va }, { ...db, value: vb }];
+            const changes = accompany([{ ...da, value: va }, { ...db, value: vb }]);
             const got = await probe(changes);
             if (got?.b) judge(changes, got);
             if (got?.b && !found && !ahead && sideOf(got) === 'early') await escort(changes, got);
+            // Correcting the order of two HP changes can leave the right
+            // recipient but the wrong amount at the very same line. Let
+            // the next round try that order once before walking more
+            // speeds. Carry only the dice before the disputed turn.
+            if (openSheet && !oneSide && got?.b && !found && !ahead && baseGap === null
+                && baseReach[0] === t && baseReach[1] === diff.index && gapAtLine(got.b) !== null) {
+              const key = `order:${fixSig(changes)}`;
+              if (!used.has(key)) {
+                used.set(key, 1);
+                usedFixes.set(mark, used);
+                count('fallback orders retried with a new HP guess');
+                return {
+                  picks: got.chosen, pins: prefixPins(got.b.pins, t - 1), level: 0, built: got.b,
+                  held: new Map(changes.map(d => [d.id, new Map([['spe', d.value]])])),
+                };
+              }
+            }
           }
           const seenSpeeds = new Set();
           for (const { va, vb, speed } of ties) {
             if (seenSpeeds.has(speed)) continue;
             seenSpeeds.add(speed);
             if (seenSpeeds.size > 3 || found || ahead || !affordable()) break;
-            const changes = [{ ...da, value: va }, { ...db, value: vb }];
+            const changes = accompany([{ ...da, value: va }, { ...db, value: vb }]);
             const got = await probe(changes, knowledge, { tie: true });
             if (got?.b && !got.cached) judge(changes, got);
           }
@@ -5421,9 +5735,9 @@ async function inferOnce({
           candidates.sort((x, y) => (x.nature !== null) - (y.nature !== null) || x.col - y.col || x.dist - y.dist || x.rank - y.rank);
           for (const [cand, isTie] of [[candidates.find(x => x.diff > 0), false], [candidates.find(x => x.diff === 0), true]]) {
             if (!cand || found || ahead || !affordable()) continue;
-            const changes = [{ ...d, value: cand.v, ...(cand.nature ? { nature: cand.nature } : {}) }];
+            const changes = accompany([{ ...d, value: cand.v, ...(cand.nature ? { nature: cand.nature } : {}) }]);
             const got = await probe(changes, knowledge, { tie: isTie });
-            if (got?.b && !got.cached) judge(changes, got, cand.nature ? null : d);
+            if (got?.b && !got.cached) judge(changes, got, cand.nature || changes.length > 1 ? null : d);
           }
         }
       }
@@ -5431,7 +5745,7 @@ async function inferOnce({
 
     const orderPairs = (() => {
       if (!order) return [];
-      const actor = l => [...namedIn(`|x|${who(l) || ''}`)][0];
+      const actor = l => [...namedIn(switchOrder && kind(l) === 'switch' ? outgoing(l) : `|x|${who(l) || ''}`)][0];
       const turnLines = (() => {
         const from = (plain || []).indexOf(`|turn|${t}`);
         return from < 0 ? [] : plain.slice(from + 1);
@@ -5451,7 +5765,7 @@ async function inferOnce({
         .filter(db => da && db && da.id !== db.id && da.alive.length && db.alive.length)
         .map(db => [da, db]);
     })();
-    if (orderPairs.length && disputed.size && !found && !ahead) {
+    if (orderPairs.length && (disputed.size || announcesAction) && !found && !ahead) {
       for (const [da, db] of orderPairs) {
         const top = d => d.alive[d.alive.length - 1];
         for (const [va, vb] of [[top(da), db.alive[0]], [da.alive[0], top(db)], [da.alive[0], db.alive[0]], [top(da), top(db)]]) {
@@ -5467,7 +5781,17 @@ async function inferOnce({
     const halving = async ({ d, i: i0, j: j0, sLo: s0, sHi: s1, refGap }) => {
       let [i, j, sLo, sHi] = [i0, j0, s0, s1];
       while (j - i > 1 && !found && !ahead && affordable()) {
-        const m = (i + j) >> 1;
+        // Interpolate between two simulator readings bracketing the
+        // requested HP. This only ranks the next survivor to try.
+        let m = (i + j) >> 1;
+        const left = d.gaps.get(d.alive[i]);
+        const right = d.gaps.get(d.alive[j]);
+        if (openSheet && left * right < 0) {
+          const aim = d.alive[i] + (d.alive[j] - d.alive[i]) * left / (left - right);
+          for (let k = i + 1; k < j; k++) {
+            if (Math.abs(d.alive[k] - aim) < Math.abs(d.alive[m] - aim)) m = k;
+          }
+        }
         const side = await tryValue(d, d.alive[m], { escorted: false });
         if (!side) break;
         if (refGap !== null && (side === 'low' || side === 'high')) {
@@ -5476,7 +5800,10 @@ async function inferOnce({
         }
         if (side === sLo) i = m;
         else if (side === sHi) j = m;
-        else if ((sLo === 'early' || sHi === 'early') && (side === 'low' || side === 'high')) {
+        else if (openSheet && baseGap === null && (side === 'low' || side === 'high') && (sLo === 'same' || sHi === 'same')) {
+          if (sLo === 'same') { i = m; sLo = side; }
+          else { j = m; sHi = side; }
+        } else if ((sLo === 'early' || sHi === 'early') && (side === 'low' || side === 'high')) {
           if (sLo === 'early' && sHi !== side) { i = m; sLo = side; }
           else if (sHi === 'early' && sLo !== side) { j = m; sHi = side; }
           else break;
@@ -5532,7 +5859,11 @@ async function inferOnce({
           if (!sLo || !sHi || sLo === sHi) continue;
           const refGap = ia === kNow || ib === kNow ? baseGap : null;
           const seg = { d, i: ia, j: ib, sLo, sHi, refGap, prio: segPriority(sLo, sHi) };
-          if (seg.prio === 0 || (order && d.stat === 'spe')) await halving(seg);
+          // A probe that turned an unrelated line into the wanted HP
+          // change gives us a direction even with no gap at the base.
+          const reachedHp = openSheet && baseGap === null && (sLo === 'same' || sHi === 'same')
+            && (sLo === 'low' || sLo === 'high' || sHi === 'low' || sHi === 'high');
+          if (seg.prio === 0 || reachedHp || (order && d.stat === 'spe')) await halving(seg);
           else halve.push(seg);
         }
         if (order && d.stat === 'spe') {
@@ -5561,6 +5892,18 @@ async function inferOnce({
         if (d.alive.length) await tryValue(d, d.alive[(d.alive.length - 1) >> 1]);
       }
     };
+    // When the hit knocked its target out, changing the attack can
+    // leave the user's recoil or drain exactly where it was. Try the
+    // upper end of the fallen target's HP range before the usual sweep.
+    // This only orders probes. Showdown must still play the turn.
+    if (openSheet && hpDiff && !order && /^(recoil|drain)$/i.test(tagsOf(diff.expected).from || '')) {
+      const fallen = names(place.action.filter(line => kind(line) === 'faint'));
+      for (const d of dims) {
+        if (d.stat !== 'hp' || !fallen.has(d.id) || d.alive.length < 2) continue;
+        if (found || ahead || !affordable()) break;
+        await tryValue(d, d.alive.at(-1));
+      }
+    }
     const groups = order
       ? [dims.filter(d => d.stat === 'spe'), dims.filter(d => d.stat !== 'spe' && rank(d) <= 5), dims.filter(d => d.stat !== 'spe' && rank(d) > 5)]
       : [dims.filter(d => rank(d) <= 5), dims.filter(d => rank(d) > 5)];
@@ -5864,14 +6207,27 @@ async function inferOnce({
           const sampleNow = roundSample;
           const handedNow = handed;
           const startNow = start;
-          gap(mark, { turn: t, what: text, who: whoIn(text, by), reason: 'no evidence hook reads this line, and the fallback found a spread that reproduces it' }, true, async () => {
+          const entry = { turn: t, what: text, who: whoIn(text, by), reason: 'no evidence hook reads this line, and the fallback found a spread that reproduces it' };
+          gap(mark, entry, true, async () => {
             if (overBudget()) return false;
             const runCheck = async (chosen, given, ex, maxP, maxB) => {
+              const from = eventsNow();
+              // This check explains a fallback after the inference has
+              // finished. It cannot change the rebuild or its evidence.
+              // Give it at most a second-round search on an open sheet.
+              const check = openSheet ? budgets[maxB ? 1 : 0] : null;
               const b = counted(await reconstruct({
                 formatid, packedTeams: packOf(chosen), playerNames, observed, throughTurn, channel, exact: ex, forced: forcedNow,
-                seed: seedNow, pins: given, sampleSeed: sampleNow, maxProbes: maxP, maxBacktracks: maxB,
-                threads, deadline, ...searchLimits,
+                seed: seedNow, pins: given, sampleSeed: sampleNow,
+                maxProbes: check ? Math.min(check.maxProbes, maxP) : maxP,
+                maxBacktracks: check ? Math.min(check.maxBacktracks, maxB) : maxB,
+                threads, deadline, ...(check ? searchAt(check) : searchLimits),
               }), true, ex);
+              count('fallback diagnostics');
+              count('fallback diagnostics events', eventsNow() - from);
+              if (check && b.report.limits.length) {
+                entry.reason = 'a different spread reproduced this line. The search for another roll with the earlier spread reached its limit';
+              }
               return b.report.complete || further(reach(b), target);
             };
             if (proven?.exact) {
@@ -6114,18 +6470,44 @@ async function inferOnce({
     const validPins = !resample && pins && (!pins.seed || pins.seed === roundSeed) ? pins : null;
     const roundExact = validPins ? exact : null;
     const forcedNow = built?.forced ?? forced;
-    const rebuildAt = async lvl => counted(await reconstruct({
+    const rebuildWith = async (budget, limits, prefer = built) => counted(await reconstruct({
       formatid, packedTeams, playerNames, observed, channel, exact: roundExact, forced: forcedNow,
+      preferredChoice: preferredChoice(prefer),
       seed: roundSeed,
       pins: validPins,
       sampleSeed: roundSample,
-      maxProbes: budgets[lvl].maxProbes,
-      maxBacktracks: budgets[lvl].maxBacktracks,
+      maxProbes: budget.maxProbes,
+      maxBacktracks: budget.maxBacktracks,
       lookahead: readsAhead,
       threads,
       deadline,
-      ...searchLimits,
+      ...limits,
     }), false, roundExact);
+    const rebuildAt = async lvl => {
+      const budget = budgets[lvl];
+      const first = await rebuildWith(budget, searchAt(budget));
+      if (!openSheet || lvl > 1 || first.report.complete || overBudget()) return first;
+      const diff = first.report.diffs[0];
+      if (switchReading(diff, first)) return first;
+      // A new HP amount is useful evidence for a new guess. A different
+      // action may simply mean we did not walk far enough through the
+      // invisible choices. Give that turn the ordinary search before the
+      // picker or fallback spends a round changing spreads to fit it.
+      if (diff && sameButHp(diff.expected, diff.actual) && (!reached || past(reachOf(first), reached))) return first;
+      const refusal = diff?.expected?.startsWith('|cant|') && diff.actual?.startsWith('|move|');
+      if (!lvl && (refusal || !reached || past(reachOf(first), reached))) {
+        if (diff?.expected?.startsWith('|switch|') && diff.actual?.startsWith('|switch|') &&
+            diff.expected.split('|')[2]?.slice(0, 3) !== diff.actual.split('|')[2]?.slice(0, 3)) return first;
+        const actor = line => /^\|(?:move|cant)\|(p[12][a-d]):/.exec(line)?.[1];
+        const a = actor(diff?.expected), b = actor(diff?.actual);
+        if (a && b && a !== b) return first;
+      }
+      if (!first.report.limits.some(l => ['probes', 'variants', 'dieBacktracks', 'redrawProbes'].includes(l))) return first;
+      const tried = await rebuildWith({ ...budget, maxProbes: Math.min(maxProbes, (lvl ? 256 : 150) * S) },
+        { ...searchLimits, redrawBudget: 48 * S }, first);
+      count('rounds retried for an unresolved choice or die');
+      return past(reachOf(first), reachOf(tried)) ? first : tried;
+    };
     // Under a floor alone - no round of this guess has stalled - the cheapest
     // search goes first, and the floor's only when it gets no further than
     // the last round: the floor is there for the dice of a turn that needed
@@ -6141,6 +6523,49 @@ async function inferOnce({
       }
     } else {
       built = await rebuildAt(level);
+    }
+    let preparedHint = null;
+    if (openSheet && readsAhead && start === 'default' && !wide && !widest && !pin && !level &&
+        !held.size && !afterFallback) {
+      for (let n = 0; n < 4 && !overBudget(); n++) {
+        const diff = built.report.diffs[0];
+        const ahead = built.ahead;
+        if (!ahead?.hints || !diff || !sameButHp(diff.expected, diff.actual) || ahead.through < diff.turn) break;
+        // A hit that read the bench can still suggest a roll for the
+        // party this play chose. The suggestion has its own lookahead
+        // cache. The strict replay below still allows every party.
+        const fixedParty = partyHint || built.partyReads?.includes(diff.turn);
+        work.passes++;
+        const cond = cloneKnowledge(knowledge);
+        const options = {
+          inputLog: ahead.inputLog, observed: lines, channel, cache: passCache(ahead),
+          simCache, lenient: true, fixedParty,
+        };
+        preparedHint = await evidencePass({ ...options, knowledge: cond, guide: true });
+        const ask = preparedHint.guideGuess || (async (trial, rolls) => {
+          if (overBudget()) return null;
+          work.passes++;
+          count('lookahead guesses read without a trace');
+          const pass = await evidencePass({ ...options, knowledge: trial, guide: rolls ? 'rolls' : false });
+          return rolls ? pass.rolls : pass.recs;
+        });
+        const hint = await followHint(preparedHint, ask);
+        if (!hint || overBudget()) { count('lookaheads without a joint guess'); break; }
+        const attempt = counted(await reconstruct({
+          formatid, packedTeams: packOf(hint.trial), playerNames, observed, channel, forced: forcedNow,
+          seed: roundSeed, sampleSeed: roundSample, pins: hint.given, threads, deadline, lookahead: true,
+          ...budgets[0], ...searchAt(budgets[0]),
+        }));
+        if (!past(reachOf(attempt), reachOf(built))) { count('lookahead guesses that stalled'); break; }
+        count('lookahead guesses that advanced');
+        if (fixedParty) count('party lookahead guesses that advanced');
+        preparedHint = null;
+        built = attempt;
+        picks = hint.trial;
+        visited.add(signature(picks));
+        exact = pins = null;
+        if (built.report.complete) break;
+      }
     }
     afterFallback = false;
     const diff = built.report.diffs[0];
@@ -6162,11 +6587,11 @@ async function inferOnce({
     if (built.report.complete) break;
     if (overBudget()) { stop = Date.now() >= deadline ? 'deadline' : 'eventCap'; break; }
 
-    const cache = new Map();
+    const cache = passCache(built);
     const evidenceStart = Date.now();
     const passesBefore = work.passes;
     evidenceTurn = Math.max(evidenceTurn, diff?.turn ?? 0);
-    const { seen, lent: lentNow, partners, passes: read, scaffoldOrders, cutoffSpeeds } = await settle(built.inputLog, knowledge, cache, false, true, [], Infinity, 'round');
+    const { seen, lent: lentNow, partners, passes: read, scaffoldOrders, cutoffSpeeds, noTrace } = await settle(built.inputLog, knowledge, cache, false, true, [], Infinity, 'round');
     lent = lentNow;
     // A guess picker's settle after pinning a Pokemon narrows the others
     // through what shares a hit or an HP with it (`partners`, from this
@@ -6182,7 +6607,7 @@ async function inferOnce({
     // of the evidence passes, with no spread changed and the same rounds in
     // all but 11 of 392.
     const loneIn = (id, map) => {
-      if (partyLookahead && steered) return false;
+      if (partyHint && steered) return false;
       const open = o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1;
       if ((partners?.get(id) || []).some(open)) return false;
       if (oneSide) return true;
@@ -6209,7 +6634,11 @@ async function inferOnce({
     // stands on HP the real battle did not, so it only steers the guess: what
     // is still possible is never narrowed by it, and the guess is still proved
     // on the verified turns alone.
-    const hint = await lookahead(diff);
+    // The party the rebuild chose can guide guesses immediately. A
+    // verified pass still has to allow every possible party and order.
+    if (openSheet && readsAhead && start === 'default' && !wide && !widest &&
+        built.partyReads?.includes(diff?.turn)) partyHint = true;
+    const hint = await lookahead(diff, preparedHint);
     for (const [id, coords] of [...held]) {
       const kn = knowledge.get(id);
       if (!kn) continue;
@@ -6225,30 +6654,54 @@ async function inferOnce({
       if (known[s]) continue;
       for (const i of team.keys()) {
         const id = `p${s + 1}:${i}`;
-        if (seen.has(id) || ordered.has(id) || !containsSpread(knowledge.get(id), picks[s][i], picks[s][i].nature)) order.push([s, i]);
+        if (seen.has(id) || ordered.has(id) || !containsSpread(knowledge.get(id), picks[s][i], picks[s][i].nature)
+          || (openSheet && hint && !containsSpread(hint.get(id), picks[s][i]))) order.push([s, i]);
       }
     }
     const lentIds = new Set([...lent.entries()].flatMap(([k, ls]) => (ls.length ? [k, ...ls] : [])));
-    const unconstrained = id => spreadsLeft(knowledge.get(id)) === spreadsLeft(blank.get(id))
-      && !ordered.has(id) && !lentIds.has(id);
+    const unconstrained = new Set(order.map(([s, i]) => `p${s + 1}:${i}`).filter(id =>
+      !ordered.has(id) && !lentIds.has(id) && spreadsLeft(knowledge.get(id)) === spreadsLeft(blank.get(id))));
     const baseOrder = [
-      ...order.filter(([s, i]) => !unconstrained(`p${s + 1}:${i}`)),
-      ...order.filter(([s, i]) => unconstrained(`p${s + 1}:${i}`)),
+      ...order.filter(([s, i]) => !unconstrained.has(`p${s + 1}:${i}`)),
+      ...order.filter(([s, i]) => unconstrained.has(`p${s + 1}:${i}`)),
     ];
     const byHeld = list => (list.some(([s, i]) => hasHeldSpe(`p${s + 1}:${i}`))
       ? list.slice().sort((a, b) => Number(hasHeldSpe(`p${b[0] + 1}:${b[1]}`)) - Number(hasHeldSpe(`p${a[0] + 1}:${a[1]}`)))
       : list.slice());
     let next = picks.map(team => team.map(e => ({ ...e })));
-    const tryBudget = Math.max(32, 16 * order.length) * S * W;
+    const repeat = openSheet && !wide && !widest && !advanced && failed.has(markOf(diff));
+    // Without a trace every pin can replay the entire log several times.
+    // Try two walks before changing the guess. The wide search still has
+    // the full allowance, and the final pass never uses the picker budget.
+    const short = noTrace && openSheet && !oneSide && !wide && !widest && start === 'default';
+    const tryBudget = (short ? Math.max(16, 2 * order.length)
+      : Math.max(32, (repeat ? 4 : 16) * order.length)) * S * W;
     let tries = tryBudget;
     let checks = 128 * S * W;
-    const hintCounts = partyLookahead && hint
+    const hintCounts = partyHint && hint
       ? new Map(baseOrder.map(([s, i]) => [`${s}:${i}`, spreadsLeft(hint.get(`p${s + 1}:${i}`))]))
       : null;
     if (hintCounts) {
       baseOrder.sort(([s, i], [p, j]) => hintCounts.get(`${s}:${i}`) - hintCounts.get(`${p}:${j}`));
     }
     const seq = byHeld(baseOrder);
+    // Through a run of hits the same defender has to fit every displayed
+    // HP. Its individual defences may still span the whole range while
+    // only a few pairings with the attacker's stat fit the entire run.
+    // Pick that key first so its rows guide all the attackers at once.
+    let repeatedTarget = null;
+    if (openSheet && !oneSide && !wide && !widest && start === 'default' && diff?.expected?.startsWith('|-damage|')) {
+      const who = diff.expected.split('|')[2];
+      const turn = splitTurns(lines)[diff.turn] || [];
+      if (turn.filter(l => l.startsWith(`|-damage|${who}|`)).length > 1) {
+        const index = seq.findIndex(([s, i]) => who.startsWith(`p${s + 1}`) && identName(who) === (sets[s][i].name || sets[s][i].species));
+        if (index >= 0) {
+          const [s, i] = seq[index];
+          repeatedTarget = `p${s + 1}:${i}`;
+          seq.unshift(...seq.splice(index, 1));
+        }
+      }
+    }
     const blocked = new Map();
     const isDead = map => [...map.values()].some(kn => !kn.known && emptied(kn));
     const blocks = (map, n) => {
@@ -6260,12 +6713,14 @@ async function inferOnce({
     // The projected ranges of a lookahead lose how the candidates depend on
     // one another. Read the same scaffold after pinning a guess, with its own
     // cache: neither these cuts nor its party choice are evidence.
-    const aheadCache = partyLookahead && hint ? new Map() : null;
+    const aheadCache = partyHint && hint ? passCache(built.ahead || built) : null;
     const settlePicker = (cond, beforeTurn, who, onePass = false) => (
       aheadCache && steered && beforeTurn === Infinity
         ? settle(built.ahead?.inputLog || built.inputLog, cond, aheadCache, false, false, keep, Infinity, who, true, true)
         : settle(built.inputLog, cond, cache, false, false, keep, beforeTurn, who, false, onePass)
     );
+    let batch = false;
+    let reserve = 0;
     const choose = async (n, cond, beforeTurn = Infinity, preferPrev = null) => {
       if (n === seq.length) {
         tries--;
@@ -6387,6 +6842,15 @@ async function inferOnce({
       for (const [curKn, activeHeld] of passesForId) {
         const triedAims = [];
         const mid = aimFor(curKn, picks[s][i]);
+        if (id === repeatedTarget && beforeTurn === Infinity) {
+          // aimFor normally keeps the old value on an untouched axis.
+          // Explore the middle as well. closestSpread still fits the
+          // entire spread to the actual surviving keys and point budget.
+          const { values } = valuesOfKnowledge(curKn);
+          for (const [stat, other] of [['def', 'spd'], ['spd', 'def']]) {
+            if (!values[stat].includes(0)) mid[stat] = Math.min(SPAN >> 1, BUDGET - mid.hp - mid[other]);
+          }
+        }
         if (keptOrders.length && !evKn.dom.spe.includes(0) && curKn.dom.spe[picks[s][i].spe]) mid.spe = picks[s][i].spe;
         const withHeldAim = (a) => {
           if (!activeHeld) return a;
@@ -6395,13 +6859,12 @@ async function inferOnce({
           return copy;
         };
         const core = preferPrev?.(id) ? [picks[s][i], mid] : [mid, picks[s][i]];
-        const aims = [
-          ...core,
-          aimFor(curKn, picks[s][i], 0.25), aimFor(curKn, picks[s][i], 0.75),
-          aimFor(curKn, picks[s][i], 0), aimFor(curKn, picks[s][i], 1),
-        ].map(withHeldAim);
-        for (const aim of aims) {
+        // Most guesses succeed on the first aim. The four others each
+        // scan every HP / defence key, so form them only on backtracking.
+        for (const goal of [...core, 0.25, 0.75, 0, 1]) {
+          if ((batch && triedAims.length) || (reserve && tries <= reserve)) return null;
           if (overBudget()) { markBudgetLimit(); return null; }
+          const aim = withHeldAim(typeof goal === 'number' ? aimFor(curKn, picks[s][i], goal) : goal);
           if (triedAims.some(a => sameSpread(a, aim))) continue;
           triedAims.push(aim);
           if (tries <= 0 || checks <= 0) { limits.add('guessTries'); return null; }
@@ -6412,7 +6875,7 @@ async function inferOnce({
           const cacheKey = `${activeHeld ? 'h' : 'f'}|${k}`;
           let entry = byKey.get(cacheKey);
           if (!entry) {
-            if (maskKeys(curKn.keys).length === 1 && !activeHeld) {
+            if (!activeHeld && curKn.keys.indexOf(1) === k && !curKn.keys.includes(1, k + 1)) {
               entry = { keyed: cond, pinned: curKn, flatFixed: FLAT.every(x => aliveOf(curKn.dom[x]).length === 1), blocked: false };
             } else {
               const keyed = cloneKnowledge(cond);
@@ -6438,7 +6901,7 @@ async function inferOnce({
               // blocked every time where one drawn from what the evidence
               // leaves under it is not.
               entry = { keyed, pinned, flatFixed: false, blocked: blocks(keyed, n) || isDead(keyed) };
-              if (settleKeys) await settleKey(entry);
+              if (!batch && settleKeys) await settleKey(entry);
             }
             byKey.set(cacheKey, entry);
           }
@@ -6454,7 +6917,8 @@ async function inferOnce({
             }
             if (blocks(narrowed, n) || isDead(narrowed)) continue;
             tries--;
-            const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settlePicker(narrowed, beforeTurn, 'picker pick', true);
+            const defer = batch ? s === seq[n + 1][0] : loneIn(id, narrowed);
+            const settled = defer ? (count(batch ? 'picker settles batched' : 'picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settlePicker(narrowed, beforeTurn, 'picker pick', true);
             if (!settled.passes) tries++;
             if (blocks(narrowed, n) || isDead(narrowed)) continue;
           }
@@ -6484,7 +6948,28 @@ async function inferOnce({
       return cond;
     };
     const pickGuessesOnce = async (beforeTurn, preferPrev) => {
-      let found = await choose(0, within(beforeTurn), beforeTurn, preferPrev);
+      // Avoid spending every trial on the last few slots under one
+      // guess for the first. After two walks' worth of failed pins,
+      // put the most constrained Pokemon first and let its hits steer
+      // the rest. No pin survives a change of order.
+      const cond = within(beforeTurn);
+      if (openSheet && !oneSide && !partyHint && !wide && !widest && seq.length >= 3) {
+        reserve = Math.max(0, tries - Math.max(12, 2 * seq.length));
+      }
+      let found = await choose(0, cond, beforeTurn, preferPrev);
+      if (!found && reserve && tries <= reserve && tries > 0 && checks > 0 && !overBudget()) {
+        reserve = 0;
+        const weight = new Map(seq.map(([s, i]) => {
+          const id = `p${s + 1}:${i}`;
+          const size = spreadsLeft(cond.get(id));
+          return [id, size === 1 ? Infinity : size];
+        }));
+        seq.sort(([s, i], [p, j]) => weight.get(`p${s + 1}:${i}`) - weight.get(`p${p + 1}:${j}`));
+        blocked.clear();
+        found = await choose(0, within(beforeTurn), beforeTurn, preferPrev);
+        count(found ? 'picker reversed a block by spread count' : 'picker blocked after reordering by spread count');
+      }
+      reserve = 0;
       const moved = new Set();
       while (!found && tries > 0 && checks > 0 && !overBudget()) {
         const key = [...blocked].filter(([k]) => !moved.has(k)).sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -6508,7 +6993,21 @@ async function inferOnce({
       blocked.clear();
       return pickGuessesOnce(beforeTurn, preferPrev);
     };
-    let proof = await pickGuesses();
+    // First try pinning several team-mates together. Speed orders still
+    // propagate on every pick. The other side reads all these hits at
+    // once, and the leaf must pass the same exact evidence check. If the
+    // choices did depend on one another, start the ordinary picker afresh.
+    let proof = null;
+    if (openSheet && !oneSide && !partyHint && seq.length >= 3) {
+      batch = true;
+      proof = await choose(0, within());
+      batch = false;
+      count(proof ? 'picker team guesses proved' : 'picker team guesses needing individual settles');
+      tries = tryBudget;
+      checks = 128 * S * W;
+      blocked.clear();
+    }
+    if (!proof) proof = await pickGuesses();
     if (steered) {
       count(proof ? 'guesses steered by a lookahead' : 'lookaheads no proved guess fits');
       if (!proof) {
@@ -6638,11 +7137,17 @@ async function inferOnce({
     lastMark = mark;
     const again = failed.has(mark);
     failed.add(mark);
+    // At an ambiguous switch, changing the incoming Pokemon can change
+    // which HP history the simulator displays. On a repeated mismatch
+    // try the other readings before more dice or spread searches. The
+    // verified prefix of this reading is still included in the union.
+    if (again && switchReading(diff)) { stop = 'switchReading'; break; }
     // Retry from the party-dependent prefix. If the next mismatch is visibly
     // different (such as an effect out of order), start with the whole guess
     // that reached it. Replacing stats can lose the earlier hits it matched.
-    const partyPrefix = partyLookahead && built.partyReads?.some(turn => turn < failTurn);
-    if (unchanged || again || read < 2 || partyPrefix) {
+    const partyPrefix = partyHint && built.partyReads?.some(turn => turn < failTurn);
+    const newWitness = openSheet && advanced && !unchanged && exact?.has(failTurn) && !visited.has(signature(next));
+    if (unchanged || again || ((read < 2 || partyPrefix) && !newWitness)) {
       const rawStart = picks.map((team, s) => team.map((e, i) => (containsSpread(knowledge.get(`p${s + 1}:${i}`), e, e.nature) ? e : next[s][i])));
       const start = partyPrefix && !hpTokenOf(diff?.expected)
         ? picks : !ordersAllow(rawStart) && ordersAllow(next) ? next : rawStart;
@@ -6663,7 +7168,7 @@ async function inferOnce({
           ? (found.built.report.complete ? Math.max(failTurn, 1) + 1 : found.built.report.diffs[0]?.turn ?? failTurn)
           : 0;
         if (found.built && foundBeforeTurn >= 1 && ordersAllow(found.picks)) {
-          const cert = await certifyPrefix(found.built, found.picks, [], foundBeforeTurn, new Map(), found.picks);
+          const cert = await certifyPrefix(found.built, found.picks, [], foundBeforeTurn, passCache(found.built), found.picks);
           exact = cert.exact;
           if (cert.exact && found.pins) {
             const samePrefix = Object.entries(cert.pins.subs).every(([k, v]) => found.pins.subs[k] === v)
@@ -6701,7 +7206,7 @@ async function inferOnce({
     const revisited = !unchanged && visited.has(signature(next));
     if (unchanged || (revisited && sameMark)) {
       if (++level >= budgets.length) { stop = 'searches'; break; }
-    } else if (again || read < 2) {
+    } else if (again || (read < 2 && !newWitness)) {
       level = Math.min(level + 1, budgets.length - 1);
     } else {
       level = floor;
@@ -6751,11 +7256,21 @@ async function inferOnce({
       if (stays.canExtend && !stays.canExtend(nextForced)) continue;
       onProgress(`reading the switch-in at line ${at} as the Illusion user`);
       const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id, channel);
-      const other = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true }));
+      const other = absorb(await inferSpreads({
+        ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true,
+        readingHint: guessBefore(turn),
+      }));
       triedReadings.set([...nextForced].sort((a, b) => a - b).join(','), other);
       if (!other.complete) continue;
       const plainImpossible = [...knowledge.values()].some(kn => !kn.known && emptied(kn));
       if (plainValid && !plainImpossible) {
+        // A fixed open reading has already contributed all its prefix
+        // constraints to the union below. Replaying a second search on
+        // the same reading cannot establish a second identity, and a
+        // failure cannot take any of that union away.
+        if (openSheet && fixedReadings) {
+          triedReadings.set([...given].sort((a, b) => a - b).join(','), { knowledge, orders: [...orders.values()] });
+        }
         other.joints = [];
         other.orders = commonOrders(other.orders, [...orders.values()]);
         for (const p of other.pokemon) {
@@ -6785,7 +7300,7 @@ async function inferOnce({
   const final = cloneKnowledge(hidden ? blank : knowledge);
   watched = final;
   wantJoints = joints === true || joints === 'final';
-  const finalCache = new Map();
+  const finalCache = passCache(built);
   const skipFinal = !built.report.complete && (finalIfRebuilt || Boolean(focusId && overBudget()));
   const result = skipFinal
     ? { events: [], orders: [], checks: [], cutoff: null, seen: new Set(), passes: 0, joints: [], afterFirst: null }
@@ -6798,7 +7313,8 @@ async function inferOnce({
   // partner that cut removed is gone, and a speed or budget cut that follows
   // can remove the next one, until none of the three still moves.
   let finalJoints = result.joints || [];
-  const jointCut = wantJoints && finalJoints.length && settleJointSupport(final, finalJoints, finalOrders);
+  const stars = new Map();
+  const jointCut = wantJoints && finalJoints.length && settleJointSupport(final, finalJoints, finalOrders, stars);
   if (jointCut && ![...final.values()].some(kn => !kn.known && kn.natures)) {
     for (let n = 0; n < 2; n++) {
       const pass = await evidencePass({
@@ -6814,7 +7330,7 @@ async function inferOnce({
       for (const o of pass.orders) finalOrderMap.set(orderKey(o), o);
       finalOrders = [...finalOrderMap.values()];
       finalJoints = pass.readJoints?.() ?? finalJoints;
-      if (!settleJointSupport(final, finalJoints, finalOrders) && !moved) break;
+      if (!settleJointSupport(final, finalJoints, finalOrders, stars) && !moved) break;
     }
   }
 
@@ -6888,13 +7404,14 @@ async function inferOnce({
   // removed was removed by evidence, so each Pokemon keeps only what all
   // left, and the rebuild is the one that reproduced the log, if one did:
   // never worse than the first search alone. With both sides guessed, one
-  // that gave up from all three starts once more reading on past the HP
-  // figures its rounds stop on (`ahead`). One that gave up from all of them
+  // that gave up from all three tries the opposite HP lookahead setting
+  // (`ahead`). One that gave up from all of them
   // runs them all once more with every limit `WIDE` times wider (`widest`),
   // as `--budget` widens them, and no wider after that: a battle any earlier
   // start rebuilds never gets there.
   const provedImpossible = plain.stop === 'impossible' && [...plain.knowledge.values()].some(kn => !kn.known && emptied(kn));
-  if (plain.complete || itemConflict || provedImpossible || noRestarts || wide || readAhead || partyLookahead || start !== 'default' || Date.now() >= deadline) {
+  if (plain.complete || itemConflict || provedImpossible || (alternativeReading && stop === 'switchReading')
+    || noRestarts || wide || readAhead || partyLookahead || start !== 'default' || Date.now() >= deadline) {
     ahead?.cancel();
     if (plain.complete || (!wide && !readAhead && start === 'default' && readings)) await resolvePlainChecks(plain);
     return plain;
@@ -6935,7 +7452,7 @@ async function inferOnce({
    * The starts a search that gives up runs next, in order, each run only while
    * none before it rebuilt the log (above): from bulk and the stat each nature
    * boosts, where that is another start; the fallback and the joint guesses wider;
-   * reading on past HP figures, with both sides guessed; every limit wider. `need` is how many starts each runs next in turn.
+   * the opposite HP lookahead setting with both sides guessed; every limit wider. `need` is how many starts each runs next in turn.
    */
   function restarts(partyStop = false) {
     const from = { first: firstGuesses('default'), plain: firstGuesses('plain') };
@@ -6957,12 +7474,12 @@ async function inferOnce({
       key: 'wide', need: 0, note: `the search gave up; searching once more with ${WIDE} times the fallback's rebuilds and the joint guess tries`,
       options: { ...options, wide: true, spend: { rebuilds: FALLBACK_TOTAL * WIDE * budgetScale, fruitless: new Set() } },
     });
-    // With both sides guessed, the lookahead (`readsAhead`) as a start of its
-    // own: of the 18 spectator cases of the 2026-11-29 corpus that gave up
-    // from every start, it rebuilds 12, most sooner than the widest search.
+    // Both sides guessed: also try the opposite choice of HP lookahead.
     if (sets.filter((_, s) => !known[s]).length > 1) {
       list.push({
-        key: 'ahead', need: 0, note: 'the search gave up; searching again reading on past the HP figures it stops on',
+        key: 'ahead', need: 0, note: openSheet && !widest
+          ? 'the search gave up; searching again without reading past HP figures'
+          : 'the search gave up; searching again reading on past the HP figures it stops on',
         options: { ...options, readAhead: true, spend: { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() } },
       });
     }
@@ -7064,7 +7581,11 @@ async function inferOnce({
       const key = [...nextForced].sort((a, b) => a - b).join(',');
       if (memo.has(key)) return memo.get(key);
       const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id, channel);
-      const out = absorb(await inferSpreads({ ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true }));
+      const changed = open.filter(at => base.includes(at) !== nextForced.includes(at));
+      const out = absorb(await inferSpreads({
+        ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true, alternativeReading: res.complete,
+        readingHint: guessBefore(Math.min(...changed.map(turnOf)), res),
+      }));
       memo.set(key, out);
       return out;
     };

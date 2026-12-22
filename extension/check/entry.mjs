@@ -14,6 +14,9 @@
  * spread, and refuse a game whose sheet differs; and game 2, opened from the
  * store beside game 1, has to open combined with it.
  *
+ * A public open-sheet replay with no supplied team is inferred in both
+ * runtimes. This also compares a single thread with the browser's pool.
+ *
  * Then the ways in: a recording is imported into the extension's store and
  * exported back byte for byte, opened at a turn from the recordings page, and
  * a live replay page grows a "Play from here" button that opens the play page
@@ -83,6 +86,24 @@ async function s4(page, root) {
   return ok;
 }
 
+async function openSpectator(page, root, id) {
+  const file = path.join(root, 'recordings', 'showdown', 'others-open', id + '.json');
+  const { log } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const node = nodeReconstruct(root, file, ['--infer', 'both', '--threads', '1']).data;
+  const browser = await page.evaluate(`encoreable.call('reconstructReplay', {
+    source: ${JSON.stringify({ name: id, log, replay: id })}, infer: 'both', threads: navigator.hardwareConcurrency,
+  })`);
+  const rec = browser.recording;
+  const knowledge = data => JSON.stringify(data.inference.pokemon.map(p => [p.id, p.knowledge]));
+  const pass = node.complete && browser.ok && browser.selfConsistent && !browser.readOffLog.some(Boolean)
+    && rec.inference.pokemon.length === 12 && rec.inference.rounds === node.inference.rounds
+    && knowledge(rec) === knowledge(node) && JSON.stringify(rec.inputLog) === JSON.stringify(node.inputLog);
+  console.log(`  [${pass ? 'PASS' : 'FAIL'}] ${id}, both teams inferred in ${browser.seconds.toFixed(1)}s, ` +
+    `${rec.inference.rounds} rounds in Chrome and ${node.inference.rounds} in Node, ` +
+    `replayed through turn ${rec.verifiedThroughTurn} of ${rec.turns}`);
+  return pass;
+}
+
 /** What `combineGames` reads of a recording. */
 const asGame = (name, rec) => ({
   recording: name, bestOf: rec.bestOf, complete: rec.complete, p1: rec.p1, p2: rec.p2, format: rec.format, inference: rec.inference,
@@ -117,11 +138,14 @@ async function bestOfSet(chrome, page, root) {
       teams: [{ text: ${JSON.stringify(TEAM_SETS.alt.p1)} }, null], infer: 'p2', threads: navigator.hardwareConcurrency,
     })`);
     const rec = browser.recording;
-    const pass = rec.complete && node.data.complete && JSON.stringify(rec.bestOf) === JSON.stringify(node.data.bestOf) && !!rec.bestOf;
+    const sameSearch = rec.inference.rounds === node.data.inference.rounds &&
+      JSON.stringify(rec.inference.pokemon.map(p => p.knowledge)) === JSON.stringify(node.data.inference.pokemon.map(p => p.knowledge));
+    const pass = rec.complete && node.data.complete && JSON.stringify(rec.bestOf) === JSON.stringify(node.data.bestOf) && !!rec.bestOf
+      && sameSearch && !('usage' in rec.inference.source);
     if (!pass) ok = false;
     built.push({ file, node: node.data, page: rec, name: `reconstructed-${path.basename(file).replace(/\.html$/, '')}` });
     console.log(`  [${pass ? 'PASS' : 'FAIL'}] ${posix(root, file)}, p2 inferred: page ${rec.complete ? 'MATCH' : 'PARTIAL'} in ${browser.seconds.toFixed(1)}s, ` +
-      `node ${node.data.complete ? 'MATCH' : 'PARTIAL'}; game ${rec.bestOf?.game} of ${rec.bestOf?.set} in both`);
+      `node ${node.data.complete ? 'MATCH' : 'PARTIAL'}; game ${rec.bestOf?.game} of ${rec.bestOf?.set} in both, rounds and spreads ${sameSearch ? 'match' : 'DIFFER'}`);
   }
   const [one, two] = built;
 
@@ -319,6 +343,11 @@ export async function run({ root, dist, headful }) {
 
     console.log('\n  A best-of-3 set - its two games combined\n');
     if (!await bestOfSet(chrome, page, root)) ok = false;
+
+    console.log('\n  Open sheets from a spectator replay\n');
+    if (!await openSpectator(page, root, 'gen9championsvgc2026regmd-2729029399')) ok = false;
+    // The target on turn seven is a fainted ally, named without its slot.
+    if (!await openSpectator(page, root, 'gen9championsvgc2026regmc-2717888122')) ok = false;
 
     console.log('\n  Ways in\n');
     if (!await recordingsPage(chrome, root)) ok = false;

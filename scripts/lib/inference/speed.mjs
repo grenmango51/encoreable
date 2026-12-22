@@ -125,6 +125,29 @@ export function attachSpeed(battle, {
   let lastSort = null;
   let sortOrdinal = 0;
 
+  // During one dry sweep only the stored stat changes. If Showdown
+  // found no handlers, the next reading asks the same question about
+  // the same active Pokemon. Stop sharing the moment any handler can
+  // run. Hidden equipment must always be observed by its own watcher.
+  const verifyRows = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
+  const readTable = (p, fn) => {
+    if (hidden) return fn();
+    const original = battle.findEventHandlers;
+    const empty = new Set();
+    let active = true;
+    const restore = override(battle, 'findEventHandlers', function (target, event, source) {
+      const local = active && target === p && source === null;
+      const reuse = local && empty.has(event);
+      if (reuse && !verifyRows) return [];
+      const handlers = original.call(this, target, event, source);
+      if (reuse && handlers.length) throw new Error(`VERIFY_ROWS Speed handlers changed for ${event}`);
+      if (!local || handlers.length) active = false;
+      else empty.add(event);
+      return handlers;
+    });
+    try { return fn(); } finally { restore(); }
+  };
+
   /**
    * The speeds a Pokemon could be on, as `{ owner, table }`: `table` is indexed
    * by `owner`'s Speed Stat Points - the Pokemon's own, or after Speed Swap
@@ -135,7 +158,7 @@ export function attachSpeed(battle, {
    * the battle really uses. Run dry, and keyed by id so a cached one outlives
    * the pass that made it.
    */
-  const speedsOf = (rec, read) => guarded(() => {
+  const speedsOf = (rec, read) => guarded(() => readTable(rec.pokemon, () => {
     const p = rec.pokemon;
     const real = read();
     if (speedInputs) return speedInputs(rec, read, real);
@@ -192,7 +215,7 @@ export function attachSpeed(battle, {
     }
     note(`${label(rec)}'s Speed`, 'no one candidate value says what it is, so its turn order was not used');
     return null;
-  });
+  }));
   // With items and abilities unshown, the speeds under each that bears on
   // them: a bound takes the faster Pokemon's highest and the slower one's
   // lowest (`hi`, `lo`), so it holds whichever was real.
@@ -941,6 +964,7 @@ export function attachSpeed(battle, {
     }
     return out;
   };
+  const sortOf = new WeakMap();
   /**
    * "X went first, Y after" as a bound between the Pokemon whose Stat Points
    * each one's speed stands on - the two themselves, unless a Speed Swap
@@ -950,7 +974,7 @@ export function attachSpeed(battle, {
     const fx = speeds.get(X)?.hi || speeds.get(X);
     const fy = speeds.get(Y)?.lo || speeds.get(Y);
     if (!fx || !fy) return null;
-    return {
+    const rule = {
       fast: byId.get(fx.owner),
       slow: byId.get(fy.owner),
       actors: [X.id, Y.id],
@@ -962,6 +986,8 @@ export function attachSpeed(battle, {
       turn,
       what,
     };
+    sortOf.set(rule, speeds);
+    return rule;
   };
 
   let scaffoldOrders = [];
@@ -1538,7 +1564,15 @@ export function attachSpeed(battle, {
     // nobody saw may have been another - but a guess that keeps these sorts
     // the rebuild's dice and choices play the same way again (`scaffold`).
     scaffoldOrders = [];
-    const contradicted = rule => rules.some(r => r.fast === rule.slow && r.slow === rule.fast && r.turn === rule.turn);
+    // Two sorts on the same turn can legitimately run in opposite
+    // orders, for example on either side of a forme change. An order
+    // read from the log can replace a guess at a repeated sort if the
+    // simulator gave us identical Speed tables for both participants.
+    const sameTable = (a, b) => a === b || (a.length === b.length && a.every((v, i) => v === b[i]));
+    const contradicted = rule => rules.some(r => r.fast === rule.slow && r.slow === rule.fast &&
+      r.turn === rule.turn && (sortOf.get(r) === sortOf.get(rule) ||
+        (r.tfByNature === rule.tsByNature && r.tsByNature === rule.tfByNature &&
+          sameTable(r.tf, rule.ts) && sameTable(r.ts, rule.tf))));
     for (const ex of executed) {
       const S = ex.sort;
       if (!S || ex.start >= upTo || !ex.pokemon) continue;

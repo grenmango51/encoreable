@@ -542,7 +542,7 @@ function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = nul
     }
     group.keys.push(k);
   }
-  return { kn, groups: [...groups.values()], domains, keyed, keyTies, pairTies, pairWords };
+  return { kn, groups: [...groups.values()], domains, keyed, keyTies, pairTies, pairWords, fitCount: 0 };
 }
 
 function keyedAllow(endpoint, group, { words, keyedPairs }) {
@@ -637,9 +637,21 @@ function simpleSpeed(fit, lo, hi) {
   ];
 }
 
+// If an attacking stat participates only in the point budget, every
+// pair of the other stats that fits at any value also fits at its
+// minimum. A fixed total or a minimum sum with that stat breaks this.
+function freeAttack(endpoint, fit) {
+  if (endpoint.kn.spent) return -1;
+  const tied = i => endpoint.pairWords[i] || fit.linkedFlats?.[i] || fit.localKeyed?.[i] || fit.sums[i];
+  if (tied(0)) return -1;
+  if (fit.atks.length > 1 && !tied(1)) return 0;
+  if (fit.spas.length > 1 && !tied(2)) return 1;
+  return -1;
+}
+
 // A fixed Attack and Special Attack leave a mask of Speeds. Each minimum
 // touching Speed and the budget give inclusive bounds on that same mask.
-function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
+function visitFlat(endpoint, fit, speedLo, speedHi, work, visit, minimum = -1) {
   if (!fit || !(speedLo | speedHi)) return true;
   const atks = fit.atks;
   const spas = fit.spas;
@@ -667,13 +679,16 @@ function visitFlat(endpoint, fit, speedLo, speedHi, work, visit) {
     const atkHi = speedHi & (atkSpe ? atkSpe[atk][1] : 1) & (linkedAtkSpe ? linkedAtkSpe[2 * atk + 1] : 1) & (localAtkSpe ? localAtkSpe[2 * atk + 1] : 1);
     if (!(atkLo | atkHi)) continue;
     if (isStar ? !spendStar(work, 'flat', nSpas) : (work.flatPairs += nSpas) > maxFP) return false;
+    // Still charge the original scan, including its exact stopping point.
+    if (minimum === 0 && ai) continue;
     const atkSpaRow = atkSpa ? atkSpa[atk] : null;
     const linkedAtkOff = linkedAtkSpa ? 2 * atk : 0;
     const localAtkOff = localAtkSpa ? 2 * atk : 0;
     const minFromAtk = minAtkSpe - atk;
     const baseMin = minSpeed > minFromAtk ? minSpeed : minFromAtk;
     const roomAtk = room - atk;
-    for (let si = 0; si < nSpas; si++) {
+    const end = minimum === 1 ? 1 : nSpas;
+    for (let si = 0; si < end; si++) {
       const spa = spas[si];
       if (atk + spa < minAtkSpa || (atkSpaRow && !bit(atkSpaRow, spa))
         || (linkedAtkSpa && !bit(linkedAtkSpa, spa, linkedAtkOff))
@@ -709,10 +724,10 @@ function feasibleFlat(endpoint, local, flat, work) {
         supportedLo |= lo;
         supportedHi |= hi;
         return supportedLo === fit.speedLo && supportedHi === fit.speedHi;
-      });
+      }, freeAttack(endpoint, fit));
       if (!scanned) return undefined;
     }
-    fit = supportedLo | supportedHi ? { ...fit, lo: supportedLo, hi: supportedHi } : null;
+    fit = supportedLo | supportedHi ? { ...fit, lo: supportedLo, hi: supportedHi, id: endpoint.fitCount++ } : null;
   }
   local.fits.set(flat, fit);
   return fit;
@@ -811,13 +826,13 @@ function sharedSpeedNeighbors(knowledge, neighbors) {
   };
 }
 
+// One exact 33-bit number per fit, including the point above the
+// 32-bit mask. Most matches only need one insertion.
+const HIGH_BIT = 2 ** 32;
 function addMatch(matches, fit, lo, hi) {
-  const words = matches.get(fit);
-  if (!words) matches.set(fit, [lo, hi]);
-  else {
-    words[0] |= lo;
-    words[1] |= hi;
-  }
+  const prev = matches.get(fit) || 0;
+  const next = ((prev | lo) >>> 0) + (hi || prev >= HIGH_BIT ? HIGH_BIT : 0);
+  if (next !== prev) matches.set(fit, next);
 }
 
 function speedMatches(fa, fb, speeds) {
@@ -860,6 +875,66 @@ function addFlatSupport(support, pairTies, atk, spa, speedLo, speedHi) {
 
 const spendFlat = (work, n) => work.star ? spendStar(work, 'flat', n)
   : (work.flatPairs += n) <= (work.maxFlatPairs ?? MAX_FLAT_PAIRS);
+
+// A pair found at the minimum of the free stat supports that stat
+// through room - cost(pair). For each member of the pair, record its
+// highest such endpoint. A suffix union recovers all the pair rows,
+// including holes in the free stat's domain.
+function projectFreeAttack(endpoint, fit, lo, hi, work, pairTies, support, free) {
+  const other = 1 - free;
+  const freeLo = free ? fit.spaLo : fit.atkLo;
+  const freeHi = free ? fit.spaHi : fit.atkHi;
+  let max = -1;
+  const ok = visitFlat(endpoint, fit, lo, hi, work, (atk, spa, sl, sh) => {
+    const v = free ? atk : spa;
+    const room = fit.room - v;
+    const end = Math.min(32, room - firstValue(sl, sh));
+    if (end > max) max = end;
+    support[2 * other + (v >>> 5)] |= 1 << (v & 31);
+    if (pairTies[0]) {
+      if (free) {
+        const at = pairOffset(0, v);
+        support[at] = freeLo & lowWordThrough(end);
+        support[at + 1] = end === 32 ? freeHi : 0;
+      } else {
+        support[pairOffset(0, end) + (v >>> 5)] |= 1 << (v & 31);
+      }
+    }
+    if (pairTies[1 + other]) {
+      const at = pairOffset(1 + other, v);
+      support[at] = sl;
+      support[at + 1] = sh;
+    }
+    if (pairTies[1 + free]) {
+      // v is ascending, so the first appearance of each Speed gives
+      // its cheapest partner and hence its largest free-stat endpoint.
+      for (let bits = sl & ~support[4]; bits; bits &= bits - 1) {
+        const bit = bits & -bits;
+        const speed = 31 - Math.clz32(bit);
+        support[pairOffset(1 + free, Math.min(32, room - speed))] |= bit;
+      }
+      if (sh && !support[5]) support[pairOffset(1 + free, Math.min(32, room - 32)) + 1] = 1;
+    }
+    support[4] |= sl;
+    support[5] |= sh;
+  }, free);
+  if (!ok) return null;
+  support[2 * free] = freeLo & lowWordThrough(max);
+  support[2 * free + 1] = max === 32 ? freeHi : 0;
+  for (let pair = free ? 2 : 0; pair <= 1 + free; pair++) {
+    if (!pairTies[pair]) continue;
+    let l = 0, h = 0;
+    for (let v = max; v >= 0; v--) {
+      const at = pairOffset(pair, v);
+      l |= support[at];
+      h |= support[at + 1];
+      const keep = v === 32 ? freeHi : freeLo & (1 << v);
+      support[at] = keep ? l : 0;
+      support[at + 1] = keep ? h : 0;
+    }
+  }
+  return support;
+}
 
 function flatSupport(endpoint, fit, lo, hi, work, pairTies = endpoint.pairTies) {
   const hasPairTies = !!(pairTies[0] || pairTies[1] || pairTies[2]);
@@ -914,6 +989,8 @@ function flatSupport(endpoint, fit, lo, hi, work, pairTies = endpoint.pairTies) 
     }
     return support;
   }
+  const free = fit ? freeAttack(endpoint, fit) : -1;
+  if (free !== -1) return projectFreeAttack(endpoint, fit, lo, hi, work, pairTies, support, free);
   if (!visitFlat(endpoint, fit, lo, hi, work, (atk, spa, speedLo, speedHi) => {
     addFlatSupport(support, pairTies, atk, spa, speedLo, speedHi);
   })) return null;
@@ -1063,13 +1140,21 @@ function supportCovers(endpoint, fit, support) {
 // ties. The projection is the one without them, on no more of `work`.
 function projectEndpoint(endpoint, work, keyed = false) {
   const support = new Uint32Array(projectionSize);
-  const allSpeeds = new Map();
+  // Fits are numbered within this endpoint. Keep a single result per
+  // fit directly, and allocate a map only for distinct Speed subsets.
+  const first = new Array(endpoint.fitCount);
+  const firstSpeeds = new Float64Array(endpoint.fitCount);
+  const more = new Map();
   // Support only grows, so a fit it once covered stays covered.
   const covered = new Set();
   let pairs = keyed && endpoint.pairTies.some(Boolean);
   const extra = pairs && { flatPairs: 0, maxFlatPairs: work.maxFlatPairs ?? MAX_FLAT_PAIRS };
   endpoint.keyedPairs = pairs;
   for (const group of endpoint.groups) {
+    if (group.sameMatches) {
+      group.support = group.sameMatches.support;
+      continue;
+    }
     if (!group.matches.size && !group.flatSupport) continue;
     const own = new Uint32Array(pairs ? projectionSize : 6);
     if (group.flatSupport) {
@@ -1078,16 +1163,20 @@ function projectEndpoint(endpoint, work, keyed = false) {
       if (pairs && group.flatSupport.length < projectionSize) group.openPairs = true;
       for (let i = 0; i < group.flatSupport.length; i++) support[i] |= group.flatSupport[i];
     }
-    for (const [fit, [lo, hi]] of group.matches) {
+    for (const [fit, speedKey] of group.matches) {
       if (pairs && supportCovers(endpoint, fit, own)) continue;
-      let bySpeeds = allSpeeds.get(fit);
-      if (!bySpeeds) allSpeeds.set(fit, bySpeeds = new Map());
-      const speedKey = (lo >>> 0) * 2 + (hi & 1);
-      let flat = bySpeeds.get(speedKey);
+      const id = fit.id;
+      let flat = first[id];
+      let others;
+      if (flat && firstSpeeds[id] !== speedKey) {
+        others = more.get(id);
+        if (!others) more.set(id, others = new Map());
+        flat = others.get(speedKey);
+      }
       if (!flat) {
         const known = ownCovers(fit, own) && (covered.has(fit) || (supportCovers(endpoint, fit, support) && covered.add(fit)));
         if (known && !pairs) continue;
-        flat = flatSupport(endpoint, fit, lo, hi, known ? extra : work);
+        flat = flatSupport(endpoint, fit, speedKey | 0, +(speedKey >= HIGH_BIT), known ? extra : work);
         if (!flat && !known) return null;
         if (!flat) {
           pairs = false;
@@ -1095,7 +1184,11 @@ function projectEndpoint(endpoint, work, keyed = false) {
           count('joint keyed pair work capped');
           continue;
         }
-        bySpeeds.set(speedKey, flat);
+        if (others) others.set(speedKey, flat);
+        else {
+          first[id] = flat;
+          firstSpeeds[id] = speedKey;
+        }
         if (!known) for (let i = 0; i < flat.length; i++) support[i] |= flat[i];
       }
       for (let i = 0; i < 6; i++) own[i] |= flat[i];
@@ -1265,95 +1358,139 @@ function applyProjection({ kn, groups }, { support, keyTies, pairTies }, interse
 // matches the class-pair search would keep. Cross rows read both classes'
 // keys and stay with that search.
 function applyProfileSupport(A, B, ab, ba, rules, through, usesSpeed) {
-  const a = groupKeys(A, ba, ab, usesSpeed, Infinity);
-  const b = groupKeys(B, ab, ba, usesSpeed, Infinity);
+  // Row masks are intersected with these same domains in flatChoices.
+  // Merge profiles differing only on values their partner has lost.
+  const a = groupKeys(A, ba, ab, usesSpeed, Infinity, null, null, false, flatDomainsOf(B));
+  const b = groupKeys(B, ab, ba, usesSpeed, Infinity, null, null, false, flatDomainsOf(A));
   const speeds = compatibleSpeeds(rules, A, B, through);
   const work = {
-    profiles: 0, flatPairs: 0, steps: MAX_PROFILE_STEPS,
+    profiles: 0, flatPairs: 0,
     maxProfiles: MAX_PROFILE_FLAT_PROFILES, maxFlatPairs: MAX_PROFILE_FLAT_PAIRS,
   };
   const sideOf = endpoint => {
-    const profiles = new Set();
+    const profiles = [];
     const types = new Map();
     for (const group of endpoint.groups) {
-      profiles.add(group.rows);
+      // readRows assigns dense ids in first-use order.
+      profiles[group.rows.id] = group.rows;
       let key = group.local.id;
       for (const i of endpoint.keyed) key = key * SPAN + keyFields[i][group.keys[0]];
       let type = types.get(key);
-      if (!type) types.set(key, type = { first: group, fits: new Map(), groups: [] });
+      if (!type) types.set(key, type = { first: group, fits: [], groups: [] });
       type.groups.push(group);
       group.type = type;
     }
-    return { endpoint, profiles: [...profiles], types: [...types.values()] };
+    return { endpoint, profiles, types: [...types.values()] };
   };
   const sides = [sideOf(a), sideOf(b)];
-  // A class type's fit under one of the partner's profiles: null when that
-  // profile leaves it nothing, undefined when the work ran out.
-  const fitOf = (side, type, rows) => {
-    let fit = type.fits.get(rows);
-    if (fit !== undefined) return fit;
-    fit = keyedAllow(side.endpoint, type.first, rows) ? feasibleFlat(side.endpoint, type.first.local, rows.flat, work) : null;
-    if (fit !== undefined) type.fits.set(rows, fit);
-    return fit;
-  };
-  // offers[s]: partner profile -> own profile -> the Speeds side s's classes
-  // with that profile can take against that partner profile.
-  const offers = sides.map((side, s) => {
-    const partner = sides[1 - s];
-    const byPartner = new Map();
-    for (const rows of partner.profiles) {
-      const mine = new Map();
+  // Each type and each of its groups is visited once per partner profile
+  // to make the offer, each group once more to read it. Check the same
+  // limit before allocating either table.
+  let steps = 0;
+  for (const [s, side] of sides.entries()) {
+    steps += (side.types.length + 2 * side.endpoint.groups.length) * sides[1 - s].profiles.length;
+  }
+  if (steps > MAX_PROFILE_STEPS) return null;
+  // offers[s][partner profile] holds the union of possible Speeds
+  // for each profile on side s. Many key groups use the same union.
+  const offers = [];
+  for (const [s, side] of sides.entries()) {
+    const byPartner = [];
+    // Different damage rows often admit exactly the same partner
+    // profiles and Speeds. Index by a hash but compare every word
+    // before sharing. Without an order only presence matters.
+    const distinct = new Map();
+    for (const rows of sides[1 - s].profiles) {
+      const mine = new Uint32Array(2 * side.profiles.length);
       for (const type of side.types) {
-        if ((work.steps -= 1 + type.groups.length) < 0) return null;
-        const fit = fitOf(side, type, rows);
+        const fit = keyedAllow(side.endpoint, type.first, rows)
+          ? feasibleFlat(side.endpoint, type.first.local, rows.flat, work) : null;
         if (fit === undefined) return null;
+        type.fits.push(fit);
         if (!fit) continue;
         for (const group of type.groups) {
-          const words = mine.get(group.rows);
-          if (words) { words[0] |= fit.lo; words[1] |= fit.hi; } else mine.set(group.rows, [fit.lo, fit.hi]);
+          const at = 2 * group.rows.id;
+          mine[at] |= fit.lo;
+          mine[at + 1] |= fit.hi;
         }
       }
-      byPartner.set(rows, mine);
+      // Convert each offer to the partner values it supports, just
+      // once per pair of profiles. The relation is indexed A -> B.
+      if (speeds) {
+        for (let i = 0; i < mine.length; i += 2) {
+          const lo = mine[i], hi = mine[i + 1];
+          if (!(lo | hi)) continue;
+          let reachLo = 0, reachHi = 0;
+          if (s === 0) {
+            for (let w = lo; w; w &= w - 1) {
+              const v = 31 - Math.clz32(w & -w);
+              reachLo |= speeds[2 * v];
+              reachHi |= speeds[2 * v + 1];
+            }
+            if (hi) { reachLo |= speeds[64]; reachHi |= speeds[65]; }
+          } else {
+            for (let v = 0; v < 32; v++) {
+              if ((speeds[2 * v] & lo) | (speeds[2 * v + 1] & hi)) reachLo |= 1 << v;
+            }
+            if ((speeds[64] & lo) | (speeds[65] & hi)) reachHi = 1;
+          }
+          mine[i] = reachLo;
+          mine[i + 1] = reachHi;
+        }
+      }
+      if (sides[1 - s].profiles.length === 1) {
+        byPartner.push(mine);
+        continue;
+      }
+      let hash = 0;
+      for (let i = 0; i < mine.length; i += 2) {
+        if (!speeds && (mine[i] | mine[i + 1])) {
+          mine[i] = 1;
+          mine[i + 1] = 0;
+        }
+        hash = Math.imul(hash ^ mine[i], 16777619) ^ mine[i + 1];
+      }
+      const prev = distinct.get(hash);
+      if (prev && prev.every((word, i) => word === mine[i])) {
+        byPartner.push(prev);
+      } else {
+        distinct.set(hash, mine);
+        byPartner.push(mine);
+      }
     }
-    return byPartner;
-  });
-  if (!offers[0] || !offers[1]) return null;
+    offers.push(byPartner);
+  }
+  let shared = 0;
   for (const [s, side] of sides.entries()) {
-    const partner = sides[1 - s];
-    const offered = offers[1 - s];
     for (const group of side.endpoint.groups) {
-      if ((work.steps -= partner.profiles.length) < 0) return null;
-      for (const rows of partner.profiles) {
-        const theirs = offered.get(group.rows).get(rows);
-        if (!theirs) continue;
-        const fit = fitOf(side, group.type, rows);
-        if (fit === undefined) return null;
+      const theirs = offers[1 - s][group.rows.id];
+      // The type fixes every fit, and the offer fixes the Speed mask
+      // intersected with it. Identical intersections have identical
+      // projections, including each key's own pair tables.
+      if (group.type.groups.length > 1) {
+        const seen = group.type.seen ||= new Map();
+        const prior = seen.get(theirs);
+        if (prior) {
+          group.sameMatches = prior;
+          shared++;
+          continue;
+        }
+        seen.set(theirs, group);
+      }
+      const fits = group.type.fits;
+      for (let i = 0; i < fits.length; i++) {
+        const fit = fits[i];
         if (!fit) continue;
         let lo = fit.lo, hi = fit.hi;
-        if (speeds && s === 0) {
-          lo = 0;
-          hi = 0;
-          const t0 = theirs[0], t1 = theirs[1];
-          for (let w = fit.lo; w; w &= w - 1) {
-            const v = 31 - Math.clz32(w & -w);
-            if ((speeds[2 * v] & t0) | (speeds[2 * v + 1] & t1)) lo |= 1 << v;
-          }
-          if (fit.hi && ((speeds[64] & t0) | (speeds[65] & t1))) hi = 1;
-        } else if (speeds) {
-          let reachLo = 0, reachHi = 0;
-          for (let w = theirs[0]; w; w &= w - 1) {
-            const v = 31 - Math.clz32(w & -w);
-            reachLo |= speeds[2 * v];
-            reachHi |= speeds[2 * v + 1];
-          }
-          if (theirs[1]) { reachLo |= speeds[64]; reachHi |= speeds[65]; }
-          lo &= reachLo;
-          hi &= reachHi;
-        }
+        if (speeds) {
+          lo &= theirs[2 * i];
+          hi &= theirs[2 * i + 1];
+        } else if (!(theirs[2 * i] | theirs[2 * i + 1])) continue;
         if (lo | hi) addMatch(group.matches, fit, lo, hi);
       }
     }
   }
+  if (shared) count('pair key groups sharing all matches', shared);
   const pa = projectEndpoint(a, work, true);
   if (!pa) return null;
   const pb = projectEndpoint(b, work, true);
@@ -1665,8 +1802,8 @@ function matchStarArm(a, ca, arm, rows, work) {
   let any = false;
   const support = new Uint32Array(6);
   work.phase = 'arm masks';
-  for (const [fit, [lo, hi]] of fits) {
-    if (!visitFlat(freeFlats, fit, lo, hi, work, (atk, spa, sl, sh) => {
+  for (const [fit, mask] of fits) {
+    if (!visitFlat(freeFlats, fit, mask | 0, +(mask >= HIGH_BIT), work, (atk, spa, sl, sh) => {
       const i = atk * arm.atkStride + spa * arm.spaStride;
       words[i] |= sl;
       words[i + 1] |= sh;
@@ -1719,9 +1856,16 @@ function projectStarArm(arm, work) {
   }
   if (arm.unary >= 0) return projectUnaryPartners(arm, work);
   if (!arm.keyOnly) {
+    // Options distinguished by the focal key may offer the same
+    // partner fits. Forward each newly supported Speed once, in the
+    // order it first reaches each partner.
+    const sent = new Map();
     for (const options of arm.options.values()) {
       for (const { fits, keptLo, keptHi } of options) {
         if (!(keptLo | keptHi)) continue;
+        const prev = sent.get(fits) || 0;
+        if (!(keptLo & ~prev) && (!keptHi || prev >= HIGH_BIT)) continue;
+        addMatch(sent, fits, keptLo, keptHi);
         for (const [cb, fit] of fits) {
           const lo = keptLo & fit.lo;
           const hi = keptHi & fit.hi;
@@ -2186,8 +2330,54 @@ function couplesFocalFields({ outgoing, incoming, rules, through }) {
   return reads.size > 1;
 }
 
+const starCounters = ['keys', 'classes', 'flat', 'speed tests', 'profiles'];
+
+// Two sweeps can visit the same expensive star after an unrelated pair
+// changed. Remember only a completed star that cut nothing. A later
+// evidence pass can replace the damage rows and orders, so compare those
+// too, including the actual Speed tables through third parties.
+function sameStarEndpoint(kn, saved) {
+  const same = (a, b) => {
+    if (a === b) return true;
+    if (!b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  };
+  if (!saved || kn.spent !== saved.spent || kn.known !== saved.known || kn.nature !== saved.nature || !same(kn.keys, saved.keys)
+    || !FLAT.every(s => same(kn.dom[s], saved.dom[s]))) return false;
+  const a = kn.ties || {}, b = saved.ties || {};
+  if (Object.keys(a).length !== Object.keys(b).length || !Object.keys(a).every(s => same(a[s], b[s]))) return false;
+  const x = a[KEYED] || {}, y = b[KEYED] || {};
+  // Keyed tables are immutable. A tighter row gets a new index.
+  return Object.keys(x).length === Object.keys(y).length && Object.keys(x).every(s =>
+    y[s] && same(x[s].tables, y[s].tables) && same(x[s].at, y[s].at));
+}
+
+function sameStarLinks(links, previous) {
+  const sameRows = (a, b) => {
+    if (a.size !== b.size) return false;
+    for (const [k, row] of a) {
+      const old = b.get(k);
+      if (row === old) continue;
+      if (typeof row === 'number' || !old || row.length !== old.length) return false;
+      for (let i = 0; i < row.length; i++) if (row[i] !== old[i]) return false;
+    }
+    return true;
+  };
+  return links.length === previous.length && links.every((link, i) => {
+    const old = previous[i];
+    if (old === link) return true;
+    if (link.stat !== old.stat || link.crossRows || old.crossRows || !sameRows(link.byKey, old.byKey)
+      || link.minimumTotals?.length !== old.minimumTotals?.length || link.pairRows?.length !== old.pairRows?.length) return false;
+    if (link.minimumTotals?.some(([stat, rows], j) =>
+      stat !== old.minimumTotals[j][0] || !sameRows(rows, old.minimumTotals[j][1]))) return false;
+    return !link.pairRows?.some(({ a, b, byKey }, j) =>
+      a !== old.pairRows[j].a || b !== old.pairRows[j].b || !sameRows(byKey, old.pairRows[j].byKey));
+  });
+}
+
 /** Project each star of paired damage links and speed rules onto its endpoints. */
-function applyStars(neighbors, throughFor) {
+function applyStars(neighbors, throughFor, idle) {
   const work = {
     star: true, keys: MAX_STAR_KEYS, classes: MAX_STAR_CLASSES, flat: MAX_STAR_FLAT_WORK,
     'speed tests': MAX_STAR_SPEED_TESTS, profiles: MAX_STAR_PROFILES,
@@ -2210,7 +2400,29 @@ function applyStars(neighbors, throughFor) {
     count('joint stars tried');
     work.planes = MAX_STAR_PLANES;
     work.capped = null;
-    removed += applyStar(kn, coupling, work, proofs);
+    const key = 'star|' + coupling[0].from + '|' + coupling.map(arm => arm.to).join('|');
+    const saved = idle.get(key);
+    const speeds = coupling.map(arm => [arm.through ?? '', ...arm.rules.map(rule =>
+      `${+rule.forward}:${+!!rule.strict}:${rule.f}:${rule.s}`)].join(';')).join('|');
+    if (saved && speeds === saved.speeds && starCounters.every(k => work[k] >= saved.cost[k])
+      && sameStarEndpoint(kn, saved.endpoints.get(coupling[0].from))
+      && coupling.every((arm, i) => sameStarEndpoint(arm.partner, saved.endpoints.get(arm.to))
+        && sameStarLinks(arm.incoming, saved.links[i].incoming) && sameStarLinks(arm.outgoing, saved.links[i].outgoing))) {
+      // Preserve the work available to later stars, including cutoffs.
+      for (const k of starCounters) work[k] -= saved.cost[k];
+      count('joint stars unchanged');
+      count('joint star flat work reused', saved.cost.flat);
+      continue;
+    }
+    const before = { ...work };
+    const cut = applyStar(kn, coupling, work, proofs);
+    removed += cut;
+    if (!cut && !work.capped && before.flat - work.flat >= 100_000) {
+      const endpoints = new Map([[coupling[0].from, kn], ...coupling.map(arm => [arm.to, arm.partner])]);
+      const cost = Object.fromEntries(starCounters.map(k => [k, before[k] - work[k]]));
+      const links = coupling.map(({ incoming, outgoing }) => ({ incoming, outgoing }));
+      idle.set(key, { endpoints: cloneKnowledge(endpoints), links, speeds, cost });
+    } else idle.delete(key);
     if (work.capped) {
       count('joint stars capped');
       count(`joint stars capped (${work.capped})`);
@@ -2256,7 +2468,7 @@ function stateOf(kn) {
  * `idle` carries, between calls over the same links and orders, the state in
  * which each pair last removed nothing.
  */
-export function applyJoints(knowledge, index, orders = [], idle = new Map()) {
+export function applyJoints(knowledge, index, orders = [], idle = new Map(), stars = idle) {
   if (!index.length) return 0;
   // A known Pokemon is one spread, but a link to it can read two fields of
   // its partner together (a hit whose power reads the attacker's HP). It
@@ -2384,7 +2596,7 @@ export function applyJoints(knowledge, index, orders = [], idle = new Map()) {
     if (exact && pairs.length === 1 && pairs[0].ab.length + pairs[0].ba.length === index.length) break;
   }
   // Pair propagation may have narrowed the Speed domains of the witnesses.
-  return removed + applyStars(neighbors, sharedSpeedNeighbors(knowledge, orderNeighbors));
+  return removed + applyStars(neighbors, sharedSpeedNeighbors(knowledge, orderNeighbors), stars);
 }
 
 // Two defenders of the same attacker must admit the same value of its stat.
@@ -2621,24 +2833,61 @@ function maskIntersects(a, b) {
   return false;
 }
 function maskAndInto(dst, src) {
-  let changed = false;
-  let any = false;
+  let changed = 0;
+  let any = 0;
   for (let i = 0; i < dst.length; i++) {
     const prev = dst[i];
-    const next = (prev & src[i]) >>> 0;
-    if (next !== prev) { dst[i] = next; changed = true; }
-    if (next) any = true;
+    const next = prev & src[i];
+    changed |= prev ^ next;
+    any |= next;
+    dst[i] = next;
   }
   return any ? (changed ? 1 : 0) : -1;
 }
 function maskOrInto(dst, src) {
-  let changed = false;
+  let changed = 0;
   for (let i = 0; i < dst.length; i++) {
     const prev = dst[i];
-    const next = (prev | src[i]) >>> 0;
-    if (next !== prev) { dst[i] = next; changed = true; }
+    const next = prev | src[i];
+    changed |= prev ^ next;
+    dst[i] = next;
   }
-  return changed;
+  return changed !== 0;
+}
+
+// Each query pins a different member of the team, but often asks
+// exactly the same question of a neighbour. Project the live words
+// through one immutable relation. The hash selects a slot only. Check
+// every word before reuse, and charge the same work either way.
+function maskProjection(from, to) {
+  const width = (from[0]?.length || 0) + (to[0]?.length || 0);
+  const slots = width * from.length >= 128 ? new Array(16) : null;
+  const verify = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
+  return (live, out) => {
+    let slot = 0;
+    let entry;
+    let hit = false;
+    if (slots) {
+      for (let i = 0; i < live.length; i++) slot = Math.imul(slot ^ live[i], 16777619);
+      slot = (slot ^ (slot >>> 16) ^ (slot >>> 8) ^ (slot >>> 24)) & 15;
+      entry = slots[slot];
+      if (entry) {
+        hit = true;
+        for (let i = 0; i < live.length; i++) if (entry.live[i] !== live[i]) { hit = false; break; }
+        if (hit && !verify) { out.set(entry.out); return; }
+      }
+    }
+    out.fill(0);
+    for (let i = 0; i < from.length; i++) {
+      if (maskIntersects(live, from[i])) maskOrInto(out, to[i]);
+    }
+    if (!slots) return;
+    if (!entry) slots[slot] = { live: live.slice(), out: out.slice() };
+    else if (!hit) { entry.live.set(live); entry.out.set(out); }
+    else for (let i = 0; i < out.length; i++) {
+      if (entry.out[i] !== out[i]) throw new Error('VERIFY_ROWS team projection differs');
+    }
+  };
 }
 function maskPopcount(a) {
   let n = 0;
@@ -3165,24 +3414,46 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         for (const { byKey } of j.pairRows || []) rSig += `,${eOid(byKey.get(k))}`;
       }
       let prof = bRowProfiles.get(rSig);
-      if (!prof) bRowProfiles.set(rSig, prof = { rep: k, mask: new Uint32Array(Wb) });
-      prof.mask[gi >>> 5] |= 1 << (gi & 31);
+      if (!prof) bRowProfiles.set(rSig, prof = { rep: k, groups: [] });
+      prof.groups.push(gi);
     }
     const bProfs = [...bRowProfiles.values()];
 
-    // Precompute non-cross mask once per unique attacker edge-field projection!
+    // Charge the same profile visits before constructing the masks.
+    // A component that cannot finish this edge keeps every possibility,
+    // even if the last few projections are the ones over budget.
+    const projection = sv => {
+      let key = 0;
+      for (const field of edgeAFields) key = key * SPAN + sv[field];
+      return key;
+    };
+    const prepay = aNode.tuples.length * bProfs.length > setupWork.left;
+    if (prepay) {
+      const seen = new Set();
+      for (const { statVals } of aNode.tuples) {
+        const key = projection(statVals);
+        if (seen.has(key)) continue;
+        if ((setupWork.left -= bProfs.length) < 0) return capComponent('edge work');
+        seen.add(key);
+      }
+    }
+    // A row profile shared by only a few groups is cheaper to add
+    // by their indices than by traversing mostly empty words.
+    for (const prof of bProfs) {
+      if (prof.groups.length < Wb) continue;
+      prof.mask = new Uint32Array(Wb);
+      for (const g of prof.groups) prof.mask[g >>> 5] |= 1 << (g & 31);
+    }
     const maskMap = new Map();
     const masks = [];
     const projCache = new Map();
     const maskOfU = new Int32Array(aNode.tuples.length);
     for (let ui = 0; ui < aNode.tuples.length; ui++) {
       const sv = aNode.tuples[ui].statVals;
-      const pSig = edgeAFields.length === 1 ? sv[edgeAFields[0]]
-        : edgeAFields.length === 2 ? sv[edgeAFields[0]] * SPAN + sv[edgeAFields[1]]
-          : edgeAFields.map(f => sv[f]).join(',');
+      const pSig = projection(sv);
       let uid = projCache.get(pSig);
       if (uid === undefined) {
-        if ((setupWork.left -= bProfs.length) < 0) {
+        if (!prepay && (setupWork.left -= bProfs.length) < 0) {
           return capComponent('edge work');
         }
         const mask = new Uint32Array(Wb);
@@ -3208,7 +3479,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
               }
             }
           }
-          if (ok) maskOrInto(mask, prof.mask);
+          if (!ok) continue;
+          if (prof.mask) maskOrInto(mask, prof.mask);
+          else for (const g of prof.groups) mask[g >>> 5] |= 1 << (g & 31);
         }
         const sig = maskSig(mask);
         uid = maskMap.get(sig);
@@ -3366,10 +3639,12 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     if ((setupWork.left -= indexCost) < 0) return capComponent('classes');
 
     // Precompute reverse class bitsets per outgoing uid, per cross id, and per speed class.
-    node.classOfOutUid = node.outEdges.map((e, ei) => {
+    node.outEdges.forEach((e, ei) => {
+      if (e.hasCross) return;
       const arr = Array.from({ length: e.masks.length }, () => new Uint32Array(node.Wc));
       for (const cls of classes) arr[cls.outUids[ei]][cls.id >>> 5] |= 1 << (cls.id & 31);
-      return arr;
+      e.toGroups = maskProjection(arr, e.masks);
+      e.toClasses = maskProjection(e.masks, arr);
     });
     node.classOfSpe = Array.from({ length: nSpeClasses }, () => new Uint32Array(node.Wc));
     for (const cls of classes) node.classOfSpe[cls.speClass][cls.id >>> 5] |= 1 << (cls.id & 31);
@@ -3391,7 +3666,10 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       byOwn[id][cls.id >>> 5] |= 1 << (cls.id & 31);
     }
     node.uniqueOwnMasks = masks;
-    node.classOfOwnId = byOwn;
+    // Refuting a (class, group) pair changes this relation. Discard
+    // both projections with the old index.
+    node.toGroups = maskProjection(byOwn, masks);
+    node.toClasses = maskProjection(masks, byOwn);
   };
   for (const node of nodes) rebuildOwnIndex(node);
 
@@ -3411,6 +3689,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       }
       return byOtherSpe;
     });
+    node.fromSpeeds = node.speedNbrs.map(({ other }, si) =>
+      maskProjection(nodes[other].classOfSpe, node.speedCompat[si]));
   }
 
   // Lazy cross mask builder: edgeMask(e, cA, cB) -> Uint32Array(Wb), or null when building it
@@ -3547,18 +3827,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         } else {
           // 1. Intersect liveG[i] with union of unique OwnMasks over active C_i.
           const uG = tmpG[i];
-          uG.fill(0);
           const uMasks = node.uniqueOwnMasks;
-          const byOwn = node.classOfOwnId;
-          let anyOwn = false;
-          for (let oi = 0; oi < uMasks.length; oi++) {
-            if (maskIntersects(cMask, byOwn[oi])) {
-              maskOrInto(uG, uMasks[oi]);
-              anyOwn = true;
-            }
-          }
           if ((budget.left -= uMasks.length * node.Wg + node.Wg) < 0) return null;
-          if (!anyOwn) return false;
+          node.toGroups(cMask, uG);
           const gRes = maskAndInto(gMask, uG);
           if (gRes < 0) return false;
           if (gRes > 0) { if (!qG[i] && !qC[i]) queue.push(i); qG[i] = 1; }
@@ -3568,14 +3839,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
             const e = node.outEdges[ei];
             const bNode = nodes[e.b];
             const bTmp = tmpG[e.b];
-            bTmp.fill(0);
-            const byUid = node.classOfOutUid[ei];
             if (!e.hasCross) {
-              for (let uid = 0; uid < byUid.length; uid++) {
-                if (maskIntersects(cMask, byUid[uid])) maskOrInto(bTmp, e.masks[uid]);
-              }
-              if ((budget.left -= byUid.length * bNode.Wg) < 0) return null;
+              if ((budget.left -= e.masks.length * bNode.Wg) < 0) return null;
+              e.toGroups(cMask, bTmp);
             } else {
+              bTmp.fill(0);
               // Refine over active (outUid, aCid) × bCid pairs for cross edge.
               const bC = liveC[e.b];
               const bEdgeIdx = bNode.inEdges.indexOf(e);
@@ -3625,13 +3893,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
             const other = node.speedNbrs[si].other;
             const oNode = nodes[other];
             const oTmp = tmpC[other];
-            oTmp.fill(0);
             const oNbrIdx = oNode.speedNbrs.findIndex(x => x.other === i);
-            const compatByMySpe = oNode.speedCompat[oNbrIdx];
-            for (let sc = 0; sc < node.nSpeClasses; sc++) {
-              if (maskIntersects(cMask, node.classOfSpe[sc])) maskOrInto(oTmp, compatByMySpe[sc]);
-            }
             if ((budget.left -= node.nSpeClasses * oNode.Wc) < 0) return null;
+            oNode.fromSpeeds[oNbrIdx](cMask, oTmp);
             const oRes = maskAndInto(liveC[other], oTmp);
             if (oRes < 0) return false;
             if (oRes > 0) { if (!qC[other] && !qG[other]) queue.push(other); qC[other] = 1; }
@@ -3643,14 +3907,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         qG[i] = 0;
         // 1. Filter liveC[i] to classes whose ownMask intersects liveG[i] (via deduplicated uniqueOwnMasks).
         const uMasks = node.uniqueOwnMasks;
-        const byOwn = node.classOfOwnId;
         const cTmp = tmpC[i];
-        cTmp.fill(0);
-        for (let oi = 0; oi < uMasks.length; oi++) {
-          if (!maskIntersects(cMask, byOwn[oi])) continue;
-          if (maskIntersects(uMasks[oi], gMask)) maskOrInto(cTmp, byOwn[oi]);
-        }
         if ((budget.left -= uMasks.length * node.Wg + node.Wc) < 0) return null;
+        // Intersect with the live classes once, after projecting. A
+        // disjoint class in the union cannot contribute a live bit.
+        node.toClasses(gMask, cTmp);
         const cRes = maskAndInto(cMask, cTmp);
         if (cRes < 0) return false;
         if (cRes > 0) { if (!qC[i] && !qG[i]) queue.push(i); qC[i] = 1; }
@@ -3661,15 +3922,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           const aNode = nodes[e.a];
           const aEdgeIdx = aNode.outEdges.indexOf(e);
           const aTmp = tmpC[e.a];
-          aTmp.fill(0);
           if (!e.hasCross) {
-            const byUid = aNode.classOfOutUid[aEdgeIdx];
-            for (let uid = 0; uid < byUid.length; uid++) {
-              if (!maskIntersects(liveC[e.a], byUid[uid])) continue;
-              if (maskIntersects(e.masks[uid], gMask)) maskOrInto(aTmp, byUid[uid]);
-            }
-            if ((budget.left -= byUid.length * node.Wg) < 0) return null;
+            if ((budget.left -= e.masks.length * node.Wg) < 0) return null;
+            e.toClasses(gMask, aTmp);
           } else {
+            aTmp.fill(0);
             const aC = liveC[e.a];
             const bActive = [];
             for (let w = 0; w < cMask.length; w++) {
@@ -3728,6 +3985,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
   const provedG = nodes.map(n => new Uint32Array(n.Wg));
   const supG = nodes.map(n => Array.from({ length: n.nC }, () => new Uint32Array(n.Wg)));
   const deadGC = nodes.map(n => Array.from({ length: n.nC }, () => new Uint32Array(n.Wg)));
+  // Once coverage is indexed, only a new witness bit can change it.
+  const changedSupport = new Array(m);
 
   // Initial Bitset GAC.
   const initRes = propagate(rootC, rootG, totalWork);
@@ -3801,15 +4060,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         const e = node.outEdges[ei];
         const oEnv = otherEnvByEdge[e.id];
         const allowed = tmpC[i];
-        allowed.fill(0);
         if (!e.hasCross) {
-          const byUid = node.classOfOutUid[ei];
-          cost += byUid.length * (node.Wc + nodes[e.b].Wg);
-          for (let uid = 0; uid < byUid.length; uid++) {
-            if (!maskIntersects(compat, byUid[uid])) continue;
-            if (maskIntersects(e.masks[uid], oEnv)) maskOrInto(allowed, byUid[uid]);
-          }
+          cost += e.masks.length * (node.Wc + nodes[e.b].Wg);
+          e.toClasses(oEnv, allowed);
         } else {
+          allowed.fill(0);
           const bNode = nodes[e.b];
           cost += maskPopcount(compat) * bNode.Wg;
           const bEdgeIdx = bNode.inEdges.indexOf(e);
@@ -3858,7 +4113,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           if (ok) {
             provedC[i][w] |= lsb;
             maskOrInto(provedG[i], scratch);
-            maskOrInto(supG[i][cid], scratch);
+            if (maskOrInto(supG[i][cid], scratch)) changedSupport[i]?.add(cid);
           }
           word ^= lsb;
         }
@@ -3869,9 +4124,24 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
 
   let lastWitness = null;
   const branchCost = 8 + nodes.reduce((sum, n) => sum + n.Wc + n.Wg, 0);
+  // A branch pins at least one more node. No two live branches at
+  // the same depth overlap, and only the witness leaves the search.
+  const frames = [];
+  const copyMasks = (depth, c, g) => {
+    let frame = frames[depth];
+    if (!frame) {
+      frame = frames[depth] = { c: c.map(a => a.slice()), g: g.map(a => a.slice()) };
+    } else {
+      for (let i = 0; i < m; i++) {
+        frame.c[i].set(c[i]);
+        frame.g[i].set(g[i]);
+      }
+    }
+    return frame;
+  };
   // Recursive MRV search with bitset forward-checking and coverage-guided value ordering!
   let querySeq = 0;
-  const search = (liveC, liveG, budget, seeds, targetNode, targetG) => {
+  const search = (liveC, liveG, budget, seeds, targetNode, targetG, depth = 0) => {
     const pRes = propagate(liveC, liveG, budget, seeds);
     if (pRes === null) return TEAM_CAPPED;
     if (pRes === false) return TEAM_UNSAT;
@@ -3899,6 +4169,21 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         W[i] = maskFirstBit(liveC[i]);
       }
       return W;
+    }
+
+    const branch = cid => {
+      if ((budget.left -= branchCost) < 0) return TEAM_CAPPED;
+      const { c, g } = copyMasks(depth + 1, liveC, liveG);
+      c[pick].fill(0);
+      c[pick][cid >>> 5] = 1 << (cid & 31);
+      return search(c, g, budget, [[pick, 1, 0]], targetNode, targetG, depth + 1);
+    };
+    // The last witness already went first away from the pin. Try it
+    // before constructing and sorting the rest of the candidate list.
+    const preferred = lastWitness && pick !== targetNode ? lastWitness[pick] : -1;
+    if (preferred >= 0 && (liveC[pick][preferred >>> 5] & (1 << (preferred & 31)))) {
+      const ans = branch(preferred);
+      if (ans !== TEAM_UNSAT) return ans;
     }
 
     // Order candidates:
@@ -3949,22 +4234,12 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       if (shift) secondPass.push(...secondPass.splice(0, shift));
     }
     const order = firstPass.length ? firstPass.concat(secondPass) : secondPass;
-    // Away from the pinned Pokemon, try first the class the last witness gave it: the rest of a
-    // team that worked is the likeliest to work again.
-    if (lastWitness && pick !== targetNode) {
-      const at = order.indexOf(lastWitness[pick]);
-      if (at > 0) order.unshift(order.splice(at, 1)[0]);
-    }
+    // Keep the preferred class in the rotation above so the order of
+    // all remaining candidates stays the same.
     for (let oi = 0; oi < order.length; oi++) {
-      // A branch copies every node's live masks.
-      if ((budget.left -= branchCost) < 0) return TEAM_CAPPED;
       const cid = order[oi];
-      const nextC = liveC.map(a => a.slice());
-      const nextG = liveG.map(a => a.slice());
-      nextC[pick].fill(0);
-      nextC[pick][cid >>> 5] = 1 << (cid & 31);
-      const ans = search(nextC, nextG, budget, [[pick, 1, 0]], targetNode, targetG);
-      if (ans === TEAM_CAPPED) return TEAM_CAPPED;
+      if (cid === preferred) continue;
+      const ans = branch(cid);
       if (ans !== TEAM_UNSAT) return ans;
     }
     return TEAM_UNSAT;
@@ -3984,8 +4259,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     if (report) report.queries++;
     const cap = Math.min(totalWork.left, maxBudget);
     const qBudget = { left: cap };
-    const lc = rootC.map(a => a.slice());
-    const lg = rootG.map(a => a.slice());
+    const { c: lc, g: lg } = copyMasks(0, rootC, rootG);
     let seeds = [];
     if (pinNode >= 0) {
       if (pinC) lc[pinNode].set(pinC);
@@ -4135,9 +4409,25 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       const nf = node.ifFlat.length;
       const useCovSkip = !opts.measure && nf <= 3;
       if (!useCovSkip) { covState[i] = { useCovSkip: false }; continue; }
-      // nf=1: 2 words/bucket; nf=2: 66 words/bucket; nf=3: 198 words/bucket (3 2D flat pairs).
-      const stride = nf === 1 ? 2 : nf === 2 ? 2 * SPAN : 3 * 2 * SPAN;
-      const gCov = new Uint32Array(node.nG * stride);
+      // For each flat value (or pair) store a bit per group. Both marking
+      // coverage and looking for a gap then take one step per word, even
+      // when a tuple covers every group. Three flat stats need all three
+      // pair projections, and a witness that fits the tightest key.
+      const width = node.Wg;
+      const square = SPAN * SPAN;
+      const gCov = new Uint32Array(width * (nf === 1 ? SPAN : nf === 2 ? square : 3 * square));
+      const room = [];
+      const fits = (sum, w) => {
+        const words = room[sum] ??= [];
+        if (words[w] !== undefined) return words[w];
+        let mask = 0;
+        const end = Math.min(node.nG, (w + 1) * 32);
+        for (let g = w * 32; g < end; g++) {
+          if (node.groups[g].minRoom >= sum) mask |= 1 << (g & 31);
+        }
+        words[w] = mask;
+        return mask;
+      };
       const covDone = Array.from({ length: node.nC }, () => new Uint32Array(node.Wg));
       const markCov = (cid, mask) => {
         const done = covDone[cid];
@@ -4148,27 +4438,21 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         totalWork.left -= cls.tuples.length * mask.length;
         for (let ti = 0; ti < cls.tuples.length; ti++) {
           const u = cls.tuples[ti];
-          const f0 = u.fv[0];
-          const f1 = nf >= 2 ? u.fv[1] : 0;
-          const f2 = nf === 3 ? u.fv[2] : 0;
-          const sum3 = nf === 3 ? f0 + f1 + f2 : 0;
-          for (let w = 0; w < mask.length; w++) {
-            let word = (mask[w] & ~done[w] & u.ownMask[w]) >>> 0;
-            while (word) {
-              const lsb = word & -word;
-              const g = (w << 5) + (31 - Math.clz32(lsb));
-              const base = g * stride;
-              if (nf === 1) {
-                gCov[base + (f0 >>> 5)] |= 1 << (f0 & 31);
-              } else if (nf === 2) {
-                gCov[base + 2 * f0 + (f1 >>> 5)] |= 1 << (f1 & 31);
-              } else if (sum3 <= node.groups[g].minRoom) {
-                gCov[base + 2 * f0 + (f1 >>> 5)] |= 1 << (f1 & 31);
-                gCov[base + 2 * SPAN + 2 * f0 + (f2 >>> 5)] |= 1 << (f2 & 31);
-                gCov[base + 4 * SPAN + 2 * f1 + (f2 >>> 5)] |= 1 << (f2 & 31);
-              }
-              word ^= lsb;
-            }
+          const f0 = u.fv[0], f1 = u.fv[1], f2 = u.fv[2];
+          const a = width * (nf === 1 ? f0 : f0 * SPAN + f1);
+          if (nf < 3) {
+            for (let w = 0; w < width; w++) gCov[a + w] |= mask[w] & ~done[w] & u.ownMask[w];
+            continue;
+          }
+          const b = width * (square + f0 * SPAN + f2);
+          const c = width * (2 * square + f1 * SPAN + f2);
+          for (let w = 0; w < width; w++) {
+            const added = mask[w] & ~done[w] & u.ownMask[w];
+            if (!added) continue;
+            const word = added & fits(f0 + f1 + f2, w);
+            gCov[a + w] |= word;
+            gCov[b + w] |= word;
+            gCov[c + w] |= word;
           }
         }
         for (let w = 0; w < mask.length; w++) done[w] |= mask[w];
@@ -4176,7 +4460,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       for (let cid = 0; cid < node.nC; cid++) {
         if (rootC[i][cid >>> 5] & (1 << (cid & 31))) markCov(cid, supG[i][cid]);
       }
-      covState[i] = { useCovSkip: true, nf, stride, gCov, markCov };
+      covState[i] = { useCovSkip: true, nf, width, square, gCov, markCov };
+      changedSupport[i] = new Set();
     }
 
     const nextCid = new Int32Array(m);
@@ -4194,6 +4479,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         const share = roundShare(round);
         const outOfShare = () => startLeft - totalWork.left >= share;
         const pinC = new Uint32Array(node.Wc);
+        const useful = new Uint32Array(node.Wg);
         const closeClass = (cid) => {
           const cls = node.classes[cid];
           pinC.fill(0);
@@ -4206,48 +4492,33 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
             }
             if (!any || !st.useCovSkip) return any;
             // Only groups some tuple of the class leaves uncovered are worth a query.
-            const { nf, stride, gCov } = st;
-            const useful = new Uint32Array(node.Wg);
-            let anyUseful = false;
-            totalWork.left -= cls.tuples.length * node.Wg;
-            for (let ti = 0; ti < cls.tuples.length; ti++) {
-              const u = cls.tuples[ti];
-              const f0 = u.fv[0];
-              const f1 = nf >= 2 ? u.fv[1] : 0;
-              const f2 = nf === 3 ? u.fv[2] : 0;
-              for (let w = 0; w < set.length; w++) {
-                let word = (set[w] & u.ownMask[w] & ~useful[w]) >>> 0;
-                while (word) {
-                  const lsb = word & -word;
-                  const g = (w << 5) + (31 - Math.clz32(lsb));
-                  const base = g * stride;
-                  let uncovered;
-                  if (nf === 1) {
-                    uncovered = !(gCov[base + (f0 >>> 5)] & (1 << (f0 & 31)));
-                  } else if (nf === 2) {
-                    uncovered = !(gCov[base + 2 * f0 + (f1 >>> 5)] & (1 << (f1 & 31)));
-                  } else {
-                    uncovered = !(gCov[base + 2 * f0 + (f1 >>> 5)] & (1 << (f1 & 31)))
-                      || !(gCov[base + 2 * SPAN + 2 * f0 + (f2 >>> 5)] & (1 << (f2 & 31)))
-                      || !(gCov[base + 4 * SPAN + 2 * f1 + (f2 >>> 5)] & (1 << (f2 & 31)));
-                  }
-                  if (uncovered) {
-                    useful[w] |= lsb;
-                    anyUseful = true;
-                  }
-                  word ^= lsb;
-                }
+            const { nf, width, square, gCov } = st;
+            useful.fill(0);
+            totalWork.left -= cls.tuples.length * width;
+            for (const u of cls.tuples) {
+              const f0 = u.fv[0], f1 = u.fv[1], f2 = u.fv[2];
+              const a = width * (nf === 1 ? f0 : f0 * SPAN + f1);
+              if (nf < 3) {
+                for (let w = 0; w < width; w++) useful[w] |= set[w] & u.ownMask[w] & ~gCov[a + w];
+                continue;
+              }
+              const b = width * (square + f0 * SPAN + f2);
+              const c = width * (2 * square + f1 * SPAN + f2);
+              for (let w = 0; w < width; w++) {
+                const covered = gCov[a + w] & gCov[b + w] & gCov[c + w];
+                useful[w] |= set[w] & u.ownMask[w] & ~covered;
               }
             }
             set.set(useful);
-            return anyUseful;
+            return maskNonZero(set);
           };
           const ask = (set) => {
             const res = runQuery(i, pinC, set, roundQuery(round));
             if (res === TEAM_SAT && st.useCovSkip) {
-              for (let c2 = 0; c2 < node.nC; c2++) {
+              for (const c2 of changedSupport[i]) {
                 if (rootC[i][c2 >>> 5] & (1 << (c2 & 31))) st.markCov(c2, supG[i][c2]);
               }
+              changedSupport[i].clear();
             }
             return res;
           };

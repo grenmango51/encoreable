@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'fs';
 import { tmpdir } from 'node:os';
+import { gzipSync } from 'node:zlib';
 import path from 'path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
@@ -22,7 +23,7 @@ import {
 } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
 import { closedUsageFor, outsideUsageFields, usualSpreads, withinUsageCut } from './lib/inference/usage.mjs';
-import { usageSpreads } from './lib/mimic.mjs';
+import { mimicNames, mimicSource, usageSpreads } from './lib/mimic.mjs';
 import { battleDateOf, chosenMovesMissing, classifyPriorityHook, loadSource, previewDisguiseRuledOut, priorityHookFailures, setsFromLog } from './lib/replay-source.mjs';
 import {
   applyJointChoice, channelLines, checkPrefix, CHOICE_COMMANDS, diverged, jointChoices, NESTED_REQUEST_FIELDS, REQUEST_FIELDS,
@@ -30,6 +31,7 @@ import {
   verifyRebuiltWitness, verifySideChoices, withInjectedSimulatorLoad,
 } from './lib/oracle-choices.mjs';
 import { battleLines, inputLogChoiceShape, maskTimestamps } from './lib/protocol.mjs';
+import { rememberEmptyHandlers } from './lib/reconstruct.mjs';
 import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
@@ -206,7 +208,9 @@ if (kindFailures.length) {
 console.log(`PASS: every action kind the simulator queues is read (${ACTION_KINDS.read.length}) or ignored with a reason (${Object.keys(ACTION_KINDS.ignored).length}) by the order reader.`);
 
 // Guard the complete sources for request types, request builders and the
-// choice parser's delegates. A changed nested type or helper must stop a pin
+// choice parser's delegates. The handler cache also depends on the lookups in
+// Battle.findPokemonEventHandlers, getCallback and the Pokemon effect getters.
+// A changed nested type or helper must stop a pin
 // upgrade even if the outer request fields and Side.choose are unchanged.
 const oracleSources = {
   'sim/side.ts': '789e9ddfd76bb38b17c00d99faa6d835fbefe737cf35dd6e694e6a5dca18b9c1',
@@ -288,6 +292,30 @@ assert.deepEqual(submittedRound([choosing, waiting], [replacement, replacement])
 assert.deepEqual(submittedRound([choosing, choosing], [replacement, null]), rejected);
 assert.deepEqual(submittedRound([choosing, null], [replacement, null]), rejected);
 console.log('PASS: the oracle checks both starting requests before submitting either choice.');
+
+{
+  const player = { team: Teams.pack([{ species: 'Pikachu', ability: 'Static', moves: ['Protect'] }]) };
+  const battle = new Battle({ formatid: 'gen9championsvgc2026regmd', p1: player, p2: player, seed: '1,2,3,4' });
+  try {
+    const p = battle.p1.pokemon[0];
+    const find = battle.findPokemonEventHandlers;
+    rememberEmptyHandlers(battle, true);
+    assert.notEqual(battle.findPokemonEventHandlers, find);
+    const query = () => battle.findPokemonEventHandlers(p, 'onUpdate');
+    assert.equal(query().length, 0);
+    query().push({});
+    assert.equal(query().length, 0, 'a caller appends listeners to its own list');
+    p.item = 'sitrusberry';
+    assert.equal(query().length, 1, 'a new item must invalidate a miss');
+    p.item = '';
+    assert.equal(query().length, 0);
+    p.volatiles.test = { duration: 1 };
+    assert.equal(query().length, 0);
+    assert.equal(battle.findPokemonEventHandlers(p, 'onUpdate', 'duration').length, 1,
+      'a duration query needs the live state even if the callback is absent');
+  } finally { battle.destroy(); }
+}
+console.log('PASS: simulator handler misses are scoped to the live effects.');
 
 function checkChoiceOmission() {
   const team = Teams.pack([
@@ -866,6 +894,35 @@ function checkStarCutoffs() {
   console.log('PASS: links to a known Pokemon narrow its partner jointly and leave it unwritten.');
 }
 
+// One attack is paired with Speed while the other only spends points.
+// Check every spread against the original relation, with gaps in both
+// domains, ties on the upper bit and an endpoint in a gap.
+for (const [free, linked] of [['atk', 'spa'], ['spa', 'atk']]) {
+  const A = freshKnowledge({}, false);
+  const B = freshKnowledge({ evs: {} }, true);
+  const zero = keyOf(0, 0, 0);
+  const hp = 12;
+  const values = [0, 2, 7, 17, 31, 32];
+  const pairs = new Map([[0, [32]], [2, [7, 31]], [7, [2, 17]], [31, [0, 7]], [32, [2, 32]]]);
+  const table = [...pairs].flatMap(([v, row]) => [v, row.reduce((mask, w) => mask + 2 ** w, 0)]);
+  A.keys.fill(0);
+  A.keys[keyOf(hp, 0, 0)] = 1;
+  for (const stat of FLAT) {
+    A.dom[stat].fill(0);
+    for (const v of values) A.dom[stat][v] = 1;
+  }
+  A.dom[free][0] = 0;
+  const hit = { attacker: 'p1:0', defender: 'p2:0', rows: [[zero, 0xffffffff, 1]] };
+  applyJoints(new Map([['p1:0', A], ['p2:0', B]]), indexJoints([
+    { ...hit, stat: linked, pairRows: [['spe', [[zero, table]]]] },
+    { ...hit, stat: free },
+  ]));
+  for (const x of values) for (const y of values) for (const spe of values) {
+    const expected = x > 0 && hp + x + y + spe <= BUDGET && !!pairs.get(y)?.includes(spe);
+    assert.equal(containsSpread(A, { hp, [free]: x, [linked]: y, spe }), expected, `${free}=${x}, ${linked}=${y}, spe=${spe}`);
+  }
+}
+
 // A pair search joins a class to the partner's row profile and each profile's
 // Speeds. Two of B's keys share a row profile: only the later one has room to
 // outspeed A at 3, so A keeps 3 only through that profile's union. B's tight
@@ -892,6 +949,23 @@ function checkStarCutoffs() {
   ]), [{ fast: b, slow: a, tf: speeds, ts: speeds, strict: true }]);
   assert.deepEqual(aliveOf(B.keys), [narrow, wide]);
   assert.deepEqual([aliveOf(A.dom.atk), aliveOf(A.dom.spe), aliveOf(B.dom.spe)], [[0], [0, 1, 2, 3], [1, 2, 3, 4]]);
+  // Exercise both directions of the relation, including the separate
+  // word for value 32. The two rows differ only outside the live domain.
+  for (const [fast, slow] of [[a, b], [b, a]]) {
+    const keys = [keyOf(1, 0, 0), keyOf(0, 1, 0)];
+    const first = make(keys, SPAN), second = make(keys, SPAN);
+    for (const kn of [first, second]) {
+      kn.dom.atk[1] = 0;
+      kn.dom.spe.fill(0, 0, 31);
+    }
+    const pair = new Map([[a, first], [b, second]]);
+    applyJoints(pair, indexJoints([
+      { attacker: a, defender: b, stat: 'atk', rows: [[keys[0], 1, 0], [keys[1], 3, 1]] },
+    ]), [{ fast, slow, tf: speeds, ts: speeds, strict: true }]);
+    assert.deepEqual(aliveOf(pair.get(fast).dom.spe), [32]);
+    assert.deepEqual(aliveOf(pair.get(slow).dom.spe), [31]);
+    for (const kn of pair.values()) assert.deepEqual(aliveOf(kn.keys), keys.slice().sort((x, y) => x - y));
+  }
   console.log('PASS: a pair search keeps exactly the classes and Speeds some partner profile allows.');
 }
 
@@ -1629,6 +1703,22 @@ async function checkClosedUsage(dex) {
       log: '|tier|[Gen 9 Champions] VGC 2026 Reg M-D', uploadtime: 1796601600,
     }));
     assert.equal(loadSource(replay).battleDate, null);
+    const bundle = path.join(tmp, 'open.jsonl');
+    const other = `${bundle}.gz`;
+    const entry = id => JSON.stringify({ id, log: '|tier|[Gen 9 Champions] VGC 2026 Reg M-D\n|player|p1|Pokémon' });
+    const packed = `${entry('b')}\r\n\n${entry('a')}`;
+    fs.writeFileSync(bundle, packed);
+    fs.writeFileSync(other, gzipSync(entry('c')));
+    fs.writeFileSync(path.join(tmp, 'a.json'), entry('a'));
+    assert.deepEqual(mimicNames(bundle), ['a', 'b']);
+    assert.deepEqual(mimicNames(other), ['c']);
+    const saved = mimicSource([tmp], 'a');
+    assert.deepEqual({ ...mimicSource([other, bundle], 'a'), file: saved.file }, saved);
+    assert.equal(mimicSource([bundle, other], 'c').replayId, 'c');
+    assert.throws(() => mimicSource([bundle], 'missing'), /No source/);
+    const duplicate = path.join(tmp, 'duplicate.jsonl');
+    fs.writeFileSync(duplicate, `${packed}\n${entry('a')}`);
+    assert.throws(() => mimicNames(duplicate), /repeats replay/);
     const rebuilt = path.join(tmp, 'reconstructed.log.json');
     const data = { reconstructed: true, log: ['|t:|1796601600'], timestamp: '2026-12-07T00:00:00.000Z' };
     fs.writeFileSync(rebuilt, JSON.stringify(data));

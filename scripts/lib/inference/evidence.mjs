@@ -31,14 +31,14 @@
 
 import { createRequire } from 'module';
 
-import { battleLines, firstDivergence } from '../protocol.mjs';
+import { battleLines, firstDivergence, maskTimestamps } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
-  HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, couldDisguise, hpRank, identName, identSide, override, restoreItems as restoreItemsAsTaken,
+  HP_FIELD, ROLLS, SOFT_PRETURN, cloneMove, couldDisguise, hpRank, identName, identSide, override, rememberEmptyHandlers, restoreItems as restoreItemsAsTaken,
   restoreMove, sameButHp, saveLog, snapItems as snapItemsAsTaken, setsIllusion, splitTurns, withDice,
 } from '../reconstruct.mjs';
 import {
-  FLAT, KEYS, KEY_DIM, KEY_HP, SPAN, STAT_IDS, aliveOf, fullEvs, maskKeys, newTie, orderSpeeds, packBits, pairName, rangesOfValues, spreadCount,
+  FLAT, KEYS, KEY_DIM, KEY_HP, SPAN, STAT_IDS, aliveOf, containsSpread, fullEvs, maskKeys, newTie, orderSpeeds, packBits, pairName, rangesOfValues, spreadCount,
   supported, tieHas, tieWords, valuesOf,
 } from './knowledge.mjs';
 import { attachSpeed } from './speed.mjs';
@@ -107,6 +107,7 @@ const zeroBytes = (n) => {
 };
 // A check of the memoised damage rows, never a verdict (`dryRow`'s callers).
 let VERIFY_ROWS = false;
+const verifyRows = () => !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
 // The hidden items and abilities a dry run is being asked under right now
 // (`withHidden`): putting a Pokemon's items back as a snapshot took them puts
 // the one asked under back, fresh, not the rebuild's.
@@ -163,6 +164,7 @@ function verificationFlags() {
   VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
   VERIFY_TRACE = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TRACE;
 }
+const verifyTrace = () => !!globalThis.process?.env?.ENCOREABLE_VERIFY_TRACE;
 // Which (HP, value) pairs a row being decoded has had, marked with that
 // decoding's number (the backward walk's `rowOf`).
 const pairStamp = new Uint32Array(HP_BITS * SPAN);
@@ -245,6 +247,66 @@ function decodeRowCached(packs) {
   }
   return row;
 }
+// A drain or recoil can read the amount of an earlier hit. A large
+// transition row can occur under thousands of keys with different
+// surviving HP lists. Filter it by the allowed amounts once, in roll
+// order, then intersect each list separately. The allowance is local
+// to this hit and this narrowing. A lethal mask still needs each roll.
+function narrowDealtGroups(V, entry, vChange, ok, share) {
+  const rows = new Map();
+  const nextGroups = [];
+  const memoG = new Map();
+  for (const grp of V.chain.groups) {
+    const hs = grp.parent.val;
+    const now = grp.val;
+    const hp = grp.hp;
+    const gk = hp * SPAN + (vChange.dim ? grp[vChange.dim] : 0);
+    let byNow = memoG.get(hs);
+    if (!byNow) { byNow = new Map(); memoG.set(hs, byNow); }
+    let byGk = byNow.get(now);
+    if (!byGk) { byGk = new Map(); byNow.set(now, byGk); }
+    let list = byGk.get(gk);
+    if (list === undefined) {
+      for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 1;
+      const out = new Set();
+      const byHpSet = vChange.dealtByHp ? vChange.dealtByHp.get(hp) : null;
+      for (let hi = 0; hi < hs.length && out.size < now.length; hi++) {
+        const h = hs[hi];
+        const g = gk * HP_BITS + h;
+        const fatal = entry.survived ? vChange.lethal?.get(g) : null;
+        const pairs = vChange.table.get(g) || [];
+        if (share && !fatal && pairs.length >= 64) {
+          let row = rows.get(pairs);
+          if (!row || row.h !== h || row.byHpSet !== byHpSet) {
+            const kept = new Set();
+            for (let j = 0; j < pairs.length; j++) {
+              const h2 = pairs[j] % HP_BITS;
+              const v = Math.floor(pairs[j] / HP_BITS) % SPAN;
+              if (ok.has(v * HP_BITS + h - h2) && (!vChange.dealtByHp || byHpSet?.has(h - h2))) kept.add(h2);
+            }
+            row = { h, byHpSet, kept: [...kept] };
+            rows.set(pairs, row);
+          }
+          for (const h2 of row.kept) if (byHpBool[h2]) out.add(h2);
+          continue;
+        }
+        for (let j = 0; j < pairs.length; j++) {
+          if (fatal && !fatal[j]) continue;
+          const h2 = fatal ? 1 : pairs[j] % HP_BITS;
+          if (!byHpBool[h2]) continue;
+          const v = Math.floor(pairs[j] / HP_BITS) % SPAN;
+          if (ok.has(v * HP_BITS + h - h2) && (!vChange.dealtByHp || byHpSet?.has(h - h2))) out.add(h2);
+        }
+      }
+      for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 0;
+      list = out.size ? (out.size === now.length ? now : [...out]) : null;
+      byGk.set(gk, list);
+    }
+    if (list) nextGroups.push({ ...grp, val: list });
+  }
+  V.chain = new KeyChain(nextGroups);
+}
+
 // Scratch buffers for partitioning a KeyChain group by one stat dimension (0..32).
 const splitCounts = new Int32Array(SPAN);
 const splitOffsets = new Int32Array(SPAN + 1);
@@ -353,6 +415,59 @@ class KeyChain {
       for (let k = 0; k < KEYS; k++) if (arr[k] !== undefined) yield [k, arr[k]];
     }
   }
+}
+
+/**
+ * Keep the groups from the first forward walk on later trips through the
+ * same HP history. Each surviving group has one parent at every step. Its
+ * members started with the same HP list and read the same row at every hit,
+ * so a smaller set of source states or permitted HP cannot split them.
+ * A per-key filter or tie can. Leave those histories to the ordinary walk.
+ *
+ * During pruning only the first key needs a row. Reattach all its siblings
+ * at each step so later walks, links and cross-Pokemon reads still see every
+ * key. Use the leaf partition throughout, even before the first hit that
+ * distinguished two groups.
+ */
+function groupedHistory(rec) {
+  const { groups } = rec.chain;
+  if (!groups || rec.chain.size < 64 || groups.length * 2 > rec.chain.size) return null;
+  for (const { pre, change } of rec.history) {
+    if (!pre.groups || change.byKey || change.perKey || change.allowDims || change.allowGrid
+      || (change.via?.rec === rec && !change.via.dim)
+      || change.extras?.some(ex => ex.owner === rec.id && FLAT.includes(ex.stat))) return null;
+  }
+  const old = Array.from({ length: rec.history.length + 1 }, () => new Map());
+  const leaves = new Map();
+  for (const leaf of groups) {
+    const key = leaf.keys[0];
+    leaves.set(key, leaf);
+    let node = leaf;
+    for (let i = rec.history.length - 1; i >= 0; i--) {
+      const { pre, change } = rec.history[i];
+      if (!node.parent || node.parentChainId !== pre.id || (change.dim && !(node[change.dim] >= 0))) return null;
+      old[i + 1].set(key, node.val);
+      node = node.parent;
+    }
+    old[0].set(key, node.val);
+  }
+  let parentChainId = 0;
+  const parents = new Map();
+  const expand = (values) => {
+    const next = [];
+    for (const [k, val] of values) {
+      const { hp, def, spd, keys } = leaves.get(k);
+      const g = { hp, def, spd, val, keys, parent: parents.get(k) || null, parentChainId };
+      next.push(g);
+      parents.set(k, g);
+    }
+    const out = new KeyChain(next);
+    parentChainId = out.id;
+    return out;
+  };
+  count('HP histories pruned by group');
+  count('forward key visits shared', (rec.chain.size - groups.length) * rec.history.length);
+  return { old, expand };
 }
 
 /**
@@ -588,6 +703,22 @@ function isSubsetKnowledge(sub, base) {
     if (kn.known) continue;
     const sk = kn.keys;
     const bk = b.keys;
+    // pinKnowledge replaces a spread's ties by its single HP/defence
+    // key and three singleton domains. Missing tables don't widen that
+    // point. Test the point against every original constraint instead.
+    if (Object.keys(b.ties).length && !Object.keys(kn.ties || {}).length) {
+      const k = sk.indexOf(1);
+      if (k < 0 || sk.includes(1, k + 1)) return false;
+      const point = { hp: KEY_HP[k], def: KEY_DIM.def[k], spd: KEY_DIM.spd[k] };
+      for (const x of FLAT) {
+        const v = kn.dom[x].indexOf(1);
+        if (v < 0 || kn.dom[x].includes(1, v + 1)) return false;
+        point[x] = v;
+      }
+      if (!containsSpread(b, point)) return false;
+      count('trace pins checked against earlier ties');
+      continue;
+    }
     for (let k = 0; k < KEYS; k++) if (sk[k] && !bk[k]) return false;
     for (let xi = 0; xi < FLAT.length; xi++) {
       const sd = kn.dom[FLAT[xi]];
@@ -611,6 +742,111 @@ const gridAt = (grid, k) => grid.dims.reduce((x, s) => x * SPAN + KEY_DIM[s][k],
 const dimAllowed = (change, k) => (!change.allowDims || change.allowDims.values.has(KEY_DIM[change.allowDims.dim][k]))
   && (!change.allowGrid || change.allowGrid.ok[gridAt(change.allowGrid, k)] === 1);
 const keyGroup = (change, k) => (change.byKey ? k : KEY_HP[k] * SPAN + (change.dim ? KEY_DIM[change.dim][k] : 0));
+
+/**
+ * A series of hits read distinct party slots. At a given step, HP and set
+ * of used slots, compute every value of the shared attack stat with a path
+ * to the end. Each edge reads the simulator's row. Intersect its values
+ * with the next state's support, then union the alternatives. With no
+ * shared stat the lone bit just means a path exists.
+ */
+function partyPathSupport({ span, move, distinctBack, stepInfos, sharedVia, all, k, hp, M, allows, postSets, enterSet }, verify) {
+  const edges = (q, h, usedMask, visit) => {
+    const st = span[q];
+    const { change, survived: surv } = st;
+    const info = stepInfos[q];
+    const alw = allows[q];
+    const afterSet = postSets[q];
+    if (change.same) {
+      if (afterSet.has(h) && dimAllowed(change, k)
+        && (!change.allowSet || change.allowSet.has(M * HP_BITS + h))
+        && (!change.allow || change.allow(M, h, k))
+        && (!alw || (h >= alw[0] && h <= alw[1]))
+        && visit(h, usedMask, all)) {
+        return true;
+      }
+    } else if (change.band) {
+      const lo = Math.max(change.band === 'up' ? h : 0, alw ? alw[0] : 0);
+      const hi = Math.min(change.band === 'down' ? h : M, alw ? alw[1] : M);
+      for (const h2 of afterSet.keys()) {
+        if (h2 >= lo && h2 <= hi && visit(h2, usedMask, all)) return true;
+      }
+    } else {
+      const g = keyGroup(change, k) * HP_BITS + h;
+      const packs = change.table.get(g) || [];
+      const amounts = info.stepVictimOk ? change.dealtOf?.get(g) : null;
+      const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
+      const bms = distinctBack[q] ? change.backMasks?.get(g) : null;
+      const fatal = surv ? change.lethal?.get(g) : null;
+      for (let j = 0; j < packs.length; j++) {
+        if (fatal && !fatal[j]) continue;
+        const h2 = fatal ? 1 : packs[j] % HP_BITS;
+        if (!afterSet.has(h2) || (alw && (h2 < alw[0] || h2 > alw[1]))) continue;
+        const tag = Math.floor(packs[j] / HP_BITS);
+        const v = tag % SPAN;
+        const si = Math.floor(tag / SPAN);
+        const values = sharedVia && change.move === move && change.via ? maskAnd(all, maskBit(v)) : all;
+        if (!values) continue;
+        if (info.stepVia && !info.stepVia[v]) continue;
+        if (info.stepHeld && !tieHas(info.stepHeld, k, v)) continue;
+        if (info.stepSi && !info.stepSi[si]) continue;
+        if (info.exHeld && !info.exVals[si].some(ev => tieHas(info.exHeld, k, ev))) continue;
+        if (info.stepTags && !info.stepTags.has(tag)) continue;
+        if (info.stepVictimOk && amounts && !info.stepVictimOk.has(v * HP_BITS + amounts[j])) continue;
+        if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + h - h2)) continue;
+        if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
+        if (bms) {
+          for (let rem = bms[j] & ~usedMask; rem; rem &= rem - 1) {
+            if (visit(h2, usedMask | (rem & -rem), values)) return true;
+          }
+        } else if (visit(h2, usedMask, values)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  const memo = new Map();
+  const supportAt = (q, h, used) => {
+    if (q === span.length) return all;
+    const key = (q * HP_BITS + h) * 4096 + used;
+    let mask = memo.get(key);
+    if (mask !== undefined) return mask;
+    mask = 0;
+    edges(q, h, used, (next, taken, values) => {
+      if (maskAnd(mask, values) !== values) {
+        mask = maskOr(mask, maskAnd(values, supportAt(q + 1, next, taken)));
+      }
+      return mask === all;
+    });
+    memo.set(key, mask);
+    return mask;
+  };
+  const kept = new Set();
+  let support = 0;
+  for (const h of enterSet.keys()) {
+    const found = supportAt(0, h, 0);
+    if (verify) {
+      // The reference search walks each value independently.
+      for (let a = 0; a < SPAN; a++) {
+        if (!maskHas(all, a)) continue;
+        const dead = new Set();
+        const fits = (q, hp, used) => {
+          if (q === span.length) return true;
+          const key = `${q}/${hp}/${used}`;
+          if (dead.has(key)) return false;
+          if (edges(q, hp, used, (next, taken, values) => maskHas(values, a) && fits(q + 1, next, taken))) return true;
+          dead.add(key);
+          return false;
+        };
+        if (fits(0, h, 0) !== maskHas(found, a)) throw new Error(`party support differs for key ${k}, HP ${h}, stat value ${a}`);
+      }
+    }
+    if (found) kept.add(h);
+    support = maskOr(support, found);
+  }
+  return { kept, support };
+}
 
 function snapshotJointResult(joints, recs, verifiedAll, allowed, viaAliveOf, sourceMaskOf, subJoints) {
   if (!joints) return {};
@@ -665,6 +901,7 @@ function repeatedSubSupport(groupedAt, reach, broke, s0) {
 // unread key or boundary is a wildcard. Even an empty recorded row is proof
 // only when we had transitions to test against the extra constraint.
 function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskOf, subJoints = []) {
+  const VERIFY_ROWS = verifyRows();
   const links = new Map();
   const empty = [];
   const sourceValues = new Map();
@@ -938,6 +1175,36 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
     const result = [];
     if (!pre || !after?.get || !exactHpChange(change) || !(change.same || change.table)) return result;
     const groups = change.allow ? null : [];
+    // A window needs just the reachable exit HP, not each way to get
+    // there. Every filter in visitRow uses the row, the maximum HP (part
+    // of gk) and the set of exits, never the following hit's stat mask.
+    // Many different continuations can therefore use one filtered row.
+    const exits = new Map();
+    const simple = !step.survived && !step.tags && !step.source && !change.dealtOk
+      && !change.dealtByHp && !(change.dealtOf && change.victim?.dealtOk);
+    const permitted = simple && step.values ? maskOf(step.values) : ALL_VALUES;
+    const lo = low(permitted);
+    const hi = permitted >= WORD ? 1 : 0;
+    const exitsOf = (k, gk, h, next, later, allow) => {
+      const g = gk * HP_BITS + h;
+      const old = exits.get(g);
+      if (old && sameHps(old.next, next)) return old.out;
+      let out;
+      if (simple) {
+        const { h2s, vLo, vHi } = decodeRowCached(change.table.get(g));
+        out = [];
+        for (let j = 0; j < h2s.length; j++) {
+          const x = h2s[j];
+          if (((vLo[j] & lo) | (vHi[j] & hi)) && (!allow || (x >= allow[0] && x <= allow[1])) && later.has(x)) out.push(x);
+        }
+      } else {
+        const seen = new Set();
+        visitRow(step, k, gk, h, later, allow, x => seen.add(x));
+        out = [...seen];
+      }
+      exits.set(g, { next, out });
+      return out;
+    };
     for (const [k, hs] of pre) {
       const continuation = starts[k];
       if (!continuation || !rec.chain.has(k) || !dimAllowed(change, k)) continue;
@@ -966,11 +1233,19 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
         }
         let mask = 0;
         let unknown = false;
-        visitRow(step, k, gk, h, later, allow, h2 => {
+        const reachable = exitsOf(k, gk, h, next, later, allow);
+        if (VERIFY_ROWS) {
+          const raw = new Set();
+          visitRow(step, k, gk, h, later, allow, x => raw.add(x));
+          if (raw.size !== reachable.length || !reachable.every(x => raw.has(x))) {
+            throw new Error(`HP window exits differ for ${rec.id}, history entry ${i}, key ${k}`);
+          }
+        }
+        for (const h2 of reachable) {
           const support = continuation.get(h2);
-          if (support === undefined) unknown = true;
-          else mask = maskOr(mask, support);
-        });
+          if (support === undefined) { unknown = true; break; }
+          mask = maskOr(mask, support);
+        }
         if (!unknown) composed.set(h, mask);
       }
       if (reuse && !sameMaskMap(composed, cached.composed)) {
@@ -1285,7 +1560,15 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
     for (let si = 0; si < masks.length; si++) {
       const members = change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]];
       if (!members?.length || members.some(m => m?.[0] == null)) return null;
-      for (const [M] of members) masks[si] = maskOr(masks[si], hpByMax.get(M) || 0);
+      for (const [M, h] of members) {
+        // A trace can start with fewer live HPs, and a later hit can
+        // narrow the gate again in the backward walk. A different live
+        // member keeps the row, not every original HP in its class.
+        const key = M * HP_BITS + h;
+        if (change.liveSource && !change.liveSource.has(key)) continue;
+        if (gate.allowSet && !gate.allowSet.has(key)) continue;
+        masks[si] = maskOr(masks[si], hpByMax.get(M) || 0);
+      }
     }
     return masks;
   };
@@ -1832,6 +2115,7 @@ function applySourceTiedBits(S, stat, sourceTiedLo, sourceTiedHi, membersOf, all
  * interval is missing, letting the caller fall back to a full pass.
  */
 function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTurn = Infinity, joints = false }) {
+  const VERIFY_TRACE = verifyTrace();
   const { recMeta, traceSteps, orders, scaffoldOrders, cutoffSpeeds, checks, cutoff, coupled, reach, hpOnly, unprovedAt, pre: tracePre, prefix: tracePrefix } = trace;
   const recs = recMeta.map((m, idx) => {
     const kn = knowledge.get(m.id);
@@ -1996,42 +2280,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
     if (!entry || entry.change !== vChange || !vChange.table) return;
     if (entry.pre instanceof KeyChain && entry.pre.groups && V.chain instanceof KeyChain && V.chain.groups
       && V.chain.groups.every(g => g.parent && g.parentChainId === entry.pre.id && (!vChange.dim || g[vChange.dim] >= 0))) {
-      const nextGroups = [];
-      const memoG = new Map();
-      for (const grp of V.chain.groups) {
-        const hs = grp.parent.val;
-        const now = grp.val;
-        const hp = grp.hp;
-        const gk = hp * SPAN + (vChange.dim ? grp[vChange.dim] : 0);
-        let byNow = memoG.get(hs);
-        if (!byNow) { byNow = new Map(); memoG.set(hs, byNow); }
-        let byGk = byNow.get(now);
-        if (!byGk) { byGk = new Map(); byNow.set(now, byGk); }
-        let list = byGk.get(gk);
-        if (list === undefined) {
-          for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 1;
-          const out = new Set();
-          const byHpSet = vChange.dealtByHp ? vChange.dealtByHp.get(hp) : null;
-          for (let hi = 0; hi < hs.length; hi++) {
-            const h = hs[hi];
-            const g = gk * HP_BITS + h;
-            const fatal = entry.survived ? vChange.lethal?.get(g) : null;
-            const pairs = vChange.table.get(g) || [];
-            for (let j = 0; j < pairs.length; j++) {
-              if (fatal && !fatal[j]) continue;
-              const h2 = fatal ? 1 : pairs[j] % HP_BITS;
-              if (!byHpBool[h2]) continue;
-              const v = Math.floor(pairs[j] / HP_BITS) % SPAN;
-              if (ok.has(v * HP_BITS + h - h2) && (!vChange.dealtByHp || byHpSet?.has(h - h2))) out.add(h2);
-            }
-          }
-          for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 0;
-          list = out.size ? (out.size === now.length ? now : [...out]) : null;
-          byGk.set(gk, list);
-        }
-        if (list) nextGroups.push({ ...grp, val: list });
-      }
-      V.chain = new KeyChain(nextGroups);
+      narrowDealtGroups(V, entry, vChange, ok, true);
       return;
     }
     const next = new Map();
@@ -2087,6 +2336,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         }
       }
     }
+    if (liveHpSet && change.sourceMembers) change.liveSource = liveHpSet;
     const gateSet = liveAtApply ? liveHpSet : (change.sourceGate?.allowSet || null);
     if (!gateSet && !exMasks.some(Boolean)) return null;
     const membersOf = si => (change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]]);
@@ -2722,14 +2972,17 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
       if (!rec.history.length || !rec.chain) continue;
       const lastProven = rec.history.findLastIndex(e => e.token !== null || e.change.gate || e.change.final || e.change.noDealt);
       if (lastProven < 0) continue;
-      let cur = new Map();
-      for (const [k, hs] of rec.history[0].pre) if (rec.chain.has(k)) cur.set(k, hs);
+      const grouped = !exact && groupedHistory(rec);
+      let cur = grouped ? grouped.old[0] : new Map();
+      if (!grouped) {
+        for (const [k, hs] of rec.history[0].pre) if (rec.chain.has(k)) cur.set(k, hs);
+      }
       for (let i = 0; i < rec.history.length; i++) {
         const entry = rec.history[i];
         const proven = i <= lastProven;
-        entry.pre = cur;
+        entry.pre = grouped ? grouped.expand(cur) : cur;
         const { change, token, survived } = entry;
-        const afterMap = i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
+        const afterMap = grouped ? grouped.old[i + 1] : i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
         if (!proven) {
           const next = new Map();
           for (const [k, oldHs] of afterMap) if (cur.has(k)) next.set(k, oldHs);
@@ -2879,7 +3132,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
         }
         cur = next;
       }
-      rec.chain = cur;
+      rec.chain = grouped ? grouped.expand(cur) : cur;
     }
   };
   const backwardTrace = () => {
@@ -3016,10 +3269,11 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
           }
           return row;
         };
-        const shareable = !sameSeen;
-        const shared = shareable ? new Map() : null;
+        // A shared gate reads and records only (max HP, current HP).
+        // The first visit marks the same pair for every member.
+        const shared = new Map();
         const canGroupStep = aliveGroups !== null && pre instanceof KeyChain && pre.groups
-          && shareable && !held && !change.allowDims
+          && !held && !change.allowDims
           && aliveGroups.every(a => a.src && a.src.parentChainId === pre.id && (!change.dim || a[change.dim] >= 0));
         let prevKeyCount = 0;
         let prevGroups = null;
@@ -3077,6 +3331,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                 let ok = false;
                 if (change.same) {
                   ok = !!byHpBool[h] && (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h));
+                  if (ok && sameSeen) sameSeen.add(M * HP_BITS + h);
                 } else if (change.band) {
                   ok = change.band === 'up' ? (maxL >= h && maxL >= 0)
                     : change.band === 'down' ? (minL <= h && minL <= M)
@@ -3197,6 +3452,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
                 if (change.same) {
                   if (later.has(h) && (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h))) {
                     m = later.get(h);
+                    if (m && sameSeen) sameSeen.add(M * HP_BITS + h);
                   }
                 } else if (span) {
                   m = span(h);
@@ -3851,11 +4107,12 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
   };
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, disguiseCandidates = null }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, disguiseCandidates = null, guide = false }) {
   // The reads under every hidden item and ability have no trace: a pass with
   // any is never replayed from one, nor records one.
   const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
   if (lenient && (exact || record)) throw new Error('a lenient pass is a lookahead: it proves nothing and records nothing');
+  if (guide === 'rolls' && !lenient) throw new Error('lookahead rolls are guesses only');
   if (fixedParty && !lenient) throw new Error('a fixed party is only a guess for the lookahead');
   const traceKey = `trace|${channel}|${beforeTurn}`;
   if (traceOnly && (record || lenient || truth || hiddenAny || !cache.has(traceKey) || !cache.has('raw'))) return null;
@@ -3863,7 +4120,19 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
     .map(l => String(l).trimEnd())
     .filter(l => l.startsWith('>'));
   let pre = cache.get('raw');
-  if (!pre) { pre = await replayRaw(lines); cache.set('raw', pre); }
+  if (!pre) {
+    const scaffold = cache.get('scaffold');
+    if (scaffold?.inputLog === inputLog && scaffold?.rawLog) {
+      pre = scaffold.rawLog;
+      count('raw logs reused from a rebuild');
+      if (verifyTrace()) {
+        const replayed = await replayRaw(lines);
+        const drift = firstDivergence(maskTimestamps(pre), maskTimestamps(replayed));
+        if (drift) throw new Error(`VERIFY_TRACE rebuild drift at raw line ${drift.index}: ${drift.expected} -> ${drift.actual}`);
+      }
+    } else pre = await replayRaw(lines);
+    cache.set('raw', pre);
+  }
   const view = channelView(pre, channel);
   const hitKeys = !lenient && !exact && [...knowledge.values()].some(kn => kn.natures || kn.nature) ? new Map() : null;
   const prefix = verifiedPrefix(view, observed, beforeTurn, lenient, hitKeys);
@@ -3876,7 +4145,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
         count('evidence passes replayed from trace');
         // Feedback uses the already recorded trace even under verification.
         // Ordinary joint passes exercise the full comparison.
-        if (!VERIFY_TRACE || traceOnly) return replayed;
+        if (!verifyTrace() || traceOnly) return replayed;
         const full = await evidencePassFull({
           lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
           record, exact, truth, beforeTurn, lenient, recordTrace: false, joints, hitKeys, disguiseCandidates,
@@ -3887,10 +4156,10 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
     }
   }
   if (traceOnly) return null;
-  const recordTrace = !lenient && !truth && !hiddenAny && !cache.has(traceKey);
+  const recordTrace = (!lenient || guide === true) && !truth && !hiddenAny && !cache.has(traceKey);
   return evidencePassFull({
     lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
-    record, exact, truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, disguiseCandidates,
+    record, exact, guessRolls: guide === 'rolls', truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, disguiseCandidates,
   });
 }
 
@@ -3910,7 +4179,7 @@ export async function trainingEvidence({ inputLog, observed, channel, knowledge,
   });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, disguiseCandidates, readTraining }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, guessRolls = false, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, disguiseCandidates, readTraining }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -3941,7 +4210,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
         };
         ctx = attachInference(stream.battle, {
           view, prefix, channel, knowledge, cache: closedCache(cache), simCache: closedCache(simCache),
-          record, exact, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, disguiseCandidates, readTraining,
+          record, exact: exact || guessRolls, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, disguiseCandidates, readTraining,
         });
       }
       await stream.write(line);
@@ -3953,7 +4222,11 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
     if (thrown) throw thrown;
     if (!ctx) throw new Error('the input log makes no choices, so there is nothing to infer from');
     ctx.finish();
-    if (exact) {
+    if (guessRolls) {
+      // Some histories cannot be represented by a trace. Ask the same
+      // path finder on the pinned lookahead, without building any proof.
+      ctx.rolls = ctx.paths(pre)?.rolls;
+    } else if (exact) {
       const found = ctx.paths(pre);
       ctx.coupled = Math.min(ctx.state.coupled, found?.coupled ?? Infinity, beforeTurn);
       ctx.exact = found && exactTurns(pre, found.tokens, prefix, ctx.coupled, found.cutAt, found.stopAt, found.unproved);
@@ -3975,7 +4248,17 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
   };
   if (recordTrace && traceKey) {
     const tr = ctx.buildTrace?.(pre, prefix, out);
-    if (tr) cache.set(traceKey, tr);
+    if (!tr) out.noTrace = true;
+    if (tr && !lenient) cache.set(traceKey, tr);
+    // A trace over mismatched HP must never be in the cache from which
+    // proofs are read. It can still suggest a second team's guesses and
+    // rolls to try. The only test of these is a fresh, strict rebuild.
+    if (tr && lenient) out.guideGuess = (trial, rolls) => {
+      if (!isSubsetKnowledge(trial, tr.baseKnowledge)) return null;
+      const read = replayEvidenceTrace(tr, { knowledge: trial, cache, exact: rolls });
+      if (!read) return null;
+      return rolls ? read.rolls : read.recs;
+    };
   }
   return out;
 }
@@ -4220,6 +4503,9 @@ function watchProp(p, prop, onGet) {
 }
 
 function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, disguiseCandidates, readTraining }) {
+  const VERIFY_TRACE = verifyTrace();
+  const VERIFY_ROWS = verifyRows();
+  if (!hidden) rememberEmptyHandlers(battle, VERIFY_ROWS);
   const st = install(battle);
   const actions = battle.actions;
   // `coupled`: the first turn with a Pain Split between two Pokemon both shown
@@ -4258,6 +4544,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A run of class rows, while its rows are computed: the snapshot the first
   // took (`guarded`).
   let rowRun = null;
+  // A run of dry questions at the same instant can restore one snapshot
+  // between questions. Only a top-level guarded call may use it, and
+  // VERIFY_ROWS checks the restored state before each subsequent use.
+  const sameStart = fn => {
+    if (rowRun || state.dry || hiddenSlots.length) return fn();
+    rowRun = { restore: null };
+    try { return fn(); } finally { rowRun = null; }
+  };
   let changeOrdinal = 0;
   let seq = 0;
 
@@ -4297,12 +4591,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   };
   const MAX_SIM_SIGS = 2048;
   const MAX_SIM_CACHE = 131072;
+  // Both caches only append and evict from the front. A live iterator
+  // follows the appends and never reaches the end (we evict only at
+  // capacity). Starting at the front each time scans all the deleted keys.
+  const evictOldest = table => {
+    const keys = table.__oldest ||= table.keys();
+    table.delete(keys.next().value);
+  };
   const internHitSig = (sig) => {
     if (simCache === cache) return sig;
     const ids = (simCache.__sigIds ||= new Map());
     let id = ids.get(sig);
     if (id === undefined) {
-      if (ids.size >= MAX_SIM_SIGS) ids.delete(ids.keys().next().value);
+      if (ids.size >= MAX_SIM_SIGS) evictOldest(ids);
       id = (simCache.__nextSigId = (simCache.__nextSigId || 0) + 1);
       ids.set(sig, id);
     }
@@ -4314,7 +4615,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (value !== undefined) return value;
     value = make();
     if (simCache !== cache && simCache.size >= MAX_SIM_CACHE) {
-      simCache.delete(simCache.keys().next().value);
+      evictOldest(simCache);
     }
     if (!hiddenTaint) simCache.set(key, value);
     return value;
@@ -4347,10 +4648,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const natureTagged = [...knowledge].filter(([, kn]) => !kn.known && (kn.nature || kn.natures));
   const passKey = natureTagged.length ? `|${natureTagged.map(([id, kn]) => `${id}:${kn.nature || onlyLiveNatureName(kn) || '*'}`).join(',')}` : '';
   let traceable = recordTrace && !natureTagged.length;
-  const noTrace = () => { traceable = false; };
+  const noTrace = reason => {
+    if (traceable) count(`trace unavailable: ${reason}`);
+    traceable = false;
+  };
   const traceSteps = [];
   const baseKnowledge = traceable ? new Map([...knowledge].map(([id, kn]) => [id, {
     known: !!kn.known,
+    spent: kn.spent,
     keys: kn.known ? null : kn.keys.slice(),
     dom: kn.known ? null : { atk: kn.dom.atk.slice(), spa: kn.dom.spa.slice(), spe: kn.dom.spe.slice() },
     ties: kn.known ? {} : Object.fromEntries(Object.entries(kn.ties || {}).map(([x, t]) => [x, t.slice()])),
@@ -4763,7 +5068,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     try { return fn(); } finally { st.dry = prevDry; undo(); }
   }
 
-  function patchAll(patches) {
+  function patchAll(patches, series = null) {
+    // The ordinary damage grid patches the same two Pokemon from
+    // guarded's one snapshot. If only stored stats vary, each row can
+    // use the first row's undo, including for any incidental HP writes.
+    if (series?.undoStats) {
+      for (const { pokemon, stats } of patches) {
+        for (const s in stats) if (Object.hasOwn(stats, s)) pokemon.storedStats[s] = stats[s];
+      }
+      return series.undoStats;
+    }
     const undo = [];
     for (const { pokemon, stats, hp, maxhp, set } of patches) {
       const savedSet = pokemon.set;
@@ -4773,7 +5087,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hpEv: hasEvs ? savedSet.evs.hp : null,
       };
       if (set !== undefined) pokemon.set = set;
-      for (const [s, v] of Object.entries(stats || {})) pokemon.storedStats[s] = v;
+      if (stats) for (const s in stats) if (Object.hasOwn(stats, s)) pokemon.storedStats[s] = stats[s];
       if (maxhp !== undefined) {
         if (hasEvs) savedSet.evs.hp = saved.hpEv + maxhp - saved.baseMaxhp;
         pokemon.maxhp = maxhp;
@@ -4789,7 +5103,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (hasEvs) savedSet.evs.hp = saved.hpEv;
       });
     }
-    return () => { for (const u of undo.reverse()) u(); };
+    const restore = () => { for (let i = undo.length - 1; i >= 0; i--) undo[i](); };
+    if (series) series.undoStats = restore;
+    return restore;
   }
 
   // ------------------------------------------- items and abilities unshown
@@ -5590,7 +5906,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const post = checkingHidden ? new Map() : cachedPost;
       const stageMemo = checkingHidden ? null : cachedStages;
       const logBefore = battle.log.length;
-      const undoPatch = patchAll(patches);
+      const statRows = rowRun && state.dry === 1 && !hiddenSlots.length && !hit.sourceHp && !hit.targetHp;
+      const undoPatch = patchAll(patches, statRows ? stageMemo : null);
       let row = null;
       if (stageMemo) { stageMemo.uncached = 0; stageMemo.inModify = false; }
       const origModify = actions.modifyDamage;
@@ -5613,7 +5930,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         row = cached;
         return cached[0];
       });
-      const canClean = !!(stageMemo && !stageMemo.itemsDiffer && !hit.onReal && !hit.clone.basePowerCallback
+      const canClean = !!(stageMemo && !stageMemo.itemsDiffer && !hit.onReal
+        && (!hit.clone.basePowerCallback || (stageMemo.probePower && stageMemo.scratchMove))
         && !hit.clone.damageCallback && !hit.clone.ohko && !hit.clone.damage
         && hit.source.terastallized !== 'Stellar');
       try {
@@ -5730,7 +6048,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   const readSelfHit = (pokemon, ...args) => {
     const what = `${named(byPokemon.get(pokemon))} hurt itself in its confusion`;
-    return independent(() => selfHit(pokemon, ...args), { supported: false, what });
+    return independent(() => sameStart(() => selfHit(pokemon, ...args)), { supported: false, what });
   };
   const sameRow = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
@@ -6454,6 +6772,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const seen = new Set();
       const idOf = (M, h, x0, x1) => (((M === null ? 0 : M + 1) * (HP_BITS + 1) + (h === null ? 0 : h + 1)) * (SPAN + 1)
         + (x0 === undefined ? 0 : x0 + 1)) * (SPAN + 1) + (x1 === undefined ? 0 : x1 + 1);
+      const readsKey = hit.sourceHp || exObjs.some(eo => eo.rec === S && eo.dim);
       for (const [k, hs] of S.chain) {
         const M = hit.sourceHp ? maxHp(S, KEY_HP[k]) : null;
         const lists = exObjs.map(eo => (eo.rec === S && eo.dim ? [KEY_DIM[eo.stat][k]] : eo.vals));
@@ -6473,6 +6792,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
         }
+        // Without a source key or HP read every key has exactly the
+        // same lists. Still require at least one key before using them.
+        if (!readsKey) break;
       }
     }
     const targetStates = hit.targetHp ? [...tStates.values()] : [null];
@@ -7085,6 +7407,45 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               impure: new Set(),
               pureMods: new Map(),
             };
+            // These extra stats were already grouped by the simulator's
+            // BasePower result. Within a group only the attack and defence
+            // vary, and neither was read by the power callback. Ask it on
+            // the first row and reuse only a pure, deterministic answer.
+            // A fresh move in VERIFY_ROWS always runs the original callback.
+            const copy = stageMemo.scratchMove;
+            const power = copy.basePowerCallback;
+            if (hit.bpOnly && hit.bpNoAD && !hiddenSlots.length && !prepared && typeof power === 'function') {
+              stageMemo.probePower = true;
+              let value;
+              copy.basePowerCallback = function (s, t, move) {
+                if (this !== battle || s !== source || t !== target || move !== copy || arguments.length !== 3) {
+                  stageMemo.uncached++;
+                  stageMemo.scratchMove = null;
+                  return power.apply(this, arguments);
+                }
+                if (value !== undefined) return value;
+                stageMemo.uncached++;
+                const before = snapshot(battle).taken;
+                const signature = moveMutSig(copy);
+                let drew = false;
+                const undo = [battle, battle.prng].map(obj => {
+                  const orig = obj.random;
+                  return override(obj, 'random', function (...args) { drew = true; return orig.apply(this, args); });
+                });
+                let result;
+                try { result = power.call(this, s, t, move); } finally {
+                  for (const restore of undo) restore();
+                }
+                if (!drew && Number.isFinite(result) && signature === moveMutSig(copy)
+                    && !snapshotDiff(before, snapshot(battle).taken)) {
+                  value = result;
+                  count('base power callbacks shared within one stat class');
+                } else {
+                  stageMemo.scratchMove = null;
+                }
+                return result;
+              };
+            }
             const origRun = battle.runEvent;
             const runCheckedConst = (ck, evKey, tArg, sArg, eff, relayVar, rest) => {
               const logBefore = battle.log.length;
@@ -7472,7 +7833,41 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const had = local.get(n);
       if (had !== undefined) return had;
     }
-    const value = damageEventShared(hit, ctx, T, M, h, x, granted);
+    // At a fixed HP the simulator looks up the same event handlers for
+    // every amount. With no handler (including the move's own), only the
+    // amount is passed through the event. Reuse Showdown's answer for
+    // that amount from this hit, after checking the new HP too.
+    const simple = rowRun && !ctx.watchEvent && !hiddenSlots.length && !hit.alts && n !== null;
+    let shared = null;
+    if (simple && ctx.effect && ctx.effect.onDamage === undefined && byPokemon.has(ctx.source)) {
+      const checks = hit.damageChecks ||= new Map();
+      const key = M * HP_BITS + h;
+      let bare = checks.get(key);
+      if (bare === undefined) {
+        bare = guarded(() => {
+          const undo = patchAll([{ pokemon: T.pokemon, maxhp: M, hp: h }]);
+          try {
+            restoreItems(ctx.items);
+            return !battle.findEventHandlers(T.pokemon, 'Damage', ctx.source).length;
+          } finally {
+            undo();
+          }
+        });
+        checks.set(key, bare);
+      }
+      if (bare) shared = hit.bareDamage ||= new Map();
+    }
+    // With no recorded dice both runs draw the same dry faces.
+    const twin = simple && !ctx.dice?.length ? local.get(n + (granted ? -1 : 1)) : null;
+    const reuse = twin || shared?.get(x);
+    const value = reuse || damageEventShared(hit, ctx, T, M, h, x, granted);
+    if (reuse) {
+      count('Damage events shared without handlers or different dice');
+      if (VERIFY_ROWS) {
+        const fresh = damageEventShared(hit, ctx, T, M, h, x, granted);
+        if (!sameAnswer(value, fresh)) throw new Error(`VERIFY_ROWS: shared Damage answer differed on hit ${hit.ord}`);
+      }
+    } else if (shared && !value.lines.length) shared.set(x, value);
     if (n !== null) local.set(n, value);
     return value;
   }
@@ -7849,16 +8244,44 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!support.has(g)) support.set(g, []);
       support.get(g).push([left, stats]);
     };
-    const nS = hit.sStates.length;
-    const hasBackMasks = !!(hit.backGroupMasks && hit.backGroupMasks.every(m => m > 0));
+    let sourceStates = hit.sStates;
+    let sourceMembers = hit.sMembers;
+    let nS = sourceStates.length;
+    // In a lookahead conditional on the played party each bench slot
+    // already has its own member. With no other candidate, the check
+    // that two slots can be filled by distinct members adds nothing.
+    // The ordinary trace can then suggest rolls for this party. A
+    // strict reading always checks the masks over all eligible parties.
+    const hasBackMasks = !!(hit.backGroupMasks && (!fixedParty || hit.backUncertain) &&
+      hit.backGroupMasks.every(m => m > 0));
     const backMasks = hasBackMasks ? new Map() : null;
     rowRun = { restore: null };
     try {
     if (hit.classInfo && !hasBackMasks && !hit.alts && !ctx.preparedEvent) {
       const { nSC, nAC, nDC, tIdxOf, sIdxOf, aIdxOf, dIdxOf, classRows } = hit.classInfo;
-      const mcPrefix = `mc|${channel}|${hit.ord}${passKey}|${dealt}|${shown ? shown.join('\u0000') : '-'}|${hit.aVals.join(',')}|${hit.sStatesSig}`;
+      // The simulator has already merged source HPs with identical rows
+      // for every stat pair and target state. Carry one row per class
+      // through the HP walk. Gates, joint projections and exact paths
+      // still use the actual (maximum HP, current HP) of each member.
+      // The hit itself retains the original indexing for other consumers.
+      const bySource = hit.sourceHp && nSC < nS && !hit.extras?.length && !sourceMembers &&
+        !hit.natureUnion && !hiddenSlots.length && !(VERIFY_TRACE && !recordTrace);
+      if (bySource) {
+        sourceMembers = Array.from({ length: nSC }, () => []);
+        for (let i = 0; i < nS; i++) sourceMembers[sIdxOf[i]].push(sourceStates[i]);
+        sourceStates = sourceMembers.map(members => members[0]);
+        count('source HP rows shared', nS - nSC);
+        nS = nSC;
+      }
+      const mcPrefix = `mc|${channel}|${hit.ord}${passKey}|${dealt}|${shown ? shown.join('\u0000') : '-'}|${hit.aVals.join(',')}|${bySource ? 'class:' : ''}${hit.sStatesSig}`;
       const store = hit.natureUnion ? null : transitionCache(cache);
       let prior = store?.byHit.get(mcPrefix);
+      const keep = (g, entry) => {
+        if (hiddenTaint || store.remaining <= 0) return;
+        if (!prior) store.byHit.set(mcPrefix, prior = new Map());
+        prior.set(g, entry);
+        store.remaining -= 1024 + entry.pairs.length * 16;
+      };
       let cap = 64;
       let pairs = new Int32Array(cap);
       let rs = new Uint8Array(cap);
@@ -7877,6 +8300,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Same target and defence classes, same current HP: these rows
       // differ only when they ask Damage about a particular maximum.
       const byClass = new Map();
+      // Within a target/defence class the simulator rows are the same.
+      // If every outcome followed the ordinary integer path below (no
+      // Damage event), all that changes above the largest amount is the
+      // starting HP. Keep the order, tags, chosen faces and duplicates of
+      // that path. Never extrapolate across its lethal boundary.
+      const translations = !modified && !hit.natureUnion && !support ? new Map() : null;
       for (const [g, [hp, d, h]] of groups) {
         const hitCached = prior?.get(g);
         if (hitCached) {
@@ -7902,6 +8331,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         const decodedBefore = natureOutcomesDecoded;
         let ranEvent = false;
+        const group = tIdx * nDC + dIdx;
+        const source = tIdx >= 0 && dIdx >= 0 && translations?.get(group);
+        let translated = null;
+        if (source && h > source.max) {
+          const delta = h - source.h;
+          if (!delta) translated = source.entry;
+          else {
+            const { pairs: from, rs, fatal } = source.entry;
+            const shifted = new Int32Array(from.length);
+            for (let j = 0; j < from.length; j++) shifted[j] = from[j] + delta;
+            translated = { pairs: shifted, rs, fatal };
+          }
+          count('damage tables shifted within a class');
+          if (!VERIFY_ROWS) {
+            keep(g, translated);
+            table.set(g, translated.pairs);
+            rolls.set(g, translated.rs);
+            lethal.set(g, translated.fatal);
+            continue;
+          }
+        }
+        let max = -1;
         let n = 0;
         let anyFatal = false;
         if (tIdx >= 0 && dIdx >= 0) {
@@ -7940,7 +8391,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const aIdx = aIdxOf[a];
             if (aIdx < 0) continue;
             for (let si = 0; si < nS; si++) {
-              const sIdx = sIdxOf[si];
+              const sIdx = bySource ? si : sIdxOf[si];
               const ci = aIdx * nSC + sIdx;
               let off = decStart[ci];
               if (off === -1) {
@@ -7967,7 +8418,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   if (!modified && typeof val === 'number' && val >= 0 && val < h && (val | 0) === val) {
                     oLeft = h - val;
                     oFatal = 0;
+                    if (val > max) max = val;
                   } else {
+                    max = Infinity;
                     const o = outcome(val);
                     if (o.left === null) continue;
                     oLeft = o.left;
@@ -8044,12 +8497,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!ranEvent && key !== null) byClass.set(key, {
           ...entry, decoded: natureOutcomesDecoded - decodedBefore, support: support?.get(g),
         });
-        if (hit.natureUnion) natureHpEntries += n;
-        else if (!hiddenTaint && store.remaining > 0) {
-          if (!prior) store.byHit.set(mcPrefix, prior = new Map());
-          prior.set(g, entry);
-          store.remaining -= 1024 + n * 16;
+        if (translated && (!sameRow(entry.pairs, translated.pairs) || !sameRow(entry.rs, translated.rs) || !sameRow(entry.fatal, translated.fatal))) {
+          throw new Error(`a shifted damage table differs from the original on hit ${hit.ord}`);
         }
+        if (translations && !source && n && Number.isFinite(max)) translations.set(group, { h, max, entry });
+        if (hit.natureUnion) natureHpEntries += n;
+        else keep(g, entry);
         table.set(g, entry.pairs);
         rolls.set(g, entry.rs);
         lethal.set(g, entry.fatal);
@@ -8328,8 +8781,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       unpinned: !!hit.natureUnion,
       via,
       dealtBy: S,
-      sourceStates: (hit.sourceHp || hit.extras?.length) && hit.sStates[0] !== null ? hit.sStates : null,
-      sourceMembers: hit.sMembers || null,
+      sourceStates: (hit.sourceHp || hit.extras?.length) && sourceStates[0] !== null ? sourceStates : null,
+      sourceMembers: sourceMembers || null,
       extras: hit.extras || [],
       uncertain: !!hit.backUncertain,
       backUncertain: !!hit.backUncertain,
@@ -8631,7 +9084,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       table.set(g, Int32Array.from(pairs));
       dealtOf.set(g, Int32Array.from(amounts));
     }
-    if (tag === 'relay') noTrace();
+    if (tag === 'relay') noTrace('relayed amount');
     return { dim: null, table, dealtOf, victim: last.change, hurt: last.victim, via: known ? null : { rec: A, stat: last.off }, fallbackBand: tag === 'drn' || tag === 'lsd' ? 'up' : 'down', what };
   }
 
@@ -8715,7 +9168,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!was) continue;
         for (const h0 of was) for (const h of hs) if (h0 >= h) validTotals.add(rest + h0 - h);
       }
-      noTrace();
+      noTrace('observed total');
     }
     const liveAmountsOf = (l, a) => {
       const ok = l.change.dealtOk;
@@ -8923,9 +9376,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * it was made with (`sub[STORED].hp`): a fixed amount, or one per HP Stat
    * Point of its maker. After earlier hits it held, one of the remainders
    * they left it at each of its holder's keys (`remByKey`), read per HP Stat
-   * Point of the holder. `{ via, byHp }` (`via` null for a fixed amount,
-   * `byHp` then keyed 0), or null when the battle's own amount is not among
-   * them at its own Stat Points.
+   * Point of the holder. `via` is null for a fixed amount, `byHp` then
+   * keyed 0. Only use this as evidence when the battle's own amount
+   * matched at its own Stat Points.
    */
   function subTaken(call) {
     const { hold, target, rems } = call.sub;
@@ -8951,32 +9404,58 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       via = { rec: O, dim: 'hp' };
       own = fullEvs(O.pokemon.set.evs).hp;
     }
-    return byHp.get(own)?.has(call.total) ? { via, byHp } : null;
+    return { via, byHp, matched: !!byHp.get(own)?.has(call.total) };
   }
 
-  /**
-   * Drain off a Substitute: the simulator heals a share of what the
-   * Substitute took as it does of what a Pokemon takes, so the holder is
-   * handed exactly that, the way `drainChange` does, and the drainer's HP read
-   * afterwards - first checked against the heal the battle really gave. What
-   * the Substitute took is read as for recoil (`subShareChange`).
-   */
-  function subDrainChange(T, call, raw, before, what) {
-    const Vp = call.sub.target;
-    const share = (d) => {
-      const undo = patchAll([{ pokemon: Vp, maxhp: Math.max(Vp.maxhp, d + 2), hp: d + 1 }]);
+  // The condition's TryPrimaryHit and an ordinary hit can ask for
+  // different heals from the very same amount of damage. Replay the
+  // condition up to its call to heal, feeding it the amount already
+  // established by the hit rows. Recoil has already happened.
+  function subDrainAmount(call, taken) {
+    const { target, source, effect, sub, broke } = call.sub;
+    if (typeof effect?.onTryPrimaryHit !== 'function') return null;
+    return guarded(() => {
+      const stop = {};
+      let amount = null;
+      const undo = [
+        override(actions, 'getDamage', () => taken),
+        override(actions, 'applyRecoilDamage', () => {}),
+        override(battle, 'heal', (value, to, from, cause) => {
+          if (to === source && from === target && cause === 'drain') amount = value;
+          throw stop;
+        }),
+      ];
       try {
-        battle.spreadDamage([d], [Vp], T.pokemon, call.move);
+        target.volatiles.substitute = { ...sub, hp: broke ? taken : taken + 1 };
+        effect.onTryPrimaryHit.call(battle, target, source, cloneMove(call.move));
+      } catch (error) {
+        if (error !== stop) throw error;
       } finally {
-        undo();
+        for (const restore of undo) restore();
       }
+      return amount;
+    });
+  }
+
+  function subDrainChange(T, call, raw, before, what, dir) {
+    const amounts = new Map();
+    const unread = {};
+    const share = (d) => {
+      if (!amounts.has(d)) amounts.set(d, subDrainAmount(call, d));
+      const amount = amounts.get(d);
+      if (!Number.isFinite(amount)) throw unread;
+      battle.heal(amount, T.pokemon, call.sub.target, 'drain');
     };
-    const was = typeof before === 'number' ? before : T.pokemon.hp - raw;
-    if (dryHp(T, T.pokemon.maxhp, was, () => share(call.total)) !== was + raw) {
+    try {
+      const was = typeof before === 'number' ? before : T.pokemon.hp - raw;
+      if (dryHp(T, T.pokemon.maxhp, was, () => share(call.total)) !== T.pokemon.hp
+          || amounts.get(call.total) !== raw) throw unread;
+      return subShareChange(T, call, what, dir, { tag: 'subdrn', share });
+    } catch (error) {
+      if (error !== unread) throw error;
       note(what, 'the heal worked out from what the Substitute took did not match the one the battle gave, so it was not used');
       return null;
     }
-    return subShareChange(T, call, what, { tag: 'subdrn', share });
   }
 
   /**
@@ -8986,16 +9465,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * made it, and otherwise one amount per HP Stat Point of its maker. When it
    * held, it took the hit's own unclamped damage below `hold`.
    */
-  function subRecoilChange(T, call, what) {
-    return subShareChange(T, call, what, { tag: 'subrcl', share: d => actions.applyRecoilDamage(d, call.move, T.pokemon) });
+  function subRecoilChange(T, call, what, dir) {
+    return subShareChange(T, call, what, dir, { tag: 'subrcl', share: d => actions.applyRecoilDamage(d, call.move, T.pokemon) });
   }
 
   /**
    * A share of what a Substitute took coming back to the attacker - recoil,
    * drain - run by `share(d)` for each amount `d` it could have taken.
    */
-  function subShareChange(T, call, what, { tag, share }) {
-    noTrace();
+  function subShareChange(T, call, what, dir, { tag, share }) {
+    noTrace('shared substitute');
     const { hold, hit, broke, target } = call.sub;
     const V = byPokemon.get(target);
     if (V) lendVictim(T, V);
@@ -9005,18 +9484,44 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (broke && call.sub.rems) {
       // A Substitute that held earlier hits took what they left it.
       const taken = subTaken(call);
-      if (!taken) {
+      if (!taken?.matched) {
         note(what, 'what the Substitute had left at its own Stat Points did not match what it took, so it was not used');
-        return null;
+        if (!exact || hiddenSlots.length || hit?.rollAt == null || !taken?.byHp.size) return null;
+        // A newly pinned spread can leave a different remainder from
+        // the one in the scaffold. Keep the whole HP band for evidence.
+        // Only the dice picker asks what each remainder would print.
+        const amounts = new Set([...taken.byHp.values()].flatMap(ds => [...ds]));
+        const rows = new Map();
+        for (const [g, [hp, , h]] of groupsOf(T, null)) {
+          const M = maxHp(T, hp);
+          const row = new Map();
+          for (const d of amounts) row.set(d, recoilHp(M, h, d));
+          rows.set(g, row);
+        }
+        return { ...band(dir, what), shareOf: { rollAt: hit.rollAt, allows: (g, x, d) => rows.get(g)?.get(d) === x } };
       }
       const table = new Map();
+      // Several remainders can print the same heal. The ordinary pass
+      // needs only their union. The path that suggests dice must keep
+      // the amount the earlier hits actually left for this one to take.
+      const amounts = exact && hit?.rollAt != null ? new Map() : null;
       for (const [g, [hp, , h]] of groupsOf(T, null)) {
         const M = maxHp(T, hp);
         const pairs = new Set();
-        for (const [v, ds] of taken.byHp) for (const d of ds) pairs.add(v * HP_BITS + recoilHp(M, h, d));
+        const byAmount = amounts && new Map();
+        for (const [v, ds] of taken.byHp) for (const d of ds) {
+          const pair = v * HP_BITS + recoilHp(M, h, d);
+          pairs.add(pair);
+          if (byAmount) {
+            if (!byAmount.has(d)) byAmount.set(d, new Set());
+            byAmount.get(d).add(pair);
+          }
+        }
+        if (amounts) amounts.set(g, byAmount);
         table.set(g, Int32Array.from(pairs));
       }
-      return { dim: null, table, via: taken.via, unpinned: true, what: `${what} from what ${named(V)}'s Substitute had left` };
+      const shareOf = amounts && { rollAt: hit.rollAt, allows: (g, pair, d) => amounts.get(g)?.get(d)?.has(pair) };
+      return { dim: null, table, via: taken.via, shareOf, unpinned: true, what: `${what} from what ${named(V)}'s Substitute had left` };
     }
     if (broke) {
       if (call.total !== hold.start) {
@@ -9112,7 +9617,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const cut = before ? cutOf(holder, before) : null;
       if (cut) events.push({ turn: battle.turn, what, cuts: [cut] });
     } : undefined;
-    return { dim: null, table, via, after, unpinned: true, what };
+    const shareOf = exact && hit.rollAt != null
+      ? { rollAt: hit.rollAt, allows: (g, pair, d) => amounts[Math.floor(pair / (SPAN * HP_BITS))] === d }
+      : null;
+    return { dim: null, table, via, after, shareOf, unpinned: true, what };
   }
 
   const band = (dir, what) => ({ band: dir, what });
@@ -9276,7 +9784,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // Drain off a Substitute the hit broke: a share of all it had left.
         const call = subCall?.pokemon === T.pokemon && subCall.move === battle.activeMove && subCall.sub?.target === other ? subCall : null;
         subCall = null;
-        if (call) return subDrainChange(T, call, raw, before, what) || band(dir, what);
+        if (call) return subDrainChange(T, call, raw, before, what, dir) || band(dir, what);
         if (hurt) for (const id2 of hurt.hpLent) if (id2 !== T.id) T.hpLent.add(id2);
         note(what, 'it was worked out from what a Substitute took, which no line shows, so it was not used');
         return band(dir, what);
@@ -9299,7 +9807,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         return band(dir, what);
       }
       const change = call.sub
-        ? subRecoilChange(T, call, what)
+        ? subRecoilChange(T, call, what, dir)
         : totalChange(T, call.total, what, 'rcl', t => actions.applyRecoilDamage(t, call.move, T.pokemon));
       return change || band(dir, what);
     }
@@ -9502,8 +10010,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           let damage = info.d;
           if (hit.cutoff) {
             const dmg = cutoffDamageEvent(rec.pokemon, ctx.source, effect, Math.max(1, hit.real), ctx.items, info.before);
-            hitCtx = { ...hitCtx, dice: dmg.failDraws, lines: null, shown: !hit.cutoff.survived && !dmg.failDraws.length ? [] : null };
-            damage = dmg.value;
+            if (dmg === null) return unread;
+            hitCtx = { ...hitCtx, dice: [], lines: null, shown: hit.cutoff.survived ? null : [] };
+            damage = dmg;
           }
           if (!hit.supported) return carriedChange(rec, hit, hitCtx);
           try {
@@ -9630,19 +10139,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         || change.allowDims || change.allowGrid || change.subTrack
         || ((change.after || change.allowedTags) && !change._traceTotal)
         || (change.sourceStates && (change.extras || []).some(ex => ex.owner === rec.id && FLAT.includes(ex.stat)))) {
-        noTrace();
+        noTrace(change.byKey ? 'individual key rows' : change.perKey ? 'individual key filter'
+          : change.pair ? 'paired change' : change.backMasks ? 'reverse mask'
+            : change.maker ? 'maker' : change.allowDims || change.allowGrid ? 'stat gate'
+              : change.subTrack ? 'substitute track' : change.after || change.allowedTags ? 'dependent amount' : 'defender value');
       } else {
         const stepIdx = traceSteps.length;
         change._traceStepIdx = stepIdx;
         const victimStepIdx = change.victim ? (change.victim._traceStepIdx ?? -1) : -1;
-        if (change.dealtOf && victimStepIdx < 0) noTrace();
+        if (change.dealtOf && victimStepIdx < 0) noTrace('unmatched amount');
         else {
           let totalInfo = null;
           if (change._traceTotal) {
             const tt = change._traceTotal;
             const hitStepIdxs = tt.hits.map(h => h._traceStepIdx ?? -1);
             const spanFirstStepIdx = tt.spanFirstChange ? (tt.spanFirstChange._traceStepIdx ?? -1) : -1;
-            if (hitStepIdxs.some(i => i < 0) || (tt.spanFirstChange && spanFirstStepIdx < 0)) noTrace();
+            if (hitStepIdxs.some(i => i < 0) || (tt.spanFirstChange && spanFirstStepIdx < 0)) noTrace('unmatched total');
             else {
               totalInfo = {
                 hitStepIdxs,
@@ -10097,7 +10609,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const sDimEx = exList.find(ex => ex.rec === S && ex.dim) || null;
       const sAllowDims = sDimEx ? { dim: sDimEx.stat, values: new Set(states.map(s => s[sDimEx.col])) } : null;
       const narrow = (R, c) => {
-        if (R.pending.length) noTrace();
+        if (R.pending.length) noTrace('pending source changes');
         for (const p of R.pending.splice(0)) apply(R, p, null);
         if (!R.chain) initChain(R);
         touch(R);
@@ -10156,42 +10668,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (entry.pre instanceof KeyChain && entry.pre.groups && V.chain instanceof KeyChain && V.chain.groups
       && !vChange.byKey
       && V.chain.groups.every(g => g.parent && g.parentChainId === entry.pre.id && (!vChange.dim || g[vChange.dim] >= 0))) {
-      const nextGroups = [];
-      const memoG = new Map();
-      for (const grp of V.chain.groups) {
-        const hs = grp.parent.val;
-        const now = grp.val;
-        const hp = grp.hp;
-        const gk = hp * SPAN + (vChange.dim ? grp[vChange.dim] : 0);
-        let byNow = memoG.get(hs);
-        if (!byNow) { byNow = new Map(); memoG.set(hs, byNow); }
-        let byGk = byNow.get(now);
-        if (!byGk) { byGk = new Map(); byNow.set(now, byGk); }
-        let list = byGk.get(gk);
-        if (list === undefined) {
-          for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 1;
-          const out = new Set();
-          const byHpSet = vChange.dealtByHp ? vChange.dealtByHp.get(hp) : null;
-          for (let hi = 0; hi < hs.length; hi++) {
-            const h = hs[hi];
-            const g = gk * HP_BITS + h;
-            const fatal = entry.survived ? vChange.lethal?.get(g) : null;
-            const pairs = vChange.table.get(g) || [];
-            for (let j = 0; j < pairs.length; j++) {
-              if (fatal && !fatal[j]) continue;
-              const h2 = fatal ? 1 : pairs[j] % HP_BITS;
-              if (!byHpBool[h2]) continue;
-              const v = Math.floor(pairs[j] / HP_BITS) % SPAN;
-              if (ok.has(v * HP_BITS + h - h2) && (!vChange.dealtByHp || byHpSet?.has(h - h2))) out.add(h2);
-            }
-          }
-          for (let x = 0; x < now.length; x++) byHpBool[now[x]] = 0;
-          list = out.size ? (out.size === now.length ? now : [...out]) : null;
-          byGk.set(gk, list);
-        }
-        if (list) nextGroups.push({ ...grp, val: list });
-      }
-      V.chain = new KeyChain(nextGroups);
+      narrowDealtGroups(V, entry, vChange, ok, !VERIFY_ROWS && !VERIFY_TRACE);
       if (!record) return;
       const cut = cutOf(V, before);
       if (cut) events.push({ turn: by.turn ?? battle.turn, what: by.what, cuts: [cut] });
@@ -10264,7 +10741,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   // An entrance and its damage can wait to be read until after a
   // faint. Illusion can be gone by then without a replace line, even
-  // when the next Pokemon to enter has the same displayed name.
+  // when the next Pokemon to enter has the same displayed name. And a
+  // leaving Pokemon may print its HP just before its replacement enters
+  // disguised as it: by the time sync reads both lines, the active slot
+  // and the public name can both point to the replacement.
   const printedHp = new Map();
   function recOf(line, at) {
     const printed = printedHp.get(at);
@@ -10336,7 +10816,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * the holder's pairs here, the maker's HP in `maker`.
    */
   function subChange(T, hit, broke, track = null) {
-    noTrace();
+    noTrace('substitute');
     const { hold } = hit;
     const O = hold.owner && hold.owner !== T ? hold.owner : null;
     const via = !hit.off || hit.A.kn.known ? null
@@ -10383,8 +10863,29 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
 
     const priorRem = track?.remByKey ?? null;
+    // The ordinary pass needs to know whether a tag (attack, source
+    // state) can leave the holder on h. Every qualifying roll does. The
+    // remainder below and subBackward still use every damage amount.
+    // Only the exact path needs the individual dice alongside the tags.
+    const faces = exact || VERIFY_ROWS;
     if (track) track.dims.add(hit.def);
-    const byKey = priorRem !== null;
+    // A previous hit can distinguish two keys with the same HP and
+    // defence. For this hit it only changes the threshold used by
+    // evalGroup. Use ordinary grouped damage rows when every key in
+    // each group has the same threshold (including an absent row).
+    let byKey = priorRem !== null;
+    if (byKey && !VERIFY_ROWS) {
+      const thresholds = new Map();
+      byKey = false;
+      for (const k of T.chain.keys()) {
+        const group = KEY_HP[k] * SPAN + KEY_DIM[hit.def][k];
+        const rems = priorRem.get(k);
+        const threshold = rems?.length ? rems[broke ? 0 : rems.length - 1] : null;
+        if (thresholds.has(group) && thresholds.get(group) !== threshold) { byKey = true; break; }
+        thresholds.set(group, threshold);
+      }
+      if (!byKey) count('substitute steps sharing defence rows');
+    }
     const table = new Map();
     const rolls = new Map();
     const subDealt = new Map();
@@ -10403,18 +10904,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           for (let si = 0; si < hit.sStates.length; si++) {
             const row = hit.rowAt(a, d, hit.targetHp ? hp : null, hit.targetHp ? h : null, si);
             if (!row) continue;
+            let added = false;
             for (const [r, value] of row.entries()) {
               const x = subDmgOf(value);
               if ((x !== null && x >= thresh) !== broke) continue;
-              tags.push(a + SPAN * si);
-              rs.push(r + rOff);
-              ds.push(x ?? 0);
+              if (!added || faces) tags.push(a + SPAN * si);
+              added = true;
+              if (faces) {
+                rs.push(r + rOff);
+                ds.push(x ?? 0);
+              }
               if (x !== null) xs.add(x);
               else hasNull = true;
             }
           }
         }
-        got = { tags, rs: Uint8Array.from(rs), ds: Uint16Array.from(ds), xs: [...xs], hasNull };
+        got = { tags, rs: Uint8Array.from(rs), ds: Uint16Array.from(ds), xs: [...xs], hasNull, packed: new Map() };
         rowCache.set(ck, got);
       }
       return got;
@@ -10433,9 +10938,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const g = gk * HP_BITS + h;
         const got = evalGroup(hp, d, h, thresh);
         if (!table.has(g)) {
-          table.set(g, Int32Array.from(got.tags, tag => tag * HP_BITS + h));
-          rolls.set(g, got.rs);
-          subDealt.set(g, got.ds);
+          let packed = got.packed.get(h);
+          if (!packed) {
+            packed = new Int32Array(got.tags.length);
+            for (let j = 0; j < packed.length; j++) packed[j] = got.tags[j] * HP_BITS + h;
+            got.packed.set(h, packed);
+          }
+          table.set(g, packed);
+          if (faces) {
+            rolls.set(g, got.rs);
+            subDealt.set(g, got.ds);
+          }
         }
         if (mark && got.tags.length) {
           any = true;
@@ -10486,22 +10999,31 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return null;
   }
 
-  /**
-   * Run `Damage` dry at the scaffold's own stats for a hit read ahead of the
-   * cutoff, with every random chance in it failing so Focus Band stays silent
-   * when no survival line was shown.
-   */
+  // A dry draw never enters the interceptor's real trace. At a critical
+  // hit the replay didn't show, only the damage roll is free to vary.
+  // Let the interceptor identify that roll. If a callback asks for any
+  // other die we don't know the non-critical answer.
+  function damageRollOnly(fn) {
+    let extra = false;
+    const dry = st.dry;
+    st.dry = {
+      roll: 0,
+      ahead(from, to, size, offset) { extra = true; return offset; },
+    };
+    try {
+      const value = fn();
+      return extra ? null : value;
+    } finally {
+      st.dry = dry;
+    }
+  }
+
   function cutoffDamageEvent(pokemon, source, effect, x, items, before) {
     return guarded(() => {
       const undo = patchAll([{ pokemon, hp: before }]);
       try {
         restoreItems(items);
-        const { value, thrown } = withDice(st, () => withRoll(0, () => battle.runEvent('Damage', pokemon, source, effect, x, true)));
-        const failDraws = thrown.map(d => ({ from: d.from, to: d.to, value: d.to === -1 ? d.from - 1 : d.to - 1 }));
-        if (!failDraws.length) return { value, failDraws };
-        restoreItems(items);
-        pokemon.hp = before;
-        return { value: withRoll(0, () => battle.runEvent('Damage', pokemon, source, effect, x, true), failDraws), failDraws };
+        return damageRollOnly(() => battle.runEvent('Damage', pokemon, source, effect, x, true));
       } finally {
         undo();
       }
@@ -11014,13 +11536,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           c.moveHitData = carriedHitData(move, target);
           c.willCrit = false;
           try {
-            return withDice(st, () => withRoll(0, () => origGetDamage.call(actions, source, target, c, true)));
+            return damageRollOnly(() => origGetDamage.call(actions, source, target, c, true));
           } finally {
             undo();
           }
         }), null);
-        if (typeof probe?.value === 'number' && probe.thrown.every(d => d.from === ROLLS && d.to === -1)) {
-          hit = independent(() => analyseHit(source, target, move, clone, false, probe.value, pre, origGetDamage, probe.thrown, hpBefore, blockedBySub),
+        if (typeof probe === 'number') {
+          hit = independent(() => analyseHit(source, target, move, clone, false, probe, pre, origGetDamage, [], hpBefore, blockedBySub),
             { supported: false });
           hit.rollAt = null;
           hit.cutoff = nonCrit;
@@ -11452,7 +11974,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         pokemon,
         move,
         total: damageDealt,
-        sub: { ...sub, broke: sub.target.volatiles.substitute !== sub.sub || sub.sub.hp <= 0 },
+        sub: { ...sub, effect: battle.effect, broke: sub.target.volatiles.substitute !== sub.sub || sub.sub.hp <= 0 },
       } : null;
       subCall = recoilCall;
     } else {
@@ -11664,8 +12186,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     for (const c of rec.pending.splice(0)) apply(rec, c, null);
     const change = (hit.supported && independent(() => {
       const dmg = cutoffDamageEvent(pokemon, pokemon, probed.effect, Math.max(1, probed.d), pre, beforeHp);
-      const ctx = { effect: probed.effect, source: pokemon, items: pre, dice: dmg.failDraws, lines: null, before: beforeHp, shown: !surv && !dmg.failDraws.length ? [] : null };
-      return moveChange(rec, hit, dmg.value, ctx);
+      if (dmg === null) return null;
+      const ctx = { effect: probed.effect, source: pokemon, items: pre, dice: [], lines: null, before: beforeHp, shown: surv ? null : [] };
+      return moveChange(rec, hit, dmg, ctx);
     }, null)) || band('down', hit.what);
     change.turn = battle.turn;
     change.logAt = battle.log.length;
@@ -11894,12 +12417,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }), null);
     if (!probe) return out;
     const replayRest = [prefix.observedLine, ...prefix.observedAfter].filter(Boolean);
+    // At a divergence a missing status line can also change the text
+    // of a later heal. Do not infer full HP from the heal's absence
+    // if the replay still shows it for this recipient. A positive
+    // match below continues to require the same status and source.
+    const mayHeal = replayRest.some(line => line.startsWith(`|-heal|${targetIdent}|`));
     let wantFull = null;
     let atCut = false;
     if (!printed) {
       const next = view.find(e => e.at >= from);
       if (prefix.cutoffAt === Infinity) wantFull = true;
-      else if (next && next.at < prefix.cutoffAt && (!replayRest.some(l => sameButHp(probe.sampleLine, l))
+      else if (next && next.at < prefix.cutoffAt && (!mayHeal
         || view.some(e => e.at >= from && e.at < prefix.cutoffAt && /^\|(upkeep|turn|move|switch|drag|cant)(\||$)/.test(e.line)))) {
         wantFull = true;
       } else if ((!next || next.at === prefix.cutoffAt) && prefix.observedLine && sameButHp(probe.sampleLine, prefix.observedLine)) {
@@ -11909,7 +12437,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     } else {
       const printedLine = battleLines([printed.line])[0];
       if (prefix.observedLine && !/^\|(win|tie|-message)\|/.test(prefix.observedLine)
-        && printedLine && !replayRest.some(l => sameButHp(printedLine, l))) {
+        && printedLine && !mayHeal) {
         wantFull = true;
         atCut = true;
       }
@@ -12120,12 +12648,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       undo();
     }
   });
-  const fireEdge = (rec, M) => {
+  const fireEdge = (rec, M, near = 0) => {
     const p1 = itemProbe(rec, M, 1);
     if (p1 === null) return { edge: 0, line: null };
     if (itemProbe(rec, M, M) !== null) return { edge: M, line: p1 };
     let lo = 1;
     let hi = M;
+    // Consecutive max HP values often have adjacent thresholds. Use the
+    // previous one as the first pivot only. Every bound, including both
+    // neighbours of the final edge, still comes from this item's Update.
+    for (let i = 0; i < 3 && near > lo && near < hi; i++) {
+      if (itemProbe(rec, M, near) !== null) { lo = near; near++; }
+      else { hi = near; near--; }
+    }
     while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (itemProbe(rec, M, mid) !== null) lo = mid; else hi = mid; }
     return { edge: lo, line: p1 };
   };
@@ -12198,20 +12733,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const ord = itemChecks++;
     // The edge is found between 1 HP and the whole bar. A Pokemon knocked out
     // is on neither side of it: what its item does at no HP is asked as well.
-    const probes = independent(() => {
+    const probes = independent(() => sameStart(() => {
       const edge = new Map();
       const out = new Map();
       let sampleLine = null;
+      let near = 0;
       for (const k of rec.chain ? rec.chain.keys() : rec.knKeys) {
         const M = maxHp(rec, KEY_HP[k]);
         if (edge.has(M)) continue;
-        const found = memo(`edge|${ord}|${rec.id}|${M}`, () => fireEdge(rec, M));
+        const found = memo(`edge|${ord}|${rec.id}|${M}`, () => {
+          const value = fireEdge(rec, M, near);
+          if (VERIFY_ROWS && near && !sameAnswer(value, fireEdge(rec, M))) {
+            throw new Error(`VERIFY_ROWS item threshold differs at ${rec.id}, max HP ${M}`);
+          }
+          return value;
+        });
+        if (!hiddenSlots.length) near = found.edge;
         edge.set(M, found.edge);
         sampleLine ||= found.line;
         out.set(M, memo(`edge0|${ord}|${rec.id}|${M}`, () => itemProbe(rec, M, 0) !== null));
       }
       return { edge, out, sampleLine };
-    }, null);
+    }), null);
     if (!probes) {
       if (itemHidden) rec.checkedHidden = hiddenKey;
       return origUpdate.call(this, eventid, target, ...rest);
@@ -12277,7 +12820,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   /** Pain Split between two Pokemon both shown as percentages: `real` runs it, `dry` again per pair. */
   function jointPainSplit(A, B, real, dry) {
-    noTrace();
+    noTrace('joint HP change');
     sync();
     if (state.ended) return real();
     lendHp(A, B);
@@ -12863,8 +13406,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   }
 
   function readCategory(ord, move, copy, user, foe, reads, want) {
-    noTrace();
+    noTrace('category read');
     const what = `${named(byPokemon.get(user))}'s ${move.name}`;
+    // ModifyMove sees the chosen target. The line can name the target
+    // *after* redirection, even if the category itself is public.
+    // Keep the category for the actual hit, but do not attribute its
+    // choice to the stats of the Pokemon the scaffold aimed at.
+    if (reads.some(([p]) => p !== user) && battle.findEventHandlers(user, 'RedirectTarget', user).length) {
+      note(what, 'the category read the original target before a possible redirection');
+      return;
+    }
     const groups = [];
     for (const [q, s] of reads) {
       const rec = byPokemon.get(q);
@@ -13072,7 +13623,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       stats: Object.fromEntries(g.stats.map(s => [s, ownAt(depOf(g.rec, s))])),
     })));
     if (own === null || own !== realSig) return;
-    noTrace();
+    noTrace('switch comparison');
     const keep = groups.map(g => new Uint8Array(g.tuples.length));
     const walk = (i, at, values) => {
       if (i === groups.length) {
@@ -13418,7 +13969,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (wantConf !== null && dryPair.cand.confused !== wantConf) {
-      noTrace();
+      noTrace('berry confusion');
       sync();
       if (!rec.chain) initChain(rec);
       for (const change of rec.pending.splice(0)) apply(rec, change, null);
@@ -13523,8 +14074,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   override(battle, 'add', function (...args) {
     const at = battle.log.length;
     const result = add.apply(this, args);
-    if (!state.dry && !state.ended && HP_FIELD[args[0]] && args[1]?.illusion) {
+    if (!state.dry && !state.ended && (HP_FIELD[args[0]] === 3 || (HP_FIELD[args[0]] && args[1]?.illusion))) {
       const rec = byPokemon.get(args[1]);
+      // The exact and public amounts in a split have different indices.
       if (rec) for (let i = at; i < battle.log.length; i++) {
         printedHp.set(i, { rec, kind: args[0], raw: battle.log[i] });
       }
@@ -13584,7 +14136,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     });
   }
   function narrowBest(rec, best, pairWins, what) {
-    noTrace();
+    noTrace('highest stat');
     // `best`, worth `a`, beats `o`, worth `b`.
     const winsOver = (o) => {
       const ahead = MOVABLE.indexOf(best) < MOVABLE.indexOf(o);
@@ -13677,13 +14229,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (liveAtApply && change.sourceStates[0]?.[0] !== null) {
       const S = change.dealtBy;
       liveHpSet = new Set();
-      if (S.chain) {
+      if (S.chain instanceof KeyChain && S.chain.groups) {
+        for (const group of S.chain.groups) {
+          const M = maxHp(S, group.hp);
+          for (const h of group.val) liveHpSet.add(M * HP_BITS + h);
+        }
+      } else if (S.chain) {
         for (const k of S.chain.keys()) {
           const M = maxHp(S, KEY_HP[k]);
           for (const h of S.chain.get(k)) liveHpSet.add(M * HP_BITS + h);
         }
       }
     }
+    if (liveHpSet && change.sourceMembers) change.liveSource = liveHpSet;
     const gateSet = liveAtApply ? liveHpSet : (change.sourceGate?.allowSet || null);
     if (!gateSet && !exMasks.some(Boolean)) return null;
     const membersOf = si => (change.sourceMembers ? change.sourceMembers[si] : [change.sourceStates[si]]);
@@ -13703,14 +14261,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!rec.history.length || !rec.chain) continue;
       const lastProven = rec.history.findLastIndex(e => e.token !== null || e.change.gate || e.change.final || e.change.noDealt);
       if (lastProven < 0) continue;
-      let cur = new Map();
-      for (const [k, hs] of rec.history[0].pre) if (rec.chain.has(k)) cur.set(k, hs);
+      const grouped = !exact && !VERIFY_TRACE && groupedHistory(rec);
+      let cur = grouped ? grouped.old[0] : new Map();
+      if (!grouped) {
+        for (const [k, hs] of rec.history[0].pre) if (rec.chain.has(k)) cur.set(k, hs);
+      }
       for (let i = 0; i < rec.history.length; i++) {
         const entry = rec.history[i];
         const proven = i <= lastProven;
-        entry.pre = cur;
+        entry.pre = grouped ? grouped.expand(cur) : cur;
         const { change, token, survived } = entry;
-        const afterMap = i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
+        const afterMap = grouped ? grouped.old[i + 1] : i + 1 < rec.history.length ? rec.history[i + 1].pre : rec.chain;
         if (!proven) {
           const next = new Map();
           for (const [k, oldHs] of afterMap) if (cur.has(k)) next.set(k, oldHs);
@@ -13892,7 +14453,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         cur = next;
       }
-      rec.chain = cur;
+      rec.chain = grouped ? grouped.expand(cur) : cur;
     }
   }
 
@@ -14015,7 +14576,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
           rec.alive[i] = map;
         }
-        if (stepAfter) stepAfter[i] = new Map([...alive].map(([k, states]) => [k, new Set(states.keys())]));
+        // The backward walk creates a new map each step. The party search
+        // reads just its HP keys, so retain it only at the boundaries that
+        // search actually visits. Never edit a shared states map in place.
+        if (stepAfter && backSpans.some(([s, e]) => i >= s - 1 && i <= e)) stepAfter[i] = alive;
         const histEntry = rec.history[i];
         const { change, token, survived, pre } = histEntry;
         const enterOk = histEntry.backEnterOk || null;
@@ -14134,7 +14698,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // marks seen - an entry, a value, a source state - it marks on an
         // entry's first hit, so a key that shares another's answer would have
         // marked nothing more.
-        const shareable = !change.byKey && !(change.same && change.perKey) && !sameSeen && !enterOk;
+        const shareable = !change.byKey && !(change.same && change.perKey) && !(VERIFY_TRACE && sameSeen) && !enterOk;
         const shared = shareable ? new Map() : null;
         const canGroupStep = aliveGroups !== null && pre instanceof KeyChain && pre.groups
           && shareable && !held && !tExtraStat && !change.allowDims && !change.allowGrid
@@ -14195,6 +14759,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 let ok = false;
                 if (change.same) {
                   ok = !!byHpBool[h] && (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h, a.keys[0]));
+                  if (ok && sameSeen) sameSeen.add(M * HP_BITS + h);
                 } else if (change.band) {
                   ok = change.band === 'up' ? (maxL >= h && maxL >= 0)
                     : change.band === 'down' ? (minL <= h && minL <= M)
@@ -14314,6 +14879,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 if (change.same) {
                   if (later.has(h) && (!change.allowSet || change.allowSet.has(M * HP_BITS + h)) && (!change.allow || change.allow(M, h, a.keys[0]))) {
                     m = later.get(h);
+                    if (m && sameSeen) sameSeen.add(M * HP_BITS + h);
                   }
                 } else if (span) {
                   m = span(h);
@@ -14621,14 +15187,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (tie(rec, track, byKey)) moved = true;
       }
       for (const [sIdx, eIdx, move, side] of backSpans) {
-        const L = eIdx - sIdx + 1;
         const span = rec.history.slice(sIdx, eIdx + 1);
         const moveSteps = span.filter(x => x.change.move === move);
         const v0 = moveSteps[0]?.change.via;
         const sharedVia = v0 && !v0.dim && v0.rec !== rec
           && moveSteps.every(x => x.change.via && !x.change.via.dim && x.change.via.rec === v0.rec && x.change.via.stat === v0.stat)
           ? v0 : null;
-        const aVals = sharedVia ? aliveOf(sharedVia.rec.flat[sharedVia.stat]) : [-1];
+        const aVals = sharedVia ? aliveOf(sharedVia.rec.flat[sharedVia.stat]) : [];
+        const all = sharedVia ? maskOf(sharedVia.rec.flat[sharedVia.stat]) : 1;
         const okVia = sharedVia && span.some((_, q) => sIdx + q <= lastProven) ? new Uint8Array(SPAN) : null;
         const seenSlots = new Set();
         const distinctBack = span.map(({ change }) => {
@@ -14661,8 +15227,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           return { stepHeld, stepVia, stepSi, stepTags, stepVictimOk, exVals, exHeld };
         });
         const nextEnter = new Map();
+        // When the span reads only one key dimension besides HP, the
+        // other defence can share the entire search. The start and every
+        // intermediate HP set must agree too. Per-key reads stay separate.
+        const dims = new Set(span.map(st => st.change.dim).filter(Boolean));
+        const sharedDim = dims.values().next().value;
+        const spans = dims.size <= 1 && span.every(({ change: c }, i) =>
+          !c.byKey && !c.perKey && !c.allow && !c.allowDims && !c.allowGrid
+          && !stepInfos[i].stepHeld && !stepInfos[i].exHeld) ? [] : null;
         for (const k of [...alive.keys()]) {
-          const enterSet = sIdx === 0 ? new Set(alive.get(k)?.keys() || []) : stepAfter[sIdx - 1]?.get(k);
+          const enterSet = sIdx === 0 ? alive.get(k) : stepAfter[sIdx - 1]?.get(k);
           if (!enterSet?.size) { alive.delete(k); moved = true; continue; }
           const hp = KEY_HP[k];
           const M = maxHp(rec, hp);
@@ -14670,74 +15244,27 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (span.some((st, q) => st.token !== null && !allows[q])) { alive.delete(k); moved = true; continue; }
           const postSets = span.map((_, q) => stepAfter[sIdx + q]?.get(k));
           if (postSets.some(ps => !ps?.size)) { alive.delete(k); moved = true; continue; }
-          const keptStarts = new Set();
-          for (const hStart of enterSet) {
-            for (const a of aVals) {
-              const dead = new Set();
-              const dfs = (q, h, usedMask) => {
-                if (q === L) return true;
-                const stateKey = ((q * HP_BITS + h) * 4096) + usedMask;
-                if (dead.has(stateKey)) return false;
-                const st = span[q];
-                const { change, survived: surv } = st;
-                const info = stepInfos[q];
-                const alw = allows[q];
-                const afterSet = postSets[q];
-                if (change.same) {
-                  if (afterSet.has(h) && dimAllowed(change, k)
-                    && (!change.allowSet || change.allowSet.has(M * HP_BITS + h))
-                    && (!change.allow || change.allow(M, h, k))
-                    && (!alw || (h >= alw[0] && h <= alw[1]))
-                    && dfs(q + 1, h, usedMask)) {
-                    return true;
-                  }
-                } else if (change.band) {
-                  const lo = Math.max(change.band === 'up' ? h : 0, alw ? alw[0] : 0);
-                  const hi = Math.min(change.band === 'down' ? h : M, alw ? alw[1] : M);
-                  for (const h2 of afterSet) {
-                    if (h2 >= lo && h2 <= hi && dfs(q + 1, h2, usedMask)) return true;
-                  }
-                } else {
-                  const g = keyGroup(change, k) * HP_BITS + h;
-                  const packs = change.table.get(g) || [];
-                  const amounts = info.stepVictimOk ? change.dealtOf?.get(g) : null;
-                  const byHpSet = change.dealtByHp ? change.dealtByHp.get(hp) : undefined;
-                  const bms = distinctBack[q] ? change.backMasks?.get(g) : null;
-                  const fatal = surv ? change.lethal?.get(g) : null;
-                  for (let j = 0; j < packs.length; j++) {
-                    if (fatal && !fatal[j]) continue;
-                    const h2 = fatal ? 1 : packs[j] % HP_BITS;
-                    if (!afterSet.has(h2) || (alw && (h2 < alw[0] || h2 > alw[1]))) continue;
-                    const tag = Math.floor(packs[j] / HP_BITS);
-                    const v = tag % SPAN;
-                    const si = Math.floor(tag / SPAN);
-                    if (sharedVia && change.move === move && change.via && v !== a) continue;
-                    if (info.stepVia && !info.stepVia[v]) continue;
-                    if (info.stepHeld && !tieHas(info.stepHeld, k, v)) continue;
-                    if (info.stepSi && !info.stepSi[si]) continue;
-                    if (info.exHeld && !info.exVals[si].some(ev => tieHas(info.exHeld, k, ev))) continue;
-                    if (info.stepTags && !info.stepTags.has(tag)) continue;
-                    if (info.stepVictimOk && amounts && !info.stepVictimOk.has(v * HP_BITS + amounts[j])) continue;
-                    if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + h - h2)) continue;
-                    if (change.dealtByHp && !byHpSet?.has(h - h2)) continue;
-                    if (bms) {
-                      for (let rem = bms[j] & ~usedMask; rem; rem &= rem - 1) {
-                        if (dfs(q + 1, h2, usedMask | (rem & -rem))) return true;
-                      }
-                    } else if (dfs(q + 1, h2, usedMask)) {
-                      return true;
-                    }
-                  }
-                }
-                dead.add(stateKey);
-                return false;
-              };
-              if (!dfs(0, hStart, 0)) continue;
-              keptStarts.add(hStart);
-              if (okVia && a >= 0) okVia[a] = 1;
-              else break;
+          const group = hp * SPAN + (sharedDim ? KEY_DIM[sharedDim][k] : 0);
+          const prior = spans?.[group];
+          const reuse = prior && prior.enterSet === enterSet && postSets.every((set, i) => set === prior.postSets[i]);
+          let result = reuse ? prior.result : null;
+          if (!reuse || VERIFY_ROWS) {
+            const here = partyPathSupport({
+              span, move, distinctBack, stepInfos, sharedVia, all, k, hp, M, allows, postSets, enterSet,
+            }, VERIFY_ROWS);
+            if (reuse && (result.support !== here.support || result.kept.size !== here.kept.size || [...here.kept].some(h => !result.kept.has(h)))) {
+              throw new Error(`party HP path differs for ${rec.id}, history entry ${sIdx}, key ${k}`);
             }
+            result = here;
           }
+          // okVia is a union. The first search already marked this group's
+          // supported attack values.
+          if (reuse) count('shared party HP paths');
+          else {
+            if (spans) spans[group] = { enterSet, postSets, result };
+            if (okVia) for (const a of aVals) if (maskHas(result.support, a)) okVia[a] = 1;
+          }
+          const keptStarts = result.kept;
           if (!keptStarts.size) {
             alive.delete(k);
             moved = true;
@@ -14746,7 +15273,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (keptStarts.size < enterSet.size) {
               if (sIdx === 0) {
                 const st = alive.get(k);
-                for (const h of [...st.keys()]) if (!keptStarts.has(h)) st.delete(h);
+                alive.set(k, new Map([...st].filter(([h]) => keptStarts.has(h))));
               }
               moved = true;
             }
@@ -14762,7 +15289,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         if (exact) {
           const groupId = `${rec.id}|${sIdx}`;
-          for (let q = 0; q < L; q++) {
+          for (let q = 0; q < span.length; q++) {
             rec.history[sIdx + q].backGroup = { id: groupId, distinct: distinctBack[q] };
           }
           if (rec.alive && sIdx > 0 && rec.alive[sIdx - 1]) {
@@ -14839,9 +15366,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (covered) joint = { via: steps[first].change.via, live, unread: live - covered, tracked, masks: new Map() };
         }
       }
-      const jointCache = joint ? new Map() : null;
-      const def = joint && track.dims.has('def') ? KEY_DIM.def : null;
-      const spd = joint && track.dims.has('spd') ? KEY_DIM.spd : null;
+      // When all step pairs are cached by defence, the forward and reverse
+      // walks depend only on those defences and the initial remainder. Their
+      // contribution to each okVia is a union, so one walk covers the whole
+      // group. Still project its verdict and any joint mask to every key.
+      const byRemainder = steps.every(({ hit }, q) => !hit.targetHp && !meta[q].heldTie && !meta[q].heldExtra)
+        ? new Map() : null;
+      const def = track.dims.has('def') ? KEY_DIM.def : null;
+      const spd = track.dims.has('spd') ? KEY_DIM.spd : null;
       let jointWork = MAX_SUB_JOINT_WORK;
       const stepPairs = (q, k, hp) => {
         const st = steps[q];
@@ -14882,6 +15414,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const hp = KEY_HP[k];
         const s0 = track.hold.owner ? track.hold.at(hp) : track.hold.start;
         if (!(s0 > 0)) { T.chain.delete(k); cutRecs.add(T); moved = true; continue; }
+        const key = (s0 * SPAN + (def?.[k] ?? 0)) * SPAN + (spd?.[k] ?? 0);
+        const earlier = byRemainder?.get(key);
+        if (earlier !== undefined && !VERIFY_ROWS) {
+          if (earlier === -1) { T.chain.delete(k); cutRecs.add(T); moved = true; }
+          else if (joint?.masks.has(earlier)) joint.masks.set(k, joint.masks.get(earlier));
+          continue;
+        }
         const reach = new Array(m);
         reach[0] = [s0];
         const pairsAt = new Array(m);
@@ -14912,6 +15451,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (!pairs.some(([, x]) => ((x !== null && x >= thresh) === broke))) dead = true;
           }
         }
+        if (earlier === undefined) byRemainder?.set(key, dead ? -1 : k);
+        else if ((earlier === -1) !== dead) throw new Error('VERIFY_ROWS: substitute path differs within a defence group');
         if (dead) {
           T.chain.delete(k);
           cutRecs.add(T);
@@ -14919,9 +15460,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           continue;
         }
         if (joint && covered) {
-          const key = (s0 * SPAN + (def?.[k] ?? 0)) * SPAN + (spd?.[k] ?? 0);
-          let mask = jointCache.get(key);
-          if (mask === undefined && jointWork > 0) {
+          let mask = earlier === undefined ? undefined : joint.masks.get(earlier);
+          if (earlier === undefined && jointWork > 0) {
             const groupedAt = pairsAt.map((pairs, q) => {
               const byDamage = new Map();
               for (const [v, damage] of pairs) {
@@ -14933,7 +15473,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             jointWork -= groupedAt.reduce((cost, pairs, q) => cost + pairs.length * reach[q].length, 0);
             if (jointWork >= 0) {
               mask = maskOr(joint.unread, repeatedSubSupport(groupedAt, reach, steps[m - 1].broke, s0));
-              jointCache.set(key, mask);
             }
           }
           if (mask !== undefined && mask !== joint.live) joint.masks.set(k, mask);
@@ -15081,6 +15620,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const hasLaterSub = new Uint8Array(entries.length);
     const firstSubOfTrack = new Map();
     const lastSubOfTrack = new Map();
+    const subRolls = new Map();
+    const shareSource = new Map();
     for (let idx = 0; idx < entries.length; idx++) {
       const { rec, e } = entries[idx];
       entryOfChange.set(e.change, idx);
@@ -15095,6 +15636,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const st = e.change.subTrack;
       if (st) {
+        if (e.change.rollAt != null) subRolls.set(e.change.rollAt, idx);
         if (!firstSubOfTrack.has(st)) firstSubOfTrack.set(st, idx);
         const prevSub = lastSubOfTrack.get(st);
         if (prevSub !== undefined) {
@@ -15103,12 +15645,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         lastSubOfTrack.set(st, idx);
       }
+      if (e.change.shareOf) {
+        const source = subRolls.get(e.change.shareOf.rollAt);
+        if (source !== undefined) {
+          shareSource.set(idx, source);
+          hasLaterSub[source] = 1;
+        }
+      }
     }
     const depsOf = (idx) => {
       const { e } = entries[idx];
       const out = new Set();
       if (prevOfEntry[idx] >= 0) out.add(prevOfEntry[idx]);
       if (prevSubOfEntry[idx] >= 0) out.add(prevSubOfEntry[idx]);
+      if (shareSource.has(idx)) out.add(shareSource.get(idx));
       if (e.change.maker) {
         const mIdx = lastBefore[idx].get(e.change.maker.rec);
         if (mIdx !== undefined) out.add(mIdx);
@@ -15164,6 +15714,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         }
         if (c.pair?.partner) seenRecs.add(c.pair.partner);
+        if (shareSource.has(idx)) neededDealt.add(shareSource.get(idx));
         if (c.victim && c.dealtOf) {
           const u = entryOfChange.get(c.victim);
           if (u !== undefined) neededDealt.add(u);
@@ -15217,6 +15768,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const M = maxHp(rec, hp);
       const subTrack = e.change.subTrack || null;
       const splitSub = !!(subTrack && hasLaterSub[idx] === 1);
+      const taken = shareSource.has(idx) ? dealtBy.get(entries[shareSource.get(idx)].e.change) : null;
+      let sPrev = 0;
       const realFace = e.change.realFace;
       const candidates = [];
       if (e.change.same) {
@@ -15226,7 +15779,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       } else if (e.change.band) {
         const lo = e.change.band === 'up' ? h : 0;
         const hi = e.change.band === 'down' ? h : M;
-        for (const x of later) if (x >= lo && x <= hi) candidates.push({ h2: x, v: null, roll: undefined, backBit: 0, sNext: undefined });
+        for (const x of later) {
+          if (x < lo || x > hi) continue;
+          if (taken && !e.change.shareOf.allows(keyGroup(e.change, k) * HP_BITS + h, x, taken.amount)) continue;
+          candidates.push({ h2: x, v: null, roll: undefined, backBit: 0, sNext: undefined });
+        }
       } else {
         const attacker = e.change.sourceStates ? cur.get(e.change.dealtBy) : null;
         const dimExtras = e.change.sourceStates
@@ -15239,7 +15796,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const packs = e.change.table.get(g) || [];
         const rs = e.change.rolls?.get(g);
         const subDealtArr = subTrack ? e.change.subDealt?.get(g) : null;
-        const sPrev = !subTrack ? 0
+        sPrev = !subTrack ? 0
           : prevSubOfEntry[idx] >= 0 ? subCur.get(subTrack)
             : (subTrack.hold.owner ? subTrack.hold.at(hp) : subTrack.hold.start);
         const bms = e.backGroup?.distinct ? e.change.backMasks?.get(g) : null;
@@ -15286,6 +15843,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (stepVia && !stepVia[v]) continue;
           if (stepHeld && !tieHas(stepHeld, k, v)) continue;
           if (dealt && (amounts[j] !== dealt.amount || v !== dealt.v)) continue;
+          if (taken && !e.change.shareOf.allows(g, packed, taken.amount)) continue;
           if (total !== null && (e.change.totals[Math.floor(tag / SPAN)] !== total || (totalV !== null && v !== totalV))) continue;
           if (e.change.dealtOk && !e.change.dealtOk.has(v * HP_BITS + h - h2)) continue;
           if (e.change.dealtByHp && !e.change.dealtByHp.get(hp)?.has(h - h2)) continue;
@@ -15391,7 +15949,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         chosen.get(rec)[i] = h2;
         cur.set(rec, [k, h2]);
         if (subTrack) subCur.set(subTrack, cand.sNext);
-        if (cand.v !== null) dealtBy.set(e.change, { amount: h - h2, v: cand.v });
+        if (cand.v !== null) dealtBy.set(e.change, { amount: subTrack ? sPrev - cand.sNext : h - h2, v: cand.v });
         if (hasRollSlot) {
           if (cand.roll !== undefined && cand.roll < ROLLS) rolls.set(e.change.rollAt, cand.roll);
           else rolls.delete(e.change.rollAt);

@@ -1837,8 +1837,11 @@ export function battleDateOf(log, fallback) {
  * the caller can decide what noise means.
  */
 export function loadSource(file) {
-  const raw = fs.readFileSync(file, 'utf8');
+  return parseSource(file, fs.readFileSync(file, 'utf8'));
+}
 
+/** A saved source, including a replay read directly from a corpus bundle. */
+export function parseSource(file, raw) {
   if (file.endsWith('.log.json')) {
     const data = JSON.parse(raw);
     const inputLog = Array.isArray(data.inputLog) ? data.inputLog : String(data.inputLog || '').split('\n');

@@ -28,12 +28,13 @@
  *   npm run score -- --tier full --budget 10  every search limit ten times as wide: what the limits cost
  *   npm run score -- --only fuzz:220 --views p2@p1 --trace   every step of the search, on stderr: why a case gave up
  *   npm run score -- --mimic-dir <dir>      every game in <dir> as a mimic battle, not the benchmark (a corpus sweep)
+ *   npm run score -- --mimic-dir <open.jsonl[.gz]>  the same sweep directly from a frozen bundle of open replays
  *   npm run score -- --tier problem --mimic-dir <dir> [--why REMOVED,CRASH]   the sweep's problem games (`fixtures/problems.js`)
  *   npm run score -- --tier fast --certify 20   one case in 20 also rebuilt one Stat Point outside every range it kept
  *   npm run score -- --merge <run.json> --census   a run's census: its work counted by kind, and the biggest hits
  *   npm run score -- --tier fast --verify hidden   with no sheet, each hit's rows under every single hidden item and
  *                                           ability checked to lie within what the reading under all of them kept
- *   npm run score -- --tier full --views both@spectator --verify probes   replay each reused turn probe and compare its answer
+ *   npm run score -- --tier full --verify probes   replay each reused turn probe and compare its answer
  *   npm run score -- --tier fast --verify trace,rows,targets   compare the three simulator shortcuts in fleet jobs too
  *   npm run score -- --mimic-dir a,b,c --log <file>   one queue over several folders, in that order, each record
  *                                           added to <file> as it ends: run again to go on from where it stopped
@@ -83,6 +84,8 @@
  * event it dispatched for the inference), which are the same on every machine,
  * and CPU and wall seconds, which are not and decide nothing. The events are
  * the cost: a probe or a pass can grow a hundredfold inside and count one.
+ * `inferenceMs` times only inferSpreads, excluding battle generation, loading
+ * the usage snapshot, checking the answer and any range certification.
  *
  * The baseline, `scripts/fixtures/score-baseline.json`, holds each case's
  * result, spreads and events as of the last accepted run. A run fails when any
@@ -112,10 +115,10 @@ import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines } from './lib/protocol.mjs';
 import { benchmarkCases, VIEWS } from './lib/score-views.mjs';
-import { battleDateOf, chosenMovesMissing, loadSource, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, chosenMovesMissing, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
-import { mimicRecipe, playMimic, usageSpreads } from './lib/mimic.mjs';
+import { mimicNames, mimicRecipe, mimicSource, playMimic, usageSpreads } from './lib/mimic.mjs';
 import { closedUsageFor, closedUsageShares, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { candidateNatures, containsSpread, fullEvs } from './lib/inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
@@ -194,11 +197,10 @@ async function battleOf(id, mimicDir = null) {
     return { inputLog: played.inputLog, replayed, same, asSaved: null, battleDate: fixtureDate };
   }
   if (id.startsWith('mimic:')) {
-    const name = `${id.slice('mimic:'.length)}.json`;
-    const dirs = mimicDir ? mimicDirsOf(mimicDir) : [];
-    const file = dirs.map(d => path.join(d, name)).find(f => fs.existsSync(f)) || (dirs.length ? path.join(dirs[0], name) : null);
-    const recipe = file ? mimicRecipe(id, loadSource(file)) : mimicRecipe(id);
-    if (!recipe) throw new Error(`${id}: no open sheet for a side, or a team the format refuses`);
+    const source = mimicDir ? mimicSource(mimicDirsOf(mimicDir), id.slice('mimic:'.length)) : undefined;
+    const refused = [];
+    const recipe = mimicRecipe(id, source, refused);
+    if (!recipe) throw new Error(`${id}: ${refused[0] || 'no open sheet for a side'}`);
     const played = await playMimic(recipe);
     const replayed = await replayInputLog(played.inputLog);
     const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
@@ -329,12 +331,14 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const usage = usageSpreads()?.spreads || null;
     const dex = Dex.forFormat(formatid);
     const natures = closed ? candidateNatures(dex) : null;
+    const inferenceStart = performance.now();
     const inf = await inferSpreads({
       formatid, sets, known, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel,
       sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel, battleDate, usageFormat,
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
       ...(trace ? { onProgress: m => process.stderr.write(`[${id} ${view}] ${m}\n`) } : {}),
     });
+    base.inferenceMs = Math.round(performance.now() - inferenceStart);
     // A cause with this battle's names taken out, so that cases with one cause
     // count together: every Pokemon is X, and every move, item and ability
     // either sheet has is named by its kind.
@@ -490,7 +494,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
 
 // ------------------------------------------------------------- the run
 
-/** The folders of `--mimic-dir`, which may name several, comma-separated. */
+/** The folders or replay bundles of `--mimic-dir`, comma-separated. */
 const mimicDirsOf = mimicDir => mimicDir.split(',');
 
 /**
@@ -533,11 +537,11 @@ function casesOf({ tier, only, views, mimicDir = null }) {
   // from their own directory, all of them unless `only` names some. None has a
   // baseline: a sweep looks for what was removed, crashed or gave up.
   if (mimicDir) {
-    const ids = only || mimicDirsOf(mimicDir).flatMap(d => fs.readdirSync(d).filter(f => f.endsWith('.json')).sort().map(f => `mimic:${f.slice(0, -'.json'.length)}`));
+    const ids = only || mimicDirsOf(mimicDir).flatMap(d => mimicNames(d).map(name => `mimic:${name}`));
     for (const id of ids) if (!id.startsWith('mimic:')) throw new Error(`--mimic-dir grades mimic battles only, not ${id}`);
     const once = new Set();
     for (const id of ids) {
-      if (once.has(id)) throw new Error(`--mimic-dir: ${id} is in two folders`);
+      if (once.has(id)) throw new Error(`--mimic-dir: ${id} is in two inputs`);
       once.add(id);
     }
     return ids.flatMap(id => views.filter(view => picked || !VIEWS[view].closed).map(view => ({ id, view })));
@@ -1851,6 +1855,19 @@ function printGrade(records, tier) {
   console.log('per case, median/p95/p99/max      probes                     passes                 rounds                    events           seconds');
   for (const [name, g] of rows) {
     console.log(`${name.padEnd(16)} ${four(g.perCase.probes).padStart(28)} ${four(g.perCase.passes).padStart(22)} ${four(g.perCase.rounds).padStart(18)} ${fourM(g.perCase.events).padStart(25)}   ${four(g.seconds)}`);
+  }
+  if (records.some(r => Number.isFinite(r.inferenceMs))) {
+    console.log('\ninference only    timed   seconds median/p95/p99/max    >60s  >180s  >300s   slowest battle');
+    for (const view of views) {
+      const timed = records.filter(r => r.view === view && Number.isFinite(r.inferenceMs));
+      if (!timed.length) continue;
+      const ms = timed.map(r => r.inferenceMs);
+      const slowest = timed.reduce((a, b) => a.inferenceMs >= b.inferenceMs ? a : b);
+      const times = [median(ms), quantile(ms, 0.95), quantile(ms, 0.99), slowest.inferenceMs]
+        .map(n => (n / 1000).toFixed(2)).join('/');
+      const over = [60, 180, 300].map(s => String(ms.filter(n => n > s * 1000).length).padStart(6));
+      console.log(`${view.padEnd(16)} ${String(timed.length).padStart(6)} ${times.padStart(29)} ${over.join(' ')}   ${slowest.id}`);
+    }
   }
   const wide = views.filter(v => { const g = grade(records.filter(r => r.view === v)); return !g.removed && !g.results.CRASH; });
   console.log('');
