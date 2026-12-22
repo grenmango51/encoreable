@@ -7697,7 +7697,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const tIdxOf = hit.targetHp ? (hp, h) => (tIdxMap.get(hp * HP_BITS + h) ?? -1) : () => 0;
       // The check of the merged HP states: each state a class stands for, run
       // in full at its first and last stats, against the class's row.
-      if (VERIFY_ROWS && (nTC < targetStates.length || nSC < hit.sStates.length)) {
+      if (VERIFY_ROWS && slots && (nTC < targetStates.length || nSC < hit.sStates.length)) {
         const tList = hit.targetHp ? targetStates.map(t => ({ t, M: maxHp(T, t[0]), h: t[1] })) : [{ t: null }];
         for (const tState of tList) {
           const ti = hit.targetHp ? tIdxOf(tState.t[0], tState.h) : 0;
