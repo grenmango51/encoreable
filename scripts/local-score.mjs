@@ -310,7 +310,7 @@ async function runFormatCase(plant, view, { trace = false, budget = 1 } = {}) {
     work, cpu: row.cpu ?? null, census: inf?.census ?? null,
     broken: row.broken || 0,
     ...(row.warnings ? { brokenAt: row.warnings.map(w => `turn ${w.turn}: ${w.expected} / ${w.actual}`) } : {}),
-    ...(row.diff ? { stoppedOn: { turn: row.diff.turn, expected: row.diff.expected, actual: row.diff.actual ?? null, kind: brokenKind(row.diff) } } : {}),
+    ...(row.diff ? { stoppedOn: { turn: row.diff.turn, expected: row.diff.expected, actual: row.diff.actual ?? null } } : {}),
     seconds: Number(((performance.now() - started) / 1000).toFixed(1)),
   };
 }
