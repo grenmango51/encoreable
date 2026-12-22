@@ -1191,11 +1191,11 @@ function buildSnapshotJoints(recs, verifiedAll, allowed, viaAliveOf, sourceMaskO
       if (old && sameHps(old.next, next)) return old.out;
       let out;
       if (simple) {
-        const { h2s, vLo, vHi } = decodeRowCached(change.table.get(g));
+        const { groups: words } = decodeRowCached(change.table.get(g));
         out = [];
-        for (let j = 0; j < h2s.length; j++) {
-          const x = h2s[j];
-          if (((vLo[j] & lo) | (vHi[j] & hi)) && (!allow || (x >= allow[0] && x <= allow[1])) && later.has(x)) out.push(x);
+        for (let j = 0; j < words.length; j += 2) {
+          const x = words[j] >>> 1;
+          if (((words[j + 1] & lo) | (words[j] & hi)) && (!allow || (x >= allow[0] && x <= allow[1])) && later.has(x)) out.push(x);
         }
       } else {
         const seen = new Set();
