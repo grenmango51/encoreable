@@ -1808,7 +1808,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
  * cannot be placed - the turn already disagrees, a Substitute took it, a roll
  * the dry run cannot answer - gets no entry and is searched in full.
  */
-function steerDice(battle, { at, turn, compare, channel, out, announced, openSheet }) {
+function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   const st = battle.__rng;
   const actions = battle.actions;
   let draws = null;
@@ -2217,48 +2217,46 @@ function steerDice(battle, { at, turn, compare, channel, out, announced, openShe
   };
 
   const origGetDamage = actions.getDamage;
-  if (openSheet) {
-    // A self-hit takes its roll outside getDamage. Read it when the
-    // simulator hands the result to damage, so the dry calculation
-    // uses the same event source and effect as the real hit.
-    const self = actions.getConfusionDamage;
-    const damage = battle.damage;
-    let pending = null;
-    actions.getConfusionDamage = function (pokemon, power) {
-      if (at.k !== turn || st.dry || draws) return self.call(this, pokemon, power);
-      const seen = expect(pokemon, battle.effect?.id);
-      if (!seen || seen.line < 0) return self.call(this, pokemon, power);
-      const items = snapItems([pokemon]);
-      const calc = () => self.call(this, pokemon, power);
-      const got = [];
-      draws = got;
-      try {
-        const { value, thrown } = withDice(st, calc);
-        if (got.length === 1 && typeof value === 'number') {
-          pending = { pokemon, value, seen, items, calc, thrown, i: got[0] };
-        }
-        return value;
-      } finally {
-        draws = null;
+  // A self-hit takes its roll outside getDamage. Read it when the
+  // simulator hands the result to damage, so the dry calculation
+  // uses the same event source and effect as the real hit.
+  const self = actions.getConfusionDamage;
+  const damage = battle.damage;
+  let pending = null;
+  actions.getConfusionDamage = function (pokemon, power) {
+    if (at.k !== turn || st.dry || draws) return self.call(this, pokemon, power);
+    const seen = expect(pokemon, battle.effect?.id);
+    if (!seen || seen.line < 0) return self.call(this, pokemon, power);
+    const items = snapItems([pokemon]);
+    const calc = () => self.call(this, pokemon, power);
+    const got = [];
+    draws = got;
+    try {
+      const { value, thrown } = withDice(st, calc);
+      if (got.length === 1 && typeof value === 'number') {
+        pending = { pokemon, value, seen, items, calc, thrown, i: got[0] };
       }
-    };
-    battle.damage = function (value, target, source, effect) {
-      const hit = pending;
-      pending = null;
-      if (hit && at.k === turn && !st.dry && target === hit.pokemon && source === target &&
-          value === hit.value && effect && typeof effect === 'object') {
-        const current = faceOf(hit.i);
-        if (current !== undefined) {
-          const fits = bracket(source, target, effect, null, hit.items, hit.seen, current, value, hit.thrown, hit.calc);
-          if (fits) {
-            out.set(hit.i, fits);
-            count('self-hit rolls read from the simulator');
-          }
+      return value;
+    } finally {
+      draws = null;
+    }
+  };
+  battle.damage = function (value, target, source, effect) {
+    const hit = pending;
+    pending = null;
+    if (hit && at.k === turn && !st.dry && target === hit.pokemon && source === target &&
+        value === hit.value && effect && typeof effect === 'object') {
+      const current = faceOf(hit.i);
+      if (current !== undefined) {
+        const fits = bracket(source, target, effect, null, hit.items, hit.seen, current, value, hit.thrown, hit.calc);
+        if (fits) {
+          out.set(hit.i, fits);
+          count('self-hit rolls read from the simulator');
         }
       }
-      return damage.apply(this, arguments);
-    };
-  }
+    }
+    return damage.apply(this, arguments);
+  };
   actions.getDamage = function (source, target, move, suppress) {
     if (at.k !== turn || st.dry || draws || typeof move !== 'object' || !move || move.category === 'Status') {
       return origGetDamage.call(this, source, target, move, suppress);
@@ -3298,7 +3296,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   };
   const steered = steer === null ? null : new Map();
   const announced = steered && lateRolls && battle.activePerHalf === 2 ? new Map() : null;
-  if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered, announced, openSheet: state0.openSheet });
+  if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered, announced });
   if (!from) await stream.write(header.slice(1).join('\n'));
 
   const notes = from ? from.notes.slice() : [];
