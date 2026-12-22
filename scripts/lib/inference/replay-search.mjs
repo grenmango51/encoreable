@@ -908,6 +908,13 @@ function levels(set, stat, dex, fixedNature, training) {
   })));
 }
 
+// Both lines name the same effect on the same Pokemon and only one ends it: a
+// duration drawn earlier came out another length.
+function otherLength(diff) {
+  const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
+  return want[2] && want[2] === got[2] && want[3] && want[3] === got[3] && want[1] !== got[1];
+}
+
 // The hit behind a differing HP display: who dealt it, who took it, and how
 // many times larger the damage has to be before some roll shows the loss: just
 // so, halfway, and by as much as leaves only the last roll. A drain or a recoil
@@ -1577,7 +1584,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     // draw before moving a team that already replayed the whole prefix.
     const position = `${diff.turn}|${diff.index}`;
     const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
-    const sameEffect = want[2] && want[2] === got[2] && want[3] && want[3] === got[3] && want[1] !== got[1];
+    const sameEffect = otherLength(diff);
     // The choice nothing showed may be all that is wrong.
     if (!walked.has(position) && unshown(best)) {
       walked.add(position);
@@ -2237,8 +2244,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
                 });
               for (const patch of patches) {
                 if (done() || trials() >= limit) return false;
-                const edited = await test(replace(trial.sets, slot, patch), trial);
+                let edited = await test(replace(trial.sets, slot, patch), trial);
                 if (!edited) continue;
+                // The edit moved the dice after it, not the hit it was made for.
+                if (!Number.isFinite(edited.score[2]) && otherLength(difference(edited))) {
+                  const redrawn = await test(edited.sets, edited, 'redraw');
+                  if (better(redrawn.score, edited.score)) edited = redrawn;
+                }
                 if (better(edited.score, next.score)) next = edited;
                 if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
                 // A maximum that leaves the amount as far off explains nothing.
