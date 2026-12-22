@@ -2510,7 +2510,7 @@ const STAGE2_SCALE = 1;
 // to the witness. Include the measured cost of repeated equipment rows
 // so sharing the work across natures does not starve the later proofs.
 const STAGE2_QUESTION = 2;
-// A quick rebuild from a player's view still leaves a few classes worth
+// A quick rebuild from a VGC player's view still leaves a few classes worth
 // reading to the end. A spectator's are too many for a floor to finish.
 const STAGE2_LEAST = 10_000_000;
 const rowSavings = new WeakMap();
@@ -3190,7 +3190,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // the proof reads no line past them. Spreads stay as they are.
     const partial = !exhausted && !best.complete && best.built?.inputLog && player && !disguises.length;
     if (partial && Date.now() < deadline) {
-      const priorEvents = stage2Question(best, player ? STAGE2_LEAST : 1);
+      const priorEvents = stage2Question(best, closedPlayerView(formatid, channel) ? STAGE2_LEAST : 1);
       const survivingItems = new Map();
       const survivingAbilities = new Map();
       for (const [s, team] of bestSets.entries()) {
@@ -3221,7 +3221,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   } else {
     // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
     const stageStartEvents = eventsNow();
-    const priorEvents = stage2Question(best, player ? STAGE2_LEAST : 1);
+    const priorEvents = stage2Question(best, closedPlayerView(formatid, channel) ? STAGE2_LEAST : 1);
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts where Stage 2A's work ends: a refutation that
