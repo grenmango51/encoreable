@@ -313,17 +313,17 @@ then takes turns between the search over equipment and the rest of the whole
 teams. A complete replay seeds the same equipment and spread reading.
 Otherwise the original priority pools remain available.
 
-An edit can explain one line and undo an earlier one. The search then mends
-the earlier line from the edited team before it drops the edit. Right after
-the first order it follows such edits in a chain. A missed hit, drain or
-recoil shows by how much one stat of the attacker or the target is off, by the
-simulator's own stat formula. The chain moves that stat, goes to the hit the
-edit undoes, and mends that one with a stat it has not moved yet.
-Where one Speed acts too early and another too late, it halves the gap.
-When a Pokémon could not move, its choice was never shown, so where the order
-is wrong a trial walks every choice of that turn. After every order of the
-search has run once, it goes on from the best team with wider limits for as
-long as that reaches later turns.
+An edit can explain one line and undo an earlier one. The search then mends the
+earlier line from the edited team before it drops the edit. Right after the
+first order it follows such edits in a chain. A missed hit, drain or recoil
+shows by how much one stat of the attacker or the target is off, by the
+simulator's own stat formula. The chain moves that stat within the range the
+sixteen rolls allow, goes to the hit the edit undoes, and mends that one with a
+stat it has not moved that way yet. Where one Speed acts too early and another
+too late, it halves the gap. When a Pokémon could not move or hit itself, its
+choice was never shown, so where its place in the order is wrong a trial walks
+every choice of that turn. After every order of the search has run once, it goes
+on from the best team with wider limits for as long as that reaches later turns.
 
 `npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
 eight ladders and Reg M-D including Bo3, each to an empty public search page.
