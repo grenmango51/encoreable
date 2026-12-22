@@ -2510,10 +2510,11 @@ const STAGE2_SCALE = 1;
 // to the witness. Include the measured cost of repeated equipment rows
 // so sharing the work across natures does not starve the later proofs.
 const STAGE2_QUESTION = 2;
+const STAGE2_LEAST = 0;
 const rowSavings = new WeakMap();
 const stage2Question = (best) => {
   const prior = (best?.work?.events || 0) + (rowSavings.get(best) || 0);
-  const events = Math.max(1, STAGE2_QUESTION * prior);
+  const events = Math.max(1, STAGE2_LEAST, STAGE2_QUESTION * prior);
   count('closed stage 2 budget basis', events);
   return events;
 };
@@ -2544,7 +2545,10 @@ function groupedItems(dex, items, separate) {
 // How many whole teams a one-sided game's opening tries, and the events the
 // equipment climb may then take before the rest of that search.
 const OPENING_TRIALS = 96;
+const FIRST_GUESS_EVENTS = 0;
 const CLIMB_EVENTS = 8_000_000;
+// Without either team to go by the climb is the last resort, and would not end.
+const SPECTATOR_CLIMB_EVENTS = 40_000_000;
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
@@ -2580,14 +2584,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       count('closed legal spectator starts rebuilt');
       playback = trial;
     }
-  }
-  let teamSearch = null;
-  if (oneSided) {
-    const trial = await searchReplay(options, propose, { priorityPools: true, opening: OPENING_TRIALS });
-    if (trial?.built.report.complete) {
-      count('closed openings rebuilt');
-      playback = trial;
-    } else teamSearch = trial?.more;
   }
   let currentSets = cloneTeamsWithBoxes(playback?.sets || options.sets);
   const fielded = [];
@@ -3120,20 +3116,35 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       if (restarted && furtherReach(full, best)) best = full;
     }
   };
+  const adopt = (trial, how) => {
+    count(how);
+    playback = trial;
+    currentSets = cloneTeamsWithBoxes(trial.sets);
+    if (usage) admit(currentSets);
+    exhausted = false;
+    bestSets = startOf(currentSets);
+  };
   if (!playback) {
-    if (teamSearch) pause = eventsNow() + CLIMB_EVENTS * budgetScale;
-    await climb();
-    pause = Infinity;
+    if (oneSided && FIRST_GUESS_EVENTS) {
+      pause = eventsNow() + FIRST_GUESS_EVENTS * budgetScale;
+      await firstGuess();
+      pause = Infinity;
+    }
+    let teamSearch = null;
+    if (oneSided && !best?.complete) {
+      const trial = await searchReplay(options, propose, { priorityPools: true, opening: OPENING_TRIALS });
+      if (trial?.built.report.complete) adopt(trial, 'closed openings rebuilt');
+      else teamSearch = trial?.more;
+    }
+    if (!playback && !best?.complete) {
+      if (teamSearch || spectator) pause = eventsNow() + (spectator ? SPECTATOR_CLIMB_EVENTS : CLIMB_EVENTS) * budgetScale;
+      await climb();
+      pause = Infinity;
+    }
     if (teamSearch && !best.complete && Date.now() < deadline) {
       const trial = await teamSearch();
-      if (trial.built.report.complete) {
-        count('closed team searches rebuilt');
-        playback = trial;
-        currentSets = cloneTeamsWithBoxes(trial.sets);
-        if (usage) admit(currentSets);
-        exhausted = false;
-        bestSets = startOf(currentSets);
-      } else await climb();
+      if (trial.built.report.complete) adopt(trial, 'closed team searches rebuilt');
+      else await climb();
     }
   }
   if (playback) await readPlayback();

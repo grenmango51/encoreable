@@ -159,6 +159,7 @@ function* alternateBases(set) {
 // For example, Hidden Power is logged under its shared id. The Dex
 // lists its typed variants separately. Try them as team inputs and let
 // TeamValidator decide which IVs they require and which sets are legal.
+// The variant held now is one of them: a search that left it can return.
 function moveVariants(dex, set, prior) {
   if (!set.boxes) return [];
   const variants = [];
@@ -166,12 +167,12 @@ function moveVariants(dex, set, prior) {
     if (set.boxes.standIns?.includes(name)) continue;
     const move = dex.moves.get(name);
     for (const other of dex.moves.all()) {
-      if (other.id !== move.id || other.name === name || toID(other.name) === move.id) continue;
+      if (other.id !== move.id || toID(other.name) === move.id) continue;
       const rank = prior?.moves.indexOf(toID(other.name)) ?? -1;
       variants.push({ j, name: other.name, rank: rank < 0 ? Infinity : rank });
     }
   }
-  return variants.sort((a, b) => a.rank - b.rank);
+  return variants.length > 1 ? variants.sort((a, b) => a.rank - b.rank) : [];
 }
 
 /** Move investment into one stat without assuming every point was spent. */
@@ -1080,6 +1081,8 @@ function withoutAssumedItems(formatid, teams, slots) {
 }
 
 const TRIALS_PER_TURN = 28, START_LIMIT = 740;
+// What a search that ran out of teams goes again with: limits, dice, and whether from scratch.
+const AGAIN = [{ scale: 4, seed: 0, fresh: false }];
 const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0, passes: 0, fallback: 0 });
 
 /**
@@ -1103,6 +1106,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const orders = options.maxTrials == null ?
     ['guided', 'recover', 'stats', 'finish', 'linked', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'fit'] : ['usage'];
   let retrace = true;
+  let scale = options.budgetScale ?? 1, seed = options.sampleSeed ?? 1;
   const advance = async (orders, openingTrials = 0) => {
     for (const order of orders) {
       if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
@@ -1154,7 +1158,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       // A chance announcement can hide the HP difference that would
       // guide an investment trade. In that case retry from another
       // reproducible seed. Keep misses separate between seed searches.
-      let sampleSeed = options.sampleSeed ?? 1;
+      let sampleSeed = seed;
       if (order === 'trade' && !Number.isFinite(best.resume.score[2])) {
         const diff = best.resume.built.report.diffs[0];
         const want = String(diff.expected).split('|'), got = String(diff.actual).split('|');
@@ -1193,11 +1197,11 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
         // paired edits first. The earlier fit is still available below.
         const follow = order === 'linked' && resume !== best.resume;
         const paired = follow || order === 'fit' && !Number.isFinite(resume.score[2]);
-        const search = { ...options, sampleSeed: resume?.sampleSeed ?? sampleSeed, priorFit: resume === prior, openingTrials };
+        const search = { ...options, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? sampleSeed, priorFit: resume === prior, openingTrials };
         if (fitHealth || follow) {
           // A successful repair can borrow at most one start from the
           // allowance for stats, usage, local, trade and empty.
-          const limit = START_LIMIT * (options.budgetScale ?? 1);
+          const limit = START_LIMIT * scale;
           search.healthBudget = Math.max(0, Math.min(5 * limit - work.rebuilds - work.reused, limit));
         }
         const suggest = order === 'recover' || order === (options.known.some(Boolean) ? 'guided' : 'repair');
@@ -1236,13 +1240,28 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     const { resume, beforeProposal, ...result } = kept;
     return { ...result, work, capped };
   };
+  const whole = async () => {
+    await advance(orders);
+    for (const again of AGAIN) {
+      if (best.built.report.complete || options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity)) break;
+      options.onProgress?.(`Searching again with ${again.scale} times the teams.`);
+      const before = { best, earlyTrial };
+      scale = (options.budgetScale ?? 1) * again.scale;
+      seed = (options.sampleSeed ?? 1) + again.seed;
+      if (again.fresh) best = otherHealth = earlyTrial = undefined;
+      retrace = true;
+      await advance(orders);
+      if (!best.built.report.complete && better(before.best.resume.score, best.resume.score)) best = before.best;
+      if (!earlyTrial || before.earlyTrial && better(before.earlyTrial.resume.score, earlyTrial.resume.score)) earlyTrial = before.earlyTrial;
+    }
+    return outcome();
+  };
   if (opening) {
     await advance(['guided'], opening);
     if (best.built.report.complete) return outcome();
-    return { ...outcome(), more: async () => { await advance(orders); return outcome(); } };
+    return { ...outcome(), more: whole };
   }
-  await advance(orders);
-  return outcome();
+  return whole();
 }
 
 async function searchOrder(options, { teams, slots, training, valid, misses, turns, difference, trialPlan }, order, resume, propose) {
@@ -2498,8 +2517,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         for (const patch of namedStatTrials(diff, slot, best.sets[s][i], validator.dex, options.sets[s][i].nature, training)) {
           if (await tryChange(slot, patch)) break experiments;
         }
+        // The set's IVs belong to the variant it has now: another needs its
+        // own, which the validator fills in.
+        const first = retreats.length;
         for (const { j, name } of slot.variants) {
-          if (await tryChange(slot, { moves: best.sets[s][i].moves.with(j, name) })) break experiments;
+          if (name === best.sets[s][i].moves[j]) continue;
+          if (await tryChange(slot, { moves: best.sets[s][i].moves.with(j, name), ivs: undefined })) break experiments;
+        }
+        // Another variant can have been taken to explain an earlier hit that
+        // was the item's or the spread's doing. From each that falls short of
+        // that hit's amount alone, try those with it.
+        for (const { trial } of retreats.slice(first)) {
+          for (const item of slot.items) if (await tryChange(slot, { item }, trial)) break experiments;
+          for (const { evs, nature } of slot.guesses) if (await tryChange(slot, { evs, nature }, trial)) break experiments;
         }
         for (const patch of alternateBases(best.sets[slot.s][slot.i])) if (await tryChange(slot, patch)) break experiments;
       }
