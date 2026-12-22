@@ -1185,7 +1185,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
-  let best, earlyTrial, otherHealth;
+  let best, earlyTrial, otherHealth, otherKO;
   let capped = false;
   const orders = options.maxTrials == null ?
     ['guided', 'chain', 'recover', 'stats', 'finish', 'linked', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'chain', 'fit'] : ['usage'];
@@ -1277,6 +1277,9 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       if (order === 'repair' && otherHealth && best.resume.score.every((v, i) => v === otherHealth.score[i])) {
         resumes.unshift(otherHealth);
       }
+      if (order === 'finish' && otherKO && best.resume.score.every((v, i) => v === otherKO.score[i])) {
+        resumes.push(otherKO);
+      }
       for (const resume of resumes) {
         // A new announcement or rejected request after a proposal needs
         // paired edits first. The earlier fit is still available below.
@@ -1313,6 +1316,13 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
           if (a.expected === b.expected && a.actual !== b.actual && namedPartners(a, start.slots).length) {
             otherHealth = trial.resume;
           }
+        }
+        // A knockout does not show how far off the hit was, so two starts that
+        // end on the same one rank alike. Keep the second one too.
+        if (start.training.evs && best && trial.resume !== best.resume && trial.resume.score[0] >= 3 &&
+            trial.resume.score.every((v, i) => v === best.resume.score[i])) {
+          const { expected, actual } = trial.resume.built.report.diffs[0];
+          if (expected.startsWith('|-damage|') && expected.endsWith('|0 fnt') !== actual.endsWith('|0 fnt')) otherKO = trial.resume;
         }
         if (!best || better(trial.resume.score, best.resume.score)) best = trial;
         if (best.built.report.complete || Date.now() >= (options.deadline ?? Infinity)) break;
