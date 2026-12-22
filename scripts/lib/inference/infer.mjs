@@ -2608,18 +2608,17 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   // Teams that rebuild the log can hold what few people use, where nothing
   // common plays it (an Incineroar that enters without Intimidate). What such a
   // team holds outside the usage cut is possible, whatever its share: the item
-  // it held, and of the few abilities a species has, every one.
+  // it held, and of the few abilities a species has, every one. The log says
+  // nothing about what a Pokemon that stayed on the bench holds.
   const beyond = new Set();
   const candidatesFor = (s, i, field, teams = currentSets) => available(s, i, field, teams, beyond.size
     ? value => beyond.has(`${s}:${i}:${field}`) || beyond.has(`${s}:${i}:${field}:${toID(value)}`) : null);
   const admit = (teams) => {
-    for (const [s, team] of teams.entries()) {
-      if (known?.[s]) continue;
-      for (const [i, set] of team.entries()) {
-        for (const field of ['item', 'ability']) {
-          if (set.boxes?.[field] !== 'assumed' || candidatesFor(s, i, field, teams).some(x => toID(x) === toID(set[field]))) continue;
-          beyond.add(field === 'item' ? `${s}:${i}:item:${toID(set.item)}` : `${s}:${i}:ability`);
-        }
+    for (const { s, i } of fielded) {
+      const set = teams[s][i];
+      for (const field of ['item', 'ability']) {
+        if (set.boxes?.[field] !== 'assumed' || candidatesFor(s, i, field, teams).some(x => toID(x) === toID(set[field]))) continue;
+        beyond.add(field === 'item' ? `${s}:${i}:item:${toID(set.item)}` : `${s}:${i}:ability`);
       }
     }
   };
@@ -2790,6 +2789,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       ...options, sets: bestSets, playback, hypotheses: false, noRestarts: true, readings: false,
       finalIfRebuilt: true, hidden: hiddenOf(bestSets), joints: false,
     }));
+    // The team replays whatever its bench holds, and a slot the usage cut
+    // leaves nothing for still makes the reading partial.
+    if (player && usage && best.complete && bestSets.some((team, s) => !known?.[s] && team.some((set, i) =>
+      ['item', 'ability'].some(field => set.boxes?.[field] === 'assumed' && !candidatesFor(s, i, field, bestSets).length)))) {
+      Object.assign(best, { complete: false, stop: 'equipment-cut' });
+    }
   };
   const firstGuess = async () => {
     for (;;) {
