@@ -35,14 +35,14 @@ import {
 } from '../reconstruct.mjs';
 import { previewDisguiseRuledOut, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
-  BUDGET, FLAT, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
+  BUDGET, FLAT, KEYED, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
-import { SURVIVAL, evidencePass as readEvidence, reusedRowEvents } from './evidence.mjs';
+import { NATURE_ITSELF, NATURE_STATS, SURVIVAL, evidencePass as readEvidence, reusedRowEvents } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
@@ -2375,6 +2375,56 @@ function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
   return changedAny;
 }
 
+/** Whether two natures' knowledge of one Pokemon leaves the same spreads.
+ * Pair ties held by key are not compared: two with any count as different. */
+function sameNatureKnowledge(a, b) {
+  const same = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
+  const ta = a.ties || {};
+  const tb = b.ties || {};
+  if (!!a.known !== !!b.known || !!a.spent !== !!b.spent || ta[KEYED] || tb[KEYED]) return false;
+  const names = Object.keys(ta);
+  return names.length === Object.keys(tb).length && FLAT.every(s => same(a.dom[s], b.dom[s]))
+    && same(a.keys, b.keys) && names.every(n => tb[n] && same(ta[n], tb[n]));
+}
+
+/**
+ * One Pokemon's evidence passes, a nature at a time, each read once for all
+ * the natures that give the same on everything the pass read of its nature
+ * (`natureRead`) and that start from the same knowledge. `pass` runs one.
+ * `ENCOREABLE_VERIFY_NATURES` runs every nature and compares.
+ */
+function natureReader(dex, id) {
+  const verify = !!globalThis.process?.env?.ENCOREABLE_VERIFY_NATURES;
+  const done = [];
+  const alike = (a, b, bits) => {
+    if (bits & NATURE_ITSELF) return false;
+    const [x, y] = [a, b].map(n => dex.natures.get(n));
+    return Object.entries(NATURE_STATS).every(([s, bit]) => !(bits & bit)
+      || ((x.plus === s) === (y.plus === s) && (x.minus === s) === (y.minus === s)));
+  };
+  const said = p => JSON.stringify([
+    (r => r && [Array.from(r.keys).sort((x, y) => x - y), FLAT.map(s => Array.from(r.flat[s])),
+      Object.entries(r.ties || {}).map(([n, t]) => [n, Array.from(t)]).sort(), [...(r.lent || [])].sort()])(p.recs.find(x => x.id === id)),
+    (p.checks || []).map(c => [c.turn, c.what, c.reason]),
+    (p.events || []).map(e => [e.turn, e.what, e.cuts.find(c => c.id === id) || null]),
+  ]);
+  return async (nature, sub, pass) => {
+    const from = done.find(d => alike(d.nature, nature, d.pass.natureRead) && sameNatureKnowledge(d.sub, sub));
+    if (from && !verify) {
+      count('nature passes shared by natures that read alike');
+      return { pass: from.pass, shared: true };
+    }
+    // The caller narrows its knowledge in place once the pass is read.
+    const before = cloneKnowledge(new Map([[id, sub]])).get(id);
+    const read = await pass();
+    if (from && said(from.pass) !== said(read)) {
+      throw new Error(`VERIFY_NATURES: ${id} reads otherwise as ${nature} than as ${from.nature} (read ${from.pass.natureRead})`);
+    }
+    if (!from && read.natureRead !== undefined && !read.hiddenTaint) done.push({ nature, sub: before, pass: read });
+    return { pass: read, shared: false };
+  };
+}
+
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, simCache, disguiseCandidates, deadline,
   eventDeadline = Infinity, maxPasses = 2, naturePasses = true,
@@ -2414,16 +2464,17 @@ async function settleClosedFocus({
       if (pass > 0 && !moved && !runOnly?.size) continue;
       let subMoved = false;
       const movedSet = new Set();
+      const readNature = natureReader(Dex, id);
       for (const [nat, sub] of k.natures) {
         if (isEmptiedKn(sub)) continue;
         if (runOnly && !runOnly.has(nat)) continue;
         if (Date.now() >= deadline || eventsNow() >= eventDeadline) { cutShort = true; break; }
         const passKn = new Map(kn);
         passKn.set(id, sub);
-        const subPass = await readEvidence({
+        const { pass: subPass } = await readNature(nat, sub, () => readEvidence({
           inputLog, observed, channel, knowledge: passKn, cache, simCache, record: false,
-          joints: false, hidden: activeHidden, natureHits: id, disguiseCandidates,
-        });
+          joints: false, hidden: activeHidden, natureHits: id, natureOf: id, disguiseCandidates,
+        }));
         const r = subPass.recs.find(x => x.id === id);
         if (r && intersectKnowledge(sub, r.keys, r.flat, r.ties)) {
           tighten(sub);
@@ -4130,6 +4181,7 @@ async function inferOnce({
           const kn = knowledge.get(id);
           let subMoved = false;
           const byNat = new Map();
+          const readNature = natureReader(dex, id);
           for (const [n, sub] of kn.natures) {
             const seedSub = needRecord ? preBase.get(id).natures.get(n) : sub;
             if (!aliveSub(seedSub)) continue;
@@ -4146,8 +4198,10 @@ async function inferOnce({
             const keepLinks = wantJoints && onlyLiveNature(kn) === sub;
             // Hits on this Pokemon are read across the natures still open for the
             // others, as the base pass reads them on the final scaffold.
-            const subPass = await evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false, hidden, natureHits: who === 'final' && !first ? id : false });
-            work.passes++;
+            const pass = () => evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false, hidden, natureHits: who === 'final' && !first ? id : false, natureOf: id });
+            // The links are this nature's own, so its pass is never shared.
+            const { pass: subPass, shared } = keepLinks ? { pass: await pass(), shared: false } : await readNature(n, seedSub, pass);
+            if (!shared) work.passes++;
             const r = subPass.recs.find(x => x.id === id);
             if (r) {
               for (const l of r.lent || []) extraLent.get(id)?.add(l);

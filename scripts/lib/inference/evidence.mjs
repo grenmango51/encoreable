@@ -164,6 +164,9 @@ function verificationFlags() {
   VERIFY_ROWS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
   VERIFY_TRACE = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TRACE;
 }
+/** The stats a nature moves, a bit each, and the nature read as itself. */
+export const NATURE_STATS = { atk: 1, def: 2, spa: 4, spd: 8, spe: 16 };
+export const NATURE_ITSELF = 32;
 const verifyTrace = () => !!globalThis.process?.env?.ENCOREABLE_VERIFY_TRACE;
 // Which (HP, value) pairs a row being decoded has had, marked with that
 // decoding's number (the backward walk's `rowOf`).
@@ -4107,7 +4110,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, exact = false, beforeTur
   };
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, disguiseCandidates = null, guide = false }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, natureOf = null, disguiseCandidates = null, guide = false }) {
   // The reads under every hidden item and ability have no trace: a pass with
   // any is never replayed from one, nor records one.
   const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
@@ -4159,7 +4162,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   const recordTrace = (!lenient || guide === true) && !truth && !hiddenAny && !cache.has(traceKey);
   return evidencePassFull({
     lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
-    record, exact, guessRolls: guide === 'rolls', truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, disguiseCandidates,
+    record, exact, guessRolls: guide === 'rolls', truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates,
   });
 }
 
@@ -4179,7 +4182,7 @@ export async function trainingEvidence({ inputLog, observed, channel, knowledge,
   });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, guessRolls = false, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, disguiseCandidates, readTraining }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, guessRolls = false, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -4210,7 +4213,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
         };
         ctx = attachInference(stream.battle, {
           view, prefix, channel, knowledge, cache: closedCache(cache), simCache: closedCache(simCache),
-          record, exact: exact || guessRolls, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, disguiseCandidates, readTraining,
+          record, exact: exact || guessRolls, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, readTraining,
         });
       }
       await stream.write(line);
@@ -4502,7 +4505,7 @@ function watchProp(p, prop, onGet) {
   return () => Object.defineProperty(p, prop, { ...desc, value: cur });
 }
 
-function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, disguiseCandidates, readTraining }) {
+function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining }) {
   const VERIFY_TRACE = verifyTrace();
   const VERIFY_ROWS = verifyRows();
   if (!hidden) rememberEmptyHandlers(battle, VERIFY_ROWS);
@@ -4588,6 +4591,29 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!hiddenTaint) cache.set(key, value);
     }
     return value;
+  };
+  // What this pass read of the nature it fixed for one Pokemon (`natureOf`):
+  // a bit per stat in NATURE_STATS, or NATURE_ITSELF. Another nature that
+  // gives the same on all of it reads the battle the same. An answer cached
+  // by nature brings back what finding it read.
+  let natureRead = 0;
+  const readNature = (rec, bits) => { if (rec.id === natureOf) natureRead |= bits; };
+  const natureMemo = (key, make) => {
+    if (natureOf === null || checkingHidden) return memo(key, make);
+    const at = `reads|${natureOf}|${key}`;
+    if (cache.get(key) !== undefined) {
+      natureRead |= cache.get(at) ?? NATURE_ITSELF;
+      return cache.get(key);
+    }
+    const outer = natureRead;
+    natureRead = 0;
+    try {
+      const value = memo(key, make);
+      if (!hiddenTaint) cache.set(at, natureRead);
+      return value;
+    } finally {
+      natureRead |= outer;
+    }
   };
   const MAX_SIM_SIGS = 2048;
   const MAX_SIM_CACHE = 131072;
@@ -4738,6 +4764,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // A stat as the simulator computes it for this Pokemon's current forme,
         // or for the forme it had when another Pokemon copied the stat.
         stat(stat, sp, forme = pokemon.species) {
+          readNature(this, NATURE_STATS[stat] || 0);
           return this.statFor(candidateNature, stat, sp, forme);
         },
       };
@@ -4852,6 +4879,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (rec.deps[stat]) return rec.deps[stat];
     if (rec.kn.known) return CONSTANT;
     if (stat !== 'hp' && rec.unpinned) { rec.needsNaturePass = true; return null; }
+    readNature(rec, NATURE_STATS[stat] || 0);
     // The forme it is now: a copy Transform kept stays what it was when
     // copied after the original Mega Evolves or changes forme.
     const forme = rec.pokemon.species;
@@ -6370,7 +6398,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hiddenSafe++;
     let shape;
     try {
-    shape = memo(`hit|${ord}${passKey}${natureHits ? `|nature${natureFocus ? `:${natureFocus}` : ''}` : ''}`, () => {
+    shape = natureMemo(`hit|${ord}${passKey}${natureHits ? `|nature${natureFocus ? `:${natureFocus}` : ''}` : ''}`, () => {
       // Which stats and HP stages the calculation reads, observed rather than
       // assumed: Body Press, Foul Play and Psyshock read something else, and
       // Wonder Room swaps.
@@ -6821,7 +6849,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let ok = true;
       for (const tup of rawStates) {
         const sig = groupStats ? `stats|${extraStats.map(({ dep, cols }) => dep.at(...cols.map(c => tup[c]))).join(':')}`
-          : memo(`bp|${ord}|${tup[2]}|${tup[3]}${passKey}`, () => bpSignature(hit, tup));
+          : natureMemo(`bp|${ord}|${tup[2]}|${tup[3]}${passKey}`, () => bpSignature(hit, tup));
         if (!groupStats && !String(sig).startsWith('bp|')) { ok = false; break; }
         let g = groups.get(sig);
         if (!g) { g = { rep: tup, sig, members: [] }; groups.set(sig, g); }
@@ -8927,7 +8955,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return source === p ? () => frame.rerun() : null;
     };
     const ord = changeOrdinal;
-    const asked = memo(`frm|${ord}${passKey}`, () => {
+    const asked = natureMemo(`frm|${ord}${passKey}`, () => {
       const M = p.maxhp;
       const after = p.hp;
       if (after === before) return { reason: 'it moved no HP' };
@@ -12389,7 +12417,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (alreadyFull && prefix.cutoffAt === Infinity) return out;
     }
     const ord = residualHealOrdinal++;
-    const probe = independent(() => memo(`resheal|${ord}|${rec.id}|${M0}${passKey}`, () => {
+    const probe = independent(() => natureMemo(`resheal|${ord}|${rec.id}|${M0}${passKey}`, () => {
       const dry = (h) => guarded(() => {
         const undo = patchAll([{ pokemon: target, maxhp: M0, hp: h }]);
         let thrown = false;
@@ -13207,7 +13235,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (state.dry || state.ended || !writesStats(effect, eventid)) return run();
     const involved = [...new Set([target, source])].filter(p => p && typeof p === 'object' && byPokemon.has(p)).map(p => byPokemon.get(p));
     const ord = writeOrdinal++;
-    const asked = independent(() => memo(`writes|${ord}${passKey}`, () => askWrites(involved, run)), null);
+    const asked = independent(() => natureMemo(`writes|${ord}${passKey}`, () => askWrites(involved, run)), null);
     const outer = writes;
     writes = [];
     try {
@@ -13348,7 +13376,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (kind === 2) {
       const involved = [...new Set([target, source])].filter(p => p && typeof p === 'object' && byPokemon.has(p)).map(p => byPokemon.get(p));
       const ord = storeOrdinal++;
-      asked = independent(() => memo(`stored|${ord}${passKey}`, () => askStored(involved, effectState, runOn)), UNRESOLVED_DRY);
+      asked = independent(() => natureMemo(`stored|${ord}${passKey}`, () => askStored(involved, effectState, runOn)), UNRESOLVED_DRY);
     }
     try {
       return storedSingle.call(this, eventid, effect, effectState, target, source, ...rest);
@@ -13912,6 +13940,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     const candNat = rec.kn.nature;
     if (!candNat) return eatSingle.call(this, eventid, effect, effectState, target, source, ...rest);
+    readNature(rec, NATURE_ITSELF);
     const targetIdent = String(target);
     const isTargetConf = l => {
       const p = String(l || '').split('|');
@@ -14116,7 +14145,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Which of two stats wins, for every pair of their values, asked now,
       // while the Pokemon stands as it did for the pick.
       const ord = bestCount++;
-      const pairWins = independent(() => memo(`best|${ord}|${rec.id}${passKey}`, () => guarded(() => {
+      const pairWins = independent(() => natureMemo(`best|${ord}|${rec.id}${passKey}`, () => guarded(() => {
         const wins = new Map();
         const zero = Object.fromEntries(MOVABLE.map(s => [s, 0]));
         for (const [x, y] of MOVABLE.flatMap((s, i) => MOVABLE.slice(i + 1).map(t => [s, t]))) {
@@ -14185,7 +14214,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Speed and priority under items and abilities the log never showed
   // (`speed.mjs`): each read under every one that bears on it.
   const speed = attachSpeed(battle, {
-    state, sync, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label: named, measure, cutOf, note, depOf, ownValue,
+    state, sync, memo, natureMemo, readNature, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label: named, measure, cutOf, note, depOf, ownValue,
     unmaskedAfter, frames, passKey, hidden: hiddenForSpeed, couldBeDisguised,
   });
   // The speed orders the last `finish` read, handed on so later rounds keep
@@ -16124,6 +16153,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           ...(r.strict ? { strict: true } : {}), turn: r.turn,
         })),
         cutoffSpeeds: speed.cutoff(),
+        ...(natureOf !== null && { natureRead }),
         events: events.map(e => ({ ...e, ...unmark(e.what) })),
         checks: checks.map(c => ({ ...c, ...unmark(c.what) })),
         cutoff: prefix.cutoffAt === Infinity ? null : { turn: prefix.turn, observed: prefix.observedLine },

@@ -107,8 +107,11 @@ function sameButHp(a, b) {
   return x.every((part, i) => (i === at ? status(part) === status(y[i]) : part === y[i]));
 }
 
+// The Speed bit of `NATURE_STATS` in `evidence.mjs`, which imports this file.
+const SPEED_READ = 16;
+
 export function attachSpeed(battle, {
-  state, sync, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label, measure, cutOf, note, depOf, ownValue,
+  state, sync, memo, natureMemo = memo, readNature = () => {}, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label, measure, cutOf, note, depOf, ownValue,
   unmaskedAfter, frames, passKey = '', couldBeDisguised,
   // Items and abilities a closed sheet never showed (`evidence.mjs`): each
   // speed and priority is read under every one that bears on it.
@@ -222,6 +225,7 @@ export function attachSpeed(battle, {
   const speedsUnder = (rec, read) => (hidden ? hidden.speeds(read, r => speedsOf(rec, r)) : speedsOf(rec, read));
   const speedMemo = (prefixKey, rec, read) => {
     if (!rec.deps.spe && !rec.unmapped.has('spe') && !rec.kn.known) {
+      readNature(rec, SPEED_READ);
       if (rec.kn.nature) {
         const multi = memo(`${prefixKey}|${rec.id}|*`, () => undefined);
         const nat = canonicalNatureName(rec.kn.nature);
@@ -242,7 +246,8 @@ export function attachSpeed(battle, {
       return memo(key, () => speedsUnder(rec, read));
     }
     const key = `${prefixKey}|${rec.id}${rec.deps.spe ? passKey : (rec.kn.known ? '|K' : '')}`;
-    return memo(key, () => speedsUnder(rec, read));
+    // Only a copied Speed's key names the natures it was read under.
+    return (rec.deps.spe ? natureMemo : memo)(key, () => speedsUnder(rec, read));
   };
   const speedTable = rec => speedMemo(`spe|${sortOrdinal}`, rec, () => rec.pokemon.getActionSpeed());
 
@@ -1637,6 +1642,9 @@ export function attachSpeed(battle, {
       rec.flat.spe[v] = 0;
       moved = true;
     };
+    // A rule's table can be a nature's own.
+    readNature(fast, SPEED_READ);
+    readNature(slow, SPEED_READ);
     if (fast === slow) {
       if (fast.kn.natures && !fast.kn.nature && (tfByNature || tsByNature)) return false;
       const fastNat = fast.kn.nature && canonicalNatureName(fast.kn.nature);
@@ -1721,6 +1729,7 @@ export function attachSpeed(battle, {
     }
     const speedMap = new Map();
     for (const rec of linked) {
+      readNature(rec, SPEED_READ);
       if (rec.kn.natures && !rec.kn.nature) {
         const cloned = cloneKnowledge(new Map([[rec.id, rec.kn]])).get(rec.id);
         intersectKnowledge(cloned, rec.chain ? [...rec.chain.keys()] : rec.knKeys, rec.flat, rec.ties);
