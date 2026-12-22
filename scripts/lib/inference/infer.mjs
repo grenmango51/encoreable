@@ -3934,6 +3934,22 @@ async function inferOnce({
   }));
   const prior = openSheet && !pin && !readings && start === 'default' && !wide && !widest ? readingHint : null;
   let picks = playback?.picks || prior?.picks || firstGuesses(start);
+  // An open-sheet spectator pin can borrow the last successful play.
+  // First reproduce that whole play with its old spreads. The picker can
+  // then solve all the linked hits together under the *new* pin. This
+  // preliminary play is never a witness for an edit.
+  const pinPrior = options.pinStart;
+  let pinVerified = false;
+  let pinScaffold = null;
+  if (pinPrior) {
+    for (const [s, team] of picks.entries()) {
+      if (known[s]) continue;
+      for (const i of team.keys()) {
+        const id = `p${s + 1}:${i}`;
+        if (id !== pin.id || !known.some(Boolean)) team[i] = fullEvs(pinPrior.get(id).used);
+      }
+    }
+  }
   const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !partyLookahead && !noRestarts
     ? parallel.ahead(restarts()) : null;
 
@@ -4368,6 +4384,9 @@ async function inferOnce({
   };
 
   const knowledge = cloneKnowledge(blank);
+  if (pinPrior) for (const [id, p] of pinPrior) {
+    if (id !== pin.id) knowledge.set(id, unpackKnowledge(p.knowledge));
+  }
   watched = knowledge;
   let built = playback?.built || null;
   // Per Pokemon, the others whose Stat Points moved one of its stats, from the
@@ -4389,7 +4408,7 @@ async function inferOnce({
   let floor = 0;
   let reached = null;
   let exact = null;
-  let pins = prior?.pins ?? null;
+  let pins = pinPrior ? options.pinDice ?? null : prior?.pins ?? null;
   const started = Date.now();
   // One seed for every round, so the dice a round hands on land on the same
   // generator: an ordinal nobody pinned draws the same value every time. When
@@ -6522,7 +6541,9 @@ async function inferOnce({
         built = await rebuildAt(level);
       }
     } else {
-      built = await rebuildAt(level);
+      // Older recordings saved the winning guesses without their dice.
+      // Give that known play the second search budget to recover them.
+      built = await rebuildAt(pinPrior && rounds === 1 && !options.pinDice ? 1 : level);
     }
     let preparedHint = null;
     if (openSheet && readsAhead && start === 'default' && !wide && !widest && !pin && !level &&
@@ -6584,10 +6605,17 @@ async function inferOnce({
     else stalled++;
     onProgress(`round ${rounds}${level ? ` (search ${level + 1})` : ''}, ${((Date.now() - searchStart) / 1000).toFixed(1)}s: ${built.report.complete ? 'the whole log reproduces'
       : `reproduces through turn ${built.report.verifiedThroughTurn} - wanted ${diff?.expected}, got ${diff?.actual}`}`);
-    if (built.report.complete) break;
+    if (built.report.complete && (!pinPrior || sameSpread(evOf(picks, pin.id), pin.evs))) {
+      pinVerified = true;
+      break;
+    }
+    // Spend at most one picker round here. On any failure the regular
+    // search starts with its original knowledge, choices and budgets.
+    if (pinPrior && (rounds > 1 || !built.report.complete || overBudget())) return null;
     if (overBudget()) { stop = Date.now() >= deadline ? 'deadline' : 'eventCap'; break; }
 
     const cache = passCache(built);
+    if (pinPrior) pinScaffold = { inputLog: built.inputLog, cache };
     const evidenceStart = Date.now();
     const passesBefore = work.passes;
     evidenceTurn = Math.max(evidenceTurn, diff?.turn ?? 0);
@@ -7008,6 +7036,7 @@ async function inferOnce({
       blocked.clear();
     }
     if (!proof) proof = await pickGuesses();
+    if (pinPrior && (!proof || !sameSpread(evOf(next, pin.id), pin.evs))) return null;
     if (steered) {
       count(proof ? 'guesses steered by a lookahead' : 'lookaheads no proved guess fits');
       if (!proof) {
@@ -7147,7 +7176,7 @@ async function inferOnce({
     // that reached it. Replacing stats can lose the earlier hits it matched.
     const partyPrefix = partyHint && built.partyReads?.some(turn => turn < failTurn);
     const newWitness = openSheet && advanced && !unchanged && exact?.has(failTurn) && !visited.has(signature(next));
-    if (unchanged || again || ((read < 2 || partyPrefix) && !newWitness)) {
+    if (!pinPrior && (unchanged || again || ((read < 2 || partyPrefix) && !newWitness))) {
       const rawStart = picks.map((team, s) => team.map((e, i) => (containsSpread(knowledge.get(`p${s + 1}:${i}`), e, e.nature) ? e : next[s][i])));
       const start = partyPrefix && !hpTokenOf(diff?.expected)
         ? picks : !ordersAllow(rawStart) && ordersAllow(next) ? next : rawStart;
@@ -7221,6 +7250,7 @@ async function inferOnce({
     }
     picks = next;
   }
+  if (pinPrior && !pinVerified) return null;
   // Why the rounds ended: the log reproduces; every search budget was tried on
   // a guess the evidence did not move (`searches`); `maxRounds` rounds got no
   // further (`stalled`); four times that many ran in all (`rounds`); the
@@ -7300,11 +7330,14 @@ async function inferOnce({
   const final = cloneKnowledge(hidden ? blank : knowledge);
   watched = final;
   wantJoints = joints === true || joints === 'final';
-  const finalCache = passCache(built);
+  // The earlier verified scaffold was read under this pin. Its trace
+  // belongs to that input alone, even after proving the new witness.
+  const finalCache = pinScaffold?.cache ?? passCache(built);
+  const finalInput = pinScaffold?.inputLog ?? built.inputLog;
   const skipFinal = !built.report.complete && (finalIfRebuilt || Boolean(focusId && overBudget()));
   const result = skipFinal
     ? { events: [], orders: [], checks: [], cutoff: null, seen: new Set(), passes: 0, joints: [], afterFirst: null }
-    : await settle(built.inputLog, final, finalCache, !focusId, false, [], Infinity, 'final');
+    : await settle(finalInput, final, finalCache, !focusId && !pinPrior, false, [], Infinity, 'final');
   const finalOrderMap = new Map([...(hidden ? [] : orders.values()), ...(result.orders || [])].map(o => [orderKey(o), o]));
   let finalOrders = [...finalOrderMap.values()];
   orderSpeeds(final, finalOrders);
@@ -7318,7 +7351,7 @@ async function inferOnce({
   if (jointCut && ![...final.values()].some(kn => !kn.known && kn.natures)) {
     for (let n = 0; n < 2; n++) {
       const pass = await evidencePass({
-        inputLog: built.inputLog, observed: lines, channel, knowledge: final,
+        inputLog: finalInput, observed: lines, channel, knowledge: final,
         cache: finalCache, record: false, joints: 'deferred', traceOnly: true, hidden,
       });
       if (!pass) break;
@@ -7816,7 +7849,12 @@ export async function inferSpreads(options) {
   if (!inferring++) clearCensus();
   let res;
   try {
-    res = expandedFormat(options.formatid) && trainingFor(options.formatid).evs
+    if (options.pinStart) {
+      res = await inferOnce({ ...options, noRestarts: true, readings: false });
+      if (!res?.complete || res.pokemon.some(p => !p.spreads || !p.contains(p.used))) res = null;
+      options = { ...options, pinStart: null };
+    }
+    res ??= expandedFormat(options.formatid) && trainingFor(options.formatid).evs
       ? await inferClosed(options, {}) : await inferOnce(options);
     if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
       const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
