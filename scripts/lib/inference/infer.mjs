@@ -2510,7 +2510,7 @@ const STAGE2_SCALE = 1;
 // to the witness. Include the measured cost of repeated equipment rows
 // so sharing the work across natures does not starve the later proofs.
 const STAGE2_QUESTION = 2;
-const STAGE2_LEAST = 5_000_000;
+const STAGE2_LEAST = 10_000_000;
 const rowSavings = new WeakMap();
 const stage2Question = (best) => {
   const prior = (best?.work?.events || 0) + (rowSavings.get(best) || 0);
@@ -2678,7 +2678,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       spend: freshSpend,
       hidden: hiddenOf(candSets),
       joints: false,
-      ...(pause < Infinity ? { eventDeadline: Math.min(options.eventDeadline ?? Infinity, pause) } : {}),
+      pauseAt: pause,
     }));
     if (res.complete && usage && hasIneligibleEquipment(res.sets || candSets, known, available)) {
       Object.assign(res, { complete: false, stop: 'equipment-cut' });
@@ -3904,6 +3904,9 @@ async function inferOnce({
   maxRounds = 16,
   deadline = Infinity,
   eventDeadline = Infinity,
+  // Stop here too, but only without a rebuild: one that reproduces the log is
+  // read in full, however late it came.
+  pauseAt = Infinity,
   allSpent = false,
   threads,
   onProgress = () => {},
@@ -3965,7 +3968,7 @@ async function inferOnce({
   // Restarts and alternate readings return their evidence to this caller.
   // Apply the display projection once, after the readings are combined.
   const options = { ...arguments[0], sets, spend, deferSharedAttacks: true };
-  const overEventCap = () => eventsNow() >= eventDeadline;
+  const overEventCap = () => eventsNow() >= Math.min(eventDeadline, pauseAt);
   const overBudget = () => Date.now() >= deadline || overEventCap();
   const markBudgetLimit = () => { limits.add(Date.now() >= deadline ? 'deadline' : 'eventCap'); };
   const hiddenFinal = hidden && Object.keys(hidden).length ? hidden : null;
@@ -7426,6 +7429,7 @@ async function inferOnce({
   // plain reading's search ran out without proving it wrong (audit A50), so
   // every Pokemon also keeps what the plain reading left it.
   const triedReadings = new Map();
+  if (built.report.complete) pauseAt = Infinity;
   if (!built.report.complete && readings && !overBudget()) {
     const packed = packOf(picks);
     const given = [...(forced || [])];
