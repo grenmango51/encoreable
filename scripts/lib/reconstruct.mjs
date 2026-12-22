@@ -3479,7 +3479,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     invisiblePrios[k] = state.invisiblePrios;
     // Only a turn with more variants than the search walks needs the unseen
     // choices first; every variant of any other turn is walked anyway.
-    if (radices && !radices[k] && state.unseenWidth > 1 && state.variantWidth > maxVariants) radices[k] = state.unseenWidth;
+    // A turn handed in with its layout keeps it, 0 for the plain one.
+    if (radices && radices[k] == null && state.unseenWidth > 1 && state.variantWidth > maxVariants) radices[k] = state.unseenWidth;
     // A pin can start this turn on a nonzero variant before its first
     // play has established the hidden-choice radix. The same number may
     // now name different moves. Never attribute that play's target reads
@@ -5146,6 +5147,7 @@ async function reconstructOnce({
   maxDieBacktracks = DIE_BACKTRACKS,
   exact = null,
   pins = null,
+  layouts = null,
   lookahead = false,
   threads = os.availableParallelism(),
   deadline = Infinity,
@@ -5174,6 +5176,9 @@ async function reconstructOnce({
     const idx = Number(k);
     if (idx >= 0 && idx < variants.length && v >= 0) variants[idx] = v;
   }
+  // Dice pinned after a turn that plays differently have moved. A choice handed
+  // in with its layout has not, and is still the first guess for its own turn.
+  const carried = layouts ? [...variants] : [];
   const spent = new Array(segments.length).fill(0);
   const subs = {};
   const subTurn = {};
@@ -5200,7 +5205,7 @@ async function reconstructOnce({
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
     directed,
-    id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: {}, maxVariants, recorded,
+    id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: { ...layouts }, maxVariants, recorded,
     unusedPriorityDraws: stopAtMismatch && expandedFormat(formatid),
     lateRolls: !!trialPlan && stopAtMismatch && expandedFormat(formatid),
     turnPlays: openSheet || (channel === 0 && guessed?.length === 2) || (stopAtMismatch && expandedFormat(formatid))
@@ -5396,7 +5401,7 @@ async function reconstructOnce({
     const held = known?.partial && run.diffs[0]?.index >= compareTurn(common, t, []).exactUpTo;
     const clearFrom = held ? t + 1 : t;
     forget(clearFrom);
-    for (let k = clearFrom; k < variants.length; k++) variants[k] = 0;
+    for (let k = clearFrom; k < variants.length; k++) variants[k] = carried[k] || 0;
     run = await playTrial('after clearing a turn', clearFrom);
   }
 
@@ -6372,7 +6377,7 @@ async function reconstructOnce({
     }
     onProgress(`turn ${t}: unreachable, redrawing turn ${back}`);
     count(hpFigure ? 'rebuild backtracks over an HP figure' : 'rebuild backtracks over a die');
-    for (let i = back + 1; i < variants.length; i++) { variants[i] = 0; spent[i] = 0; }
+    for (let i = back + 1; i < variants.length; i++) { variants[i] = carried[i] || 0; spent[i] = 0; }
     const backFrom = eventsNow();
     run = await playTrial('after a backtrack');
     count('rebuild backtracks events', eventsNow() - backFrom);
@@ -6453,6 +6458,8 @@ async function reconstructOnce({
     starts: run.starts,
     seed: startSeed,
     pins: { subs: { ...subs }, turns: Object.fromEntries(run.trace.map(r => [r.i, r.mark])), variants: [...variants] },
+    // How the choices in `variants` are numbered, by turn (`radices`).
+    layouts: Object.fromEntries(variants.flatMap((v, t) => (v ? [[t, common.radices[t] || 0]] : []))),
     dice: run.trace.map(({ i, from, to, value, mark, chance, at }) => ({ i, from, to, value, mark, chance, at })),
     choices: run.choices.map(({ turn, side, choice, at }) => ({ turn, side, choice, at })),
     variantsTried: complete ? null : { turn: run.diffs[0]?.turn ?? null, variants: variantsAt.get(run.diffs[0]?.turn) || [] },

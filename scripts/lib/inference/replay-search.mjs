@@ -665,7 +665,11 @@ function rejoinPins(prior, current) {
     turns[d.i + shift] = d.mark;
     subs[d.i + shift] = d.value;
   }
-  return { turns, subs, variants: [...current.pins.variants.slice(0, turn), ...prior.pins.variants.slice(turn)] };
+  const from = ({ layouts = {} }, keep) => Object.entries(layouts).filter(([t]) => keep(Number(t)));
+  return {
+    turns, subs, variants: [...current.pins.variants.slice(0, turn), ...prior.pins.variants.slice(turn)],
+    layouts: Object.fromEntries([...from(current.pins, t => t < turn), ...from(prior.pins, t => t >= turn)]),
+  };
 }
 
 // Two actors sometimes take turns in both orders. Try investments for
@@ -1421,10 +1425,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         maxVariants: unshown(base) ? 24 : 4, stopAtMismatch: true, fixedReadings: true,
       }),
       pins: base?.built.pins,
+      // An unseen choice keeps its number only under the layout it was found in.
+      layouts: base?.built.pins?.layouts ?? base?.built.layouts,
       // When one slot changes, the first disagreement often stays on
       // this turn. Save the new team's state there on its way through.
       snapshotHint: base?.built.report.diffs?.[0]?.turn,
     });
+    if (built.pins) built.pins = { ...built.pins, layouts: built.layouts };
     work.rebuilds++;
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     const rank = score(built, channel);
