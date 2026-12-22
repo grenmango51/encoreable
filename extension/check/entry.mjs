@@ -232,7 +232,7 @@ async function branchOrReason(tab, ms) {
     const text = banner ? banner.innerText : '';
     if (b) {
       const room = app.rooms[b.rooms[0]];
-      if (room && room.battle && room.request) return { branch: b, turn: room.battle.turn, banner: text };
+      if (room && room.battle?.atQueueEnd && room.request) return { branch: b, turn: room.battle.turn, banner: text };
     }
     if (banner && banner.dataset.kind === 'error') return { banner: text };
     return null;
