@@ -951,13 +951,15 @@ function missedHit({ built }, diff, turns, slots) {
 
 // The spread nearest this one whose stat, by the simulator's own formula, is
 // so many times what it is.
-function scaledStat(battle, set, stat, times, fixedNature, training) {
+function scaledStat(battle, set, stat, times, fixedNature, training, keepSpeed = false) {
   const { baseStats } = battle.dex.species.get(set.species);
   const value = ({ nature = set.nature, evs = set.evs, iv = set.ivs?.[stat] ?? training.ivCap }) =>
     battle.statModify(baseStats, { ...set, nature, evs, ivs: { [stat]: iv } }, stat);
   const goal = value({}) * times;
   const kinds = ['plus', 'minus'].map(sign => battle.dex.natures.all().find(n => n[sign] === stat)?.name).filter(Boolean);
-  const natures = fixedNature || stat === 'hp' ? [set.nature] : new Set([set.nature, 'Serious', ...kinds]);
+  const paced = name => ['plus', 'minus'].some(sign => battle.dex.natures.get(name)[sign] === 'spe');
+  const natures = fixedNature || stat === 'hp' || keepSpeed && paced(set.nature) ? [set.nature] :
+    [...new Set([set.nature, 'Serious', ...kinds])].filter(name => !keepSpeed || !paced(name));
   let best;
   for (const nature of natures) {
     for (const iv of training.evs ? new Set([set.ivs?.[stat] ?? training.ivCap, training.ivCap, 0]) : [undefined]) {
@@ -968,7 +970,7 @@ function scaledStat(battle, set, stat, times, fixedNature, training) {
       }
     }
   }
-  return { nature: best.nature, evs: invest(set.evs, stat, best.v, training.budget),
+  return { nature: best.nature, evs: invest(set.evs, stat, best.v, training.budget, undefined, keepSpeed ? 'spe' : undefined),
     ...(training.evs && { ivs: { ...set.ivs, [stat]: best.iv } }) };
 }
 
@@ -1985,7 +1987,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
       }
-      const fast = [];
+      const fast = [], earlier = retreats.length;
       for (const [i, slot] of actors.entries()) {
         if (!slot || slot.pinned) continue;
         for (const patch of [...slot.guesses, ...edits[i]]) if (await tryChange(slot, patch, base)) return true;
@@ -2040,6 +2042,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           }
         }
       }
+      // The Speed that puts two actions in order can pay with, or need, stats an
+      // amount before them depends on. Mend that amount and hold the Speed.
+      if (actions && base === best && order === 'repair' && resume && !done()) {
+        const seen = new Map();
+        const from = retreats.slice(earlier).sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1)
+          .filter(({ slot, trial: { score } }) => {
+            const at = [slot.side, slot.i, score[0], score[1]].join();
+            seen.set(at, (seen.get(at) || 0) + 1);
+            return seen.get(at) <= 2;
+          }).slice(0, 8).map(({ slot, trial }) => ({ trial, moved: [`${slot.side}:${slot.i}:spe`] }));
+        if (from.length && await chase(from)) return true;
+      }
       // One actor's item and the other actor's investment can have to
       // change together. Consult the equipment handlers Showdown looked
       // up while reading Speed, including on earlier turns. If the new
@@ -2086,11 +2100,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     // much from an earlier attacker, whose other targets then take too little.
     // Follow each edit to the hit it undoes and mend that one with a stat not
     // moved yet, keeping the teams that get furthest at each step.
-    const chase = async () => {
-      const limit = trials() + 320 * budgetScale;
+    const chase = async (from = [{ trial: best, moved: [] }]) => {
+      const limit = trials() + (from[0].moved.length ? 160 : 320) * budgetScale;
       const model = new Battle({ formatid });
       try {
-        let front = [{ trial: best, moved: [] }];
+        let front = from;
         for (let depth = 0; depth < 6 && front.length; depth++) {
           const made = [];
           for (const { trial, moved } of front) {
@@ -2107,8 +2121,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
               const back = moved.includes(opposite);
               if (moved.includes(key) || back && !hit) continue;
               // An amount no hit dealt follows from the maximum alone.
-              const patches = hit ? hit.steps.map(times => scaledStat(model, set, stat,
-                attack ? times : 1 / times, options.sets[slot.s][slot.i].nature, training))
+              const patches = hit ? hit.steps.map(times => scaledStat(model, set, stat, attack ? times : 1 / times,
+                options.sets[slot.s][slot.i].nature, training, moved.includes(`${slot.side}:${slot.i}:spe`)))
                 : nearbyHp(formatid, set, training).slice(0, 8);
               for (const patch of patches) {
                 if (done() || trials() >= limit) return false;
