@@ -284,7 +284,9 @@ export async function run({ root, dist, headful, screenshotDir }) {
     await click(page, '.enc-team-dialog [data-id="p2:0"]');
     await capture('original');
     const fullSet = await page.evaluate(`(async () => {
-      const m = await encoreable.call('draftModel', 1);
+      const b = await encoreable.call('branch', ${JSON.stringify(rec.inputLog)}, 3);
+      const m = await encoreable.call('draftModel', b.key);
+      await encoreable.call('close', b.key);
       const set = m.teams[1][0];
       set.evs = ${JSON.stringify(pin.evs)};
       return encoreable.call('draftExport', [set]);
