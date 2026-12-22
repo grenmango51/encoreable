@@ -1095,8 +1095,10 @@ function withoutAssumedItems(formatid, teams, slots) {
 }
 
 const TRIALS_PER_TURN = 28, START_LIMIT = 740;
-// What a search that ran out of teams goes again with: limits, dice, and whether from scratch.
-const AGAIN = [{ scale: 4, seed: 0, fresh: false }];
+// A search that runs out of teams goes over the orders again with wider
+// limits, then on from the best it has for as long as that gets a turn further.
+const WIDER = 4, MOST_PASSES = 8;
+const ONWARD = ['guided', 'recover', 'finish', 'linked', 'joint', 'repair', 'fit'];
 const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0, passes: 0, fallback: 0 });
 
 /**
@@ -1120,7 +1122,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const orders = options.maxTrials == null ?
     ['guided', 'recover', 'stats', 'finish', 'linked', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'fit'] : ['usage'];
   let retrace = true;
-  let scale = options.budgetScale ?? 1, seed = options.sampleSeed ?? 1;
+  let scale = options.budgetScale ?? 1;
   const advance = async (orders, openingTrials = 0) => {
     for (const order of orders) {
       if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
@@ -1172,7 +1174,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       // A chance announcement can hide the HP difference that would
       // guide an investment trade. In that case retry from another
       // reproducible seed. Keep misses separate between seed searches.
-      let sampleSeed = seed;
+      let sampleSeed = options.sampleSeed ?? 1;
       if (order === 'trade' && !Number.isFinite(best.resume.score[2])) {
         const diff = best.resume.built.report.diffs[0];
         const want = String(diff.expected).split('|'), got = String(diff.actual).split('|');
@@ -1256,17 +1258,15 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   };
   const whole = async () => {
     await advance(orders);
-    for (const again of AGAIN) {
+    scale *= WIDER;
+    for (let pass = 1, turn = -1; pass < MOST_PASSES; pass++) {
       if (best.built.report.complete || options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity)) break;
-      options.onProgress?.(`Searching again with ${again.scale} times the teams.`);
-      const before = { best, earlyTrial };
-      scale = (options.budgetScale ?? 1) * again.scale;
-      seed = (options.sampleSeed ?? 1) + again.seed;
-      if (again.fresh) best = otherHealth = earlyTrial = undefined;
+      if (earlyTrial && better(earlyTrial.resume.score, best.resume.score)) best = earlyTrial;
+      if (pass > 2 && best.resume.score[0] <= turn) break;
+      turn = best.resume.score[0];
+      options.onProgress?.(`Searching on from turn ${turn} with ${WIDER} times the teams.`);
       retrace = true;
-      await advance(orders);
-      if (!best.built.report.complete && better(before.best.resume.score, best.resume.score)) best = before.best;
-      if (!earlyTrial || before.earlyTrial && better(before.earlyTrial.resume.score, earlyTrial.resume.score)) earlyTrial = before.earlyTrial;
+      await advance(pass === 1 ? orders : ONWARD);
     }
     return outcome();
   };
@@ -2451,7 +2451,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       // Changing the item on a slot whose choice Showdown refused can
       // disturb a previous turn. Repair that earlier order or hit while
       // the new item is still in place. None of this is an exclusion.
-      for (const id of diff.refused || []) {
+      // A Pokemon left with nothing but Struggle was refused the move it showed.
+      const struggled = got[1] === '-activate' && got[3] === 'move: Struggle' &&
+        slots.find(slot => slot.side === identSide(got[2]) && slot.name === identName(got[2]));
+      for (const id of struggled ? [`${struggled.side}:${struggled.i}`] : diff.refused || []) {
         const refused = relevant.find(slot => `${slot.side}:${slot.i}` === id);
         if (!refused) continue;
         const current = best.sets[refused.s][refused.i];
