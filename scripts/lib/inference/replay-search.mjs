@@ -194,7 +194,7 @@ function invest(evs, stat, value, budget, first, preserve) {
 // single point on the next heal. Try distinct nearby maxima, even when
 // the spread already has zero HP investment. The ordinary validator and
 // replay still decide whether the entire change works.
-function nearbyHp(formatid, set, training) {
+function nearbyHp(formatid, set, training, most = 16) {
   const model = new Battle({ formatid });
   try {
     const species = model.dex.species.get(set.species);
@@ -217,7 +217,7 @@ function nearbyHp(formatid, set, training) {
       }
     }
     return [...candidates.values()].sort((a, b) => a.distance - b.distance || a.cost - b.cost)
-      .slice(0, 16).map(entry => entry.patch);
+      .slice(0, most).map(entry => entry.patch);
   } finally { model.destroy(); }
 }
 
@@ -2178,10 +2178,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
                 .map(sign => `${slot.side}:${slot.i}:${stat}${sign}`);
               const back = moved.includes(opposite);
               if (moved.includes(key) || back && !hit) continue;
-              // An amount no hit dealt follows from the maximum alone.
+              // An amount no hit dealt follows from the maximum alone. A heal can
+              // need one far off: the nearest eight, then eight over the rest.
               const patches = hit && !(hit.diff && stat === 'hp') ? hit.steps.map(times => scaledStat(model, set, stat, attack ? times : 1 / times,
                 options.sets[slot.s][slot.i].nature, training, moved.includes(`${slot.side}:${slot.i}:spe`)))
-                : nearbyHp(formatid, set, training).slice(0, 8);
+                : nearbyHp(formatid, set, training, Infinity).filter((_, i, all) => i < 8 ||
+                  (i - 7) % Math.max(1, Math.ceil((all.length - 8) / 8)) === 0);
               for (const patch of patches) {
                 if (done() || trials() >= limit) return false;
                 const edited = await test(replace(trial.sets, slot, patch), trial);
