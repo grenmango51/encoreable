@@ -54,6 +54,7 @@ export function benchmarkCases({ tier, only, views, tests = Object.keys(TESTS) }
     if (tier === 'quick' && !only) return VIEWS[view].closed ? b.closedQuick.includes(view) : b.quick;
     if (sheetless(b)) return VIEWS[view].closed && (tier === 'full' || !!only);
     if (VIEWS[view].closed && !b.closed) return false;
+    if (view === 'both@spectator/closed' && b.endless) return false;
     return tier !== 'fast' || !!only || VIEWS[view].infer.length === 1;
   };
   return battles.flatMap(b => views.filter(view => shown(b, view)).map(view => ({ id: b.id, view })))
