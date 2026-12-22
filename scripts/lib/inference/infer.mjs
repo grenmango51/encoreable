@@ -2545,7 +2545,7 @@ function groupedItems(dex, items, separate) {
 // How many whole teams a one-sided game's opening tries, and the events the
 // equipment climb may then take before the rest of that search.
 const OPENING_TRIALS = 96;
-const FIRST_GUESS_EVENTS = 0;
+const FIRST_GUESS_EVENTS = 3_000_000;
 const CLIMB_EVENTS = 8_000_000;
 // Without either team to go by the climb is the last resort, and would not end.
 const SPECTATOR_CLIMB_EVENTS = 40_000_000;

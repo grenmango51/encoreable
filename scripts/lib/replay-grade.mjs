@@ -448,7 +448,8 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
     if (played) Object.assign(row, { ended, cap, followed, slots });
     const tail = [];
     const inf = await inferSpreads({ ...inputs, budgetScale, onProgress(message) {
-      if (trace) console.error(message);
+      // A worker's console waits for an event loop the search seldom reaches.
+      if (trace) fs.writeSync(2, `${message}\n`);
       tail.push(String(message).slice(0, 260));
       if (tail.length > 4) tail.shift();
     } });

@@ -890,6 +890,20 @@ function extremes(slot, set, stat, dex, fixedNature, training) {
   });
 }
 
+// A hit undone by another change can need any amount of one stat: steps over
+// its whole range, under the current nature first, then a neutral one, one
+// that raises it and one that lowers it.
+function levels(set, stat, dex, fixedNature, training) {
+  const { cap, budget, ivCap } = training;
+  const steps = [0, 1, 2, 3, 4].map(n => Math.round(cap * n / 4));
+  const kinds = [n => !n.plus || n.plus === n.minus, n => n.plus === stat, n => n.minus === stat];
+  const natures = fixedNature || stat === 'hp' ? [set.nature] : [...new Set([set.nature,
+    ...kinds.map(kind => dex.natures.all().find(kind)?.name).filter(Boolean)])];
+  return natures.flatMap(nature => steps.map(v => ({
+    nature, evs: invest(set.evs, stat, v, budget), ...(training.evs && { ivs: { ...set.ivs, [stat]: ivCap } }),
+  })));
+}
+
 // If one replay shows a knockout, try both participants at the edges
 // of their investments. Keep earlier HP displays intact where possible.
 function pairedEdges(hints, trial, given, dex, training) {
@@ -1664,6 +1678,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       best = next;
       break search;
     }
+    // A change can explain this line and undo an earlier one, on this turn or
+    // before. Mend that from the changed team: an order by its actors' Speeds,
+    // an amount by the stats the simulator read for it.
+    const behind = trial => trial.score[0] < best.score[0] ||
+      trial.score[0] === best.score[0] && trial.score[1] < best.score[1];
+    const mendHit = async (trial, hints) => {
+      for (const { slot, stat } of hints) {
+        if (slot.pinned) continue;
+        const fixed = options.sets[slot.s][slot.i].nature;
+        for (const patch of levels(trial.sets[slot.s][slot.i], stat, validator.dex, fixed, training)) {
+          if (await tryChange(slot, patch, trial)) return true;
+        }
+      }
+      return false;
+    };
+    const mend = async (trial) => {
+      if (!behind(trial)) return false;
+      if (await tryOrder(trial)) return true;
+      return Number.isFinite(trial.score[2]) && mendHit(trial, (await inspectStats(trial)).hints);
+    };
     // Two actors printed the same kind of line in the opposite order.
     // Ask about their common spreads and both extremes together before
     // trying equipment that could also disturb the following request.
@@ -1796,7 +1830,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
             const changed = await test(replace(base.sets, slot, { evs }), base);
             if (!changed) continue;
             if (better(changed.score, next.score)) { next = changed; return true; }
-            if (changed.score[0] < best.score[0] && await tryOrder(changed)) return true;
+            if (behind(changed) && await tryOrder(changed)) return true;
           }
         }
       }
@@ -1885,7 +1919,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
             const changed = await test(replace(base.sets, slot, { item }), base);
             if (changed) {
               if (better(changed.score, next.score)) { next = changed; return true; }
-              if (changed.score[0] < best.score[0] && await tryOrder(changed)) return true;
+              if (await mend(changed)) return true;
             }
             for (const patch of edits[1 - i]) {
               if (await tryChange(slot, { item }, base, { slot: actors[1 - i], patch })) return true;
@@ -2503,6 +2537,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
             }
           }
         }
+        if (await mendHit(free, hints)) break experiments;
         const first = trials();
         for (const { slot, stat } of hints.sort((a, b) => Number(a.stat === 'hp') - Number(b.stat === 'hp'))) {
           const set = free.sets[slot.s][slot.i];

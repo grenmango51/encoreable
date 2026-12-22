@@ -373,7 +373,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       formatid, sets, known, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel,
       sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel, battleDate, usageFormat,
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
-      ...(trace ? { onProgress: m => process.stderr.write(`[${id} ${view}] ${m}\n`) } : {}),
+      ...(trace ? { onProgress: m => fs.writeSync(2, `[${id} ${view}] ${m}\n`) } : {}),
     });
     base.inferenceMs = Math.round(performance.now() - inferenceStart);
     // A cause with this battle's names taken out, so that cases with one cause
