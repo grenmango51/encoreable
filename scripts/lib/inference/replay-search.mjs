@@ -1311,6 +1311,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     }
     return valid.get(key);
   };
+  // A Pokemon that could not move never shows what it chose, and when it would
+  // have moved can depend on that: walk every choice of such a turn.
+  const unshown = base => turns[base?.built.report.diffs?.[0]?.turn]?.some(l => l.startsWith('|cant|'));
   const test = async (sets, base, retry) => {
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
@@ -1340,7 +1343,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         maxVariants: 8, stopAtMismatch: true, fixedReadings: true,
       } : {
         maxProbes: Math.min(32, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
-        maxVariants: 4, stopAtMismatch: true, fixedReadings: true,
+        maxVariants: unshown(base) ? 24 : 4, stopAtMismatch: true, fixedReadings: true,
       }),
       pins: base?.built.pins,
       // When one slot changes, the first disagreement often stays on
