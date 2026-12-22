@@ -42,7 +42,7 @@ import {
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
-import { NATURE_ITSELF, NATURE_STATS, SURVIVAL, evidencePass as readEvidence, reusedRowEvents } from './evidence.mjs';
+import { NATURE_ITSELF, NATURE_STATS, SURVIVAL, creditReused, evidencePass as readEvidence, reusedRowEvents } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
@@ -2412,15 +2412,18 @@ function natureReader(dex, id) {
     const from = done.find(d => alike(d.nature, nature, d.pass.natureRead) && sameNatureKnowledge(d.sub, sub));
     if (from && !verify) {
       count('nature passes shared by natures that read alike');
+      creditReused(from.events);
       return { pass: from.pass, shared: true };
     }
     // The caller narrows its knowledge in place once the pass is read.
     const before = cloneKnowledge(new Map([[id, sub]])).get(id);
+    const start = eventsNow() + reusedRowEvents;
     const read = await pass();
+    const events = eventsNow() + reusedRowEvents - start;
     if (from && said(from.pass) !== said(read)) {
       throw new Error(`VERIFY_NATURES: ${id} reads otherwise as ${nature} than as ${from.nature} (read ${from.pass.natureRead})`);
     }
-    if (!from && read.natureRead !== undefined && !read.hiddenTaint) done.push({ nature, sub: before, pass: read });
+    if (!from && read.natureRead !== undefined && !read.hiddenTaint) done.push({ nature, sub: before, pass: read, events });
     return { pass: read, shared: false };
   };
 }

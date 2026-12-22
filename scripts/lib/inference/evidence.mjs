@@ -86,6 +86,7 @@ const alternativeCaches = new WeakMap();
 // original query. Only for sizing subsequent closed-sheet searches.
 // The event meter and grade still count actual dispatches only.
 export let reusedRowEvents = 0;
+export const creditReused = (events) => { reusedRowEvents += events; };
 function alternativeRows(cache, signature) {
   let state = alternativeCaches.get(cache);
   if (!state) {
