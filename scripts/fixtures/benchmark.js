@@ -77,11 +77,12 @@ const RECORDINGS = [
 const generated = (kind, format, count) => Array.from({ length: count }, (_, k) => `${kind}:${format}:dev:${k + 1}`);
 const FUZZ = generated('fuzz', 'gen9championsvgc2026regmd', 200);
 
-// The formats outside VGC, both sides hidden, in the full tier only.
+// The formats outside VGC, whose replays never show a team sheet.
 const FORMATS = [
   'gen9championsbssregmd', 'gen9championsou', 'gen9championsdoublesou', 'gen9championsnationaldex',
   'gen9ou', 'gen9nationaldex', 'gen9doublesou', 'gen3ou',
 ].flatMap(format => [...generated('planted', format, 5), ...generated('fuzz', format, 5)]);
+FORMATS.push('planted:gen9ou:dev:1875'); // a Future Sight whose user has left: a trial's Special Attack stayed on it
 
 // Mimic battles: 100 game-1s of Reg M-C Bo3 sets uploaded on 2026-10-30
 // (`npm run crawl -- --pick 100 --day 2026-10-30`), each in
