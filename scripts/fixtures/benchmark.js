@@ -16,7 +16,8 @@ const QUICK = new Set([
   'recordings/local/probes/gen9championsvgc2026regmc-23.log.json',
   'recordings/local/probes/gen9championsvgc2026regmc-302.log.json',
   ...Array.from({ length: 10 }, (_, k) => `fuzz:gen9championsvgc2026regmd:dev:${k + 1}`),
-  'fuzz:1005', 'fuzz:1009', 'fuzz:1016',
+  'fuzz:104', 'fuzz:1005', 'fuzz:1009', 'fuzz:1016',
+  'recordings/local/branched/gen9championsvgc2026regmb-199.log.json',
   'mimic:gen9championsvgc2026regmcbo3-2697435503',
   'mimic:gen9championsvgc2026regmcbo3-2710985957',
   'mimic:gen9championsvgc2026regmcbo3-2721660489',
@@ -370,6 +371,9 @@ QUICK.add(DECEMBER[10]);
 // sample 270 of seed 1 at 7f44a5f, hunted on fuzz 1001-1030): each named
 // with the mutants it catches and how.
 const PLANTED = [
+  // Sample 270 of seed 4 at 3628fa4: caught only by these two of the old quick slice.
+  'recordings/local/branched/gen9championsvgc2026regmb-199.log.json', // evidence.mjs:2033 deleted removes a real spread
+  'fuzz:104', // speed.mjs:107 ===→!==: gives up
   'fuzz:1002', // speed.mjs:387 ===→!==, speed.mjs:159 and 163 deleted, speed.mjs:417 ===→!==: keeps more spreads
   'fuzz:1005', // evidence.mjs:1006 ===→!== removes a real spread
   'fuzz:1008', // knowledge.mjs:759 <→<= keeps more spreads; infer.mjs:326 ===→!==, knowledge.mjs:433 + 1→+ 0: keeps more

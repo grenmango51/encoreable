@@ -743,7 +743,7 @@ module.exports.audit = [
     turns: [
       ['move 1 2, move 1 2', 'move 1, move 1'],
       ['move 2 2, move 2', 'move 1, move 1'],
-      ['switch 3', null],
+      ['pass, switch 3', null],
     ],
     auditSlice: { 'p2:0': { def: [0, 8, 16, 24, 32], spd: [0, 8, 16, 24, 32] } },
     excludedSpreads: [{ 'p2:0': { def: 0, spd: 32 } }],
