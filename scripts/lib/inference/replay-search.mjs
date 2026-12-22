@@ -30,6 +30,10 @@ const better = (x, y) => {
   return false;
 };
 
+// A Pokemon's turn to act opens with its move, with what kept it from moving,
+// or with its confusion.
+const opensAct = line => /^\|(?:move|cant)\||^\|-activate\|[^|]+\|confusion$/.test(line);
+
 function score(built, channel) {
   if (built.report.complete) return [Infinity, Infinity, 0];
   const d = built.report.diffs[0];
@@ -1245,7 +1249,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       const teams = order === 'empty' ? withoutAssumedItems(options.formatid, start.teams, start.slots) : start.teams;
       if (!teams) continue;
       if (best) {
-        const starts = { usage: 'common sets', stats: 'stat changes', trade: 'different investment trades',
+        const starts = { guided: 'the sets it stopped at', usage: 'common sets', stats: 'stat changes', trade: 'different investment trades',
           recover: 'abilities that change an earlier hit', linked: 'a joint fit to linked HP changes',
           finish: 'a repair of the matching prefix', joint: 'a joint fit to the earlier hits',
           local: 'smaller edits', empty: 'empty hidden item slots',
@@ -1372,13 +1376,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     }
     return valid.get(key);
   };
-  // A Pokemon that could not move never shows what it chose, and when it would
-  // have moved can depend on that: walk every choice of such a turn where the
-  // order is wrong, or was right only under another choice than the first.
+  // A Pokemon that could not move, or hit itself, never shows what it chose,
+  // and when it would have moved can depend on that: walk every choice of such
+  // a turn where its place in the order is wrong, or was right only under
+  // another choice than the first.
   const unshown = (base) => {
     const d = base?.built.report.diffs?.[0];
-    return d && turns[d.turn]?.some(l => l.startsWith('|cant|')) &&
-      (base.built.pins?.variants?.[d.turn] || [d.expected, d.actual].every(l => /^\|(?:move|cant)\|/.test(l)));
+    const still = d && turns[d.turn]?.filter(l => l.startsWith('|cant|') || l.startsWith('|-damage|') &&
+      tagsOf(l).from === 'confusion').map(l => l.split('|')[2]);
+    if (!still?.length) return false;
+    const lines = [d.expected, d.actual].map(String);
+    return base.built.pins?.variants?.[d.turn] ||
+      lines.every(opensAct) && lines.some(l => still.includes(l.split('|')[2]));
   };
   const test = async (sets, base, retry) => {
     const packedTeams = sets.map(pack);
@@ -1774,8 +1783,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     const betweenSpeeds = async (base, slot) => {
       const set = base.sets[slot.s][slot.i], { dex } = validator;
       const acts = line => {
-        const [, kind, who] = String(line).split('|');
-        return ['move', 'cant'].includes(kind) && identSide(who) === slot.side && identName(who) === slot.name;
+        const who = opensAct(line) && line.split('|')[2];
+        return who && identSide(who) === slot.side && identName(who) === slot.name;
       };
       const at = async (nature, v) => {
         const edited = await test(replace(base.sets, slot, {
@@ -1815,7 +1824,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         if (!/^p[12][a-d]: /.test(parts[2])) parts[2] = tagsOf(String(line)).of;
         return parts;
       });
-      const actions = lines.every(p => p[1] === 'move' || p[1] === 'cant');
+      const actions = [d.expected, d.actual].every(opensAct);
       const switching = lines.every(p => p[1] === 'switch');
       // Different effects can announce the two leads. Treat their
       // public subjects as order hints, whatever each line calls them.
@@ -1903,8 +1912,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         // on the same line. Try moving that actor without undoing
         // the first change or disturbing other investments.
         for (const trial of tiedOrders) {
-          const p = String(difference(trial).actual).split('|');
-          if (!['move', 'cant'].includes(p[1]) || !p[2] || lines.some(l => l[2] === p[2])) continue;
+          const { actual } = difference(trial), p = String(actual).split('|');
+          if (!opensAct(actual) || lines.some(l => l[2] === p[2])) continue;
           const slot = slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5));
           if (!slot || slot.pinned) continue;
           const set = trial.sets[slot.s][slot.i];
