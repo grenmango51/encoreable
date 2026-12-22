@@ -319,15 +319,18 @@ first order it follows such edits in a chain. A missed hit, drain or recoil
 shows by how much one stat of the attacker or the target is off, by the
 simulator's own stat formula. The chain moves that stat within the range the
 sixteen rolls allow, goes to the hit the edit undoes, and mends that one with a
-stat it has not moved that way yet. A Speed that puts two actions in order can
-undo an amount before them: the same chain mends that amount and holds the
-Speed. Where one Speed acts too early and another too late, under the item held
-or one Showdown consulted for Speed, it halves the gap. When a Pokémon could not
-move or hit itself, its choice was never shown, so where its place in the order
-is wrong a trial walks every choice of that turn. A knockout does not show how
-far off a hit was, so a second team that ends on the same one gets its own
-repair. After every order of the search has run once, it goes on from the best
-team with wider limits for as long as that reaches later turns.
+stat it has not moved that way yet. Each step holds every other stat a move uses
+at its value, under another nature if the budget needs it. A heal a point off in
+a percentage can also come from the hit before it. A Speed that puts two actions
+in order can undo an amount before them: the same chain mends that amount and
+holds the Speed. Where one Speed acts too early and another too late, under the
+item held or one Showdown consulted for Speed, it halves the gap. When a Pokémon
+could not move, hit itself or fainted before it acted, its choice was never
+shown, so where its place in the order is wrong a trial walks every choice of
+that turn; so it does for a move printed without its target. A knockout does not
+show how far off a hit was, so a second team that ends on the same one gets its
+own repair. After every order of the search has run once, it goes on from the
+best team with wider limits for as long as that reaches later turns.
 
 `npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
 eight ladders and Reg M-D including Bo3, each to an empty public search page.
