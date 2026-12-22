@@ -5133,7 +5133,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       });
     }
     const restore = () => { for (let i = undo.length - 1; i >= 0; i--) undo[i](); };
-    if (series) series.undoStats = restore;
+    // A row that patched nothing has nothing to hand back for the next one, and
+    // the snapshot does not cover a Pokemon off the field (Future Sight's user).
+    if (series && patches.length) series.undoStats = restore;
     return restore;
   }
 
