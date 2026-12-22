@@ -30,7 +30,7 @@ npm run extension
 Then open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick
 `extension/dist`. Node is needed only to build; the built folder runs on Chrome 111 or newer.
 
-Or skip the build: every passing push to `main` publishes it as
+Or skip the build: every push to `main` publishes it as
 [encoreable-extension.zip](https://github.com/grenmango51/encoreable/releases/download/extension-latest/encoreable-extension.zip).
 Unzip it and load the `encoreable-extension` folder the same way. To update, unzip the new one
 over it and press reload on the extension's card.

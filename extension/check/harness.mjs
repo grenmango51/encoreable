@@ -57,8 +57,13 @@ function pipeClient(proc) {
  * unpacked extension folder to install; `args` are extra command-line switches.
  */
 export async function launchChrome({ headful = false, args = [], extension = null } = {}) {
-  const browser = process.env.ENCOREABLE_CHROME ? { path: process.env.ENCOREABLE_CHROME } : findBrowser();
-  if (!browser || browser.type === 'firefox') throw new Error('extension checks need Chrome or Edge');
+  let browser = process.env.ENCOREABLE_CHROME ? { path: process.env.ENCOREABLE_CHROME } : findBrowser();
+  if (!browser || browser.type === 'firefox') {
+    // A server without a desktop browser can still hold Playwright's Chromium.
+    const [found] = fs.globSync(path.join(os.homedir(), '.cache/ms-playwright/chromium-*/chrome-linux*/chrome')).sort().reverse();
+    browser = found && { path: found };
+  }
+  if (!browser) throw new Error('extension checks need Chrome or Edge');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-check-'));
   const proc = spawn(browser.path, [
     '--remote-debugging-port=0',
