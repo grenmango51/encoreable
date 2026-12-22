@@ -1433,7 +1433,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         maxProbes: Math.min(96, maxProbes), maxBacktracks: 3, maxDieBacktracks: 1,
         maxVariants: 8, stopAtMismatch: true, fixedReadings: true,
       } : {
-        maxProbes: Math.min(32, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
+        maxProbes: Math.min(96, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
         maxVariants: unshown(base) ? 24 : 4, stopAtMismatch: true, fixedReadings: true,
       }),
       pins: base?.built.pins,
