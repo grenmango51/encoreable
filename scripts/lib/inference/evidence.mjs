@@ -5233,6 +5233,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       try { return fn.apply(this, args); } finally { dispatching--; }
     };
     battle.findPokemonEventHandlers = dispatch(battle.findPokemonEventHandlers);
+    battle.findEventHandlers = dispatch(battle.findEventHandlers);
     const rawGetCallback = battle.getCallback;
     resolveCallback = (p, effect, name) => rawGetCallback.call(battle, p, effect, name);
     const getCallback = dispatch(rawGetCallback);

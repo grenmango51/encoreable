@@ -41,7 +41,7 @@ import { shownAbilities } from './inference/usage.mjs';
 import { hpAt, trainingFor } from './replay-teams.mjs';
 
 const require = createRequire(import.meta.url);
-const { Battle, BattleStream, Dex, Pokemon, Teams, toID } = require('pokemon-showdown');
+const { Battle, BattleStream, Dex, Pokemon, Side, Teams, toID } = require('pokemon-showdown');
 // Not re-exported by `sim/index.ts`. This is the sim's
 // own resolver for the secret/public split, so no percentage arithmetic of ours
 // exists anywhere in this project.
@@ -1451,54 +1451,80 @@ export function override(obj, name, fn) {
 // state, a holder, ordering information and a callback into that battle.
 // Battle.findPokemonEventHandlers looks at these effect identities only,
 // in every mod that keeps the method, except on duration queries. Look them
-// up afresh even within a single event: calling a handler can change any
-// of them.
+// up afresh for every event: calling a handler can change any of them.
 const missesByDex = new WeakMap();
 function sameEffects(entry, p, slots) {
   if (entry.species !== p.baseSpecies || entry.status !== p.status ||
       entry.ability !== p.ability || entry.item !== p.item) return false;
+  return sameIds(entry.volatiles, p.volatiles) && sameIds(entry.slots, slots);
+}
+function sameIds(ids, held) {
   let i = 0;
-  for (const id in p.volatiles) if (entry.volatiles[i++] !== id) return false;
-  if (i !== entry.volatiles.length) return false;
-  i = 0;
-  for (const id in slots) if (entry.slots[i++] !== id) return false;
-  return i === entry.slots.length;
+  for (const id in held) if (ids[i++] !== id) return false;
+  return i === ids.length;
 }
 
+// The names an event is asked under, spelt once: a name put together for
+// every look-up is a new string to be hashed each time.
+const eventNames = new Map();
+const UNPREFIXED = ['BeforeTurn', 'Update', 'Weather', 'WeatherChange', 'TerrainChange'];
+function namesOf(event) {
+  let names = eventNames.get(event);
+  if (!names) {
+    const [on, ally, any, foe, source] = Object.keys(Object.fromEntries(
+      ['', 'Ally', 'Any', 'Foe', 'Source'].map(who => [`on${who}${event}`, 0])));
+    eventNames.set(event, names = { on, ally, any, foe, source, prefixed: !UNPREFIXED.includes(event) });
+  }
+  return names;
+}
+
+const watches = new WeakMap();
+
 /**
- * Returns a watch: a hook that records what the simulator asks of each
- * Pokemon's effects (`getCallback`) sets its `asked(pokemon, name)`, which a
- * remembered miss calls in place of the look-ups it saves.
+ * Returns a watch. A hook that records what the simulator asks of each
+ * Pokemon's effects (`getCallback`) sets its `asked(pokemon, name)`, and one
+ * that records the look-ups themselves (`findPokemonEventHandlers`) its
+ * `skipped(pokemon, name)`: a remembered miss calls them in place of what it
+ * saves.
  */
 export function rememberEmptyHandlers(battle, verify) {
+  if (watches.has(battle)) return watches.get(battle);
   const find = battle.findPokemonEventHandlers;
   const dex = battle.dex;
-  const watch = { asked: null };
+  const watch = { asked: null, skipped: null };
   if (find !== Battle.prototype.findPokemonEventHandlers ||
       battle.getCallback !== Battle.prototype.getCallback) return watch;
-  let bySpecies = missesByDex.get(dex);
-  if (!bySpecies) missesByDex.set(dex, bySpecies = new WeakMap());
+  watches.set(battle, watch);
+  let memory = missesByDex.get(dex);
+  if (!memory) missesByDex.set(dex, memory = { species: new WeakMap(), side: [], field: [] });
   const last = new WeakMap();
-  const lookup = function (p, name, key) {
-    if (key || name === 'onSwitchIn' || this !== battle || p.battle !== battle ||
+  const remember = (states, entry, most) => {
+    if (states.length >= most) states.shift();
+    states.push(entry);
+    return entry;
+  };
+  // What is known of the effects a Pokemon holds now, or null if something
+  // other than the simulator answers for them.
+  const entryOf = p => {
+    if (p.battle !== battle ||
         p.getStatus !== Pokemon.prototype.getStatus || p.getItem !== Pokemon.prototype.getItem ||
-        p.getAbility !== Pokemon.prototype.getAbility) return find.call(this, p, name, key);
+        p.getAbility !== Pokemon.prototype.getAbility) return null;
     const slots = p.side.slotConditions[p.position];
     let entry = last.get(p);
     if (!entry || !sameEffects(entry, p, slots)) {
-      let states = bySpecies.get(p.baseSpecies);
-      if (!states) bySpecies.set(p.baseSpecies, states = []);
-      entry = states.find(e => sameEffects(e, p, slots));
-      if (!entry) {
-        entry = {
-          species: p.baseSpecies, status: p.status, ability: p.ability, item: p.item,
-          volatiles: Object.keys(p.volatiles), slots: slots ? Object.keys(slots) : [], empty: new Set(),
-        };
-        if (states.length >= 16) states.shift();
-        states.push(entry);
-      }
+      let states = memory.species.get(p.baseSpecies);
+      if (!states) memory.species.set(p.baseSpecies, states = []);
+      entry = states.find(e => sameEffects(e, p, slots)) || remember(states, {
+        species: p.baseSpecies, status: p.status, ability: p.ability, item: p.item,
+        volatiles: Object.keys(p.volatiles), slots: slots ? Object.keys(slots) : [], empty: new Set(),
+      }, 16);
       last.set(p, entry);
     }
+    return entry;
+  };
+  const lookup = function (p, name, key) {
+    const entry = key || name === 'onSwitchIn' || this !== battle ? null : entryOf(p);
+    if (!entry) return find.call(this, p, name, key);
     if (entry.empty.has(name)) {
       if (verify && find.call(this, p, name, key).length) {
         throw new Error(`Simulator found a handler for a cached miss on ${p.fullname} ${name}`);
@@ -1511,8 +1537,98 @@ export function rememberEmptyHandlers(battle, verify) {
     if (!handlers.length) entry.empty.add(name);
     return handlers;
   };
-  // Keep the hook out of snapshots and state signatures.
-  Object.defineProperty(battle, 'findPokemonEventHandlers', { value: lookup, configurable: true, writable: true });
+  // Keep the hooks out of snapshots and state signatures.
+  const install = (name, value) =>
+    Object.defineProperty(battle, name, { value, configurable: true, writable: true });
+  install('findPokemonEventHandlers', lookup);
+
+  // An event asks every active Pokemon under two or three names, then the
+  // sides, the field and the format, and most often nothing listens. Ask the
+  // same in the same order as Battle.findEventHandlers, reading what each
+  // holds once. A battle of more than two sides, or with listeners of its
+  // own, is the simulator's to go through.
+  const findAll = battle.findEventHandlers;
+  const own = Battle.prototype;
+  if (findAll !== own.findEventHandlers || battle.findSideEventHandlers !== own.findSideEventHandlers ||
+      battle.findFieldEventHandlers !== own.findFieldEventHandlers ||
+      battle.findBattleEventHandlers !== own.findBattleEventHandlers) return watch;
+  const ask = (handlers, p, entry, name) => {
+    if (entry?.empty.has(name)) {
+      watch.asked?.(p, name);
+      watch.skipped?.(p, name);
+    } else {
+      for (const handler of battle.findPokemonEventHandlers(p, name)) handlers.push(handler);
+    }
+  };
+  const held = new WeakMap();
+  const conditionsOf = (holder, states, conditions, weather, terrain) => {
+    const same = e => e.weather === weather && e.terrain === terrain && sameIds(e.ids, conditions);
+    let entry = held.get(holder);
+    if (!entry || !same(entry)) {
+      entry = states.find(same) ||
+        remember(states, { weather, terrain, ids: Object.keys(conditions), empty: new Set() }, 32);
+      held.set(holder, entry);
+    }
+    return entry;
+  };
+  const askHolder = (handlers, method, holder, entry, name) => {
+    if (entry.empty.has(name)) return;
+    const found = battle[method](holder, name);
+    if (!found.length) entry.empty.add(name);
+    for (const handler of found) handlers.push(handler);
+  };
+  const events = function (target, event, source) {
+    if (this !== battle || battle.sides.length > 2 || battle.events ||
+        Array.isArray(target) || target instanceof Side) return findAll.call(this, target, event, source);
+    const { on, ally, any, foe, source: bySource, prefixed } = namesOf(event);
+    const handlers = [];
+    let side = null;
+    if (target instanceof Pokemon && (target.isActive || source?.isActive)) {
+      side = target.side;
+      const entry = entryOf(target);
+      ask(handlers, target, entry, on);
+      if (prefixed) {
+        // Through the simulator's own methods: an evidence pass tells their
+        // question, who is left standing, from a reading of HP.
+        for (const p of target.alliesAndSelf()) {
+          const its = p === target ? entry : entryOf(p);
+          ask(handlers, p, its, ally);
+          ask(handlers, p, its, any);
+        }
+        for (const p of target.foes()) {
+          const its = entryOf(p);
+          ask(handlers, p, its, foe);
+          ask(handlers, p, its, any);
+        }
+      }
+    }
+    if (source && prefixed) ask(handlers, source, entryOf(source), bySource);
+    if (side) {
+      for (const each of battle.sides) {
+        const entry = conditionsOf(each, memory.side, each.sideConditions, '', '');
+        if (!entry.ids.length) continue;
+        if (each === side) askHolder(handlers, 'findSideEventHandlers', each, entry, on);
+        else if (prefixed) askHolder(handlers, 'findSideEventHandlers', each, entry, foe);
+        if (prefixed) askHolder(handlers, 'findSideEventHandlers', each, entry, any);
+      }
+    }
+    const { field } = battle;
+    askHolder(handlers, 'findFieldEventHandlers', field,
+      conditionsOf(field, memory.field, field.pseudoWeather, field.weather, field.terrain), on);
+    if (battle.format[on] !== undefined) {
+      for (const handler of battle.findBattleEventHandlers(on)) handlers.push(handler);
+    }
+    if (verify) {
+      const real = findAll.call(this, target, event, source);
+      if (real.length !== handlers.length || real.some((h, i) => h.effect !== handlers[i].effect ||
+          h.effectHolder !== handlers[i].effectHolder || h.state !== handlers[i].state ||
+          typeof h.callback !== typeof handlers[i].callback)) {
+        throw new Error(`Simulator found other handlers for ${event} on ${target}`);
+      }
+    }
+    return handlers;
+  };
+  install('findEventHandlers', events);
   return watch;
 }
 
