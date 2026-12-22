@@ -422,7 +422,7 @@ module.exports.audit = [
         slowbro, teams[1][2], teams[1][4],
       ],
     ],
-    turns: [turn(idle), turn(idle, idle, 'move 2'), [null, 'switch 3'], turn(idle, idle, hit1)],
+    turns: [turn(idle), turn(idle, idle, 'move 2'), [null, 'switch 3, pass'], turn(idle, idle, hit1)],
     auditSlice: { 'p2:2': { atk: [0, 16, 32], def: null } },
     excludedSpreads: [{ 'p2:2': {} }],
     shows: [/^\|-start\|p2a: Medicham\|Power Trick$/, /^\|switch\|p2a: Torkoal\|/, /^\|move\|p2a: Torkoal\|Facade\|p1a:/],
