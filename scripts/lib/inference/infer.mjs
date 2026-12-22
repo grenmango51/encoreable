@@ -2511,7 +2511,8 @@ const STAGE2_SCALE = 1;
 // so sharing the work across natures does not starve the later proofs.
 const STAGE2_QUESTION = 2;
 // A quick rebuild from a VGC player's view still leaves a few classes worth
-// reading to the end. A spectator's are too many for a floor to finish.
+// reading to the end. A spectator's are too many for a floor to finish, and in
+// the other formats it narrowed nothing.
 const STAGE2_LEAST = 10_000_000;
 const rowSavings = new WeakMap();
 const stage2Question = (best, least = 1) => {
@@ -2555,6 +2556,7 @@ const SPECTATOR_CLIMB_EVENTS = 40_000_000;
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
   const player = expandedFormat(formatid) || closedPlayerView(formatid, channel);
+  const stage2Least = !expandedFormat(formatid) && player ? STAGE2_LEAST : 1;
   const usage = player ? closedUsageFor(formatid, options.battleDate, options.usageFormat) : null;
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
@@ -3190,7 +3192,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // the proof reads no line past them. Spreads stay as they are.
     const partial = !exhausted && !best.complete && best.built?.inputLog && player && !disguises.length;
     if (partial && Date.now() < deadline) {
-      const priorEvents = stage2Question(best, closedPlayerView(formatid, channel) ? STAGE2_LEAST : 1);
+      const priorEvents = stage2Question(best, stage2Least);
       const survivingItems = new Map();
       const survivingAbilities = new Map();
       for (const [s, team] of bestSets.entries()) {
@@ -3221,7 +3223,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   } else {
     // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
     const stageStartEvents = eventsNow();
-    const priorEvents = stage2Question(best, closedPlayerView(formatid, channel) ? STAGE2_LEAST : 1);
+    const priorEvents = stage2Question(best, stage2Least);
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts where Stage 2A's work ends: a refutation that
