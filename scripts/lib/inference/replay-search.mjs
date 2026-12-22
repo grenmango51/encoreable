@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { expandedFormat } from '../formats.mjs';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
-import { HP_FIELD, ROLLS, hpRank, identName, identSide, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
+import { HP_FIELD, ROLLS, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { checkedTeam, guessTeam, hpAt, hpGuess, legalSet, replayMovePool, trainingFor } from '../replay-teams.mjs';
@@ -29,10 +29,6 @@ const better = (x, y) => {
   for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] > y[i];
   return false;
 };
-
-// A Pokemon's turn to act opens with its move, with what kept it from moving,
-// or with its confusion.
-const opensAct = line => /^\|(?:move|cant)\||^\|-activate\|[^|]+\|confusion$/.test(line);
 
 function score(built, channel) {
   if (built.report.complete) return [Infinity, Infinity, 0];
@@ -1403,7 +1399,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     if (!still?.length) return false;
     const lines = [d.expected, d.actual].map(String);
     return base.built.pins?.variants?.[d.turn] ||
-      lines.every(opensAct) && lines.some(l => still.includes(l.split('|')[2]));
+      lines.every(opensMoveAct) && lines.some(l => still.includes(l.split('|')[2]));
   };
   const test = async (sets, base, retry) => {
     const packedTeams = sets.map(pack);
@@ -1426,6 +1422,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         return { sets, built: old.built, score: old.score, sampleSeed };
       }
     }
+    const wide = unshown(base);
     const built = await reconstruct({
       formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
@@ -1433,8 +1430,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         maxProbes: Math.min(96, maxProbes), maxBacktracks: 3, maxDieBacktracks: 1,
         maxVariants: 8, stopAtMismatch: true, fixedReadings: true,
       } : {
-        maxProbes: Math.min(96, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
-        maxVariants: unshown(base) ? 24 : 4, stopAtMismatch: true, fixedReadings: true,
+        // A doubles turn can need many dice. Walking many choices as well costs
+        // more than the trial can tell.
+        maxProbes: Math.min(wide ? 32 : 96, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
+        maxVariants: wide ? 24 : 4, stopAtMismatch: true, fixedReadings: true,
       }),
       pins: base?.built.pins,
       // An unseen choice keeps its number only under the layout it was found in.
@@ -1797,14 +1796,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       if (await tryOrder(trial)) return true;
       return Number.isFinite(trial.score[2]) && mendHit(trial, (await inspectStats(trial)).hints);
     };
+    // Whether a trial stopped on this Pokemon acting too early or too late.
+    const paceOf = (trial, slot) => {
+      const d = difference(trial);
+      const acts = line => {
+        const who = opensMoveAct(line) && line.split('|')[2];
+        return who && identSide(who) === slot.side && identName(who) === slot.name;
+      };
+      return acts(d.actual) ? 'early' : acts(d.expected) ? 'late' : undefined;
+    };
     // One Speed can move an actor too early and another too late, with the one
     // that fits both neighbours in between. Halve the gap until it is found.
     const betweenSpeeds = async (base, slot) => {
       const set = base.sets[slot.s][slot.i], { dex } = validator;
-      const acts = line => {
-        const who = opensAct(line) && line.split('|')[2];
-        return who && identSide(who) === slot.side && identName(who) === slot.name;
-      };
       const at = async (nature, v) => {
         const edited = await test(replace(base.sets, slot, {
           nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs: { ...set.ivs, spe: training.ivCap } }),
@@ -1812,8 +1816,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         if (!edited) return;
         if (better(edited.score, next.score)) next = edited;
         if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return 'found';
-        const d = difference(edited);
-        return acts(d.actual) ? 'early' : acts(d.expected) ? 'late' : undefined;
+        return paceOf(edited, slot);
       };
       const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : new Set([set.nature, 'Serious',
         ...['plus', 'minus'].map(sign => dex.natures.all().find(n => n[sign] === 'spe').name)]);
@@ -1843,7 +1846,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         if (!/^p[12][a-d]: /.test(parts[2])) parts[2] = tagsOf(String(line)).of;
         return parts;
       });
-      const actions = [d.expected, d.actual].every(opensAct);
+      const actions = [d.expected, d.actual].every(opensMoveAct);
       const switching = lines.every(p => p[1] === 'switch');
       // Different effects can announce the two leads. Treat their
       // public subjects as order hints, whatever each line calls them.
@@ -1932,7 +1935,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         // the first change or disturbing other investments.
         for (const trial of tiedOrders) {
           const { actual } = difference(trial), p = String(actual).split('|');
-          if (!opensAct(actual) || lines.some(l => l[2] === p[2])) continue;
+          if (!opensMoveAct(actual) || lines.some(l => l[2] === p[2])) continue;
           const slot = slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5));
           if (!slot || slot.pinned) continue;
           const set = trial.sets[slot.s][slot.i];
@@ -2078,9 +2081,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
             for (const patch of edits[1 - i]) {
               if (await tryChange(slot, { item }, base, { slot: actors[1 - i], patch })) return true;
             }
+            const paces = new Set(changed && [paceOf(changed, slot)]);
             for (const patch of edits[i]) {
-              if (await tryChange(slot, { item, ...patch }, base)) return true;
+              if (done()) return true;
+              const end = await test(replace(base.sets, slot, { item, ...patch }), base);
+              if (!end) continue;
+              if (better(end.score, next.score)) next = end;
+              if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+              paces.add(paceOf(end, slot));
             }
+            // Too slow at one end with this item and too fast at the other.
+            if (changed && paces.has('early') && paces.has('late') && await betweenSpeeds(changed, slot)) return true;
           }
         }
       }

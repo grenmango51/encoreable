@@ -3883,6 +3883,21 @@ function prober(common, t) {
   };
 }
 
+// A Pokemon's turn to act opens with its move, with what kept it from moving,
+// with its confusion, or with its waking up or thawing.
+const OPENS_ACT = /^\|(move|cant)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
+
+export function opensMoveAct(text) {
+  if (!OPENS_ACT.test(text)) return false;
+  const kind = text.split('|')[1];
+  if (kind === 'cant') return !tagsOf(text).of;
+  if (kind === 'move') {
+    const from = tagsOf(text).from;
+    return !from || from === 'lockedmove';
+  }
+  return true;
+}
+
 /**
  * How well a run agreed with turn `t`, as `[lines, fields, shared]`.
  *
@@ -3898,19 +3913,6 @@ function prober(common, t) {
  * the flinch together, and the run that has it moving where the replay has it
  * flinch has its name right.
  */
-const OPENS_ACT = /^\|(move|cant)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
-
-function opensMoveAct(text) {
-  if (!OPENS_ACT.test(text)) return false;
-  const kind = text.split('|')[1];
-  if (kind === 'cant') return !tagsOf(text).of;
-  if (kind === 'move') {
-    const from = tagsOf(text).from;
-    return !from || from === 'lockedmove';
-  }
-  return true;
-}
-
 function scoreOf(run, t) {
   if (run.badTurn === null || run.badTurn > t) return [Infinity, 0, 0];
   if (run.badTurn < t) return [-Infinity, 0, 0];
