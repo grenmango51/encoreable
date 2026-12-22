@@ -905,9 +905,10 @@ function levels(set, stat, dex, fixedNature, training) {
 }
 
 // The hit behind a differing HP display: who dealt it, who took it, and how
-// many times larger the loss should have been. A drain or a recoil is a share
-// of the hit before it. Nothing where no hit was shown.
-function missedHit(diff, turns, slots) {
+// many times larger the damage has to be before some roll shows the loss: just
+// so, halfway, and by as much as leaves only the last roll. A drain or a recoil
+// is a share of the hit before it. Nothing where no hit was shown.
+function missedHit({ built }, diff, turns, slots) {
   const [, kind, who, wanted] = String(diff.expected).split('|');
   const tags = tagsOf(diff.expected);
   const drain = kind === '-heal' && tags.from === 'drain' && tags.of, recoil = kind === '-damage' && tags.from === 'Recoil';
@@ -925,10 +926,19 @@ function missedHit(diff, turns, slots) {
   const move = seen.find(line => line.startsWith('|move|'))?.split('|')[2];
   if (!last || !move) return;
   const before = share(last[HP_FIELD[last[1]]]);
-  const ratio = (before - share(wanted)) / (before - share(String(diff.actual).split('|')[3]));
+  const [lost, played] = [wanted, String(diff.actual).split('|')[3]].map(token => before - share(token));
+  const ratio = lost / played;
   if (!(ratio > 0 && ratio < Infinity)) return;
+  // The amount played is one roll's, of the sixteen from 85% to 100%.
+  const raw = built.rawLog || [], shown = raw.indexOf(built.report.diffs[0].actual, raw.lastIndexOf(`|turn|${diff.turn}`));
+  const roll = shown < 0 ? null : built.dice?.findLast(d => d.at <= shown && d.from === ROLLS && d.to === -1);
+  const top = ratio * (100 - (roll?.value ?? (ROLLS >> 1))) / 100, bottom = top / 0.85;
+  // A percentage hides up to a point of the loss, much of a small one.
+  const hidden = /\/100\b/.test(wanted) ? 0.01 : 0;
+  const steps = ratio > 1 ? [Math.max(1.01, top * lost / (lost + hidden)), (top + bottom) / 2, bottom] :
+    [Math.min(0.99, bottom * (lost + hidden) / lost), (top + bottom) / 2, top];
   const struck = drain || (recoil ? seen.find(line => line.startsWith('|-damage|'))?.split('|')[2] : who);
-  return { target: struck && slotOf(struck), source: slotOf(move), ratio };
+  return { target: struck && slotOf(struck), source: slotOf(move), more: ratio > 1, steps };
 }
 
 // The spread nearest this one whose stat, by the simulator's own formula, is
@@ -2058,19 +2068,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         for (let depth = 0; depth < 6 && front.length; depth++) {
           const made = [];
           for (const { trial, moved } of front) {
-            const missed = difference(trial), hit = missedHit(missed, turns, slots);
+            const missed = difference(trial), hit = missedHit(trial, missed, turns, slots);
             const hints = hit ? (await inspectStats(trial)).hints
               : focus(missed, turns, slots).filter(x => !x.pinned && !x.max).slice(0, 2).map(slot => ({ slot, stat: 'hp' }));
             for (const { slot, stat } of hints) {
               const set = trial.sets[slot.s][slot.i];
               const attack = stat === 'atk' || stat === 'spa';
-              const key = `${slot.side}:${slot.i}:${stat}`;
               if (hit && slot !== (attack ? hit.source : hit.target) || slot.pinned || stat === 'spe' ||
-                moved.includes(key) || stat === 'hp' && slot.max) continue;
-              // The nearest roll was tried, so go at least this far. An amount
-              // no hit dealt follows from the maximum alone.
-              const patches = hit ? (hit.ratio > 1 ? [1.03, 1.1] : [0.97, 0.9]).map(n => scaledStat(model, set, stat,
-                attack ? hit.ratio * n : 1 / (hit.ratio * n), options.sets[slot.s][slot.i].nature, training))
+                stat === 'hp' && slot.max) continue;
+              const [key, opposite] = (hit && hit.more === attack ? '+-' : '-+').split('')
+                .map(sign => `${slot.side}:${slot.i}:${stat}${sign}`);
+              const back = moved.includes(opposite);
+              if (moved.includes(key) || back && !hit) continue;
+              // An amount no hit dealt follows from the maximum alone.
+              const patches = hit ? hit.steps.map(times => scaledStat(model, set, stat,
+                attack ? times : 1 / times, options.sets[slot.s][slot.i].nature, training))
                 : nearbyHp(formatid, set, training).slice(0, 8);
               for (const patch of patches) {
                 if (done() || trials() >= limit) return false;
@@ -2078,6 +2090,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
                 if (!edited) continue;
                 if (better(edited.score, next.score)) next = edited;
                 if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+                // A maximum that leaves the amount as far off explains nothing.
+                const same = edited.score[0] === trial.score[0] && edited.score[1] === trial.score[1];
+                if (!hit && same && edited.score[2] <= trial.score[2]) continue;
                 if (Number.isFinite(edited.score[2])) made.push({ trial: edited, moved: [...moved, key] });
               }
             }
@@ -2086,8 +2101,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           // two of each are enough to go on from.
           const kept = new Map();
           front = made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : better(b.trial.score, a.trial.score) ? 1 : 0)
-            .filter(({ moved }) => {
-              const path = moved.toSorted().join();
+            .filter(({ trial, moved }) => {
+              const path = [...moved.toSorted(), trial.score[0], trial.score[1]].join();
               kept.set(path, (kept.get(path) || 0) + 1);
               return kept.get(path) <= 2;
             }).slice(0, 12);
