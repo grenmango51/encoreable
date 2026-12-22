@@ -1388,18 +1388,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     }
     return valid.get(key);
   };
-  // A Pokemon that could not move, or hit itself, never shows what it chose,
-  // and when it would have moved can depend on that: walk every choice of such
+  // A Pokemon that could not move, hit itself or fainted first never shows what it
+  // chose, and when it would have moved can depend on that: walk every choice of such
   // a turn where its place in the order is wrong, or was right only under
   // another choice than the first.
   const unshown = (base) => {
     const d = base?.built.report.diffs?.[0];
     const still = d && turns[d.turn]?.filter(l => l.startsWith('|cant|') || l.startsWith('|-damage|') &&
       tagsOf(l).from === 'confusion').map(l => l.split('|')[2]);
-    if (!still?.length) return false;
+    if (!still) return false;
     const lines = [d.expected, d.actual].map(String);
+    const ordered = lines.every(opensMoveAct), actor = lines[1].split('|')[2];
+    const silent = ordered && !turns[d.turn].some(l => opensMoveAct(l) && l.split('|')[2] === actor);
+    if (!still.length && !silent) return false;
     return base.built.pins?.variants?.[d.turn] ||
-      lines.every(opensMoveAct) && lines.some(l => still.includes(l.split('|')[2]));
+      ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));
   };
   const test = async (sets, base, retry) => {
     const packedTeams = sets.map(pack);
