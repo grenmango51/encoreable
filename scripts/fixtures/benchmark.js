@@ -38,8 +38,13 @@ const CLOSED = new Set([
   'mimic:gen9championsvgc2026regmdbo3-2723572696',
   'mimic:gen9championsvgc2026regmdbo3-2723580492',
   'mimic:gen9championsvgc2026regmdbo3-2723402906',
+  'mimic:gen9championsvgc2026regmdbo3-2732116941',
+  'mimic:gen9championsvgc2026regmdbo3-2732115628',
+  'mimic:gen9championsvgc2026regmdbo3-2732134959',
+  'mimic:gen9championsvgc2026regmdbo3-2732136599',
+  'mimic:gen9championsvgc2026regmdbo3-2732137635',
 ]);
-const CLOSED_QUICK = new Set(['fuzz:gen9championsvgc2026regmd:dev:1 p1@p2/closed']);
+const CLOSED_QUICK = new Set(['fuzz:gen9championsvgc2026regmd:dev:8 p2@p1/closed']);
 
 const RECORDINGS = [
   TRANSFORM_PROBE, // a Transform copy flinched with its source's unseen +1 move queued, the source Mega Evolving after the copy
@@ -476,6 +481,12 @@ const SWEPT = [
   'mimic:gen9championsvgc2026regmcbo3-2702518412', // 2026-10-22: Blaze Delphox into Multiscale Dragonite collapsing equivalent source and target HP states
   'mimic:gen9championsvgc2026regmcbo3-2704557458', // 2026-10-25: recoil off a Substitute an Electroweb wore down two turns before, a die judged against the later turns' dice as they were
   'mimic:gen9championsvgc2026regmcbo3-2712822452', // 2026-11-12: a locked Electro Shot whose charge turn's dice change with its target
+  // 2026-12-21: the closed cases that gave up, of 400 unseen games.
+  'mimic:gen9championsvgc2026regmdbo3-2732116941', // a move order no surviving Speed allows
+  'mimic:gen9championsvgc2026regmdbo3-2732115628', // a switch order no surviving Speed allows
+  'mimic:gen9championsvgc2026regmdbo3-2732134959', // a Mega Evolution where the rebuild announces Intimidate
+  'mimic:gen9championsvgc2026regmdbo3-2732136599', // a move where the rebuild announces Intimidate
+  'mimic:gen9championsvgc2026regmdbo3-2732137635', // a move where the rebuild announces Drizzle
 ];
 
 // Include explicitly graded synthetic battles outside the benchmark list.

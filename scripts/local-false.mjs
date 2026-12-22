@@ -597,8 +597,10 @@ function casesOf(joint = false) {
       .map(f => `mimic:${f.slice(0, -'.json'.length)}`));
     cases = ids.map(id => ({ id }));
   } else if (only) {
-    const ids = new Set(only.split(','));
-    cases = sheeted.filter(b => ids.has(b.id));
+    // A generated battle outside the list plays from its name.
+    const listed = new Set(sheeted.map(b => b.id));
+    const byName = id => /^fuzz:\d+$/.test(id) || (plantOf(id) && !expandedFormat(plantOf(id).format));
+    cases = [...new Set(only.split(','))].filter(id => listed.has(id) || byName(id)).map(id => ({ id }));
   }
   const views = (arg('views', joint ? Object.keys(VIEWS).join(',') : 'both@spectator')).split(',');
   for (const v of views) if (!VIEWS[v]) throw new Error(`unknown view ${v}`);

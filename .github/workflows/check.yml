@@ -22,7 +22,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       # One benchmark case, graded and compared with the baseline.
-      - run: npm run score -- --only fuzz:101 --views p2@p1 --threads 1
+      - run: npm run score -- --only fuzz:gen9championsvgc2026regmd:dev:2 --views p2@p1 --threads 1
       - run: npm run extension -- --check
       # A passing main publishes the built extension as one fixed download:
       # releases/download/extension-latest/encoreable-extension.zip

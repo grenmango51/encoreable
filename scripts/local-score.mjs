@@ -58,7 +58,9 @@
  * slice only the one case it names (`closedQuick`), the cheapest of them on a
  * quick battle: a closed case costs a few times an open one, the slowest about
  * a quarter of an hour. Another battle's closed views run when `--only` and
- * `--views` both name them, and a sweep's when `--views` does.
+ * `--views` both name them, and a sweep's when `--views` does. The formats
+ * outside VGC have no team sheets: their generated battles are graded in the
+ * full tier, closed, from both players' and a spectator's screen.
  *
  * Each case is one battle from one view, and gets one result, the first that
  * applies:
