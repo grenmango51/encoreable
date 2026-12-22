@@ -2541,6 +2541,11 @@ function groupedItems(dex, items, separate) {
   return groups;
 }
 
+// How many whole teams a one-sided game's opening tries, and the events its
+// likeliest equipment may then take before the rest of that search.
+const OPENING_TRIALS = 96;
+const FIRST_GUESS_EVENTS = 3_000_000;
+
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
   const player = expandedFormat(formatid) || closedPlayerView(formatid, channel);
@@ -2556,7 +2561,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const spectator = /^gen9championsvgc2026regmd(?:bo3)?$/.test(formatid) && channel === 0 &&
     !known.some(Boolean) && !options.pin && !options.forced?.length &&
     options.sets.every(team => team.every(set => set.boxes && !couldDisguise(dex, set)));
-  const propose = !options.pin && (expandedFormat(formatid) || spectator) &&
+  // With one side known, open with a few of the same trials, then the likeliest
+  // equipment, and hand what neither rebuilds to the rest of that search.
+  const oneSided = player && !expandedFormat(formatid) && known.some(Boolean) && !options.pin &&
+    !options.forced?.length && !wide && start === 'default' &&
+    options.sets.every((team, s) => known[s] || team.every(set => set.boxes));
+  const propose = !options.pin && (expandedFormat(formatid) || spectator || oneSided) &&
     !trainingFor(formatid).evs ? async sets => inferOnce({
       ...options, sets, hypotheses: false, noRestarts: true, readings: false, joints: false,
       proposeOnly: true, hidden: null, truth: null, parallel: null, deferSharedAttacks: true, readAhead: true,
@@ -2570,6 +2580,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       count('closed legal spectator starts rebuilt');
       playback = trial;
     }
+  }
+  let teamSearch = null;
+  if (oneSided) {
+    const trial = await searchReplay(options, propose, { priorityPools: true, opening: OPENING_TRIALS });
+    if (trial?.built.report.complete) {
+      count('closed openings rebuilt');
+      playback = trial;
+    } else teamSearch = trial?.more;
   }
   let currentSets = cloneTeamsWithBoxes(playback?.sets || options.sets);
   const fielded = [];
@@ -2644,6 +2662,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       spend: freshSpend,
       hidden: hiddenOf(candSets),
       joints: false,
+      ...(extra.until ? { eventDeadline: Math.min(options.eventDeadline ?? Infinity, extra.until) } : {}),
     }));
     if (res.complete && usage && hasIneligibleEquipment(res.sets || candSets, known, available)) {
       Object.assign(res, { complete: false, stop: 'equipment-cut' });
@@ -2656,7 +2675,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     if (extra.noRestarts !== false && !extra.final && !res.built.report.complete) res.finalSkipped = true;
     const diff = res.built.report.diffs[0];
     if (player) options.onProgress?.(`closed equipment result: ${res.complete ? 'rebuilt' : `turn ${diff?.turn ?? '?'} at line ${diff?.index ?? '?'} (${res.stop})`}`);
-    cache.set(key, res);
+    if (!res.complete && eventsNow() >= extra.until) res.cutShort = true;
+    else cache.set(key, res);
     return res;
   };
 
@@ -2743,30 +2763,47 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const itemGuess = (s, i, patch) => withItemClause(
     cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? patch : {})), s, i,
   );
-  let bestSets = withItemClause(usage ? cloneTeamsWithBoxes(currentSets, (s, i, set) => (
-    !known?.[s] && set.boxes?.item === 'assumed' ? select(set, 'item', candidatesFor(s, i, 'item')) : {}
-  )) : currentSets);
+  const startOf = teams => withItemClause(usage ? cloneTeamsWithBoxes(teams, (s, i, set) => (
+    !known?.[s] && set.boxes?.item === 'assumed' ? select(set, 'item', candidatesFor(s, i, 'item', teams)) : {}
+  )) : teams);
+  let bestSets = startOf(currentSets);
   let best;
-  if (playback) {
+  const readPlayback = async () => {
     best = absorb(await inferSpreads({
       ...options, sets: bestSets, playback, hypotheses: false, noRestarts: true, readings: false,
       finalIfRebuilt: true, hidden: hiddenOf(bestSets), joints: false,
     }));
-  }
-  while (!playback) {
-    bestSets = cloneTeamsWithBoxes(bestSets, (s, i, set) => {
-      if (known?.[s] || set.boxes?.ability !== 'assumed') return {};
-      const abilities = searchAbilities(s, i);
-      if (usage) return select(set, 'ability', abilities);
-      return abilities.some(a => toID(a) === toID(set.ability)) ? {} : { ability: abilities[0] };
-    });
-    currentSets = bestSets;
-    best = await runHypothesis(bestSets);
-    if (exhausted || !best.ruledOutAbility || Date.now() >= deadline) break;
-    const { side, index } = best.ruledOutAbility;
-    if (!searchAbilities(side, index).some(a => toID(a) !== toID(bestSets[side][index].ability)
-      && !ruled.get(`${side}:${index}`)?.has(toID(a)))) break;
-  }
+  };
+  const firstGuess = async (until) => {
+    for (;;) {
+      bestSets = cloneTeamsWithBoxes(bestSets, (s, i, set) => {
+        if (known?.[s] || set.boxes?.ability !== 'assumed') return {};
+        const abilities = searchAbilities(s, i);
+        if (usage) return select(set, 'ability', abilities);
+        return abilities.some(a => toID(a) === toID(set.ability)) ? {} : { ability: abilities[0] };
+      });
+      currentSets = bestSets;
+      best = await runHypothesis(bestSets, { until });
+      if (exhausted || !best.ruledOutAbility || best.cutShort || Date.now() >= deadline) break;
+      const { side, index } = best.ruledOutAbility;
+      if (!searchAbilities(side, index).some(a => toID(a) !== toID(bestSets[side][index].ability)
+        && !ruled.get(`${side}:${index}`)?.has(toID(a)))) break;
+    }
+  };
+  if (playback) await readPlayback();
+  else if (teamSearch) {
+    await firstGuess(eventsNow() + FIRST_GUESS_EVENTS * budgetScale);
+    if (!best.complete && !exhausted && Date.now() < deadline) {
+      const trial = await teamSearch();
+      if (trial.built.report.complete) {
+        count('closed team searches rebuilt');
+        playback = trial;
+        currentSets = cloneTeamsWithBoxes(trial.sets);
+        bestSets = startOf(currentSets);
+        await readPlayback();
+      } else if (best.cutShort) await firstGuess();
+    }
+  } else await firstGuess();
 
   // A guess holding an ability a rebuild announced and the replay did not
   // print steps past it, as the first guess does, rather than being dropped.

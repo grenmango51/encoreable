@@ -1086,9 +1086,10 @@ const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtr
  * match. Start again in a different order before giving up, retaining
  * the longest replayed prefix. No trial removes a set from the evidence.
  */
-export async function searchReplay(options, propose = null, { priorityPools = false } = {}) {
+export async function searchReplay(options, propose = null, { priorityPools = false, opening = 0 } = {}) {
   if (priorityPools) {
-    const sets = options.sets.map(team => guessTeam(options.formatid, team, options.battleDate, { trial: true }));
+    const sets = options.sets.map((team, s) => options.known?.[s] ? team :
+      guessTeam(options.formatid, team, options.battleDate, { trial: true }));
     if (sets.some(team => team.some(set => !set))) return null;
     options = { ...options, sets };
   }
@@ -1100,133 +1101,146 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const orders = options.maxTrials == null ?
     ['guided', 'recover', 'stats', 'finish', 'linked', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'fit'] : ['usage'];
   let retrace = true;
-  for (const order of orders) {
-    if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
-    if (order === 'usage' && !retrace) continue;
-    // Try a repair near the end of a game, at a named transfer or
-    // on a larger HP discrepancy. Keep the ordinary restarts.
-    let fitHealth = order === 'repair' && start.training.evs;
-    if (order === 'finish') {
-      if (!start.training.evs) continue;
-      const { built, score } = best.resume;
-      const nearEnd = score[0] >= 6 && score[0] >= start.turns.length - 4;
-      if (nearEnd && Number.isFinite(score[2]) && built.report.diffs[0].expected.startsWith('|-heal|')) fitHealth = true;
-      if (!nearEnd && !(Number.isFinite(score[2]) && namedPartners(built.report.diffs[0], start.slots).length)) {
-        if (!Number.isFinite(score[2]) || score[2] >= -2 ||
-            score[0] < 3 && !precedingHit(built.report.diffs[0], start.turns, start.slots)) continue;
-        fitHealth = true;
-      }
-    }
-    if ((order === 'fit' || order === 'joint' || order === 'linked') && start.training.evs) continue;
-    // A close HP change on a second participant can call for a
-    // group fit even in the opening. The next restart stays available.
-    if (order === 'linked') {
-      const { score } = best.resume;
-      if (!expandedFormat(options.formatid) || score[0] < 2 || score[2] < -4 ||
-        !relatedHealth(start.difference(best.resume), start.turns, start.slots).length) continue;
-    }
-    // A knockout gives little guidance on how far off a hit was.
-    // First check whether another ability fits with an earlier hit.
-    if (order === 'recover') {
-      if (start.training.evs || options.known.some(Boolean) || best.resume.score[0] < 3 ||
-          !Number.isFinite(best.resume.score[2])) continue;
-      const { expected, actual } = best.built.report.diffs[0];
-      if (!/\|0 fnt(?:\||$)/.test(actual) && !/\|0 fnt(?:\||$)/.test(expected)) continue;
-    }
-    // Before changing a locally good explanation of a close display
-    // or a different actor, try the interacting spreads together. Keep
-    // the earlier start if that route stalls.
-    if (order === 'joint') {
-      const { score, built } = best.resume;
-      if (score[0] < 3) continue;
-      // Public HP ranks leave a step between adjacent percentages
-      // for coloured bars. Include two percentage points either way.
-      if (score[2] < -4) {
-        const { expected, actual } = built.report.diffs[0];
-        const actors = [expected, actual].map(line => /^\|(?:move|cant)\|(p[12][a-d]): /.exec(line)?.[1]);
-        if (!actors.every(Boolean) || actors[0] === actors[1]) continue;
-      }
-    }
-    // A chance announcement can hide the HP difference that would
-    // guide an investment trade. In that case retry from another
-    // reproducible seed. Keep misses separate between seed searches.
-    let sampleSeed = options.sampleSeed ?? 1;
-    if (order === 'trade' && !Number.isFinite(best.resume.score[2])) {
-      const diff = best.resume.built.report.diffs[0];
-      const want = String(diff.expected).split('|'), got = String(diff.actual).split('|');
-      if (!HP_FIELD[want[1]] || want[2] !== got[2] || !got[1]?.startsWith('-')) continue;
-      sampleSeed++;
-    }
-    if (order === 'fit' && !best.beforeProposal && !Number.isFinite(best.resume.score[2])) continue;
-    const teams = order === 'empty' ? withoutAssumedItems(options.formatid, start.teams, start.slots) : start.teams;
-    if (!teams) continue;
-    if (best) {
-      const starts = { usage: 'common sets', stats: 'stat changes', trade: 'different investment trades',
-        recover: 'abilities that change an earlier hit', linked: 'a joint fit to linked HP changes',
-        finish: 'a repair of the matching prefix', joint: 'a joint fit to the earlier hits',
-        local: 'smaller edits', empty: 'empty hidden item slots',
-        repair: 'paired changes to the longest matching replay',
-        fit: 'spreads that fit the earlier hits under the current equipment' };
-      options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
-    }
-    // A proposal can advance through several hits at once, committing
-    // to a spread that cannot explain a later one. Also fit from the
-    // earlier disagreement so those hits can be solved together.
-    const early = order === 'linked' || order === 'recover' || order === 'joint' || order === 'finish';
-    const resumes = early || order === 'repair' || order === 'fit' ? [best.resume] : [null];
-    // When the proposal moved several turns, first try the spreads
-    // under the original equipment. Save the wider item and defence
-    // search for the new disagreement if the prefix still fails.
-    const prior = order === 'fit' && best.beforeProposal;
-    if (prior) resumes.unshift(prior);
-    if (order === 'repair' && otherHealth && best.resume.score.every((v, i) => v === otherHealth.score[i])) {
-      resumes.unshift(otherHealth);
-    }
-    for (const resume of resumes) {
-      // A new announcement or rejected request after a proposal needs
-      // paired edits first. The earlier fit is still available below.
-      const follow = order === 'linked' && resume !== best.resume;
-      const paired = follow || order === 'fit' && !Number.isFinite(resume.score[2]);
-      const search = { ...options, sampleSeed: resume?.sampleSeed ?? sampleSeed, priorFit: resume === prior };
-      if (fitHealth || follow) {
-        // A successful repair can borrow at most one start from the
-        // allowance for stats, usage, local, trade and empty.
-        const limit = START_LIMIT * (options.budgetScale ?? 1);
-        search.healthBudget = Math.max(0, Math.min(5 * limit - work.rebuilds - work.reused, limit));
-      }
-      const suggest = order === 'recover' || order === (options.known.some(Boolean) ? 'guided' : 'repair');
-      const trial = await searchOrder(search, { ...start, teams },
-        resume && resume === otherHealth ? 'finish' : paired ? 'repair' : order, resume, suggest ? propose : null);
-      if (order === 'guided') retrace = trial.redirected || trial.capped;
-      for (const key of Object.keys(work)) work[key] += trial.work[key];
-      capped ||= trial.capped;
-      if (early && !trial.built.report.complete) {
-        // If the group fit reached a later turn, repair the new
-        // disagreement before leaving this explanation behind.
-        if (order === 'linked' && !follow && trial.resume.score[0] > resume.score[0]) {
-          resumes.push(trial.resume);
-        }
-        if (!earlyTrial || better(trial.resume.score, earlyTrial.resume.score)) earlyTrial = trial;
-        continue;
-      }
-      // A different maximum can miss a teammate's delayed effect by
-      // the same amount in the other direction. Try that starting
-      // point as well when the two replays match through the same hit.
-      if (start.training.evs && !resume && best && Number.isFinite(trial.resume.score[2]) &&
-          trial.resume.score.every((v, i) => v === best.resume.score[i])) {
-        const [a, b] = [trial, best].map(t => t.resume.built.report.diffs[0]);
-        if (a.expected === b.expected && a.actual !== b.actual && namedPartners(a, start.slots).length) {
-          otherHealth = trial.resume;
+  const advance = async (orders, openingTrials = 0) => {
+    for (const order of orders) {
+      if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
+      if (order === 'usage' && !retrace) continue;
+      // Try a repair near the end of a game, at a named transfer or
+      // on a larger HP discrepancy. Keep the ordinary restarts.
+      let fitHealth = order === 'repair' && start.training.evs;
+      if (order === 'finish') {
+        if (!start.training.evs) continue;
+        const { built, score } = best.resume;
+        const nearEnd = score[0] >= 6 && score[0] >= start.turns.length - 4;
+        if (nearEnd && Number.isFinite(score[2]) && built.report.diffs[0].expected.startsWith('|-heal|')) fitHealth = true;
+        if (!nearEnd && !(Number.isFinite(score[2]) && namedPartners(built.report.diffs[0], start.slots).length)) {
+          if (!Number.isFinite(score[2]) || score[2] >= -2 ||
+              score[0] < 3 && !precedingHit(built.report.diffs[0], start.turns, start.slots)) continue;
+          fitHealth = true;
         }
       }
-      if (!best || better(trial.resume.score, best.resume.score)) best = trial;
-      if (best.built.report.complete || Date.now() >= (options.deadline ?? Infinity)) break;
+      if ((order === 'fit' || order === 'joint' || order === 'linked') && start.training.evs) continue;
+      // A close HP change on a second participant can call for a
+      // group fit even in the opening. The next restart stays available.
+      if (order === 'linked') {
+        const { score } = best.resume;
+        if (!expandedFormat(options.formatid) || score[0] < 2 || score[2] < -4 ||
+          !relatedHealth(start.difference(best.resume), start.turns, start.slots).length) continue;
+      }
+      // A knockout gives little guidance on how far off a hit was.
+      // First check whether another ability fits with an earlier hit.
+      if (order === 'recover') {
+        if (start.training.evs || options.known.some(Boolean) || best.resume.score[0] < 3 ||
+            !Number.isFinite(best.resume.score[2])) continue;
+        const { expected, actual } = best.built.report.diffs[0];
+        if (!/\|0 fnt(?:\||$)/.test(actual) && !/\|0 fnt(?:\||$)/.test(expected)) continue;
+      }
+      // Before changing a locally good explanation of a close display
+      // or a different actor, try the interacting spreads together. Keep
+      // the earlier start if that route stalls.
+      if (order === 'joint') {
+        const { score, built } = best.resume;
+        if (score[0] < 3) continue;
+        // Public HP ranks leave a step between adjacent percentages
+        // for coloured bars. Include two percentage points either way.
+        if (score[2] < -4) {
+          const { expected, actual } = built.report.diffs[0];
+          const actors = [expected, actual].map(line => /^\|(?:move|cant)\|(p[12][a-d]): /.exec(line)?.[1]);
+          if (!actors.every(Boolean) || actors[0] === actors[1]) continue;
+        }
+      }
+      // A chance announcement can hide the HP difference that would
+      // guide an investment trade. In that case retry from another
+      // reproducible seed. Keep misses separate between seed searches.
+      let sampleSeed = options.sampleSeed ?? 1;
+      if (order === 'trade' && !Number.isFinite(best.resume.score[2])) {
+        const diff = best.resume.built.report.diffs[0];
+        const want = String(diff.expected).split('|'), got = String(diff.actual).split('|');
+        if (!HP_FIELD[want[1]] || want[2] !== got[2] || !got[1]?.startsWith('-')) continue;
+        sampleSeed++;
+      }
+      if (order === 'fit' && !best.beforeProposal && !Number.isFinite(best.resume.score[2])) continue;
+      const teams = order === 'empty' ? withoutAssumedItems(options.formatid, start.teams, start.slots) : start.teams;
+      if (!teams) continue;
+      if (best) {
+        const starts = { usage: 'common sets', stats: 'stat changes', trade: 'different investment trades',
+          recover: 'abilities that change an earlier hit', linked: 'a joint fit to linked HP changes',
+          finish: 'a repair of the matching prefix', joint: 'a joint fit to the earlier hits',
+          local: 'smaller edits', empty: 'empty hidden item slots',
+          repair: 'paired changes to the longest matching replay',
+          fit: 'spreads that fit the earlier hits under the current equipment' };
+        options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
+      }
+      // A proposal can advance through several hits at once, committing
+      // to a spread that cannot explain a later one. Also fit from the
+      // earlier disagreement so those hits can be solved together.
+      const early = order === 'linked' || order === 'recover' || order === 'joint' || order === 'finish';
+      // A search paused after its opening goes on from what that reached.
+      const onward = order === 'guided' && best;
+      const resumes = early || onward || order === 'repair' || order === 'fit' ? [best.resume] : [null];
+      // When the proposal moved several turns, first try the spreads
+      // under the original equipment. Save the wider item and defence
+      // search for the new disagreement if the prefix still fails.
+      const prior = order === 'fit' && best.beforeProposal;
+      if (prior) resumes.unshift(prior);
+      if (order === 'repair' && otherHealth && best.resume.score.every((v, i) => v === otherHealth.score[i])) {
+        resumes.unshift(otherHealth);
+      }
+      for (const resume of resumes) {
+        // A new announcement or rejected request after a proposal needs
+        // paired edits first. The earlier fit is still available below.
+        const follow = order === 'linked' && resume !== best.resume;
+        const paired = follow || order === 'fit' && !Number.isFinite(resume.score[2]);
+        const search = { ...options, sampleSeed: resume?.sampleSeed ?? sampleSeed, priorFit: resume === prior, openingTrials };
+        if (fitHealth || follow) {
+          // A successful repair can borrow at most one start from the
+          // allowance for stats, usage, local, trade and empty.
+          const limit = START_LIMIT * (options.budgetScale ?? 1);
+          search.healthBudget = Math.max(0, Math.min(5 * limit - work.rebuilds - work.reused, limit));
+        }
+        const suggest = order === 'recover' || order === (options.known.some(Boolean) ? 'guided' : 'repair');
+        const trial = await searchOrder(search, { ...start, teams },
+          resume && resume === otherHealth ? 'finish' : paired ? 'repair' : order, resume, suggest ? propose : null);
+        if (order === 'guided') retrace = trial.redirected || trial.capped;
+        for (const key of Object.keys(work)) work[key] += trial.work[key];
+        capped ||= trial.capped;
+        if (early && !trial.built.report.complete) {
+          // If the group fit reached a later turn, repair the new
+          // disagreement before leaving this explanation behind.
+          if (order === 'linked' && !follow && trial.resume.score[0] > resume.score[0]) {
+            resumes.push(trial.resume);
+          }
+          if (!earlyTrial || better(trial.resume.score, earlyTrial.resume.score)) earlyTrial = trial;
+          continue;
+        }
+        // A different maximum can miss a teammate's delayed effect by
+        // the same amount in the other direction. Try that starting
+        // point as well when the two replays match through the same hit.
+        if (start.training.evs && !resume && best && Number.isFinite(trial.resume.score[2]) &&
+            trial.resume.score.every((v, i) => v === best.resume.score[i])) {
+          const [a, b] = [trial, best].map(t => t.resume.built.report.diffs[0]);
+          if (a.expected === b.expected && a.actual !== b.actual && namedPartners(a, start.slots).length) {
+            otherHealth = trial.resume;
+          }
+        }
+        if (!best || better(trial.resume.score, best.resume.score)) best = trial;
+        if (best.built.report.complete || Date.now() >= (options.deadline ?? Infinity)) break;
+      }
+      if (best.built.report.complete) break;
     }
-    if (best.built.report.complete) break;
+  };
+  const outcome = () => {
+    const kept = earlyTrial && better(earlyTrial.resume.score, best.resume.score) ? earlyTrial : best;
+    const { resume, beforeProposal, ...result } = kept;
+    return { ...result, work, capped };
+  };
+  if (opening) {
+    await advance(['guided'], opening);
+    if (best.built.report.complete) return outcome();
+    return { ...outcome(), more: async () => { await advance(orders); return outcome(); } };
   }
-  if (earlyTrial && better(earlyTrial.resume.score, best.resume.score)) best = earlyTrial;
-  const { resume, beforeProposal, ...result } = best;
-  return { ...result, work, capped };
+  await advance(orders);
+  return outcome();
 }
 
 async function searchOrder(options, { teams, slots, training, valid, misses, turns, difference, trialPlan }, order, resume, propose) {
@@ -1246,7 +1260,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   const finishing = order === 'finish';
   const ceiling = order === 'linked' ? 320 : order === 'joint' ? 128 : order === 'guided' ? 192 : START_LIMIT;
   if (finishing) order = 'repair';
-  const maxTrials = (options.maxTrials ?? Math.min(ceiling, 140 + turns.length * TRIALS_PER_TURN)) * budgetScale;
+  const maxTrials = ((options.maxTrials ?? options.openingTrials) ||
+    Math.min(ceiling, 140 + turns.length * TRIALS_PER_TURN)) * budgetScale;
   const trials = () => work.rebuilds + work.reused;
   // Only extend a repair that has reached a later turn.
   const credit = () => options.healthBudget && resume ? Math.min(options.healthBudget,
