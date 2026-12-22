@@ -945,6 +945,38 @@ function missedHit({ built }, diff, turns, slots) {
   return { target: struck && slotOf(struck), source: slotOf(move), more: ratio > 1, steps };
 }
 
+// A heal or a passive loss that ends a point off can start from the wrong exact
+// HP: the hit before it printed the right percentage, with more or less behind
+// it. Steps in that hit's damage as far as the point it is off by.
+function hitBefore(diff, turns, slots) {
+  const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
+  if (want[1] !== got[1] || want[2] !== got[2] || !HP_FIELD[want[1]] || !/^p[12][a-d]: /.test(want[2])) return;
+  const share = token => {
+    const [hp, max] = String(token).split(' ')[0].split('/').map(parseFloat);
+    return max ? hp / max : hp;
+  };
+  const about = p => HP_FIELD[p[1]] && identSide(p[2]) === identSide(want[2]) && identName(p[2]) === identName(want[2]);
+  const gap = share(got[HP_FIELD[got[1]]]) - share(want[HP_FIELD[want[1]]]);
+  if (!gap || Math.abs(gap) > 0.025) return;
+  let hit, move, at;
+  for (let turn = diff.turn; turn >= 0 && !at; turn--) {
+    const lines = turns[turn] || [];
+    for (let i = (turn === diff.turn ? diff.index : lines.length) - 1; i >= 0 && !at; i--) {
+      const p = lines[i].split('|');
+      if (!hit) {
+        if (about(p) && p[1] === '-damage' && !tagsOf(lines[i]).from) hit = { turn, index: i, after: share(p[3]) };
+      } else if (!move && p[1] === 'move') move = p[2];
+      else if (about(p)) at = share(p[HP_FIELD[p[1]]]);
+    }
+  }
+  const lost = at - hit?.after;
+  if (!move || !(lost > 0)) return;
+  const slotOf = name => slots.find(x => x.side === identSide(name) && x.name === identName(name));
+  const line = turns[hit.turn][hit.index];
+  return { target: slotOf(want[2]), source: slotOf(move), more: gap > 0, steps: [1 / 3, 2 / 3, 1].map(k => (lost + gap * k) / lost),
+    diff: { turn: hit.turn, index: hit.index, expected: line, actual: line } };
+}
+
 // The spread nearest this one whose stat, by the simulator's own formula, is
 // so many times what it is.
 function scaledStat(battle, set, stat, times, fixedNature, training, keepSpeed = false) {
@@ -2122,8 +2154,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
         for (let depth = 0; depth < 6 && front.length; depth++) {
           const made = [];
           for (const { trial, moved } of front) {
-            const missed = difference(trial), hit = missedHit(trial, missed, turns, slots);
-            const hints = hit ? (await inspectStats(trial)).hints
+            const missed = difference(trial);
+            const hit = missedHit(trial, missed, turns, slots) || hitBefore(missed, turns, slots);
+            const hints = hit ? (await statHints(trial, slots, channel, hit.diff || missed, false)).hints
               : focus(missed, turns, slots).filter(x => !x.pinned && !x.max).slice(0, 2).map(slot => ({ slot, stat: 'hp' }));
             for (const { slot, stat } of hints) {
               const set = trial.sets[slot.s][slot.i];
@@ -2135,7 +2168,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
               const back = moved.includes(opposite);
               if (moved.includes(key) || back && !hit) continue;
               // An amount no hit dealt follows from the maximum alone.
-              const patches = hit ? hit.steps.map(times => scaledStat(model, set, stat, attack ? times : 1 / times,
+              const patches = hit && !(hit.diff && stat === 'hp') ? hit.steps.map(times => scaledStat(model, set, stat, attack ? times : 1 / times,
                 options.sets[slot.s][slot.i].nature, training, moved.includes(`${slot.side}:${slot.i}:spe`)))
                 : nearbyHp(formatid, set, training).slice(0, 8);
               for (const patch of patches) {
@@ -2146,7 +2179,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
                 if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
                 // A maximum that leaves the amount as far off explains nothing.
                 const same = edited.score[0] === trial.score[0] && edited.score[1] === trial.score[1];
-                if (!hit && same && edited.score[2] <= trial.score[2]) continue;
+                if ((!hit || hit.diff) && same && edited.score[2] <= trial.score[2]) continue;
                 if (Number.isFinite(edited.score[2])) made.push({ trial: edited, moved: [...moved, key] });
               }
             }
