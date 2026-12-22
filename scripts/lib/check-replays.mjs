@@ -25,6 +25,7 @@ import { parseArgs } from 'node:util';
 import { REPLAY_FORMATS, expandedFormat, replayFormat } from './formats.mjs';
 import { corpusRows, gzipRows, hash, historyFormats, historyStatus, readRows, regressionRows, saveOnce, splitPanel } from './replay-corpus.mjs';
 import { auditOutcomes, timedOut } from './replay-metrics.mjs';
+import { plantOf } from './replay-plants.mjs';
 import { caseKey, decode, encode, historyGrades, packCases, readAudit, runBatch } from './replay-batches.mjs';
 
 const opts = Object.fromEntries('pack batch dir regressions format kind fold count views until stage case report compare timeout only first audit runs commit'.split(' ').map(k => [k, { type: 'string' }]));
@@ -68,9 +69,10 @@ function select(format, kind) {
     if (!Number.isSafeInteger(first) || first < 1 || !folds.every(f => ['dev', 'a', 'b', 'c', 'd'].includes(f))) {
       throw new Error('invalid seed range or fold');
     }
-    return folds.flatMap(fold => Array.from({ length: count }, (_, i) => ({
-      id: [kind, format, fold, first + i].join(':'), fold, cap: (first + i) % 5 ? 12 : 60,
-    })));
+    return folds.flatMap(fold => Array.from({ length: count }, (_, i) => {
+      const { id, cap } = plantOf([kind, format, fold, first + i].join(':'));
+      return { id, fold, cap };
+    }));
   }
   const fixed = expandedFormat(format) ? regressionRows(flags.regressions, format) : [];
   if (kind === 'regression') return fixed;

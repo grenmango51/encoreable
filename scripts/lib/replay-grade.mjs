@@ -254,7 +254,7 @@ function gradeEvidence(inf, inputs, truth, witness) {
   const dex = Dex.forFormat(formatid);
   const snapshot = channel && closedUsageFor(formatid, battleDate, usageFormat);
   const { cap, evs } = trainingFor(formatid);
-  const missing = [], removed = [], misread = [], outside = [], invalid = [];
+  const missing = [], removed = [], misread = [], outside = [], invalid = [], pokemon = [];
   const stats = {
     slots: 0, seen: 0, narrower: 0, bits: 0, exact: 0, bounded: 0,
     ...(evs && { stored: 0, storedOnly: 0 }),
@@ -271,6 +271,7 @@ function gradeEvidence(inf, inputs, truth, witness) {
       if (!p || !initial || hidden.filter(x => x.id === id).length !== 1) { missing.push(id); continue; }
       const eq = inf.equipment?.get(id);
       const read = inf.sets?.[s]?.[i] || initial;
+      const before = misread.length + removed.length;
       if (truth) {
         const check = checkSet({ observed, dex, p, initial, read, real, eq });
         misread.push(...check.misread.map(f => `${id} ${real.species} ${f}`));
@@ -281,6 +282,10 @@ function gradeEvidence(inf, inputs, truth, witness) {
         const trial = witness[s]?.[i];
         if (!trial || !p.contains(fullEvs(trial.evs), trial.nature, trial.ivs)) invalid.push(id);
       }
+      pokemon.push({
+        id, species: real.species, seen: p.seen, kept: misread.length + removed.length === before, spreads: p.spreads,
+        witness: !invalid.includes(id), exact: STAT_IDS.filter(stat => p.stats[stat]?.count === 1),
+      });
       if (!p.seen) continue;
       stats.seen++;
       if (p.from > p.spreads) stats.narrower++;
@@ -317,7 +322,7 @@ function gradeEvidence(inf, inputs, truth, witness) {
   }
   stats.bits = +stats.bits.toFixed(5);
   return {
-    stats, misread, outside, invalid, removed: outside.length ? [] : removed,
+    pokemon, stats, misread, outside, invalid, removed: outside.length ? [] : removed,
     ...(outside.length && { removedOutside: removed }),
     ...(snapshot && { usage: snapshot.format + '/' + snapshot.month }),
   };
@@ -425,7 +430,9 @@ async function alternatives(inf, inputs, teams, played, inputLog, limit, seed) {
 }
 
 
-export async function gradeReplay(spec, trace = false) {
+// `detail` receives what the inference kept of each hidden Pokemon and its
+// own account of the search, which an audit's rows leave out.
+export async function gradeReplay(spec, trace = false, detail = null) {
   const start = Date.now();
   const { file, index, span, ...fields } = spec;
   const row = { ...fields, simulator, complete: false };
@@ -481,7 +488,9 @@ export async function gradeReplay(spec, trace = false) {
     }
     const truth = played?.players.map((p, s) => Teams.unpack(alignedTeam(source, p.team, s)));
     const witness = row.complete ? fresh.players.map(p => Teams.unpack(p.team)) : null;
-    Object.assign(row, gradeEvidence(inf, inputs, truth, witness));
+    const { pokemon, ...evidence } = gradeEvidence(inf, inputs, truth, witness);
+    Object.assign(row, evidence);
+    detail?.({ inf, pokemon });
     if (truth && spec.audit && !row.outside.length && !incompatible) {
       row.alternatives = await alternatives(inf, inputs, truth, played, inputLog, spec.audit, spec.id);
     } else if (spec.audit && !truth && witness) {

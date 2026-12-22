@@ -14,6 +14,13 @@ const { TeamValidator, toID } = require('pokemon-showdown');
 const { PRNG } = require('pokemon-showdown/dist/sim/prng.js');
 export const PLANT_DATE = '2026-12-07';
 
+/** A generated battle from its name, `<planted|fuzz>:<format>:<fold>:<n>`, or
+ * null. The benchmark takes the `dev` fold; the audits hold out the others. */
+export function plantOf(id) {
+  const [, kind, format, fold, n] = /^(planted|fuzz):(gen[a-z0-9]+):(dev|[a-d]):([1-9]\d*)$/.exec(id) || [];
+  return kind ? { id, kind, format, fold, cap: Number(n) % 5 ? 12 : 60 } : null;
+}
+
 function pick(rng, options, weight) {
   let n = rng.random() * options.reduce((total, entry) => total + weight(entry), 0);
   return options.find(entry => (n -= weight(entry)) < 0) || options.at(-1);

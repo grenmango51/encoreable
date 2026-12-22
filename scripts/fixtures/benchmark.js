@@ -15,11 +15,7 @@ const QUICK = new Set([
   'recordings/local/probes/gen9championsvgc2026regmc-1.log.json',
   'recordings/local/probes/gen9championsvgc2026regmc-23.log.json',
   'recordings/local/probes/gen9championsvgc2026regmc-302.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-25.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-79.log.json',
-  'recordings/local/branched/gen9championsvgc2026regmb-199.log.json',
-  'fuzz:101', 'fuzz:102', 'fuzz:103', 'fuzz:104', 'fuzz:105',
-  'fuzz:106', 'fuzz:107', 'fuzz:108', 'fuzz:109', 'fuzz:110',
+  ...Array.from({ length: 10 }, (_, k) => `fuzz:gen9championsvgc2026regmd:dev:${k + 1}`),
   'fuzz:1005', 'fuzz:1009', 'fuzz:1016',
   'mimic:gen9championsvgc2026regmcbo3-2697435503',
   'mimic:gen9championsvgc2026regmcbo3-2710985957',
@@ -42,18 +38,11 @@ const CLOSED = new Set([
   'mimic:gen9championsvgc2026regmdbo3-2723572696',
   'mimic:gen9championsvgc2026regmdbo3-2723580492',
   'mimic:gen9championsvgc2026regmdbo3-2723402906',
-  'fuzz:101', 'fuzz:102', 'fuzz:150', 'fuzz:204', 'fuzz:250',
 ]);
-const CLOSED_QUICK = new Set(['fuzz:102 p1@p2/closed']);
+const CLOSED_QUICK = new Set(['fuzz:gen9championsvgc2026regmd:dev:1 p1@p2/closed']);
 
 const RECORDINGS = [
   TRANSFORM_PROBE, // a Transform copy flinched with its source's unseen +1 move queued, the source Mega Evolving after the copy
-  'recordings/local/branched/gen9championsvgc2026regmb-144.log.json',
-  'recordings/local/branched/gen9championsvgc2026regmb-145.log.json',
-  'recordings/local/branched/gen9championsvgc2026regmb-199.log.json',
-  'recordings/local/branched/gen9championsvgc2026regmb-200.log.json',
-  'recordings/local/branched/gen9championsvgc2026regmb-46.log.json',
-  'recordings/local/branched/gen9championsvgc2026regmb-69.log.json',
   'recordings/local/probes/gen9championsvgc2026regmc-1.log.json',
   'recordings/local/probes/gen9championsvgc2026regmc-12.log.json',
   'recordings/local/probes/gen9championsvgc2026regmc-23.log.json',
@@ -62,25 +51,19 @@ const RECORDINGS = [
   'recordings/local/probes/gen9championsvgc2026regmc-296.log.json',
   'recordings/local/probes/gen9championsvgc2026regmc-302.log.json',
   'recordings/local/probes/gen9championsvgc2026regmc-303.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-100.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-111.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-122.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-23.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-24.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-25.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-26.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-34.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-48.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-70.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-71.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-75.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-76.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-78.log.json',
-  'recordings/local/scripted/gen9championsvgc2026regmb-79.log.json',
 ];
 
-// Fuzz battles 101-300: the seeds the fuzz baseline has always used.
-const FUZZ = Array.from({ length: 200 }, (_, k) => `fuzz:${101 + k}`);
+// Generated battles (`replay-plants.mjs`): legal teams drawn from everything
+// people run, some items, abilities and moves from outside it, one battle in five up to 60 turns.
+// Only the `dev` fold: the held-out audits keep the others.
+const generated = (kind, format, count) => Array.from({ length: count }, (_, k) => `${kind}:${format}:dev:${k + 1}`);
+const FUZZ = generated('fuzz', 'gen9championsvgc2026regmd', 200);
+
+// The formats outside VGC, both sides hidden, in the full tier only.
+const FORMATS = [
+  'gen9championsbssregmd', 'gen9championsou', 'gen9championsdoublesou', 'gen9championsnationaldex',
+  'gen9ou', 'gen9nationaldex', 'gen9doublesou', 'gen3ou',
+].flatMap(format => [...generated('planted', format, 5), ...generated('fuzz', format, 5)]);
 
 // Mimic battles: 100 game-1s of Reg M-C Bo3 sets uploaded on 2026-10-30
 // (`npm run crawl -- --pick 100 --day 2026-10-30`), each in
@@ -497,12 +480,15 @@ const SWEPT = [
 
 // Include explicitly graded synthetic battles outside the benchmark list.
 const gradeBattleDate = id => id === TRANSFORM_PROBE ? '2026-12-06'
-  : /^(?:fuzz|mimic):/.test(id) ? '2026-12-07' : null;
+  : /^(?:fuzz|planted|mimic):/.test(id) ? '2026-12-07' : null;
 
-const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...DECEMBER, ...PLANTED, ...SWEPT].map(id => ({
+// Closed team sheets: one Reg M-D game in three, and the first 20 generated battles.
+const CLOSED_SAMPLE = new Set([...[...MIMIC_MD, ...DECEMBER].filter((_, k) => k % 3 === 0), ...FUZZ.slice(0, 20)]);
+
+const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...DECEMBER, ...PLANTED, ...SWEPT, ...FORMATS].map(id => ({
   id,
   quick: QUICK.has(id),
-  closed: CLOSED.has(id),
+  closed: CLOSED.has(id) || CLOSED_SAMPLE.has(id),
   closedQuick: [...CLOSED_QUICK].filter(key => key.startsWith(`${id} `)).map(key => key.slice(id.length + 1)),
 }));
 

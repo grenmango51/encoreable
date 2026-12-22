@@ -29,7 +29,6 @@
  *   npm run score -- --only fuzz:220 --views p2@p1 --trace   every step of the search, on stderr: why a case gave up
  *   npm run score -- --mimic-dir <dir>      every game in <dir> as a mimic battle, not the benchmark (a corpus sweep)
  *   npm run score -- --mimic-dir <open.jsonl[.gz]>  the same sweep directly from a frozen bundle of open replays
- *   npm run score -- --tier problem --mimic-dir <dir> [--why REMOVED,CRASH]   the sweep's problem games (`fixtures/problems.js`)
  *   npm run score -- --tier fast --certify 20   one case in 20 also rebuilt one Stat Point outside every range it kept
  *   npm run score -- --merge <run.json> --census   a run's census: its work counted by kind, and the biggest hits
  *   npm run score -- --tier fast --verify hidden   with no sheet, each hit's rows under every single hidden item and
@@ -39,7 +38,7 @@
  *   npm run score -- --mimic-dir a,b,c --log <file>   one queue over several folders, in that order, each record
  *                                           added to <file> as it ends: run again to go on from where it stopped
  *
- * Flags: --tier quick|fast|full|problem --why <reason>[,<reason>...] --timings <run.json> --only <id>[,<id>...] --views <v>[,<v>...] --threads <n> --budget <n> --certify <n>
+ * Flags: --tier quick|fast|full --timings <run.json> --only <id>[,<id>...] --views <v>[,<v>...] --threads <n> --budget <n> --certify <n>
  *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...>|@<file> --remote <command> --queue <dir> --dispatch <dir> --prepare <command> --background <units-file> --commit <sha> --out <file> --merge <file>...
  *        --baseline <file> --accept --census --verify hidden,probes,trace,rows,targets,natures
  *
@@ -119,6 +118,9 @@ import { battleDateOf, chosenMovesMissing, setsFromLog } from './lib/replay-sour
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicNames, mimicRecipe, mimicSource, playMimic, usageSpreads } from './lib/mimic.mjs';
+import { expandedFormat } from './lib/formats.mjs';
+import { plantOf, plantRecipe } from './lib/replay-plants.mjs';
+import { gradeReplay } from './lib/replay-grade.mjs';
 import { closedUsageFor, closedUsageShares, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { candidateNatures, containsSpread, fullEvs } from './lib/inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
@@ -128,7 +130,6 @@ const require = createRequire(import.meta.url);
 const { BattleStream, Dex, Teams, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const { BATTLES, gradeBattleDate } = require('./fixtures/benchmark.js');
-const { GAMES: PROBLEMS } = require('./fixtures/problems.js');
 
 const ROOT = process.cwd();
 const WORKER_ROLE = 'score-worker';
@@ -189,9 +190,11 @@ function usagePrint() {
  */
 async function battleOf(id, mimicDir = null) {
   const fixtureDate = gradeBattleDate(id);
-  if (id.startsWith('fuzz:')) {
+  const plant = plantOf(id);
+  if (plant || id.startsWith('fuzz:')) {
     fuzzPool ||= fuzzTeams().teams;
-    const played = await playFuzz(fuzzRecipe(Number(id.slice(5)), fuzzPool, FUZZ_TURNS));
+    const played = await playFuzz(plant ? plantRecipe({ formatid: plant.format, n: id, varied: plant.kind === 'fuzz', cap: plant.cap })
+      : fuzzRecipe(Number(id.slice(5)), fuzzPool, FUZZ_TURNS));
     const replayed = await replayInputLog(played.inputLog);
     const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
     return { inputLog: played.inputLog, replayed, same, asSaved: null, battleDate: fixtureDate };
@@ -280,6 +283,33 @@ const VERIFIABLE = ['hidden', 'probes', 'trace', 'rows', 'targets', 'natures'];
 // outside the cut as well; it is counted apart (`teammateOutsideCut`).
 const realRemoved = p => !!p.misread?.length || (!p.kept && !p.outsideUsageCut?.length && !p.teammateOutsideCut);
 
+/**
+ * A generated battle of a format outside VGC, graded as the held-out audits
+ * grade it (`replay-grade.mjs`): the hidden sets read off the log, the rebuild
+ * replayed from fresh commands. A search that found no legal start proves
+ * nothing, like one that ended early.
+ */
+async function runFormatCase(plant, view, { trace = false } = {}) {
+  const started = performance.now();
+  let kept = null;
+  const row = await gradeReplay({ ...plant, channel: VIEWS[view].channel }, trace, (detail) => { kept = detail; });
+  const { inf, pokemon = [] } = kept || {};
+  const work = Object.fromEntries(['rounds', 'rebuilds', 'probes', 'passes', 'events'].map(k => [k, inf?.work?.[k] ?? null]));
+  const result = { REMOVED: 'REMOVED', CRASH: 'CRASH', INCOMPATIBLE: 'CRASH', NO_START: 'NO MATCH' }[row.result]
+    || (row.complete ? 'PASS' : inf.limits?.length ? 'GAVE UP' : 'NO MATCH');
+  return {
+    id: plant.id, view, format: plant.format, ...(row.battle ? { battle: row.battle } : {}),
+    result, sound: row.result !== 'REMOVED', complete: row.complete, stop: row.stop ?? null, limits: inf?.limits || [],
+    pokemon: pokemon.map(p => (row.outside?.length ? { ...p, teammateOutsideCut: true } : p)),
+    ...(row.result === 'REMOVED' ? { error: [...row.removed, ...row.misread.map(m => `misread ${m}`), ...row.invalid.map(p => `${p}: the rebuild's own set removed`)].join('; ') } : {}),
+    ...(row.error ? { error: row.error } : {}),
+    work, cpu: row.cpu ?? null, census: inf?.census ?? null,
+    broken: row.broken || 0,
+    ...(row.warnings ? { brokenAt: row.warnings.map(w => `turn ${w.turn}: ${w.expected} / ${w.actual}`) } : {}),
+    seconds: Number(((performance.now() - started) / 1000).toFixed(1)),
+  };
+}
+
 async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [] } = {}) {
   const started = Date.now();
   // A shortcut checked the slow way as the case runs (`--verify`): read where
@@ -289,6 +319,8 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     else delete process.env[`ENCOREABLE_VERIFY_${name.toUpperCase()}`];
   }
   const base = { id, view };
+  const plant = plantOf(id);
+  if (expandedFormat(plant?.format)) return runFormatCase(plant, view, { trace });
   try {
     const { infer, channel, closed } = VIEWS[view];
     const { inputLog, replayed, same, asSaved, battleDate, usageFormat } = await battleOf(id, mimicDir);
@@ -1837,14 +1869,16 @@ const HP_AT = { '-damage': 3, '-heal': 3, '-sethp': 3 };
 const pct = x => (x === null ? '-' : `${(100 * x).toFixed(1)}%`);
 
 function printGrade(records, tier) {
-  const views = [...new Set(records.map(r => r.view))];
-  const rows = [...views.map(v => [v, grade(records.filter(r => r.view === v))]), ['all', grade(records)]];
+  // Spreads count another space in each format, so each has its own row.
+  const rowOf = r => r.format?.replace(/^gen9champions/, 'champ ') || r.view;
+  const views = [...new Set(records.map(rowOf))];
+  const rows = [...views.map(v => [v, grade(records.filter(r => rowOf(r) === v))]), ['all', grade(records)]];
   console.log('');
   console.log(`score: ${tier} tier, ${records.length} case(s), ${new Set(records.map(r => r.id)).size} battle(s)`);
   console.log('');
-  console.log('view              cases  removed  PASS  NO MATCH  GAVE UP  CRASH  exact stats  median spreads   probes   passes    events  CPU hours   seconds median/p95/max');
+  console.log('view                cases  removed  PASS  NO MATCH  GAVE UP  CRASH  exact stats  median spreads   probes   passes    events  CPU hours   seconds median/p95/max');
   for (const [name, g] of rows) {
-    console.log(`${name.padEnd(16)} ${String(g.cases).padStart(6)} ${String(g.removed).padStart(8)} ${String(g.results.PASS).padStart(5)}` +
+    console.log(`${name.padEnd(18)} ${String(g.cases).padStart(6)} ${String(g.removed).padStart(8)} ${String(g.results.PASS).padStart(5)}` +
       ` ${String(g.results['NO MATCH']).padStart(9)} ${String(g.results['GAVE UP']).padStart(8)} ${String(g.results.CRASH).padStart(6)}` +
       ` ${pct(g.exactShare).padStart(12)} ${(g.medianLog10Spreads === null ? '-' : `10^${g.medianLog10Spreads.toFixed(2)}`).padStart(15)}` +
       ` ${String(g.probes).padStart(8)} ${String(g.passes).padStart(8)} ${millions(g.events).padStart(9)} ${(g.cpu / 3600).toFixed(1).padStart(10)}   ${g.seconds.median}/${g.seconds.p95}/${g.seconds.max}`);
@@ -1854,22 +1888,22 @@ function printGrade(records, tier) {
   console.log('');
   console.log('per case, median/p95/p99/max      probes                     passes                 rounds                    events           seconds');
   for (const [name, g] of rows) {
-    console.log(`${name.padEnd(16)} ${four(g.perCase.probes).padStart(28)} ${four(g.perCase.passes).padStart(22)} ${four(g.perCase.rounds).padStart(18)} ${fourM(g.perCase.events).padStart(25)}   ${four(g.seconds)}`);
+    console.log(`${name.padEnd(18)} ${four(g.perCase.probes).padStart(28)} ${four(g.perCase.passes).padStart(22)} ${four(g.perCase.rounds).padStart(18)} ${fourM(g.perCase.events).padStart(25)}   ${four(g.seconds)}`);
   }
   if (records.some(r => Number.isFinite(r.inferenceMs))) {
     console.log('\ninference only    timed   seconds median/p95/p99/max    >60s  >180s  >300s   slowest battle');
     for (const view of views) {
-      const timed = records.filter(r => r.view === view && Number.isFinite(r.inferenceMs));
+      const timed = records.filter(r => rowOf(r) === view && Number.isFinite(r.inferenceMs));
       if (!timed.length) continue;
       const ms = timed.map(r => r.inferenceMs);
       const slowest = timed.reduce((a, b) => a.inferenceMs >= b.inferenceMs ? a : b);
       const times = [median(ms), quantile(ms, 0.95), quantile(ms, 0.99), slowest.inferenceMs]
         .map(n => (n / 1000).toFixed(2)).join('/');
       const over = [60, 180, 300].map(s => String(ms.filter(n => n > s * 1000).length).padStart(6));
-      console.log(`${view.padEnd(16)} ${String(timed.length).padStart(6)} ${times.padStart(29)} ${over.join(' ')}   ${slowest.id}`);
+      console.log(`${view.padEnd(18)} ${String(timed.length).padStart(6)} ${times.padStart(29)} ${over.join(' ')}   ${slowest.id}`);
     }
   }
-  const wide = views.filter(v => { const g = grade(records.filter(r => r.view === v)); return !g.removed && !g.results.CRASH; });
+  const wide = views.filter(v => { const g = grade(records.filter(r => rowOf(r) === v)); return !g.removed && !g.results.CRASH; });
   console.log('');
   console.log(`accurate: ${grade(records).removed} real spread(s) removed, ${grade(records).witnessesRemoved} rebuilt spread(s) removed (both must be 0)`);
   console.log(`wide: ${wide.length} of ${views.length} view(s) with nothing removed and nothing crashed`);
@@ -2187,13 +2221,8 @@ async function main() {
     run = { ...parts[0], shard: null, records: cases.map(c => have.get(keyOf(c)) || { ...c, result: 'CRASH', error: 'no share carried this case' }) };
   } else {
     const tier = opt('--tier', 'quick');
-    if (!['quick', 'fast', 'full', 'problem'].includes(tier)) throw new Error('--tier quick|fast|full|problem');
-    // The problem tier: the sweep's problem games and its control, from the
-    // folder that holds them; `--why` keeps those listed for one of its reasons.
-    const why = opt('--why') ? opt('--why').split(',') : null;
-    if (tier === 'problem' && !opt('--mimic-dir')) throw new Error('--tier problem needs --mimic-dir <folder>: the games are not in the repo');
-    const listed = tier === 'problem' ? PROBLEMS.filter(([, w]) => !why || w.split(',').some(x => why.includes(x))).map(([id]) => `mimic:${id}`) : null;
-    const only = opt('--only') ? opt('--only').split(',') : listed;
+    if (!['quick', 'fast', 'full'].includes(tier)) throw new Error('--tier quick|fast|full');
+    const only = opt('--only') ? opt('--only').split(',') : null;
     const views = opt('--views') ? [...new Set(opt('--views').split(','))] : Object.keys(VIEWS);
     for (const v of views) if (!VIEWS[v]) throw new Error(`no view ${v} - have ${Object.keys(VIEWS).join(', ')}`);
     const mimicDir = opt('--mimic-dir') ? opt('--mimic-dir').split(',').map(d => path.resolve(d)).join(',') : null;

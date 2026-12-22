@@ -73,6 +73,8 @@ import { createRequire } from 'module';
 
 import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
+import { expandedFormat } from './lib/formats.mjs';
+import { plantOf, plantRecipe } from './lib/replay-plants.mjs';
 import { inferSpreads } from './lib/inference/infer.mjs';
 import { replayInputChannels, replayWithLoadCheck, simulatorAuditIdentity, simulatorLoadCount, simulatorLoadReport, startSimulatorAudit } from './lib/oracle-choices.mjs';
 import { reconstruct, reconstructRecorded, sampler } from './lib/reconstruct.mjs';
@@ -139,9 +141,11 @@ async function replayInputLog(inputLog) {
 
 let fuzzPool = null;
 async function battleOf(id) {
-  if (id.startsWith('fuzz:')) {
+  const plant = plantOf(id);
+  if (plant || id.startsWith('fuzz:')) {
     fuzzPool ||= fuzzTeams().teams;
-    const played = await playFuzz(fuzzRecipe(Number(id.slice(5)), fuzzPool, FUZZ_TURNS));
+    const played = await playFuzz(plant ? plantRecipe({ formatid: plant.format, n: id, varied: plant.kind === 'fuzz', cap: plant.cap })
+      : fuzzRecipe(Number(id.slice(5)), fuzzPool, FUZZ_TURNS));
     const replayed = await replayInputLog(played.inputLog);
     const same = battleLines(replayed.channels[1]).join('\n') === battleLines(played.ch1).join('\n');
     return { inputLog: played.inputLog, replayed, same };
@@ -583,7 +587,9 @@ function shardOf() {
 function casesOf(joint = false) {
   const tier = arg('tier', 'quick');
   const only = arg('only');
-  let cases = BATTLES.filter(b => tier === 'full' || (b.quick && (tier === 'quick' || !b.id.includes(':'))));
+  // Its views have open sheets, which the formats outside VGC do not.
+  const sheeted = BATTLES.filter(b => !expandedFormat(plantOf(b.id)?.format));
+  let cases = sheeted.filter(b => tier === 'full' || (b.quick && (tier === 'quick' || !b.id.includes(':'))));
   if (!['quick', 'recordings', 'full'].includes(tier)) throw new Error('--tier quick|recordings|full');
   if (mimicDirs().length) {
     // Every game of the folders, or those --only names: a corpus, not the benchmark.
@@ -592,7 +598,7 @@ function casesOf(joint = false) {
     cases = ids.map(id => ({ id }));
   } else if (only) {
     const ids = new Set(only.split(','));
-    cases = BATTLES.filter(b => ids.has(b.id));
+    cases = sheeted.filter(b => ids.has(b.id));
   }
   const views = (arg('views', joint ? Object.keys(VIEWS).join(',') : 'both@spectator')).split(',');
   for (const v of views) if (!VIEWS[v]) throw new Error(`unknown view ${v}`);
