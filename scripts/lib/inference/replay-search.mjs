@@ -288,8 +288,10 @@ async function* fitTogether(trial, targets, slots, options, work, finished, refi
   }
   const links = indexJoints(pass.joints || []);
   const orders = pass.orders || [];
-  const settle = map => {
-    const idle = new Map();
+  // What a pair or star last removed nothing from carries over to a proposal:
+  // its Pokemon only lose spreads from here, and most are not touched by it.
+  const still = new Map();
+  const settle = (map, idle) => {
     for (let n = 0; n < 4; n++) {
       let moved = links.length && applyJoints(map, links, orders, idle);
       moved = orderSpeeds(map, orders) || moved;
@@ -297,7 +299,7 @@ async function* fitTogether(trial, targets, slots, options, work, finished, refi
       if (!moved) break;
     }
   };
-  settle(knowledge);
+  settle(knowledge, still);
   // A third Pokémon's Speed can constrain both of the hit's
   // participants. Follow only orders Showdown actually reported.
   for (let old; actors.size !== old;) {
@@ -329,9 +331,10 @@ async function* fitTogether(trial, targets, slots, options, work, finished, refi
   const priority = [...actors].sort((a, b) => maxima.get(a).length - maxima.get(b).length);
   const propose = (first, value, range = null) => {
     const map = cloneKnowledge(knowledge);
+    const idle = new Map(still);
     if (range) {
       map.set(first, range);
-      settle(map);
+      settle(map, idle);
     }
     const edits = [];
     for (const id of new Set([first, ...priority])) {
@@ -344,7 +347,7 @@ async function* fitTogether(trial, targets, slots, options, work, finished, refi
       if (STAT_IDS.some(k => prev[k] !== evs[k])) edits.push({ slot, patch: { evs } });
       pinKnowledge(kn, evs);
       kn.known = true;
-      settle(map);
+      settle(map, idle);
     }
     if (edits.length) return edits;
   };
