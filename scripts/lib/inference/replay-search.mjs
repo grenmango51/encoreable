@@ -1423,15 +1423,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
   // A Pokemon that could not move, hit itself or fainted first never shows what it
   // chose, and when it would have moved can depend on that: walk every choice of such
   // a turn where its place in the order is wrong, or was right only under
-  // another choice than the first.
+  // another choice than the first. A move printed without its target hides that too.
   const unshown = (base) => {
     const d = base?.built.report.diffs?.[0];
     const still = d && turns[d.turn]?.filter(l => l.startsWith('|cant|') || l.startsWith('|-damage|') &&
       tagsOf(l).from === 'confusion').map(l => l.split('|')[2]);
     if (!still) return false;
     const lines = [d.expected, d.actual].map(String);
-    const ordered = lines.every(opensMoveAct), actor = lines[1].split('|')[2];
-    const silent = ordered && !turns[d.turn].some(l => opensMoveAct(l) && l.split('|')[2] === actor);
+    const ordered = lines.every(opensMoveAct);
+    const [want, got] = lines.map(l => l.split('|'));
+    const silent = ordered && !turns[d.turn].some(l => opensMoveAct(l) && l.split('|')[2] === got[2]);
+    if (want[1] === 'move' && !want[4] && [1, 2, 3].every(i => want[i] === got[i])) return true;
     if (!still.length && !silent) return false;
     return base.built.pins?.variants?.[d.turn] ||
       ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));
