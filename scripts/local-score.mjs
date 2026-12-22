@@ -94,7 +94,7 @@
  * spreads than it did, when a case breaks more proofs it was handed than it did
  * (a turn the evidence called exact that the simulator plays otherwise), when a
  * case costs more than twice its events and three million more, or when the
- * cases together cost a tenth more; a case the baseline has and the run does
+ * open sheets, the closed sheets or one format together cost a tenth more; a case the baseline has and the run does
  * not is a CRASH. A change that makes something worse on purpose - a soundness
  * fix that keeps more spreads, a search that buys results with time - accepts a
  * new baseline in the same commit, so the diff shows what got worse. With
@@ -1954,7 +1954,9 @@ const keyOf = r => `${r.id} ${r.view}`;
 // its baseline's events and at least `COST_FLOOR` more - about half a minute
 // of one workstation thread, below which a doubling is no one's wait - and a
 // run when the
-// cases it shares with the baseline spend more than `RUN_COST` times theirs.
+// cases it shares with the baseline spend more than `RUN_COST` times theirs in
+// any one group: open sheets, closed sheets, or a format outside VGC. Closed
+// cases do most of the work and would hide a slower open sheet in one sum.
 // The baseline keeps each case's events to two significant figures, so that a
 // change that costs nothing new leaves its lines alone.
 const CASE_COST = 2;
@@ -1982,6 +1984,8 @@ function compare(records, baseline, { whole = false } = {}) {
   const worse = [];
   const better = [];
   const cost = { was: 0, now: 0 };
+  const groups = new Map();
+  const groupOf = r => r.format || (VIEWS[r.view].closed ? 'closed sheets' : 'open sheets');
   const now = new Map(records.map(r => [keyOf(r), r]));
   for (const [key, was] of Object.entries(baseline.cases)) {
     const r = now.get(key);
@@ -2008,17 +2012,21 @@ function compare(records, baseline, { whole = false } = {}) {
     // not say has no cost to compare.
     const events = r.work?.events;
     if (baseline.counts?.events && typeof was.events === 'number' && typeof events === 'number') {
-      cost.was += was.events;
-      cost.now += events;
+      const group = groups.get(groupOf(r)) || { was: 0, now: 0 };
+      groups.set(groupOf(r), group);
+      for (const sum of [cost, group]) {
+        sum.was += was.events;
+        sum.now += events;
+      }
       const line = `${key}: costs ${millions(events)} events, was ${millions(was.events)} (x${(events / Math.max(1, was.events)).toFixed(1)})`;
       if (events > CASE_COST * was.events && events - was.events >= COST_FLOOR) worse.push(line);
       else if (was.events > CASE_COST * events && was.events - events >= COST_FLOOR) better.push(line);
     }
   }
-  if (cost.was > 0) {
-    const line = `the ${records.length === Object.keys(baseline.cases).length ? 'run' : 'cases it shares with the baseline'} cost ${millions(cost.now)} events, was ${millions(cost.was)} (x${(cost.now / cost.was).toFixed(2)})`;
-    if (cost.now > RUN_COST * cost.was) worse.push(line);
-    else if (cost.was > RUN_COST * cost.now) better.push(line);
+  for (const [name, { was, now }] of groups) {
+    const line = `${name}: the cases it shares with the baseline cost ${millions(now)} events, was ${millions(was)} (x${(now / Math.max(1, was)).toFixed(2)})`;
+    if (now > RUN_COST * was) worse.push(line);
+    else if (was > RUN_COST * now) better.push(line);
   }
   return { worse, better, cost };
 }

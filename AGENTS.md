@@ -104,7 +104,7 @@ Random battles and Gen 9 VGC are out of scope.
   any case breaking more of the proofs it was handed than the baseline (a turn the evidence
   called exact that the simulator plays otherwise: a bug even when the case passes),
   any case costing more than twice its baseline's simulator events (and 3 million more), the
-  cases together costing a tenth more, and in a full run any baseline case missing or playing
+  open sheets, closed sheets or any one format together costing a tenth more, and in a full run any baseline case missing or playing
   another battle. `--accept` refuses crashes, missing shares and uncommitted checkouts. Time is
   what costs, and events are time counted alike on every machine: a probe or a pass can grow a
   hundredfold inside and still count one, so never trade events for fewer probes unmeasured.
