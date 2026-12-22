@@ -4509,7 +4509,7 @@ function watchProp(p, prop, onGet) {
 function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining }) {
   const VERIFY_TRACE = verifyTrace();
   const VERIFY_ROWS = verifyRows();
-  if (!hidden) rememberEmptyHandlers(battle, VERIFY_ROWS);
+  const misses = rememberEmptyHandlers(battle, VERIFY_ROWS);
   const st = install(battle);
   const actions = battle.actions;
   // `coupled`: the first turn with a Pain Split between two Pokemon both shown
@@ -5236,7 +5236,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const rawGetCallback = battle.getCallback;
     resolveCallback = (p, effect, name) => rawGetCallback.call(battle, p, effect, name);
     const getCallback = dispatch(rawGetCallback);
-    battle.getCallback = function (target, effect, callbackName) {
+    const askedOf = (target, callbackName) => {
       if (priorAttacks && !state.dry && (callbackName === 'onTryMove' || callbackName === 'onSourceTryPrimaryHit' ||
           callbackName === 'onModifyDamage' || callbackName === 'onSourceAccuracy') &&
           target && typeof target === 'object') priorAttacks.add(target);
@@ -5246,6 +5246,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!names) into.set(target, names = new Set());
         names.add(callbackName);
       }
+    };
+    misses.asked = askedOf;
+    battle.getCallback = function (target, effect, callbackName) {
+      askedOf(target, callbackName);
       return getCallback.call(this, target, effect, callbackName);
     };
     const singleEvent = battle.singleEvent;

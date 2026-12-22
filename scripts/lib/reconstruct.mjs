@@ -1449,9 +1449,10 @@ export function override(obj, name, fn) {
 // Showdown asks for a listener on each active Pokemon several times per
 // event. Only remember an empty list. A listener itself carries mutable
 // state, a holder, ordering information and a callback into that battle.
-// The reviewed Champions findPokemonEventHandlers looks at these effect
-// identities only, except on duration queries. Look them up afresh even
-// within a single event: calling a handler can change any of them.
+// Battle.findPokemonEventHandlers looks at these effect identities only,
+// in every mod that keeps the method, except on duration queries. Look them
+// up afresh even within a single event: calling a handler can change any
+// of them.
 const missesByDex = new WeakMap();
 function sameEffects(entry, p, slots) {
   if (entry.species !== p.baseSpecies || entry.status !== p.status ||
@@ -1464,11 +1465,17 @@ function sameEffects(entry, p, slots) {
   return i === entry.slots.length;
 }
 
+/**
+ * Returns a watch: a hook that records what the simulator asks of each
+ * Pokemon's effects (`getCallback`) sets its `asked(pokemon, name)`, which a
+ * remembered miss calls in place of the look-ups it saves.
+ */
 export function rememberEmptyHandlers(battle, verify) {
   const find = battle.findPokemonEventHandlers;
   const dex = battle.dex;
-  if (dex.currentMod !== 'champions' || find !== Battle.prototype.findPokemonEventHandlers ||
-      battle.getCallback !== Battle.prototype.getCallback) return;
+  const watch = { asked: null };
+  if (find !== Battle.prototype.findPokemonEventHandlers ||
+      battle.getCallback !== Battle.prototype.getCallback) return watch;
   let bySpecies = missesByDex.get(dex);
   if (!bySpecies) missesByDex.set(dex, bySpecies = new WeakMap());
   const last = new WeakMap();
@@ -1496,6 +1503,7 @@ export function rememberEmptyHandlers(battle, verify) {
       if (verify && find.call(this, p, name, key).length) {
         throw new Error(`Simulator found a handler for a cached miss on ${p.fullname} ${name}`);
       }
+      watch.asked?.(p, name);
       // findEventHandlers appends other listeners to the returned array.
       return [];
     }
@@ -1505,6 +1513,7 @@ export function rememberEmptyHandlers(battle, verify) {
   };
   // Keep the hook out of snapshots and state signatures.
   Object.defineProperty(battle, 'findPokemonEventHandlers', { value: lookup, configurable: true, writable: true });
+  return watch;
 }
 
 // ------------------------------------------------------------ per-draw control
@@ -2961,7 +2970,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (battle.inputLog[1]?.startsWith('>rng at ')) battle.inputLog.splice(1, 1);
     if (Object.keys(subs).length) battle.inputLog.splice(1, 0, atLine(subs));
   }
-  if (state0.openSheet) rememberEmptyHandlers(battle, !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES);
+  rememberEmptyHandlers(battle, !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES);
   const sendLine = stream
     ? line => stream.write(line)
     : (line) => {

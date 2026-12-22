@@ -1,6 +1,7 @@
 /** Observe the simulator's equipment questions in both the trial search and
  * the guarded closed-sheet evidence runs. The latter must see every read. */
 import { createRequire } from 'module';
+import { rememberEmptyHandlers } from '../reconstruct.mjs';
 const { toID } = createRequire(import.meta.url)('pokemon-showdown');
 
 export function rosterIndexOf(pokemon) {
@@ -40,6 +41,9 @@ export function effectMatchesLooked(dex, field, val, looked) {
  * at its start, then hook each Pokemon once the teams are in.
  */
 export function installClosedLookups(battle, sink) {
+  // The names are recorded below as each is asked for, before the look-up
+  // a remembered miss answers.
+  rememberEmptyHandlers(battle, !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES);
   let inMove = 0;
   let dispatching = 0;
   const wrapDispatch = fn => function (...args) {
