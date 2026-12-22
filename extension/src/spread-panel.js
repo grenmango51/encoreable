@@ -1,31 +1,27 @@
 /**
- * The Stat Point panel of a branch, in the live client: a slider per stat in
- * every Pokemon's tooltip, and a block just before turn 1 of the battle log
- * with what the replay allows each inferred Pokemon's Stat Points to be.
- * Hovering a range there says which turns narrowed it; clicking keeps that
- * open. Each room says the Pokemon as its own side sees them: "your" for its
- * own team, "the opposing" for the other, so a mirror stays readable.
+ * The Stat Point panel of a branch, in the live client: what the replay
+ * allows each Pokemon's Stat Points to be, in every Pokemon's tooltip, a block
+ * just before turn 1 of the battle log with the same for every inferred
+ * Pokemon, and, at the end of each turn the log shows, what that turn proved.
+ * Hovering a range in the block says which turns narrowed it; clicking keeps
+ * that open. Each room says the Pokemon as its own side sees them: "your" for
+ * its own team, "the opposing" for the other, so a mirror stays readable.
  *
- * A Pokemon whose team was known has one spread, and its sliders sit fixed on
- * it. An inferred one's slider spans the values some spread the replay leaves
- * still has, and skips a value none has. HP, Defence and Special Defence are
- * read together - the HP a hit leaves depends on all three - and every stat
- * shares one 66-point budget, so the sliders are linked: moving one to a value
- * moves the others to the nearest spread the replay allows with it. The dark
- * part of a track is how far that slider goes with nothing else moving.
- *
- * The sliders open on the spread a player most likely brought (`typicalSpread`
- * in `knowledge.mjs`). They never change the battle, which runs on the spread
- * its rebuild found; that one is printed under them.
+ * The tooltip shows each stat's range as a bar over 0 to the most one stat
+ * takes, the stat values
+ * at its ends, and a tick where the battle's own spread sits: the branch runs
+ * on the spread its rebuild found, and nothing in the tooltip changes it.
+ * The team editor verifies draft combinations in a separate worker.
  *
  * Where the replay narrowed which HP goes with which Defence or Special
  * Defence, the sources of those ranges end with the pairings left, as grids.
  *
  * A game of a best-of set opens combined with the set's other games the
  * recordings store holds (`combineGames` in `infer.mjs`): every game is one
- * team, so the ranges, the sliders and the counts are what all of them leave,
- * the block and the sliders say which games those are, and a range's sources
- * are every game's events, each under its game.
+ * team, so the ranges and the counts are what all of them leave, the block
+ * and the tooltip say which games those are, and a range's sources are every
+ * game's events, each under its game. A turn's lines in the log are this
+ * game's own.
  *
  * The tooltip is the one `rng-panel.js` keeps up while the pointer is in it;
  * the section's `keeps-open` class asks for that.
@@ -38,8 +34,7 @@ const SPAN = 33;
 const toId = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const count = n => Number(n).toLocaleString('en');
-const short = n => (n >= 1e12 ? `${(n / 1e12).toFixed(1)}T` : n >= 1e9 ? `${(n / 1e9).toFixed(1)}B`
-  : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : count(n));
+const short = n => (n >= 1e12 ? `${(n / 1e12).toFixed(1)}T` : n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : count(n));
 const range = r => (r ? (r.min === r.max ? `${r.min}` : `${r.min}–${r.max}`) : 'none');
 
 // ---------------------------------------------------------------- the log
@@ -53,6 +48,7 @@ const unpackBits = (text, length) => {
 
 const FULL = { min: 0, max: SPAN - 1 };
 const fullRange = training => training?.evs ? { min: 0, max: training.cap } : FULL;
+const initialText = (stat, r) => `initial ${LABEL[stat]} ${range(r)}${r.count < r.max - r.min + 1 ? ` (${r.count} values)` : ''}`;
 
 /** A Pokemon as one room says it: the room's own side's is "your", the other's "the opposing". */
 const whose = (id, name, side) => `${id.slice(0, 2) === side ? 'your' : 'the opposing'} ${name}`;
@@ -76,6 +72,7 @@ function described(e, side) {
   for (const w of [...(e.who || [])].sort((x, y) => y.at - x.at)) {
     text = `${text.slice(0, w.at)}${w.id.slice(0, 2) === side ? 'your ' : 'the opposing '}${text.slice(w.at)}`;
   }
+  text = text.replace(/\bbrn\b/gi, 'burn');
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
@@ -115,22 +112,23 @@ function sourcesOf(inf) {
         moved[s] = { from: was, to: kept };
         now.ranges[s] = kept;
       }
-      let paired = false;
+      const changedPairs = [];
       if (c.grids) {
         const after = {};
         for (const d of ['def', 'spd']) {
           after[d] = unpackBits(c.grids[d], SPAN * SPAN);
           if (now.grids) after[d] = after[d].map((v, i) => v & now.grids[d][i]);
-          paired ||= !now.grids ? after[d].includes(0) : after[d].some((v, i) => v !== now.grids[d][i]);
+          if (!now.grids ? after[d].includes(0) : after[d].some((v, i) => v !== now.grids[d][i])) changedPairs.push(d);
         }
         now.grids = after;
       }
+      const paired = changedPairs.length > 0;
       const initial = c.initialStats || {};
-      const step = { e, moved, paired, initial };
+      const step = { e, moved, paired, changedPairs, initial };
       now.all.push(step);
       for (const s of Object.keys(moved)) now.steps[s].push(step);
       for (const s of STATS) if (initial[s] && !moved[s]) now.steps[s].push(step);
-      if (paired) for (const s of ['hp', 'def', 'spd']) if (!moved[s]) now.steps[s].push(step);
+      if (paired) for (const s of ['hp', ...changedPairs]) if (!moved[s] && !initial[s]) now.steps[s].push(step);
     }
   }
   return out;
@@ -149,7 +147,7 @@ function summaryBlock(b, side) {
   const inferred = (b.panel?.pokemon || []).filter(p => p.inferred);
   const cell = 'white-space:nowrap;padding:0 3px;text-align:right';
   let html = `<div class="infobox sp-summary"><strong>${inf.training?.evs ? 'EVs' : 'Stat Points'} ${readFrom(inf)} allow${inf.combined ? '' : 's'}</strong>`;
-  if (inf.training?.evs) html += `<div><small>See Replay evidence for IVs${inf.training.tera ? ', Tera types' : ''} and initial stats. Ranges can include unverified combinations.</small></div>`;
+  if (inf.training?.evs) html += `<div><small>See Replay evidence in Edit teams for IVs${inf.training.tera ? ', Tera types' : ''} and initial stats. Ranges can include unverified combinations.</small></div>`;
   if (inf.pokemon?.some(p => p.species === null)) {
     html += '<div><small>Unseen slots use guessed species. Replace them in Edit teams.</small></div>';
   }
@@ -175,26 +173,78 @@ function summaryBlock(b, side) {
     }
     html += '</table>';
   }
-  const checks = [...new Set((inf.checks || []).map(c =>
-    `${seenAt(c)} · ${described(c, side)} — ${c.reason}`))];
+  const checks = [...new Set((inf.checks || []).map(c => `${seenAt(c)} · ${described(c, side)} — ${c.reason}`))];
   if (checks.length) {
-    html += `<details><summary>${checks.length} observation${checks.length === 1 ? '' : 's'} left out of the ranges</summary>`;
-    for (const check of checks) html += `<div><small>${escapeHtml(check)}</small></div>`;
-    html += '</details>';
+    html += `<details><summary>${checks.length} observation${checks.length === 1 ? '' : 's'} left out of the ranges</summary>` +
+      `${checks.map(c => `<div><small>${escapeHtml(c)}</small></div>`).join('')}</details>`;
   }
   if (inf.complete === false) html += '<div><strong>Partial replay. Only the matching turns are verified.</strong></div>';
   if (inf.pokemon?.every(p => p.spreads === p.from)) html += `<div>No ${inf.training?.evs ? 'EV ' : ''}spreads were ruled out.</div>`;
-  html += '<div><small>Hover over a range or name for evidence. Click to keep it open. ' +
-    'Hover over a Pok&eacute;mon on the field for its sliders.</small></div></div>';
+  html += '<div><small style="color:#888">Hover a range or a name to see where it came from; click to keep it open. ' +
+    'Hover a Pok&eacute;mon on the field for its ranges.</small></div></div>';
   return `|raw|${html}`;
 }
 
-/** A room's scrollback with the Stat Point block in it, just before turn 1. */
+/**
+ * Each event of this game that moved a range or a pairing, by turn, with what
+ * it moved for every Pokemon it narrowed. A combined set's other games stay
+ * in the block's sources only: their turns are not this log's.
+ */
+function proofsByTurn(inf) {
+  const others = new Set((inf.combined?.with || []).map(g => g.game));
+  const byEvent = new Map();
+  for (const [id, src] of sourcesOf(inf)) {
+    for (const { e, moved, paired, initial } of src.all) {
+      if (e.game && others.has(e.game)) continue;
+      if (!Object.keys(moved).length && !paired && !Object.keys(initial).length) continue;
+      if (!byEvent.has(e.order)) byEvent.set(e.order, { e, cuts: [] });
+      byEvent.get(e.order).cuts.push({ id, moved, paired, initial });
+    }
+  }
+  const out = new Map();
+  for (const proof of [...byEvent.values()].sort((x, y) => x.e.turn - y.e.turn || x.e.order - y.e.order)) {
+    const t = proof.e.turn ?? 0;
+    if (!out.has(t)) out.set(t, []);
+    out.get(t).push(proof);
+  }
+  return out;
+}
+
+/** One line of the log: an event, and what it moved, as one room says it. */
+function proofHtml(b, side, { e, cuts }) {
+  const name = id => escapeHtml(whose(id, b.panel.pokemon.find(p => p.id === id)?.name || id, side));
+  const said = cuts.map(({ id, moved, paired, initial }) => {
+    const parts = Object.entries(moved).map(([s, m]) => `${LABEL[s]} <b>${range(m.to)}</b> <s>${range(m.from)}</s>`);
+    for (const s of STATS) if (initial[s]) parts.push(escapeHtml(initialText(s, initial[s])));
+    if (paired && !parts.length) parts.push('fewer HP, Def and SpD combinations fit');
+    return `${name(id)}: ${parts.join(', ')}`;
+  });
+  return `|raw|<div class="sp-proof"><small>Proved</small> ${escapeHtml(described(e, side))}` +
+    `${e.shown !== undefined ? ` <small>(shown ${escapeHtml(e.shown)})</small>` : ''}<br />&rarr; ${said.join(' &middot; ')}</div>`;
+}
+
+/**
+ * A room's scrollback with the Stat Point block in it, just before turn 1,
+ * and at the end of every turn the lines that turn proved: what was seen
+ * before turn 1 goes just after the block.
+ */
 export function annotate(lines, b, side) {
   if (!b.inference || !b.panel) return lines;
-  const block = summaryBlock(b, side);
-  const first = lines.findIndex(l => /^\|turn\|/.test(l));
-  return first < 0 ? [...lines, block] : [...lines.slice(0, first), block, ...lines.slice(first)];
+  const proofs = proofsByTurn(b.inference);
+  const said = t => (proofs.get(t) || []).map(p => proofHtml(b, side, p));
+  const out = [];
+  let placed = false;
+  for (const line of lines) {
+    const turn = /^\|turn\|(\d+)/.exec(line);
+    if (turn) {
+      const t = Number(turn[1]);
+      if (!placed) { out.push(summaryBlock(b, side)); placed = true; }
+      if (t <= b.start) out.push(...said(t - 1));
+    }
+    out.push(line);
+  }
+  if (!placed) out.push(summaryBlock(b, side));
+  return out;
 }
 
 // ------------------------------------------------------------ where it came from
@@ -216,12 +266,7 @@ function sourceHtml(b, side, id, stat) {
   for (const { e, moved, paired, initial } of steps) {
     const said = Object.entries(moved).filter(([s]) => stat === 'all' || s === stat)
       .map(([s, m]) => `${LABEL[s]}${entry.training?.evs ? ' EVs' : ''} ${range(m.from)} → ${range(m.to)}`);
-    for (const s of STATS) {
-      if (!initial[s] || (stat !== 'all' && stat !== s)) continue;
-      const { min, max, count } = initial[s];
-      const total = count < max - min + 1 ? ` (${count} values)` : '';
-      said.push(escapeHtml(`initial ${LABEL[s]} ${range(initial[s])}${total}`));
-    }
+    for (const s of STATS) if (initial[s] && (stat === 'all' || stat === s)) said.push(escapeHtml(initialText(s, initial[s])));
     if (paired && (stat === 'all' || !moved[stat])) said.push('which HP goes with which Def and SpD');
     if (!said.length) said.push('which values go together');
     html += `<p class="tooltip-section"><small>${seenAt(e)}</small> ${escapeHtml(described(e, side))}` +
@@ -261,7 +306,7 @@ function drawGrids(box, entry) {
   }
 }
 
-// ------------------------------------------------------------ the sliders
+// ------------------------------------------------------------ the tooltip
 
 /** The panel entry a tooltip's Pokemon is: same side, by name, else by species. */
 function entryFor(b, sideid, name, forme) {
@@ -270,63 +315,45 @@ function entryFor(b, sideid, name, forme) {
     mine.find(p => toId(p.species) === toId(forme) || toId(forme).startsWith(toId(p.species))) || null;
 }
 
-function stateOf(b, entry) {
-  b.sliders ||= {};
-  if (!b.sliders[entry.id]) b.sliders[entry.id] = { spread: { ...entry.spread }, reach: entry.reach || null, seq: 0 };
-  return b.sliders[entry.id];
-}
-
-/** The stops of one slider: every value the stat still takes, or just the spread's when it is fixed. */
-const valuesFor = (entry, state, stat) => (sliding(entry) ? entry.values[stat] : [state.spread[stat]]);
-const sliding = entry => entry.inferred && !entry.unrecorded && STATS.every(s => entry.values[s].length);
-
 function statTable(entry, forme) {
   return entry.stats[forme] || entry.stats[entry.species] || Object.values(entry.stats)[0];
 }
 
-/** The track: dark where the slider goes with nothing else moving, light where it moves the others. */
-function track(values, reach) {
-  if (values.length < 2) return '#9fb3c8';
-  const open = new Set(reach || values);
-  const stops = [];
-  const n = values.length - 1;
-  values.forEach((v, i) => {
-    const colour = open.has(v) ? '#9fb3c8' : '#e2e2e2';
-    const from = i === 0 ? 0 : ((i - 0.5) / n) * 100;
-    const to = i === n ? 100 : ((i + 0.5) / n) * 100;
-    stops.push(`${colour} ${from.toFixed(2)}%`, `${colour} ${to.toFixed(2)}%`);
-  });
-  return `linear-gradient(to right, ${stops.join(', ')})`;
+/** What the tooltip says of one stat: the range the replay leaves, or the one value a known team has. */
+function statRange(entry, stat) {
+  if (!entry.inferred) return { min: entry.used[stat], max: entry.used[stat] };
+  if (entry.unrecorded) return null;
+  return entry.ranges[stat] || null;
 }
 
 /** `from` is what the spreads are read from: `readFrom` of the branch's inference. */
-function sectionHtml(roomid, entry, state, forme, from) {
+function sectionHtml(entry, forme, from) {
   const table = statTable(entry, forme);
+  const span = (entry.training?.cap ?? SPAN - 1) + 1;
   let head = entry.training?.evs ? '<strong>EVs</strong> ' : '<strong>Stat Points</strong> ';
   if (!entry.inferred) head += '<small>known</small>';
   else if (entry.unrecorded) head += '<small>this recording did not keep its ranges</small>';
-  else if (!sliding(entry)) head += `<small>no spread fits ${from}</small>`;
-  else head += `<small title="${count(entry.spreads)} spreads">${short(entry.spreads)} spreads fit ${from}</small> <button class="button sp-reset">Reset</button>`;
-  const units = entry.training?.evs ? ' sp-ev' : '';
-  let html = `<p class="tooltip-section keeps-open sp-panel${units}" data-sp-room="${escapeHtml(roomid)}" data-sp-id="${entry.id}" data-sp-forme="${escapeHtml(forme)}">` +
-    `<span class="sp-head">${head}</span>`;
+  else if (STATS.some(s => !entry.ranges[s])) head += `<small>no spread fits ${from}</small>`;
+  else head += `<small title="${count(entry.spreads)} spreads">${short(entry.spreads)} spreads fit ${from}</small>`;
+  let html = `<p class="tooltip-section sp-panel${entry.training?.evs ? ' sp-ev' : ''}"><span class="sp-head">${head}</span>`;
   for (const stat of STATS) {
-    const values = valuesFor(entry, state, stat);
-    const sp = state.spread[stat];
-    const index = Math.max(0, values.indexOf(sp));
-    const fixed = values.length < 2;
-    html += `<span class="sp-row" data-sp-stat="${stat}">` +
+    const r = statRange(entry, stat);
+    const used = entry.used[stat];
+    const left = r ? (r.min / span) * 100 : 0;
+    const width = r ? ((r.max - r.min + 1) / span) * 100 : 0;
+    const value = r ? range(r) : '?';
+    const real = r && table ? (r.min === r.max ? `${table[stat][r.min]}` : `${table[stat][r.min]}–${table[stat][r.max]}`) : '';
+    const full = r && r.min === 0 && r.max === span - 1;
+    html += `<span class="sp-row${full ? ' sp-open' : ''}">` +
       `<span class="sp-label">${LABEL[stat]}</span>` +
-      `<span class="sp-end">${fixed ? '' : values[0]}</span>` +
-      (fixed ? `<input type="range" class="sp-slider" min="0" max="${entry.training?.cap ?? SPAN - 1}" value="${sp}" disabled`
-        : `<input type="range" class="sp-slider" min="0" max="${values.length - 1}" value="${index}"`) +
-      ` style="background:${track(values, state.reach?.[stat])}" />` +
-      `<span class="sp-end">${fixed ? '' : values[values.length - 1]}</span>` +
-      `<span class="sp-value">${sp}</span>` +
-      `<span class="sp-stat">${table ? table[stat][sp] : ''}</span>` +
+      `<span class="sp-bar"><span class="sp-fill" style="left:${left.toFixed(1)}%;width:${width.toFixed(1)}%"></span>` +
+      (entry.inferred && !entry.unrecorded ? `<span class="sp-tick" style="left:${(((used + 0.5) / span) * 100).toFixed(1)}%" title="this battle runs on ${used}"></span>` : '') +
+      '</span>' +
+      `<span class="sp-value">${value}</span>` +
+      `<span class="sp-stat">${real}</span>` +
       '</span>';
   }
-  if (sliding(entry)) {
+  if (entry.inferred && !entry.unrecorded) {
     if (entry.training?.evs) html += '<span class="sp-foot"><small>Stats use this branch’s IVs and nature.</small></span>';
     html += `<span class="sp-foot"><small>This battle runs on ${STATS.map(s => entry.used[s]).join(' / ')}` +
       `${entry.usedFits === false ? ', which the set\'s other games rule out' : ''}</small></span>`;
@@ -341,24 +368,29 @@ function addStyles() {
   style.textContent = [
     '#tooltipwrapper .tooltip p.sp-panel { margin: 0; padding-top: 3px; }',
     '#tooltipwrapper .tooltip .sp-head, #tooltipwrapper .tooltip .sp-foot { display: block; line-height: 20px; font-size: 9pt; white-space: nowrap; }',
+    '#tooltipwrapper .tooltip p.sp-panel .sp-foot { white-space: normal; line-height: 15px; padding: 3px 0; overflow-wrap: anywhere; }',
+    '#tooltipwrapper .tooltip:has(.sp-panel) { max-height: calc(100dvh - 24px); overflow-y: auto; }',
     '#tooltipwrapper .tooltip .sp-head small, #tooltipwrapper .tooltip .sp-foot small { font-size: 8pt; color: #666666; }',
-    '#tooltipwrapper .tooltip .sp-reset { font-size: 8pt; padding: 0 5px; height: 16px; line-height: 15px; margin-left: 4px; vertical-align: middle; }',
-    '#tooltipwrapper .tooltip .sp-row { display: block; height: 20px; line-height: 20px; white-space: nowrap; font-size: 9pt; }',
+    '#tooltipwrapper .tooltip .sp-row { display: block; height: 18px; line-height: 18px; white-space: nowrap; font-size: 9pt; }',
     '#tooltipwrapper .tooltip .sp-label { display: inline-block; width: 30px; vertical-align: middle; }',
-    '#tooltipwrapper .tooltip .sp-end { display: inline-block; width: 18px; font-size: 8pt; color: #666666; text-align: center; vertical-align: middle; }',
-    '#tooltipwrapper .tooltip .sp-slider { width: 132px; height: 14px; margin: 0 2px; vertical-align: middle;',
-    '  -webkit-appearance: none; appearance: none; border: 1px solid #888888; border-radius: 3px; }',
-    '#tooltipwrapper .tooltip .sp-slider:disabled { opacity: 0.8; }',
-    '#tooltipwrapper .tooltip .sp-slider::-webkit-slider-thumb { -webkit-appearance: none;',
-    '  width: 9px; height: 12px; background: #555555; border-radius: 2px; }',
-    '#tooltipwrapper .tooltip .sp-slider::-moz-range-thumb { width: 9px; height: 12px;',
-    '  background: #555555; border: 0; border-radius: 2px; }',
-    '#tooltipwrapper .tooltip .sp-value { display: inline-block; width: 22px; text-align: right; font-weight: bold; vertical-align: middle; }',
-    '#tooltipwrapper .tooltip .sp-stat { display: inline-block; width: 34px; text-align: right; color: #555555; vertical-align: middle; }',
-    // Both endpoints and the selected EV count can have three digits.
-    '#tooltipwrapper .tooltip .sp-ev .sp-end { width: 23px; }',
-    '#tooltipwrapper .tooltip .sp-ev .sp-slider { width: 120px; }',
-    '#tooltipwrapper .tooltip .sp-ev .sp-value { width: 26px; margin-left: 6px; border-left: 1px solid rgba(128,128,128,.5); }',
+    '#tooltipwrapper .tooltip .sp-bar { position: relative; display: inline-block; width: 120px; height: 8px; margin: 0 6px 0 2px;',
+    '  vertical-align: middle; background: #e2e2e2; border-radius: 4px; }',
+    '#tooltipwrapper .tooltip .sp-fill { position: absolute; top: 0; bottom: 0; background: #4a6d9a; border-radius: 4px; }',
+    '#tooltipwrapper .tooltip .sp-open .sp-fill { background: #b9c6d6; }',
+    '#tooltipwrapper .tooltip .sp-tick { position: absolute; top: -3px; width: 2px; height: 14px; margin-left: -1px; background: #222222; }',
+    '#tooltipwrapper .tooltip .sp-value { display: inline-block; width: 40px; font-weight: bold; vertical-align: middle; }',
+    // EV ranges can have three digits at both ends.
+    '#tooltipwrapper .tooltip .sp-ev .sp-bar { width: 100px; }',
+    '#tooltipwrapper .tooltip .sp-ev .sp-value { width: 60px; }',
+    '#tooltipwrapper .tooltip .sp-open .sp-value { font-weight: normal; color: #777777; }',
+    '#tooltipwrapper .tooltip .sp-stat { display: inline-block; width: 56px; text-align: right; color: #555555; vertical-align: middle; }',
+    // What a turn proved, at the end of the turn in the battle log.
+    '.battle-log .sp-proof { margin: 3px 8px 3px 10px; padding: 3px 7px; border-left: 3px solid #4a6d9a; background: rgba(74,109,154,.09);',
+    '  font-size: 8.5pt; line-height: 1.45; }',
+    '.battle-log .sp-proof small { color: #666666; }',
+    '.battle-log .sp-proof s { color: #888888; }',
+    '.dark .battle-log .sp-proof { border-left-color: #8fb3e0; background: rgba(143,179,224,.12); }',
+    '.dark .battle-log .sp-proof small, .dark .battle-log .sp-proof s { color: #aaaaaa; }',
     // The box a range's sources show in: `#tooltipwrapper .tooltip` in battle.css, and its locked look once clicked.
     '#sp-source { position: fixed; z-index: 60; width: 300px; text-align: left; color: black; border: 1px solid #888888;',
     '  background: #EEEEEE; background: rgba(240,240,240,.95); border-radius: 5px; pointer-events: none; }',
@@ -377,78 +409,9 @@ function addStyles() {
 /**
  * Wires the panel into the client.
  *
- * @param call      the room's Worker call
  * @param branchOf  the branch a room belongs to, with its loaded panel, or null
  */
-export function install({ call, branchOf }) {
-  const sectionOf = node => (node && node.closest ? node.closest('#tooltipwrapper .sp-panel') : null);
-
-  function redraw(roomid, id) {
-    const b = branchOf(roomid);
-    const el = document.querySelector(`#tooltipwrapper .tooltip .sp-panel[data-sp-id="${id}"]`);
-    const entry = b?.panel?.pokemon.find(p => p.id === id);
-    if (!el || !entry || el.dataset.spRoom !== roomid) return;
-    const holder = document.createElement('div');
-    holder.innerHTML = sectionHtml(roomid, entry, stateOf(b, entry), el.dataset.spForme, readFrom(b.inference));
-    el.replaceWith(holder.firstChild);
-  }
-
-  async function settle(section, ask) {
-    const roomid = section.dataset.spRoom;
-    const id = section.dataset.spId;
-    const b = branchOf(roomid);
-    const entry = b?.panel?.pokemon.find(p => p.id === id);
-    if (!entry) return;
-    const state = stateOf(b, entry);
-    const seq = ++state.seq;
-    const got = await ask(b, entry, state);
-    if (seq !== state.seq) return;
-    // With nothing back, the thumb goes back to where the state still has it.
-    if (got) {
-      state.spread = got.spread;
-      state.reach = got.reach;
-    }
-    redraw(roomid, id);
-  }
-
-  // `#tooltipwrapper` hides the box on any click inside it; a click on the
-  // panel is stopped before it gets there.
-  document.addEventListener('click', (e) => {
-    const section = sectionOf(e.target);
-    if (!section) return;
-    e.stopPropagation();
-    if (e.target.closest('.sp-reset')) {
-      e.preventDefault();
-      settle(section, (b, entry) => call('spreadReach', b.panel.handle, entry.id, entry.typical)).catch(err => console.error('[encoreable]', err));
-    }
-  }, true);
-
-  // The readout follows the thumb; the others move once it is let go.
-  document.addEventListener('input', (e) => {
-    const section = sectionOf(e.target);
-    if (!section || !e.target.classList.contains('sp-slider')) return;
-    const b = branchOf(section.dataset.spRoom);
-    const entry = b?.panel?.pokemon.find(p => p.id === section.dataset.spId);
-    const row = e.target.closest('.sp-row');
-    if (!entry || !row) return;
-    const stat = row.dataset.spStat;
-    const sp = valuesFor(entry, stateOf(b, entry), stat)[Number(e.target.value)];
-    row.querySelector('.sp-value').textContent = sp;
-    const table = statTable(entry, section.dataset.spForme);
-    row.querySelector('.sp-stat').textContent = table ? table[stat][sp] : '';
-  }, true);
-
-  document.addEventListener('change', (e) => {
-    const section = sectionOf(e.target);
-    if (!section || !e.target.classList.contains('sp-slider')) return;
-    const stat = e.target.closest('.sp-row').dataset.spStat;
-    const index = Number(e.target.value);
-    settle(section, (b, entry, state) => {
-      const value = valuesFor(entry, state, stat)[index];
-      return call('spreadMove', b.panel.handle, entry.id, stat, value, state.spread);
-    }).catch(err => console.error('[encoreable]', err));
-  }, true);
-
+export function install({ branchOf }) {
   // Where a range in the log's Stat Point block came from: shown while a cell
   // is hovered, and kept, in the client's locked look, once it is clicked.
   let pinned = null;
@@ -530,7 +493,7 @@ export function install({ call, branchOf }) {
         const forme = (pokemon && pokemon.speciesForme) || (serverPokemon && serverPokemon.speciesForme) || '';
         const entry = side && entryFor(b, side.sideid, name, forme);
         if (!entry) return html;
-        return html + sectionHtml(roomid, entry, stateOf(b, entry), forme, readFrom(b.inference));
+        return html + sectionHtml(entry, forme, readFrom(b.inference));
       } catch (err) {
         return html;
       }
@@ -548,6 +511,22 @@ export function install({ call, branchOf }) {
 /** Loads a branch's panel from its Worker battle, once both rooms can show it. */
 export async function loadPanel(b, call) {
   b.panel = await call('spreadPanel', b.key, b.inference || null);
-  b.sliders = {};
   return b.panel;
+}
+
+// Use actual changes to the projected ranges and joint grids. An event that
+// merely mentions a Pokémon does not explain a stat.
+export function statSources(b, side, id, stat) {
+  if (!b.inference) return [];
+  b.sources ||= sourcesOf(b.inference);
+  return (b.sources.get(id)?.steps[stat] || []).map(({ e, moved, changedPairs, initial }) => {
+    const direct = moved[stat];
+    const linked = e.cuts.flatMap(c => c.narrowed.filter(s => c.id !== id || stat !== s)
+      .map(s => c.pokemon + ' ' + LABEL[s]));
+    const detail = direct ? LABEL[stat] + ' ' + range(direct.from) + ' → ' + range(direct.to) :
+      initial[stat] ? initialText(stat, initial[stat]) :
+      'Fewer HP + ' + changedPairs.map(d => LABEL[d]).join(' / ') + ' combinations';
+    return seenAt(e) + ' · ' + described(e, side) + (e.shown ? ' (' + e.shown + ')' : '') +
+      ' · ' + detail + (linked.length ? ' · Also narrowed ' + linked.join(', ') : '');
+  });
 }

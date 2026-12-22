@@ -24,3 +24,6 @@ if (typeof globalThis.setImmediate !== 'function') {
   };
   globalThis.clearImmediate = (id) => { queue.delete(id); };
 }
+
+// Shared inference uses opt-in Node diagnostics, including on the closed-sheet path.
+globalThis.process ??= { env: Object.create(null) };

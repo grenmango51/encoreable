@@ -18,7 +18,18 @@ chrome.action.onClicked.addListener(() => {
 });
 
 async function openInPlay(request) {
+  const key = 'analysis:' + (request.recordingId || 'reconstructed-' + request.replay.id);
+  const old = (await chrome.storage.session.get(key))[key];
+  if (old && request.replay) {
+    try {
+      if (await chrome.tabs.sendMessage(old, { op:'resume', request })) {
+        await chrome.tabs.update(old, { active:true });
+        return { tabId:old };
+      }
+    } catch { /* Tab closed or navigated away. */ }
+  }
   const tab = await chrome.tabs.create({ url: PLAY });
+  await chrome.storage.session.set({ [key]:tab.id });
   await chrome.storage.session.set({ [pendingKey(tab.id)]: request });
   return { tabId: tab.id };
 }
@@ -29,7 +40,7 @@ const handlers = {
   set: ({ set }) => store.ofSet(set),
   put: ({ name, text, source }) => store.put({ name, text, source }),
   remove: ({ id }) => store.remove(id),
-  open: ({ recordingId, replay, turn }) => openInPlay({ recordingId, replay, turn: Number(turn) || 1, at: Date.now() }),
+  open: ({ recordingId, replay, turn, resume }) => openInPlay({ recordingId, replay, resume, turn: Number(turn) || 1, at: Date.now() }),
   pending: async (_msg, sender) => {
     const key = pendingKey(sender.tab && sender.tab.id);
     const found = (await chrome.storage.session.get(key))[key] || null;
@@ -37,7 +48,7 @@ const handlers = {
     if (found && found.recordingId) {
       const row = await store.get(found.recordingId);
       if (!row) return { ...found, error: `recording "${found.recordingId}" is not in the store any more` };
-      return { ...found, recording: { name: row.name, text: row.text } };
+      return { ...found, recording: { name: row.name, text: row.text, replay: row.source?.match(/^replay\.pokemonshowdown\.com\/(.+)$/)?.[1] } };
     }
     return found;
   },

@@ -3,7 +3,7 @@
  *
  * The built extension is installed in a throwaway Chrome, which opens the live
  * play.pokemonshowdown.com as a guest. A recording is branched at turn 4 and
- * played forward in the two rooms the extension opens, one per side, by real
+ * played forward in one native room for both sides, by real
  * mouse clicks on the client's own buttons: a move, a target, a forced switch,
  * one Cancel. Part way through, the page is reloaded with a fake room in the
  * URL, and the branch has to come back where it was. At the end the branch's
@@ -82,7 +82,7 @@ export async function run({ root, dist, headful, verbose }) {
 
     const opened = await page.evaluate(`encoreable.openBranch({ inputLog: ${JSON.stringify(original)}, turn: ${TURN}, source: ${JSON.stringify(posix(root, file))} })`);
     console.log(`  branched ${posix(root, file)} at turn ${opened.turn} -> ${opened.rooms.join(', ')}`);
-    const rooms = { p1: opened.rooms[0], p2: opened.rooms[1] };
+    const rooms = { p1: opened.rooms[0], p2: opened.rooms[0] };
 
     let reloaded = false;
     let lastTurn = opened.turn;
@@ -92,6 +92,7 @@ export async function run({ root, dist, headful, verbose }) {
       for (const side of ['p1', 'p2']) {
         await focus(page, rooms[side]);
         for (let k = 0; k < 6; k++) {
+          if (await page.evaluate('encoreable.branches()[0].actor') !== side) break;
           const next = await nextButton(page, rooms[side]);
           if (next.ended) { ended = true; break; }
           if (next.busy) {
@@ -145,12 +146,12 @@ export async function run({ root, dist, headful, verbose }) {
         await sleep(1500);
         await clientReady(page);
         const restored = await page.waitFor(`(() => {
-          const a = app.rooms[${JSON.stringify(rooms.p1)}], b = app.rooms[${JSON.stringify(rooms.p2)}];
-          return a && b && a.battle && b.battle && b.request && b.battle.atQueueEnd
+          const b = app.rooms[${JSON.stringify(rooms.p1)}];
+          return b && encoreable.branches()[0]?.rooms.length === 1 && b.battle && b.request && b.battle.atQueueEnd
             ? { turn: b.battle.turn, focused: app.curRoom && app.curRoom.id } : null;
         })()`, 30000).catch(() => null);
         results.reloadRestored = !!restored && restored.turn === before.turn;
-        console.log(`  reloaded at ${before.url} on turn ${before.turn}: ${restored ? `both rooms rebuilt at turn ${restored.turn}, ${restored.focused} focused` : 'NOT rebuilt'}`);
+        console.log(`  reloaded at ${before.url} on turn ${before.turn}: ${restored ? `room rebuilt at turn ${restored.turn}, ${restored.focused} focused` : 'NOT rebuilt'}`);
         continue;
       }
       if (!acted) await sleep(400);

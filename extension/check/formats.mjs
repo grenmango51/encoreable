@@ -1,5 +1,5 @@
-/** Rebuild saved public replays inside the extension. Keep the two rooms
- * local, click the client's controls, and check the new branch in Node. */
+/** Rebuild saved public replays inside the extension. Keep the battle
+ * room local, click the client's controls, and check the new branch in Node. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,64 +23,74 @@ async function screenshot(page, name) {
   fs.writeFileSync(path.join(dir, name + '.png'), Buffer.from(data, 'base64'));
 }
 
-// Moving this slider to the right end would exceed the team member's
-// budget unless another slider pays for it. Wait for the Worker redraw,
-// since the input event itself moves only the selected readout.
-async function checkEVSliders(page, id) {
+// The tooltip's bars run to the most EVs one stat takes, not to 32.
+async function checkEVBars(page, id) {
   assert(await hover(page, `#room-${id} [data-tooltip^="activepokemon|0|0"]`));
-  const panel = `document.querySelector('#tooltipwrapper .sp-panel[data-sp-room="${id}"]')`;
-  await page.waitFor(`${panel}?.querySelectorAll('.sp-slider').length === 6`);
-  const changed = await page.evaluate(`(() => {
-    const section = ${panel};
-    const rows = [...section.querySelectorAll('.sp-row')];
-    const values = rows.map(r => Number(r.querySelector('.sp-value').textContent));
-    const total = values.reduce((a, b) => a + b, 0);
-    for (const [index, row] of rows.entries()) {
-      const input = row.querySelector('input');
-      const end = row.querySelectorAll('.sp-end')[1];
-      const high = Number(end.textContent);
-      if (input.disabled || total - values[index] + high <= 510) continue;
-      const gap = row.querySelector('.sp-value').getBoundingClientRect().left - end.getBoundingClientRect().right;
-      section.dataset.pending = 'yes';
-      input.value = input.max;
-      for (const type of ['input', 'change']) input.dispatchEvent(new Event(type, { bubbles: true }));
-      return { index, high, gap };
-    }
+  const rows = await page.waitFor(`(() => {
+    const section = document.querySelector('#tooltipwrapper .sp-panel.sp-ev');
+    const rows = [...(section?.querySelectorAll('.sp-row') || [])].map(row => {
+      const bar = row.querySelector('.sp-bar').getBoundingClientRect(), fill = row.querySelector('.sp-fill').getBoundingClientRect();
+      return { value: row.querySelector('.sp-value').textContent, inside: fill.left >= bar.left - 1 && fill.right <= bar.right + 1 };
+    });
+    return rows.length === 6 && rows;
   })()`);
-  assert(changed && changed.gap > 0, 'a three-digit range end needs space before the selected EVs');
-  const values = await page.waitFor(`(() => {
-    const section = ${panel};
-    if (section && !section.dataset.pending) return [...section.querySelectorAll('.sp-value')].map(e => Number(e.textContent));
-  })()`);
-  assert.equal(values[changed.index], changed.high);
-  assert(values.reduce((a, b) => a + b, 0) <= 510);
-  await screenshot(page, 'gen9ou-adjusted');
+  assert(rows.every(row => row.inside && /^\d+(–\d+)?$/.test(row.value)), JSON.stringify(rows));
+  assert(rows.some(row => Number(row.value.split('–').at(-1)) > 32), 'EV ranges were cut at the Stat Point limit');
+  await screenshot(page, 'gen9ou-tooltip');
   await stepOff(page);
+}
+
+// Formats with EVs open the export text, the others Showdown's Teambuilder.
+async function editor(page, n) {
+  await page.evaluate(`encoreable.editTeams(${n}).catch(err => { window.__editorError = err.message; }); void 0`);
+  const text = await page.waitFor(`window.__editorError ? { error: window.__editorError } :
+    document.querySelector('.enc-text-dialog')?.open ? { text: true } :
+    document.querySelector('.enc-team-dialog')?.open ? { text: false } : null`);
+  assert(!text.error, text.error);
+  if (text.text) return { text: true, exports: await page.evaluate(`[...document.querySelectorAll('.enc-team-panes textarea')].map(a => a.value)`) };
+  const exports = [];
+  for (const side of ['p1', 'p2']) {
+    assert(await click(page, `.enc-team-dialog [data-id="${side}:0"]`));
+    const unknown = await page.evaluate(`document.querySelector('.enc-team-dialog [data-card="${side}:0"] pre')?.textContent || ''`);
+    assert.match(unknown, /Unknown/, 'the original evidence keeps unobserved values');
+    assert(await click(page, '.enc-team-dialog header [data-action=io]'));
+    exports.push(await page.waitFor(`document.querySelector('.enc-io textarea').value`));
+    assert(await click(page, '.enc-io [data-action=io]'));
+    await page.evaluate(`document.querySelector('.enc-io textarea').value = ''`);
+  }
+  return { text: false, exports };
+}
+
+async function closeEditor(page) {
+  const open = '.enc-text-dialog,.enc-team-dialog';
+  assert(await click(page, '.enc-text-dialog [data-action=cancel],.enc-team-dialog [data-action=cancel]'));
+  await page.waitFor(`!document.querySelector('${open}')`);
 }
 
 async function play(page, opened, active) {
   const { n, rooms, turn } = opened;
   const before = await page.evaluate(`encoreable.exportLog(${n})`);
   await page.evaluate(`encoreable.rng(${n}, 'force crit any')`);
-  for (const id of rooms) {
-    await focus(page, id);
-    const room = `app.rooms[${JSON.stringify(id)}]`;
-    await page.waitFor(`${room}.request?.active?.length === ${active} && ${room}.battle.atQueueEnd`);
-    if (id === rooms[0]) await screenshot(page, before.formatid + '-turn');
-    if (before.formatid === 'gen9ou' && id === rooms[1]) await checkEVSliders(page, id);
-    let actions = 0;
-    for (let count = 0; count < 10; count++) {
-      const next = await nextButton(page, id);
-      if (next.busy || next.ended || next.waiting) break;
-      assert(next.sel && !next.gone, JSON.stringify(next));
-      await stepOff(page);
-      assert(await click(page, next.sel, next.index));
-      actions++;
-      await sleep(250);
-      if (await page.evaluate(`${room}.battle.turn > ${turn} || ${room}.choice?.waiting`)) break;
-    }
-    assert(actions > 0, 'no native choice on ' + id);
+  const [id] = rooms;
+  await focus(page, id);
+  const room = `app.rooms[${JSON.stringify(id)}]`;
+  await page.waitFor(`${room}.request?.active?.length === ${active} && ${room}.battle.atQueueEnd`);
+  await screenshot(page, before.formatid + '-turn');
+  if (before.formatid === 'gen9ou') await checkEVBars(page, id);
+  // One room asks each side in turn.
+  const asked = new Set();
+  for (let count = 0; count < 24; count++) {
+    const side = await page.evaluate(`${room}.request?.side?.id`);
+    const next = await nextButton(page, id);
+    if (next.ended || await page.evaluate(`${room}.battle.turn > ${turn}`)) break;
+    if (next.busy || next.waiting) { await sleep(250); continue; }
+    assert(next.sel && !next.gone, JSON.stringify(next));
+    await stepOff(page);
+    assert(await click(page, next.sel, next.index));
+    asked.add(side);
+    await sleep(250);
   }
+  assert.deepEqual([...asked].sort(), ['p1', 'p2'], 'the native controls did not ask both sides');
   const after = await page.waitFor(`(async () => {
     const log = await encoreable.exportLog(${n});
     const tail = log.inputLog.slice(${before.inputLog.length});
@@ -95,7 +105,7 @@ async function play(page, opened, active) {
 }
 
 async function checkPin(page, format) {
-  assert(await click(page, '.enc-team-dialog [data-view=pin]'));
+  assert(await click(page, '.enc-text-dialog [data-view=pin]'));
   const panel = 'document.querySelector(".enc-pin-panel")';
   assert.equal(await page.evaluate(`${panel}.querySelector('[data-pin-mode]').selectedOptions[0].text`), 'EVs');
   assert.equal(await page.evaluate(`${panel}.querySelectorAll('[data-stat]').length`), 6);
@@ -117,7 +127,7 @@ async function checkPin(page, format) {
 
 async function replaceUnseen(page, opened) {
   const before = await page.evaluate(`encoreable.exportLog(${opened.n})`);
-  assert(await click(page, '.enc-team-dialog [data-view=sets]'));
+  assert(await click(page, '.enc-text-dialog [data-view=sets]'));
   const replacement = 'Kangaskhan @ Leftovers\nAbility: Early Bird\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Earthquake';
   const changed = await page.evaluate(`(() => {
     for (const [i, area] of [...document.querySelectorAll('.enc-team-panes textarea')].entries()) {
@@ -130,14 +140,13 @@ async function replaceUnseen(page, opened) {
     }
   })()`);
   assert(changed, 'a guessed roster member can be edited');
-  assert(await click(page, '.enc-team-dialog [data-action=apply]'));
-  const result = await page.waitFor(`document.querySelector('.enc-team-dialog .enc-team-error')?.textContent ||
-    (!document.querySelector('.enc-team-dialog') && encoreable.branches().at(-1))`);
-  assert(result.n && result.n !== opened.n, JSON.stringify(result));
+  assert(await click(page, '.enc-text-dialog [data-action=apply]'));
+  const result = await page.waitFor(`document.querySelector('.enc-text-dialog .enc-team-error')?.textContent ||
+    (!document.querySelector('.enc-text-dialog') && encoreable.branches().find(b => b.n === ${opened.n}))`);
+  assert.equal(result.n, opened.n, JSON.stringify(result));
   const edited = await page.evaluate(`encoreable.exportLog(${result.n})`);
   assert(edited.inputLog.some(line => line.startsWith(`>player ${changed} `) && line.includes('Kangaskhan')));
   assert.deepEqual(battleLines(edited.log), battleLines(before.log));
-  assert.deepEqual((await page.evaluate(`encoreable.exportLog(${opened.n})`)).inputLog, before.inputLog);
   await screenshot(page, 'gen3ou-replaced');
 }
 
@@ -166,12 +175,12 @@ async function onePlayer(page, id, turn, text) {
     assert.equal(outcome, 'done');
     const opened = await page.evaluate('window.__testImport');
     assert.equal(opened.turn, turn);
-    assert(await click(page, '.enc-team-dialog [data-view=evidence]'));
+    await editor(page, opened.n);
+    assert(await click(page, '.enc-text-dialog [data-view=evidence]'));
     const unknown = await page.evaluate(`Array.from(document.querySelectorAll('.enc-team-panes textarea'),
       a => a.value.includes('Unknown Nature'))`);
     assert.deepEqual(unknown, [false, true], 'only the other player has hidden sets');
-    assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
-    await page.waitFor('!document.querySelector(".enc-team-dialog")');
+    await closeEditor(page);
 
     // Same species, different version of the team. A teambuilder match
     // is only a convenience, and cannot prevent a public reconstruction.
@@ -180,14 +189,15 @@ async function onePlayer(page, id, turn, text) {
     const automatic = await page.evaluate(`(async () => {
       Storage.teams[0].team = ${JSON.stringify(Teams.pack(wrong))};
       const opened = await encoreable.openReplay(${JSON.stringify(id)}, ${turn});
-      return { turn: opened.turn, banner: document.getElementById('encoreable-banner')?.textContent };
+      return { n: opened.n, turn: opened.turn, banner: document.getElementById('encoreable-banner')?.textContent };
     })()`);
     assert.equal(automatic.turn, turn);
     assert.match(automatic.banner, /Inferred both teams after "My OU team"/);
-    assert(await click(page, '.enc-team-dialog [data-view=evidence]'));
+    await editor(page, automatic.n);
+    assert(await click(page, '.enc-text-dialog [data-view=evidence]'));
     assert.deepEqual(await page.evaluate(`Array.from(document.querySelectorAll('.enc-team-panes textarea'),
       a => a.value.includes('Unknown Nature'))`), [true, true]);
-    assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
+    await closeEditor(page);
   } finally { await page.evaluate('Storage.teams = window.__priorTeams; delete window.__priorTeams'); }
 }
 
@@ -222,7 +232,7 @@ async function reopenBoth(chrome, page, id, turn) {
       const { tab, got } = await clickRecording(chrome, store, key, turn);
       try {
         assert.equal(got.turn, turn, got.banner);
-        assert.equal(got.branch.rooms.length, 2);
+        assert.equal(got.branch.rooms.length, 1);
       } finally {
         tab.close();
         await fetch(`http://127.0.0.1:${chrome.port}/json/close/${tab.target.id}`);
@@ -272,24 +282,23 @@ async function testImport(page, id, log, turn, teams) {
   assert.equal(outcome, 'done');
   const second = await page.evaluate('window.__testImport');
   assert.equal(second.turn, turn);
-  assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
-  await page.waitFor('!document.querySelector(".enc-team-dialog")');
   if (format === 'gen9ou') await onePlayer(page, id, turn, teams[0]);
   // Insert an observation that the simulator cannot print. The original
   // input is unchanged. The extension must save the verified prefix and
-  // decline the next turn, even with both legal teams supplied.
+  // stop there when asked for the next turn, even with both legal teams.
   if (format === 'gen9ou') {
     log = log.replace(`|turn|${turn}\n`, `|turn|${turn}\n|-message|Unexpected observation\n`);
     await page.evaluate(`void (window.__partial = encoreable.openReplay(${JSON.stringify(id)}, ${turn + 1}, true)
-      .then(() => 'opened', err => err.message))`);
+      .then(opened => ({ turn: opened.turn, banner: document.getElementById('encoreable-banner')?.textContent }), err => ({ error: err.message })))`);
     await page.waitFor('document.querySelector(".enc-import-dialog")?.open');
     await page.evaluate(`${JSON.stringify(teams)}.forEach((text, i) => {
       document.getElementById("enc-import-p" + (i + 1)).value = text;
     })`);
     assert(await click(page, '.enc-import-dialog [data-action=import]'));
     await page.waitFor('!document.querySelector(".enc-import-dialog")', 60000);
-    const message = await page.evaluate('window.__partial');
-    assert(message.includes(`matched up to the start of turn ${turn} of`), message);
+    const partial = await page.evaluate('window.__partial');
+    assert.equal(partial.turn, turn, JSON.stringify(partial));
+    assert(partial.banner.includes(`Verified through turn ${turn} of`), partial.banner);
   }
   await page.send('Fetch.disable');
 }
@@ -329,13 +338,15 @@ export async function run({ root, dist, headful }) {
       console.log(`  rebuilt in ${built.seconds}s`);
       assert.equal(built.opened.turn, turn);
       assert(built.count > 0);
-      const areas = 'Array.from(document.querySelectorAll(".enc-team-dialog .enc-team-panes textarea"))';
-      const exports = await page.evaluate(`${areas}.map(a => a.value)`);
-      assert(exports.every(t => !t.includes('Dynamax Level: 0')), 'internal move marker in the team editor');
-      assert(await click(page, '.enc-team-dialog [data-view=evidence]'), 'replay evidence tab');
+      const areas = 'Array.from(document.querySelectorAll(".enc-text-dialog .enc-team-panes textarea"))';
+      const { text: asText, exports } = await editor(page, built.opened.n);
+      assert(exports.every(t => t && !t.includes('Dynamax Level: 0')), 'internal move marker in the team editor');
+      if (asText) {
+        assert(await click(page, '.enc-text-dialog [data-view=evidence]'), 'replay evidence tab');
+        const evidence = await page.evaluate(`${areas}.map(a => a.readOnly && a.value.includes('Unknown') && a.value.includes(' Nature'))`);
+        assert.deepEqual(evidence, [true, true], 'both evidence panes distinguish unobserved values');
+      }
       await screenshot(page, id.split('-')[0] + '-evidence');
-      const evidence = await page.evaluate(`${areas}.map(a => a.readOnly && a.value.includes('Unknown') && a.value.includes(' Nature'))`);
-      assert.deepEqual(evidence, [true, true], 'both evidence panes distinguish unobserved values');
       if (id.startsWith('gen3ou-')) {
         const text = await page.evaluate(`${areas}[0].value`);
         assert.match(text, /Initial stats narrowed to HP/);
@@ -344,11 +355,11 @@ export async function run({ root, dist, headful }) {
       }
       if (id.startsWith('gen9ou-')) await checkPin(page, 'gen9ou');
       if (id.startsWith('gen3ou-')) await replaceUnseen(page, built.opened);
-      else assert(await click(page, '.enc-team-dialog [data-action=cancel]'));
+      else await closeEditor(page);
       await play(page, built.opened, active);
       await testImport(page, id, log, turn, exports);
       if (id.startsWith('gen9ou-')) await reopenBoth(chrome, page, id, turn);
-      console.log(`  [PASS] ${id} rebuilt in ${built.seconds}s, both native rooms at turn ${turn}, RNG and branch replay.`);
+      console.log(`  [PASS] ${id} rebuilt in ${built.seconds}s, the native room at turn ${turn}, RNG and branch replay.`);
     }
     assert.deepEqual(leaks, []);
     page.close();

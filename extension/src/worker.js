@@ -22,7 +22,7 @@ const ANALYSIS = 'encoreable-analysis';
 let analysis;
 let idle;
 let tail = Promise.resolve();
-function analyse(method, args) {
+function analyse(method, args, onProgress) {
   const request = tail.then(() => new Promise((resolve, reject) => {
     clearTimeout(idle);
     analysis ||= new Worker(self.location.href, { name: ANALYSIS });
@@ -35,6 +35,7 @@ function analyse(method, args) {
       }, 60000);
     };
     worker.onmessage = ({ data }) => {
+      if (data.push === 'progress') onProgress?.(data.line);
       if (data.push) return;
       finish();
       if (data.error) reject(new Error(data.error));
@@ -55,7 +56,8 @@ function analyse(method, args) {
 if (isMainThread) {
   const api = self.name === ANALYSIS ? { reconstructReplay: methods.reconstructReplay, conditionReplay: methods.conditionReplay, rebuildEdit } : {
     ...methods,
-    reconstructReplay: (...args) => analyse('reconstructReplay', args),
+    // A function cannot be posted, so progress comes back as messages.
+    reconstructReplay: ({ onProgress, ...options }) => analyse('reconstructReplay', [options], onProgress),
     conditionReplay: (...args) => analyse('conditionReplay', args),
     editTeams: (key, teams, token, options) => methods.editTeams(key, teams, token, options,
       search => analyse('rebuildEdit', [search])),
@@ -68,6 +70,9 @@ if (isMainThread) {
       return;
     }
     try {
+      if (method === 'reconstructReplay') {
+        args[0].onProgress = line => self.postMessage({ id, push: 'progress', line });
+      }
       self.postMessage({ id, result: await fn(...args) });
     } catch (err) {
       self.postMessage({ id, error: String((err && err.stack) || err) });
