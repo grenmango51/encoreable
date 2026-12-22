@@ -2510,7 +2510,7 @@ const STAGE2_SCALE = 1;
 // to the witness. Include the measured cost of repeated equipment rows
 // so sharing the work across natures does not starve the later proofs.
 const STAGE2_QUESTION = 2;
-const STAGE2_LEAST = 0;
+const STAGE2_LEAST = 5_000_000;
 const rowSavings = new WeakMap();
 const stage2Question = (best) => {
   const prior = (best?.work?.events || 0) + (rowSavings.get(best) || 0);
@@ -2544,7 +2544,7 @@ function groupedItems(dex, items, separate) {
 
 // How many whole teams a one-sided game's opening tries, and the events the
 // equipment climb may then take before the rest of that search.
-const OPENING_TRIALS = 96;
+const OPENING_TRIALS = 48;
 const FIRST_GUESS_EVENTS = 3_000_000;
 const CLIMB_EVENTS = 8_000_000;
 // Without either team to go by the climb is the last resort, and would not end.
