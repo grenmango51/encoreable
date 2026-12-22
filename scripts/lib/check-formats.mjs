@@ -2297,9 +2297,10 @@ console.log('PASS: a transfer between opponents can refit an earlier hit and rep
 }
 console.log('PASS: an investment and its earlier rolls reproduce entry damage and a delayed recovery.');
 
-// A change of ability affects hits from two attackers, and saving the
-// last hit requires a different roll on the same actor's earlier hit.
-{
+// A change of ability affects hits from two attackers. The first
+// case needs earlier rolls, the second has recoil after a burn,
+// and the third needs a different item on the earlier attacker.
+for (const seed of [5, 15, 20]) {
   const formatid = 'gen9nationaldex';
   const planted = [[
     { species: 'Clefable', gender: 'F', ability: 'Magic Guard', nature: 'Adamant', moves: ['Flamethrower'],
@@ -2310,13 +2311,18 @@ console.log('PASS: an investment and its earlier rolls reproduce entry damage an
     { species: 'Snorlax', gender: 'F', ability: 'Immunity', nature: 'Timid', moves: ['Sleep Talk'],
       evs: { hp: 139, spd: 4 }, ivs: { def: 0, atk: 0 } },
   ]].map((team, i) => checkedTeam(formatid, team, sides[i]));
-  const game = new Battle({ formatid, seed: '1,2,3,5',
+  const game = new Battle({ formatid, seed: `1,2,3,${seed}`,
     p1: { name: 'A', team: Teams.pack(planted[0]) }, p2: { name: 'B', team: Teams.pack(planted[1]) } });
   game.makeChoices('team 12', 'team 1');
   for (const action of ['move 1', 'switch 2', 'move 1', 'move 2']) game.makeChoices(action, 'move 1');
   const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
   game.destroy();
-  assert(observed.some(l => l === '|-crit|p2a: Snorlax'));
+  if (seed === 15) {
+    assert(observed.includes('|-status|p2a: Snorlax|brn'));
+    assert(observed.some(l => l.endsWith('|[from] Recoil')));
+  } else {
+    assert.equal(observed.filter(l => l === '|-crit|p2a: Snorlax').length, seed === 20 ? 2 : 1);
+  }
   const sets = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true, channel: 0 }).sets);
   assert.equal(sets[1][0].boxes.ability, 'assumed');
   assert.notEqual(sets[1][0].ability, planted[1][0].ability);
