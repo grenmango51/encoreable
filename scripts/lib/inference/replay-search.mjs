@@ -1510,7 +1510,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     return next;
   };
   let best = resume || await test(teams);
-  const redrawn = new Set();
+  const redrawn = new Set(), walked = new Set();
   const fitted = new Set();
   const fitting = order === 'fit' || order === 'joint' || order === 'linked';
   const chaining = order === 'chain';
@@ -1530,6 +1530,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     const position = `${diff.turn}|${diff.index}`;
     const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
     const sameEffect = want[2] && want[2] === got[2] && want[3] && want[3] === got[3] && want[1] !== got[1];
+    // The choice nothing showed may be all that is wrong.
+    if (!walked.has(position) && unshown(best)) {
+      walked.add(position);
+      const replayed = await test(best.sets, best, 'walk');
+      if (better(replayed.score, best.score)) {
+        best = replayed;
+        continue;
+      }
+    }
     const redrawHP = order === 'trade' ? best.score[2] >= -2 : !usageFirst && Number.isFinite(best.score[2]);
     // A changed announcement can be a previously drawn duration, or
     // one more outcome of a multi-way draw on this very turn. Let the
