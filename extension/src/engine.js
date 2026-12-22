@@ -15,14 +15,15 @@
 
 import { simRequire, SIM_ENTRY, RNG_COMMAND } from './cjs.js';
 import fs from './node/fs.js';
-import { truncateAtTurn, inputLogLines } from '../../scripts/lib/truncate.mjs';
+import { freshSeed, trimPins, truncateAtTurn, inputLogLines } from '../../scripts/lib/truncate.mjs';
 import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
-import { reconstruct, suppliedHpProblems, unpackTeams, verifiedReplay } from '../../scripts/lib/reconstruct.mjs';
+import { evidencePass } from '../../scripts/lib/inference/evidence.mjs';
+import { couldDisguise, reconstruct, suppliedHpProblems, unpackTeams, verifiedReplay } from '../../scripts/lib/reconstruct.mjs';
 import { combineGames, inferSpreads, inferenceRecord, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
 import usage from '../../scripts/fixtures/usage-spreads.json' with { type: 'json' };
 import {
-  STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
-  spreadAt, typicalSpread, unpackKnowledge, valuesOfKnowledge,
+  FLAT, STAT_IDS, freshKnowledge, pinKnowledge, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
+  spreadAt, spreadReachable, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
 import { trainingFor } from '../../scripts/lib/replay-teams.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, intersectEVs, moveEV } from '../../scripts/lib/inference/evs.mjs';
@@ -86,6 +87,7 @@ class Session {
     } else if (type === 'sideupdate') {
       const side = lines[1];
       const line = lines[2] || '';
+      if (line.startsWith('|error|')) this.invalid = true;
       const player = this.players[side];
       if (!player) return;
       if (line.startsWith(`|error|[Invalid choice] Can't do anything`)) {
@@ -94,12 +96,9 @@ class Session {
         player.isWait = line.includes(`Can't undo`) ? 'cantUndo' : false;
         player.choice = '';
       } else if (line.startsWith('|request|')) {
-        this.rqid++;
-        const request = JSON.parse(line.slice(9));
-        request.rqid = this.rqid;
-        const json = JSON.stringify(request);
-        this.players[side] = { rqid: this.rqid, request: json, isWait: request.wait ? 'cantUndo' : false, choice: '' };
-        this.frames?.[side].push(`|request|${json}`);
+        const rqid = ++this.rqid;
+        if (this.pendingRequests) this.pendingRequests[side] = { line, rqid };
+        else this.receiveRequest(side, line, rqid);
         return;
       }
       this.frames?.[side].push(line);
@@ -109,6 +108,14 @@ class Session {
       this.crash = lines.slice(1).join('\n');
       for (const side of SIDES) this.frames?.[side].push('|error|The battle crashed. Nothing after this point is the simulator\'s.');
     }
+  }
+
+  receiveRequest(side, line, rqid) {
+    const request = JSON.parse(line.slice(9));
+    request.rqid = rqid;
+    const json = JSON.stringify(request);
+    this.players[side] = { rqid, request: json, isWait: request.wait ? 'cantUndo' : false, choice: '' };
+    this.frames?.[side].push(`|request|${json}`);
   }
 
   /** Writes to the stream and returns the new lines each side sees. */
@@ -225,6 +232,10 @@ export async function open(inputLog) {
   for (const [i, side] of SIDES.entries()) {
     if (s.players[side].isWait === false && s.battle.sides[i]?.isChoiceDone?.()) s.players[side].isWait = true;
   }
+  return register(s);
+}
+
+function register(s) {
   const key = ++nextKey;
   sessions.set(key, s);
   return opened(key, s);
@@ -436,6 +447,10 @@ export async function reconstructReplay({ source: input, teams = [null, null], e
       };
       inference = await inferSpreads({ ...inferenceSource, ...searchOptions(sets, threads), maxProbes, deadline: started + INFER_MS });
       built = inference.built;
+      if (inference.complete && !readOffLog.some(Boolean)) {
+        const { subs, variants, turns } = built.pins;
+        inferenceSource.pinDice = { subs, variants, turns: Object.fromEntries(Object.keys(subs).map(i => [i, turns[i]])) };
+      }
       packedTeams = playerOptionsFromInputLog(built.inputLog).map(p => p.team);
     } else {
       built = await reconstruct({
@@ -511,11 +526,35 @@ export function combineSet(game, others) {
 const panels = new Map();
 let nextPanel = 0;
 
-const valuesList = kn => Object.fromEntries(Object.entries(valuesOfKnowledge(kn).values)
-  .map(([s, mask]) => [s, [...mask.keys()].filter(v => mask[v])]));
+// An unnamed stat edit sees only the union of possible spreads. Many
+// natures have identical packed constraints. Keep the first of each
+// group for the picker's tie order, and all names for named checks.
+function panelChoices(kn, packed) {
+  if (!kn.natures) return kn;
+  const seen = new Set();
+  const natures = new Map();
+  for (const [name, sub] of kn.natures) {
+    const key = JSON.stringify(packed.natures[name]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    natures.set(name, sub);
+  }
+  return natures.size === 1 ? natures.values().next().value : { ...kn, natures };
+}
 
-/** Per stat, the values it can move to with every other stat staying where `spread` has it. */
-const reachFrom = (kn, values, spread) => Object.fromEntries(STAT_IDS.map(s => [s, values[s].filter(v => containsSpread(kn, { ...spread, [s]: v }))]));
+// The editor and sliders ask for the same projection in separate worker
+// messages. Keep one immutable reading per slot until this session closes.
+function panelData(current, p) {
+  const cache = current.projections ||= new Map();
+  const packed = JSON.stringify(p.knowledge);
+  const old = cache.get(p.id);
+  if (old?.packed === packed) return old;
+  const named = unpackKnowledge(p.knowledge);
+  const kn = panelChoices(named, p.knowledge);
+  const data = { packed, kn, named, all: valuesOfKnowledge(kn) };
+  cache.set(p.id, data);
+  return data;
+}
 
 /**
  * What the Stat Point sliders of a branch show, for every Pokemon of both
@@ -530,7 +569,8 @@ const reachFrom = (kn, values, spread) => Object.fromEntries(STAT_IDS.map(s => [
  *                   when both teams were known
  */
 export function spreadPanel(key, inference) {
-  const battle = session(key).battle;
+  const current = session(key);
+  const battle = current.battle;
   const training = trainingFor(battle.format.id);
   const handle = ++nextPanel;
   const byId = new Map((inference?.pokemon || []).map(p => [p.id, p]));
@@ -563,14 +603,14 @@ export function spreadPanel(key, inference) {
           spread, reach: evReach(kn, values, spread), usedFits,
         });
       } else if (p?.knowledge) {
-        const kn = unpackKnowledge(p.knowledge);
-        const values = valuesList(kn);
-        panels.set(`${handle}|${id}`, { kn, values });
-        const spread = typicalSpread(kn, species.baseStats, nature) || used;
-        const all = valuesOfKnowledge(kn);
+        const { kn, named, all } = panelData(current, p);
+        const values = Object.fromEntries(Object.entries(all.values)
+          .map(([s, mask]) => [s, [...mask.keys()].filter(v => mask[v])]));
+        panels.set(`${handle}|${id}`, { kn, named, values });
+        const spread = typicalSpread(kn, species.baseStats, nature, all.values) || used;
         Object.assign(entry, {
           inferred: true, spreads: p.spreads, ranges: rangesOfValues(all.values), grids: all.grids,
-          values, typical: spread, spread, reach: reachFrom(kn, values, spread), usedFits: containsSpread(kn, used, nature.name),
+          values, typical: spread, spread, reach: spreadReachable(kn, values, spread), usedFits: containsSpread(named, used, nature.name),
         });
       } else if (inferredSides.has(entry.side)) {
         // A recording made before what survives was kept with it.
@@ -594,17 +634,18 @@ export function spreadMove(handle, id, stat, value, current) {
   if (!panel) throw new Error(`no Stat Point panel for ${id}`);
   if (panel.kn.kind === 'evs') return moveEV(panel.kn, panel.values, current, stat, Number(value));
   const wanted = { ...current, [stat]: Number(value) };
-  const found = containsSpread(panel.kn, wanted) ? wanted : spreadAt(panel.kn, stat, Number(value), current);
+  const kn = current.nature ? panel.named : panel.kn;
+  const found = containsSpread(kn, wanted) ? wanted : spreadAt(kn, stat, Number(value), current, panel.values);
   if (!found) return null;
   const spread = Object.fromEntries(STAT_IDS.map(s => [s, found[s]]));
-  return { spread, reach: reachFrom(panel.kn, panel.values, spread) };
+  return { spread, reach: spreadReachable(panel.kn, panel.values, spread) };
 }
 
 /** The reach of a spread already chosen, as when the sliders go back to where they opened. */
 export function spreadReach(handle, id, spread) {
   const panel = panels.get(`${handle}|${id}`);
   if (!panel) throw new Error(`no Stat Point panel for ${id}`);
-  const reach = panel.kn.kind === 'evs' ? evReach : reachFrom;
+  const reach = panel.kn.kind === 'evs' ? evReach : spreadReachable;
   return { spread, reach: reach(panel.kn, panel.values, spread) };
 }
 
@@ -630,7 +671,7 @@ function teamText(team) {
  * Old inferred recordings did not keep which non-stat fields were assumed;
  * those fields are unknown here, rather than presenting a stand-in as a fact.
  */
-function evidenceText(teams, inference, read, training) {
+function evidenceText(current, teams, inference, read, training) {
   const named = (table, value) => value ? Dex[table].get(value).name || value : value;
   return teams.map((team, side) => team.map((set, i) => {
     const p = inference?.pokemon?.find(p => p.id === `p${side + 1}:${i}`);
@@ -640,7 +681,7 @@ function evidenceText(teams, inference, read, training) {
       return `${set.name || 'Unseen ' + (i + 1)} · Unknown species\nNever sent out. The entire set is unknown.`;
     }
     const ranges = p?.knowledge?.kind === 'evs' ? p.stats
-      : p?.knowledge ? rangesOfValues(valuesOfKnowledge(unpackKnowledge(p.knowledge)).values) : null;
+      : p?.knowledge ? rangesOfValues(panelData(current, p).all.values) : null;
     const name = known?.maskedForm || (set.name && set.name !== set.species ? `${set.name} (${set.species})` : set.species);
     const stat = (s, iv = false) => {
       const r = (iv ? p?.ivs : ranges)?.[s];
@@ -698,7 +739,7 @@ export function teamEditor(key, inference = null, evidence = null, read = null) 
     token: s.battle.inputLog.join('\n'), teams: teams.map(teamText),
     ...(inference?.source ? { sets: teams.map(team => team.map(set => teamText([set]))) } : {}),
     training, hiddenRoster: inference?.pokemon.some(p => p.species === null),
-    evidence: evidence || evidenceText(teams, inference, read, training),
+    evidence: evidence || evidenceText(s, teams, inference, read, training),
   };
 }
 
@@ -796,8 +837,15 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
   const started = Date.now();
   const pin = { id, evs };
   if (training.evs && text === undefined) pin.seeds = evSeeds(entry.knowledge, evs, entry.used.nature, entry.usedIVs);
+  const originals = new Map(inference.pokemon.map(p => [p.id, p]));
+  const dex = Dex.forFormat(formatid);
+  const pinStart = !training.evs && text === undefined && maxProbes > 0 && inference.complete && !inference.combined &&
+    sets.every((team, s) => team.every((m, i) => {
+      const p = originals.get(`p${s + 1}:${i}`);
+      return m.nature && !m.boxes && !couldDisguise(dex, m) && (source.known[s] || (p?.knowledge && legalSpread(p.used)));
+    })) ? originals : null;
   const result = await inferSpreads({
-    ...source, sets, ...searchOptions(sets, threads), pin, maxProbes, deadline: started + INFER_MS,
+    ...source, sets, ...searchOptions(sets, threads), pinStart, pin, maxProbes, deadline: started + INFER_MS,
   });
   if (!result.complete) {
     if (result.stop === 'impossible' && result.pokemon.some(p => !p.spreads)) {
@@ -806,7 +854,6 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
     return { status: 'unverified', message: `No replay witness found. The search stopped at ${result.stop}.` };
   }
   if (!sameSpread(result.picks[s][i], evs)) throw new Error('The replay witness did not keep the pinned spread.');
-  const originals = new Map(inference.pokemon.map(p => [p.id, p]));
   const pokemon = result.pokemon.filter(p => p.id !== id).map(p => {
     const kn = result.knowledge.get(p.id);
     const original = originals.get(p.id)?.knowledge;
@@ -830,24 +877,121 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
 // A changed team sheet is expected; every battle event still has to match.
 const historyLines = log => battleLines(log).filter(l => !l.startsWith('|showteam|'));
 
+// The previous play supplies the positions. Ask the same evidence reader
+// used for inference which rolls fit the new stats, holding all other sets
+// fixed. Keep the simulator cache only while editing this exact branch.
+let lastEdit;
+async function repairRolls({ token, edited, observed, packedTeams, originalTeams, formatid }) {
+  // An EV has several values for one stat, and its evidence is read elsewhere.
+  if (trainingFor(formatid).evs) return null;
+  const dex = Dex.forFormat(formatid);
+  const knowledge = new Map();
+  // Use the simulator's normalized names, including formes.
+  const old = unpackTeams(originalTeams);
+  for (const [s, team] of unpackTeams(packedTeams).entries()) {
+    for (const [i, set] of team.entries()) {
+      const original = old[s][i];
+      // Showdown's validator fills a species' fixed gender on import.
+      original.gender ||= dex.species.get(original.species).gender;
+      if (couldDisguise(dex, set) || Teams.pack([{ ...set, evs: original.evs }]) !== Teams.pack([original])) return null;
+      const same = sameSpread(fullEvs(set.evs), fullEvs(original.evs));
+      const kn = freshKnowledge(set, same);
+      if (!same) pinKnowledge(kn, set.evs);
+      knowledge.set(`p${s + 1}:${i}`, kn);
+    }
+  }
+  if (lastEdit?.token !== token) lastEdit = { token, simCache: new Map() };
+  const pass = await evidencePass({
+    inputLog: token, observed, channel: 0, knowledge, exact: true, cache: new Map(), simCache: lastEdit.simCache,
+  });
+  if (!pass.cutoff && pass.recs.some(r => !r.keys.length || FLAT.some(stat => !r.flat[stat].includes(1)))) {
+    return { report: { complete: false, stop: 'incompatible with the other fixed sets' } };
+  }
+  if (!pass.rolls?.size) return null;
+  const lines = inputLogLines(edited);
+  lines.splice(lines.findIndex(l => l.startsWith('>player ')), 0, rng.atLine(Object.fromEntries(pass.rolls)));
+  return { proposal: lines };
+}
+
+export async function rebuildEdit(options) {
+  if (options.edited && options.maxProbes > 0) {
+    const repaired = await repairRolls(options);
+    if (repaired) return repaired;
+  }
+  const { inputLog, report } = await reconstruct(options);
+  return { inputLog, report };
+}
+
+// A proposed dice repair gets exactly the same history check as the
+// original dice. Only a verified session can become a playable branch.
+async function tryEdit(inputLog, battle, target, checkCurrent) {
+  const probe = new Session();
+  // Count every request, but only the last for each player will be sent.
+  // Any rejected choice goes back through the ordinary branch checks.
+  probe.pendingRequests = {};
+  let retained = false;
+  try {
+    const lines = inputLogLines(inputLog);
+    let at = 0;
+    for (const line of lines) {
+      await probe.stream.write(line);
+      at++;
+      if (probe.battle?.turn >= battle.turn) break;
+    }
+    const matches = !probe.crash && probe.battle?.turn === battle.turn &&
+      !firstDivergence(target, historyLines(extractChannelMessages(probe.log.join('\n'), [0])[0]));
+    if (!matches) return null;
+    // This is already a live branch at the cut. Replay again only when
+    // truncation would rewrite the prefix or has errors to diagnose.
+    const first = lines.findIndex(l => /^>p[1-4] /.test(l));
+    if (!probe.invalid && first >= 0 && !probe.battle.ended &&
+        probe.battle.sides.every(side => side.requestState === 'move' && !side.isChoiceDone()) &&
+        !lines.some(l => /^>p[1-4] .*\bdefault\b/.test(l)) &&
+        trimPins(lines.slice(0, at), rng.snapshot(probe.battle).draws).join('\n') === lines.slice(0, at).join('\n')) {
+      for (const [side, { line, rqid }] of Object.entries(probe.pendingRequests)) probe.receiveRequest(side, line, rqid);
+      probe.pendingRequests = null;
+      const seed = freshSeed();
+      await probe.stream.write(`>reseed ${seed}`);
+      checkCurrent();
+      const opened = register(probe);
+      retained = true;
+      return { ...opened, from: { turn: battle.turn, seed, kept: at - first } };
+    }
+  } finally {
+    if (!retained) probe.stream.destroy();
+  }
+  return branch(inputLog, battle.turn);
+}
+
 /**
  * Creates a new analysis branch; never edits the source session or its evidence.
  * First try its recorded dice. If they no longer fit, ask the existing rebuild
  * to settle dice against the public history. An incomplete search proves nothing.
  */
-export async function editTeams(key, texts, token, { threads = 2, maxProbes = 4000, replaceable = [] } = {}) {
+export async function editTeams(key, texts, token, { threads = 2, maxProbes = 4000, replaceable = [] } = {}, search = rebuildEdit) {
   const s = session(key);
   const battle = s.battle;
-  const unchanged = () => !battle.ended && battle.inputLog.join('\n') === token;
+  const unchanged = () => sessions.get(key) === s && !battle.ended && battle.inputLog.join('\n') === token;
   if (!unchanged()) throw new Error('The battle changed. Close the editor and reopen it at the current turn.');
-  if (!battle.sides.every(side => side.requestState === 'move' && !side.isChoiceDone())) {
+  const ready = () => battle.sides.every(side => side.requestState === 'move' && !side.isChoiceDone());
+  if (!ready()) {
     throw new Error('Cancel pending choices on both sides, then edit at the start of a turn.');
   }
   if (!Array.isArray(texts) || texts.length !== 2) throw new Error('Both teams are required.');
   const original = battle.sides.map(side => side.team);
   const flexible = battle.ruleTable.has('teampreview') ? [] : replaceable;
-  const packedTeams = texts.map((text, i) => editedTeam(text, original[i], battle.format.id, `p${i + 1}`, flexible));
-  const changed = packedTeams.some((packed, i) => teamText(Teams.unpack(packed)) !== teamText(original[i]));
+  // A slider usually changes only one side. Remember one validated
+  // export per side, scoped to this exact branch and turn.
+  if (s.editCache?.token !== token) s.editCache = { token, teams: [], original: original.map(teamText) };
+  const cache = s.editCache;
+  const rosters = JSON.stringify(flexible);
+  const packedTeams = texts.map((text, i) => {
+    if (cache.teams[i]?.text === text && cache.teams[i].flexible === rosters && typeof text === 'string') return cache.teams[i].packed;
+    const packed = editedTeam(text, original[i], battle.format.id, `p${i + 1}`, flexible);
+    cache.teams[i] = { text, flexible: rosters, packed, changed: teamText(Teams.unpack(packed)) !== cache.original[i] };
+    return packed;
+  });
+  const changed = cache.teams.some(team => team.changed);
   const edited = inputLogLines(token).map(line => {
     const m = /^>player (p[12]) (\{.*\})$/.exec(line);
     if (!m) return line;
@@ -858,31 +1002,38 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
   // Reseeding the branch prints a room message after the last |turn|.
   // Planning it as another turn would require an unplayed choice.
   const target = historyLines(extractChannelMessages(s.log.join('\n'), [0])[0]);
-  const probe = new Session();
-  let matches = false;
-  try {
-    for (const line of inputLogLines(edited)) await probe.write(line);
-    matches = !probe.crash && probe.battle?.turn === battle.turn &&
-      !firstDivergence(target, historyLines(extractChannelMessages(probe.log.join('\n'), [0])[0]));
-  } finally {
-    probe.stream.destroy();
-  }
-  let inputLog = edited;
-  if (!matches) {
+  const checkCurrent = () => {
+    if (!unchanged() || !ready()) throw new Error('The battle advanced while rebuilding. Reopen the editor before applying edits.');
+  };
+  let opened = await tryEdit(edited, battle, target, checkCurrent);
+  if (!opened) {
     if (battle.turn < 2) return { ok: false, message: 'The edited teams did not reproduce team preview and the opening position. The original branch is unchanged.' };
-    const built = await reconstruct({
+    const options = {
       formatid: battle.format.id, packedTeams, playerNames: battle.sides.map(side => side.name),
       observed: target, channel: 0, threads, maxProbes,
-    });
-    if (!built.report.complete) return {
-      ok: false, message: `Could not verify the edited teams through turn ${battle.turn - 1} (search stopped: ${built.report.stop}). ` +
-        'This does not rule out the teams. The original branch is unchanged.',
     };
-    inputLog = built.inputLog;
+    let built = await search({ ...options, token, edited, originalTeams: original.map(team => Teams.pack(team)) });
+    checkCurrent();
+    if (built.proposal) {
+      opened = await tryEdit(built.proposal, battle, target, checkCurrent);
+      if (!opened) {
+        built = await search(options);
+        checkCurrent();
+      }
+    }
+    if (!opened) {
+      if (!built.report.complete) return {
+        ok: false, message: `Could not verify the edited teams through turn ${battle.turn - 1} (search stopped: ${built.report.stop}). ` +
+          'This does not rule out the teams. The original branch is unchanged.',
+      };
+      opened = await branch(built.inputLog, battle.turn);
+    }
   }
-  if (!unchanged()) throw new Error('The battle advanced while rebuilding. Reopen the editor before applying edits.');
-  const result = await branch(inputLog, battle.turn);
-  return { ok: true, changed, opened: result };
+  if (!unchanged() || !ready()) {
+    await close(opened.key);
+    throw new Error('The battle advanced while rebuilding. Reopen the editor before applying edits.');
+  }
+  return { ok: true, changed, opened };
 }
 
 export const methods = {

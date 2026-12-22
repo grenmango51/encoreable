@@ -195,6 +195,31 @@ export async function run({ root, dist, headful, screenshotDir }) {
     const { recording: rec } = browser;
     assert.deepEqual(rec.inference.source.observed, battleLines(observed));
     console.log('  [PASS] the saved inference input omits chat, room links, notifications, and pending choices');
+    // Equal stat constraints can share a projection, but the second
+    // nature must still be found when checking the actual team.
+    const duplicate = await page.evaluate(`(async () => {
+      const b = await encoreable.call('branch', ${JSON.stringify(rec.inputLog)}, 3);
+      const inf = ${JSON.stringify(rec.inference)};
+      const sample = async () => {
+        const panel = await encoreable.call('spreadPanel', b.key, inf);
+        const mon = panel.pokemon.find(p => p.id === inf.pokemon[0].id);
+        await encoreable.call('spreadPanelClose', panel.handle);
+        return { nature: mon.nature, usedFits: mon.usedFits, typical: mon.typical, reach: mon.reach };
+      };
+      const first = await sample();
+      const other = first.nature === 'Bold' ? 'Calm' : 'Bold';
+      const k = inf.pokemon[0].knowledge;
+      inf.pokemon[0].knowledge = { ...k, natures: { [other]: k, [first.nature]: k } };
+      const both = await sample();
+      delete inf.pokemon[0].knowledge.natures[first.nature];
+      const single = await sample();
+      await encoreable.call('close', b.key);
+      return { first, both, single };
+    })()`);
+    assert(duplicate.first.usedFits);
+    assert.deepEqual(duplicate.both, duplicate.first);
+    assert.deepEqual(duplicate.single, { ...duplicate.first, usedFits: false });
+    console.log('  [PASS] identical nature projections keep their names for checking the played set');
     const original = new Map(rec.inference.pokemon.map(p => [p.id, p.knowledge]));
     const expected = [...node.knowledge].filter(([id]) => id !== pin.id).map(([id, kn]) => {
       if (original.has(id)) {
@@ -206,7 +231,20 @@ export async function run({ root, dist, headful, screenshotDir }) {
     const ask = (pin, inference = rec.inference, options = {}) => page.evaluate(
       `encoreable.call('conditionReplay', ${JSON.stringify(inference)}, ${JSON.stringify(pin)}, ${JSON.stringify({ threads: 1, ...options })})`,
     );
-    const conditional = await ask(pin);
+    // Queue the pin first. A blocked battle worker would finish that
+    // search before servicing even a read of its RNG controls.
+    const { conditional, order } = await page.evaluate(`(async () => {
+      const b = await encoreable.call('branch', ${JSON.stringify(rec.inputLog)}, 3);
+      const order = [];
+      const pending = encoreable.call('conditionReplay', ${JSON.stringify(rec.inference)}, ${JSON.stringify(pin)}, { threads: 1 })
+        .then(result => { order.push('pin'); return result; });
+      const state = await encoreable.call('rngCommand', b.key, 'state', ['p1', 'p2']);
+      if (state.turn === 3) order.push('rng');
+      await encoreable.call('close', b.key);
+      return { conditional: await pending, order };
+    })()`);
+    assert.deepEqual(order, ['rng', 'pin']);
+    console.log('  [PASS] the active battle services RNG controls while a pin is being checked');
     assert.equal(conditional.status, 'witnessed');
     assert.deepEqual(conditional.pokemon.map(({ id, knowledge }) => ({ id, knowledge })), expected);
     const pelipper = conditional.pokemon.find(p => p.id === 'p2:3').ranges.spe;
