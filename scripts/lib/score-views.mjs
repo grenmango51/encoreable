@@ -14,10 +14,29 @@ export const VIEWS = {
   'both@spectator/closed': { infer: ['p1', 'p2'], channel: 0, closed: true },
 };
 
-export function benchmarkCases({ tier, only, views }) {
+/**
+ * The benchmark is five tests, by how much a replay shows. Each has its own
+ * cases, costs and verdict, so that none can hide a loss in another.
+ */
+export const TESTS = {
+  'open-one': 'open sheets, one side known',
+  'open-both': 'open sheets, neither side known',
+  'closed-one': 'closed sheets, one side known',
+  'closed-both': 'closed sheets, neither side known',
+  'other-formats': 'the formats outside VGC',
+};
+
+/** The test a case belongs to: every case is in exactly one. */
+export function testOf({ id, view }) {
+  if (expandedFormat(plantOf(id)?.format)) return 'other-formats';
+  const { infer, closed } = VIEWS[view];
+  return `${closed ? 'closed' : 'open'}-${infer.length === 1 ? 'one' : 'both'}`;
+}
+
+export function benchmarkCases({ tier, only, views, tests = Object.keys(TESTS) }) {
   const { BATTLES } = benchmark;
   const picked = views.length < Object.keys(VIEWS).length;
-  const battles = BATTLES.filter(b => (only ? only.includes(b.id) : tier !== 'quick' || b.quick));
+  const battles = BATTLES.filter(b => (only ? only.includes(b.id) : tier !== 'quick' || b.quick || b.closedQuick.length));
   // Any generated battle's name plays it, so one outside the list can be graded too:
   // it has no baseline to compare with (`npm run mutate -- --hunt`).
   for (const id of only || []) {
@@ -25,17 +44,18 @@ export function benchmarkCases({ tier, only, views }) {
     if (/^fuzz:\d+$/.test(id) || plantOf(id)) battles.push({ id });
     else throw new Error(`${id} is not in the benchmark list`);
   }
-  // The fast tier: every battle from both players' views only. The
-  // spectator's cases are nine tenths of the full tier's work and its longest
-  // ones take hours, while a player's view takes minutes and shows most of
-  // what a change breaks; the full tier still grades everything before a
-  // merge.
-  // A format with no team sheets has only the closed views, and only the full
-  // tier grades it. A closed spectator's VGC case runs when asked for by name.
+  // The fast tier: every VGC battle from both players' views only.
+  // A format with no team sheets has only the closed views. Closed cases with
+  // neither side known, and the formats outside VGC, are graded in the full
+  // tier; the quick slice has a cheap case of each (`closedQuick`).
   const sheetless = b => expandedFormat(plantOf(b.id)?.format);
-  const shown = (b, view) => (sheetless(b) ? VIEWS[view].closed && (tier === 'full' || !!only)
-    : view === 'both@spectator/closed' ? picked && !!only : VIEWS[view].closed
-    ? (tier === 'quick' && !only ? (b.closedQuick || []).includes(view) : b.closed || (picked && !!only))
-    : tier !== 'fast' || only || VIEWS[view].infer.length === 1);
-  return battles.flatMap(b => views.filter(view => shown(b, view)).map(view => ({ id: b.id, view })));
+  const shown = (b, view) => {
+    if (only && picked && (VIEWS[view].closed || !sheetless(b))) return true;
+    if (tier === 'quick' && !only) return VIEWS[view].closed ? b.closedQuick.includes(view) : b.quick;
+    if (sheetless(b)) return VIEWS[view].closed && (tier === 'full' || !!only);
+    if (VIEWS[view].closed && !b.closed) return false;
+    return tier !== 'fast' || !!only || VIEWS[view].infer.length === 1;
+  };
+  return battles.flatMap(b => views.filter(view => shown(b, view)).map(view => ({ id: b.id, view })))
+    .filter(c => tests.includes(testOf(c)));
 }

@@ -2,7 +2,7 @@
  * Public data for the benchmark: Reg M-D and Reg M-C replays from Showdown's replay server,
  * and the spreads people run from Smogon's usage stats.
  *
- *   npm run crawl                                 the last 2 days of Reg M-D and M-C replays, Bo1 and Bo3, into .cache/crawl/
+ *   npm run crawl                                 the last 2 days of every ladder we read (Reg M-D and M-C, Bo1 and Bo3, first), into .cache/crawl/
  *   npm run crawl -- --days 30 --out <dir>        reach back 30 days
  *   npm run crawl -- --history --until <UTC> --out <dir> [--from dir1,dir2,...] [--formats ids]
  *       Walk all available history, including Reg M-D and Bo3. Reuse earlier panels,
@@ -88,7 +88,7 @@ async function getJson(url, batch = false, beforeRequest) {
     if (beforeRequest) await beforeRequest();
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(45000),
-        headers: { 'user-agent': 'encoreable-crawl (github.com/grenmango51/encoreable)' } });
+        headers: { 'user-agent': 'replay-crawl' } });
       if (res.status === 404) return null;
       if (res.ok) {
         // The public batch action uses Showdown's JSON dispatch prefix.
@@ -453,7 +453,7 @@ else if (flag('pick')) {
 else {
   await crawl({
     out,
-    formats: (flag('formats') || FORMATS.join(',')).split(','),
+    formats: flag('formats')?.split(',') || [...FORMATS, ...Object.keys(REPLAY_FORMATS)],
     days: Number(flag('days', 2)),
     delay: Number(flag('delay', 1000)),
   });

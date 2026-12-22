@@ -7,9 +7,10 @@
 // battle here catches, with a word on what.
 //
 // `quick` is the slice an agent runs while it works; `full` is every battle,
-// run before a merge. `closed` battles are also graded from each player's
-// screen with no team sheet (`p2@p1/closed`, `p1@p2/closed`) in the fast and
-// full tiers; the quick slice grades only the closed cases in CLOSED_QUICK.
+// run before a merge. `closed` battles are also graded with no team sheet, from
+// each player's screen and, in the full tier, a spectator's; the quick slice
+// grades only the closed cases in CLOSED_QUICK. The cases make five tests
+// (`TESTS` in `scripts/lib/score-views.mjs`), each graded on its own.
 
 const QUICK = new Set([
   'recordings/local/probes/gen9championsvgc2026regmc-1.log.json',
@@ -45,7 +46,18 @@ const CLOSED = new Set([
   'mimic:gen9championsvgc2026regmdbo3-2732136599',
   'mimic:gen9championsvgc2026regmdbo3-2732137635',
 ]);
-const CLOSED_QUICK = new Set(['fuzz:gen9championsvgc2026regmd:dev:8 p2@p1/closed']);
+const CLOSED_QUICK = new Set([
+  'fuzz:gen9championsvgc2026regmd:dev:8 p2@p1/closed',
+  'mimic:gen9championsvgc2026regmd-2730822192 both@spectator/closed',
+  // The cheapest case of each format outside VGC (Champions Doubles OU has none under two minutes).
+  'planted:gen3ou:dev:1 p2@p1/closed',
+  'planted:gen9ou:dev:1 p2@p1/closed',
+  'planted:gen9nationaldex:dev:2 both@spectator/closed',
+  'planted:gen9doublesou:dev:4 p1@p2/closed',
+  'planted:gen9championsbssregmd:dev:4 p2@p1/closed',
+  'fuzz:gen9championsnationaldex:dev:2 p1@p2/closed',
+  'planted:gen9championsou:dev:2 p2@p1/closed',
+]);
 
 const RECORDINGS = [
   TRANSFORM_PROBE, // a Transform copy flinched with its source's unseen +1 move queued, the source Mega Evolving after the copy

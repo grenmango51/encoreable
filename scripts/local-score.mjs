@@ -38,9 +38,9 @@
  *   npm run score -- --mimic-dir a,b,c --log <file>   one queue over several folders, in that order, each record
  *                                           added to <file> as it ends: run again to go on from where it stopped
  *
- * Flags: --tier quick|fast|full --timings <run.json> --only <id>[,<id>...] --views <v>[,<v>...] --threads <n> --budget <n> --certify <n>
+ * Flags: --tier quick|fast|full --test <test>[,<test>...] --timings <run.json> --only <id>[,<id>...] --views <v>[,<v>...] --threads <n> --budget <n> --certify <n>
  *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...>|@<file> --remote <command> --queue <dir> --dispatch <dir> --prepare <command> --background <units-file> --commit <sha> --out <file> --merge <file>...
- *        --baseline <file> --accept --census --verify hidden,probes,trace,rows,targets,natures
+ *        --baseline <file> --accept --replace <test>[,<test>...] --census --verify hidden,probes,trace,rows,targets,natures
  *
  * A view is who is inferred and from whose screen:
  *   p2@p1           player 2's Stat Points, from player 1's channel (p1 known)
@@ -52,15 +52,16 @@
  * abilities, moves and natures are known, Stat Points are not. In a closed view
  * its sets are what its log shows (`setsFromLog`), the rest assumed, and what
  * it keeps holds under every item and ability the log never ruled out. The
- * closed views grade the battles `benchmark.js` marks `closed` - a probe, Reg
- * M-D mimic battles and fuzz battles, from both players' screens - in the fast
- * and full tiers, and in the quick
- * slice only the one case it names (`closedQuick`), the cheapest of them on a
- * quick battle: a closed case costs a few times an open one, the slowest about
- * a quarter of an hour. Another battle's closed views run when `--only` and
- * `--views` both name them, and a sweep's when `--views` does. The formats
- * outside VGC have no team sheets: their generated battles are graded in the
- * full tier, closed, from both players' and a spectator's screen.
+ * closed views grade the battles `benchmark.js` marks `closed`, and any other
+ * battle when `--only` and `--views` both name them, or a sweep's when
+ * `--views` does. The formats outside VGC have no team sheets.
+ *
+ * The benchmark is five tests, each with its own verdict (`--test` runs some):
+ *   open-one       VGC, open sheets, one side known      quick, fast, full
+ *   open-both      VGC, open sheets, neither side known  quick, full
+ *   closed-one     VGC, closed sheets, one side known    one case in quick, fast, full
+ *   closed-both    VGC, closed sheets, neither known     one case in quick, full
+ *   other-formats  generated battles of the other eight  seven cases in quick, full
  *
  * Each case is one battle from one view, and gets one result, the first that
  * applies:
@@ -93,11 +94,12 @@
  * case is REMOVED, when a case's result gets worse, when a Pokemon keeps more
  * spreads than it did, when a case breaks more proofs it was handed than it did
  * (a turn the evidence called exact that the simulator plays otherwise), when a
- * case costs more than twice its events and three million more, or when the
- * open sheets, the closed sheets or one format together cost a tenth more; a case the baseline has and the run does
- * not is a CRASH. A change that makes something worse on purpose - a soundness
- * fix that keeps more spreads, a search that buys results with time - accepts a
- * new baseline in the same commit, so the diff shows what got worse. With
+ * case costs more than twice its events and three million more, or when one
+ * test or one format costs a tenth more in all; a case the baseline has and the
+ * run does not is a CRASH. A change that makes something worse on purpose - a
+ * soundness fix that keeps more spreads, a search that buys results with time -
+ * accepts a new baseline in the same commit, so the diff shows what got worse,
+ * and names each test it makes worse or takes cases from with `--replace`. With
  * `--timings`, the CPU seconds are set beside that run's, the cases slowed most
  * listed: time the events do not count shows there.
  */
@@ -115,7 +117,7 @@ import { fileURLToPath } from 'url';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines } from './lib/protocol.mjs';
-import { benchmarkCases, VIEWS } from './lib/score-views.mjs';
+import { benchmarkCases, TESTS, testOf, VIEWS } from './lib/score-views.mjs';
 import { battleDateOf, chosenMovesMissing, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
@@ -562,7 +564,7 @@ function printCensus(records) {
 }
 
 /** Every case of the tier, in list order, then view order. */
-function casesOf({ tier, only, views, mimicDir = null }) {
+function casesOf({ tier, only, views, tests, mimicDir = null }) {
   // A closed view grades the battles marked `closed` (in the quick slice,
   // only the cases `closedQuick` names), another battle only when `--only`
   // and `--views` both name it, and a sweep's games only when `--views` does.
@@ -580,7 +582,7 @@ function casesOf({ tier, only, views, mimicDir = null }) {
     }
     return ids.flatMap(id => views.filter(view => picked || !VIEWS[view].closed).map(view => ({ id, view })));
   }
-  return benchmarkCases({ tier, only, views });
+  return benchmarkCases({ tier, only, views, tests });
 }
 
 /**
@@ -1954,9 +1956,9 @@ const keyOf = r => `${r.id} ${r.view}`;
 // its baseline's events and at least `COST_FLOOR` more - about half a minute
 // of one workstation thread, below which a doubling is no one's wait - and a
 // run when the
-// cases it shares with the baseline spend more than `RUN_COST` times theirs in
-// any one group: open sheets, closed sheets, or a format outside VGC. Closed
-// cases do most of the work and would hide a slower open sheet in one sum.
+// cases of any one test it shares with the baseline spend more than `RUN_COST`
+// times theirs (and outside VGC, those of any one format). Closed cases do most
+// of the work and would hide a slower open sheet in one sum.
 // The baseline keeps each case's events to two significant figures, so that a
 // change that costs nothing new leaves its lines alone.
 const CASE_COST = 2;
@@ -1983,9 +1985,7 @@ const baselineOf = records => Object.fromEntries(records.map(r => [keyOf(r), {
 function compare(records, baseline, { whole = false } = {}) {
   const worse = [];
   const better = [];
-  const cost = { was: 0, now: 0 };
   const groups = new Map();
-  const groupOf = r => r.format || (VIEWS[r.view].closed ? 'closed sheets' : 'open sheets');
   const now = new Map(records.map(r => [keyOf(r), r]));
   for (const [key, was] of Object.entries(baseline.cases)) {
     const r = now.get(key);
@@ -2012,11 +2012,11 @@ function compare(records, baseline, { whole = false } = {}) {
     // not say has no cost to compare.
     const events = r.work?.events;
     if (baseline.counts?.events && typeof was.events === 'number' && typeof events === 'number') {
-      const group = groups.get(groupOf(r)) || { was: 0, now: 0 };
-      groups.set(groupOf(r), group);
-      for (const sum of [cost, group]) {
-        sum.was += was.events;
-        sum.now += events;
+      for (const name of [testOf(r), ...(r.format ? [r.format] : [])]) {
+        const group = groups.get(name) || { was: 0, now: 0 };
+        groups.set(name, group);
+        group.was += was.events;
+        group.now += events;
       }
       const line = `${key}: costs ${millions(events)} events, was ${millions(was.events)} (x${(events / Math.max(1, was.events)).toFixed(1)})`;
       if (events > CASE_COST * was.events && events - was.events >= COST_FLOOR) worse.push(line);
@@ -2028,7 +2028,30 @@ function compare(records, baseline, { whole = false } = {}) {
     if (now > RUN_COST * was) worse.push(line);
     else if (was > RUN_COST * now) better.push(line);
   }
-  return { worse, better, cost };
+  return { worse, better, cost: groups };
+}
+
+const caseOf = key => ({ id: key.slice(0, key.lastIndexOf(' ')), view: key.slice(key.lastIndexOf(' ') + 1) });
+
+/** Each test of the benchmark on its own, against its own part of the baseline. */
+function gradeTests(records, baseline, whole) {
+  return Object.keys(TESTS).map((test) => {
+    const mine = records.filter(r => testOf(r) === test);
+    const cases = Object.fromEntries(Object.entries(baseline.cases).filter(([key]) => testOf(caseOf(key)) === test));
+    const { worse, better, cost } = compare(mine, { ...baseline, cases }, { whole });
+    const bad = mine.filter(r => r.result === 'REMOVED' || r.result === 'CRASH').length;
+    return { test, cases: mine.length, pass: mine.filter(r => r.result === 'PASS').length, bad, worse, better, cost: cost.get(test) };
+  });
+}
+
+function printTests(tests) {
+  console.log('\ntest           cases   PASS  removed/crash  worse  better    cost  verdict');
+  for (const t of tests) {
+    const cost = t.cost ? `x${(t.cost.now / Math.max(1, t.cost.was)).toFixed(2)}` : '-';
+    const verdict = t.bad || t.worse.length ? 'FAILED' : t.cases ? 'ok' : 'not run';
+    console.log(`${t.test.padEnd(14)} ${String(t.cases).padStart(5)} ${String(t.pass).padStart(6)} ${String(t.bad).padStart(14)} ${String(t.worse.length).padStart(6)}` +
+      ` ${String(t.better.length).padStart(7)} ${cost.padStart(7)}  ${verdict.padEnd(7)}  ${TESTS[t.test]}`);
+  }
 }
 
 const millions = n => `${(n / 1e6).toFixed(n >= 1e8 ? 0 : 1)}M`;
@@ -2215,11 +2238,11 @@ async function main() {
     const tiers = new Set(parts.map(p => p.tier));
     if (parts.some(p => p.dirty !== false)) throw new Error('--merge: a share from a checkout with uncommitted changes, or one that does not say, cannot be told apart from another at its commit');
     if (tiers.size !== 1) throw new Error(`--merge: shares of different tiers (${[...tiers].join(', ')})`);
-    for (const k of ['commit', 'pool', 'usage', 'only', 'views', 'budget', 'mimicDir', 'verify']) {
+    for (const k of ['commit', 'pool', 'usage', 'only', 'views', 'tests', 'budget', 'mimicDir', 'verify']) {
       if (new Set(parts.map(p => JSON.stringify(p[k]))).size !== 1) throw new Error(`--merge: shares of different ${k}`);
     }
     const records = parts.flatMap(p => p.records);
-    const cases = casesOf({ tier: parts[0].tier, only: parts[0].only, views: parts[0].views, mimicDir: parts[0].mimicDir });
+    const cases = casesOf({ tier: parts[0].tier, only: parts[0].only, views: parts[0].views, tests: parts[0].tests, mimicDir: parts[0].mimicDir });
     const wanted = new Set(cases.map(keyOf));
     const have = new Map();
     for (const r of records) {
@@ -2236,7 +2259,10 @@ async function main() {
     const views = opt('--views') ? [...new Set(opt('--views').split(','))] : Object.keys(VIEWS);
     for (const v of views) if (!VIEWS[v]) throw new Error(`no view ${v} - have ${Object.keys(VIEWS).join(', ')}`);
     const mimicDir = opt('--mimic-dir') ? opt('--mimic-dir').split(',').map(d => path.resolve(d)).join(',') : null;
-    let cases = casesOf({ tier, only, views, mimicDir });
+    const tests = opt('--test') ? [...new Set(opt('--test').split(','))].sort() : undefined;
+    for (const t of tests || []) if (!TESTS[t]) throw new Error(`no test ${t} - have ${Object.keys(TESTS).join(', ')}`);
+    if (tests && mimicDir) throw new Error('--test picks benchmark cases, not a sweep\'s: use --views');
+    let cases = casesOf({ tier, only, views, tests, mimicDir });
     const timings = opt('--timings') && fs.existsSync(opt('--timings')) ? JSON.parse(fs.readFileSync(opt('--timings'), 'utf8')) : null;
     const cost = costOf(timings);
     cases = longestFirst(cases, cost);
@@ -2257,7 +2283,7 @@ async function main() {
     const hosts = opt('--hosts') ? opt('--hosts').split(/[\s,]+/).filter(Boolean) : null;
     if (hosts && !opt('--remote')) throw new Error('--hosts needs --remote <command>, {host} the machine');
     const logFile = opt('--log') ? path.resolve(opt('--log')) : null;
-    const meta = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified };
+    const meta = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, tests, mimicDir, verify: verified };
     const logged = logFile ? readLog(logFile, meta) : new Map();
     const todo = cases.filter(c => !logged.has(keyOf(c)));
     const onRecord = logFile ? record => fs.appendFileSync(logFile, `${JSON.stringify(record)}\n`) : null;
@@ -2274,7 +2300,7 @@ async function main() {
       : hosts ? await runHosts(todo, hosts, opt('--remote'), job, onRecord, cost) : await runCases(todo, threads, job, onRecord);
     const now = new Map(fresh.map(r => [keyOf(r), r]));
     const records = cases.map(c => now.get(keyOf(c)) || logged.get(keyOf(c)));
-    run = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, mimicDir, verify: verified, host: os.hostname(), ...(hosts ? { hosts } : {}), ...(queue ? { queue } : {}), records };
+    run = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, tests, mimicDir, verify: verified, host: os.hostname(), ...(hosts ? { hosts } : {}), ...(queue ? { queue } : {}), records };
   }
 
   const out = opt('--out') || (flag('--collect') ? path.join(path.resolve(queueRoot), opt('--collect'), 'run.json')
@@ -2310,9 +2336,13 @@ budget x${run.budget}: every search limit ${run.budget} times as wide`);
   if (baseline?.usage && baseline.usage !== run.usage && !flag('--accept')) {
     throw new Error(`the usage spreads changed (${baseline.usage} -> ${run.usage}): mimic battles plant other spreads, so a new baseline must be accepted`);
   }
+  let tested = [];
   if (baseline) {
-    const whole = run.tier === 'full' && !run.only && run.views.length === Object.keys(VIEWS).length;
-    const { worse, better } = compare(run.records, baseline, { whole });
+    const whole = run.tier === 'full' && !run.only && !run.tests && run.views.length === Object.keys(VIEWS).length;
+    tested = gradeTests(run.records, baseline, whole);
+    const worse = tested.flatMap(t => t.worse.map(w => `${t.test}: ${w}`));
+    const better = tested.flatMap(t => t.better.map(b => `${t.test}: ${b}`));
+    printTests(tested);
     console.log('');
     console.log(`against the baseline (${baseline.commit}): ${worse.length} worse, ${better.length} better`);
     for (const w of worse) console.log(`  WORSE  ${w}`);
@@ -2326,7 +2356,7 @@ budget x${run.budget}: every search limit ${run.budget} times as wide`);
   if (!merge && opt('--timings') && fs.existsSync(opt('--timings'))) movers(run.records, JSON.parse(fs.readFileSync(opt('--timings'), 'utf8')));
   if (flag('--accept')) {
     if (experiment) throw new Error('--accept: a run with a wider budget is never a baseline');
-    if (run.tier !== 'full' || run.only || run.mimicDir || new Set(run.views).size !== Object.keys(VIEWS).length
+    if (run.tier !== 'full' || run.only || run.tests || run.mimicDir || new Set(run.views).size !== Object.keys(VIEWS).length
       || !Object.keys(VIEWS).every(v => run.views.includes(v))) {
       throw new Error('--accept needs a full run of every view');
     }
@@ -2334,6 +2364,12 @@ budget x${run.budget}: every search limit ${run.budget} times as wide`);
     if (run.records.some(r => r.result === 'REMOVED')) throw new Error('--accept: a run that removed a possible spread is never a baseline');
     const crashed = run.records.filter(r => r.result === 'CRASH');
     if (crashed.length) throw new Error(`--accept: ${crashed.length} case(s) crashed or were carried by no share, e.g. ${keyOf(crashed[0])}: ${crashed[0].error || ''}`);
+    // A test changes on purpose or not at all: each one that lost a case or got
+    // worse is named, so work on one never quietly rewrites another.
+    const named = (opt('--replace') || '').split(',').filter(Boolean);
+    for (const t of named) if (!TESTS[t]) throw new Error(`--replace: no test ${t} - have ${Object.keys(TESTS).join(', ')}`);
+    const unnamed = tested.filter(t => t.worse.length && !named.includes(t.test)).map(t => `${t.test} (${t.worse.length})`);
+    if (unnamed.length) throw new Error(`--accept: worse than the baseline or without some of its cases: ${unnamed.join(', ')}. If that is on purpose, name the test with --replace`);
     const cases = baselineOf(run.records);
     const sorted = Object.fromEntries(Object.keys(cases).sort().map(k => [k, cases[k]]));
     fs.writeFileSync(baselineFile, `${JSON.stringify({ commit: run.commit, pool: run.pool, usage: run.usage, counts: { ...(run.records.every(r => r.broken !== undefined || r.result === 'CRASH') ? { broken: true } : {}), ...(run.records.every(r => typeof r.work?.events === 'number') ? { events: true } : {}) }, grade: grade(run.records), cases: sorted }, null, 1)}\n`);
