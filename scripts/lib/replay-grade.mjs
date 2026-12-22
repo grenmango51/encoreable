@@ -432,7 +432,7 @@ async function alternatives(inf, inputs, teams, played, inputLog, limit, seed) {
 
 // `detail` receives what the inference kept of each hidden Pokemon and its
 // own account of the search, which an audit's rows leave out.
-export async function gradeReplay(spec, trace = false, detail = null) {
+export async function gradeReplay(spec, trace = false, detail = null, budgetScale = 1) {
   const start = Date.now();
   const { file, index, span, ...fields } = spec;
   const row = { ...fields, simulator, complete: false };
@@ -447,7 +447,7 @@ export async function gradeReplay(spec, trace = false, detail = null) {
     row.battle = battle || fingerprint(observed);
     if (played) Object.assign(row, { ended, cap, followed, slots });
     const tail = [];
-    const inf = await inferSpreads({ ...inputs, onProgress(message) {
+    const inf = await inferSpreads({ ...inputs, budgetScale, onProgress(message) {
       if (trace) console.error(message);
       tail.push(String(message).slice(0, 260));
       if (tail.length > 4) tail.shift();

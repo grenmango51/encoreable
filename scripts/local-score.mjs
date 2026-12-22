@@ -293,10 +293,10 @@ const realRemoved = p => !!p.misread?.length || (!p.kept && !p.outsideUsageCut?.
  * replayed from fresh commands. A search that found no legal start proves
  * nothing, like one that ended early.
  */
-async function runFormatCase(plant, view, { trace = false } = {}) {
+async function runFormatCase(plant, view, { trace = false, budget = 1 } = {}) {
   const started = performance.now();
   let kept = null;
-  const row = await gradeReplay({ ...plant, channel: VIEWS[view].channel }, trace, (detail) => { kept = detail; });
+  const row = await gradeReplay({ ...plant, channel: VIEWS[view].channel }, trace, (detail) => { kept = detail; }, budget);
   const { inf, pokemon = [] } = kept || {};
   const work = Object.fromEntries(['rounds', 'rebuilds', 'probes', 'passes', 'events'].map(k => [k, inf?.work?.[k] ?? null]));
   const result = { REMOVED: 'REMOVED', CRASH: 'CRASH', INCOMPATIBLE: 'CRASH', NO_START: 'NO MATCH' }[row.result]
@@ -324,7 +324,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
   }
   const base = { id, view };
   const plant = plantOf(id);
-  if (expandedFormat(plant?.format)) return runFormatCase(plant, view, { trace });
+  if (expandedFormat(plant?.format)) return runFormatCase(plant, view, { trace, budget });
   try {
     const { infer, channel, closed } = VIEWS[view];
     const { inputLog, replayed, same, asSaved, battleDate, usageFormat } = await battleOf(id, mimicDir);
