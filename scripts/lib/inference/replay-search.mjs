@@ -947,7 +947,8 @@ function missedHit({ built }, diff, turns, slots) {
 
 // A heal or a passive loss that ends a point off can start from the wrong exact
 // HP: the hit before it printed the right percentage, with more or less behind
-// it. Steps in that hit's damage as far as the point it is off by.
+// it. Steps in that hit's damage as far as the point it is off by. An exact
+// display hides nothing.
 function hitBefore(diff, turns, slots) {
   const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
   if (want[1] !== got[1] || want[2] !== got[2] || !HP_FIELD[want[1]] || !/^p[12][a-d]: /.test(want[2])) return;
@@ -957,7 +958,7 @@ function hitBefore(diff, turns, slots) {
   };
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === identSide(want[2]) && identName(p[2]) === identName(want[2]);
   const gap = share(got[HP_FIELD[got[1]]]) - share(want[HP_FIELD[want[1]]]);
-  if (!gap || Math.abs(gap) > 0.025) return;
+  if (!/\/100\b/.test(want[HP_FIELD[want[1]]]) || !gap || Math.abs(gap) > 0.025) return;
   let hit, move, at;
   for (let turn = diff.turn; turn >= 0 && !at; turn--) {
     const lines = turns[turn] || [];
