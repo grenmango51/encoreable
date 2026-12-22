@@ -39,7 +39,7 @@
 	var CHANCE_ITEMS = ['focusband', 'quickclaw', 'kingsrock', 'razorfang'];
 
 	var THREE_WAY = {
-		triattack: ['Brn', 'Par', 'Frz'],
+		triattack: ['Burn', 'Par', 'Frz'],
 		direclaw: ['Psn', 'Par', 'Slp'],
 	};
 
@@ -499,7 +499,8 @@
 		return false;
 	}
 
-	function decorate(room) {
+	function decorate(room, projected) {
+		if (room.encoreableControls && !projected) return room.encoreableControls(function () { decorate(room, true); });
 		var battle = room.battle;
 		var roomid = room.id;
 		if (!battle || !room.$controls || !served(roomid)) return;
@@ -694,8 +695,11 @@
 		if (window.BattleTooltips) BattleTooltips.hideTooltip();
 	}
 
+	// A redraw replaces the row under the pointer, and a pointer that leaves just
+	// then sends no mouseout, so entering anything else counts as leaving too.
 	function onMouseOver(e) {
 		if (isLive(e.target)) cancelHide();
+		else if (isOpen()) scheduleHide();
 	}
 
 	function onMouseOut(e) {

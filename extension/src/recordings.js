@@ -82,6 +82,10 @@ async function render() {
           say(`Opened ${r.name} at turn ${turn.value} in a new tab.`, 'ok');
         } catch (err) { say(err.message, 'error'); }
       }, 'primary'),
+      button('Open analysis', async () => {
+        const reply = await chrome.runtime.sendMessage({ op:'open', recordingId:r.id, resume:true });
+        if (!reply?.ok) say(reply?.error || 'Could not open analysis', 'error');
+      }),
       button('Export', async () => {
         const row = await store.get(r.id);
         download(row.name, row.text);

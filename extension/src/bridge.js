@@ -15,6 +15,12 @@ const fromPage = (type, fn) => window.addEventListener('message', (event) => {
 });
 
 if (location.hostname === 'play.pokemonshowdown.com') {
+  chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+    if (msg.op === 'resume' && sender.id === chrome.runtime.id) {
+      toPage({ type:'open', request:msg.request });
+      respond(true);
+    }
+  });
   const WORKER_URL = chrome.runtime.getURL('sim-worker.js');
   const tell = () => window.postMessage({ encoreable: 'worker-url', url: WORKER_URL }, location.origin);
   fromPage('worker-url?', tell);

@@ -452,6 +452,7 @@ async function runOne({
       threads,
       usage: usageSpreads()?.spreads || null,
       onProgress: chatty,
+      sources: showEvents,
     });
     for (const [key, count] of Object.entries(inference.work)) inferenceWork[key] = (inferenceWork[key] || 0) + count;
     inferenceWarnings.push(...inference.warnings);

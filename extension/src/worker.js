@@ -24,6 +24,9 @@ if (isMainThread) {
       return;
     }
     try {
+      if (method === 'reconstructReplay') {
+        args[0].onProgress = line => self.postMessage({ id, push: 'progress', line });
+      }
       self.postMessage({ id, result: await fn(...args) });
     } catch (err) {
       self.postMessage({ id, error: String((err && err.stack) || err) });

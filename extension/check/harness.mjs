@@ -66,6 +66,8 @@ export async function launchChrome({ headful = false, args = [], extension = nul
     `--user-data-dir=${profile}`,
     '--no-first-run',
     '--no-default-browser-check',
+    // A locked desktop keyring would hold up every page load.
+    '--password-store=basic',
     '--window-size=1400,900',
     ...(headful ? [] : ['--headless=new']),
     ...args,
