@@ -114,11 +114,6 @@ Random battles and Gen 9 VGC are out of scope.
   accept it (`npm run score -- --tier full --accept`, or `--merge` the saved run with `--accept`) in
   the same commit, so the diff shows what moved. After a batch of such changes, run the full
   catalog on the workstations too.
-- The benchmark goes stale as engines are tuned on it. After a big batch of engine changes, or a
-  new regulation, grade games it has never seen: `npm run crawl -- --pick` from the newest days
-  (`--skip` what was used), open and closed, with `score.sh` and `--mimic-dir`, and an unused fold
-  of generated battles with `check-replays.mjs`. A game that shows a new failure joins
-  `benchmark.js`. Run the old list once more before retiring anything from it.
 - An extension change, or any change in `scripts/lib/inference/` (the extension bundles it):
   `npm run extension -- --check`.
 - Anything visible: open it and look. A passing script is not proof the board looks right.
