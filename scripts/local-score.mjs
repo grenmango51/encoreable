@@ -21,6 +21,7 @@
  *                                           the shared queue's dispatcher, serving score runs before background runs
  *   npm run score -- --queue <dir> --background <units-file> --commit <sha>
  *                                           one Bash command per nonblank line, run in that commit on idle machines
+ *                                           or, with --in-line, in the one line with the score runs, first come first served
  *                                           each command writes JSON lines to "$ENCOREABLE_OUT"
  *                                           background/<id>/records.jsonl has one {unit, records, host} per successful unit
  *   npm run score -- --merge <file>...       saved runs put together, graded and compared
@@ -39,7 +40,7 @@
  *                                           added to <file> as it ends: run again to go on from where it stopped
  *
  * Flags: --tier quick|fast|full --test <test>[,<test>...] --timings <run.json> --only <id>[,<id>...] --views <v>[,<v>...] --threads <n> --budget <n> --certify <n>
- *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...>|@<file> --remote <command> --queue <dir> --dispatch <dir> --prepare <command> --background <units-file> --commit <sha> --out <file> --merge <file>...
+ *        --trace --mimic-dir <dir>[,<dir>...] --log <file> --hosts <a,b,...>|@<file> --remote <command> --queue <dir> --dispatch <dir> --prepare <command> --background <units-file> --commit <sha> --in-line --out <file> --merge <file>...
  *        --baseline <file> --accept --replace <test>[,<test>...] --census --verify hidden,probes,trace,rows,targets,natures
  *
  * A view is who is inferred and from whose screen:
@@ -1364,7 +1365,10 @@ async function followQueue(qdir, dir, onRecord, complete = () => false) {
  * in any run, a free thread takes another copy of a case that runs far longer
  * than it took before, as `runHosts` does. Each machine keeps its own limits
  * (`serve`): its others' cores, its memory, a person using it. A case lost
- * goes back to its run's queue, as in `runHosts`. Records are appended to the
+ * goes back to its run's queue, as in `runHosts`. A background run submitted
+ * `inLine` waits in the same line and is served in its turn like a score run;
+ * its units and the score's cases never stop each other. Any other background
+ * run takes only machines the line leaves idle. Records are appended to the
  * run's folder as they come, so a dispatcher started again goes on from them.
  */
 async function dispatchQueue(qdir, hosts, remote, prepare) {
@@ -1419,7 +1423,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
         if (bytes < fs.statSync(file).size) fs.truncateSync(file, bytes);
       }
       const R = {
-        id: name, dir, background, me: background ? { commit: spec.commit, dirty: false } : { commit: spec.commit, dirty: spec.dirty, pool: spec.pool, usage: spec.usage }, commit: spec.commit,
+        id: name, dir, background, inLine: !background || spec.inLine === true, came: spec.submitted || Date.now(), me: background ? { commit: spec.commit, dirty: false } : { commit: spec.commit, dirty: spec.dirty, pool: spec.pool, usage: spec.usage }, commit: spec.commit,
         job: spec.job, cases: spec.cases, out: new Array(spec.cases.length), queue: [], running: new Map(), lost: new Map(),
         done: 0, started: Date.now(), cancelled: false,
       };
@@ -1464,8 +1468,12 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
   const ready = R => prepared.get(R.commit) === 'ready';
   // The first run with a case left whose commit is ready: what free threads take.
   const foreground = () => [...runs.values()].some(R => !R.background);
-  const scoreWaiting = () => [...runs.values()].some(R => !R.background && R.queue.length);
-  const first = (background) => [...runs.values()].find(R => R.background === background && R.queue.length && ready(R)) || null;
+  const lineWaiting = () => [...runs.values()].some(R => R.inLine && R.queue.length);
+  const first = (inLine) => [...runs.values()].filter(R => R.inLine === inLine && R.queue.length && ready(R)).sort((a, b) => a.came - b.came)[0] || null;
+  // The run whose turn it is, the idle-time audits after the whole line.
+  const turn = () => (lineWaiting() ? first(true) : first(false));
+  const serves = (s, R) => s.background === R.background && s.commit === R.commit;
+  const holdsLine = s => [...s.held].some(k => cases.get(k)?.R.inLine);
   const straggler = (s) => {
     let best = null;
     let most = 0;
@@ -1501,9 +1509,8 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       for (let j = 1; j < wants.length; j++) if (wants[j].held.size < wants[k].held.size) k = j;
       const [s] = wants.splice(k, 1);
       if (s.retired) { s.send(null); continue; }
-      if (s.background && scoreWaiting()) { parked.push(s); continue; }
-      const F = first(s.background);
-      if (F && F.commit === s.commit) {
+      const F = turn();
+      if (F && serves(s, F)) {
         const fits = (at) => {
           const on = F.lost.get(at)?.backOn;
           return !on?.has(s.host) || !wants.some(other =>
@@ -1515,7 +1522,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       if (s.background) { parked.push(s); continue; }
       // Another commit's run is first: this machine's thread lets go, so
       // its machine can serve that commit instead.
-      if (F) { s.send(null); continue; }
+      if (F?.inLine) { s.send(null); continue; }
       const copy = straggler(s);
       if (copy) {
         const on = copy.R.running.get(copy.at).on;
@@ -1663,7 +1670,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       s.background === R.background && s.startingUntil > now).length;
   };
   const reclaim = (R, hosts, needed, why) => {
-    const workers = live().filter(s => s.background && hosts.includes(s.host) && canStart(s.host, R, true));
+    const workers = live().filter(s => s.background && !holdsLine(s) && hosts.includes(s.host) && canStart(s.host, R, true));
     needed -= workers.filter(s => s.closing).length;
     for (const s of workers) {
       if (needed <= 0) break;
@@ -1691,12 +1698,12 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
       }
     }
     const score = foreground();
-    for (const R of runs.values()) if (!R.background) prepareCommit(R.commit);
-    if (!scoreWaiting()) {
+    for (const R of runs.values()) if (R.inLine) prepareCommit(R.commit);
+    if (!lineWaiting()) {
       const B = [...runs.values()].find(R => R.background && R.queue.length);
       if (B) prepareCommit(B.commit);
     }
-    const F = first(true);
+    const F = turn();
     // A machine serving a commit no run needs any longer is stopped: its
     // threads may never ask again (a machine its user took back, a case of a
     // cancelled run), and it holds one of its host's slots and keeps this
@@ -1719,8 +1726,8 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
         }
         continue;
       }
-      if (s.background && F && s.commit !== F.commit && !s.held.size) {
-        closeSession(s, 'background commit changed');
+      if (s.background && F && !serves(s, F) && !s.held.size) {
+        closeSession(s, 'another run is next');
         continue;
       }
       if ((s.background || s.hello) && ![...runs.values()].some(R => R.commit === s.commit && R.background === s.background)) {
@@ -1743,7 +1750,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
     // Give existing workers the available cases before opening connections.
     // At most one new machine per still-waiting case, including starts in flight.
     dispatch();
-    const next = first(false);
+    const next = first(true);
     const hosts = [...wanted];
     let retryWaiting = false;
     if (next) {
@@ -1772,7 +1779,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
         reclaim(R, eligible, 1, 'foreground copy due');
       }
     }
-    const audit = scoreWaiting() || retryWaiting ? null : first(true);
+    const audit = lineWaiting() || retryWaiting ? null : first(false);
     if (audit) {
       const parked = hosts.map(host => live().filter(s => s.host === host)).filter(onHost =>
         onHost.length && Date.now() >= machine(onHost[0].host, true).next &&
@@ -1794,7 +1801,7 @@ async function dispatchQueue(qdir, hosts, remote, prepare) {
         needed--;
       }
     }
-    if (live().some(s => !s.background && s.hello && !s.startingUntil && !s.closing) || !score) upAt = Date.now();
+    if (live().some(s => (!s.background || holdsLine(s)) && s.hello && !s.startingUntil && !s.closing) || !score) upAt = Date.now();
     else if (Date.now() - upAt > NONE_UP_MS) {
       for (const R of [...runs.values()]) {
         if (R.background) continue;
@@ -2214,7 +2221,7 @@ async function main() {
     if (!commands.length) throw new Error('--background: the units file is empty');
     const ids = commands.map((command, i) => ({ unit: i + 1, command }));
     const qdir = path.resolve(queueRoot);
-    const dir = publishQueue(qdir, 'background', { commit: ref.slice(0, 12), cases: ids });
+    const dir = publishQueue(qdir, 'background', { commit: ref.slice(0, 12), ...(flag('--in-line') ? { inLine: true } : {}), cases: ids });
     if (submitOnly) { console.log(path.relative(qdir, dir).split(path.sep).join('/')); return; }
     const done = await followQueue(qdir, dir, record => {
       if (record.result === 'CRASH') console.error(`unit ${record.unit} on ${record.host}: ${record.error}`);

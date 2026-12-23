@@ -121,6 +121,7 @@ async function worker(root, host, ref, background) {
       handedBack = true;
       send({ at: job.at, back: 'memory' });
     } else {
+      if (host.startsWith('steady')) await sleep(40);
       const record = background ? { records: [{ command: job.command }] }
         : { id: job.id, view: job.view, result: 'PASS' };
       send({ at: job.at, record });
@@ -319,6 +320,45 @@ if (process.argv[2] === 'guard-parent') {
     const score = q.submit('score', ['case']);
     assert.equal((await results(score))[0].host, 'spare');
     assert.equal(q.log().some(row => row.host === 'slow-eof' && row.event === 'draining'), false);
+  });
+
+  const audit = (q, name, command, length, spec = {}) => {
+    const dir = path.join(q.root, 'background', name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'spec.tmp'), JSON.stringify({ commit, ...spec,
+      cases: Array.from({ length }, (_, i) => ({ unit: i + 1, command })) }));
+    fs.renameSync(path.join(dir, 'spec.tmp'), path.join(dir, 'spec.json'));
+    return dir;
+  };
+  const ids = (name, length) => Array.from({ length }, (_, i) => `${name}-${i}`);
+
+  test('an in-line audit is not stopped by a score that came later', async t => {
+    const q = sandbox(t);
+    audit(q, 'line', 'long-unit', 1, { inLine: true });
+    q.dispatch(['slow-eof']);
+    await until(() => q.log().some(row => row.event === 'long-unit'));
+    q.submit('score', ['case']);
+    await sleep(1000);
+    assert.equal(q.log().some(row => ['draining', 'case'].includes(row.event)), false);
+  });
+
+  test('scores and in-line audits are served in the order they came, other audits after them', async t => {
+    const q = sandbox(t);
+    const patient = audit(q, 'patient', 'patient-unit', 2);
+    const before = q.submit('before', ids('before', 60));
+    q.dispatch(['steady-a', 'steady-b']);
+    await until(() => q.log().some(row => row.event.startsWith('before-')));
+    const line = audit(q, 'line', 'line-unit', 12, { inLine: true });
+    await sleep(300);
+    const after = q.submit('after', ids('after', 20), otherCommit.replace('a', 'e'));
+    assert.equal((await results(line)).length, 12);
+    assert.equal((await results(before)).length, 60);
+    assert.equal((await results(after)).length, 20);
+    assert.equal((await results(patient)).length, 2);
+    const events = q.log().map(row => row.event.replace(/-\d+$/, ''));
+    for (const [one, next] of [['before', 'line-unit'], ['line-unit', 'after'], ['after', 'patient-unit']]) {
+      assert(events.lastIndexOf(one) < events.indexOf(next), `${one} before ${next}`);
+    }
   });
 
   test('an overdue foreground copy reclaims an audit host after it drains', async t => {
