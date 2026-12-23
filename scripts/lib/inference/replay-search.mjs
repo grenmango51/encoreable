@@ -59,7 +59,8 @@ function searchContext(observed) {
   const turns = lines.some(line => line.startsWith('|replace|')) ?
     splitTurns(unmaskIllusion(lines).lines) : visible;
   const difference = trial => {
-    const d = trial.built.report.diffs[0];
+    let d = trial.built.report.diffs[0];
+    if (d.behind) d = { ...d, actual: d.behind };
     if (turns === visible || d.index < 0 || !d.expected || visible[d.turn]?.[d.index] !== d.expected) return d;
     const expected = turns[d.turn][d.index];
     if (expected === d.expected) return d;

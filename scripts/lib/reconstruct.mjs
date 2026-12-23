@@ -4139,6 +4139,12 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   const ask = prober(common, t);
   const remember = (probe) => {
     const start = probe.starts?.[t] ?? 0;
+    // With an unwanted secondary rolled away, an action by another Pokemon can
+    // still be there. Name it: no roll changes which of them acts first.
+    const [d] = probe.badTurn === t ? probe.diffs : [];
+    if (d && opensMoveAct(d.expected || '') && opensMoveAct(d.actual || '') && d.expected.split('|')[2] !== d.actual.split('|')[2]) {
+      common.behind = { turn: t, index: d.index, actual: d.actual };
+    }
     return {
       score: scoreOf(probe, t),
       diffs: probe.diffs,
@@ -6485,6 +6491,8 @@ async function reconstructOnce({
     common.limits = kept.limits;
   }
 
+  const [last] = run.diffs, { behind } = common;
+  if (last && behind?.turn === last.turn && behind.index === last.index && !opensMoveAct(last.actual || '')) last.behind = behind.actual;
   const verifiedThroughTurn = complete ? segments.length - 1 : Math.max(0, (run.diffs[0]?.turn ?? 1) - 1);
 
   return {
