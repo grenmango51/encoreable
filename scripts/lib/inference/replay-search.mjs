@@ -1636,6 +1636,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     return base.built.pins?.variants?.[d.turn] ||
       ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));
   };
+  const unhelped = new Map();
   const test = async (sets, base, retry) => {
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
@@ -1691,6 +1692,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     if (shifted) {
       const again = await test(sets, { built: { ...base.built, pins: shifted } }, 'align');
       if (better(again.score, rank)) drawn = again;
+    }
+    // It can also put a Pokemon that never showed its choice out of place on a
+    // turn the team before it got right: walk the choices of that turn. A spot
+    // where that did not help four times is left alone.
+    if (base?.score && !retry && better(base.score, drawn.score) && unshown(drawn)) {
+      const { turn, index } = drawn.built.report.diffs[0], spot = `${turn}|${index}`;
+      const failed = unhelped.get(spot) || 0;
+      const again = failed < 4 && await test(sets, drawn, 'walk');
+      if (again && better(again.score, drawn.score)) drawn = again;
+      else unhelped.set(spot, failed + 1);
     }
     while (base && !retry && !better(drawn.score, best.score) && !Number.isFinite(drawn.score[2]) &&
       otherLength(difference(drawn))) {
