@@ -20,6 +20,7 @@ import { applyJoints, indexJoints } from './joints.mjs';
 import { evProposals, healthDisplays } from './evs.mjs';
 import { atLine } from '../rng-control.mjs';
 import { evidencePass, replayRaw } from './evidence.mjs';
+import { fitHits, fittingRolls, readHits } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -1793,6 +1794,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   let scale = options.budgetScale ?? 1;
   // The first dice of this start, and the trials spent before it.
   let firstSeed = options.sampleSeed ?? 1, earlier = 0;
+  // Every order has run out once, so solve the hits before chasing any one.
+  let searchedOnce = false;
   const advance = async (orders, openingTrials = 0) => {
     for (const order of orders) {
       if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
@@ -1887,7 +1890,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
         // paired edits first. The earlier fit is still available below.
         const follow = order === 'linked' && resume !== best.resume;
         const paired = follow || order === 'fit' && !Number.isFinite(resume.score[2]);
-        const search = { ...options, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? sampleSeed, priorFit: resume === prior, openingTrials };
+        const search = { ...options, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? sampleSeed, priorFit: resume === prior, openingTrials, solveFirst: searchedOnce };
         if (fitHealth || follow) {
           // A successful repair can borrow at most one start from the
           // allowance for stats, usage, local, trade and empty.
@@ -1947,6 +1950,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       retrace = true;
       firstSeed = (options.sampleSeed ?? 1) + n * FRESH_SEED;
       earlier = work.rebuilds + work.reused;
+      searchedOnce = true;
       options.onProgress?.('Starting the replay over from other dice.');
       await advance(orders);
       if (!better(best.resume.score, kept[0].resume.score)) [best, earlyTrial, otherHealth, otherKO] = kept;
@@ -1962,7 +1966,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       if (pass > 2 && best.resume.score[0] <= turn) break;
       turn = best.resume.score[0];
       options.onProgress?.(`Searching on from turn ${turn} with ${WIDER} times the teams.`);
-      retrace = true;
+      retrace = searchedOnce = true;
       await advance(pass === 1 ? orders : ONWARD);
     }
     return outcome();
@@ -2133,7 +2137,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     return next;
   };
   let best = resume || await test(teams);
-  const redrawn = new Set(), walked = new Set();
+  const redrawn = new Set(), walked = new Set(), solved = new Set();
   const fitted = new Set();
   const fitting = order === 'fit' || order === 'joint' || order === 'linked';
   const chaining = order === 'chain';
@@ -3538,6 +3542,67 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // Spreads for all the hits so far at once. A line the answer still gets wrong
+    // bounds the hit behind it for the next one.
+    const solveHits = async () => {
+      const model = new Battle({ formatid }), bounds = new Map();
+      const share = ({ raises, against, max }) => (raises?.value ?? 1) / (against?.value ?? 1) / max;
+      const reach = trial => {
+        if (better(trial.score, next.score)) next = trial;
+        return further();
+      };
+      try {
+        // The least that mends it first, then spreads from anywhere.
+        for (const [health, near] of [[false, true], [true, true], [true, false]]) {
+          const known = new Map();
+          let trial = best, furthest = null;
+          // Each answer starts from the last, as long as they get anywhere.
+          for (let round = 0, idle = 0; idle < 1; round++) {
+            let d = difference(trial), read = await readHits(trial, slots, turns, channel, d);
+            // The same spreads with other rolls can be enough. What a roll does is
+            // only worked out until it is played, so an equal trial can teach the next.
+            for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice));) {
+              const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
+              const again = await test(trial.sets, { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } }, 'prior');
+              if (better(trial.score, again.score)) break;
+              if (reach(again)) return;
+              if (!better(again.score, trial.score)) same++;
+              trial = again;
+              d = difference(trial);
+              read = await readHits(trial, slots, turns, channel, d);
+            }
+            if (done()) return;
+            for (const hit of read.hits) known.set(hit.key, hit);
+            const hitAt = ({ turn, index }) => read.hits.find(hit => hit.key === `${turn}|${index}`);
+            const missed = missedHit(trial, d, turns, slots), back = !(missed && hitAt(d)) && hitBefore(d, turns, slots);
+            const hit = hitAt(back ? back.diff : d), more = (back || missed)?.more;
+            if (!hit || more == null) break;
+            const bound = bounds.get(hit.key) || {}, x = share(hit);
+            if (more) bound.floor = Math.max(bound.floor || 0, x * 1.002);
+            else bound.ceiling = Math.min(bound.ceiling || Infinity, x / 1.002);
+            bounds.set(hit.key, bound);
+            const patches = fitHits(model, [...known.values()].map(hit => {
+              const { floor = 0, ceiling = Infinity } = bounds.get(hit.key) || {}, x = share(hit);
+              return { ...hit, floor: floor / x, ceiling: ceiling / x };
+            }), trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near: near || round > 0, seed: round + 1 });
+            if (!patches.length) break;
+            let played = await test(patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets), best);
+            if (!played) break;
+            // The hit before a heal that is off can have been any roll that printed
+            // the same.
+            while (!played.built.report.complete && !done()) {
+              const redrawn = await test(played.sets, played, 'redraw');
+              if (!better(redrawn.score, played.score)) break;
+              played = redrawn;
+            }
+            if (reach(played)) return;
+            if (!furthest || better(played.score, furthest)) [furthest, idle] = [played.score, 0];
+            else idle++;
+            trial = played;
+          }
+        }
+      } finally { model.destroy(); }
+    };
     let mended = false;
     // Two actions in the wrong order.
     const actorsOf = d => {
@@ -3549,9 +3614,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
       if (order === 'chain') {
-        if (await chase()) break experiments;
+        const solve = async () => {
+          if (solved.has(position)) return;
+          solved.add(position);
+          await solveHits();
+        };
+        if (options.solveFirst) await solve();
+        if (further() || await chase()) break experiments;
         const model = new Battle({ formatid });
-        try { await chase(await swaps(model)); } finally { model.destroy(); }
+        try { if (await chase(await swaps(model))) break experiments; } finally { model.destroy(); }
+        await solve();
         break experiments;
       }
       // They need a move nothing showed, or other Speeds, or another ability,

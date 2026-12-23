@@ -370,6 +370,16 @@ hits used moved the other way. A heal a point off in a percentage can
 also come from the hit before it, and a maximum can move again while its heal
 comes closer.
 
+Where a chain is stuck, and before its first step once every order has run out, the
+search solves all hits so far at once (`hit-fit.mjs`). One more play of the trial says which two stats Showdown read for
+each hit. Damage goes by the first over the second, so spreads under which every
+hit can take what its line shows are found without a trial for each. Every HP
+printed between two hits narrows what both took, and a drain or a recoil is the same
+hit shown out of another maximum. Showdown then plays the answer: a line it still
+gets wrong bounds the hit behind it, and the next answer starts from this one, until
+one gets no further; the smallest changes are tried before spreads from anywhere. The rolls are chosen together too: the fewest changes
+that leave every Pokémon with a whole number of HP that prints all its lines.
+
 A Speed that puts two actions in order can undo an amount before them: the same
 chain mends that amount and holds the Speed. Where one Speed acts too early and
 another too late, under the item held or one Showdown consulted for Speed, it
@@ -382,7 +392,8 @@ bystander whose ability stopped the move. When a Pokémon could
 not move, hit itself or fainted before it acted, its choice was never shown, so
 where its place in the order is wrong a trial walks every choice of that turn,
 also where only an edit put it there; so it does for a move printed without its
-target. A guess for it that fits an earlier turn stays beside the next one. It tries first the choices whose priority and Speed fit that place. A move
+target. A guess for it that fits an earlier turn stays beside the next one. It tries first the choices whose priority and Speed fit that place. Where an
+ability says it drew a move in, the target shown is the last one to try. A move
 that needs no target but names another one than the replay has that die drawn
 again, and after several Speeds were put in order at once so has any other line
 that isn't the next actor's. A choice Showdown refuses is mended before anything else, one slot at a

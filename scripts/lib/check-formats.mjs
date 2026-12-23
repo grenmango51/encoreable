@@ -24,8 +24,9 @@ import { heldSpread, itemWeights, orderedSpeeds, searchReplay, speedsOf, splitOf
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { fitHits, fittingRolls, readHits } from './inference/hit-fit.mjs';
 import { checkedTeam, guessTeam, hpGuess, replayMovePool, trainingFor } from './replay-teams.mjs';
-import { reconstruct, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
+import { reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
 import { battleLines } from './protocol.mjs';
@@ -3007,6 +3008,70 @@ console.log('PASS: the hit after a shared HP change guides a fresh trial.');
   assert(Math.abs(times.get('p2a: Corviknight')[0] - trial.max / real.max) < 0.03, JSON.stringify([...times]));
 }
 console.log('PASS: both lines of a shared HP change say how far off one maximum is against the other.');
+
+// A move an ability drew in was chosen for another target.
+for (const [ability, drawer, move, species, own] of [
+  ['Lightning Rod', 'Raichu', 'Thunderbolt', 'Blissey', 'Natural Cure'], ['Storm Drain', 'Gastrodon', 'Scald', 'Slowking', 'Oblivious']]) {
+  const formatid = 'gen9doublesou';
+  const teams = [
+    [{ species: 'Torkoal', ability: 'White Smoke', moves: ['Protect', 'Iron Defense'] }, { species: drawer, ability, moves: ['Protect', 'Rain Dance'] }],
+    [{ species, ability: own, moves: [move] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Curse'] }],
+  ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', evs: { hp: 252 }, item: '', ...set })), sides[s], { trial: true })));
+  const battle = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  if (battle.requestState === 'teampreview') battle.makeChoices('team 12', 'team 12');
+  battle.makeChoices('move irondefense, move raindance', `move ${toID(move)} 1, move curse`);
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  assert(observed.includes(`|-activate|p1b: ${drawer}|ability: ${ability}`));
+  const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1, threads: 1,
+    maxProbes: 8, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 1, stopAtMismatch: true, fixedReadings: true });
+  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+}
+console.log('PASS: a move drawn in by an ability was chosen for another target.');
+
+// Every hit of a battle read at its real spreads takes what the log shows, and
+// from no investment one fit of them all replays it.
+{
+  const formatid = 'gen9ou', { played, inputLog } = await fixture({ ...plantOf('fuzz:gen9ou:dev:104'), channel: 0 });
+  const observed = played.channels[0], turns = splitTurns(battleLines(observed)), end = turns.length - 1;
+  const model = new Battle({ formatid });
+  const real = played.players.map(({ team }) => Teams.unpack(team).map(set => ({ ...set, species: set.species || set.name, name: set.name || set.species,
+    nature: set.nature || 'Serious', level: set.level || 100 })));
+  const slots = real.flatMap((team, s) => team.map((set, i) => ({ s, i, side: sides[s], name: set.name, max: null })));
+  const { hits } = await readHits({ built: { inputLog: played.inputLog || inputLog } }, slots, turns, 0, { turn: end, index: turns[end].length });
+  assert(hits.length > 9, String(hits.length));
+  for (const { key, takes, top, max, low } of hits) {
+    assert(takes[0] <= top / max * 1.0001 && takes[1] >= top / max * low * 0.9999, `${key} ${takes} ${top / max}`);
+  }
+  const bare = real.map(team => team.map(set => ({ ...set, nature: 'Serious', evs: { ...set.evs, atk: 0, def: 0, spa: 0, spd: 0 } })));
+  const patches = fitHits(model, hits, bare, { training: trainingFor(formatid), fixed: () => false });
+  model.destroy();
+  for (const { slot, patch } of patches) Object.assign(bare[slot.s][slot.i], patch);
+  let built;
+  for (let round = 0; round < 12 && !built?.report.complete; round++) {
+    built = await reconstruct({ formatid, observed, channel: 0, packedTeams: bare.map(team => Teams.pack(team)), playerNames: played.players.map(p => p.name),
+      sampleSeed: 1, threads: 1, maxProbes: 96, maxBacktracks: 3, maxDieBacktracks: 1, maxVariants: 8, stopAtMismatch: true, fixedReadings: true,
+      pins: built && { ...built.pins, layouts: built.layouts } });
+  }
+  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+}
+{
+  // 45 of 200 leaves a point too many for the heal after it: only 46 prints both.
+  const die = { i: 7, mark: '|turn|1', from: 16, to: -1, value: 10, at: 3 };
+  const hit = { rolledAt: 3, base: 50, rolled: 45, roll: 0.9, amount: 45, hp: 200 };
+  const start = { who: 'p1 A', now: 200, max: 200, room: [1, 1] };
+  const taken = { who: 'p1 A', now: 155, max: 200, room: [0.76, 0.78], last: start, hit };
+  const healed = { who: 'p1 A', now: 167, max: 200, room: [0.8275, 0.83], last: taken };
+  const one = fittingRolls([start, taken, healed], [die]);
+  assert.deepEqual([Math.floor(50 * (100 - one.subs[7]) / 100), one.turns], [46, { 7: '|turn|1' }]);
+  // A third of the hit back as recoil: 15 leaves 85, and 86 needs at most 43.
+  const other = { who: 'p2 B', now: 100, max: 100, room: [1, 1] };
+  const recoil = { who: 'p2 B', now: 85, max: 100, room: [0.86, 0.87], last: other, shared: { hit, part: 1 / 3, sign: -1 } };
+  const { subs } = fittingRolls([start, other, { ...taken, room: [0.76, 0.8] }, recoil], [die]);
+  assert(subs[7] >= 13, JSON.stringify(subs));
+  assert.equal(fittingRolls([start, taken], [die]), null);
+}
+console.log('PASS: spreads for every hit at once, and the rolls that leave each HP shown.');
 
 const advTeams = [
   [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'] }],
