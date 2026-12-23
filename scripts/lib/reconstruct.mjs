@@ -3515,6 +3515,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
           const blockers = actor.foes().filter(foe => Object.keys(foe.volatiles).some(id => by.has(id)));
           return [actor, ...blockers].map(p => `${p.side.id}:${slotOf(p.side, p)}`);
         });
+        state.locked = waiting.some(side => side.choice.error && side.active[side.choice.actions.length]?.getLockedMove());
         state.accepted = waiting.reduce((n, side) => n + side.choice.actions.length, 0);
         break;
       }
@@ -3550,7 +3551,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // `cap` marks a turn our own guard gave up on, which no refusal decided.
     const diff = state.unsatisfied && !finished
       ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '',
-        ...(state.refused?.length ? { refused: state.refused, accepted: state.accepted } : {}), ...(state.cap ? { cap: state.cap } : {}) }) : found;
+        ...(state.refused?.length ? { refused: state.refused, accepted: state.accepted, locked: state.locked } : {}), ...(state.cap ? { cap: state.cap } : {}) }) : found;
 
     if (reading && (state.unsatisfied || (variant && unseen !== (radices?.[k] || 0)))) reading = false;
     if (reading && diff) {
@@ -6376,8 +6377,9 @@ async function reconstructOnce({
 
     // A refused choice is not something an earlier turn can be blamed for, and
     // backtracking would only re-draw turns that were already right. Stop and
-    // let the report name the turn.
-    if (run.diffs[0]?.index === -1) {
+    // let the report name the turn. One a move still locked is another matter:
+    // a die drew how long it would, and its end can go unshown.
+    if (run.diffs[0]?.index === -1 && !(run.diffs[0].locked && dieBacktracks < maxDieBacktracks)) {
       stop = run.diffs[0].cap || 'refused';
       if (run.diffs[0].cap) common.limits.add(run.diffs[0].cap);
       break;

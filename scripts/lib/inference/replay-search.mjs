@@ -52,11 +52,12 @@ function score(built, channel) {
 
 // A later replacement can identify the actor whose displayed name
 // differed at an earlier hit or speed sort. Use that identity when
-// choosing a set to edit. Scoring and replay still use the public lines.
-function searchContext(observed) {
+// choosing a set to edit. So can `unmasked`, the log under a reading of a
+// disguise nothing gave away. Scoring and replay still use the public lines.
+function searchContext(observed, unmasked) {
   const lines = battleLines(observed);
   const visible = splitTurns(lines);
-  const turns = lines.some(line => line.startsWith('|replace|')) ?
+  const turns = unmasked ? splitTurns(battleLines(unmasked)) : lines.some(line => line.startsWith('|replace|')) ?
     splitTurns(unmaskIllusion(lines).lines) : visible;
   const difference = trial => {
     let d = trial.built.report.diffs[0];
@@ -1126,10 +1127,14 @@ function levels(set, stat, dex, fixedNature, training) {
 // Both lines name the same effect on the same Pokemon and only one ends it: a
 // duration drawn earlier came out another length. So it did when both end it and
 // only one was silent: there it had run out, here whoever caused it had left.
+// A move that locks its user can end without a line: then the choice after it
+// is refused, or only one of the two lines says that the move was locked in.
 function otherLength(diff) {
+  if (diff.locked) return true;
   const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
   return want[2] && want[2] === got[2] && want[3] && want[3] === got[3] &&
-    (want[1] !== got[1] || want[1] === '-end' && want.includes('[silent]') !== got.includes('[silent]'));
+    (want[1] !== got[1] || want[1] === '-end' && want.includes('[silent]') !== got.includes('[silent]') ||
+      want[1] === 'move' && want.includes('[from] lockedmove') !== got.includes('[from] lockedmove'));
 }
 
 // Whether the same move only landed on other targets than the replay shows. Two
@@ -1581,7 +1586,7 @@ function stopsItem(formatid, set, ability) {
   } finally { battle.destroy(); }
 }
 
-function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
+function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked }) {
   const dex = Dex.forFormat(formatid);
   const usage = formatGuesses(formatid, battleDate);
   const maxima = maxHpFromLog(observed);
@@ -1674,7 +1679,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
     return withBoxes(set, guesses[0]);
   }));
   model.destroy();
-  return { teams, slots, training, ...searchContext(observed) };
+  return { teams, slots, training, ...searchContext(observed, unmasked) };
 }
 
 // A prior can put several effects on the field that never happened.
@@ -1965,7 +1970,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     const wide = unshown(base);
     const built = await reconstruct({
-      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1,
+      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced: options.forced,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
       ...(retry === 'full' ? { maxProbes } : retry === 'redraw' ? {
         maxProbes: Math.min(96, maxProbes), maxBacktracks: 3, maxDieBacktracks: 1,
