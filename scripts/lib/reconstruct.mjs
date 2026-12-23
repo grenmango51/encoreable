@@ -200,6 +200,7 @@ function planSegment(segment, dex, readAnnouncements) {
   // later answers a request of its own.
   let reviver = null;
   let revived = null;
+  let lastMove = null;
 
   for (const [i, line] of segment.entries()) {
     const parts = line.split('|');
@@ -337,6 +338,13 @@ function planSegment(segment, dex, readAnnouncements) {
         needsTarget: CHOOSABLE_TARGETS.has(dex.moves.get(moveid).target),
         encored: isEncored,
       };
+      lastMove = plan.actions[side][slot];
+    }
+
+    // An ability that says it drew a move in: the player chose another target.
+    if (kind === '-activate' && lastMove?.target === parts[2] && parts[3]?.startsWith('ability: ')) {
+      const drawn = dex.abilities.get(parts[3].slice(9));
+      if (drawn.onAnyRedirectTarget || drawn.onFoeRedirectTarget) lastMove.redirected = true;
     }
 
     if (kind === '-anim') {
@@ -1304,6 +1312,7 @@ function choiceFor(side, plan, state, notes) {
       // make the player's choice different, so try that slot first.
       const loc = action.target ? targetLoc(side, action.target) : null;
       const options = targetOptions(side, i, moveTarget, loc);
+      if (action.redirected && options[0] === ` ${loc > 0 ? '+' : ''}${loc}`) options.push(options.shift());
       // A fainted target can lose the letter of its position but
       // still name the ally's side. Prefer a legal choice on that side.
       if (loc === null && action.target && identSide(action.target) === sideId) {
