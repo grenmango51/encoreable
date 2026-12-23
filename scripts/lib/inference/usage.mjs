@@ -17,7 +17,10 @@ export const CLOSED_USAGE_CUT = 0.01;
 
 export const FORMAT_USAGE_FILE = 'scripts/fixtures/usage-formats.json';
 
-/** A short list of starting guesses, never an equipment cut or evidence. */
+/**
+ * A short list of starting guesses, never an equipment cut or evidence. A battle
+ * older than every snapshot still starts from one, except in VGC.
+ */
 export function formatGuesses(formatid, battleDate) {
   const id = baseFormat(formatid);
   const sources = Object.hasOwn(REPLAY_FORMATS, id) ? REPLAY_FORMATS[id] :
@@ -28,6 +31,8 @@ export function formatGuesses(formatid, battleDate) {
     const row = guesses[id];
     if (row && row.month < month) return { ...row, format: id };
   }
+  const oldest = Object.hasOwn(REPLAY_FORMATS, id) && sources.find(source => guesses[source]);
+  if (oldest) return { ...guesses[oldest], format: oldest };
 }
 
 export function closedPlayerView(formatid, channel) {

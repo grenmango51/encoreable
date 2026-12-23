@@ -20,7 +20,7 @@ export function announcedMove(dex, parts, from) {
   }
   if (parts[1] === 'move' && from) {
     const move = dex.moves.get(parts[3]);
-    if (move.beforeTurnCallback && dex.moves.get(from).id === move.id) return move;
+    if (move.beforeTurnCallback && dex.moves.get(from.replace(/^move: /, '')).id === move.id) return move;
   }
 }
 
@@ -60,8 +60,30 @@ const FORFEIT_MESSAGE = /^\|-message\|.+ (forfeited|forfeited the series|was mad
  */
 const UNBOOST_BY_NAME = /^(\|-fail\|[^|]*\|unboost\|)(Attack|Defense)(\||$)/;
 const STAT_ID = { Attack: 'atk', Defense: 'def' };
-// A format's rules, which upstream spelled "Pokémon" until October 2026 and
-// "Pokemon" since: both sides are brought to the plain spelling.
+// Silent lines that tell nothing the log had not shown, and that only some versions
+// print: the end of an ability's effect for a Pokemon called back (Slow Start's and
+// Supreme Overlord's until 2026, Flash Fire's in the Champions formats until that
+// winter), and the forme a Pokemon that fainted goes back to (since the summer of 2025).
+// Some versions of Gen 3 also printed Pressure to everyone, and a hint with each Knock Off.
+const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|detailschange\|p[1-4]: [^|]*\|[^|]*|-ability\|[^|]*\|Pressure)\|\[silent\]$|^\|-hint\|In Gens 3-4, Knock Off only makes /;
+// The same event in the words of 2023 to early 2026, and in today's.
+const OLD_WORDING = [
+  [/\|\[from\](?=\w)/, '|[from] '],
+  [/^(\|-weather\|)Snow(?=\||$)/, '$1Snowscape'],
+  [/^(\|-activate\|[^|]*\|)move: (?=Skill Swap\|)/, '$1'],
+  [/^(\|-ability\|[^|]*\|[^|]*\|)(?=\[from\] ability: (Trace|Receiver|Power of Alchemy)\|)/, '$1$2|'],
+  [/^(\|-activate\|[^|]*\|ability: (?:Mummy|Lingering Aroma)\|)([^|]*)\|\[of\] ([^|]*)$/, '$1$3|[ability] $2'],
+  [/^(\|-hint\|Psychic Terrain doesn't affect )Pokémon immune to Ground\.$/, '$1airborne Pokémon.'],
+  [/^(\|-ability\|[^|]*\|Supersweet Syrup)\|boost$/, '$1'],
+  [/^(\|-item\|.*\|\[from\] ability: Frisk\|.*)\|\[identify\]$/, '$1'],
+  [/^(\|-damage\|.*\|\[from\] Recoil)\|\[of\] [^|]*$/, '$1'],
+  [/^\|-curestatus\|[^|]*\|[^|]*\|\[from\] ability: Natural Cure$/, '$&|[silent]'],
+  [/\|\[from\] move: (?=Pursuit$)/, '|[from] '],
+  [/^(\|move\|.*\|\[from\] )(?=(?:Assist|Copycat|Instruct|Metronome|Mirror Move|Nature Power|Sleep Talk)(?:\||$))/, '$1move: '],
+  [/^(\|-side(?:start|end)\|[^|]*\|)(?=Light Screen$)/, '$1move: '],
+];
+// A format's rules and hints, which upstream spelled "Pokémon" until October 2026 and
+// mostly "Pokemon" since: both sides are brought to the plain spelling.
 const RULE_ACCENT = /^\|rule\|/;
 
 /** Mask the simulator's wall-clock ticks when a comparison needs raw log offsets. */
@@ -70,23 +92,76 @@ export function maskTimestamps(lines) {
   return lines.map(line => line.startsWith(prefix) ? prefix : line);
 }
 
+// Showdown used to print the team sizes above the game type and generation, or
+// above the team preview. Today they stand right before the start, so an older log
+// is read in that order.
+function headed(lines) {
+  const first = lines.findIndex(line => line.startsWith('|teamsize|'));
+  if (first < 0) return lines;
+  const start = lines.indexOf('|start', first);
+  const sizes = lines.slice(first, start).filter(line => line.startsWith('|teamsize|'));
+  const from = start - sizes.length;
+  if (start < 0 || lines.slice(from, start).every(line => line.startsWith('|teamsize|'))) return lines;
+  const rest = lines.slice(0, start).filter(line => !line.startsWith('|teamsize|'));
+  return [...rest, ...sizes, ...lines.slice(start)];
+}
+
 /**
  * The battle-mechanics lines of a log. The room also emits player metadata on
- * joins and leaves. Score fingerprints retain those lines for compatibility,
- * and the oracle uses them to place recorded player updates.
+ * joins and leaves. Score fingerprints retain those lines for compatibility, and
+ * those of `UNTOLD`; the oracle uses them to place recorded player updates.
  */
 export function battleLines(log, { keepPlayerMetadata = false } = {}) {
   const lines = Array.isArray(log) ? log : String(log).split('\n');
-  return lines.filter((line) => {
-    if (!line.startsWith('|') || RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line)) return false;
+  return headed(lines.filter((line) => {
+    if (!line.startsWith('|') || RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line) ||
+      !keepPlayerMetadata && UNTOLD.test(line)) return false;
     const kind = line.split('|')[1];
     return kind === 'player' ? keepPlayerMetadata : !ROOM_ONLY.has(kind);
-  }).map((line) => {
+  })).map((line) => {
     // the server appends a rating field to |player| that the sim does not
     if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');
     if (RULE_ACCENT.test(line)) return line.replace(/é/g, 'e');
+    for (const [old, today] of OLD_WORDING) line = line.replace(old, today);
+    if (!keepPlayerMetadata && line.startsWith('|-hint|')) line = line.replace(/é/g, 'e');
     return line.replace(UNBOOST_BY_NAME, (all, head, name, tail) => `${head}${STAT_ID[name]}${tail}`);
   });
+}
+
+/** Every order of `items`, the given one first. */
+export function permutations(items) {
+  if (items.length <= 1) return [items.slice()];
+  const out = [];
+  for (let i = 0; i < items.length; i++) {
+    for (const rest of permutations([...items.slice(0, i), ...items.slice(i + 1)])) out.push([items[i], ...rest]);
+  }
+  return out;
+}
+
+/**
+ * Whether a party that started in this order prints the cures of a whole team (Heal
+ * Bell) as the log shows them: in the order of the party, which every switch since
+ * has changed. Only such a cure names a Pokemon in the back.
+ */
+export function curedInOrder(names, lines, side) {
+  const party = names.slice();
+  let run = [];
+  const ascends = () => {
+    const at = run.map(([, name]) => party.indexOf(name));
+    const back = run.some(([slot]) => !slot);
+    run = [];
+    return !back || at.every((n, i) => !i || n > at[i - 1]);
+  };
+  for (const line of lines) {
+    const [, kind, who, to] = line.split('|');
+    const [, of, slot, name] = /^(p[1-4])([a-d]?): (.+)$/.exec(who) || [];
+    if (kind === '-curestatus' && of === side) { run.push([slot, name]); continue; }
+    if (run.length && kind !== '-immune' && !ascends()) return false;
+    const now = of === side && slot ? 'abcd'.indexOf(slot) : -1;
+    const from = now < 0 ? -1 : kind === 'swap' ? Number(to) : kind === 'switch' || kind === 'drag' ? party.indexOf(name) : -1;
+    if (from >= 0) [party[now], party[from]] = [party[from], party[now]];
+  }
+  return ascends();
 }
 
 /**

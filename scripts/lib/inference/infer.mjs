@@ -27,13 +27,13 @@ import { createRequire } from 'module';
 import { expandedFormat } from '../formats.mjs';
 import { checkedTeam, hpGuess, trainingFor } from '../replay-teams.mjs';
 import { evValues, inferEVs, moveEV } from './evs.mjs';
-import { battleLines, unmaskIllusion } from '../protocol.mjs';
+import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
-  ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
+  ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, HP_FIELD, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
   identName, identSide, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
-import { previewDisguiseRuledOut, sameSheet, setsFromLog } from '../replay-source.mjs';
+import { illusionSheetsFromLog, previewDisguiseRuledOut, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
   BUDGET, FLAT, KEYED, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
@@ -342,8 +342,8 @@ function cloneTeamsWithBoxes(sets, mut = null) {
   return sets.map((team, s) => team.map((set, i) => cloneSetWithBoxes(set, mut?.(s, i, set) || {})));
 }
 
-function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, channel) {
-  if (!forcedAts?.length || !baseSets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))) return baseSets;
+/** The log with the switch-ins at `forcedAts` named as the Illusion user, and with its details. */
+function linesForForced(baseSets, known, lines, formatid, forcedAts) {
   const dex = Dex.forFormat(formatid);
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
   const sheets = {};
@@ -378,6 +378,13 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
       }
     }
   }
+  return patched;
+}
+
+function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, channel) {
+  if (!forcedAts?.length || !baseSets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))) return baseSets;
+  const dex = Dex.forFormat(formatid);
+  const patched = linesForForced(baseSets, known, lines, formatid, forcedAts);
   const { itemClause } = formatItems(formatid);
   return baseSets.map((team, s) => {
     if (known?.[s] || !team.some(x => x?.boxes)) return team;
@@ -399,6 +406,132 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
       return Object.keys(patch).length ? cloneSetWithBoxes(rSet, patch) : rSet;
     });
   });
+}
+
+// The most readings of its disguises one team search opens.
+const MOST_READINGS = 8;
+
+/**
+ * The switch-ins that could have been the Illusion user under a teammate's name,
+ * those only it can explain among them: the rebuild sees through these, but the
+ * sets were read off the names shown. A hidden set's moves are guesses, so whole
+ * move pools judge its side.
+ */
+function disguisedStays({ formatid, sets, known, observed, channel }, lines) {
+  const dex = Dex.forFormat(formatid);
+  if (!sets.some(team => team.some(set => couldDisguise(dex, set)))) return [];
+  const guessed = known.flatMap((k, s) => k ? [] : [`p${s + 1}`]);
+  const own = !known.some(Boolean) ? [] :
+    unsettledDisguises(formatid, sets.map(team => Teams.pack(team)), channel, observed, guessed);
+  return [...own.filter(stay => !guessed.includes(stay.side)), ...guessed.flatMap((side) => {
+    const sheets = illusionSheetsFromLog(lines, formatid, side);
+    const shown = unmaskIllusion(lines).lines, seen = unmaskIllusion(lines, sheets).lines;
+    const proved = illusionStays(shown, sheets).filter(({ at }) => seen[at] !== shown[at]).map(({ at, turn }) =>
+      ({ at, turn, side, slot: lines[at].split('|')[2].slice(0, 3), name: identName(lines[at].split('|')[2]) }));
+    return [...proved, ...unsettledStays(lines, sheets)];
+  })];
+}
+
+/**
+ * The fewest switch-ins read as the Illusion user that leave everybody with the HP
+ * they were last shown on. Nothing changes HP on the bench unseen, so a Pokemon
+ * that comes back with other HP was not the same one. None where the names shown
+ * already fit, or where no few of them do.
+ */
+function steadyReading(open, unmaskedFor) {
+  const breakOf = (lines) => {
+    const last = new Map();
+    for (const [at, line] of lines.entries()) {
+      const p = line.split('|'), field = HP_FIELD[p[1]];
+      if (!field || !/^p[12]/.test(p[2])) continue;
+      const who = `${identSide(p[2])}: ${identName(p[2])}`, hp = parseFloat(p[field]);
+      if (field === 4 && p[1] !== 'replace' && last.has(who) && last.get(who) !== hp) return { at, who };
+      last.set(who, hp);
+    }
+    return null;
+  };
+  const queue = [[]];
+  for (let n = 0; n < queue.length && n < 64; n++) {
+    const forced = queue[n], off = breakOf(unmaskedFor(forced));
+    if (!off) return forced;
+    for (const { at } of open.filter(stay => stay.at <= off.at && !forced.includes(stay.at) &&
+      `${stay.side}: ${stay.name}` === off.who).sort((a, b) => b.at - a.at)) {
+      const next = [...forced, at].sort((a, b) => a - b);
+      if (!queue.some(other => String(other) === String(next))) queue.push(next);
+    }
+  }
+  return [];
+}
+
+/**
+ * The team search under each reading of who came in. The log can end without
+ * showing that a teammate was the Illusion user, and no sets may then replay it
+ * under the names shown. Where a stop is about who a switched-in Pokemon was,
+ * and nowhere else before the plain search has run out, open the search again
+ * with that switch-in read as the Illusion user, and go on from the reading that
+ * gets furthest. Start from the reading the HP shown asks for. Reproducing the log proves no reading: the sets keep the plain
+ * one's record of what was read, and every spread stays possible.
+ */
+export async function searchReadings(options, propose = null) {
+  const { formatid, sets, known, channel, pin, onProgress = () => {}, deadline = Infinity } = options;
+  const lines = options.observed.filter(l => typeof l === 'string');
+  const open = disguisedStays(options, lines);
+  if (!open.length) return searchReplay(options, propose);
+  const readings = [];
+  const tried = new Set();
+  const read = async (forced) => {
+    tried.add(String(forced));
+    if (forced.length) onProgress(`Reading the switch-ins at lines ${forced.join(', ')} as the Illusion user.`);
+    const unmasked = forced.length ? linesForForced(sets, known, lines, formatid, forced) : null;
+    let teams;
+    try {
+      teams = setsForForced(sets, known, lines, formatid, forced, pin?.id, channel);
+    } catch (e) {
+      // The moves it showed can make a set no Illusion user could have.
+      if (!forced.length || !(e.noStart || e.conflict)) throw e;
+      return;
+    }
+    readings.push({ forced, trial: await searchReplay({ ...options, forced, unmasked, sets: teams },
+      propose && (trial => propose(trial, forced)), { pause: true }) });
+  };
+  const reach = ({ trial: { built: { report } } }) => report.complete ? [Infinity] : [report.diffs[0].turn, report.diffs[0].index];
+  const further = (a, b) => {
+    const [x, y] = [reach(a), reach(b)];
+    return x[0] !== y[0] ? x[0] > y[0] : x[1] > y[1];
+  };
+  const furthest = list => list.reduce((a, b) => (further(b, a) ? b : a));
+  // The readings a stop asks for. While its search can go on, only those of a
+  // switch-in the stop names, and not over how much HP a hit or a heal left.
+  const suspects = ({ forced, trial }, more = trial.more) => {
+    const { turn, expected, actual } = trial.built.report.diffs[0];
+    const said = [expected, actual].map(String);
+    const identity = !said.every(line => /^\|-(damage|heal|sethp)\|/.test(line));
+    const named = ({ slot, name }) => said.some(line => line.includes(`${slot}: ${name}`));
+    return open.filter(stay => !forced.includes(stay.at) && stay.turn <= turn && (!more || identity && named(stay)))
+      .sort((a, b) => Number(named(b)) - Number(named(a)) || b.at - a.at)
+      .map(({ at }) => [...forced, at].sort((a, b) => a - b)).filter(next => !tried.has(String(next)));
+  };
+  await read(steadyReading(open, forced => linesForForced(sets, known, lines, formatid, forced)));
+  if (!readings.length) await read([]);
+  while (!furthest(readings).trial.built.report.complete && Date.now() < deadline) {
+    const waiting = readings.filter(r => !r.spent), room = readings.length < MOST_READINGS;
+    if (!waiting.length) {
+      if (tried.has('') || !room) break;
+      await read([]);
+      continue;
+    }
+    const base = furthest(waiting);
+    const next = room ? suspects(base) : [];
+    if (next.length) await read(next[0]);
+    else if (base.trial.more) base.trial = await base.trial.more(room ? trial => !trial.built.report.complete && suspects({ ...base, trial }, true).length : undefined);
+    else base.spent = true;
+  }
+  const { trial } = furthest(readings);
+  const work = {};
+  for (const r of readings) for (const [k, v] of Object.entries(r.trial.work)) work[k] = (work[k] || 0) + v;
+  return { ...trial, work, capped: readings.some(r => r.trial.capped),
+    sets: trial.sets.map((team, s) => team.map((set, i) => set.boxes ?
+      Object.defineProperty({ ...set }, 'boxes', { value: sets[s][i].boxes }) : set)) };
 }
 
 /**
@@ -2575,13 +2708,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     !options.forced?.length && !wide && start === 'default' &&
     options.sets.every((team, s) => known[s] || team.every(set => set.boxes));
   const propose = !options.pin && (expandedFormat(formatid) || spectator || oneSided) &&
-    !trainingFor(formatid).evs ? async sets => inferOnce({
-      ...options, sets, hypotheses: false, noRestarts: true, readings: false, joints: false,
+    !trainingFor(formatid).evs ? async (sets, forced = options.forced) => inferOnce({
+      ...options, sets, forced, hypotheses: false, noRestarts: true, readings: false, joints: false,
       proposeOnly: true, hidden: null, truth: null, parallel: null, deferSharedAttacks: true, readAhead: true,
       maxRounds: 6, maxProbes: 160, spend: { rebuilds: 18 * budgetScale, fruitless: new Set() },
       eventDeadline: Math.min(options.eventDeadline ?? Infinity, eventsNow() + 550_000 * budgetScale),
     }) : null;
-  let playback = expandedFormat(formatid) ? await searchReplay(options, propose) : null;
+  let playback = expandedFormat(formatid) ? await searchReadings(options, propose) : null;
   if (spectator) {
     const trial = await searchReplay(options, propose, { priorityPools: true });
     if (trial?.built.report.complete) {
@@ -2790,7 +2923,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   let best;
   const readPlayback = async () => {
     best = absorb(await inferSpreads({
-      ...options, sets: bestSets, playback, hypotheses: false, noRestarts: true, readings: false,
+      ...options, sets: bestSets, playback, forced: playback.built.forced, hypotheses: false, noRestarts: true, readings: false,
       finalIfRebuilt: true, hidden: hiddenOf(bestSets), joints: false,
     }));
     // The team replays whatever its bench holds, and a slot the usage cut

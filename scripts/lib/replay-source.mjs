@@ -24,9 +24,10 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
+import { broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
-import { announcedMove, illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
+import { inTodaysLines } from './older-logs.mjs';
+import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, Dex, Teams, toID } = require('pokemon-showdown');
@@ -69,18 +70,76 @@ export function formatFromTier(lines) {
 }
 
 /**
- * The format with the bans lifted that the replay shows were made after it.
- * Only what a public line shows and today's rules refuse is let back in: a
- * Pokemon on the preview, a Mega Evolution or a chosen move. Showdown takes
- * such exceptions in the format's name, so its own validator and battles apply them.
+ * What let a weather, a terrain or a screen last longer than it does by itself: the
+ * items Showdown asks its source for when it sets how long it lasts.
+ */
+function lengthened(dex, lines) {
+  const since = new Map(), items = new Set();
+  const source = { hasItem: id => { items.add(id); return false; }, hasAbility: () => false };
+  let turn = 0;
+  for (const line of lines) {
+    const [, kind, first = '', second = ''] = line.split('|');
+    // One that comes up after the end of a turn first counts down in the next.
+    if (kind === 'upkeep') turn++;
+    if (!/^-(?:weather|(?:side|field)(?:start|end))$/.test(kind)) continue;
+    const place = kind.startsWith('-side') ? first.slice(0, 2) : kind.slice(1, 6);
+    const name = kind.startsWith('-side') ? second : first, key = `${place} ${toID(name.replace(/^move: /, ''))}`;
+    if (kind === '-weather' ? !line.includes('[upkeep]') && name !== 'none' : kind.endsWith('start')) {
+      if (kind === '-weather') for (const old of since.keys()) if (old.startsWith(place)) since.delete(old);
+      since.set(key, { turn, effect: kind === '-weather' ? dex.conditions.get(name) : dex.moves.get(name.replace(/^move: /, '')).condition });
+      continue;
+    }
+    const { turn: start, effect } = since.get(kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key) || {};
+    // It ends in the last of its turns, and is still up at the end of any earlier one.
+    const ended = kind !== '-weather' || name === 'none';
+    if (!effect?.durationCallback || turn - start + (ended ? 0 : 1) < effect.duration) continue;
+    effect.durationCallback.call({}, source, source, null);
+  }
+  return items;
+}
+
+/**
+ * The clauses a log lists as in force that today's format no longer has, and
+ * today's that it does not list. Each clause prints its own line when a battle begins.
+ */
+function clausesThen(dex, rules, lines) {
+  const name = text => toID(text.split(':')[0]);
+  const then = new Set(lines.filter(line => line.startsWith('|rule|')).map(line => name(line.slice(6))));
+  if (!then.size) return [];
+  const now = new Set(), gone = [];
+  for (const id of rules.keys()) {
+    const { onBegin } = dex.formats.get(id), shown = [];
+    if (!/^\w+$/.test(id) || !onBegin) continue;
+    try { onBegin.call({ add: (kind, text) => { if (kind === 'rule') shown.push(name(text)); }, getAllPokemon: () => [], sides: [] }); } catch { /* it printed first */ }
+    for (const one of shown) now.add(one);
+    if (shown.length && !shown.some(one => then.has(one))) gone.push(id);
+  }
+  // One that stands for several takes them with it: those the log lists come back.
+  const parts = new Set(gone.flatMap(id => (dex.formats.get(id).ruleset || []).map(toID)));
+  return [...gone.filter(id => !parts.has(id)).map(id => `!${id}`), ...[...then].filter(one =>
+    parts.has(one) || !now.has(one) && !rules.has(one) && ['Rule', 'ValidatorRule'].includes(dex.formats.get(one).effectType))];
+}
+
+/**
+ * The format as it was when the replay was made. Its clauses are those the log lists.
+ * Of the bans made since, only what a public line shows and today's rules refuse is
+ * let back in: a Pokemon on the preview, a Mega Evolution, a chosen move or an effect
+ * that only an item lets last so long. Showdown takes such exceptions in the format's
+ * name, so its own validator and battles apply them.
  */
 export function formatWhenPlayed(formatid, lines) {
   if (!expandedFormat(formatid)) return formatid;
+  const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
+  const lifted = [
+    ...clausesThen(dex, rules, lines),
+    ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
+  ];
+  if (lifted.length) formatid += `@@@${lifted.join()}`;
   for (const side of ['p1', 'p2']) {
     for (;;) {
       let conflict;
       try { setsFromLog(lines, side, formatid, { standIn: true }); } catch (e) { conflict = e.conflict; }
-      const rule = conflict && (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`);
+      const rule = conflict && (conflict.rule || (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`));
       // refused even with its ban lifted: something else is wrong with it
       if (!rule || formatid.split(/@@@|,/).includes(rule)) break;
       formatid += (formatid.includes('@@@') ? ',' : '@@@') + rule;
@@ -1026,6 +1085,75 @@ export function settledEntrances(lines, formatid, side, index) {
 }
 
 /**
+ * The order a party without a preview started in, by the hits of an old Beat Up: one
+ * by each member that has not fainted and has no status, in the order they stand in,
+ * and as strong as its base Attack. That orders guesses only. Members never seen
+ * come back without a `mon`, with the base Attack their hits ask for.
+ */
+function beatUpOrder(dex, mons, size, lines, side) {
+  const steps = [], out = new Set(), left = new Map();
+  let use = null;
+  for (const line of lines) {
+    const [, kind, who, what, hp] = line.split('|'), whom = identOf(who || '');
+    if (!whom) continue;
+    const own = whom.side === side, token = kind === '-damage' || kind === '-heal' ? what : hp;
+    if (kind === 'move') {
+      use = own && what === 'Beat Up' ? { hits: [], out: new Set(out) } : null;
+      if (use) steps.push({ use });
+    } else if (use && kind === '-crit') use.crit = true;
+    const entry = kind === 'switch' || kind === 'drag';
+    if (entry || kind === '-damage' || kind === '-heal') {
+      const [now, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * now / max : 0;
+      if (use && kind === '-damage' && !own) {
+        use.hits.push({ by: line.includes('|[from]') || use.crit || !now ? 0 : left.get(who) - share, target: whom.name });
+        use.crit = false;
+      }
+      left.set(who, share);
+      if (own) out[/ (?!fnt)|^0/.test(token) ? 'add' : 'delete'](whom.name);
+      if (own && entry) steps.push({ entry: whom.name });
+    } else if (own && kind === '-status') out.add(whom.name);
+    else if (own && kind === '-curestatus') out.delete(whom.name);
+    else if (own && kind === '-cureteam') for (const mon of mons) if (left.get(`${side}a: ${mon.name}`)) out.delete(mon.name);
+  }
+  const attack = mon => dex.species.get(mon.species).baseStats.atk;
+  const unseen = Array.from({ length: Math.max(0, (size || 0) - mons.length) }, () => ({}));
+  let best;
+  for (const rest of permutations([...mons.slice(1).map(mon => ({ mon })), ...unseen])) {
+    const order = [{ mon: mons[0] }, ...rest], party = order.slice(), byTarget = new Map();
+    let off = 0;
+    for (const { entry, use } of steps) {
+      if (entry) {
+        const at = party.findIndex(x => x.mon?.name === entry);
+        [party[0], party[at]] = [party[at], party[0]];
+        continue;
+      }
+      const able = party.filter(x => !use.out.has(x.mon?.name));
+      off += Math.max(0, use.hits.length - able.length);
+      for (const [i, { by, target }] of use.hits.entries()) {
+        if (by > 0 && able[i]) byTarget.set(target, [...byTarget.get(target) || [], { by, x: able[i] }]);
+      }
+    }
+    const asked = new Map();
+    for (const hits of byTarget.values()) {
+      const known = hits.filter(({ x }) => x.mon).map(({ by, x }) => Math.log(by / attack(x.mon)));
+      if (!known.length) continue;
+      const mean = known.reduce((a, b) => a + b, 0) / known.length;
+      off += known.reduce((sum, v) => sum + (v - mean) ** 2, 0);
+      for (const { by, x } of hits) if (!x.mon) asked.set(x, [...asked.get(x) || [], by / Math.exp(mean)]);
+    }
+    for (const list of asked.values()) {
+      const mean = list.reduce((a, b) => a + Math.log(b), 0) / list.length;
+      off += list.reduce((sum, v) => sum + (Math.log(v) - mean) ** 2, 0);
+      // Nobody hits much harder or softer than these.
+      off += Math.max(0, Math.log(45 / Math.exp(mean)), Math.log(Math.exp(mean) / 135));
+    }
+    if (best && off >= best.off - 1e-9) continue;
+    best = { off, order: order.map(x => x.mon ? x : { atk: asked.has(x) ? asked.get(x).reduce((a, b) => a + b, 0) / asked.get(x).length : null }) };
+  }
+  return best.order;
+}
+
+/**
  * What a log reveals about one side's sets, for a replay that publishes no team
  * sheet: the Pokemon previewed, the level and gender their details carry, every
  * move each one chose, and the item and ability it brought. Items and
@@ -1109,6 +1237,18 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       mon.gender = d.gender || mon.gender;
     }
     byName.set(who.name, mon);
+  }
+  // So do the hits of a Beat Up that names nobody, and what those not seen are like.
+  let gaps = [];
+  if (hiddenRoster && lines.some(line => line.startsWith(`|move|${side}a: `) && line.split('|')[3] === 'Beat Up')) {
+    const order = beatUpOrder(dex, mons, teamSize, lines, side);
+    mons.splice(0, mons.length, ...order.filter(x => x.mon).map(x => x.mon));
+    gaps = order.flatMap((x, at) => x.mon ? [] : [{ at, atk: x.atk }]);
+  }
+  // A cure of the whole team shows more of the order they started in.
+  if (hiddenRoster && mons.length > 2 && lines.some(line => line.startsWith(`|-curestatus|${side}: `))) {
+    const fits = permutations(mons.slice(1)).find(rest => curedInOrder([mons[0], ...rest].map(mon => mon.name), lines, side));
+    if (fits) mons.splice(1, mons.length, ...fits);
   }
   for (const mon of mons) {
     if (mon.name) continue;
@@ -1364,7 +1504,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         }
         // A status Z-Move also names the underlying move in the log.
         if (tags.anim) addMove(ms, tags.anim);
-      } else if (!from) {
+      } else if (!from || broughtForward(from)) {
         // A locked release can be the continuation of a called move.
         // Count the original choice on the line where it was made.
         addMove(movesetOf(sKey), p[3]);
@@ -1641,12 +1781,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   if (standIn && expandedFormat(formatid)) {
     const date = battleDateOf(lines);
     const seen = guessTeam(formatid, sets, date, { lines, side });
-    const guessed = hiddenRoster && teamSize > seen.length ? completeRoster(formatid, seen, teamSize, date) : seen;
+    const guessed = hiddenRoster && teamSize > seen.length ? completeRoster(formatid, seen, teamSize, date, gaps) : seen;
     return {
       sets: guessed, boxes: guessed.map(set => set.boxes),
       assumed: guessed.map((set, i) => ({
         name: set.name, notes: [
-          ...(assumed[i]?.notes || []).filter(note => /move(s)? seen|suggested by the log|nature/.test(note)),
+          ...(assumed.find(x => x.name === set.name)?.notes || []).filter(note => /move(s)? seen|suggested by the log|nature/.test(note)),
           ...(set.boxes.maskedForm ? [`forme ${set.species} (preview shows ${set.boxes.maskedForm})`] :
             set.boxes.species === 'assumed' ? [`species ${set.species} (never sent out)`] : []),
           ...(set.boxes.item === 'assumed' ? [`item ${set.item || '(none)'}`] : []),
@@ -1854,8 +1994,8 @@ export function battleDateOf(log, fallback) {
  * Normalise any source into `{ kind, formatid, battleDate, players,
  * packedTeams, lines, inputLog, seed }`.
  *
- * `lines` is the observed protocol log, exactly as watched - no filtering, so
- * the caller can decide what noise means.
+ * `lines` is the observed protocol log as watched - no filtering, so the caller
+ * can decide what noise means. Only `inTodaysLines` touches those of a replay.
  */
 export function loadSource(file) {
   return parseSource(file, fs.readFileSync(file, 'utf8'));
@@ -1916,7 +2056,7 @@ export function replaySource(link, lines = String(link.log || '').split('\n').ma
     // .json is the replay, a private one's password apart
     replayId: link ? (link.password ? `${link.id}-${link.password}pw` : link.id || null)
       : /<input\b[^>]*\bname="replayid"[^>]*\bvalue="([^"]+)"/.exec(raw)?.[1] || null,
-    lines,
+    lines: inTodaysLines(lines),
     inputLog: null,
     seed: null,
   };

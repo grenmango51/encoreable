@@ -6485,6 +6485,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         Object.defineProperty(p, 'set', { configurable: true, enumerable: own.enumerable, get() { if (calculating) back.add(p); return own.value; }, set(v) { own.value = v; } });
         undo.push(() => Object.defineProperty(p, 'set', own));
       }
+      // No log shows a happiness either, and Return goes by it.
+      let happy = false;
+      for (const p of new Set([source, target])) {
+        const u = !byPokemon.get(p)?.kn.known && watchProp(p, 'happiness', () => { if (calculating) happy = true; });
+        if (u) undo.push(u);
+      }
       const runShape = (patches) => {
         stage = 'pre';
         enteredMod = false;
@@ -6669,7 +6675,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         && dims.every(x => !x.preBp);
       return {
         off, offOwner: offVar?.owner ?? null, extras,
-        def, readers, supported: supported && !carried && !backBlocked, carried, natureUnion,
+        def, readers, supported: supported && !carried && !backBlocked && !happy, carried, natureUnion, happy,
         moved: [...moved], unresolvedNature: [...unresolvedNature], targetHp, sourceHp, back: backBlocked,
         backSlot, backSets, backKnown, backClosed, backProps, backGroupMasks, backShifted, bpOnly,
         usesModify, sHasAtk, sPurePre, modReadsSourceOrStat, tOnlyMod, tPureBp,
@@ -6708,6 +6714,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (hit.moved.length) note(what, `${hit.moved.join(' and ')} had a stat it read moved where no one candidate value says what it became, so it was not used`);
     if (hit.unresolvedNature.length && !hit.supported) deferNature();
     if (hit.back) note(what, 'its power was read off a Pokemon in the back of the party, whose place there the replay does not show, so it was not used');
+    if (hit.happy) note(what, 'its power goes by a happiness the replay does not show, so it was not used');
     if (!hit.supported) return hit;
 
     // An item or ability the log never showed, on a Pokemon on the field: the
