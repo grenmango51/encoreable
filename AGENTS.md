@@ -347,7 +347,9 @@ Two that moved in either order share one Speed. An order is mended this way befo
 any item is tried for it. Two that are replaced go by the Speeds of those that left,
 and two that move by those Showdown last sorted them by, after a Mega Evolution too.
 Where new Speeds for both undo an earlier hit, one of them moves alone. An item or an
-ability that turns a wrong line into a wrong order is followed the same way.
+ability that turns a wrong line into a wrong order is followed the same way. Where a
+choice nothing showed only moves a wrong order one line on, the Speeds are fitted from
+the trial before that choice as well.
 
 How far off an amount is counts only against a line with the same cause: what a Rocky
 Helmet left is no nearer to what recoil should have. HP that two Pokémon share out

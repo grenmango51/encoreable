@@ -1333,7 +1333,7 @@ function gainOff(diff, turns) {
 // its own maximum. How many times larger each maximum has to be, by name, and
 // how far off the two are together.
 export function splitOff(trial, diff, turns, channel) {
-  const lines = extractChannelMessages(trial.built.rawLog.join('\n'), [channel])[channel];
+  const lines = extractChannelMessages((trial.built.rawLog || []).join('\n'), [channel])[channel];
   const at = lines.indexOf(diff.actual, lines.lastIndexOf(`|turn|${diff.turn}`));
   const times = new Map();
   let off = 0;
@@ -2087,7 +2087,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { turn, index } = drawn.built.report.diffs[0], spot = `${turn}|${index}`;
       const failed = unhelped.get(spot) || 0;
       const again = failed < 4 && await test(sets, drawn, 'walk');
-      if (again && better(again.score, drawn.score)) drawn = again;
+      if (again && better(again.score, drawn.score)) drawn = Object.assign(again, { unwalked: drawn });
       else unhelped.set(spot, failed + 1);
     }
     // Several Speeds put in order at once deal the dice of a turn out anew, so
@@ -2155,7 +2155,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       walked.add(position);
       const replayed = await test(best.sets, best, 'walk');
       if (better(replayed.score, best.score)) {
-        best = replayed;
+        best = Object.assign(replayed, { unwalked: best });
         continue;
       }
     }
@@ -2560,7 +2560,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // One pair in the wrong order can take a Speed that puts another pair wrong,
     // and that one a third. Learn each pair from the trial that got it wrong, and
     // give all of them Speeds that fit every pair met so far.
-    const allInOrder = async (model, { trial: base, moved }) => {
+    const fitOrder = async (model, { trial: base, moved }) => {
       const known = new Map(), pairs = [], formes = new Set();
       let trial = base;
       while (pairs.length < 10 && !done()) {
@@ -2625,6 +2625,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (better(trial.score, base.score) || Number.isFinite(trial.score[2])) return step;
       }
     };
+    // A choice nothing showed may only have moved a wrong order one line on, to
+    // where no Speed mends it. The trial before that choice still has the first.
+    const allInOrder = async (model, step) => await fitOrder(model, step) ||
+      step.trial.unwalked && await fitOrder(model, { ...step, trial: step.trial.unwalked });
     // A stand-in that acted too soon can hide a choice that never
     // executed. Rank alternatives by the Dex and let the simulator
     // decide the order, including any effects that change priority.
@@ -3062,7 +3066,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // still gets wrong.
         if (!Number.isFinite(step.trial.score[2]) && !step.trial.built.report.complete && !done() && unshown(step.trial)) {
           const replayed = await test(step.trial.sets, step.trial, 'walk');
-          if (better(replayed.score, step.trial.score)) step = { ...step, trial: replayed };
+          if (better(replayed.score, step.trial.score)) step = { ...step, trial: Object.assign(replayed, { unwalked: step.trial }) };
         }
         // Putting it in order can undo what this edit reached, so that waits.
         if (better(step.trial.score, next.score)) next = step.trial;
