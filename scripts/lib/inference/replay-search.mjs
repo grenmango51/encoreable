@@ -1332,7 +1332,7 @@ function gainOff(diff, turns) {
 // HP that two Pokemon share out is printed for one after the other, each out of
 // its own maximum. How many times larger each maximum has to be, by name, and
 // how far off the two are together.
-function splitOff(trial, diff, turns, channel) {
+export function splitOff(trial, diff, turns, channel) {
   const lines = extractChannelMessages(trial.built.rawLog.join('\n'), [channel])[channel];
   const at = lines.indexOf(diff.actual, lines.lastIndexOf(`|turn|${diff.turn}`));
   const times = new Map();

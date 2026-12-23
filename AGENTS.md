@@ -350,7 +350,14 @@ Where new Speeds for both undo an earlier hit, one of them moves alone. An item 
 ability that turns a wrong line into a wrong order is followed the same way.
 
 How far off an amount is counts only against a line with the same cause: what a Rocky
-Helmet left is no nearer to what recoil should have.
+Helmet left is no nearer to what recoil should have. HP that two Pokémon share out
+is printed out of both maxima, and the two lines together say which one is off.
+Recoil off a knockout, like a drain, is a share of the HP the target had left.
+
+Outside VGC a search that no order gets further starts over from other dice
+(`FRESH_STARTS`) before it tries more teams from where it stopped: every order goes on
+from the spreads the first hits suggested, and those hang on the dice they were tried
+with.
 
 An amount that follows from the maximum HP alone first tries the maxima that can
 print the most of the percentages shown. What share of a maximum an effect moves

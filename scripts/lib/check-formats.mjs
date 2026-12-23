@@ -20,7 +20,7 @@ import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs'
 import { PLANT_DATE, plantOf, plantRecipe } from './replay-plants.mjs';
 import { playFuzz } from './fuzz.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
-import { heldSpread, itemWeights, orderedSpeeds, searchReplay, speedsOf, typedSpread } from './inference/replay-search.mjs';
+import { heldSpread, itemWeights, orderedSpeeds, searchReplay, speedsOf, splitOff, typedSpread } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
@@ -2981,6 +2981,33 @@ console.log('PASS: an IV change preserves the other IVs supplied by the validato
   for (const set of [planted, changed]) assert(kept.contains(set.evs, set.nature, set.ivs));
 }
 console.log('PASS: the hit after a shared HP change guides a fresh trial.');
+// Pain Split leaves both with the same HP, each shown out of its own maximum.
+// The first line is a point off at most, and the second tells whose maximum is
+// wrong and by how much.
+{
+  const formatid = 'gen9nationaldex';
+  const play = hp => {
+    const teams = [
+      [{ species: 'Muk', ability: 'Poison Touch', item: 'Black Sludge', nature: 'Careful', evs: { hp, spd: 252, spe: 4 }, moves: ['Pain Split'] }],
+      [{ species: 'Corviknight', ability: 'Pressure', item: 'Leftovers', nature: 'Impish', evs: { hp: 248, def: 252, spd: 8 }, moves: ['Iron Defense'] }],
+    ].map((team, i) => Teams.pack(checkedTeam(formatid, team, sides[i])));
+    const game = new Battle({ formatid, seed: '1,2,3,1', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    if (game.requestState === 'teampreview') game.makeChoices('team 1', 'team 1');
+    game.p1.pokemon[0].sethp(20);
+    game.makeChoices('move 1', 'move 1');
+    const rawLog = game.log.slice(), max = game.p1.pokemon[0].maxhp;
+    game.destroy();
+    return { rawLog, max, shown: extractChannelMessages(rawLog.join('\n'), [0])[0] };
+  };
+  const real = play(0), trial = play(252);
+  const [turn, guess] = [real, trial].map(({ shown }) => shown.slice(shown.indexOf('|turn|1')));
+  const index = turn.findIndex(line => line.startsWith('|-sethp|'));
+  const { times, off } = splitOff({ built: trial }, { turn: 1, index, expected: turn[index], actual: guess[index] }, [[], turn], 0);
+  assert.deepEqual([...times.keys()].sort(), ['p1a: Muk', 'p2a: Corviknight']);
+  assert(off > 0 && Math.abs(times.get('p1a: Muk')[0] - real.max / trial.max) < 0.03, JSON.stringify([...times]));
+  assert(Math.abs(times.get('p2a: Corviknight')[0] - 1) < Math.abs(times.get('p1a: Muk')[0] - 1));
+}
+console.log('PASS: both lines of a shared HP change say which maximum is off.');
 
 const advTeams = [
   [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'] }],
