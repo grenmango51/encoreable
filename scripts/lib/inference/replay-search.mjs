@@ -790,7 +790,7 @@ async function paces(trial, turn, ended, actors) {
 }
 
 /** Every Speed a spread can give this set, with one way to get it. */
-function speedsOf(battle, set, fixedNature, training) {
+export function speedsOf(battle, set, fixedNature, training) {
   const { baseStats } = battle.dex.species.get(set.species);
   const natures = fixedNature ? [set.nature] : new Set([set.nature, 'Serious',
     ...['plus', 'minus'].map(sign => battle.dex.natures.all().find(n => n[sign] === 'spe').name)]);
@@ -810,7 +810,7 @@ function speedsOf(battle, set, fixedNature, training) {
 /** One Speed for each Pokemon that puts every pair in the order shown, each as
  * near what it has as the others leave it. Nothing where none does. Two shown
  * in both orders can only be equally fast, and Showdown's dice decide. */
-function orderedSpeeds(pairs, known, ties = false) {
+export function orderedSpeeds(pairs, known, ties = false) {
   const before = (fast, slow) => ties ? fast >= slow : fast > slow;
   const open = new Map([...known].map(([slot, { speeds }]) => [slot, speeds.map((_, i) => i)]));
   const settle = () => {
@@ -1299,7 +1299,7 @@ function heldSpread(battle, set, stat, wanted, natures, training, free) {
 // The IVs decide the type of a Hidden Power. Those nearest this set's that give
 // it another one, with every stat the battle has read left as it is. Nothing
 // where none do: the validator then fills in IVs of its own.
-function typedSpread(battle, set, name, training, free) {
+export function typedSpread(battle, set, name, training, free) {
   if (!training.evs || !set.ivs) return;
   const { baseStats } = battle.dex.species.get(set.species), { type } = battle.dex.moves.get(name);
   const used = category => (set.moves || []).some(m => battle.dex.moves.get(m).category === category);

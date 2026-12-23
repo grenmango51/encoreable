@@ -19,7 +19,7 @@ import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs';
 import { plantOf } from './replay-plants.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
-import { searchReplay } from './inference/replay-search.mjs';
+import { orderedSpeeds, searchReplay, speedsOf, typedSpread } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, loadSource, maxHpFromLog, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
@@ -1998,6 +1998,46 @@ for (const [formatid, leaving, move] of [['gen9nationaldex', 'Gengar', 'Nasty Pl
   assert(built.report.complete, JSON.stringify(built.report.diffs));
 }
 console.log('PASS: a switch that Pursuit cut short is chosen again.');
+
+// Speeds are given out together: every pair in the order shown, and two that
+// were shown in both orders equally fast.
+{
+  const battle = new Battle({ formatid: 'gen3ou' }), training = { ...trainingFor('gen3ou'), ivsOf: () => [0, 31] };
+  const known = new Map(['Umbreon', 'Vaporeon', 'Snorlax'].map((species, i) => {
+    const set = { species, nature: 'Careful', level: 100, moves: [], evs: fullEvs({ spe: [100, 0, 252][i] }) };
+    const speeds = speedsOf(battle, set, null, training);
+    return [species, { now: battle.statModify(battle.dex.species.get(species).baseStats, { ...set, ivs: { spe: 31 } }, 'spe'), speeds }];
+  }));
+  const pair = (first, second) => ({ first, second, tables: [first, second].map(name => known.get(name).speeds.map(x => x.value)) });
+  const speed = (pairs, ties) => {
+    const found = orderedSpeeds(pairs, known, ties);
+    return found && Object.fromEntries([...found].map(([name, { value }]) => [name, value]));
+  };
+  const chain = speed([pair('Snorlax', 'Vaporeon'), pair('Vaporeon', 'Umbreon')]);
+  assert(chain.Snorlax > chain.Vaporeon && chain.Vaporeon > chain.Umbreon, JSON.stringify(chain));
+  const both = [pair('Umbreon', 'Vaporeon'), pair('Vaporeon', 'Umbreon')];
+  assert.equal(speed(both), undefined);
+  const tied = speed(both, true);
+  assert.equal(tied.Umbreon, tied.Vaporeon);
+
+  // Another type of Hidden Power needs other IVs, and nothing else changes.
+  const set = { species: 'Zapdos', nature: 'Bold', level: 100, moves: ['Thunderbolt', 'Hidden Power Ghost'],
+    evs: fullEvs({ hp: 20, def: 8, spa: 128, spd: 12, spe: 4 }), ivs: { hp: 15, atk: 31, def: 0, spa: 31, spd: 0, spe: 31 } };
+  const stats = ({ evs, ivs }) => battle.spreadModify(battle.dex.species.get(set.species).baseStats, { ...set, evs, ivs });
+  const { atk, ...read } = stats(set);
+  let types = 0;
+  for (const move of battle.dex.moves.all().filter(m => m.id === 'hiddenpower' && m.name !== 'Hidden Power')) {
+    const patch = typedSpread(battle, set, move.name, training);
+    if (!patch) continue;
+    types++;
+    assert.equal(battle.dex.getHiddenPower(patch.ivs).type, move.type);
+    const { atk: _, ...now } = stats(patch);
+    assert.deepEqual(now, read, move.name);
+  }
+  assert(types >= 12, `only ${types} types`);
+  battle.destroy();
+}
+console.log('PASS: a repair of Speeds or of a Hidden Power leaves the other stats alone.');
 
 // A legal alternative to a public completion is a second witness.
 // Neither side becomes an answer key for the retention grade.
