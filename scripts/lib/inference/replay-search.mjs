@@ -1846,6 +1846,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     let next = best;
     const retreats = [];
+    // The same, off the team a refused item was taken from.
+    let freed = null;
     // A better fit for one holder can spoil a recovery on the
     // other side. Replay the edited commands with the proposed dice
     // before the ordinary reconstruction redraws those earlier hits.
@@ -2027,7 +2029,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       else if (trial && base === best && Number.isFinite(trial.score[2]) &&
         (trial.score[0] < best.score[0] || resume && trial.score[1] < best.score[1])) {
         retreats.push({ slot, trial, changedItem: patch.item !== undefined, changedAbility: patch.ability !== undefined });
-      }
+      } else if (trial && base === freed?.base && !other && Number.isFinite(trial.score[2])) freed.trials.push({ slot, trial });
       return next.score[0] > best.score[0] || next.score[1] > best.score[1];
     };
     // Changing an estimated maximum can disturb an earlier attack.
@@ -2122,13 +2124,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (await tryOrder(trial)) return true;
       return Number.isFinite(trial.score[2]) && mendHit(trial, (await inspectStats(trial)).hints);
     };
-    // Whether a trial stopped on this Pokemon acting too early or too late.
+    // Whether a trial stopped on this Pokemon acting too early or too late. Two
+    // that are replaced go in the order of the Speeds of those that left.
+    let left = null;
+    const mover = (line, d) => {
+      const [, kind, who] = String(line).split('|');
+      if (kind === 'switch') return left?.turn === d.turn && left.index === d.index ? left.active.get(who.slice(0, 3)) : undefined;
+      return opensMoveAct(line) ? slots.find(x => x.side === identSide(who) && x.name === identName(who)) : undefined;
+    };
     const paceOf = (trial, slot) => {
       const d = difference(trial);
-      const acts = line => {
-        const who = opensMoveAct(line) && line.split('|')[2];
-        return who && identSide(who) === slot.side && identName(who) === slot.name;
-      };
+      const acts = line => mover(line, d) === slot;
       return acts(d.actual) ? 'early' : acts(d.expected) ? 'late' : undefined;
     };
     // One Speed can move an actor too early and another too late, with the one
@@ -2182,12 +2188,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // nothing else, so its other stats stay as they are, or those a hit has used.
     const inOrder = async (model, { trial, moved }) => {
       const d = difference(trial);
-      if (![d.expected, d.actual].every(opensMoveAct)) return;
-      const actors = [d.actual, d.expected].map(line => {
-        const who = line.split('|')[2];
-        return slots.find(x => x.side === identSide(who) && x.name === identName(who));
-      });
-      if (actors[0] === actors[1]) return;
+      const actors = [d.actual, d.expected].map(line => mover(line, d));
+      if (!actors.every(Boolean) || actors[0] === actors[1]) return;
       for (const [i, slot] of actors.entries()) {
         const key = `${slot?.side}:${slot?.i}:spe`;
         if (!slot || slot.pinned || moved.includes(key) || done()) continue;
@@ -2228,10 +2230,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (switching) {
         const source = base === best ? reads ??= await inspectStats(base) : await inspectStats(base);
         active = source.active;
+        left = { turn: d.turn, index: d.index, active };
       }
       const actors = lines.map(p => switching ? active.get(p[2].slice(0, 3)) :
         slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5)));
-      if (chaining && base === best && actions) {
+      if (chaining && base === best && (actions || switching)) {
         const model = new Battle({ formatid });
         try {
           const ordered = await inOrder(model, { trial: best, moved: [] });
@@ -2423,7 +2426,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       const undone = [];
-      if (actions && !usageFirst && (base !== best || order === 'repair')) {
+      if ((actions || switching && chaining) && !usageFirst && (base !== best || order === 'repair')) {
         for (const slot of actors) {
           const amounts = [];
           if (slot && !slot.pinned && await betweenSpeeds(base, slot, [], amounts)) return true;
@@ -2480,9 +2483,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // The Speed that puts two actions in order can pay with, or need, stats an
       // amount before them depends on. Mend that amount and hold the Speed.
-      if (actions && base === best && order === 'repair' && resume && !done()) {
+      if ((actions || switching && chaining) && (base === best || base === freed?.base) && order === 'repair' && resume && !done()) {
         const seen = new Map();
-        const from = [...retreats.slice(earlier), ...undone].sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1)
+        const from = [...base === best ? retreats.slice(earlier) : freed.trials, ...undone].sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1)
           .filter(({ slot, trial: { score } }) => {
             const at = [slot.side, slot.i, score[0], score[1]].join();
             seen.set(at, (seen.get(at) || 0) + 1);
@@ -2551,6 +2554,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!from.length) return false;
       const limit = trials() + (from[0].moved.length ? 160 : 320) * budgetScale;
       const model = new Battle({ formatid });
+      // Items that left an amount as it was.
+      const idle = new Set();
       // The nearest maxima among those that print the most of what was shown.
       const likelyHp = (trial, slot, times) => {
         const set = trial.sets[slot.s][slot.i], species = model.dex.species.get(set.species);
@@ -2640,11 +2645,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (!hit || !back && !spent || moved.includes(`${id}:item`) || !by.items.length) continue;
               const asked = equipment.get(id)?.get(at), held = trial.sets[by.s][by.i].item;
               const items = by.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked));
+              const seen = item => `${id} ${held} ${item} ${missed.turn} ${missed.index}`;
               for (const item of new Set([...items, ...by.extraItems(asked && new Map([[0, asked]]))].slice(0, 10))) {
                 if (done() || trials() >= limit) return false;
-                if (item === held) continue;
+                if (item === held || idle.has(seen(item))) continue;
                 const edited = await test(replace(trial.sets, by, { item }), trial);
-                if (edited && better(edited.score, trial.score) && await keep({ trial: edited,
+                if (!edited) continue;
+                if (edited.score.every((v, i) => v === trial.score[i])) { idle.add(seen(item)); continue; }
+                // One that takes the amount past what was shown leaves the rest to
+                // the stats it opens again.
+                const past = edited.score[0] === trial.score[0] && edited.score[1] === trial.score[1] &&
+                  missedHit(edited, difference(edited), turns, slots)?.more === !hit.more;
+                if ((past || better(edited.score, trial.score)) && await keep({ trial: edited,
                   moved: [...moved.filter(m => !m.startsWith(`${id}:`) || m.endsWith(':spe')), `${id}:item`] }, made)) return true;
               }
             }
@@ -2795,7 +2807,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
         if (!free) continue;
         if (better(free.score, next.score)) { next = free; return true; }
+        freed = chaining && { base: free, trials: [] };
         if (await tryOrder(free, true)) return true;
+        freed = null;
         if (chaining) {
           let step = { trial: free, moved: ['item'] };
           if (!Number.isFinite(free.score[2])) {
