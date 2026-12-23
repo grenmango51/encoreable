@@ -2851,7 +2851,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A boost can follow from the stats of whoever faces the one it names
     // (Download): one of those as high or low as it goes, then the others the
-    // other way.
+    // other way, first under the nature that took and then under any.
     const facing = async () => {
       const made = [];
       if (!otherStat(diff)) return made;
@@ -2863,14 +2863,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       const model = new Battle({ formatid });
       try {
-        for (const [slot, stats] of asked) for (const stat of stats) for (const most of [true, false]) {
+        for (const [slot, stats] of asked) for (const stat of stats) for (const most of [true, false]) for (const mild of [true, false]) {
           const free = unread(slot, diff), moved = [];
           const natures = options.sets[slot.s][slot.i].nature ? [best.sets[slot.s][slot.i].nature] :
             validator.dex.natures.all().map(n => n.name);
           let { sets } = best, last = best;
           for (const s of [stat, ...stats.filter(x => x !== stat)]) {
             if (done()) return made;
-            const patch = heldEnd(model, sets[slot.s][slot.i], s, (s === stat) === most, natures, training, free);
+            const set = sets[slot.s][slot.i];
+            const patch = heldEnd(model, set, s, (s === stat) === most, mild && s !== stat ? [set.nature] : natures, training, free);
             if (!patch) break;
             free.delete(s);
             moved.push(`${slot.side}:${slot.i}:${s}`);
@@ -2967,7 +2968,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const back = moved.includes(opposite);
               // A maximum can move again while what it is for comes closer.
               const key = hit ? step : `${step}${trial.score[2]}`;
-              const spent = moved.includes(key);
+              // One without a direction was set against another stat and stays.
+              const spent = moved.includes(key) || moved.includes(`${slot.side}:${slot.i}:${stat}`);
               if (spent && stat === 'hp' || !hit && (spent || moved.includes(step) || back)) continue;
               // An amount no hit dealt follows from the maximum alone. A heal can
               // need one far off: the nearest eight, then eight over the rest.
@@ -3016,7 +3018,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                   missedHit(edited, difference(edited), turns, slots)?.more === !hit.more;
                 const undid = atEnd && better(trial.score, edited.score) && readable(edited);
                 if ((past || undid || better(edited.score, trial.score)) && await keep({ trial: edited,
-                  moved: [...moved.filter(m => !m.startsWith(`${id}:`) || m.endsWith(':spe')), `${id}:item`] }, made)) return true;
+                  moved: [...moved.filter(m => !m.startsWith(`${id}:`) || !/[+-]/.test(m)), `${id}:item`] }, made)) return true;
               }
             }
           }
