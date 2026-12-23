@@ -1611,13 +1611,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     const rank = score(built, channel);
     const trial = { sets, built, score: rank, sampleSeed };
-    // An edit can move the dice after it. A duration drawn before then comes out
-    // another length, which says nothing about the edit: draw it again.
-    if (base && !retry && !built.report.complete && !better(rank, base.score) && !Number.isFinite(rank[2]) &&
-      otherLength(difference(trial))) {
-      const redrawn = await test(sets, trial, 'redraw');
-      if (better(redrawn.score, rank)) return redrawn;
+    // An edit can move the dice after it. Durations drawn before then come out
+    // another length, which says nothing about the edit: draw them again. The
+    // search does so itself for a team that gets further than the best one.
+    let drawn = trial;
+    while (base && !retry && !better(drawn.score, best.score) && !Number.isFinite(drawn.score[2]) &&
+      otherLength(difference(drawn))) {
+      const redrawn = await test(sets, drawn, 'redraw');
+      if (!better(redrawn.score, drawn.score)) break;
+      drawn = redrawn;
     }
+    if (drawn !== trial) return drawn;
     if (remember && !built.report.complete && !better(rank, base.score) && misses.size < 2400) {
       const { inputLog, pins, report: { diffs } } = built;
       misses.set(key, { pinsKey: base.pinsKey, built: { inputLog, pins, report: { diffs } }, score: rank });
