@@ -39,7 +39,8 @@ function score(built, channel) {
   const at = [d.turn, d.index < 0 ? (d.prefix ?? 0) - 0.5 + (d.accepted ?? 0) / 10 : d.index];
   const want = String(d.expected || '').split('|');
   const got = String(d.actual || '').split('|');
-  if (want[2] && want[2] === got[2] && want[1] === got[1]) {
+  // The HP a Rocky Helmet left is no nearer to what recoil should have.
+  if (want[2] && want[2] === got[2] && want[1] === got[1] && tagsOf(d.expected || '').from === tagsOf(d.actual || '').from) {
     const exact = channel === -1 || want[2].startsWith(`p${channel}`);
     const value = p => hpRank((p[HP_FIELD[p[1]]] || '').split(' ')[0], exact);
     const a = value(want), b = value(got);
