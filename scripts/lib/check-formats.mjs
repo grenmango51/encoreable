@@ -828,6 +828,57 @@ console.log('PASS: the amount a drain gives is mended through both maxima at onc
 }
 console.log('PASS: a move that would make a Pokémon another forme than the shown one is not guessed.');
 
+// Two guesses can be wrong at one line. No Guard never misses, and Poltergeist
+// fails on one without an item. A Prankster's Charm does nothing to a Dark type,
+// and any other ability leaves the order of the turn before to the Speeds.
+{
+  const evs = (...stats) => ({ [stats[0]]: 252, [stats[1]]: 252, [stats[2]]: 4 });
+  for (const [formatid, seed, limit, shown, leads, choices] of [
+    ['gen9nationaldex', '13,2,3,4', 60, '|move|p1a: Golurk|Poltergeist|p2a: Gholdengo|[miss]', [
+      ['Golurk', 'Iron Fist', ['Poltergeist', 'Rock Polish'], 'Adamant', evs('atk', 'hp', 'def')],
+      ['Gholdengo', 'Good as Gold', ['Nasty Plot', 'Recover'], 'Timid', evs('spa', 'spe', 'hp')],
+    ], [['team 1', 'team 1'], ['move 1', 'move 1'], ['move 2', 'move 1']]],
+    ['gen9ou', '1,2,3,4', 240, '|-unboost|p2a: Meowscarada|atk|2', [
+      ['Whimsicott', 'Infiltrator', ['Substitute', 'Charm'], 'Timid', evs('spe', 'hp', 'def')],
+      ['Meowscarada', 'Overgrow', ['Knock Off', 'Hone Claws'], 'Adamant', evs('atk', 'hp', 'def')],
+    ], [['team 1', 'team 1'], ['move 1', 'move 1'], ['move 2', 'move 1'], ['move 2', 'move 1']]],
+  ]) {
+    const teams = leads.map(([species, ability, moves, nature, evs], s) => Teams.pack(checkedTeam(formatid,
+      [{ species, ability, item: 'Leftovers', moves, nature, evs }], sides[s])));
+    const game = new Battle({ formatid, seed, p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    for (const [one, two] of choices) if (!game.ended) game.makeChoices(one, two);
+    const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+    assert(observed.includes(shown), shown);
+    game.destroy();
+    const { built, work } = await searchReplay({
+      formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+      known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+    });
+    assert(built.report.complete, JSON.stringify(built.report.diffs));
+    assert(work.rebuilds < limit, `${work.rebuilds} trial teams`);
+    const fresh = await playInput(built.inputLog);
+    assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  }
+}
+console.log('PASS: two wrong guesses at one line are changed together, an ability also with the Speeds.');
+
+// Through Gen 6 the chance a confused Pokémon has is to act, not to hit itself.
+{
+  const formatid = 'gen3ou';
+  const teams = [['Machamp', 'Guts', ['Dynamic Punch', 'Rest']], ['Snorlax', 'Immunity', ['Body Slam', 'Rest']]].map(([species, ability, moves], s) =>
+    Teams.pack(checkedTeam(formatid, [{ species, ability, moves, gender: 'M', item: 'Leftovers', nature: 'Adamant', evs: { hp: 252, atk: 252, def: 4 } }], sides[s])));
+  for (const [seed, itself] of [['1,2,3,4', false], ['3,2,3,4', true]]) {
+    const game = new Battle({ formatid, seed, p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    for (let i = 0; i < 4 && !game.ended; i++) game.makeChoices('move 1', 'move 1');
+    const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+    game.destroy();
+    assert(observed.includes('|-activate|p2a: Snorlax|confusion') && observed.some(line => line.endsWith('[from] confusion')) === itself);
+    const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1, threads: 1 });
+    assert(built.report.complete, JSON.stringify(built.report.diffs));
+  }
+}
+console.log('PASS: whether a confused Pokémon acts is read the way its generation rolls it.');
+
 // The next public line names the other side. The simulator instead
 // ended a field effect set by a Pokémon that has already switched out.
 {

@@ -2137,7 +2137,8 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
             if (next.startsWith(`|-curestatus|${ident}|frz`)) want = true;
             else if (next === `|cant|${ident}|frz`) want = false;
           } else if (eff.id === 'confusion') {
-            want = slice.some(l => l.startsWith(`|-damage|${ident}|`) && tagsOf(l).from === 'confusion');
+            // Through Gen 6 this chance is to act in spite of it.
+            want = slice.some(l => l.startsWith(`|-damage|${ident}|`) && tagsOf(l).from === 'confusion') === battle.gen > 6;
           }
           if (want !== null) {
             const entry = chanceEntry({ i: ord, n, d }, want);
