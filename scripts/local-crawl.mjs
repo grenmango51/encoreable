@@ -142,8 +142,9 @@ function readBundle(file) {
 
 /**
  * Hold the store for one crawl: two crawls appending to one bundle on a shared
- * disk can interleave. A full history can take longer than the stale-lock
- * interval. Refresh its lease and release only the lock we still own.
+ * disk can interleave. The holder touches its lock every minute; one untouched
+ * for ten is a crawl that died, as when the queue stops it for someone sitting
+ * down at its machine. Release only the lock we still own.
  */
 function lock(out, stop) {
   const at = path.join(out, '.lock');
@@ -152,7 +153,7 @@ function lock(out, stop) {
   } catch (err) {
     if (err.code !== 'EEXIST') throw err;
     const age = Date.now() - fs.statSync(at).mtimeMs;
-    if (age < 2 * 86400e3) return null;
+    if (age < 600e3) return null;
     fs.rmSync(at, { recursive: true, force: true });
     fs.mkdirSync(at);
   }
@@ -178,9 +179,10 @@ function lock(out, stop) {
 
 async function crawl({ out, formats, days, delay }) {
   fs.mkdirSync(out, { recursive: true });
-  if (!lock(out)) {
-    console.log(`another crawl holds ${path.join(out, '.lock')}: ${fs.readFileSync(path.join(out, '.lock', 'owner'), 'utf8').trim()}`);
-    return;
+  // The crawl the queue starts again finds its own old lock: it waits until that is stale.
+  for (let told = false; !lock(out); told = true) {
+    if (!told) console.log(`another crawl holds ${path.join(out, '.lock')}: waiting for its end`);
+    await sleep(15e3);
   }
   const live = await liveVersion();
   const versions = path.join(out, 'versions.jsonl');
