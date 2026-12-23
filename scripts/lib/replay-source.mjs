@@ -26,6 +26,7 @@ import { createRequire } from 'module';
 import { expandedFormat } from './formats.mjs';
 import { broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
+import { inTodaysLines } from './older-logs.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
@@ -111,9 +112,12 @@ function clausesThen(dex, rules, lines) {
     if (!/^\w+$/.test(id) || !onBegin) continue;
     try { onBegin.call({ add: (kind, text) => { if (kind === 'rule') shown.push(name(text)); }, getAllPokemon: () => [], sides: [] }); } catch { /* it printed first */ }
     for (const one of shown) now.add(one);
-    if (shown.length && !shown.some(one => then.has(one))) gone.push(`!${id}`);
+    if (shown.length && !shown.some(one => then.has(one))) gone.push(id);
   }
-  return [...gone, ...[...then].filter(one => !now.has(one) && !rules.has(one) && dex.formats.get(one).effectType === 'Rule')];
+  // One that stands for several takes them with it: those the log lists come back.
+  const parts = new Set(gone.flatMap(id => (dex.formats.get(id).ruleset || []).map(toID)));
+  return [...gone.filter(id => !parts.has(id)).map(id => `!${id}`), ...[...then].filter(one =>
+    parts.has(one) || !now.has(one) && !rules.has(one) && ['Rule', 'ValidatorRule'].includes(dex.formats.get(one).effectType))];
 }
 
 /**
@@ -135,7 +139,7 @@ export function formatWhenPlayed(formatid, lines) {
     for (;;) {
       let conflict;
       try { setsFromLog(lines, side, formatid, { standIn: true }); } catch (e) { conflict = e.conflict; }
-      const rule = conflict && (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`);
+      const rule = conflict && (conflict.rule || (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`));
       // refused even with its ban lifted: something else is wrong with it
       if (!rule || formatid.split(/@@@|,/).includes(rule)) break;
       formatid += (formatid.includes('@@@') ? ',' : '@@@') + rule;
@@ -1081,6 +1085,75 @@ export function settledEntrances(lines, formatid, side, index) {
 }
 
 /**
+ * The order a party without a preview started in, by the hits of an old Beat Up: one
+ * by each member that has not fainted and has no status, in the order they stand in,
+ * and as strong as its base Attack. That orders guesses only. Members never seen
+ * come back without a `mon`, with the base Attack their hits ask for.
+ */
+function beatUpOrder(dex, mons, size, lines, side) {
+  const steps = [], out = new Set(), left = new Map();
+  let use = null;
+  for (const line of lines) {
+    const [, kind, who, what, hp] = line.split('|'), whom = identOf(who || '');
+    if (!whom) continue;
+    const own = whom.side === side, token = kind === '-damage' || kind === '-heal' ? what : hp;
+    if (kind === 'move') {
+      use = own && what === 'Beat Up' ? { hits: [], out: new Set(out) } : null;
+      if (use) steps.push({ use });
+    } else if (use && kind === '-crit') use.crit = true;
+    const entry = kind === 'switch' || kind === 'drag';
+    if (entry || kind === '-damage' || kind === '-heal') {
+      const [now, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * now / max : 0;
+      if (use && kind === '-damage' && !own) {
+        use.hits.push({ by: line.includes('|[from]') || use.crit || !now ? 0 : left.get(who) - share, target: whom.name });
+        use.crit = false;
+      }
+      left.set(who, share);
+      if (own) out[/ (?!fnt)|^0/.test(token) ? 'add' : 'delete'](whom.name);
+      if (own && entry) steps.push({ entry: whom.name });
+    } else if (own && kind === '-status') out.add(whom.name);
+    else if (own && kind === '-curestatus') out.delete(whom.name);
+    else if (own && kind === '-cureteam') for (const mon of mons) if (left.get(`${side}a: ${mon.name}`)) out.delete(mon.name);
+  }
+  const attack = mon => dex.species.get(mon.species).baseStats.atk;
+  const unseen = Array.from({ length: Math.max(0, (size || 0) - mons.length) }, () => ({}));
+  let best;
+  for (const rest of permutations([...mons.slice(1).map(mon => ({ mon })), ...unseen])) {
+    const order = [{ mon: mons[0] }, ...rest], party = order.slice(), byTarget = new Map();
+    let off = 0;
+    for (const { entry, use } of steps) {
+      if (entry) {
+        const at = party.findIndex(x => x.mon?.name === entry);
+        [party[0], party[at]] = [party[at], party[0]];
+        continue;
+      }
+      const able = party.filter(x => !use.out.has(x.mon?.name));
+      off += Math.max(0, use.hits.length - able.length);
+      for (const [i, { by, target }] of use.hits.entries()) {
+        if (by > 0 && able[i]) byTarget.set(target, [...byTarget.get(target) || [], { by, x: able[i] }]);
+      }
+    }
+    const asked = new Map();
+    for (const hits of byTarget.values()) {
+      const known = hits.filter(({ x }) => x.mon).map(({ by, x }) => Math.log(by / attack(x.mon)));
+      if (!known.length) continue;
+      const mean = known.reduce((a, b) => a + b, 0) / known.length;
+      off += known.reduce((sum, v) => sum + (v - mean) ** 2, 0);
+      for (const { by, x } of hits) if (!x.mon) asked.set(x, [...asked.get(x) || [], by / Math.exp(mean)]);
+    }
+    for (const list of asked.values()) {
+      const mean = list.reduce((a, b) => a + Math.log(b), 0) / list.length;
+      off += list.reduce((sum, v) => sum + (Math.log(v) - mean) ** 2, 0);
+      // Nobody hits much harder or softer than these.
+      off += Math.max(0, Math.log(45 / Math.exp(mean)), Math.log(Math.exp(mean) / 135));
+    }
+    if (best && off >= best.off - 1e-9) continue;
+    best = { off, order: order.map(x => x.mon ? x : { atk: asked.has(x) ? asked.get(x).reduce((a, b) => a + b, 0) / asked.get(x).length : null }) };
+  }
+  return best.order;
+}
+
+/**
  * What a log reveals about one side's sets, for a replay that publishes no team
  * sheet: the Pokemon previewed, the level and gender their details carry, every
  * move each one chose, and the item and ability it brought. Items and
@@ -1164,6 +1237,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       mon.gender = d.gender || mon.gender;
     }
     byName.set(who.name, mon);
+  }
+  // So do the hits of a Beat Up that names nobody, and what those not seen are like.
+  let gaps = [];
+  if (hiddenRoster && lines.some(line => line.startsWith(`|move|${side}a: `) && line.split('|')[3] === 'Beat Up')) {
+    const order = beatUpOrder(dex, mons, teamSize, lines, side);
+    mons.splice(0, mons.length, ...order.filter(x => x.mon).map(x => x.mon));
+    gaps = order.flatMap((x, at) => x.mon ? [] : [{ at, atk: x.atk }]);
   }
   // A cure of the whole team shows more of the order they started in.
   if (hiddenRoster && mons.length > 2 && lines.some(line => line.startsWith(`|-curestatus|${side}: `))) {
@@ -1701,12 +1781,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   if (standIn && expandedFormat(formatid)) {
     const date = battleDateOf(lines);
     const seen = guessTeam(formatid, sets, date, { lines, side });
-    const guessed = hiddenRoster && teamSize > seen.length ? completeRoster(formatid, seen, teamSize, date) : seen;
+    const guessed = hiddenRoster && teamSize > seen.length ? completeRoster(formatid, seen, teamSize, date, gaps) : seen;
     return {
       sets: guessed, boxes: guessed.map(set => set.boxes),
       assumed: guessed.map((set, i) => ({
         name: set.name, notes: [
-          ...(assumed[i]?.notes || []).filter(note => /move(s)? seen|suggested by the log|nature/.test(note)),
+          ...(assumed.find(x => x.name === set.name)?.notes || []).filter(note => /move(s)? seen|suggested by the log|nature/.test(note)),
           ...(set.boxes.maskedForm ? [`forme ${set.species} (preview shows ${set.boxes.maskedForm})`] :
             set.boxes.species === 'assumed' ? [`species ${set.species} (never sent out)`] : []),
           ...(set.boxes.item === 'assumed' ? [`item ${set.item || '(none)'}`] : []),
@@ -1915,7 +1995,7 @@ export function battleDateOf(log, fallback) {
  * packedTeams, lines, inputLog, seed }`.
  *
  * `lines` is the observed protocol log as watched - no filtering, so the caller
- * can decide what noise means. Only a line some versions never printed is added.
+ * can decide what noise means. Only `inTodaysLines` touches those of a replay.
  */
 export function loadSource(file) {
   return parseSource(file, fs.readFileSync(file, 'utf8'));
@@ -1958,24 +2038,6 @@ export function parseSource(file, raw) {
   throw new Error(`unsupported source "${file}" - expected a .log.json, a saved .html replay or a replay link's .json`);
 }
 
-// Showdown says when Pursuit catches a Pokemon on its way out, but did not around
-// September 2026: only the move made ahead of its turn tells. The announcement goes
-// back before it.
-const CAUGHT = /^\|move\|[^|]*\|Pursuit\|([^|]*)\|\[from\] ?(?:move: )?Pursuit$/;
-function withCaught(lines) {
-  if (!lines.some(line => CAUGHT.test(line))) return lines;
-  const told = new Set(), out = [];
-  for (const line of lines) {
-    if (/^\|(turn|switch)\|/.test(line)) told.clear();
-    const caught = CAUGHT.exec(line)?.[1];
-    if (caught && !told.has(caught)) out.push(`|-activate|${caught}|move: Pursuit`);
-    const pokemon = caught || /^\|-activate\|([^|]*)\|move: Pursuit$/.exec(line)?.[1];
-    if (pokemon) told.add(pokemon);
-    out.push(line);
-  }
-  return out;
-}
-
 /** Share the replay reader between a downloaded file and a corpus entry. */
 export function replaySource(link, lines = String(link.log || '').split('\n').map(line => line.replace(/\r$/, '')), file = null, raw = '') {
   const tier = formatFromTier(lines);
@@ -1994,7 +2056,7 @@ export function replaySource(link, lines = String(link.log || '').split('\n').ma
     // .json is the replay, a private one's password apart
     replayId: link ? (link.password ? `${link.id}-${link.password}pw` : link.id || null)
       : /<input\b[^>]*\bname="replayid"[^>]*\bvalue="([^"]+)"/.exec(raw)?.[1] || null,
-    lines: withCaught(lines),
+    lines: inTodaysLines(lines),
     inputLog: null,
     seed: null,
   };

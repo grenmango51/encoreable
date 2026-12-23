@@ -1,7 +1,7 @@
 /** Concrete sets for a branch. Guessing and proving are separate: validate
  * each guess in the battle's own format and keep the log's unknowns marked. */
 import { createRequire } from 'module';
-import { broughtSpecies, formatAbilities, formatGuesses, formesShownAs } from './inference/usage.mjs';
+import { broughtSpecies, formatAbilities, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { SPAN } from './inference/knowledge.mjs';
 
 const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -169,8 +169,9 @@ export function teamInLogOrder(formatid, packed, seen, side) {
 
 // No team preview: the starting roster size is public but some Pokémon
 // never appear. Fill only a trial team. A slot's name and evidence both
-// flag that even its species is a guess. No species usage cut applies.
-export function completeRoster(formatid, seen, size, date) {
+// flag that even its species is a guess. No species usage cut applies. `gaps` are
+// the places a Beat Up showed for them, with about the base Attack its hits had.
+export function completeRoster(formatid, seen, size, date, gaps = []) {
   const validator = TeamValidator.get(formatid);
   const { dex, ruleTable } = validator;
   if (!Number.isInteger(size) || size < seen.length || size > ruleTable.maxTeamSize) {
@@ -182,25 +183,33 @@ export function completeRoster(formatid, seen, size, date) {
     [name, rows.reduce((sum, row) => sum + row[2], 0)]));
   const pool = dex.species.all().filter(sp => sp.exists && !sp.isNonstandard && !sp.battleOnly)
     .sort((a, b) => (ranks.get(b.name) || 0) - (ranks.get(a.name) || 0));
-  for (const species of pool) {
-    if (team.length >= size) break;
-    if (team.some(m => dex.species.get(m.species).baseSpecies === species.baseSpecies)) continue;
-    // A real nickname can itself be "Unseen 6", especially when a
-    // previous reconstruction was played on. Keep identities unique.
-    let number = team.length + 1;
-    while (team.some(m => toID(m.name || m.species) === toID(`Unseen ${number}`))) number++;
-    const name = `Unseen ${number}`;
-    const blank = {
-      name, species: species.name, level: ruleTable.defaultLevel, moves: [], item: '', ability: '',
-      nature: '', dynamaxLevel: 0,
-    };
-    Object.defineProperty(blank, 'boxes', {
-      value: { species: 'assumed', item: 'assumed', ability: 'assumed', nature: 'unknown' },
-    });
-    const [set] = guessTeam(formatid, [blank], date, { trial: true });
-    if (!set) continue;
-    const probe = [...team, set].map(m => ({ ...m, nature: 'Serious', evs: { hp: 1 } }));
-    if (checkedTeam(formatid, probe, 'trial', { trial: true })) team.push(set);
+  const fill = (atk) => {
+    for (const species of pool) {
+      if (atk && Math.abs(Math.log(species.baseStats.atk / atk)) > 0.12) continue;
+      if (team.some(m => dex.species.get(m.species).baseSpecies === species.baseSpecies)) continue;
+      // A real nickname can itself be "Unseen 6", especially when a
+      // previous reconstruction was played on. Keep identities unique.
+      let number = team.length + 1;
+      while (team.some(m => toID(m.name || m.species) === toID(`Unseen ${number}`))) number++;
+      const name = `Unseen ${number}`;
+      const blank = {
+        name, species: species.name, level: ruleTable.defaultLevel, moves: [], item: '', ability: '',
+        nature: '', dynamaxLevel: 0,
+      };
+      Object.defineProperty(blank, 'boxes', {
+        value: { species: 'assumed', item: 'assumed', ability: 'assumed', nature: 'unknown' },
+      });
+      const [set] = guessTeam(formatid, [blank], date, { trial: true });
+      if (!set) continue;
+      const probe = [...team, set].map(m => ({ ...m, nature: 'Serious', evs: { hp: 1 } }));
+      if (checkedTeam(formatid, probe, 'trial', { trial: true })) return set;
+    }
+  };
+  while (team.length < size) {
+    const gap = gaps[team.length - seen.length];
+    const set = gap?.atk && fill(gap.atk) || fill();
+    if (!set) break;
+    team.splice(gap ? gap.at : team.length, 0, set);
   }
   if (team.length !== size) throw Object.assign(new Error(
     'No legal completion of the hidden roster was found. Supply the team to try another.'
@@ -253,6 +262,22 @@ function rejectedChoice(validator, set, lines, side) {
     if (!move.exists || !validator.ruleTable.check('move:' + move.id)) continue;
     const reason = validator.checkMove(set, move, {});
     if (reason) return { line, move: move.name, reason };
+  }
+}
+
+// What a set shows can also break a ban on its ability or its item, or a clause that
+// prints no line of its own when a battle begins.
+function rejectedShown(validator, set, legal) {
+  const { dex, ruleTable, format } = validator, { boxes } = set;
+  const banned = kind => id => ruleTable.isBanned(`${kind}:${toID(id)}`);
+  const abilities = boxes.ability === 'read' ? [set.ability] : shownAbilities(dex, set.species);
+  if (abilities.length && abilities.every(banned('ability'))) return { rule: `+ability:${toID(abilities[0])}`, reason: `${abilities[0]} is banned.` };
+  if (boxes.item === 'read' && set.item && banned('item')(set.item)) return { rule: `+item:${toID(set.item)}`, reason: `${set.item} is banned.` };
+  for (const id of ruleTable.keys()) {
+    const { onBegin, onValidateSet, name } = /^\w+$/.test(id) ? dex.formats.get(id) : {};
+    if (onBegin || !onValidateSet) continue;
+    const without = TeamValidator.get(`${format.id}@@@${[...(format.customRules || []), `!${id}`].join()}`);
+    if (legal(without)) return { rule: `!${id}`, reason: `${name} rejects ${set.name}.` };
   }
 }
 
@@ -376,7 +401,10 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
     if (retry || trial) return null;
     // A failed starting guess by itself cannot establish a rules conflict.
     // Ask about the public preview separately, with no guess supplied.
-    const conflict = rejectedPreview(validator, set, lines, side) || rejectedChoice(validator, set, lines, side);
+    const conflict = rejectedPreview(validator, set, lines, side) || rejectedChoice(validator, set, lines, side) ||
+      rejectedShown(validator, set, without => abilities.some(ability => moves.length && !without.validateSet(copySet({
+        ...set, ability, item: boxes.item === 'read' ? set.item : '', moves: [...moves], nature: 'Serious', evs: { hp: 1 },
+      }), {})?.length));
     if (conflict) throw Object.assign(new Error(
       `The current ${validator.format.name} validator rejects this replay. ${conflict.reason} The rules may have changed since the battle.`
     ), { conflict });

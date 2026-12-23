@@ -1,0 +1,237 @@
+/**
+ * The lines of an older log as the pinned Showdown prints the same events today,
+ * where that takes the lines around them. `OLD_WORDING` in protocol.mjs holds what one
+ * line says differently. Every rule leaves a log of today as it is, and none adds
+ * anything the older log does not tell.
+ */
+
+const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
+// Some of it tells no more than the day it was played.
+const playedBefore = (lines, date) => {
+  const stamp = lines.find(line => /^\|t:\|[1-9]\d{8,}$/.test(line));
+  return stamp && Number(stamp.slice(4)) * 1000 < date;
+};
+// Where the lines a Pokemon's turn to move begins with start: it can snap out of
+// confusion, wake up, thaw or change its stance before the move is named.
+const beforeMoving = (lines, at, user) => {
+  const first = [`|-activate|${user}|confusion`, `|-end|${user}|confusion`, `|-activate|${user}|move: Attract|`,
+    `|-curestatus|${user}|slp|[msg]`, `|-curestatus|${user}|frz|[msg]`, `|-formechange|${user}|Aegislash`];
+  while (first.some(start => lines[at - 1]?.startsWith(start))) at--;
+  return at;
+};
+const from = (lines, start, test) => {
+  let end = start;
+  while (end < lines.length && test(lines[end])) end++;
+  return end;
+};
+
+// Showdown says when Pursuit catches a Pokemon on its way out, but did not around
+// September 2026: there only the move made ahead of its turn tells, and the
+// announcement goes back before it.
+const CAUGHT = /^\|move\|[^|]*\|Pursuit\|([^|]*)\|\[from\] ?(?:move: )?Pursuit$/;
+function caught(lines) {
+  const told = new Set();
+  return lines.flatMap((line) => {
+    if (/^\|(turn|switch)\|/.test(line)) told.clear();
+    const target = CAUGHT.exec(line)?.[1], announce = target && !told.has(target);
+    const pokemon = target || /^\|-activate\|([^|]*)\|move: Pursuit$/.exec(line)?.[1];
+    if (pokemon) told.add(pokemon);
+    return announce ? [`|-activate|${target}|move: Pursuit`, line] : [line];
+  });
+}
+
+// The end of a turn used to be printed after the win that ended it as well.
+function ended(lines) {
+  const won = lines.findIndex(line => /^\|(win|tie)(\||$)/.test(line));
+  return won < 0 ? lines : lines.filter((line, i) => line !== '|upkeep' || i < won);
+}
+
+// Chilly Reception is announced before anything else can keep its user from moving,
+// since 19 March 2025.
+const FIRST_PREPARED = Date.UTC(2025, 2, 20);
+function prepared(lines) {
+  if (!playedBefore(lines, FIRST_PREPARED) || lines.some(line => line.endsWith('|Chilly Reception|[premajor]'))) return lines;
+  const out = [];
+  for (const line of lines) {
+    const user = !line.includes('|[from]') && /^\|move\|([^|]*)\|Chilly Reception(?:\||$)/.exec(line)?.[1];
+    if (user) out.splice(beforeMoving(out, out.length, user), 0, `|-prepare|${user}|Chilly Reception|[premajor]`);
+    out.push(line);
+  }
+  return out;
+}
+
+// What the effect itself prints, but did not until the summer (the hint) and the
+// autumn of 2026, and the move, the target or the user a line did not name before 2024
+// to 2026.
+const ALLIES = /^\|-activate\|(p[1-4])[a-d]: [^|]*\|(?:move: )?Skill Swap\|\|\|\[of\] \1[a-d]: /;
+const SWAP_HINT = '|-hint|Skill Swap does not announce the abilities of the Pokémon when used between allies.';
+function announced(lines) {
+  let user, move, target;
+  return lines.flatMap((line, i) => {
+    if (line.startsWith('|move|')) [user, move, target] = line.split('|').slice(2);
+    if (/^\|-activate\|[^|]*\|(?:move: )?Skill Swap$/.test(line) && target?.slice(0, 2) === user.slice(0, 2)) line += `|||[of] ${target}`;
+    const stays = /^\|-start\|([^|]*)\|move: No Retreat$/.exec(line)?.[1], trapped = `|-activate|${stays}|trapped`;
+    if (stays && lines[i - 1] !== trapped) return [trapped, line];
+    if (/^\|-enditem\|.*\|\[from\] move: Knock Off$/.test(line)) return [`${line}|[of] ${user}`];
+    if (/^\|-enditem\|.*\|\[from\] gem$/.test(line)) return [`${line}|[move] ${move}`];
+    if (move === 'Axe Kick' && /^\|-damage\|.*\|\[from\] highjumpkick$/.test(line)) return [line.replace('highjumpkick', 'axekick')];
+    return ALLIES.test(line) && lines[i + 1] !== SWAP_HINT ? [line, SWAP_HINT] : [line];
+  });
+}
+
+// An ability that replaces another is one line, with both and before anything the new
+// one does. It used to be told after that, and a move told the end of the old one first.
+const LOST = /^\|-endability\|([^|]*)\|([^|]+)\|\[from\] ?move: ([^|]*)$/;
+const GAINED = /^\|-ability\|[^|]*\|([^|]*)\|\[from\] ?move: [^|]*(\|\[of\].*)?$/;
+const COPIED = /^\|-ability\|([^|]*)\|([^|]*)\|(?:[^|[]*\|)?\[from\] ?ability: (?:Trace|Receiver|Power of Alchemy)\|/;
+function replaced(lines) {
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const [, holder, old, move] = LOST.exec(out[i]) || [];
+    if (move) {
+      const end = from(out, i + 1, line => !NEXT_ACTION.test(line));
+      const at = out.findIndex((line, k) => k > i && k < end && line.startsWith(`|-ability|${holder}|`) && GAINED.test(line));
+      if (at < 0) continue;
+      const [, ability, source = ''] = GAINED.exec(out[at]);
+      const user = move === 'Entrainment' && !source && out.slice(0, i).findLast(line => line.startsWith('|move|'))?.split('|')[2];
+      out.splice(at, 1);
+      out[i] = `|-ability|${holder}|${ability}|${old}|[from] move: ${move}${user ? `|[of] ${user}` : source}`;
+      continue;
+    }
+    const [, copier, ability] = COPIED.exec(out[i]) || [];
+    if (!copier) continue;
+    let first = i;
+    for (let k = i - 1; k >= 0 && !NEXT_ACTION.test(out[k]); k--) {
+      const at = out[k].split('|')[2] === copier, by = `|[from] ability: ${ability}`;
+      if (at && (out[k] === `|-ability|${copier}|${ability}` || out[k] === `|-ability|${copier}|${ability}|boost` || out[k].endsWith(by)) ||
+        out[k].includes(`${by}|[of] ${copier}`)) first = k;
+    }
+    if (first < i) out.splice(first, 0, ...out.splice(i, 1));
+  }
+  return out;
+}
+
+// What Steel Beam and Mind Blown cost their user comes after the knock-outs they made,
+// and the Berries their targets ate. Until the summer of 2026 it came first, with the
+// user's own knock-out.
+const COST = /^\|-damage\|([^|]*)\|[^|]*\|\[from\] ?(?:steelbeam|mindblown)$/i;
+function paidLast(lines) {
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const user = COST.exec(out[i])?.[1];
+    if (!user) continue;
+    const of = line => line.split('|')[2];
+    const own = from(out, i + 1, line => line === `|faint|${user}` || line.startsWith(`|-end|${user}|`) && line.endsWith('|[silent]'));
+    let end = from(out, own, line => of(line) !== user && /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line));
+    const fell = from(out, end, line => of(line) !== user && /^\|(?:faint\||-end\|.*\|\[silent\])/.test(line));
+    if (fell > end) end = from(out, fell, line => line.startsWith(`|-ability|${user}|`) && line.endsWith('|boost') || line.startsWith(`|-boost|${user}|`));
+    if (end > own) out.splice(i, end - i, ...out.slice(own, end), ...out.slice(i, own));
+    i = Math.max(i, end - 1);
+  }
+  return out;
+}
+
+// Items a change of stats sets off are used once the move, entrance or turn end that
+// caused it is over: a Mirror Herb since 29 January 2025, the two others since 16 May
+// 2025. Before that they were used at once, in the middle of it. After an entrance they
+// go in this order.
+const WAITING = [
+  { item: 'White Herb', since: Date.UTC(2025, 4, 17), then: (line, holder) => line === `|-clearnegativeboost|${holder}|[silent]` },
+  { item: 'Mirror Herb', since: Date.UTC(2025, 0, 30), then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && line.endsWith('|[from] item: Mirror Herb') },
+  { item: 'Eject Pack', since: Date.UTC(2025, 4, 17), then: () => false },
+];
+const OVER = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|win|tie|-terastallize|-mega|-burst|-zpower)(?:\||$)|-activate\|[^|]*\|(?:confusion|ability: Dancer|move: (?:Attract|Struggle))(?:\||$)|-prepare\|.*\|\[premajor\]$)/;
+function waited(lines) {
+  const waiting = WAITING.filter(({ since }) => playedBefore(lines, since));
+  if (!waiting.length) return lines;
+  const out = [], held = [];
+  let entered = false;
+  const used = () => {
+    if (entered) held.sort((a, b) => a.after - b.after);
+    return held.splice(0).flatMap(({ told }) => told);
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const [, holder, item] = /^\|-enditem\|([^|]*)\|([^|]*)$/.exec(lines[i]) || [], use = waiting.find(use => use.item === item);
+    if (use) {
+      const end = from(lines, i + 1, line => use.then(line, holder));
+      held.push({ after: waiting.indexOf(use), told: lines.slice(i, end) });
+      i = end - 1;
+      continue;
+    }
+    if (held.length && OVER.test(lines[i])) {
+      const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1];
+      out.splice(mover ? beforeMoving(out, out.length, mover) : out.length, 0, ...used());
+    }
+    if (/^\|(?:switch|drag|move)\|/.test(lines[i])) entered = !lines[i].startsWith('|move|');
+    out.push(lines[i]);
+  }
+  return [...out, ...used()];
+}
+
+// An Air Balloon shows itself before Quark Drive and Protosynthesis start, since 29
+// January 2025.
+const BALLOON_FIRST = Date.UTC(2025, 0, 30);
+function balloonFirst(lines) {
+  if (!playedBefore(lines, BALLOON_FIRST)) return lines;
+  const out = lines.slice();
+  for (let i = 2; i < out.length; i++) {
+    const holder = /^\|-item\|([^|]*)\|Air Balloon$/.exec(out[i])?.[1];
+    if (holder && out[i - 1].startsWith(`|-start|${holder}|`) && /\|ability: (?:Quark Drive|Protosynthesis)$/.test(out[i - 2]) &&
+      out[i - 2].startsWith(`|-activate|${holder}|`)) out.splice(i - 2, 0, ...out.splice(i, 1));
+  }
+  return out;
+}
+
+// Upstream wrote Gen 3 anew in October 2026. Whoever enters now meets the Spikes and
+// starts its weather before the next one enters, and at the start of a battle the
+// weather comes ahead of an Intimidate. A Destiny Bond is told before its user faints,
+// and what Pursuit does to a switch after. One asleep or frozen no longer catches a
+// Pokemon that leaves, so it is told that it cannot move once the switch is done.
+const WEATHER = /^\|-weather\|[^|]*\|\[from\] ability: [^|]*\|\[of\] (.*)$/;
+const LATE_SWITCH = '|-hint|Previously chosen switches continue in Gen 2-4 after a Pursuit target faints.';
+function gen3(lines) {
+  if (!lines.includes('|gen|3')) return lines;
+  const out = lines.slice();
+  let turn = 0;
+  for (let i = 0; i < out.length; i++) {
+    if (out[i].startsWith('|turn|')) turn++;
+    const leaving = /^\|-activate\|([^|]*)\|move: Pursuit$/.exec(out[i])?.[1];
+    if (leaving && /^\|cant\|[^|]*\|(?:slp|frz)$/.test(out[i + 1]) && out[i + 2]?.startsWith(`|switch|${leaving.slice(0, 3)}`)) {
+      const end = from(out, i + 3, line => !NEXT_ACTION.test(line));
+      out.splice(i, end - i, ...out.slice(i + 2, end), out[i + 1]);
+    }
+    const next = /^\|faint\|(.*)$/.exec(out[i + 1])?.[1];
+    if (next && (out[i] === LATE_SWITCH)) out.splice(i, 2, out[i + 1], out[i]);
+    const fell = /^\|faint\|(.*)$/.exec(out[i])?.[1];
+    if (fell && out[i + 1] === `|-activate|${fell}|move: Destiny Bond`) out.splice(i, 2, out[i + 1], out[i]);
+    if (!/^\|(?:switch|drag)\|/.test(out[i])) continue;
+    const last = from(out, i, line => /^\|(?:switch|drag)\|/.test(line)), end = from(out, last, line => !NEXT_ACTION.test(line));
+    const entered = [];
+    for (let k = i; k < last; k++) {
+      const pokemon = out[k].split('|')[2];
+      const own = out.slice(last, end).filter(line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes'));
+      entered.push([out[k], own.sort((a, b) => WEATHER.test(a) - WEATHER.test(b))]);
+    }
+    const moved = new Set(entered.flatMap(([, own]) => own)), rest = out.slice(last, end).filter(line => !moved.has(line));
+    const block = turn ? entered.flat(2) : [...entered.map(([line]) => line), ...entered.flatMap(([, own]) => own)];
+    out.splice(i, end - i, ...block, ...rest);
+    i = end - 1;
+  }
+  return out;
+}
+
+// The team preview of the Champions formats shows who is shiny, since 18 April 2026.
+const SHOWN_SHINY = Date.UTC(2026, 3, 19);
+function shone(lines) {
+  if (!lines.some(line => line.startsWith('|tier|[Gen 9 Champions]')) || !playedBefore(lines, SHOWN_SHINY)) return lines;
+  const shiny = new Set(lines.flatMap(line => /^\|(?:switch|drag)\|(p[1-4])[a-d]: [^|]*\|([^|]*), shiny\|/.exec(line)?.slice(1).join('|') || []));
+  return lines.map((line) => {
+    const [, kind, side, details, ...rest] = line.split('|');
+    return kind === 'poke' && shiny.has(`${side}|${details}`) ? ['', kind, side, `${details}, shiny`, ...rest].join('|') : line;
+  });
+}
+
+/** The log of a replay in the lines of today. */
+export function inTodaysLines(lines) {
+  return [ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, gen3, shone].reduce((log, rule) => rule(log), lines);
+}

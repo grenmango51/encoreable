@@ -1011,28 +1011,33 @@ function selfSwitchLast(dex) {
 }
 
 /**
- * The priority `battle` gives `pokemon` using `moveid` (`sim/battle.ts:2169`),
- * asked dry so no draw, item or log line moves.
+ * Ask a battle something dry, so no draw, item or log line moves. Even a Speed can
+ * draw: Showdown shuffles the handlers it asks when two of them tie.
  */
-function movePriority(battle, pokemon, moveid) {
-  const dex = battle.dex;
-  let priority = dex.moves.get(moveid).priority;
-  if (!pokemon) return priority;
+function askedDry(battle, ask) {
   const st = battle.__rng;
   const prevDry = st?.dry;
   if (st) st.dry = prevDry || { roll: 0, draws: null };
   const savedLog = saveLog(battle);
   const savedItems = snapItems(battle.getAllActive());
   try {
-    const move = dex.getActiveMove(moveid);
-    priority = battle.singleEvent('ModifyPriority', move, null, pokemon, null, null, priority);
-    priority = battle.runEvent('ModifyPriority', pokemon, null, move, priority);
-    return priority;
+    return ask();
   } finally {
     restoreItems(savedItems);
     savedLog();
     if (st) st.dry = prevDry;
   }
+}
+
+/** The priority `battle` gives `pokemon` using `moveid` (`sim/battle.ts:2169`). */
+function movePriority(battle, pokemon, moveid) {
+  const { priority } = battle.dex.moves.get(moveid);
+  if (!pokemon) return priority;
+  return askedDry(battle, () => {
+    const move = battle.dex.getActiveMove(moveid);
+    return battle.runEvent('ModifyPriority', pokemon, null, move,
+      battle.singleEvent('ModifyPriority', move, null, pokemon, null, null, priority));
+  });
 }
 
 /** Conservative `[lo, hi, now]` priority interval for a move on `plan`'s turn. */
@@ -1235,7 +1240,7 @@ function choiceFor(side, plan, state, notes) {
       let maxPrio = Infinity;
       // At one priority the faster acts first, so there only another fits
       // between two whose Speeds are the wrong way round.
-      const paceOf = e => battle.getSide(e.side).active[e.slot]?.getActionSpeed();
+      const paceOf = e => askedDry(battle, () => battle.getSide(e.side).active[e.slot]?.getActionSpeed());
       const pace = paceOf({ side: sideId, slot: i });
       const crossed = new Set();
       if (!reordered.has(ownKey)) {

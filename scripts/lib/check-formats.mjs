@@ -20,7 +20,7 @@ import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs'
 import { PLANT_DATE, plantOf, plantRecipe } from './replay-plants.mjs';
 import { playFuzz } from './fuzz.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
-import { heldSpread, itemWeights, orderedSpeeds, searchReplay, speedsOf, splitOff, typedSpread } from './inference/replay-search.mjs';
+import { heldSpread, itemWeights, learnShares, orderedSpeeds, searchReplay, speedsOf, splitOff, typedSpread, unshownBy } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
@@ -495,16 +495,125 @@ console.log('PASS: a public choice can establish a move ban independently of sta
   // and in some of their words.
   const back = ['|-start|p1a: K|fallen2|[silent]', '|-end|p1a: G|Protosynthesis|[silent]', '|switch|p1a: D|Dondozo, M|100/100'];
   assert.deepEqual(battleLines([back[0], '|-end|p1a: K|fallen2|[silent]', '|-end|p1a: K|fallenundefined|[silent]',
-    '|-end|p1a: A|ability: Flash Fire|[silent]', '|detailschange|p2: Gengar|Gengar, M|[silent]', ...back.slice(1)]), back);
+    '|-end|p1a: A|ability: Flash Fire|[silent]', '|-end|p1a: R|Slow Start|[silent]', '|-ability|p2a: Z|Pressure|[silent]', '|detailschange|p2: Gengar|Gengar, M|[silent]', ...back.slice(1)]), back);
   for (const [old, now] of [
     ['|-weather|Snow|[from] ability: Snow Warning|[of] p1a: N', '|-weather|Snowscape|[from] ability: Snow Warning|[of] p1a: N'],
     ['|-activate|p1b: M|move: Skill Swap|||[of] p1a: U', '|-activate|p1b: M|Skill Swap|||[of] p1a: U'],
     ['|-ability|p2a: G|Unaware|[from] ability: Trace|[of] p1a: S', '|-ability|p2a: G|Unaware|Trace|[from] ability: Trace|[of] p1a: S'],
+    ['|-ability|p1a: D|Supersweet Syrup|boost', '|-ability|p1a: D|Supersweet Syrup'],
+    ['|-item|p2a: B|Leftovers|[from] ability: Frisk|[of] p1a: D|[identify]', '|-item|p2a: B|Leftovers|[from] ability: Frisk|[of] p1a: D'],
+    ['|move|p1a: S|Surf|p2a: B|[from] Sleep Talk', '|move|p1a: S|Surf|p2a: B|[from] move: Sleep Talk'],
+    ['|move|p1a: S|Surf|p2a: B|[from]Assist', '|move|p1a: S|Surf|p2a: B|[from] move: Assist'],
+    ["|-hint|Sleep Clause Mod prevents players from putting more than one of their opponent's Pokémon to sleep at a time",
+      "|-hint|Sleep Clause Mod prevents players from putting more than one of their opponent's Pokemon to sleep at a time"],
+    ['|-damage|p1a: D|75/100|[from] Recoil|[of] p2a: B', '|-damage|p1a: D|75/100|[from] Recoil'],
     ['|-curestatus|p2a: B|tox|[from] ability: Natural Cure', '|-curestatus|p2a: B|tox|[from] ability: Natural Cure|[silent]'],
     ['|move|p1a: E|Thunder Wave|p2a: B|[from]ability: Magic Bounce', '|move|p1a: E|Thunder Wave|p2a: B|[from] ability: Magic Bounce'],
   ]) assert.deepEqual([battleLines([old]), battleLines([now])], [[now], [now]]);
 }
 console.log('PASS: an older log is read as Showdown prints it today.');
+
+// What older logs print otherwise around other lines: each part of a battle played by
+// the pinned Showdown is written as it was then, and read as it is now.
+{
+  const team = (...mons) => Teams.pack(mons.map(([species, ability, moves, item = '', level = 100]) => ({ species, ability, moves, level, item, gender: 'M', nature: 'Hardy', evs: { hp: 1 } })));
+  const dated = (lines, day) => lines.map(line => line.startsWith('|t:|') ? `|t:|${Date.parse(day) / 1000}` : line);
+  const play = (formatid, teams, ...choices) => {
+    const battle = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    for (const both of choices) assert(battle.makeChoices(...both) !== false && battle.sides.every(side => !side.choice.error));
+    const lines = extractChannelMessages(battle.log.join('\n'), [0])[0];
+    battle.destroy();
+    return dated(lines, '2025-01-01');
+  };
+  const read = lines => battleLines(replaySource({ log: lines.join('\n') }).lines);
+  const check = (today, changes) => {
+    const then = changes.reduce((log, [old, now]) => {
+      const parts = `\n${log}\n`.split(`\n${now.join('\n')}\n`);
+      assert.equal(parts.length, 2, now.join('\n'));
+      return parts.join(`\n${old.join('\n')}\n`).slice(1, -1);
+    }, today.join('\n'));
+    assert.deepEqual(read(today), battleLines(today));
+    assert.deepEqual(read(then.split('\n')), battleLines(today));
+  };
+  const scares = (user, foes) => [`|-ability|${user}|Intimidate|boost`, ...foes.map(foe => `|-unboost|${foe}|atk|1`)];
+
+  const abilities = play('gen9doublescustomgame', [
+    team(['Gallade', 'Trace', ['Skill Swap', 'Steel Beam']], ['Grafaiai', 'Prankster', ['Doodle', 'Splash', 'Night Slash']], ['Slowking', 'Oblivious', ['Chilly Reception']]),
+    team(['Salamence', 'Intimidate', ['Entrainment', 'Splash'], '', 2], ['Falinks', 'Defiant', ['No Retreat', 'Splash'], '', 2],
+      ['Passimian', 'Receiver', ['Splash'], '', 2], ['Cofagrigus', 'Mummy', ['Swagger'], 'Mirror Herb']),
+  ], ['team 123', 'team 1234'], ['move 1 -2, move 1 2', 'move 1 1, move 1'], ['move 2 2, move 2', 'move 2, move 2'], ['', 'switch 3'],
+  ['move 2 2, move 3 1', 'move 2, move 1'], ['switch 3', 'switch 4, pass'], ['move 1, move 3 1', 'move 1 2, pass']);
+  const [gallade, grafaiai, slowking, salamence, falinks, passimian, cofagrigus] =
+    ['p1a: Gallade', 'p1b: Grafaiai', 'p1a: Slowking', 'p2a: Salamence', 'p2b: Falinks', 'p2b: Passimian', 'p2a: Cofagrigus'];
+  const doodled = (holder, old) => [
+    [`|-endability|${holder}|${old}|[from] move: Doodle`, `|-ability|${holder}|Defiant|[from] move: Doodle`],
+    [`|-ability|${holder}|Defiant|${old}|[from] move: Doodle`]];
+  const defiant = [...scares(gallade, [salamence, falinks]), `|-ability|${falinks}|Defiant|boost`, `|-boost|${falinks}|atk|2`];
+  const received = [...scares(passimian, [gallade, grafaiai]), `|-ability|${grafaiai}|Defiant|boost`, `|-boost|${grafaiai}|atk|2`];
+  const cost = hp => `|-damage|${gallade}|${hp}|[from] steelbeam`;
+  const herb = [`|-enditem|${cofagrigus}|Mirror Herb`, `|-boost|${cofagrigus}|atk|2|[from] item: Mirror Herb`];
+  check(abilities, [
+    [[...defiant, `|-ability|${gallade}|Intimidate|[from] ability: Trace|[of] ${salamence}`],
+      [`|-ability|${gallade}|Intimidate|Trace|[from] ability: Trace|[of] ${salamence}`, ...defiant]],
+    doodled(gallade, 'Intimidate'), doodled(grafaiai, 'Prankster'),
+    [[`|-endability|${gallade}|Defiant|[from] move: Entrainment`, ...defiant, `|-ability|${gallade}|Intimidate|[from] move: Entrainment`],
+      [`|-ability|${gallade}|Intimidate|Defiant|[from] move: Entrainment|[of] ${salamence}`, ...defiant]],
+    [[`|-activate|${gallade}|move: Skill Swap|||[of] ${grafaiai}`],
+      [`|-activate|${gallade}|Skill Swap|||[of] ${grafaiai}`, '|-hint|Skill Swap does not announce the abilities of the Pokémon when used between allies.']],
+    [[`|-start|${falinks}|move: No Retreat`], [`|-activate|${falinks}|trapped`, `|-start|${falinks}|move: No Retreat`]],
+    [[cost('138/277'), `|faint|${falinks}`], [`|faint|${falinks}`, cost('138/277')]],
+    [[...received, `|-ability|${passimian}|Intimidate|[from] ability: Receiver|[of] ${salamence}`],
+      [`|-ability|${passimian}|Intimidate|Receiver|[from] ability: Receiver|[of] ${salamence}`, ...received]],
+    [[cost('0 fnt'), `|faint|${gallade}`, `|faint|${passimian}`], [`|faint|${passimian}`, cost('0 fnt'), `|faint|${gallade}`]],
+    [[`|-activate|${cofagrigus}|ability: Mummy|Defiant|[of] ${grafaiai}`], [`|-activate|${cofagrigus}|ability: Mummy|${grafaiai}|[ability] Defiant`]],
+    [[...herb, `|-start|${grafaiai}|confusion`], [`|-start|${grafaiai}|confusion`, ...herb]],
+    [[`|move|${slowking}|Chilly Reception|${slowking}`, '|-weather|Snow'],
+      [`|-prepare|${slowking}|Chilly Reception|[premajor]`, `|move|${slowking}|Chilly Reception|${slowking}`, '|-weather|Snowscape']],
+  ]);
+  // some of it goes by the day the battle was played
+  const unannounced = abilities.filter(line => !line.startsWith('|-prepare|')), later = dated(unannounced, '2025-06-01');
+  assert.deepEqual([read(unannounced), read(later)], [battleLines(abilities), battleLines(unannounced)]);
+
+  const items = play('gen9doublescustomgame', [
+    team(['Salamence', 'Intimidate', ['Splash']], ['Hitmonlee', 'Limber', ['Fake Out', 'Axe Kick'], 'Normal Gem']),
+    team(['Blissey', 'Natural Cure', ['Splash'], 'Eject Pack'], ['Pincurchin', 'Electric Surge', ['Splash'], 'White Herb'], ['Iron Treads', 'Quark Drive', ['Protect'], 'Air Balloon']),
+  ], ['team 12', 'team 123'], ['', 'switch 3'], ['move 1, move 1 2', 'move 1, move 1'], ['move 1, move 2 1', 'move 1, move 1']);
+  const [blissey, pincurchin, treads, hitmonlee] = ['p2a: Blissey', 'p2b: Pincurchin', 'p2a: Iron Treads', 'p1b: Hitmonlee'];
+  const [scare, first, second] = scares('p1a: Salamence', [blissey, pincurchin]), terrain = `|-fieldstart|move: Electric Terrain|[from] ability: Electric Surge|[of] ${pincurchin}`;
+  const pack = `|-enditem|${blissey}|Eject Pack`, white = [`|-enditem|${pincurchin}|White Herb`, `|-clearnegativeboost|${pincurchin}|[silent]`];
+  const drive = [`|-activate|${treads}|ability: Quark Drive`, `|-start|${treads}|quarkdrivedef`], balloon = `|-item|${treads}|Air Balloon`;
+  check(items, [
+    [[scare, first, pack, second, ...white, terrain], [scare, first, second, terrain, ...white, pack]],
+    [[...drive, balloon], [balloon, ...drive]],
+    [[`|-enditem|${hitmonlee}|Normal Gem|[from] gem`], [`|-enditem|${hitmonlee}|Normal Gem|[from] gem|[move] Fake Out`]],
+    [[`|-damage|${hitmonlee}|121/241|[from] highjumpkick`], [`|-damage|${hitmonlee}|121/241|[from] axekick`]],
+  ]);
+
+  const [arcanine, tyranitar, gengar] = ['p1a: Arcanine', 'p2a: Tyranitar', 'p1a: Gengar'];
+  const sand = `|-weather|Sandstorm|[from] ability: Sand Stream|[of] ${tyranitar}`, wary = scares(arcanine, [tyranitar]);
+  const gen3 = play('gen3customgame', [
+    team(['Forretress', 'Sturdy', ['Spikes', 'Explosion']], ['Arcanine', 'Intimidate', ['Knock Off'], '', 5], ['Gengar', 'Levitate', ['Destiny Bond'], '', 70]),
+    team(['Skarmory', 'Keen Eye', ['Spikes'], '', 5], ['Tyranitar', 'Sand Stream', ['Light Screen', 'Pursuit', 'Crunch'], 'Leftovers'], ['Celebi', 'Natural Cure', ['Splash']]),
+  ], ['move 1', 'move 1'], ['move 2', 'move 1'], ['switch 2', 'switch 2'], ['move 1', 'move 1'], ['switch 3', 'move 2'], ['move 1', 'move 3']);
+  const [dog, rock] = [[`|switch|${arcanine}|Arcanine, L5, M|25/25`, `|-damage|${arcanine}|22/25|[from] Spikes`],
+    [`|switch|${tyranitar}|Tyranitar, M|341/341`, `|-damage|${tyranitar}|299/341|[from] Spikes`]];
+  const knocked = `|-enditem|${tyranitar}|Leftovers|[from] move: Knock Off`, late = '|-hint|Previously chosen switches continue in Gen 2-4 after a Pursuit target faints.';
+  check(gen3, [
+    [[dog[0], rock[0], rock[1], sand, dog[1], ...wary], [...dog, ...rock, sand, ...wary]],
+    [['|-sidestart|p2: B|Light Screen'], ['|-sidestart|p2: B|move: Light Screen']],
+    [[knocked, "|-hint|In Gens 3-4, Knock Off only makes the target's item unusable; it cannot obtain a new item."], [`${knocked}|[of] ${arcanine}`]],
+    [[late, `|faint|${arcanine}`], [`|faint|${arcanine}`, late]],
+    [[`|faint|${gengar}`, `|-activate|${gengar}|move: Destiny Bond`, `|faint|${tyranitar}`],
+      [`|-activate|${gengar}|move: Destiny Bond`, `|faint|${gengar}`, `|faint|${tyranitar}`]],
+  ]);
+  const [gone, slept] = [[`|switch|${gengar}|Gengar, L70, M|185/185`], [`|cant|${tyranitar}|slp`]];
+  check(play('gen3customgame', [team(['Vileplume', 'Chlorophyll', ['Spore']], ['Gengar', 'Levitate', ['Splash'], '', 70]), team(['Tyranitar', 'Sand Stream', ['Pursuit']])],
+    ['move 1', 'move 1'], ['switch 2', 'move 1']), [[['|-activate|p1a: Vileplume|move: Pursuit', ...slept, ...gone], [...gone, ...slept]]]);
+  const shiny = ['|tier|[Gen 9 Champions] OU', '|poke|p1|Gyarados, L50, M, shiny|', '|poke|p2|Gyarados, L50, M|', '|start', '|switch|p1a: J|Gyarados, L50, M, shiny|100/100', '|switch|p2a: K|Gyarados, L50, M|100/100'];
+  check(dated(['|t:|1', ...shiny], '2026-04-13'), [[[shiny[1].replace(', shiny', '')], [shiny[1]]]]);
+  check(play('gen3customgame', [team(['Arcanine', 'Intimidate', ['Splash']]), team(['Tyranitar', 'Sand Stream', ['Splash']])]), [[[...wary, sand], [sand, ...wary]]]);
+}
+console.log('PASS: abilities, items, costs and announcements of older logs are read in the order Showdown prints today.');
 
 // A replay is read under today's rules, with only the bans lifted that a
 // public line shows were made after it. The battle rebuilt from it is played
@@ -534,6 +643,22 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   assert.equal(formatWhenPlayed(doubles, rules), doubles);
   assert.equal(formatWhenPlayed(doubles, [...rules.filter(line => !line.includes('Evasion Abilities')), '|rule|Sleep Clause Mod: Limit one foe put to sleep']),
     doubles + '@@@!evasionabilitiesclause,sleepclausemod');
+  // One clause can stand for three, of which the log lists two.
+  const early = ['Species Clause', 'Item Clause', 'Sleep Moves Clause', 'OHKO Clause', 'Endless Battle Clause', 'Evasion Items Clause', 'Evasion Moves Clause'];
+  const lifted = formatWhenPlayed(ou, early.map(rule => `|rule|${rule}: `));
+  assert.equal(lifted, ou + '@@@!evasionclause,evasionitemsclause,evasionmovesclause');
+  assert.deepEqual(['evasionclause', 'evasionabilitiesclause', 'evasionmovesclause'].map(id =>
+    Dex.formats.getRuleTable(Dex.formats.get(lifted)).has(id)), [false, false, true]);
+  assert.deepEqual(replaySource({ log: '|tier|[Gen 9] OU\n|turn|1\n|faint|p1a: J\n|win|B\n|upkeep' }).lines.slice(1), ['|turn|1', '|faint|p1a: J', '|win|B']);
+  // a banned ability or item it shows, a species with no other ability, and a clause that prints no line
+  const shows = (id, mon, ...lines) => formatWhenPlayed(id, ['|poke|p1|' + mon + '|', '|poke|p2|Blissey, F|', '|switch|p1a: J|' + mon + '|100/100', ...lines]);
+  assert.equal(shows('gen9ou', 'Glaceon, M', '|-ability|p1a: J|Snow Cloak'), 'gen9ou@@@+ability:snowcloak');
+  assert.equal(shows('gen9ou', 'Glaceon, M', '|-enditem|p1a: J|Razor Fang|[from] move: Knock Off|[of] p2a: K'), 'gen9ou@@@+item:razorfang');
+  assert.equal(shows('gen9ou', 'Glaceon, M', '|-ability|p1a: J|Levitate'), 'gen9ou');
+  assert.equal(shows('gen3ou', 'Exploud, M', '|move|p1a: J|Earthquake|p2a: K'), 'gen3ou@@@+ability:soundproof');
+  assert.equal(shows('gen3ou', 'Electrode', '|move|p1a: J|Thunderbolt|p2a: K'), 'gen3ou');
+  assert.equal(shows('gen3ou', 'Dugtrio, M', '|move|p1a: J|Sand Attack|p2a: K'), 'gen3ou@@@!accuracytrapclause');
+  assert.equal(shows('gen3ou', 'Dugtrio, M', '|move|p1a: J|Earthquake|p2a: K'), 'gen3ou');
   // no legal set at all is no ban, and VGC keeps its own regulations
   assert.equal(formatWhenPlayed(cnd, [...starmie, '|move|p1a: J|Behemoth Bash|p2a: T']), cnd);
   assert.equal(formatWhenPlayed('gen9championsvgc2026regmd', ['|poke|p1|Pheromosa|']), 'gen9championsvgc2026regmd');
@@ -572,6 +697,29 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   }
 }
 console.log('PASS: a replay older than a ban is read and rebuilt with only that ban lifted.');
+
+// Half of an odd maximum is cut down, so 25% healed to 74% says that it is odd. One
+// small maximum cannot tell a sixteenth from a fifteenth: 50% healed to 55% has to stay
+// possible at 140 HP, where only a sixteenth prints it. The shares come from battles of
+// the pinned Showdown at one other maximum each.
+{
+  const team = (species, moves, more) => Teams.pack([{ species, ability: 'No Ability', moves, nature: 'Hardy', evs: {}, ...more }]);
+  const learnt = (attacker, holder) => {
+    const battle = new Battle({ formatid: 'gen3customgame', seed: '1,2,3,4', p1: { name: 'A', team: attacker }, p2: { name: 'B', team: holder } }), shares = new Map();
+    battle.makeChoices('move 1', 'move 1');
+    battle.makeChoices('move 1', 'move 1');
+    learnShares(shares, extractChannelMessages(battle.log.join('\n'), [-1])[-1]);
+    battle.destroy();
+    return shares;
+  };
+  const wrong = (species, shares, lines) => unshownBy('gen3ou', { species, ability: 'No Ability', moves: ['Soft-Boiled'], evs: {} }, shares, { side: 'p2', name: species }, [[`|switch|p2a: ${species}|${species}, F|100/100`, ...lines]]);
+  const halved = learnt(team('Salamence', ['Brick Break']), team('Blissey', ['Soft-Boiled'], { evs: { hp: 248 } }));
+  assert.deepEqual([702, 703, 704, 707, 714].map(wrong('Blissey', halved, ['|-damage|p2a: Blissey|25/100', '|move|p2a: Blissey|Soft-Boiled|p2a: Blissey', '|-heal|p2a: Blissey|74/100'])), [1, 0, 1, 0, 1]);
+  const eaten = learnt(team('Chansey', ['Pound'], { level: 60 }), team('Eevee', ['Tail Whip'], { level: 50, item: 'Leftovers' }));
+  assert.deepEqual(eaten.get('-heal item: Leftovers'), [8 / 130, 9 / 130]);
+  assert.deepEqual([140, 143, 160, 175].map(wrong('Eevee', eaten, ['|-damage|p2a: Eevee|50/100', '|-heal|p2a: Eevee|55/100|[from] item: Leftovers'])), [0, 1, 1, 0]);
+}
+console.log('PASS: a heal by a share of the maximum tells an odd one from an even one.');
 
 // A called move can finish on the next turn. Its forced release
 // belongs in the action sequence without taking up a starting slot.
@@ -2378,6 +2526,26 @@ for (const [formatid, leaving, move] of [['gen9nationaldex', 'Gengar', 'Nasty Pl
 }
 console.log('PASS: a switch that Pursuit cut short is chosen again.');
 
+// Asking for a Speed can draw dice where two abilities tie, and the battle played
+// from the input log never asks: what a rebuild ends with has to replay as it was.
+{
+  const teams = sides.map(side => checkedTeam('gen9ou', [{ species: 'Dondozo', ability: 'Unaware', item: 'Leftovers', nature: 'Impish', gender: 'M',
+    evs: { hp: 252, def: 252 }, moves: ['Crunch', 'Waterfall', 'Rest', 'Sleep Talk'] }], side));
+  const packedTeams = teams.map(team => Teams.pack(team));
+  for (const n of [1, 2, 3, 5]) {
+    const battle = new Battle({ formatid: 'gen9ou', seed: `${n},2,3,7`, p1: { name: 'A', team: packedTeams[0] }, p2: { name: 'B', team: packedTeams[1] } });
+    battle.makeChoices('team 1', 'team 1');
+    for (let t = 0; t < 14; t++) battle.makeChoices(...[0, 1].map(s => `move ${[1, 2, 1, t % 4 === s ? 3 : 4][(t * 7 + s * 3 + n) % 4]}`));
+    const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+    battle.destroy();
+    const built = await reconstruct({ formatid: 'gen9ou', observed, channel: 0, packedTeams, playerNames: ['A', 'B'] });
+    assert(built.report.complete, JSON.stringify(built.report.diffs));
+    const fresh = await playInput(built.inputLog);
+    assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match, `seed ${n}`);
+  }
+}
+console.log('PASS: a rebuild asks for a Speed without touching the dice.');
+
 // Speeds are given out together: every pair in the order shown, and two that
 // were shown in both orders equally fast.
 {
@@ -3184,6 +3352,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Excadrill', ability: 'Mold Breaker', item: 'Focus Sash', moves: ['Swords Dance'] }],
       [{ species: 'Ninetales', ability: 'Flash Fire', item: 'Choice Specs', nature: 'Modest', evs: { spa: 252 }, moves: ['Flamethrower'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, 0, { nature: 'Timid', evs: { hp: 252, spe: 252 } }, '|-enditem|p1a: Excadrill|Focus Sash', 60],
+    // A Gyro Ball is strong because its user is slow: the Iron Head before it tells the Attack.
+    [played('gen9nationaldex', [
+      [{ species: 'Alomomola', ability: 'Regenerator', moves: ['Calm Mind', 'Wish'] }],
+      [{ species: 'Stakataka', ability: 'Beast Boost', nature: 'Brave', evs: { hp: 252, atk: 252 }, ivs: { spe: 0 }, moves: ['Iron Head', 'Gyro Ball', 'Rest'] }],
+    ], ['team 1', 'team 1'], [['move 2', 'move 1'], ['move 2', 'move 2']], 0), 1, 0, { nature: 'Adamant', evs: { hp: 4, atk: 252, spe: 252 } }, '|move|p2a: Stakataka|Gyro Ball', 250],
+    // A super effective Hidden Power was not the Grass its set was validated with.
+    [played('gen3ou', [
+      [{ species: 'Flygon', ability: 'Levitate', moves: ['Protect', 'Earthquake'] }],
+      [{ species: 'Blaziken', ability: 'Blaze', moves: ['Hidden Power Ice', 'Fire Blast'] }],
+    ], ['move 2', 'move 1'], [], 0), 1, 0, { moves: ['Hidden Power Grass', 'Fire Blast'], hpType: 'Grass', ivs: undefined }, '|-supereffective|p1a: Flygon', 20],
     // Last Resort works for one that knows nothing else unused.
     [played('gen9nationaldex', [
       [{ species: 'Slowbro', ability: 'Oblivious', moves: ['Calm Mind'] }],
@@ -3219,6 +3397,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Zapdos', ability: 'Pressure', evs: { spe: 252 }, moves: ['Thunder Wave'] }],
     ], ['move 1', 'move 1'], ['switch 4', 'switch 5', 'switch 2', 'switch 3', 'move 1', 'move 1'].map(first => [first, 'move 1']), 0),
     0, 0, {}, '|-curestatus|p1: Tyranitar', 6],
+    // Each hit of a Beat Up is as strong as the party member it goes by, one of them never seen.
+    [played('gen3ou', [
+      [{ species: 'Dugtrio', ability: 'Arena Trap', nature: 'Jolly', evs: { spe: 252 }, moves: ['Beat Up'] }, ...['Metagross', 'Porygon2', 'Swampert', 'Skarmory'].map((species, i) => (
+        { species, ability: ['Clear Body', 'Trace', 'Torrent', 'Keen Eye'][i], moves: ['Protect'] }))],
+      [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+    ], ['move 1', 'move 1'], ['switch 5', 'switch 4', 'switch 2', 'switch 4', 'move 1', 'move 1'].map(first => [first, 'move 1']), 0),
+    0, 0, {}, '|-hitcount|p2a: Blissey|5', 60],
   ];
   for (const [game, s, i, wrong, shown, most] of cases) {
     assert(game.observed.some(line => line.startsWith(shown)), shown);

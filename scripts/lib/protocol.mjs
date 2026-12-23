@@ -61,21 +61,29 @@ const FORFEIT_MESSAGE = /^\|-message\|.+ (forfeited|forfeited the series|was mad
 const UNBOOST_BY_NAME = /^(\|-fail\|[^|]*\|unboost\|)(Attack|Defense)(\||$)/;
 const STAT_ID = { Attack: 'atk', Defense: 'def' };
 // Silent lines that tell nothing the log had not shown, and that only some versions
-// print: the end of an ability's effect for a Pokemon called back (Supreme Overlord's
-// until the autumn of 2026, Flash Fire's in the Champions formats until the winter),
-// and the forme a Pokemon that fainted goes back to (since the summer of 2025).
-const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire)|detailschange\|p[1-4]: [^|]*\|[^|]*)\|\[silent\]$/;
+// print: the end of an ability's effect for a Pokemon called back (Slow Start's and
+// Supreme Overlord's until 2026, Flash Fire's in the Champions formats until that
+// winter), and the forme a Pokemon that fainted goes back to (since the summer of 2025).
+// Some versions of Gen 3 also printed Pressure to everyone, and a hint with each Knock Off.
+const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|detailschange\|p[1-4]: [^|]*\|[^|]*|-ability\|[^|]*\|Pressure)\|\[silent\]$|^\|-hint\|In Gens 3-4, Knock Off only makes /;
 // The same event in the words of 2023 to early 2026, and in today's.
 const OLD_WORDING = [
+  [/\|\[from\](?=\w)/, '|[from] '],
   [/^(\|-weather\|)Snow(?=\||$)/, '$1Snowscape'],
   [/^(\|-activate\|[^|]*\|)move: (?=Skill Swap\|)/, '$1'],
-  [/^(\|-ability\|[^|]*\|[^|]*\|)(?=\[from\] ability: Trace\|)/, '$1Trace|'],
+  [/^(\|-ability\|[^|]*\|[^|]*\|)(?=\[from\] ability: (Trace|Receiver|Power of Alchemy)\|)/, '$1$2|'],
+  [/^(\|-activate\|[^|]*\|ability: (?:Mummy|Lingering Aroma)\|)([^|]*)\|\[of\] ([^|]*)$/, '$1$3|[ability] $2'],
+  [/^(\|-hint\|Psychic Terrain doesn't affect )Pokémon immune to Ground\.$/, '$1airborne Pokémon.'],
+  [/^(\|-ability\|[^|]*\|Supersweet Syrup)\|boost$/, '$1'],
+  [/^(\|-item\|.*\|\[from\] ability: Frisk\|.*)\|\[identify\]$/, '$1'],
+  [/^(\|-damage\|.*\|\[from\] Recoil)\|\[of\] [^|]*$/, '$1'],
   [/^\|-curestatus\|[^|]*\|[^|]*\|\[from\] ability: Natural Cure$/, '$&|[silent]'],
-  [/\|\[from\](?=\w)/, '|[from] '],
   [/\|\[from\] move: (?=Pursuit$)/, '|[from] '],
+  [/^(\|move\|.*\|\[from\] )(?=(?:Assist|Copycat|Instruct|Metronome|Mirror Move|Nature Power|Sleep Talk)(?:\||$))/, '$1move: '],
+  [/^(\|-side(?:start|end)\|[^|]*\|)(?=Light Screen$)/, '$1move: '],
 ];
-// A format's rules, which upstream spelled "Pokémon" until October 2026 and
-// "Pokemon" since: both sides are brought to the plain spelling.
+// A format's rules and hints, which upstream spelled "Pokémon" until October 2026 and
+// mostly "Pokemon" since: both sides are brought to the plain spelling.
 const RULE_ACCENT = /^\|rule\|/;
 
 /** Mask the simulator's wall-clock ticks when a comparison needs raw log offsets. */
@@ -115,6 +123,7 @@ export function battleLines(log, { keepPlayerMetadata = false } = {}) {
     if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');
     if (RULE_ACCENT.test(line)) return line.replace(/é/g, 'e');
     for (const [old, today] of OLD_WORDING) line = line.replace(old, today);
+    if (!keepPlayerMetadata && line.startsWith('|-hint|')) line = line.replace(/é/g, 'e');
     return line.replace(UNBOOST_BY_NAME, (all, head, name, tail) => `${head}${STAT_ID[name]}${tail}`);
   });
 }

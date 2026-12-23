@@ -23,12 +23,15 @@ Gen 9 Doubles OU (`gen9doublesou`) and Gen 3 OU (`gen3ou`).
 The additional formats use their standard ladders. A custom rules announcement
 stops the reader before it applies the standard validator. Their bans change, so a
 replay can be older than one: `formatWhenPlayed` lifts the ban on a species of the
-preview, a Mega Evolution, a chosen move or an item that made a weather, terrain or screen last longer,
-and follows the clauses the log itself lists, in the format's own name
+preview, a Mega Evolution, a chosen move, an ability or item a line shows (or the only ability a species has) or an
+item that made a weather, terrain or screen last longer, and a clause that prints no line of its own where what a set
+shows breaks it. It follows the clauses the log itself lists, in the format's own name
 (`gen9ou@@@+pokemon:roaringmoon`), which Showdown's validator and battles read. Nothing else is lifted.
 `battleLines` brings an older log to today's header order and wording (`OLD_WORDING`), and leaves out
-the silent lines that only some versions print and that tell nothing new (`UNTOLD`); `replaySource` puts back the
-Pursuit announcement that one version left out. Compare such a name with `baseFormat`. The replay entry
+the silent lines that only some versions print and that tell nothing new (`UNTOLD`). `inTodaysLines` in
+`scripts/lib/older-logs.mjs` does what needs the lines around one: it puts back what an effect announces today, and
+brings what older versions printed at another time (an ability change, a stat item, the cost of Steel Beam, much of Gen 3)
+to the place it has today. A log of today passes through unchanged, and a rule needs a battle of the pinned Showdown as its test. Compare such a name with `baseFormat`. The replay entry
 points and the order of starting guesses are in `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
 Random battles and Gen 9 VGC are out of scope.
@@ -364,7 +367,8 @@ had chosen a move that comes later than those it is known by, by the priority it
 gives them (`tryLater`), or an attack where a Sucker Punch hit it (`tryAttacks`). A boost
 that goes to the best stat names it: the spread then has to make that one the best
 (`tryBest`). A cure of the whole team prints in the order of the party, which tells how the
-team stood when the battle began (`curedInOrder`). Where no Speeds give the order shown, either
+team stood when the battle began (`curedInOrder`). So do the hits of a Gen 3 Beat Up, which are as strong
+as each member's base Attack, one never sent out included (`beatUpOrder`, which only orders guesses). Where no Speeds give the order shown, either
 one tries an item Showdown lets change its Speed, with new Speeds for both (`tryPacers`).
 
 How far off an amount is counts only against a line with the same cause: what a Rocky
@@ -378,8 +382,8 @@ from the spreads the first hits suggested, and those hang on the dice they were 
 with.
 
 An amount that follows from the maximum HP alone first tries the maxima that can
-print the most of the percentages shown. What share of a maximum an effect moves
-is read off the trials' own logs. HP that one Pokémon gave another, or that two
+print the most of the percentages shown. What share of a maximum an effect moves,
+or a heal by the Pokémon's own move, is read off the trials' own logs. HP that one Pokémon gave another, or that two
 shared out, follows from either maximum. So does a drain or a recoil once the hit
 itself is right: a few maxima for each side are tried, each with the defences its
 hits used moved the other way. A heal a point off in a percentage can
@@ -396,6 +400,8 @@ gets wrong bounds the hit behind it, and the next answer starts from this one, u
 one gets no further; the smallest changes are tried before spreads from anywhere,
 and a maximum that cannot print the HP shown counts against them. The rolls are chosen together too: the fewest changes
 that leave every Pokémon with a whole number of HP that prints all its lines.
+Once every order has run out, and an amount that no hit dealt is still off, the hits are solved again from each of
+the likeliest maxima: a heal cut to a whole number leaves only a few that print every line.
 
 A Speed that puts two actions in order can undo an amount before them: the same
 chain mends that amount and holds the Speed. Where one Speed acts too early and

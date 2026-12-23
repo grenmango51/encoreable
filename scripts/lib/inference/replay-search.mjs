@@ -150,6 +150,14 @@ function focus(diff, turns, slots, log = []) {
   return [...found];
 }
 
+// How well a move did tells the type of one whose name in the log leaves it open
+// (Hidden Power), and with that whom to change first: its user, not the one it hit.
+function mistypedBy(diff, turns, slots) {
+  if (diff.index < 0 || ![diff.expected, diff.actual].some(line => /^\|-(?:supereffective|resisted|immune)\|/.test(line))) return;
+  const [, , who = '', name] = (turns[diff.turn] || []).slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|') || [];
+  return slots.find(x => x.side === identSide(who) && x.name === identName(who) && x.variants.some(v => v.name.startsWith(`${name} `)));
+}
+
 function withBoxes(set, patch) {
   const next = { ...set, ...patch };
   if (set.boxes) {
@@ -907,6 +915,27 @@ export function orderedSpeeds(pairs, known, ties = false, held = null) {
 /** Ask the simulator which stats this trial used just before the difference.
  * These are search hints only. For example, an earlier change of item can
  * bring different stats into a hit. They never enter the evidence pass. */
+/**
+ * How the power of a hit follows the Speed of one of its two Pokemon (Gyro Ball), by
+ * the move's own formula: the times the Speed nearest to what it is that make it so
+ * many times as strong.
+ */
+function powerBySpeed(battle, [source, target, move], mon) {
+  if (!move?.basePowerCallback) return;
+  const { getStat } = mon, { prng } = battle;
+  const at = (times) => {
+    mon.getStat = function (stat, ...args) { return getStat.call(this, stat, ...args) * (stat === 'spe' ? times : 1); };
+    // Two effects on one Speed are asked in an order Showdown can draw.
+    battle.prng = prng.clone();
+    try { return move.basePowerCallback.call(battle, source, target, move); } finally { Object.assign(mon, { getStat }); battle.prng = prng; }
+  };
+  const now = at(1);
+  if (!(now > 0) || at(4) === at(1 / 4)) return;
+  const curve = Array.from({ length: 141 }, (_, i) => Math.abs(i - 70) / 50 * Math.sign(i - 70)).sort((a, b) => Math.abs(a) - Math.abs(b))
+    .map(log => [Math.exp(log), at(Math.exp(log)) / now]);
+  return wanted => curve.reduce((a, b) => Math.abs(b[1] - wanted) < Math.abs(a[1] - wanted) - 1e-9 ? b : a)[0];
+}
+
 async function statHints(trial, slots, channel, d, earlierHits) {
   const want = String(d.expected || '').split('|');
   // Two switch or residual-effect lines can show different actors. In
@@ -972,7 +1001,14 @@ async function statHints(trial, slots, channel, d, earlierHits) {
         const previous = [readingHit, striking];
         striking = { struck: owners.get(args[1]), reads: 0 };
         readingHit = earlierHits && b.turn < d.turn && { source: args[0], target: striking.struck };
-        try { return damage.apply(this, args); } finally { [readingHit, striking] = previous; }
+        try {
+          const dealt = damage.apply(this, args);
+          if (b.turn === d.turn) for (const mon of striking.paced || []) {
+            const power = powerBySpeed(b, args, mon);
+            if (power) hits.push({ slot: owners.get(mon), by: owners.get(mon), stat: 'spe', at: b.log.length, struck: striking.struck, power });
+          }
+          return dealt;
+        } finally { [readingHit, striking] = previous; }
       };
       const confused = b.actions.getConfusionDamage;
       b.actions.getConfusionDamage = function (mon, ...args) {
@@ -995,6 +1031,7 @@ async function statHints(trial, slots, channel, d, earlierHits) {
         for (const method of ['calculateStat', 'getStat']) {
           const base = mon[method];
           mon[method] = function (stat, ...args) {
+            if (stat === 'spe' && striking && !mon.transformed && !slot.pinned) (striking.paced ??= new Set()).add(mon);
             const owner = mon.transformed && stat !== 'hp' && copied.has(mon) ? copied.get(mon) : slot;
             const calculation = method === 'calculateStat';
             const role = calculation && striking && { struck: striking.struck, raises: !striking.reads++ };
@@ -1056,10 +1093,10 @@ async function statHints(trial, slots, channel, d, earlierHits) {
     }
     // The latest reading of each side of a hit on this Pokemon, or without one
     // on the supplied team, whose hits still tell the attacker's stat.
-    const readings = struck => [false, true].map(raises => hits.find(h =>
-      h.struck === struck && h.raises === raises && h.at >= start && seenBefore(h.at) <= end)).filter(Boolean);
-    for (const { slot, stat, at, calculation } of hits.reverse()) {
-      if (at < start || (hp && !calculation)) continue;
+    const readings = struck => [...new Set([h => h.raises === false, h => h.raises, ...slots.map(slot => h => h.power && h.slot === slot)]
+      .map(wanted => hits.find(h => h.struck === struck && wanted(h) && h.at >= start && seenBefore(h.at) <= end)))].filter(Boolean);
+    for (const { slot, stat, at, calculation, power } of hits.reverse()) {
+      if (power || at < start || (hp && !calculation)) continue;
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
@@ -1373,57 +1410,83 @@ export function splitOff(trial, diff, turns, channel) {
   return { times: new Map(shares.map(({ name, by }, i) => [name, widened(by / shares[1 - i].by, 1, hidden)])), off };
 }
 
-// An amount that follows from the maximum, named by its cause.
-function shareName(line) {
-  const { from } = tagsOf(line);
-  return from && !/^(recoil|drain)$/i.test(from) && `${line.split('|')[1]} ${from}`;
+// An amount that follows from the maximum, named by its cause: a heal that names none
+// is that of its Pokemon's own move just before (Soft-Boiled).
+function shareName(line, acted = '') {
+  const { from } = tagsOf(line), [, kind, who] = line.split('|'), [, , mover, move] = acted.split('|');
+  if (!from && kind === '-heal' && who === mover && !/\|\[/.test(line)) return `${kind} ${move}`;
+  return from && !/^(recoil|drain)$/i.test(from) && `${kind} ${from}`;
 }
 
 // Such an amount is the same share of any maximum, cut to a whole number. Read
 // off a trial's log what each cause's share can be. Every other maximum a trial
 // plays narrows it; one that is no fixed share ends up with none left.
-function learnShares(shares, log) {
+export function learnShares(shares, log) {
   const before = new Map();
+  let acted;
   for (const line of log) {
     const p = line.split('|');
+    if (p[1] === 'move') acted = line;
     if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) continue;
     const who = `${identSide(p[2])} ${identName(p[2])}`, was = before.get(who);
     const [hp, max] = hpToken(p).split('/').map(Number);
     before.set(who, max ? hp : 0);
-    const name = max && was && hp !== max && shareName(line);
+    const name = max && was && hp !== max && shareName(line, acted);
     if (!name) continue;
     const lost = Math.abs(hp - was), share = shares.get(name) || [0, 1];
     shares.set(name, [Math.max(share[0], lost / max), Math.min(share[1], (lost + 1) / max)]);
   }
 }
 
+// The simple fractions a share can be: up to twice the smallest denominator, as one
+// small maximum cannot tell 1/16 from 1/15.
+function fractionsIn([from, to]) {
+  const found = new Set();
+  for (let q = 1, last = Infinity; q <= last; q++) {
+    for (let p = Math.ceil(from * q - 1e-9); p / q < to - 1e-12; p++) {
+      if (last === Infinity) last = 2 * q;
+      found.add(p / q);
+    }
+  }
+  return [...found];
+}
+
 // How many of the percentages shown for this Pokemon each maximum cannot print:
 // step every HP a display can hide from one line to the next by those shares. An
 // unlabelled hit can be of any size. This only says where to look first: a share
 // read wrong costs a few trials.
-function unshownBy(formatid, set, shares, slot, turns) {
+export function unshownBy(formatid, set, shares, slot, turns) {
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
-  const shown = turns.flat().filter(line => about(line.split('|')));
+  const shown = [], names = [];
+  let acted;
+  for (const line of turns.flat()) {
+    if (line.startsWith('|move|')) acted = line;
+    if (about(line.split('|'))) { shown.push(line); names.push(shareName(line, acted)); }
+  }
   const battle = new Battle({ formatid });
   battle.reportPercentages = shown.some(line => /\/100/.test(line));
   battle.setPlayer('p1', { name: '', team: [set] });
   const mon = battle.sides[0].pokemon[0];
+  const fractions = new Map([...new Set(names)].filter(name => shares.get(name)?.[0] < shares.get(name)?.[1])
+    .map(name => [name, fractionsIn(shares.get(name))]));
   return max => {
     const displays = healthDisplays(mon, false, max);
     let hidden, token, wrong = 0;
-    for (const line of shown) {
+    for (const [i, line] of shown.entries()) {
       const p = line.split('|'), last = token, held = hidden;
       token = hpToken(p);
       const all = displays.get(token) || [];
       if (/^(switch|drag|replace)$/.test(p[1]) && token === last) continue;
       hidden = all;
       if (!held?.length || !all.length) continue;
-      const share = shares.get(shareName(line)), sign = p[1] === '-heal' ? 1 : -1;
-      if (share && share[0] < share[1]) {
-        const least = Math.floor(max * share[0] + 1e-9), most = Math.ceil(max * share[1] - 1e-9) - 1;
+      const simple = fractions.get(names[i]), sign = p[1] === '-heal' ? 1 : -1;
+      if (simple) {
+        // Any less simple share would blur whether half of an odd maximum is cut
+        // down or up.
+        const amounts = simple.map(by => Math.max(1, Math.floor(max * by + 1e-9))), most = Math.max(...amounts);
         hidden = all.filter(hp => held.some(from => {
           const moved = (hp - from) * sign;
-          return moved >= least && moved <= most || hp === max && moved <= most;
+          return amounts.includes(moved) || hp === max && moved <= most;
         }));
       } else if (!/^\-(heal|damage)$/.test(p[1])) continue;
       else hidden = all.filter(hp => held.some(from => (hp - from) * sign > 0));
@@ -3086,28 +3149,36 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return trial;
     };
+    // The nearest maxima among those that print the most of what was shown.
+    const likelyHp = (model, trial, slot, times) => {
+      const set = trial.sets[slot.s][slot.i], species = model.dex.species.get(set.species);
+      const wrong = unshownBy(formatid, set, shares, slot, turns);
+      const all = nearbyHp(formatid, set, training, Infinity).map(patch => {
+        const next = { ...set, ...patch };
+        return { patch, wrong: wrong(hpAt(model, species, next, next.evs.hp)) };
+      });
+      const least = Math.min(...all.map(x => x.wrong));
+      const likely = all.filter(x => x.wrong === least);
+      if (!times || !likely.length) return likely.map(x => x.patch);
+      const now = hpAt(model, species, set, set.evs.hp);
+      return [...new Set(times.map(by => likely.reduce((a, b) => {
+        const off = ({ patch }) => Math.abs(hpAt(model, species, { ...set, ...patch }, (patch.evs || set.evs).hp) - now * by);
+        return off(b) < off(a) ? b : a;
+      }).patch))];
+    };
+    // That maximum with every other stat left as it is, where some spread has both.
+    const alone = (model, trial, slot, patch) => {
+      const set = trial.sets[slot.s][slot.i];
+      if (!patch.evs || STAT_IDS.every(s => s === 'hp' || patch.evs[s] === set.evs[s])) return patch;
+      const wanted = hpAt(model, model.dex.species.get(set.species), set, patch.evs.hp);
+      return heldSpread(model, set, 'hp', wanted, options.sets[slot.s][slot.i].nature ? [set.nature] :
+        model.dex.natures.all().map(n => n.name), training) || patch;
+    };
     const chase = async (from = [{ trial: best, moved: [] }]) => {
       if (!from.length) return false;
       const begun = trials(), limit = begun + (from[0].moved.length ? 160 : 320) * budgetScale;
       const model = new Battle({ formatid });
       let plans = 0;
-      // The nearest maxima among those that print the most of what was shown.
-      const likelyHp = (trial, slot, times) => {
-        const set = trial.sets[slot.s][slot.i], species = model.dex.species.get(set.species);
-        const wrong = unshownBy(formatid, set, shares, slot, turns);
-        const all = nearbyHp(formatid, set, training, Infinity).map(patch => {
-          const next = { ...set, ...patch };
-          return { patch, wrong: wrong(hpAt(model, species, next, next.evs.hp)) };
-        });
-        const least = Math.min(...all.map(x => x.wrong));
-        const likely = all.filter(x => x.wrong === least);
-        if (!times || !likely.length) return likely.map(x => x.patch);
-        const now = hpAt(model, species, set, set.evs.hp);
-        return [...new Set(times.map(by => likely.reduce((a, b) => {
-          const off = ({ patch }) => Math.abs(hpAt(model, species, { ...set, ...patch }, (patch.evs || set.evs).hp) - now * by);
-          return off(b) < off(a) ? b : a;
-        }).patch))];
-      };
       // Keep an edit that got further, or say that the search has what it needs.
       const keep = async (step, made) => {
         // The team can be right about an order that only a choice nothing showed
@@ -3159,7 +3230,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const hints = [...times ? amounts : [],
               ...holders.map(slot => ({ slot, by: slot, stat: 'hp', raises: Boolean(hit?.shares) && slot === hit.target })),
               ...hit ? readings(hit.target) : []];
-            for (const { slot, by, stat, at, raises: attack } of hints) {
+            for (const { slot, by, stat, at, raises: attack, power } of hints) {
               const set = trial.sets[slot.s][slot.i];
               if (slot.pinned || stat === 'hp' && slot.max) continue;
               const [step, opposite] = (hit && hit.more === attack ? '+-' : '-+').split('')
@@ -3174,16 +3245,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (spent && stat === 'hp' || !hit && (spent || moved.includes(step) || back)) continue;
               // An amount no hit dealt follows from the maximum alone. A heal can
               // need one far off: the nearest eight, then eight over the rest.
-              const wanted = stat === 'hp' || hit ? (stat === 'hp' && hit?.shares || hit?.steps)?.map(times => attack ? times : 1 / times) : times;
+              const wanted = power ? [...new Set(hit.steps.map(power))].filter(times => times !== 1) : stat === 'hp' || hit ? (stat === 'hp' && hit?.shares || hit?.steps)?.map(times => attack ? times : 1 / times) : times;
               const patches = spent ? [] : stat !== 'hp' || hit && !hit.diff ? wanted.map(times => scaledStat(model, set, stat, times,
                 options.sets[slot.s][slot.i].nature, training, moved.includes(`${slot.side}:${slot.i}:spe`), [Math.min(...wanted), Math.max(...wanted)]))
-                : likelyHp(trial, slot, larger).filter((_, i, all) => i < 8 ||
-                  (i - 7) % Math.max(1, Math.ceil((all.length - 8) / 8)) === 0).map(patch => {
-                  if (!patch.evs || STAT_IDS.every(s => s === 'hp' || patch.evs[s] === set.evs[s])) return patch;
-                  const wanted = hpAt(model, model.dex.species.get(set.species), set, patch.evs.hp);
-                  return heldSpread(model, set, 'hp', wanted, options.sets[slot.s][slot.i].nature ? [set.nature] :
-                    model.dex.natures.all().map(n => n.name), training) || patch;
-                });
+                : likelyHp(model, trial, slot, larger).filter((_, i, all) => i < 8 ||
+                  (i - 7) % Math.max(1, Math.ceil((all.length - 8) / 8)) === 0).map(patch => alone(model, trial, slot, patch));
               // Every percentage a hit left is shown out of this maximum too: the
               // defences those hits used go the other way by as much.
               const shared = stat === 'hp' && (hit?.shares || larger) ? ['def', 'spd'].filter(s => !unread(slot, missed).has(s)) : [];
@@ -3215,7 +3281,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const id = `${by.side}:${by.i}`;
               const atEnd = hit && stat !== 'hp' && patches.length > 0 && patches.every(({ nature, evs, ivs }) => nature === set.nature &&
                 STAT_IDS.every(s => evs[s] === set.evs[s] && (ivs?.[s] ?? set.ivs?.[s]) === set.ivs?.[s]));
-              if (!hit || !back && !spent && !atEnd || moved.includes(`${id}:item`) || !by.items.length) continue;
+              if (power || !hit || !back && !spent && !atEnd || moved.includes(`${id}:item`) || !by.items.length) continue;
               const offered = askedItems(by, equipment.get(id)?.get(at));
               for (const item of (await itemsFor(trial, by, hit, (hit.diff || missed).turn, at, offered)).slice(0, 10)) {
                 if (done() || trials() >= limit) return false;
@@ -3249,15 +3315,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return false;
       } finally { model.destroy(); }
     };
-    // Every other variant of a move this slot could have. The set's IVs belong to
-    // the one it has now.
+    // Every other variant of a move this slot could have. The set's IVs, and the type
+    // the validator noted in it, belong to the one it has now.
     const typed = slot => {
       const set = best.sets[slot.s][slot.i];
       const others = slot.variants.filter(({ j, name }) => name !== set.moves[j]);
       if (!others.length) return [];
       const model = new Battle({ formatid });
       try {
-        return others.map(({ j, name }) => ({ moves: set.moves.with(j, name), ivs: undefined,
+        return others.map(({ j, name }) => ({ moves: set.moves.with(j, name), ivs: undefined, hpType: undefined,
           ...typedSpread(model, set, name, training, unread(slot, diff)) }));
       } finally { model.destroy(); }
     };
@@ -3734,7 +3800,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
-    const solveHits = async () => {
+    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false]]) => {
       const model = new Battle({ formatid }), bounds = new Map(), missing = new Map();
       const unshown = slot => {
         if (!missing.has(slot)) {
@@ -3750,9 +3816,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       };
       try {
         // The least that mends it first, then spreads from anywhere.
-        for (const [health, near] of [[false, true], [true, true], [true, false]]) {
+        for (const [health, near] of passes) {
           const known = new Map();
-          let trial = best, furthest = null;
+          let trial = start, furthest = null;
           // Each answer starts from the last, as long as they get anywhere.
           for (let round = 0, idle = 0; idle < 1; round++) {
             let d = difference(trial), read = await readHits(trial, slots, turns, channel, d);
@@ -3804,6 +3870,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (solved.has(position)) return;
       solved.add(position);
       await solveHits();
+      // An amount that goes by the maximum alone can be off by a point because only a
+      // few maxima print every line. The hits then follow from each of those. That takes
+      // many trials, so every order goes first.
+      if (!options.solveFirst) return;
+      const [, kind, who] = diff.expected.split('|');
+      const holder = slots.find(x => x.side === identSide(who) && x.name === identName(who));
+      if (further() || !HP_FIELD[kind] || !holder || holder.pinned || holder.max || !Number.isFinite(best.score[2]) ||
+        missedHit(best, diff, turns, slots)) return;
+      const model = new Battle({ formatid });
+      let patches;
+      try { patches = likelyHp(model, best, holder).slice(0, 12).map(patch => alone(model, best, holder, patch)); } finally { model.destroy(); }
+      for (const patch of patches) {
+        const sets = !done() && replace(best.sets, holder, patch);
+        if (!sets || sets.some((team, s) => !pack(team, s))) continue;
+        // The hits before it usually need other rolls under another maximum.
+        const start = await test(sets, best, 'redraw');
+        if (better(start.score, next.score)) next = start;
+        if (!further() && readable(start)) await solveHits(start, [[false, true], [false, false]]);
+        if (further()) return;
+      }
     };
     let mended = false;
     // Two actions in the wrong order.
@@ -3816,6 +3902,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
       if (await tryFewer() || await tryAttacks()) break experiments;
+      const mistyped = mistypedBy(diff, turns, slots);
+      if (mistyped && !mistyped.pinned) {
+        const made = [], hit = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+        const { types } = validator.dex.species.get(hit && best.sets[hit.s][hit.i].species);
+        const shown = ({ moves }) => {
+          const { type } = validator.dex.moves.get(moves.find(move => !best.sets[mistyped.s][mistyped.i].moves.includes(move)));
+          const effect = Math.sign(validator.dex.getEffectiveness(type, types));
+          return hit && (want[1] === '-immune' ? !validator.dex.getImmunity(type, types) :
+            effect === ({ '-supereffective': 1, '-resisted': -1 }[want[1]] ?? 0));
+        };
+        for (const patch of typed(mistyped).filter(shown)) {
+          const trial = !done() && await test(replace(best.sets, mistyped, patch), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (further()) break experiments;
+          if (readable(trial)) made.push({ trial, moved: [`${mistyped.side}:${mistyped.i}:swap`] });
+        }
+        // Its IVs can undo an earlier hit, which the chain then mends.
+        if ((chaining || order === 'chain') && made.length &&
+          await chase(made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8))) break experiments;
+      }
       if (!Number.isFinite(best.score[2]) && String(diff.actual).startsWith('|-')) {
         const model = new Battle({ formatid });
         try {
@@ -3823,11 +3930,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further() || chaining && await chase(made)) break experiments;
         } finally { model.destroy(); }
       }
+      // HP shown as one comes back is what it left with and what its ability gave it
+      // on the way out (Regenerator).
+      const returned = [];
+      if (chaining && ['switch', 'drag'].includes(want[1]) && want[1] === got[1] && want[2] === got[2] && Number.isFinite(best.score[2])) {
+        const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2])), model = new Battle({ formatid });
+        try { if (slot && !slot.pinned) returned.push(...await swaps(model, [slot])); } finally { model.destroy(); }
+        if (further()) break experiments;
+      }
       if (order === 'chain') {
         if (options.solveFirst) await solve();
         if (further() || await chase()) break experiments;
         const model = new Battle({ formatid });
-        try { if (await chase(await swaps(model))) break experiments; } finally { model.destroy(); }
+        try { if (await chase([...returned, ...await swaps(model)])) break experiments; } finally { model.destroy(); }
         await solve();
         break experiments;
       }
@@ -3855,7 +3970,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         mended = true;
         if (await mendRefused()) break experiments;
       } else if (chaining) {
-        const model = new Battle({ formatid }), made = [];
+        const model = new Battle({ formatid }), made = returned;
         try {
           made.push(...await swaps(model));
           if (await together(model, true)) break experiments;
