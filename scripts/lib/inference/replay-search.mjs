@@ -212,7 +212,7 @@ function nearbyHp(formatid, set, training, most = 16) {
       add(hpAt(model, species, set, hp), { evs }, cost);
     }
     if (training.evs) {
-      for (let hp = 0; hp <= training.ivCap; hp++) {
+      for (const hp of training.ivsOf(set, 'hp')) {
         const ivs = { ...set.ivs, hp };
         add(hpAt(model, species, set, investment, hp), { ivs }, 1 + Math.abs(hp - (set.ivs?.hp ?? training.ivCap)));
       }
@@ -909,7 +909,9 @@ function* neighbours(set, stat, dex, fixedNature, training) {
     if (v !== evs[stat] && v >= 0 && v <= cap) yield { evs: invest(evs, stat, v, budget) };
   }
   if (training.evs) {
-    for (const iv of [0, training.ivCap, training.ivCap - 1, training.ivCap >> 1]) {
+    const allowed = training.ivsOf(set, stat);
+    for (const iv of [allowed[0], training.ivCap, training.ivCap - 1, training.ivCap >> 1]) {
+      if (!allowed.includes(iv)) continue;
       if (iv !== (set.ivs?.[stat] ?? training.ivCap)) yield { ivs: { ...set.ivs, [stat]: iv } };
     }
   }
@@ -933,7 +935,7 @@ function extremes(slot, set, stat, dex, fixedNature, training) {
     return {
       nature: fixedNature || match?.name || set.nature,
       evs: invest(set.evs, stat, high ? training.cap : 0, training.budget),
-      ...(training.evs && { ivs: { ...set.ivs, [stat]: high ? training.ivCap : 0 } }),
+      ...(training.evs && { ivs: { ...set.ivs, [stat]: high ? training.ivCap : training.ivsOf(set, stat)[0] } }),
     };
   });
 }
@@ -1111,7 +1113,7 @@ function heldSpread(battle, set, stat, wanted, natures, training) {
     for (const s of held) {
       if (nature === set.nature && s !== stat) continue;
       let found;
-      for (const iv of training.evs ? new Set([own(s), training.ivCap, ...(s === stat ? [0] : [])]) : [own(s)]) {
+      for (const iv of training.evs ? new Set([own(s), training.ivCap, ...(s === stat ? [training.ivsOf(set, s)[0]] : [])]) : [own(s)]) {
         for (let v = 0; v <= training.cap; v += step) {
           if (value(s, nature, v, iv) !== goals.get(s)) continue;
           if (!found || v < found.v) found = { v, iv };
@@ -1136,7 +1138,7 @@ function heldSpread(battle, set, stat, wanted, natures, training) {
 function heldSpeed(battle, set, fast, natures, training) {
   const { baseStats } = battle.dex.species.get(set.species);
   const speeds = new Set();
-  for (const nature of natures) for (const iv of training.evs ? [0, training.ivCap] : [undefined]) {
+  for (const nature of natures) for (const iv of training.evs ? [training.ivsOf(set, 'spe')[0], training.ivCap] : [undefined]) {
     for (let i = 0; i <= 8; i++) {
       const evs = { ...set.evs, spe: Math.round(training.cap * i / 8) };
       speeds.add(battle.statModify(baseStats, { ...set, nature, evs, ivs: { spe: iv } }, 'spe'));
@@ -1161,7 +1163,7 @@ function scaledStat(battle, set, stat, times, fixedNature, training, keepSpeed =
     [...new Set([set.nature, 'Serious', ...kinds])].filter(name => !keepSpeed || !paced(name));
   let best;
   for (const nature of natures) {
-    for (const iv of training.evs ? new Set([set.ivs?.[stat] ?? training.ivCap, training.ivCap, 0]) : [undefined]) {
+    for (const iv of training.evs ? new Set([set.ivs?.[stat] ?? training.ivCap, training.ivCap, training.ivsOf(set, stat)[0]]) : [undefined]) {
       for (let v = 0; v <= training.cap; v += training.evs ? 4 : 1) {
         const cost = Math.abs(value({ nature, evs: { ...set.evs, [stat]: v }, iv }) - goal) * 1000 +
           Math.abs(v - set.evs[stat]) + (nature === set.nature ? 0 : 128);
@@ -1264,11 +1266,24 @@ function* namedStatTrials(diff, slot, set, dex, fixedNature, training) {
 
 function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
   const dex = Dex.forFormat(formatid);
-  const training = trainingFor(formatid);
   const usage = formatGuesses(formatid, battleDate);
   const maxima = maxHpFromLog(observed);
   const model = new Battle({ formatid });
   const current = TeamValidator.get(formatid);
+  // The IVs a set may have in one stat. An event can fix them, and an edit that
+  // asks for another is no legal set: the lowest is then not zero.
+  const allowed = new Map();
+  const ivsOf = (set, stat) => {
+    const key = [set.species, ...set.moves, stat].join('|');
+    if (!allowed.has(key)) {
+      const every = Array.from({ length: training.ivCap + 1 }, (_, iv) => iv);
+      const legal = iv => legalSet(current, { ...set, ivs: { [stat]: iv } });
+      const some = legal(0) ? every : every.filter(legal);
+      allowed.set(key, some.length ? some : every);
+    }
+    return allowed.get(key);
+  };
+  const training = { ...trainingFor(formatid), ivsOf };
   const old = usage && usage.format !== formatid ? TeamValidator.get(usage.format) : null;
   const slots = [];
   const popular = new Map();
