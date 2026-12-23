@@ -2124,6 +2124,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           if (changed.score[0] < best.score[0] && await tryOrder(changed, false, actors)) return true;
         }
       }
+      // An ability can put an action first or last whatever the Speeds, and
+      // another one leaves the order wrong until a Speed changes too.
+      if (base === best && order === 'repair' && actions) {
+        for (const slot of actors) {
+          if (!slot || slot.pinned) continue;
+          for (const ability of slot.abilities) {
+            if (done()) return true;
+            if (toID(ability) === toID(base.sets[slot.s][slot.i].ability)) continue;
+            const changed = await test(replace(base.sets, slot, { ability }), base, 'order');
+            if (!changed) continue;
+            if (better(changed.score, next.score)) { next = changed; return true; }
+            const still = difference(changed);
+            if (still.turn !== d.turn || still.index !== d.index || still.actual !== d.actual) continue;
+            for (const [i, actor] of actors.entries()) {
+              if (!actor || actor.pinned) continue;
+              if (await tryChange(actor, { evs: edits[i][i].evs }, changed)) return true;
+            }
+          }
+        }
+      }
       // If changing an actor undoes an earlier order, try changing
       // that order's other actor too. Keep this to one earlier turn.
       if (base === best && order === 'repair' && !done()) {
