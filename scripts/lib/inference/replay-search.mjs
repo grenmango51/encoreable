@@ -3177,7 +3177,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const event of events) {
               if (!event.startsWith('#item:')) continue;
               const candidate = validator.dex.items.get(event.slice(6));
-              if (candidate.exists) choices.add(candidate.name);
+              if (candidate.exists && !choices.includes(candidate.name)) choices.push(candidate.name);
             }
           }
         }
