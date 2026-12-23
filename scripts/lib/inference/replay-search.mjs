@@ -1000,6 +1000,9 @@ function missedHit({ built }, diff, turns, slots) {
   // The amount played is one roll's, of the sixteen from 85% to 100%.
   const raw = built.rawLog || [], shown = raw.indexOf(built.report.diffs[0].actual, raw.lastIndexOf(`|turn|${diff.turn}`));
   const roll = shown < 0 ? null : built.dice?.findLast(d => d.at <= shown && d.from === ROLLS && d.to === -1);
+  // Endeavor's amount, like a share of the HP left, has no roll and reads no
+  // stat of attack or defence.
+  if (roll && roll.at <= raw.findLastIndex((line, i) => i < shown && line.startsWith('|move|'))) return;
   const top = ratio * (100 - (roll?.value ?? (ROLLS >> 1))) / 100, bottom = top / 0.85;
   // A percentage hides up to a point of the loss, much of a small one.
   const hidden = /\/100\b/.test(wanted) ? 0.01 : 0;
@@ -1111,14 +1114,16 @@ function unshownBy(formatid, set, shares, slot, turns) {
 // The spread nearest this one with one stat at another value and the rest as
 // they are. A full budget takes the points for one stat from another, and a new
 // nature moves two: either undoes hits already matched. Another nature can often
-// pay for all of them. Nothing where none does. An attack no move uses is free.
-function heldSpread(battle, set, stat, wanted, natures, training) {
+// pay for all of them. Nothing where none does. An attack no move uses is free,
+// and so is what the caller says.
+function heldSpread(battle, set, stat, wanted, natures, training, free) {
   const { baseStats } = battle.dex.species.get(set.species);
   const value = (s, nature, v, iv) => battle.statModify(baseStats,
     { ...set, nature, evs: { ...set.evs, [s]: v }, ivs: { [s]: iv } }, s);
   const own = s => set.ivs?.[s] ?? training.ivCap;
   const used = category => (set.moves || []).some(m => battle.dex.moves.get(m).category === category);
-  const held = STAT_IDS.filter(s => s === stat || s !== 'atk' && s !== 'spa' || used(s === 'atk' ? 'Physical' : 'Special'));
+  const held = STAT_IDS.filter(s => s === stat || !free?.has(s) &&
+    (s !== 'atk' && s !== 'spa' || used(s === 'atk' ? 'Physical' : 'Special')));
   const goals = new Map(held.map(s => [s, s === stat ? wanted : value(s, set.nature, set.evs[s], own(s))]));
   const step = training.evs ? 4 : 1;
   let best;
@@ -1150,7 +1155,7 @@ function heldSpread(battle, set, stat, wanted, natures, training) {
 }
 
 // The fastest or the slowest spread that leaves the other stats as they are.
-function heldSpeed(battle, set, fast, natures, training) {
+function heldSpeed(battle, set, fast, natures, training, free) {
   const { baseStats } = battle.dex.species.get(set.species);
   const speeds = new Set();
   for (const nature of natures) for (const iv of training.evs ? [training.ivsOf(set, 'spe')[0], training.ivCap] : [undefined]) {
@@ -1160,7 +1165,7 @@ function heldSpeed(battle, set, fast, natures, training) {
     }
   }
   for (const wanted of [...speeds].sort((a, b) => fast ? b - a : a - b)) {
-    const patch = heldSpread(battle, set, 'spe', wanted, natures, training);
+    const patch = heldSpread(battle, set, 'spe', wanted, natures, training, free);
     if (patch) return patch;
   }
 }
@@ -1279,6 +1284,18 @@ function* namedStatTrials(diff, slot, set, dex, fixedNature, training) {
   for (const nature of natures) yield { nature, evs: fullEvs({ [stat]: training.cap }) };
 }
 
+// Klutz leaves its holder's item without effect: no item tells itself apart
+// from another there, whatever hit it is tried on.
+function stopsItem(formatid, set, ability) {
+  const battle = new Battle({ formatid });
+  try {
+    for (const side of ['p1', 'p2']) battle.setPlayer(side, { name: side, team: [{ ...set, ability, item: 'Leftovers' }] });
+    const mon = battle.sides[0].pokemon[0];
+    mon.isActive = true;
+    return mon.ignoringItem();
+  } finally { battle.destroy(); }
+}
+
 function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
   const dex = Dex.forFormat(formatid);
   const usage = formatGuesses(formatid, battleDate);
@@ -1367,7 +1384,8 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
         .map(x => x.item.name);
     };
     const variants = moveVariants(dex, set, prior);
-    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants });
+    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants,
+      working: abilities.filter(ability => !stopsItem(formatid, set, ability)) });
     return withBoxes(set, guesses[0]);
   }));
   model.destroy();
@@ -1957,6 +1975,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     const tryChange = async (slot, patch, base = best, other = null, tiedOrders = null) => {
       if (done()) return true;
+      if (patch.item && !patch.ability && slot.working.length) {
+        const { ability } = base.sets[slot.s][slot.i];
+        const [working] = slot.working;
+        if (!slot.working.some(x => toID(x) === toID(ability)) &&
+          await tryChange(slot, { ...patch, ability: working }, base, other, tiedOrders)) return true;
+      }
       let sets = replace(base.sets, slot, patch);
       if (other) {
         for (const edit of Array.isArray(other) ? other : [other]) sets = replace(sets, edit.slot, edit.patch);
@@ -2112,8 +2136,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // The stats of this Pokemon no hit shown before this line can have used.
+    const unread = (slot, d) => {
+      const free = new Set(['atk', 'def', 'spa', 'spd']);
+      const its = who => identSide(who) === slot.side && identName(who) === slot.name;
+      let move, by;
+      for (const line of [...turns.slice(0, d.turn).flat(), ...turns[d.turn].slice(0, d.index)]) {
+        const [, kind, who, name] = line.split('|');
+        if (kind === 'move') [by, move] = [who, validator.dex.moves.get(name)];
+        if (kind !== '-damage' || !move || tagsOf(line).from) continue;
+        const physical = move.category === 'Physical';
+        if (its(by)) free.delete(move.overrideOffensiveStat || (physical ? 'atk' : 'spa'));
+        if (its(who)) free.delete(move.overrideDefensiveStat || (physical ? 'def' : 'spd'));
+      }
+      return free;
+    };
     // Two actions in the wrong order can need another Speed on either actor and
-    // nothing else, so its other stats stay as they are.
+    // nothing else, so its other stats stay as they are, or those a hit has used.
     const inOrder = async (model, { trial, moved }) => {
       const d = difference(trial);
       if (![d.expected, d.actual].every(opensMoveAct)) return;
@@ -2126,10 +2165,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const key = `${slot?.side}:${slot?.i}:spe`;
         if (!slot || slot.pinned || moved.includes(key) || done()) continue;
         const set = trial.sets[slot.s][slot.i];
-        const patch = heldSpeed(model, set, i === 1, options.sets[slot.s][slot.i].nature ? [set.nature] :
-          model.dex.natures.all().map(n => n.name), training);
-        const paced = patch && await test(replace(trial.sets, slot, patch), trial);
-        if (paced && better(paced.score, trial.score)) return { trial: paced, moved: [...moved, key] };
+        // Trick Room turns the order around.
+        for (const free of [null, unread(slot, d)]) for (const fast of [i === 1, i !== 1]) {
+          const patch = heldSpeed(model, set, fast, options.sets[slot.s][slot.i].nature ? [set.nature] :
+            model.dex.natures.all().map(n => n.name), training, free);
+          const paced = patch && await test(replace(trial.sets, slot, patch), trial);
+          if (paced && better(paced.score, trial.score)) return { trial: paced, moved: [...moved, key] };
+        }
       }
     };
     // Two actors printed the same kind of line in the opposite order.
@@ -2184,6 +2226,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A stand-in that acted too soon can hide a choice that never
       // executed. Rank alternatives by the Dex and let the simulator
       // decide the order, including any effects that change priority.
+      // An action that sleep or a flinch stopped shows no move at all: one of
+      // each other priority is enough to find its place.
+      const stopped = lines.findIndex(l => l[1] === 'cant' && !l[4]);
+      if (actions && stopped >= 0 && actors[stopped] && !actors[stopped].pinned) {
+        const slot = actors[stopped], set = base.sets[slot.s][slot.i];
+        const optional = set.boxes?.standIns || [];
+        const required = set.moves.filter(m => !optional.includes(m));
+        const has = new Set(set.moves.map(m => validator.dex.moves.get(m).priority));
+        const kinds = new Map();
+        for (const id of optional.length ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
+          const move = validator.dex.moves.get(id), key = `${move.priority} ${move.category === 'Status'}`;
+          if (stopped ? move.priority < 0 : move.priority > 0) if (!has.has(move.priority) && !kinds.has(key)) kinds.set(key, move);
+        }
+        for (const move of kinds.values()) {
+          if (await tryChange(slot, { moves: [...required, move.name] }, base)) return true;
+        }
+      }
       if (actions && actors[1] && !actors[1].pinned && lines[1][1] === 'move') {
         const slot = actors[1], set = base.sets[slot.s][slot.i];
         const { dex } = validator;
@@ -2653,8 +2712,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!free) continue;
         if (better(free.score, next.score)) { next = free; return true; }
         if (await tryOrder(free, true)) return true;
+        if (chaining) {
+          let step = { trial: free, moved: ['item'] };
+          if (!Number.isFinite(free.score[2])) {
+            const model = new Battle({ formatid });
+            try { step = await inOrder(model, step); } finally { model.destroy(); }
+            if (step && better(step.trial.score, next.score)) { next = step.trial; return true; }
+          }
+          if (step && Number.isFinite(step.trial.score[2]) && await chase([step])) return true;
+        }
         if (!Number.isFinite(free.score[2])) continue;
-        if (chaining && await chase([{ trial: free, moved: ['item'] }])) return true;
         const { hints, equipment } = await inspectStats(free);
         if (order === 'repair' && !training.evs) {
           const targets = [refused, ...hints.map(h => h.slot)];

@@ -3465,8 +3465,11 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
         state.refused = waiting.flatMap(side => {
           if (!side.choice.error || side.requestState !== 'move') return [];
           const actor = side.active[side.choice.actions.length];
-          const index = actor && slotOf(side, actor);
-          return index >= 0 && actor ? [`${side.id}:${index}`] : [];
+          if (!actor) return [];
+          // Imprison refuses a move because its user knows the move too.
+          const by = new Set(actor.moveSlots.filter(m => m.disabled).map(m => toID(m.disabledSource)));
+          const blockers = actor.foes().filter(foe => Object.keys(foe.volatiles).some(id => by.has(id)));
+          return [actor, ...blockers].map(p => `${p.side.id}:${slotOf(p.side, p)}`);
         });
         state.accepted = waiting.reduce((n, side) => n + side.choice.actions.length, 0);
         break;
