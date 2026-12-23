@@ -317,18 +317,22 @@ earlier line from the edited team before it drops the edit. Right after the
 first order it follows such edits in a chain. A missed hit, drain or recoil
 shows by how much one stat of the attacker or the target is off, by the
 simulator's own stat formula. The two stats are the ones Showdown read for that
-hit; a transformed Pokémon's are changed on the one it copied. The chain moves
-that stat within the range the sixteen rolls allow, goes to the hit the edit
+hit; a transformed Pokémon's, its Speed too, are changed on the one it copied. A
+Substitute prints no HP, but whether it held or broke tells which way the hit was
+off, and a hit too small to move the percentage was at most half a point. The
+chain moves that stat within the range the sixteen rolls allow, goes to the hit the edit
 undoes, and mends that one with a stat it has not moved that way yet. Each step
 holds every other stat a move uses at its value, under another nature if the
 budget needs it, with only IVs the validator takes. Where two hits want one stat
 moved both ways, the chain tries the items Showdown consulted there, and keeps
 one that overshoots for the stats to bring back. A knockout is told from another
 by how far it went past zero, and a confused Pokémon that hurts itself deals and
-takes a hit. Where an edit leaves two actions in the wrong order, it tries
+takes a hit. Another type of Hidden Power comes with the nearest IVs that leave
+the stats already read alone. Where an edit leaves two actions in the wrong order, it tries
 another Speed for either; where that puts other pairs wrong, it learns each pair
 from the trial that got it wrong and gives all of them Speeds that fit together.
-Two that are replaced go by the Speeds of those that left.
+Two that moved in either order share one Speed. An order is mended this way before
+any item is tried for it. Two that are replaced go by the Speeds of those that left.
 
 An amount that follows from the maximum HP alone first tries the maxima that can
 print the most of the percentages shown. What share of a maximum an effect moves
@@ -345,7 +349,9 @@ It also tries each Speed with the actor's other abilities. When a Pokémon could
 not move, hit itself or fainted before it acted, its choice was never shown, so
 where its place in the order is wrong a trial walks every choice of that turn,
 also where only an edit put it there; so it does for a move printed without its
-target. A choice Showdown refuses is mended before anything else, one slot at a
+target. It tries first the choices whose priority and Speed fit that place. A move
+that needs no target but names another one than the replay has that die drawn
+again. A choice Showdown refuses is mended before anything else, one slot at a
 time. An unwanted secondary can hide that the wrong Pokémon acts next: the trial
 reports the one behind it.
 
