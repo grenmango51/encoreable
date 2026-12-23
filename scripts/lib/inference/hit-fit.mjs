@@ -7,7 +7,7 @@
  */
 import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
-import { HP_FIELD, ROLLS, identName, identSide } from '../reconstruct.mjs';
+import { HP_FIELD, ROLLS, heldHit, identName, identSide } from '../reconstruct.mjs';
 import { hpAt } from '../replay-teams.mjs';
 import { STAT_IDS } from './knowledge.mjs';
 
@@ -84,11 +84,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (!log[i].startsWith('|split|')) continue;
       const p = log[i + 1].split('|');
       if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) continue;
-      const index = battleLines(extractChannelMessages(log.slice(start, i).join('\n'), [channel])[channel]).length;
+      let index = battleLines(extractChannelMessages(log.slice(start, i).join('\n'), [channel])[channel]).length;
+      // Held at 1 HP. Where the log shows an ordinary hit, that one is a line sooner.
+      const held = heldHit([log[i - 1], log[i + 1]], 0) && (heldHit(turns[turn] || [], index - 1) ? 'both' : 'here');
+      if (held === 'here') index--;
       if (turn === lastTurn && index > lastIndex) break;
-      const line = turns[turn]?.[index] || '', shown = line.split('|');
+      const line = heldHit(turns[turn] || [], index) || turns[turn]?.[index] || '', shown = line.split('|');
       const [now, max] = tokenOf(log[i + 1]).split('/').map(Number);
-      lines.push({ at: i + 1, turn, index, kind: p[1], who: `${identSide(p[2])} ${identName(p[2])}`, now, max: max || 0,
+      lines.push({ at: i + 1, turn, index, held, kind: p[1], who: `${identSide(p[2])} ${identName(p[2])}`, now, max: max || 0,
         line: shown[1] === p[1] && identSide(shown[2]) === identSide(p[2]) && identName(shown[2]) === identName(p[2]) ? line : '' });
     }
     for (const hit of hits) {
@@ -96,6 +99,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const line = lines.find(x => x.at >= hit.at && x.kind === '-damage' && x.who === who);
       // Something else can have changed what the hit took: a Focus Sash, a cap.
       if (line?.turn === hit.turn && line.now === Math.max(0, hit.hp - hit.amount)) line.hit ??= hit;
+      else if (line?.held && line.turn === hit.turn && hit.amount >= hit.hp) line.hit ??= hit;
     }
     // Between two hits a Pokemon gains and loses known shares of its maximum, so
     // every HP printed there narrows the one behind all of them.
@@ -131,7 +135,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     };
     const holders = new Map([...owners].map(([mon, slot]) => [`${mon.side.id} ${mon.name}`, slot]));
     for (const line of lines) {
-      const { last, turn, index, shared } = line, hit = line.hit || shared?.hit, was = hit && last && behind(last), is = hit && behind(line);
+      const { last, turn, index, shared } = line, hit = line.hit || shared?.hit, was = hit && last && behind(last), is = hit && line.held === 'both' ? [0, 0] : hit && behind(line);
       if (!was || !is) continue;
       const [raises, against] = hit.reads;
       if (shared && !line.hit) {
@@ -196,7 +200,7 @@ export function fittingRolls(lines, dice) {
         if (room && (hp / max < room[0] - 1e-9 || hp / max > room[1] + 1e-9)) return;
         if (!(next.get(hp)?.changes <= changes)) next.set(hp, { changes, from, die, face });
       };
-      const change = last && now && now !== max && changeOf(line);
+      const change = last && now && now !== max && !line.held && changeOf(line);
       if (line.spent && states && last) {
         // What was left of it here is what the drain or the recoil went by. What
         // came of it tells the share only to a rounding, except for the HP played.
@@ -210,7 +214,7 @@ export function fittingRolls(lines, dice) {
         }
       } else if (!states || !last || max !== last.max || now === max || !now || line.kind === '-sethp') add(now, 0, null);
       else for (const [hp, state] of states) {
-        if (!change) add(hp + now - last.now, state.changes, state);
+        if (!change) add(line.held ? now : hp + now - last.now, state.changes, state);
         else for (let face = 0; face < ROLLS; face++) {
           const to = hp + change[1](face);
           if (to > 0) add(to, state.changes + (face !== faces.get(change[0])), state, change[0], face);
@@ -248,9 +252,10 @@ function dice(seed) {
  * Spreads under which every one of these hits can take what the log shows, with as
  * many of its rolls as the others leave it, and each near the given sets. The Speeds
  * stay, and the maxima do unless `health`; `near` mends spreads that are almost
- * right. Returns the changed sets by slot.
+ * right. `unshown` counts the lines a slot's maximum cannot print. Returns the
+ * changed sets by slot.
  */
-export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, steps = 24000 }) {
+export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
@@ -305,6 +310,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   if (!parts.length) return [];
   const all = [...states.values()];
   for (const state of all) {
+    const missed = health && unshown?.(state.slot), counts = new Map();
+    state.missed = missed ? () => {
+      const { hp } = state.evs;
+      if (!counts.has(hp)) counts.set(hp, missed(Math.round(Math.exp(tableOf(state, 'hp', null)(state.evs, state.nature)))));
+      return counts.get(hp);
+    } : () => 0;
     state.stats = STAT_IDS.map(stat => tableOf(state, stat, null));
     state.from = state.stats.map(table => table(state.set.evs, state.own));
   }
@@ -324,7 +335,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     return -0.002 * Math.log(Math.max(rolls, 0.02));
   };
   const cost = state => {
-    let sum = 0;
+    let sum = 0.02 * state.missed();
     for (const part of state.hits) sum += off(part);
     for (let i = 0; i < state.stats.length; i++) sum += 0.004 * Math.abs(state.stats[i](state.evs, state.nature) - state.from[i]);
     return sum;

@@ -111,6 +111,28 @@ export function legalIvs(validator, set, stat, cap) {
   return some.length ? some : every;
 }
 
+// Some moves bring a queued one forward and are named on its line (Round, the
+// pledges). That one is still what its own user chose.
+let forwarding;
+export const broughtForward = (from) => {
+  forwarding ??= new Set(Dex.moves.all().filter(move => Object.values(move).some(fn =>
+    typeof fn === 'function' && /prioritizeAction\([^()]*,/.test(String(fn)))).map(move => `move: ${move.name}`));
+  return forwarding.has(from);
+};
+
+/**
+ * The happiness that gives a set's moves the most power, where one of them asks
+ * for it: Showdown's own import sets it to 0 for Frustration, and no log shows it.
+ */
+export function happinessFor(dex, moves) {
+  for (const name of moves) {
+    const power = dex.moves.get(name).basePowerCallback;
+    if (!power || !/\.happiness\b/.test(String(power))) continue;
+    const [none, full] = [0, 255].map(happiness => power.call({ debug() {} }, { happiness }));
+    return none > full ? 0 : 255;
+  }
+}
+
 /** Validate a copy. Showdown rewrites levels, formes and sometimes moves. */
 export function checkedTeam(formatid, team, side, { trial = false, noStart = false } = {}) {
   const copy = team.map(copySet);
@@ -194,13 +216,14 @@ function rejectedPreview(validator, set, lines, side) {
     dex.species.get(line.split('|')[3].split(',')[0]).id === species.id);
   if (!preview) return;
   // A base species is sometimes allowed with one of its items. Require
-  // the actual form change or check even the other forms' tier tags.
+  // the actual form change or check even the tier tags of the forms it can take.
   const evolution = set.boxes.item === 'read' && lines.find(line => {
     const [, kind, who, name, item] = line.split('|');
     return kind === '-mega' && who.slice(0, 2) === side && dex.species.get(name).id === species.id &&
       toID(item) === toID(set.item);
   });
-  const related = dex.species.all().filter(sp => sp.baseSpecies === species.baseSpecies);
+  const related = dex.species.all().filter(sp => sp.baseSpecies === species.baseSpecies && !/Gmax$/.test(sp.forme) &&
+    (sp.isMega || sp.isPrimal || sp.requiredItems || [sp.changesFrom, sp.battleOnly].flat().includes(species.name)));
   let first;
   for (const form of formesShownAs(dex, species.name)) {
     for (const ability of Object.values(form.abilities)) {
@@ -328,6 +351,8 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
           if (legal(candidate, [...candidate.moves, move.name])) candidate.moves.push(move.name);
         }
         if (!candidate.moves.length) continue;
+        const happiness = happinessFor(dex, candidate.moves);
+        if (happiness !== undefined) candidate.happiness = happiness;
         if (boxes.item === 'assumed') held.push(candidate);
         Object.defineProperty(candidate, 'boxes', {
           value: { ...boxes, standIns: candidate.moves.slice(moves.length).filter(m => !possible.includes(m)) },

@@ -33,12 +33,12 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { announcedMove, battleLines, firstDivergence, illusionStays, maskTimestamps, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
-import { hpAt, trainingFor } from './replay-teams.mjs';
+import { broughtForward, hpAt, trainingFor } from './replay-teams.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Pokemon, Side, Teams, toID } = require('pokemon-showdown');
@@ -191,6 +191,9 @@ function planSegment(segment, dex, readAnnouncements) {
   // lockedmove` release, which carries out a choice stored earlier, and a
   // charging move, whose target its release turn still names.
   const encored = new Set();
+  // An item can send its holder out (Eject Pack), before anyone has moved when a
+  // switch-in set it off. Its replacement answers a request of its own then.
+  const ejected = new Set();
   const powering = new Set();
   // Revival Blessing asks its user's player which fainted Pokemon to bring
   // back, as a switch request for the user's slot; the heal line names the one
@@ -239,6 +242,7 @@ function planSegment(segment, dex, readAnnouncements) {
       if (slot != null) plan.hints[side][slot] = announced.get(i);
     }
     if (kind === '-zpower') powering.add(parts[2]);
+    if (kind === '-enditem' && /\bswitchFlag\b/.test(String(dex.items.get(parts[3]).onUse))) ejected.add(parts[2].slice(0, 3));
     if (kind === '-terastallize') {
       const side = identSide(parts[2]);
       const original = startOf[side]?.[identSlot(parts[2])];
@@ -298,7 +302,8 @@ function planSegment(segment, dex, readAnnouncements) {
       // a switch goes on after Pursuit knocked out the one leaving.
       const chosen = !left[side]?.has(orig) ||
         dex.gen < 5 && plan.leaving.has(`${side}:${orig}`) && !plan.switches[side][slot];
-      if (i < cutoff && !tagsOf(line).from && chosen) plan.switches[side][slot] = name;
+      const sent = ejected.delete(parts[2].slice(0, 3));
+      if (i < cutoff && !tagsOf(line).from && !sent && chosen) plan.switches[side][slot] = name;
       else {
         if (left[side] && orig >= 0 && !left[side].has(orig) && !plan.actions[side][orig]) {
           plan.order.push({ side, slot: orig, kind: 'faint' });
@@ -322,13 +327,13 @@ function planSegment(segment, dex, readAnnouncements) {
       // exception: a locked Pokemon still gets a request offering exactly one
       // move (sim/pokemon.ts:1084), so it does need a choice line, even if
       // Encore landed on it earlier in the turn.
-      if (from && from !== 'lockedmove') continue;
+      if (from && from !== 'lockedmove' && !broughtForward(from)) continue;
       const side = identSide(parts[2]);
       const slot = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
       const moveid = toID(parts[3]);
       const target = parts[4] && parts[4].includes(': ') ? parts[4] : null;
       const isEncored = encored.has(parts[2]) && from !== 'lockedmove';
-      if (left[side] && slot >= 0 && !left[side].has(slot)) {
+      if (left[side] && slot >= 0 && !left[side].has(slot) && !broughtForward(from)) {
         plan.order.push(isEncored ? { side, slot, kind: 'cant' } : { side, slot, kind: 'move', moveid });
       }
       plan.actions[side][slot] = {
@@ -453,16 +458,6 @@ function combinations(items, k) {
   const out = [];
   for (let i = 0; i <= items.length - k; i++) {
     for (const rest of combinations(items.slice(i + 1), k - 1)) out.push([items[i], ...rest]);
-  }
-  return out;
-}
-
-/** Every order of `items`, the given one first. */
-function permutations(items) {
-  if (items.length <= 1) return [items.slice()];
-  const out = [];
-  for (let i = 0; i < items.length; i++) {
-    for (const rest of permutations([...items.slice(0, i), ...items.slice(i + 1)])) out.push([items[i], ...rest]);
   }
   return out;
 }
@@ -1115,6 +1110,11 @@ function previewOrders(bench, leads, sideId, state) {
     }
     options.splice(0, options.length, ...fits, ...rest);
   }
+  // So does a cure of the whole team, which names them in the order they stand in.
+  if (options.length > 1 && state.rawLines?.some(line => line.startsWith(`|-curestatus|${sideId}: `))) {
+    const fits = opt => curedInOrder([...front, ...opt.back, ...opt.ends].map(at => bench[at]), state.unmaskedLines, sideId);
+    options.sort((a, b) => Number(fits(b)) - Number(fits(a)));
+  }
   const result = { options, front };
   state.previews?.set(key, result);
   return result;
@@ -1382,6 +1382,17 @@ export function hpRank(token, exact) {
   const pct = Number(m[1]);
   const upper = (pct === 20 && m[3] === 'y') || (pct === 50 && m[3] === 'g');
   return { rank: 1 + 2 * pct + (upper ? 1 : 0), max: null };
+}
+
+/**
+ * The knockout a Focus Sash, a Sturdy or an Endure turned into 1 HP, where the
+ * line shows what held the Pokemon and the next one leaves it there.
+ */
+export function heldHit(lines, index) {
+  const [, kind, who, , tag] = String(lines[index]).split('|');
+  if (!['-enditem', '-activate', '-ability'].includes(kind) || tag) return;
+  const [, next, taker, hp, from] = String(lines[index + 1]).split('|');
+  if (next === '-damage' && taker === who && /^1\//.test(hp) && !from) return `|-damage|${who}|0 fnt`;
 }
 
 /** Item and volatile state, captured so a dry run can hand it back untouched. */
@@ -2102,7 +2113,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       }
       if (k === 'move') {
         const from = tagsOf(line).from;
-        if (!from || from === 'lockedmove') return false;
+        if (!from || from === 'lockedmove' || broughtForward(from)) return false;
       }
       if (k === '-activate' && (parts[3] === 'confusion' || parts[3] === 'move: Attract')) return false;
     }
@@ -2369,7 +2380,9 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const boosts = cur.sec.boosts || cur.sec.self?.boosts;
     if (cur.sec.status && !boosts && !cur.sec.volatileStatus && !cur.sec.onHit) {
       if (chance !== undefined && chance < 100) {
-        const want = moveStatusOf(slice) === cur.sec.status;
+        // A rule can refuse the status, and then says so instead.
+        const refused = lines => lines.some(line => line.startsWith('|-message|'));
+        const want = moveStatusOf(slice) === cur.sec.status || refused(slice);
         // A refused status can still have printed a public line. If
         // that line is absent in the recording, try the other outcome.
         if (procced && moveStatusOf(cur.emitted) !== cur.sec.status &&
@@ -3573,7 +3586,13 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (diff) {
       const [, kind, who, hp] = String(diff.actual || '').split('|');
       const over = kind === '-damage' && hp === '0 fnt' && excess.findLast(x => x.who === who);
-      diffs.push({ turn: k, ...diff, ...(over && { over: over.hp / over.max }) });
+      // A hit one side was held at 1 HP through is still a hit of another size. One
+      // held only in the trial, by what the replay never shows, is not about size.
+      const [real, tried] = [wantHard, gotHard].map(lines => diff.index >= 0 && heldHit(lines, diff.index));
+      const plain = (line, held) => /^\|-damage\|[^|]+\|[^|]+$/.test(line || '') && line.split('|')[2] === held.split('|')[2];
+      const hit = real && plain(diff.actual, real) ? { expected: real } :
+        tried && plain(diff.expected, tried) && segments.some(lines => lines.includes(diff.actual)) ? { actual: tried } : null;
+      diffs.push({ turn: k, ...diff, ...(over && { over: over.hp / over.max }), ...(hit && { hit }) });
       badTurn = k;
       targetRead = targetsWatched ? [...curTargetRead.entries()] : null;
       if (!tolerant) break;

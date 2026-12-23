@@ -24,9 +24,9 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
+import { broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
-import { announcedMove, illusionStays, unmaskIllusion, unsettledStays } from './protocol.mjs';
+import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, Dex, Teams, toID } = require('pokemon-showdown');
@@ -69,13 +69,68 @@ export function formatFromTier(lines) {
 }
 
 /**
- * The format with the bans lifted that the replay shows were made after it.
- * Only what a public line shows and today's rules refuse is let back in: a
- * Pokemon on the preview, a Mega Evolution or a chosen move. Showdown takes
- * such exceptions in the format's name, so its own validator and battles apply them.
+ * What let a weather, a terrain or a screen last longer than it does by itself: the
+ * items Showdown asks its source for when it sets how long it lasts.
+ */
+function lengthened(dex, lines) {
+  const since = new Map(), items = new Set();
+  const source = { hasItem: id => { items.add(id); return false; }, hasAbility: () => false };
+  let turn = 0;
+  for (const line of lines) {
+    const [, kind, first = '', second = ''] = line.split('|');
+    // One that comes up after the end of a turn first counts down in the next.
+    if (kind === 'upkeep') turn++;
+    if (!/^-(?:weather|(?:side|field)(?:start|end))$/.test(kind)) continue;
+    const place = kind.startsWith('-side') ? first.slice(0, 2) : kind.slice(1, 6);
+    const name = kind.startsWith('-side') ? second : first, key = `${place} ${toID(name.replace(/^move: /, ''))}`;
+    if (kind === '-weather' ? !line.includes('[upkeep]') && name !== 'none' : kind.endsWith('start')) {
+      if (kind === '-weather') for (const old of since.keys()) if (old.startsWith(place)) since.delete(old);
+      since.set(key, { turn, effect: kind === '-weather' ? dex.conditions.get(name) : dex.moves.get(name.replace(/^move: /, '')).condition });
+      continue;
+    }
+    const { turn: start, effect } = since.get(kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key) || {};
+    // It ends in the last of its turns, and is still up at the end of any earlier one.
+    const ended = kind !== '-weather' || name === 'none';
+    if (!effect?.durationCallback || turn - start + (ended ? 0 : 1) < effect.duration) continue;
+    effect.durationCallback.call({}, source, source, null);
+  }
+  return items;
+}
+
+/**
+ * The clauses a log lists as in force that today's format no longer has, and
+ * today's that it does not list. Each clause prints its own line when a battle begins.
+ */
+function clausesThen(dex, rules, lines) {
+  const name = text => toID(text.split(':')[0]);
+  const then = new Set(lines.filter(line => line.startsWith('|rule|')).map(line => name(line.slice(6))));
+  if (!then.size) return [];
+  const now = new Set(), gone = [];
+  for (const id of rules.keys()) {
+    const { onBegin } = dex.formats.get(id), shown = [];
+    if (!/^\w+$/.test(id) || !onBegin) continue;
+    try { onBegin.call({ add: (kind, text) => { if (kind === 'rule') shown.push(name(text)); }, getAllPokemon: () => [], sides: [] }); } catch { /* it printed first */ }
+    for (const one of shown) now.add(one);
+    if (shown.length && !shown.some(one => then.has(one))) gone.push(`!${id}`);
+  }
+  return [...gone, ...[...then].filter(one => !now.has(one) && !rules.has(one) && dex.formats.get(one).effectType === 'Rule')];
+}
+
+/**
+ * The format as it was when the replay was made. Its clauses are those the log lists.
+ * Of the bans made since, only what a public line shows and today's rules refuse is
+ * let back in: a Pokemon on the preview, a Mega Evolution, a chosen move or an effect
+ * that only an item lets last so long. Showdown takes such exceptions in the format's
+ * name, so its own validator and battles apply them.
  */
 export function formatWhenPlayed(formatid, lines) {
   if (!expandedFormat(formatid)) return formatid;
+  const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
+  const lifted = [
+    ...clausesThen(dex, rules, lines),
+    ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
+  ];
+  if (lifted.length) formatid += `@@@${lifted.join()}`;
   for (const side of ['p1', 'p2']) {
     for (;;) {
       let conflict;
@@ -1110,6 +1165,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     }
     byName.set(who.name, mon);
   }
+  // A cure of the whole team shows more of the order they started in.
+  if (hiddenRoster && mons.length > 2 && lines.some(line => line.startsWith(`|-curestatus|${side}: `))) {
+    const fits = permutations(mons.slice(1)).find(rest => curedInOrder([mons[0], ...rest].map(mon => mon.name), lines, side));
+    if (fits) mons.splice(1, mons.length, ...fits);
+  }
   for (const mon of mons) {
     if (mon.name) continue;
     const sp = dex.species.get(mon.species.replace(/-\*$/, ''));
@@ -1364,7 +1424,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         }
         // A status Z-Move also names the underlying move in the log.
         if (tags.anim) addMove(ms, tags.anim);
-      } else if (!from) {
+      } else if (!from || broughtForward(from)) {
         // A locked release can be the continuation of a called move.
         // Count the original choice on the line where it was made.
         addMove(movesetOf(sKey), p[3]);
@@ -1854,8 +1914,8 @@ export function battleDateOf(log, fallback) {
  * Normalise any source into `{ kind, formatid, battleDate, players,
  * packedTeams, lines, inputLog, seed }`.
  *
- * `lines` is the observed protocol log, exactly as watched - no filtering, so
- * the caller can decide what noise means.
+ * `lines` is the observed protocol log as watched - no filtering, so the caller
+ * can decide what noise means. Only a line some versions never printed is added.
  */
 export function loadSource(file) {
   return parseSource(file, fs.readFileSync(file, 'utf8'));
@@ -1898,6 +1958,24 @@ export function parseSource(file, raw) {
   throw new Error(`unsupported source "${file}" - expected a .log.json, a saved .html replay or a replay link's .json`);
 }
 
+// Showdown says when Pursuit catches a Pokemon on its way out, but did not around
+// September 2026: only the move made ahead of its turn tells. The announcement goes
+// back before it.
+const CAUGHT = /^\|move\|[^|]*\|Pursuit\|([^|]*)\|\[from\] ?(?:move: )?Pursuit$/;
+function withCaught(lines) {
+  if (!lines.some(line => CAUGHT.test(line))) return lines;
+  const told = new Set(), out = [];
+  for (const line of lines) {
+    if (/^\|(turn|switch)\|/.test(line)) told.clear();
+    const caught = CAUGHT.exec(line)?.[1];
+    if (caught && !told.has(caught)) out.push(`|-activate|${caught}|move: Pursuit`);
+    const pokemon = caught || /^\|-activate\|([^|]*)\|move: Pursuit$/.exec(line)?.[1];
+    if (pokemon) told.add(pokemon);
+    out.push(line);
+  }
+  return out;
+}
+
 /** Share the replay reader between a downloaded file and a corpus entry. */
 export function replaySource(link, lines = String(link.log || '').split('\n').map(line => line.replace(/\r$/, '')), file = null, raw = '') {
   const tier = formatFromTier(lines);
@@ -1916,7 +1994,7 @@ export function replaySource(link, lines = String(link.log || '').split('\n').ma
     // .json is the replay, a private one's password apart
     replayId: link ? (link.password ? `${link.id}-${link.password}pw` : link.id || null)
       : /<input\b[^>]*\bname="replayid"[^>]*\bvalue="([^"]+)"/.exec(raw)?.[1] || null,
-    lines,
+    lines: withCaught(lines),
     inputLog: null,
     seed: null,
   };

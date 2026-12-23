@@ -23,9 +23,12 @@ Gen 9 Doubles OU (`gen9doublesou`) and Gen 3 OU (`gen3ou`).
 The additional formats use their standard ladders. A custom rules announcement
 stops the reader before it applies the standard validator. Their bans change, so a
 replay can be older than one: `formatWhenPlayed` lifts the ban on a species of the
-preview, a Mega Evolution or a chosen move that today's rules refuse, and on nothing
-else, in the format's own name (`gen9ou@@@+pokemon:roaringmoon`), which Showdown's
-validator and battles read. Compare such a name with `baseFormat`. The replay entry
+preview, a Mega Evolution, a chosen move or an item that made a weather, terrain or screen last longer,
+and follows the clauses the log itself lists, in the format's own name
+(`gen9ou@@@+pokemon:roaringmoon`), which Showdown's validator and battles read. Nothing else is lifted.
+`battleLines` brings an older log to today's header order and wording (`OLD_WORDING`), and leaves out
+the silent lines that only some versions print and that tell nothing new (`UNTOLD`); `replaySource` puts back the
+Pursuit announcement that one version left out. Compare such a name with `baseFormat`. The replay entry
 points and the order of starting guesses are in `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
 Random battles and Gen 9 VGC are out of scope.
@@ -80,7 +83,8 @@ Random battles and Gen 9 VGC are out of scope.
   that stays possible too. The VGC usage cut stays within VGC. For the additional formats the prior orders guesses only and
   never removes sets. A snapshot from another format supplies no usage for equipment its validator
   disallows or whose historical legality is unknown. A battle uses only snapshots for months
-  that ended before it started, preferring its regulation. Undated battles keep all legal
+  that ended before it started, preferring its regulation. In the additional formats one older than
+  every snapshot still takes its starting guesses from there. Undated battles keep all legal
   equipment. Synthetic graded battles use fixed dates. In those player views a proved empty
   starting slot is revealed equipment. Items seen under unresolved Illusion, including an
   empty slot, remain candidates for each possible origin until the log settles it. An
@@ -194,7 +198,8 @@ Different opening announcements can suggest an order for the leads.
 When a third lead announces first after a trial change, try moving it too.
 The additional formats retry legal teams in several orders, retaining the longest
 reproduced prefix. A blocked status can still produce an announcement. If the recording
-lacks that line, try the other outcome of the secondary draw.
+lacks that line, try the other outcome of the secondary draw. A rule that refuses one
+says so in a message, which shows that the draw came up.
 When an HP figure still differs, the search can pay for an
 investment from different stats and try nearby simulator maxima. A changed
 announcement can trigger an earlier redraw, and a final start can leave
@@ -257,7 +262,9 @@ A direct hit without a damage roll or an unknown stat read can
 constrain the recipient's maximum. Use the simulator's returned amounts
 under all relevant equipment and check both HP displays. An extra PP
 charge during preparation can read the attacker's slot. Any other
-unresolved slot read still drops the proof.
+unresolved slot read still drops the proof. No log shows a happiness either: a guess
+takes the one that gives its moves the most power, and a hit by a hidden set that
+goes by it narrows nothing.
 For an exact hit on a supplied team, try the opposing attacker's
 investment with one compatible roll for each earlier hit on the
 same stat. A repeated action in consecutive turns can suggest the same
@@ -279,7 +286,9 @@ When a later replacement identifies a disguised
 actor, the trial edits follow that identity back to the earlier lines.
 With no replacement an entrance can still have been the Illusion user. The search
 reads one that way where a stop names it, or once the plain reading has run out
-(`searchReadings`), and goes on from whichever reading got furthest. Such a reading
+(`searchReadings`), and goes on from whichever reading got furthest. Nothing changes HP
+on the bench unseen, so a Pokémon that comes back with other HP than it left with asks
+for such a reading from the start (`steadyReading`). Such a reading
 rebuilds the battle and settles nothing: every spread stays open.
 At a hit it can try an item with a different investment in a stat
 Showdown read. It can fit a new Speed investment to the earlier hits
@@ -338,7 +347,8 @@ items Showdown consulted there. Showdown's own damage for that hit, all with the
 same dice, says which of them move it the right way (`itemWeights`), and only
 those get a trial, the nearest first. One that overshoots, or undoes an earlier
 hit, is kept for the stats to bring back. A knockout is told from another
-by how far it went past zero, and a confused Pokémon that hurts itself deals and
+by how far it went past zero. A hit a Focus Sash, a Sturdy or an Endure held at 1 HP
+counts as the knockout it would have been (`heldHit`). A confused Pokémon that hurts itself deals and
 takes a hit. Another type of Hidden Power comes with the nearest IVs that leave
 the stats already read alone. Where an edit leaves two actions in the wrong order, it tries
 another Speed for either; where that puts other pairs wrong, it learns each pair
@@ -349,7 +359,13 @@ and two that move by those Showdown last sorted them by, after a Mega Evolution 
 Where new Speeds for both undo an earlier hit, one of them moves alone. An item or an
 ability that turns a wrong line into a wrong order is followed the same way. Where a
 choice nothing showed only moves a wrong order one line on, the Speeds are fitted from
-the trial before that choice as well.
+the trial before that choice as well. A Pokémon dragged out or knocked out before it acted
+had chosen a move that comes later than those it is known by, by the priority its ability
+gives them (`tryLater`), or an attack where a Sucker Punch hit it (`tryAttacks`). A boost
+that goes to the best stat names it: the spread then has to make that one the best
+(`tryBest`). A cure of the whole team prints in the order of the party, which tells how the
+team stood when the battle began (`curedInOrder`). Where no Speeds give the order shown, either
+one tries an item Showdown lets change its Speed, with new Speeds for both (`tryPacers`).
 
 How far off an amount is counts only against a line with the same cause: what a Rocky
 Helmet left is no nearer to what recoil should have. HP that two Pokémon share out
@@ -368,16 +384,17 @@ shared out, follows from either maximum. So does a drain or a recoil once the hi
 itself is right: a few maxima for each side are tried, each with the defences its
 hits used moved the other way. A heal a point off in a percentage can
 also come from the hit before it, and a maximum can move again while its heal
-comes closer.
+comes closer. A heal that goes by another Pokémon's stat (Strength Sap) moves that stat.
 
-Where a chain is stuck, and before its first step once every order has run out, the
-search solves all hits so far at once (`hit-fit.mjs`). One more play of the trial says which two stats Showdown read for
+Where the first few steps of a chain do not mend a hit, and before any of them once
+every order has run out, the search solves all hits so far at once (`hit-fit.mjs`). One more play of the trial says which two stats Showdown read for
 each hit. Damage goes by the first over the second, so spreads under which every
 hit can take what its line shows are found without a trial for each. Every HP
 printed between two hits narrows what both took, and a drain or a recoil is the same
 hit shown out of another maximum. Showdown then plays the answer: a line it still
 gets wrong bounds the hit behind it, and the next answer starts from this one, until
-one gets no further; the smallest changes are tried before spreads from anywhere. The rolls are chosen together too: the fewest changes
+one gets no further; the smallest changes are tried before spreads from anywhere,
+and a maximum that cannot print the HP shown counts against them. The rolls are chosen together too: the fewest changes
 that leave every Pokémon with a whole number of HP that prints all its lines.
 
 A Speed that puts two actions in order can undo an amount before them: the same
@@ -393,7 +410,9 @@ not move, hit itself or fainted before it acted, its choice was never shown, so
 where its place in the order is wrong a trial walks every choice of that turn,
 also where only an edit put it there; so it does for a move printed without its
 target. A guess for it that fits an earlier turn stays beside the next one. It tries first the choices whose priority and Speed fit that place. Where an
-ability says it drew a move in, the target shown is the last one to try. A move
+ability says it drew a move in, the target shown is the last one to try. A line
+`[from]` a move that brings queued ones forward (Round, the pledges) is still its
+user's own choice. A move
 that needs no target but names another one than the replay has that die drawn
 again, and after several Speeds were put in order at once so has any other line
 that isn't the next actor's. A choice Showdown refuses is mended before anything else, one slot at a
@@ -405,7 +424,12 @@ that now announces itself, keeps a move from being chosen, lets entry damage or
 a secondary effect through or fails to make a field effect last, or the ability that stops a move.
 The search asks which ability or item Showdown consulted there, changes that,
 and the chain refits the hit it had been guessed for. In place of an item that
-announces itself it first tries those that change that hit the same way. Where
+announces itself it first tries those that change that hit the same way. An item
+that keeps an effect away can uncover an ability of the same holder, and that is
+followed at once, as is a second effect that also ended too early. An ability a
+transformed Pokémon shows is the one it copied. Where a move goes by the order of its
+user's moves (Conversion) or its happiness, the search tries another first move, or
+the other end of the happiness. Where
 Download tells two defences apart, both stay as set while the chain mends the
 hit before it.
 

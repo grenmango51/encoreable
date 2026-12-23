@@ -30,7 +30,7 @@ import { evValues, inferEVs, moveEV } from './evs.mjs';
 import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
-  ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
+  ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, HP_FIELD, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
   identName, identSide, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
 import { illusionSheetsFromLog, previewDisguiseRuledOut, sameSheet, setsFromLog } from '../replay-source.mjs';
@@ -433,12 +433,43 @@ function disguisedStays({ formatid, sets, known, observed, channel }, lines) {
 }
 
 /**
+ * The fewest switch-ins read as the Illusion user that leave everybody with the HP
+ * they were last shown on. Nothing changes HP on the bench unseen, so a Pokemon
+ * that comes back with other HP was not the same one. None where the names shown
+ * already fit, or where no few of them do.
+ */
+function steadyReading(open, unmaskedFor) {
+  const breakOf = (lines) => {
+    const last = new Map();
+    for (const [at, line] of lines.entries()) {
+      const p = line.split('|'), field = HP_FIELD[p[1]];
+      if (!field || !/^p[12]/.test(p[2])) continue;
+      const who = `${identSide(p[2])}: ${identName(p[2])}`, hp = parseFloat(p[field]);
+      if (field === 4 && p[1] !== 'replace' && last.has(who) && last.get(who) !== hp) return { at, who };
+      last.set(who, hp);
+    }
+    return null;
+  };
+  const queue = [[]];
+  for (let n = 0; n < queue.length && n < 64; n++) {
+    const forced = queue[n], off = breakOf(unmaskedFor(forced));
+    if (!off) return forced;
+    for (const { at } of open.filter(stay => stay.at <= off.at && !forced.includes(stay.at) &&
+      `${stay.side}: ${stay.name}` === off.who).sort((a, b) => b.at - a.at)) {
+      const next = [...forced, at].sort((a, b) => a - b);
+      if (!queue.some(other => String(other) === String(next))) queue.push(next);
+    }
+  }
+  return [];
+}
+
+/**
  * The team search under each reading of who came in. The log can end without
  * showing that a teammate was the Illusion user, and no sets may then replay it
  * under the names shown. Where a stop is about who a switched-in Pokemon was,
  * and nowhere else before the plain search has run out, open the search again
  * with that switch-in read as the Illusion user, and go on from the reading that
- * gets furthest. Reproducing the log proves no reading: the sets keep the plain
+ * gets furthest. Start from the reading the HP shown asks for. Reproducing the log proves no reading: the sets keep the plain
  * one's record of what was read, and every spread stays possible.
  */
 export async function searchReadings(options, propose = null) {
@@ -471,23 +502,28 @@ export async function searchReadings(options, propose = null) {
   const furthest = list => list.reduce((a, b) => (further(b, a) ? b : a));
   // The readings a stop asks for. While its search can go on, only those of a
   // switch-in the stop names, and not over how much HP a hit or a heal left.
-  const suspects = ({ forced, trial }) => {
+  const suspects = ({ forced, trial }, more = trial.more) => {
     const { turn, expected, actual } = trial.built.report.diffs[0];
     const said = [expected, actual].map(String);
     const identity = !said.every(line => /^\|-(damage|heal|sethp)\|/.test(line));
     const named = ({ slot, name }) => said.some(line => line.includes(`${slot}: ${name}`));
-    return open.filter(stay => !forced.includes(stay.at) && stay.turn <= turn && (!trial.more || identity && named(stay)))
+    return open.filter(stay => !forced.includes(stay.at) && stay.turn <= turn && (!more || identity && named(stay)))
       .sort((a, b) => Number(named(b)) - Number(named(a)) || b.at - a.at)
       .map(({ at }) => [...forced, at].sort((a, b) => a - b)).filter(next => !tried.has(String(next)));
   };
-  await read([]);
+  await read(steadyReading(open, forced => linesForForced(sets, known, lines, formatid, forced)));
+  if (!readings.length) await read([]);
   while (!furthest(readings).trial.built.report.complete && Date.now() < deadline) {
-    const waiting = readings.filter(r => !r.spent);
-    if (!waiting.length) break;
+    const waiting = readings.filter(r => !r.spent), room = readings.length < MOST_READINGS;
+    if (!waiting.length) {
+      if (tried.has('') || !room) break;
+      await read([]);
+      continue;
+    }
     const base = furthest(waiting);
-    const next = readings.length < MOST_READINGS ? suspects(base) : [];
+    const next = room ? suspects(base) : [];
     if (next.length) await read(next[0]);
-    else if (base.trial.more) base.trial = await base.trial.more();
+    else if (base.trial.more) base.trial = await base.trial.more(room ? trial => !trial.built.report.complete && suspects({ ...base, trial }, true).length : undefined);
     else base.spent = true;
   }
   const { trial } = furthest(readings);
