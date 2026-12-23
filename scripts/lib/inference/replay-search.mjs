@@ -3043,11 +3043,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 const edited = await test(replace(trial.sets, by, { item }), trial);
                 if (!edited) continue;
                 // One that takes the amount past what was shown leaves the rest to
-                // the stats it opens again. So does one that undoes an earlier hit,
-                // where the stat was at the end of its range.
+                // the stats it opens again. So does one that undoes an earlier hit.
                 const past = edited.score[0] === trial.score[0] && edited.score[1] === trial.score[1] &&
                   missedHit(edited, difference(edited), turns, slots)?.more === !hit.more;
-                const undid = atEnd && better(trial.score, edited.score) && readable(edited);
+                const undid = better(trial.score, edited.score) && readable(edited);
                 if ((past || undid || better(edited.score, trial.score)) && await keep({ trial: edited,
                   moved: [...moved.filter(m => !m.startsWith(`${id}:`) || !/[+-]/.test(m)), `${id}:item`] }, made)) return true;
               }
