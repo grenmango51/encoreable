@@ -773,7 +773,8 @@ async function statHints(trial, slots, channel, d, earlierHits) {
   // against it, whichever two stats a move uses and whoever they belong to.
   let striking;
   const earlierTargets = new Map(), owners = new Map();
-  // A transformed Pokemon plays with the stats of the one it copied.
+  // A transformed Pokemon plays with the stats of the one it copied, which has
+  // no slot on a supplied team.
   const copied = new Map();
   const damageReads = new Map(), statReads = new Map();
   let lookups;
@@ -845,10 +846,10 @@ async function statHints(trial, slots, channel, d, earlierHits) {
         for (const method of ['calculateStat', 'getStat']) {
           const base = mon[method];
           mon[method] = function (stat, ...args) {
-            const owner = mon.transformed && stat !== 'hp' && copied.get(mon) || slot;
+            const owner = mon.transformed && stat !== 'hp' && copied.has(mon) ? copied.get(mon) : slot;
             const calculation = method === 'calculateStat';
             const role = calculation && striking && { struck: striking.struck, raises: !striking.reads++ };
-            if (owner.pinned) return base.call(this, stat, ...args);
+            if (!owner || owner.pinned) return base.call(this, stat, ...args);
             if (b.turn === d.turn) hits.push({ slot: owner, by: slot, stat, at: b.log.length, calculation, ...role });
             if (readingHit && calculation) {
               if (!statReads.has(owner)) statReads.set(owner, new Set());
@@ -865,6 +866,15 @@ async function statHints(trial, slots, channel, d, earlierHits) {
             try { return base.call(this, stat, ...args); } finally { readingSpeed = previous; }
           };
         }
+      }
+      // A supplied team has no slots, but which read is a hit's first counts its own.
+      for (const mon of b.getAllPokemon()) {
+        if (owners.has(mon)) continue;
+        const { calculateStat } = mon;
+        mon.calculateStat = function (...args) {
+          if (striking) striking.reads++;
+          return calculateStat.apply(this, args);
+        };
       }
     }
     const log = stream.battle.log;
@@ -2493,7 +2503,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 let edited = await test(replace(trial.sets, slot, patch), trial);
                 if (!edited) continue;
                 // A new maximum can need another roll of the hit before the heal.
-                if (!hit && Number.isFinite(edited.score[2]) && hitBefore(difference(edited), turns, slots)) {
+                if (!hit && !edited.built.report.complete && Number.isFinite(edited.score[2]) &&
+                  hitBefore(difference(edited), turns, slots)) {
                   const redrawn = await test(edited.sets, edited, 'redraw');
                   if (better(redrawn.score, edited.score)) edited = redrawn;
                 }
