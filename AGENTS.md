@@ -362,7 +362,7 @@ the other from there. When a Pokémon could
 not move, hit itself or fainted before it acted, its choice was never shown, so
 where its place in the order is wrong a trial walks every choice of that turn,
 also where only an edit put it there; so it does for a move printed without its
-target. It tries first the choices whose priority and Speed fit that place. A move
+target. A guess for it that fits an earlier turn stays beside the next one. It tries first the choices whose priority and Speed fit that place. A move
 that needs no target but names another one than the replay has that die drawn
 again, and after several Speeds were put in order at once so has any other line
 that isn't the next actor's. A choice Showdown refuses is mended before anything else, one slot at a

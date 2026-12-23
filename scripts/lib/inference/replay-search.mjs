@@ -2517,7 +2517,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') : lines.every(line => line.startsWith('|-'));
         const tables = await paces(trial, d.turn, over, actors);
         if (!tables) return;
-        pairs.push({ first: actors[0].slot, second: actors[1].slot, tables });
+        // Told the same twice, the Speeds are not what is wrong.
+        const pair = { first: actors[0].slot, second: actors[1].slot, tables };
+        if (pairs.some(x => x.first === pair.first && x.second === pair.second && JSON.stringify(x.tables) === JSON.stringify(tables))) return;
+        pairs.push(pair);
         const speeds = orderedSpeeds(pairs, known) || orderedSpeeds(pairs, known, true);
         if (!speeds) return;
         let { sets } = base;
@@ -2548,14 +2551,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = base.sets[slot.s][slot.i];
       const optional = set.boxes?.standIns || [];
       const required = set.moves.filter(m => !optional.includes(m));
-      const has = new Set(set.moves.map(m => validator.dex.moves.get(m).priority));
+      const priority = m => validator.dex.moves.get(m).priority;
+      const has = set.moves.map(priority);
+      // A guess can also be what put its place on an earlier turn right, and
+      // stays: one of each priority, as far as there is room.
+      const kept = [...required, ...optional].filter((m, k, all) => k < required.length || !all.slice(0, k).some(x => priority(x) === priority(m))).slice(0, 3);
       const kinds = new Map();
       for (const id of optional.length ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
         const move = validator.dex.moves.get(id), key = `${move.priority} ${move.category === 'Status'}`;
-        if (stopped ? move.priority < 0 : move.priority > 0) if (!has.has(move.priority) && !kinds.has(key)) kinds.set(key, move);
+        if (!has.includes(move.priority) && !kinds.has(key) &&
+          (stopped ? move.priority < Math.max(...has) : move.priority > Math.min(...has))) kinds.set(key, move);
       }
       for (const move of kinds.values()) {
         if (await tryChange(slot, { moves: [...required, move.name] }, base)) return true;
+        if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
       }
       return false;
     };

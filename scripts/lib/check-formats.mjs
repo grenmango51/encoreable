@@ -879,6 +879,33 @@ console.log('PASS: two wrong guesses at one line are changed together, an abilit
 }
 console.log('PASS: whether a confused Pokémon acts is read the way its generation rolls it.');
 
+// A sleeper never shows what it chose. It was to Roar on one turn, after the
+// other's move, and to attack on the next, before it: both have to be guessed.
+{
+  const formatid = 'gen3ou';
+  const teams = [[
+    ['Blissey', 'Natural Cure', ['Seismic Toss'], 'Calm', { hp: 252, def: 252, spd: 4 }],
+    ['Salamence', 'Intimidate', ['Earthquake', 'Roar'], 'Adamant', { atk: 252, spe: 252, hp: 4 }],
+  ], [
+    ['Breloom', 'Effect Spore', ['Spore', 'Mach Punch', 'Leech Seed', 'Brick Break'], 'Adamant', { hp: 252, atk: 252, def: 4 }],
+  ]].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(([species, ability, moves, nature, evs]) =>
+    ({ species, ability, item: 'Leftovers', moves, nature, evs })), sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  for (const [one, two] of [['switch 2', 'move 1'], ['move 2', 'move 4'], ['move 1', 'move 4'], ['move 2', 'move 4']]) game.makeChoices(one, two);
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  assert.equal(observed.map(line => line.split('|')[1]).filter(kind => kind === 'move' || kind === 'cant').join(), 'move,move,cant,cant,move,move,cant');
+  game.destroy();
+  const { built, work } = await searchReplay({
+    formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  assert(work.rebuilds < 60, `${work.rebuilds} trial teams`);
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+}
+console.log('PASS: a sleeper gets a move for each place its turns were in.');
+
 // The next public line names the other side. The simulator instead
 // ended a field effect set by a Pokémon that has already switched out.
 {
