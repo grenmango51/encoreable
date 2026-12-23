@@ -2466,7 +2466,8 @@ function stateOf(kn) {
 
 /**
  * `idle` carries, between calls over the same links and orders, the state in
- * which each pair last removed nothing.
+ * which each pair last removed nothing, and `stars` that of each star: null
+ * leaves the stars out.
  */
 export function applyJoints(knowledge, index, orders = [], idle = new Map(), stars = idle) {
   if (!index.length) return 0;
@@ -2596,7 +2597,7 @@ export function applyJoints(knowledge, index, orders = [], idle = new Map(), sta
     if (exact && pairs.length === 1 && pairs[0].ab.length + pairs[0].ba.length === index.length) break;
   }
   // Pair propagation may have narrowed the Speed domains of the witnesses.
-  return removed + applyStars(neighbors, sharedSpeedNeighbors(knowledge, orderNeighbors), stars);
+  return stars ? removed + applyStars(neighbors, sharedSpeedNeighbors(knowledge, orderNeighbors), stars) : removed;
 }
 
 // Two defenders of the same attacker must admit the same value of its stat.

@@ -513,13 +513,11 @@ const gradeBattleDate = id => id === TRANSFORM_PROBE ? '2026-12-06'
 // Closed team sheets: one Reg M-D game in three, and the first 20 generated battles.
 const CLOSED_SAMPLE = new Set([...[...MIMIC_MD, ...DECEMBER].filter((_, k) => k % 3 === 0), ...FUZZ.slice(0, 20)]);
 
-// Closed battles that no machine finished with neither side known, in 70 to 100
-// minutes at 83b99d7: a run cannot wait for them. Take one out once it ends.
+// Closed battles that take a machine an hour or more with neither side known: a
+// run cannot wait for them. Take one out once it ends sooner.
 const ENDLESS = new Set([
-  ...[1, 6, 8, 10, 12].map(n => `fuzz:gen9championsvgc2026regmd:dev:${n}`),
-  'mimic:gen9championsvgc2026regmdbo3-2723156102',
+  ...[8, 10].map(n => `fuzz:gen9championsvgc2026regmd:dev:${n}`),
   'mimic:gen9championsvgc2026regmdbo3-2723571083',
-  'mimic:gen9championsvgc2026regmdbo3-2730204074',
 ]);
 
 const BATTLES = [...RECORDINGS, ...FUZZ, ...MIMIC, ...MIMIC_MD, ...DECEMBER, ...PLANTED, ...SWEPT, ...FORMATS].map(id => ({

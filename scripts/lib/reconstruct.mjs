@@ -41,7 +41,7 @@ import { shownAbilities } from './inference/usage.mjs';
 import { hpAt, trainingFor } from './replay-teams.mjs';
 
 const require = createRequire(import.meta.url);
-const { Battle, BattleStream, Dex, Pokemon, Teams, toID } = require('pokemon-showdown');
+const { Battle, BattleStream, Dex, Pokemon, Side, Teams, toID } = require('pokemon-showdown');
 // Not re-exported by `sim/index.ts`. This is the sim's
 // own resolver for the secret/public split, so no percentage arithmetic of ours
 // exists anywhere in this project.
@@ -1449,53 +1449,87 @@ export function override(obj, name, fn) {
 // Showdown asks for a listener on each active Pokemon several times per
 // event. Only remember an empty list. A listener itself carries mutable
 // state, a holder, ordering information and a callback into that battle.
-// The reviewed Champions findPokemonEventHandlers looks at these effect
-// identities only, except on duration queries. Look them up afresh even
-// within a single event: calling a handler can change any of them.
+// Battle.findPokemonEventHandlers looks at these effect identities only,
+// in every mod that keeps the method, except on duration queries. Look them
+// up afresh for every event: calling a handler can change any of them.
 const missesByDex = new WeakMap();
 function sameEffects(entry, p, slots) {
   if (entry.species !== p.baseSpecies || entry.status !== p.status ||
       entry.ability !== p.ability || entry.item !== p.item) return false;
+  return sameIds(entry.volatiles, p.volatiles) && sameIds(entry.slots, slots);
+}
+function sameIds(ids, held) {
   let i = 0;
-  for (const id in p.volatiles) if (entry.volatiles[i++] !== id) return false;
-  if (i !== entry.volatiles.length) return false;
-  i = 0;
-  for (const id in slots) if (entry.slots[i++] !== id) return false;
-  return i === entry.slots.length;
+  for (const id in held) if (ids[i++] !== id) return false;
+  return i === ids.length;
 }
 
+// The names an event is asked under, spelt once: a name put together for
+// every look-up is a new string to be hashed each time.
+const eventNames = new Map();
+const UNPREFIXED = ['BeforeTurn', 'Update', 'Weather', 'WeatherChange', 'TerrainChange'];
+function namesOf(event) {
+  let names = eventNames.get(event);
+  if (!names) {
+    const [on, ally, any, foe, source] = Object.keys(Object.fromEntries(
+      ['', 'Ally', 'Any', 'Foe', 'Source'].map(who => [`on${who}${event}`, 0])));
+    eventNames.set(event, names = { on, ally, any, foe, source, prefixed: !UNPREFIXED.includes(event) });
+  }
+  return names;
+}
+
+const watches = new WeakMap();
+
+/**
+ * Returns a watch. A hook that records what the simulator asks of each
+ * Pokemon's effects (`getCallback`) sets its `asked(pokemon, name)`, and one
+ * that records the look-ups themselves (`findPokemonEventHandlers`) its
+ * `skipped(pokemon, name)`: a remembered miss calls them in place of what it
+ * saves.
+ */
 export function rememberEmptyHandlers(battle, verify) {
+  if (watches.has(battle)) return watches.get(battle);
   const find = battle.findPokemonEventHandlers;
   const dex = battle.dex;
-  if (dex.currentMod !== 'champions' || find !== Battle.prototype.findPokemonEventHandlers ||
-      battle.getCallback !== Battle.prototype.getCallback) return;
-  let bySpecies = missesByDex.get(dex);
-  if (!bySpecies) missesByDex.set(dex, bySpecies = new WeakMap());
+  const watch = { asked: null, skipped: null };
+  if (find !== Battle.prototype.findPokemonEventHandlers ||
+      battle.getCallback !== Battle.prototype.getCallback) return watch;
+  watches.set(battle, watch);
+  let memory = missesByDex.get(dex);
+  if (!memory) missesByDex.set(dex, memory = { species: new WeakMap(), side: [], field: [] });
   const last = new WeakMap();
-  const lookup = function (p, name, key) {
-    if (key || name === 'onSwitchIn' || this !== battle || p.battle !== battle ||
+  const remember = (states, entry, most) => {
+    if (states.length >= most) states.shift();
+    states.push(entry);
+    return entry;
+  };
+  // What is known of the effects a Pokemon holds now, or null if something
+  // other than the simulator answers for them.
+  const entryOf = p => {
+    if (p.battle !== battle ||
         p.getStatus !== Pokemon.prototype.getStatus || p.getItem !== Pokemon.prototype.getItem ||
-        p.getAbility !== Pokemon.prototype.getAbility) return find.call(this, p, name, key);
+        p.getAbility !== Pokemon.prototype.getAbility) return null;
     const slots = p.side.slotConditions[p.position];
     let entry = last.get(p);
     if (!entry || !sameEffects(entry, p, slots)) {
-      let states = bySpecies.get(p.baseSpecies);
-      if (!states) bySpecies.set(p.baseSpecies, states = []);
-      entry = states.find(e => sameEffects(e, p, slots));
-      if (!entry) {
-        entry = {
-          species: p.baseSpecies, status: p.status, ability: p.ability, item: p.item,
-          volatiles: Object.keys(p.volatiles), slots: slots ? Object.keys(slots) : [], empty: new Set(),
-        };
-        if (states.length >= 16) states.shift();
-        states.push(entry);
-      }
+      let states = memory.species.get(p.baseSpecies);
+      if (!states) memory.species.set(p.baseSpecies, states = []);
+      entry = states.find(e => sameEffects(e, p, slots)) || remember(states, {
+        species: p.baseSpecies, status: p.status, ability: p.ability, item: p.item,
+        volatiles: Object.keys(p.volatiles), slots: slots ? Object.keys(slots) : [], empty: new Set(),
+      }, 16);
       last.set(p, entry);
     }
+    return entry;
+  };
+  const lookup = function (p, name, key) {
+    const entry = key || name === 'onSwitchIn' || this !== battle ? null : entryOf(p);
+    if (!entry) return find.call(this, p, name, key);
     if (entry.empty.has(name)) {
       if (verify && find.call(this, p, name, key).length) {
         throw new Error(`Simulator found a handler for a cached miss on ${p.fullname} ${name}`);
       }
+      watch.asked?.(p, name);
       // findEventHandlers appends other listeners to the returned array.
       return [];
     }
@@ -1503,8 +1537,99 @@ export function rememberEmptyHandlers(battle, verify) {
     if (!handlers.length) entry.empty.add(name);
     return handlers;
   };
-  // Keep the hook out of snapshots and state signatures.
-  Object.defineProperty(battle, 'findPokemonEventHandlers', { value: lookup, configurable: true, writable: true });
+  // Keep the hooks out of snapshots and state signatures.
+  const install = (name, value) =>
+    Object.defineProperty(battle, name, { value, configurable: true, writable: true });
+  install('findPokemonEventHandlers', lookup);
+
+  // An event asks every active Pokemon under two or three names, then the
+  // sides, the field and the format, and most often nothing listens. Ask the
+  // same in the same order as Battle.findEventHandlers, reading what each
+  // holds once. A battle of more than two sides, or with listeners of its
+  // own, is the simulator's to go through.
+  const findAll = battle.findEventHandlers;
+  const own = Battle.prototype;
+  if (findAll !== own.findEventHandlers || battle.findSideEventHandlers !== own.findSideEventHandlers ||
+      battle.findFieldEventHandlers !== own.findFieldEventHandlers ||
+      battle.findBattleEventHandlers !== own.findBattleEventHandlers) return watch;
+  const ask = (handlers, p, entry, name) => {
+    if (entry?.empty.has(name)) {
+      watch.asked?.(p, name);
+      watch.skipped?.(p, name);
+    } else {
+      for (const handler of battle.findPokemonEventHandlers(p, name)) handlers.push(handler);
+    }
+  };
+  const held = new WeakMap();
+  const conditionsOf = (holder, states, conditions, weather, terrain) => {
+    const same = e => e.weather === weather && e.terrain === terrain && sameIds(e.ids, conditions);
+    let entry = held.get(holder);
+    if (!entry || !same(entry)) {
+      entry = states.find(same) ||
+        remember(states, { weather, terrain, ids: Object.keys(conditions), empty: new Set() }, 32);
+      held.set(holder, entry);
+    }
+    return entry;
+  };
+  const askHolder = (handlers, method, holder, entry, name) => {
+    if (entry.empty.has(name)) return;
+    const found = battle[method](holder, name);
+    if (!found.length) entry.empty.add(name);
+    for (const handler of found) handlers.push(handler);
+  };
+  const events = function (target, event, source) {
+    if (this !== battle || battle.sides.length > 2 || battle.events ||
+        Array.isArray(target) || target instanceof Side) return findAll.call(this, target, event, source);
+    const { on, ally, any, foe, source: bySource, prefixed } = namesOf(event);
+    const handlers = [];
+    let side = null;
+    if (target instanceof Pokemon && (target.isActive || source?.isActive)) {
+      side = target.side;
+      const entry = entryOf(target);
+      ask(handlers, target, entry, on);
+      if (prefixed) {
+        // Through the simulator's own methods: an evidence pass tells their
+        // question, who is left standing, from a reading of HP.
+        for (const p of target.alliesAndSelf()) {
+          const its = p === target ? entry : entryOf(p);
+          ask(handlers, p, its, ally);
+          ask(handlers, p, its, any);
+        }
+        for (const p of target.foes()) {
+          const its = entryOf(p);
+          ask(handlers, p, its, foe);
+          ask(handlers, p, its, any);
+        }
+      }
+    }
+    if (source && prefixed) ask(handlers, source, entryOf(source), bySource);
+    if (side) {
+      for (const each of battle.sides) {
+        const entry = conditionsOf(each, memory.side, each.sideConditions, '', '');
+        if (!entry.ids.length) continue;
+        if (each === side) askHolder(handlers, 'findSideEventHandlers', each, entry, on);
+        else if (prefixed) askHolder(handlers, 'findSideEventHandlers', each, entry, foe);
+        if (prefixed) askHolder(handlers, 'findSideEventHandlers', each, entry, any);
+      }
+    }
+    const { field } = battle;
+    askHolder(handlers, 'findFieldEventHandlers', field,
+      conditionsOf(field, memory.field, field.pseudoWeather, field.weather, field.terrain), on);
+    if (battle.format[on] !== undefined) {
+      for (const handler of battle.findBattleEventHandlers(on)) handlers.push(handler);
+    }
+    if (verify) {
+      const real = findAll.call(this, target, event, source);
+      if (real.length !== handlers.length || real.some((h, i) => h.effect !== handlers[i].effect ||
+          h.effectHolder !== handlers[i].effectHolder || h.state !== handlers[i].state ||
+          typeof h.callback !== typeof handlers[i].callback)) {
+        throw new Error(`Simulator found other handlers for ${event} on ${target}`);
+      }
+    }
+    return handlers;
+  };
+  install('findEventHandlers', events);
+  return watch;
 }
 
 // ------------------------------------------------------------ per-draw control
@@ -1683,7 +1808,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
  * cannot be placed - the turn already disagrees, a Substitute took it, a roll
  * the dry run cannot answer - gets no entry and is searched in full.
  */
-function steerDice(battle, { at, turn, compare, channel, out, announced, openSheet }) {
+function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   const st = battle.__rng;
   const actions = battle.actions;
   let draws = null;
@@ -2092,48 +2217,46 @@ function steerDice(battle, { at, turn, compare, channel, out, announced, openShe
   };
 
   const origGetDamage = actions.getDamage;
-  if (openSheet) {
-    // A self-hit takes its roll outside getDamage. Read it when the
-    // simulator hands the result to damage, so the dry calculation
-    // uses the same event source and effect as the real hit.
-    const self = actions.getConfusionDamage;
-    const damage = battle.damage;
-    let pending = null;
-    actions.getConfusionDamage = function (pokemon, power) {
-      if (at.k !== turn || st.dry || draws) return self.call(this, pokemon, power);
-      const seen = expect(pokemon, battle.effect?.id);
-      if (!seen || seen.line < 0) return self.call(this, pokemon, power);
-      const items = snapItems([pokemon]);
-      const calc = () => self.call(this, pokemon, power);
-      const got = [];
-      draws = got;
-      try {
-        const { value, thrown } = withDice(st, calc);
-        if (got.length === 1 && typeof value === 'number') {
-          pending = { pokemon, value, seen, items, calc, thrown, i: got[0] };
-        }
-        return value;
-      } finally {
-        draws = null;
+  // A self-hit takes its roll outside getDamage. Read it when the
+  // simulator hands the result to damage, so the dry calculation
+  // uses the same event source and effect as the real hit.
+  const self = actions.getConfusionDamage;
+  const damage = battle.damage;
+  let pending = null;
+  actions.getConfusionDamage = function (pokemon, power) {
+    if (at.k !== turn || st.dry || draws) return self.call(this, pokemon, power);
+    const seen = expect(pokemon, battle.effect?.id);
+    if (!seen || seen.line < 0) return self.call(this, pokemon, power);
+    const items = snapItems([pokemon]);
+    const calc = () => self.call(this, pokemon, power);
+    const got = [];
+    draws = got;
+    try {
+      const { value, thrown } = withDice(st, calc);
+      if (got.length === 1 && typeof value === 'number') {
+        pending = { pokemon, value, seen, items, calc, thrown, i: got[0] };
       }
-    };
-    battle.damage = function (value, target, source, effect) {
-      const hit = pending;
-      pending = null;
-      if (hit && at.k === turn && !st.dry && target === hit.pokemon && source === target &&
-          value === hit.value && effect && typeof effect === 'object') {
-        const current = faceOf(hit.i);
-        if (current !== undefined) {
-          const fits = bracket(source, target, effect, null, hit.items, hit.seen, current, value, hit.thrown, hit.calc);
-          if (fits) {
-            out.set(hit.i, fits);
-            count('self-hit rolls read from the simulator');
-          }
+      return value;
+    } finally {
+      draws = null;
+    }
+  };
+  battle.damage = function (value, target, source, effect) {
+    const hit = pending;
+    pending = null;
+    if (hit && at.k === turn && !st.dry && target === hit.pokemon && source === target &&
+        value === hit.value && effect && typeof effect === 'object') {
+      const current = faceOf(hit.i);
+      if (current !== undefined) {
+        const fits = bracket(source, target, effect, null, hit.items, hit.seen, current, value, hit.thrown, hit.calc);
+        if (fits) {
+          out.set(hit.i, fits);
+          count('self-hit rolls read from the simulator');
         }
       }
-      return damage.apply(this, arguments);
-    };
-  }
+    }
+    return damage.apply(this, arguments);
+  };
   actions.getDamage = function (source, target, move, suppress) {
     if (at.k !== turn || st.dry || draws || typeof move !== 'object' || !move || move.category === 'Status') {
       return origGetDamage.call(this, source, target, move, suppress);
@@ -2961,7 +3084,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (battle.inputLog[1]?.startsWith('>rng at ')) battle.inputLog.splice(1, 1);
     if (Object.keys(subs).length) battle.inputLog.splice(1, 0, atLine(subs));
   }
-  if (state0.openSheet) rememberEmptyHandlers(battle, !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES);
+  rememberEmptyHandlers(battle, !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES);
   const sendLine = stream
     ? line => stream.write(line)
     : (line) => {
@@ -3173,7 +3296,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   };
   const steered = steer === null ? null : new Map();
   const announced = steered && lateRolls && battle.activePerHalf === 2 ? new Map() : null;
-  if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered, announced, openSheet: state0.openSheet });
+  if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered, announced });
   if (!from) await stream.write(header.slice(1).join('\n'));
 
   const notes = from ? from.notes.slice() : [];
@@ -3356,7 +3479,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     invisiblePrios[k] = state.invisiblePrios;
     // Only a turn with more variants than the search walks needs the unseen
     // choices first; every variant of any other turn is walked anyway.
-    if (radices && !radices[k] && state.unseenWidth > 1 && state.variantWidth > maxVariants) radices[k] = state.unseenWidth;
+    // A turn handed in with its layout keeps it, 0 for the plain one.
+    if (radices && radices[k] == null && state.unseenWidth > 1 && state.variantWidth > maxVariants) radices[k] = state.unseenWidth;
     // A pin can start this turn on a nonzero variant before its first
     // play has established the hidden-choice radix. The same number may
     // now name different moves. Never attribute that play's target reads
@@ -3759,6 +3883,21 @@ function prober(common, t) {
   };
 }
 
+// A Pokemon's turn to act opens with its move, with what kept it from moving,
+// with its confusion, or with its waking up or thawing.
+const OPENS_ACT = /^\|(move|cant)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
+
+export function opensMoveAct(text) {
+  if (!OPENS_ACT.test(text)) return false;
+  const kind = text.split('|')[1];
+  if (kind === 'cant') return !tagsOf(text).of;
+  if (kind === 'move') {
+    const from = tagsOf(text).from;
+    return !from || from === 'lockedmove';
+  }
+  return true;
+}
+
 /**
  * How well a run agreed with turn `t`, as `[lines, fields, shared]`.
  *
@@ -3774,19 +3913,6 @@ function prober(common, t) {
  * the flinch together, and the run that has it moving where the replay has it
  * flinch has its name right.
  */
-const OPENS_ACT = /^\|(move|cant)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
-
-function opensMoveAct(text) {
-  if (!OPENS_ACT.test(text)) return false;
-  const kind = text.split('|')[1];
-  if (kind === 'cant') return !tagsOf(text).of;
-  if (kind === 'move') {
-    const from = tagsOf(text).from;
-    return !from || from === 'lockedmove';
-  }
-  return true;
-}
-
 function scoreOf(run, t) {
   if (run.badTurn === null || run.badTurn > t) return [Infinity, 0, 0];
   if (run.badTurn < t) return [-Infinity, 0, 0];
@@ -5023,6 +5149,7 @@ async function reconstructOnce({
   maxDieBacktracks = DIE_BACKTRACKS,
   exact = null,
   pins = null,
+  layouts = null,
   lookahead = false,
   threads = os.availableParallelism(),
   deadline = Infinity,
@@ -5051,6 +5178,9 @@ async function reconstructOnce({
     const idx = Number(k);
     if (idx >= 0 && idx < variants.length && v >= 0) variants[idx] = v;
   }
+  // Dice pinned after a turn that plays differently have moved. A choice handed
+  // in with its layout has not, and is still the first guess for its own turn.
+  const carried = layouts ? [...variants] : [];
   const spent = new Array(segments.length).fill(0);
   const subs = {};
   const subTurn = {};
@@ -5077,7 +5207,7 @@ async function reconstructOnce({
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
     directed,
-    id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: {}, maxVariants, recorded,
+    id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: { ...layouts }, maxVariants, recorded,
     unusedPriorityDraws: stopAtMismatch && expandedFormat(formatid),
     lateRolls: !!trialPlan && stopAtMismatch && expandedFormat(formatid),
     turnPlays: openSheet || (channel === 0 && guessed?.length === 2) || (stopAtMismatch && expandedFormat(formatid))
@@ -5273,7 +5403,7 @@ async function reconstructOnce({
     const held = known?.partial && run.diffs[0]?.index >= compareTurn(common, t, []).exactUpTo;
     const clearFrom = held ? t + 1 : t;
     forget(clearFrom);
-    for (let k = clearFrom; k < variants.length; k++) variants[k] = 0;
+    for (let k = clearFrom; k < variants.length; k++) variants[k] = carried[k] || 0;
     run = await playTrial('after clearing a turn', clearFrom);
   }
 
@@ -6249,7 +6379,7 @@ async function reconstructOnce({
     }
     onProgress(`turn ${t}: unreachable, redrawing turn ${back}`);
     count(hpFigure ? 'rebuild backtracks over an HP figure' : 'rebuild backtracks over a die');
-    for (let i = back + 1; i < variants.length; i++) { variants[i] = 0; spent[i] = 0; }
+    for (let i = back + 1; i < variants.length; i++) { variants[i] = carried[i] || 0; spent[i] = 0; }
     const backFrom = eventsNow();
     run = await playTrial('after a backtrack');
     count('rebuild backtracks events', eventsNow() - backFrom);
@@ -6330,6 +6460,8 @@ async function reconstructOnce({
     starts: run.starts,
     seed: startSeed,
     pins: { subs: { ...subs }, turns: Object.fromEntries(run.trace.map(r => [r.i, r.mark])), variants: [...variants] },
+    // How the choices in `variants` are numbered, by turn (`radices`).
+    layouts: Object.fromEntries(variants.flatMap((v, t) => (v ? [[t, common.radices[t] || 0]] : []))),
     dice: run.trace.map(({ i, from, to, value, mark, chance, at }) => ({ i, from, to, value, mark, chance, at })),
     choices: run.choices.map(({ turn, side, choice, at }) => ({ turn, side, choice, at })),
     variantsTried: complete ? null : { turn: run.diffs[0]?.turn ?? null, variants: variantsAt.get(run.diffs[0]?.turn) || [] },

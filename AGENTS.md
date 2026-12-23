@@ -73,7 +73,8 @@ Random battles and Gen 9 VGC are out of scope.
   Every tier grades closed team sheets too (the battles `benchmark.js` marks `closed`, from each
   player's screen; the quick slice one case of them). Closed views keep every revealed item and
   ability and try unshown ones with at least 1% species usage, or all legal ones when usage is
-  unavailable. The VGC usage cut stays within VGC. For the additional formats the prior orders guesses only and
+  unavailable. Where a complete rebuild needed rarer equipment on a Pokémon that took the field,
+  that stays possible too. The VGC usage cut stays within VGC. For the additional formats the prior orders guesses only and
   never removes sets. A snapshot from another format supplies no usage for equipment its validator
   disallows or whose historical legality is unknown. A battle uses only snapshots for months
   that ended before it started, preferring its regulation. Undated battles keep all legal
@@ -306,9 +307,27 @@ but stalls later, first retry from before the proposal, fitting spreads
 under the original equipment. The later disagreement still gets the
 wider search over defences and items if needed.
 Reg M-D spectators with both teams hidden and no possible disguise also
-try legal whole teams before the closed search. A complete replay seeds the
-same equipment and spread reading. Otherwise the original priority pools
-remain available. This does not change the player's usage cut.
+try legal whole teams before the closed search. A player's view with one
+hidden team tries the likeliest equipment first, then a few whole teams,
+then takes turns between the search over equipment and the rest of the whole
+teams. A complete replay seeds the same equipment and spread reading.
+Otherwise the original priority pools remain available.
+
+An edit can explain one line and undo an earlier one. The search then mends the
+earlier line from the edited team before it drops the edit. Right after the
+first order it follows such edits in a chain. A missed hit, drain or recoil
+shows by how much one stat of the attacker or the target is off, by the
+simulator's own stat formula. The chain moves that stat within the range the
+sixteen rolls allow, goes to the hit the edit undoes, and mends that one with a
+stat it has not moved that way yet. A Speed that puts two actions in order can
+undo an amount before them: the same chain mends that amount and holds the
+Speed. Where one Speed acts too early and another too late, under the item held
+or one Showdown consulted for Speed, it halves the gap. When a Pokémon could not
+move or hit itself, its choice was never shown, so where its place in the order
+is wrong a trial walks every choice of that turn. A knockout does not show how
+far off a hit was, so a second team that ends on the same one gets its own
+repair. After every order of the search has run once, it goes on from the best
+team with wider limits for as long as that reaches later turns.
 
 `npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
 eight ladders and Reg M-D including Bo3, each to an empty public search page.

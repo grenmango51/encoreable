@@ -363,6 +363,48 @@ console.log('PASS: the oracle checks both starting requests before submitting ei
 }
 console.log('PASS: simulator handler misses are scoped to the live effects.');
 
+{
+  // The same questions to a battle left alone, as what each side holds changes.
+  const team = Teams.pack([
+    { species: 'Pikachu', ability: 'Static', moves: ['Protect'] }, { species: 'Raichu', ability: 'Static', moves: ['Protect'] },
+    { species: 'Incineroar', ability: 'Intimidate', moves: ['Protect'] }, { species: 'Torkoal', ability: 'Drought', moves: ['Protect'] },
+  ]);
+  const battles = [0, 1].map(() => new Battle({
+    formatid: 'gen9championsvgc2026regmd', p1: { team }, p2: { team }, seed: '1,2,3,4',
+  }));
+  try {
+    for (const b of battles) for (const side of ['p1', 'p2']) b.choose(side, 'team 1234');
+    rememberEmptyHandlers(battles[0], false);
+    assert.notEqual(battles[0].findEventHandlers, battles[1].findEventHandlers);
+    const events = ['Update', 'SwitchIn', 'ModifyDamage', 'BasePower', 'ModifySpe', 'TryHit', 'Residual', 'SetStatus', 'Weather'];
+    const changes = [
+      () => {},
+      b => { b.p1.active[0].item = 'sitrusberry'; b.p2.active[1].item = 'choicescarf'; },
+      b => { b.p2.active[0].ability = 'intimidate'; b.p1.active[1].status = 'par'; },
+      b => { b.p1.addSideCondition('tailwind', b.p1.active[0]); b.p2.addSideCondition('reflect', b.p2.active[0]); },
+      b => b.field.setWeather('raindance', b.p1.active[0]),
+      b => { b.p1.active[0].addVolatile('protect'); b.p2.addSlotCondition(b.p2.active[0], 'wish', b.p2.active[0]); },
+      b => { b.p1.active[0].item = ''; b.p1.removeSideCondition('tailwind'); b.field.clearWeather(); b.p2.active[1].hp = 0; },
+    ];
+    const found = (b, event, target, source) => b.findEventHandlers(target, event, source)
+      .map(h => [h.effect.id, String(h.effectHolder), typeof h.callback, h.end ? 'ends' : '']);
+    for (const change of changes) {
+      for (const b of battles) change(b);
+      for (const event of [...events, ...events]) {
+        for (const [t, s] of [['p1', 'p2'], ['p2', 'p1'], ['p1', null]]) {
+          for (const i of [0, 1]) {
+            const [asked, real] = battles.map(b => found(b, event, b[t].active[i], s && b[s].active[1 - i]));
+            assert.deepEqual(asked, real, `${event} asks the same listeners in the same order`);
+          }
+        }
+        const [asked, real] = battles.map(b => found(b, event, b));
+        assert.deepEqual(asked, real);
+      }
+    }
+  } finally { for (const b of battles) b.destroy(); }
+}
+console.log('PASS: an event asks the listeners the simulator would, in its order, as the effects change.');
+
 function checkChoiceOmission() {
   const team = Teams.pack([
     { species: 'Pikachu', ability: 'Static', moves: ['Protect'] },

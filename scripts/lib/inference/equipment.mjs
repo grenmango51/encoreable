@@ -1,6 +1,7 @@
 /** Observe the simulator's equipment questions in both the trial search and
  * the guarded closed-sheet evidence runs. The latter must see every read. */
 import { createRequire } from 'module';
+import { rememberEmptyHandlers } from '../reconstruct.mjs';
 const { toID } = createRequire(import.meta.url)('pokemon-showdown');
 
 export function rosterIndexOf(pokemon) {
@@ -31,6 +32,17 @@ export function effectMatchesLooked(dex, field, val, looked) {
   return checkObj(eff) || checkObj(eff.condition);
 }
 
+// The event a handler's name stands for, cut from each name once.
+const eventByName = new Map();
+function eventOf(name) {
+  let event = eventByName.get(name);
+  if (event === undefined) {
+    const text = String(name || '');
+    eventByName.set(name, event = text.startsWith('on') ? text.slice(2) : text);
+  }
+  return event;
+}
+
 /**
  * What Showdown asks each Pokemon's equipment for, recorded through `sink(pid,
  * name)`: every handler looked up for it (by event), every singleEvent on it,
@@ -40,6 +52,7 @@ export function effectMatchesLooked(dex, field, val, looked) {
  * at its start, then hook each Pokemon once the teams are in.
  */
 export function installClosedLookups(battle, sink) {
+  const misses = rememberEmptyHandlers(battle, !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES);
   let inMove = 0;
   let dispatching = 0;
   const wrapDispatch = fn => function (...args) {
@@ -51,20 +64,22 @@ export function installClosedLookups(battle, sink) {
     inMove++;
     try { return origUseMove.apply(this, args); } finally { inMove--; }
   };
+  const looked = (pokemon, callbackName) => {
+    if (!pokemon?.side) return;
+    const idx = rosterIndexOf(pokemon);
+    if (idx < 0) return;
+    const pid = `${pokemon.side.id}:${idx}`;
+    sink(pid, eventOf(callbackName));
+    if (callbackName === 'onSwitchIn') sink(pid, 'Start');
+  };
+  misses.skipped = looked;
   const origFind = battle.findPokemonEventHandlers;
   battle.findPokemonEventHandlers = function (pokemon, callbackName, getKey) {
-    if (pokemon?.side) {
-      const idx = rosterIndexOf(pokemon);
-      if (idx >= 0) {
-        const pid = `${pokemon.side.id}:${idx}`;
-        const ev = String(callbackName || '').startsWith('on') ? callbackName.slice(2) : String(callbackName || '');
-        sink(pid, ev);
-        if (callbackName === 'onSwitchIn') sink(pid, 'Start');
-      }
-    }
+    looked(pokemon, callbackName);
     dispatching++;
     try { return origFind.call(this, pokemon, callbackName, getKey); } finally { dispatching--; }
   };
+  battle.findEventHandlers = wrapDispatch(battle.findEventHandlers);
   battle.getCallback = wrapDispatch(battle.getCallback);
   const origSingle = battle.singleEvent;
   battle.singleEvent = function (eventid, effect, ...rest) {

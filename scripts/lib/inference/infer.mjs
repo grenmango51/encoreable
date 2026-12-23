@@ -885,12 +885,12 @@ function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
     const required = expandedFormat(formatid) && requiredItems(validator, sp.name);
     return ['', ...legalItems.get(sp.id)].filter(item => !taken.has(toID(item)) && (!required || required.has(item)));
   };
-  return (s, i, field, teams) => {
+  return (s, i, field, teams, beyond = null) => {
     const set = teams[s][i];
     if (set.boxes?.[field] !== 'assumed') return [set[field] || ''];
     const legal = field === 'item' ? availableItems(teams[s], s, i)
       : expandedFormat(formatid) ? formatAbilities(validator, set) : shownAbilities(dex, set.species);
-    return legal.filter(value => withinUsageCut(usage, dex, sets[s][i], field, value));
+    return legal.filter(value => withinUsageCut(usage, dex, sets[s][i], field, value) || beyond?.(value));
   };
 }
 
@@ -2510,10 +2510,14 @@ const STAGE2_SCALE = 1;
 // to the witness. Include the measured cost of repeated equipment rows
 // so sharing the work across natures does not starve the later proofs.
 const STAGE2_QUESTION = 2;
+// A quick rebuild from a VGC player's view still leaves a few classes worth
+// reading to the end. A spectator's are too many for a floor to finish, and in
+// the other formats it narrowed nothing.
+const STAGE2_LEAST = 10_000_000;
 const rowSavings = new WeakMap();
-const stage2Question = (best) => {
+const stage2Question = (best, least = 1) => {
   const prior = (best?.work?.events || 0) + (rowSavings.get(best) || 0);
-  const events = Math.max(1, STAGE2_QUESTION * prior);
+  const events = Math.max(least, STAGE2_QUESTION * prior);
   count('closed stage 2 budget basis', events);
   return events;
 };
@@ -2541,9 +2545,18 @@ function groupedItems(dex, items, separate) {
   return groups;
 }
 
+// How many whole teams a one-sided game's opening tries, and the events the
+// equipment climb may then take before the rest of that search.
+const OPENING_TRIALS = 48;
+const FIRST_GUESS_EVENTS = 3_000_000;
+const CLIMB_EVENTS = 8_000_000;
+// Without either team to go by the climb is the last resort, and would not end.
+const SPECTATOR_CLIMB_EVENTS = 40_000_000;
+
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
   const player = expandedFormat(formatid) || closedPlayerView(formatid, channel);
+  const stage2Least = !expandedFormat(formatid) && player ? STAGE2_LEAST : 1;
   const usage = player ? closedUsageFor(formatid, options.battleDate, options.usageFormat) : null;
   const dex = Dex.forFormat(formatid);
   const lines = observed.filter(l => typeof l === 'string');
@@ -2556,7 +2569,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const spectator = /^gen9championsvgc2026regmd(?:bo3)?$/.test(formatid) && channel === 0 &&
     !known.some(Boolean) && !options.pin && !options.forced?.length &&
     options.sets.every(team => team.every(set => set.boxes && !couldDisguise(dex, set)));
-  const propose = !options.pin && (expandedFormat(formatid) || spectator) &&
+  // With one side known, open with a few of the same trials, then the likeliest
+  // equipment, and hand what neither rebuilds to the rest of that search.
+  const oneSided = player && !expandedFormat(formatid) && known.some(Boolean) && !options.pin &&
+    !options.forced?.length && !wide && start === 'default' &&
+    options.sets.every((team, s) => known[s] || team.every(set => set.boxes));
+  const propose = !options.pin && (expandedFormat(formatid) || spectator || oneSided) &&
     !trainingFor(formatid).evs ? async sets => inferOnce({
       ...options, sets, hypotheses: false, noRestarts: true, readings: false, joints: false,
       proposeOnly: true, hidden: null, truth: null, parallel: null, deferSharedAttacks: true, readAhead: true,
@@ -2591,7 +2609,24 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   }
 
   const available = closedEquipmentCandidates(formatid, dex, usage, options.sets, options.pin);
-  const candidatesFor = (s, i, field, teams = currentSets) => available(s, i, field, teams);
+  // Teams that rebuild the log can hold what few people use, where nothing
+  // common plays it (an Incineroar that enters without Intimidate). What such a
+  // team holds outside the usage cut is possible, whatever its share: the item
+  // it held, and of the few abilities a species has, every one. The log says
+  // nothing about what a Pokemon that stayed on the bench holds.
+  const beyond = new Set();
+  const candidatesFor = (s, i, field, teams = currentSets) => available(s, i, field, teams, beyond.size
+    ? value => beyond.has(`${s}:${i}:${field}`) || beyond.has(`${s}:${i}:${field}:${toID(value)}`) : null);
+  const admit = (teams) => {
+    for (const { s, i } of fielded) {
+      const set = teams[s][i];
+      for (const field of ['item', 'ability']) {
+        if (set.boxes?.[field] !== 'assumed' || candidatesFor(s, i, field, teams).some(x => toID(x) === toID(set[field]))) continue;
+        beyond.add(field === 'item' ? `${s}:${i}:item:${toID(set.item)}` : `${s}:${i}:ability`);
+      }
+    }
+  };
+  if (usage && playback?.built.report.complete) admit(currentSets);
   if (playback && trainingFor(formatid).evs) {
     return inferEVs(options, playback, { candidatesFor, fielded, refute: refuteClosedEquipment, itemClause });
   }
@@ -2625,6 +2660,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
   const setsSig = candSets => fielded.map(({ s, i }) => `${s}:${i}:${toID(candSets[s][i].ability)}:${toID(candSets[s][i].item)}`).join('|');
   const cache = new Map();
+  // The climb pauses at `pause` events while the team search has teams left.
+  let pause = Infinity;
+  const going = () => Date.now() < deadline && eventsNow() < pause;
   const runHypothesis = async (candSets, extra = {}) => {
     const sig = `${setsSig(candSets)}${extra.noRestarts === false ? '|full' : extra.final ? '|final' : ''}`;
     // Unused slots cannot change the playback but can violate Item Clause.
@@ -2644,6 +2682,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       spend: freshSpend,
       hidden: hiddenOf(candSets),
       joints: false,
+      pauseAt: pause,
     }));
     if (res.complete && usage && hasIneligibleEquipment(res.sets || candSets, known, available)) {
       Object.assign(res, { complete: false, stop: 'equipment-cut' });
@@ -2656,7 +2695,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     if (extra.noRestarts !== false && !extra.final && !res.built.report.complete) res.finalSkipped = true;
     const diff = res.built.report.diffs[0];
     if (player) options.onProgress?.(`closed equipment result: ${res.complete ? 'rebuilt' : `turn ${diff?.turn ?? '?'} at line ${diff?.index ?? '?'} (${res.stop})`}`);
-    cache.set(key, res);
+    if (!res.complete && eventsNow() >= pause) res.cutShort = true;
+    else cache.set(key, res);
     return res;
   };
 
@@ -2743,30 +2783,39 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const itemGuess = (s, i, patch) => withItemClause(
     cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? patch : {})), s, i,
   );
-  let bestSets = withItemClause(usage ? cloneTeamsWithBoxes(currentSets, (s, i, set) => (
-    !known?.[s] && set.boxes?.item === 'assumed' ? select(set, 'item', candidatesFor(s, i, 'item')) : {}
-  )) : currentSets);
+  const startOf = teams => withItemClause(usage ? cloneTeamsWithBoxes(teams, (s, i, set) => (
+    !known?.[s] && set.boxes?.item === 'assumed' ? select(set, 'item', candidatesFor(s, i, 'item', teams)) : {}
+  )) : teams);
+  let bestSets = startOf(currentSets);
   let best;
-  if (playback) {
+  const readPlayback = async () => {
     best = absorb(await inferSpreads({
       ...options, sets: bestSets, playback, hypotheses: false, noRestarts: true, readings: false,
       finalIfRebuilt: true, hidden: hiddenOf(bestSets), joints: false,
     }));
-  }
-  while (!playback) {
-    bestSets = cloneTeamsWithBoxes(bestSets, (s, i, set) => {
-      if (known?.[s] || set.boxes?.ability !== 'assumed') return {};
-      const abilities = searchAbilities(s, i);
-      if (usage) return select(set, 'ability', abilities);
-      return abilities.some(a => toID(a) === toID(set.ability)) ? {} : { ability: abilities[0] };
-    });
-    currentSets = bestSets;
-    best = await runHypothesis(bestSets);
-    if (exhausted || !best.ruledOutAbility || Date.now() >= deadline) break;
-    const { side, index } = best.ruledOutAbility;
-    if (!searchAbilities(side, index).some(a => toID(a) !== toID(bestSets[side][index].ability)
-      && !ruled.get(`${side}:${index}`)?.has(toID(a)))) break;
-  }
+    // The team replays whatever its bench holds, and a slot the usage cut
+    // leaves nothing for still makes the reading partial.
+    if (player && usage && best.complete && bestSets.some((team, s) => !known?.[s] && team.some((set, i) =>
+      ['item', 'ability'].some(field => set.boxes?.[field] === 'assumed' && !candidatesFor(s, i, field, bestSets).length)))) {
+      Object.assign(best, { complete: false, stop: 'equipment-cut' });
+    }
+  };
+  const firstGuess = async () => {
+    for (;;) {
+      bestSets = cloneTeamsWithBoxes(bestSets, (s, i, set) => {
+        if (known?.[s] || set.boxes?.ability !== 'assumed') return {};
+        const abilities = searchAbilities(s, i);
+        if (usage) return select(set, 'ability', abilities);
+        return abilities.some(a => toID(a) === toID(set.ability)) ? {} : { ability: abilities[0] };
+      });
+      currentSets = bestSets;
+      best = await runHypothesis(bestSets);
+      if (exhausted || !best.ruledOutAbility || best.cutShort || Date.now() >= deadline) break;
+      const { side, index } = best.ruledOutAbility;
+      if (!searchAbilities(side, index).some(a => toID(a) !== toID(bestSets[side][index].ability)
+        && !ruled.get(`${side}:${index}`)?.has(toID(a)))) break;
+    }
+  };
 
   // A guess holding an ability a rebuild announced and the replay did not
   // print steps past it, as the first guess does, rather than being dropped.
@@ -2779,7 +2828,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const rebuildPastRuled = async (cand) => {
     cand = pastRuled(cand);
     let tried = await runHypothesis(cand);
-    while (tried.ruledOutAbility && Date.now() < deadline) {
+    while (tried.ruledOutAbility && going()) {
       const next = pastRuled(cand);
       if (abilitiesOf(next) === abilitiesOf(cand)) break;
       cand = next;
@@ -2789,8 +2838,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   };
   // Promising changes a step left unbuilt when it stopped early.
   const skipped = [];
-  const climbSteps = playback ? 0 : 4;
-  for (let step = 0; !exhausted && !best.complete && step < climbSteps && Date.now() < deadline; step++) {
+  const climbSteps = 4;
+  let step = 0;
+  const climbStep = async () => {
+    const waiting = [...skipped];
     const baseLines = battleLines(best.built.rawLog || []);
     const baseReach = reachOf(best.built.rawLog || [], observed, channel);
     const candidates = [];
@@ -2994,7 +3045,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     let nextSets = null;
     const consider = async (guess) => {
       const { cand, tried } = await rebuildPastRuled(guess);
-      if (tried.ruledOutAbility) return false;
+      if (tried.ruledOutAbility || tried.cutShort) return false;
       if (tried.complete) { nextBest = tried; nextSets = cand; return true; }
       if (furtherReach(tried, nextBest || best)) { nextBest = tried; nextSets = cand; }
       return false;
@@ -3004,7 +3055,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // The rest wait. On the last step, which no step follows, all go.
     const last = step === climbSteps - 1;
     for (const [k, { cand }] of candidates.entries()) {
-      if (Date.now() >= deadline || await consider(cand)) break;
+      if (!going() || await consider(cand)) break;
       if (!last && nextBest) {
         skipped.push(...candidates.slice(k + 1).map(c => c.cand));
         break;
@@ -3015,7 +3066,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // one turn on choices the lock then rejects): the promising changes the
     // earlier steps left waiting go before this step's fallback, in order,
     // up to the first that reaches further than this step's start.
-    while (!nextBest && skipped.length && Date.now() < deadline) {
+    while (!nextBest && skipped.length && going()) {
       if (await consider(skipped.shift())) break;
     }
     // Only when nothing probed reached further, most used first, up to the
@@ -3024,7 +3075,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // says the least and goes last.
     if (!nextBest) {
       for (const { cand } of reshaped.sort((a, b) => Number(Boolean(a.echo)) - Number(Boolean(b.echo)) || b.weight - a.weight)) {
-        if (Date.now() >= deadline || await consider(cand) || nextBest) break;
+        if (!going() || await consider(cand) || nextBest) break;
       }
     }
     // A probe replays the last rebuild's dice, so an ability that draws one of
@@ -3037,31 +3088,75 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         .filter(a => toID(a) !== toID(bestSets[s][i].ability))
         .map(a => ({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) })));
       for (const { cand } of untried.sort((a, b) => b.weight - a.weight)) {
-        if (Date.now() >= deadline || await consider(cand) || nextBest) break;
+        if (!going() || await consider(cand) || nextBest) break;
       }
     }
-    if (!nextBest) break;
+    // A pause leaves the step to be taken again, from what it has rebuilt.
+    if (eventsNow() >= pause && !nextBest?.complete) {
+      skipped.splice(0, skipped.length, ...waiting);
+      return;
+    }
+    step = nextBest ? step + 1 : climbSteps;
+    if (!nextBest) return;
     best = nextBest;
     bestSets = nextSets;
     currentSets = bestSets;
-  }
-  // A climb that gave up from where it went rebuilds the changes its early
-  // stops skipped, which a step that built all its promising changes would
-  // have tried, up to the first that rebuilds the log.
-  for (const guess of skipped) {
-    if (exhausted || best.complete || Date.now() >= deadline) break;
-    const { cand, tried } = await rebuildPastRuled(guess);
-    if (tried.complete && !tried.ruledOutAbility) {
-      best = tried;
-      bestSets = cand;
-      currentSets = bestSets;
+  };
+  let restarted = false;
+  const climb = async () => {
+    if (!best || best.cutShort) await firstGuess();
+    while (!exhausted && !best.complete && step < climbSteps && going()) await climbStep();
+    // A climb that gave up from where it went rebuilds the changes its early
+    // stops skipped, which a step that built all its promising changes would
+    // have tried, up to the first that rebuilds the log.
+    while (!exhausted && !best.complete && skipped.length && going()) {
+      const { cand, tried } = await rebuildPastRuled(skipped[0]);
+      if (tried.cutShort) return;
+      skipped.shift();
+      if (tried.complete && !tried.ruledOutAbility) {
+        best = tried;
+        bestSets = cand;
+        currentSets = bestSets;
+      }
+    }
+    if (!restarted && !exhausted && !best.complete && !wide && start === 'default' && going()) {
+      const full = await runHypothesis(bestSets, { noRestarts: false });
+      restarted = !full.cutShort;
+      if (restarted && furtherReach(full, best)) best = full;
+    }
+  };
+  const adopt = (trial, how) => {
+    count(how);
+    playback = trial;
+    currentSets = cloneTeamsWithBoxes(trial.sets);
+    if (usage) admit(currentSets);
+    exhausted = false;
+    bestSets = startOf(currentSets);
+  };
+  if (!playback) {
+    if (oneSided && FIRST_GUESS_EVENTS) {
+      pause = eventsNow() + FIRST_GUESS_EVENTS * budgetScale;
+      await firstGuess();
+      pause = Infinity;
+    }
+    let teamSearch = null;
+    if (oneSided && !best?.complete) {
+      const trial = await searchReplay(options, propose, { priorityPools: true, opening: OPENING_TRIALS });
+      if (trial?.built.report.complete) adopt(trial, 'closed openings rebuilt');
+      else teamSearch = trial?.more;
+    }
+    if (!playback && !best?.complete) {
+      if (teamSearch || spectator) pause = eventsNow() + (spectator ? SPECTATOR_CLIMB_EVENTS : CLIMB_EVENTS) * budgetScale;
+      await climb();
+      pause = Infinity;
+    }
+    if (teamSearch && !best.complete && Date.now() < deadline) {
+      const trial = await teamSearch();
+      if (trial.built.report.complete) adopt(trial, 'closed team searches rebuilt');
+      else await climb();
     }
   }
-
-  if (!playback && !exhausted && !best.complete && !wide && start === 'default' && Date.now() < deadline) {
-    const full = await runHypothesis(bestSets, { noRestarts: false });
-    if (furtherReach(full, best)) best = full;
-  }
+  if (playback) await readPlayback();
   // The guess the climb ends on without a rebuild is read once more with its
   // final reading, which the climb spared every guess that did not rebuild.
   if (!playback && best.finalSkipped) {
@@ -3097,7 +3192,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // the proof reads no line past them. Spreads stay as they are.
     const partial = !exhausted && !best.complete && best.built?.inputLog && player && !disguises.length;
     if (partial && Date.now() < deadline) {
-      const priorEvents = stage2Question(best);
+      const priorEvents = stage2Question(best, stage2Least);
       const survivingItems = new Map();
       const survivingAbilities = new Map();
       for (const [s, team] of bestSets.entries()) {
@@ -3128,7 +3223,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   } else {
     // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
     const stageStartEvents = eventsNow();
-    const priorEvents = stage2Question(best);
+    const priorEvents = stage2Question(best, stage2Least);
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts where Stage 2A's work ends: a refutation that
@@ -3813,6 +3908,9 @@ async function inferOnce({
   maxRounds = 16,
   deadline = Infinity,
   eventDeadline = Infinity,
+  // Stop here too, but only without a rebuild: one that reproduces the log is
+  // read in full, however late it came.
+  pauseAt = Infinity,
   allSpent = false,
   threads,
   onProgress = () => {},
@@ -3874,7 +3972,7 @@ async function inferOnce({
   // Restarts and alternate readings return their evidence to this caller.
   // Apply the display projection once, after the readings are combined.
   const options = { ...arguments[0], sets, spend, deferSharedAttacks: true };
-  const overEventCap = () => eventsNow() >= eventDeadline;
+  const overEventCap = () => eventsNow() >= Math.min(eventDeadline, pauseAt);
   const overBudget = () => Date.now() >= deadline || overEventCap();
   const markBudgetLimit = () => { limits.add(Date.now() >= deadline ? 'deadline' : 'eventCap'); };
   const hiddenFinal = hidden && Object.keys(hidden).length ? hidden : null;
@@ -7335,6 +7433,7 @@ async function inferOnce({
   // plain reading's search ran out without proving it wrong (audit A50), so
   // every Pokemon also keeps what the plain reading left it.
   const triedReadings = new Map();
+  if (built.report.complete) pauseAt = Infinity;
   if (!built.report.complete && readings && !overBudget()) {
     const packed = packOf(picks);
     const given = [...(forced || [])];
