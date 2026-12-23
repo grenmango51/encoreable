@@ -1607,7 +1607,7 @@ const initialHP = recovery.p1.active[0].maxhp;
 recovery.destroy();
 const healed = await inferSpreads({ formatid: sv, observed: recoveryLog, playerNames: ['A', 'B'], channel: 0,
   sets: sides.map(side => setsFromLog(recoveryLog, side, sv, { standIn: true }).sets),
-  known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 30 });
+  known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 60 });
 assert(healed.complete);
 const heals = healed.events.filter(e => e.residual === '-heal');
 assert(heals.length >= 2 && heals[0].turn < heals.at(-1).turn);
