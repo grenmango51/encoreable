@@ -12,12 +12,13 @@ import { decode, readAudit, unitRows } from './replay-batches.mjs';
 import { collectHistory, collectPanel, corpusRows, gzipRows, hash, historyBlocks, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
 import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
-import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
+import { inferSpreads, inferenceRecord, searchReadings } from './inference/infer.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { containsSpread, freshKnowledge, fullEvs, intersectKnowledge } from './inference/knowledge.mjs';
 import { REPLAY_FORMATS, expandedFormat, replayFormat, replayFormatId } from './formats.mjs';
 import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs';
-import { plantOf } from './replay-plants.mjs';
+import { PLANT_DATE, plantOf, plantRecipe } from './replay-plants.mjs';
+import { playFuzz } from './fuzz.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
 import { heldSpread, itemWeights, orderedSpeeds, searchReplay, speedsOf, typedSpread } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
@@ -2301,8 +2302,8 @@ console.log('PASS: a switch that Pursuit cut short is chosen again.');
     return [species, { now: battle.statModify(battle.dex.species.get(species).baseStats, { ...set, ivs: { spe: 31 } }, 'spe'), speeds }];
   }));
   const pair = (first, second) => ({ first, second, tables: [first, second].map(name => known.get(name).speeds.map(x => x.value)) });
-  const speed = (pairs, ties) => {
-    const found = orderedSpeeds(pairs, known, ties);
+  const speed = (pairs, ties, held) => {
+    const found = orderedSpeeds(pairs, known, ties, held);
     return found && Object.fromEntries([...found].map(([name, { value }]) => [name, value]));
   };
   const chain = speed([pair('Snorlax', 'Vaporeon'), pair('Vaporeon', 'Umbreon')]);
@@ -2311,6 +2312,11 @@ console.log('PASS: a switch that Pursuit cut short is chosen again.');
   assert.equal(speed(both), undefined);
   const tied = speed(both, true);
   assert.equal(tied.Umbreon, tied.Vaporeon);
+  // One of them can keep its Speed, and the other goes all the way.
+  const { now } = known.get('Umbreon');
+  assert(known.get('Vaporeon').now <= now && speed([pair('Vaporeon', 'Umbreon')]).Umbreon < now);
+  const alone = speed([pair('Vaporeon', 'Umbreon')], false, 'Umbreon');
+  assert(alone.Umbreon === now && alone.Vaporeon > now, JSON.stringify(alone));
 
   // A bulkier Pikachu that stays as fast and as strong: only another nature
   // pays for it, with some of the values the hit allows and not with others.
@@ -3247,4 +3253,32 @@ for (const [id, channel] of [
   const row = await gradeReplay({ ...plant, channel });
   assert.equal(row.result, 'PASS', JSON.stringify(row));
   console.log(`PASS: ${id} from p${channel}, with the hidden teams it was played with.`);
+}
+// Short generated battles seen by a spectator. Each has one line the search
+// used to give up at, thousands of trials later.
+for (const [formatid, n, shown, why] of [
+  // A Zoroark that posed as Machamp and left before anything unmasked it.
+  ['gen9championsbssregmd', 171, '|move|p2a: Machamp|Focus Blast|p1a: Rotom', 'an entrance read as an Illusion user nobody unmasked'],
+  // An Outrage of two turns. Nothing shows its end but that its user could switch.
+  ['gen9championsbssregmd', 201, '|move|p1a: Garchomp|Outrage|p2a: Torterra|[from] lockedmove', 'a lock redrawn to end where nothing showed it'],
+  // The queue is sorted again by the Speed of the Mega Evolution.
+  ['gen9championsdoublesou', 200, '|-mega|p2a: Raichu|Raichu|Raichunite Y', 'two moves ordered by the Speed after a Mega Evolution'],
+  // Its recoil, where the guess took a Rocky Helmet's damage at the same HP.
+  ['gen9doublesou', 212, '|-damage|p2a: Arcanine|83/100|[from] Recoil', 'an amount compared only with one of the same cause'],
+]) {
+  if (selection && selection !== formatid) continue;
+  const id = `short:${formatid}:dev:${n}`;
+  const { inputLog } = await playFuzz(plantRecipe({ formatid, n: id, varied: n % 2 === 0, cap: 8 }));
+  const { channels: { 0: observed }, players } = await playInput(inputLog);
+  assert(observed.includes(shown), `${id} no longer shows ${shown}`);
+  const { built, work } = await searchReadings({
+    formatid, observed, channel: 0, known: [false, false], playerNames: players.map(p => p.name),
+    sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+    battleDate: PLANT_DATE, sampleSeed: 1, threads: 1,
+  });
+  assert(built.report.complete, `${id}: ${JSON.stringify(built.report.diffs)}`);
+  assert(work.rebuilds < 1000, `${id} took ${work.rebuilds} trials`);
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  console.log(`PASS: ${id}, ${why}.`);
 }

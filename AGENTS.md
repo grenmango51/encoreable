@@ -248,7 +248,8 @@ private trials can also use earlier rolls on spread targets. Those
 rows cannot narrow ranges. When a move calls another move,
 the search can try its index in the array Showdown sampled. A locked
 continuation still needs a choice in the replay. Its release gives
-no further evidence about starting move slots.
+no further evidence about starting move slots. A choice refused over a
+lock, or a move only one log shows as locked, redraws how long the lock lasts.
 A public item consumption can supply an
 HP reading through Showdown's Eat callback if the holder, effect and
 single change agree and no unresolved input affects the answer.
@@ -276,6 +277,10 @@ change to preserve a previous hit. A change to both outgoing investments
 can require adjusting a third actor to keep an earlier order.
 When a later replacement identifies a disguised
 actor, the trial edits follow that identity back to the earlier lines.
+With no replacement an entrance can still have been the Illusion user. The search
+reads one that way where a stop names it, or once the plain reading has run out
+(`searchReadings`), and goes on from whichever reading got furthest. Such a reading
+rebuilds the battle and settles nothing: every spread stays open.
 At a hit it can try an item with a different investment in a stat
 Showdown read. It can fit a new Speed investment to the earlier hits
 and try investments giving both actors the same action Speed. If an
@@ -339,7 +344,13 @@ the stats already read alone. Where an edit leaves two actions in the wrong orde
 another Speed for either; where that puts other pairs wrong, it learns each pair
 from the trial that got it wrong and gives all of them Speeds that fit together.
 Two that moved in either order share one Speed. An order is mended this way before
-any item is tried for it. Two that are replaced go by the Speeds of those that left.
+any item is tried for it. Two that are replaced go by the Speeds of those that left,
+and two that move by those Showdown last sorted them by, after a Mega Evolution too.
+Where new Speeds for both undo an earlier hit, one of them moves alone. An item or an
+ability that turns a wrong line into a wrong order is followed the same way.
+
+How far off an amount is counts only against a line with the same cause: what a Rocky
+Helmet left is no nearer to what recoil should have.
 
 An amount that follows from the maximum HP alone first tries the maxima that can
 print the most of the percentages shown. What share of a maximum an effect moves
