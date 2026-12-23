@@ -4922,16 +4922,18 @@ function exactHp(rawLog, who) {
  * offered on its own, so there is nothing to re-derive. Moving it deliberately
  * to another equally consistent value is the only thing that changes the HP a
  * later turn inherits, and it is the same uniform draw over the same consistent
- * set that the forward pass makes.
+ * set that the forward pass makes. A trial of a guessed team wants a witness, not
+ * a fair sample: `toward` draws only among the values that leave more HP (1) or
+ * less (-1), where there are any.
  */
-async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict = false, failing = null, tried = null, alternatives = [], spend = () => true) {
+async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict = false, failing = null, tried = null, alternatives = [], spend = () => true, toward = 0) {
   if (!spend(1)) return false;
   const run = await runTo(common, subs, t, t);
   if (scoreOf(run, t)[0] !== Infinity) return false;
   const was = who ? exactHp(run.rawLog, who) : null;
 
   const options = [];
-  const moving = [];
+  const moving = [], aimed = [];
   let probes = 0;
   const draws = drawsOf(run.trace, t);
   const ask = prober(common, t);
@@ -4947,7 +4949,11 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       // Most of a turn's dice have nothing to do with the Pokemon that is stuck.
       // Only the ones that actually move its HP are worth spending a backtrack
       // on; the rest would redraw the turn and change nothing that matters.
-      if (who && exactHp(probe.rawLog, who) !== was) moving.push(...found);
+      const now = who ? exactHp(probe.rawLog, who) : null;
+      if (who && now !== was) {
+        moving.push(...found);
+        if ((now - was) * toward > 0) aimed.push(...found);
+      }
     }
   }
   ask.cancel();
@@ -5007,7 +5013,7 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
     }
     common.variants[failing] = keep;
   }
-  const pool = moving.length ? moving : strict ? [] : options;
+  const pool = aimed.length ? aimed : moving.length ? moving : strict ? [] : options;
   if (!pool.length) return false;
 
   const chosen = pool[sample.pick(pool.length)];
@@ -6324,6 +6330,11 @@ async function reconstructOnce({
     const line = onAttacker ? `|-damage|${attacker}|` : run.diffs[0]?.expected;
     const stuck = identName(String(line || '').split('|')[2]);
     const hpFigure = /^\|-(damage|heal|sethp)\|/.test(String(line || ''));
+    const [wanted, shown] = stopAtMismatch && hpFigure && !onAttacker ? [run.diffs[0].expected, run.diffs[0].actual].map((l) => {
+      const p = String(l).split('|');
+      return HP_FIELD[p[1]] && p[2] === String(line).split('|')[2] ? hpRank(String(p[HP_FIELD[p[1]]]).split(' ')[0], false)?.rank : undefined;
+    }) : [];
+    const toward = Math.sign(wanted - shown) || 0;
     // A short whole-team trial never uses a redraw beyond its budget.
     // Do not play all the earlier turns to find a die we cannot take.
     if (stopAtMismatch && (hpFigure ? backtracks >= maxBacktracks : dieBacktracks >= maxDieBacktracks)) {
@@ -6363,7 +6374,7 @@ async function reconstructOnce({
       if (hpFigure) forget(back + 1);
       const redrawFrom = eventsNow();
       moved = hpFigure
-        ? await redrawTurn(back, common, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later, [], spendRedraw)
+        ? await redrawTurn(back, common, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later, [], spendRedraw, toward)
         : await redrawTurn(back, common, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes, spendRedraw);
       const kind = hpFigure ? 'redraw scans for HP' : 'redraw scans for other lines';
       count(kind);

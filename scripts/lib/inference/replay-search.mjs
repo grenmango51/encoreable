@@ -2368,8 +2368,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 });
               for (const patch of patches) {
                 if (done() || trials() >= limit) return false;
-                const edited = await test(replace(trial.sets, slot, patch), trial);
+                let edited = await test(replace(trial.sets, slot, patch), trial);
                 if (!edited) continue;
+                // A new maximum can need another roll of the hit before the heal.
+                if (!hit && Number.isFinite(edited.score[2]) && hitBefore(difference(edited), turns, slots)) {
+                  const redrawn = await test(edited.sets, edited, 'redraw');
+                  if (better(redrawn.score, edited.score)) edited = redrawn;
+                }
                 if (better(edited.score, next.score)) next = edited;
                 if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
                 // A maximum that leaves the amount as far off explains nothing.
