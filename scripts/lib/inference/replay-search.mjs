@@ -1097,10 +1097,17 @@ function standing(diff, turns, slots) {
 // many times larger the damage has to be before some roll shows the loss: just
 // so, halfway, and by as much as leaves only the last roll. A drain or a recoil
 // is a share of the hit before it. A confused Pokemon that hurts itself deals
-// and takes one. Nothing where no hit was shown.
+// and takes one. A Substitute only shows whether it held, so its hit has no
+// amount. Nothing where no hit was shown.
 function missedHit({ built }, diff, turns, slots) {
   const [, kind, who, wanted] = String(diff.expected).split('|');
   const tags = tagsOf(diff.expected);
+  const [held, fell] = [diff.expected, diff.actual].map(line => /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/.exec(line));
+  if (held && fell && held[1] !== fell[1] && held[2] === fell[2]) {
+    const more = held[1] === 'end';
+    return { target: slots.find(x => x.side === identSide(who) && x.name === identName(who)), more,
+      steps: more ? [1.08, 1.2, 1.4] : [0.93, 0.85, 0.7] };
+  }
   const drain = kind === '-heal' && tags.from === 'drain' && tags.of, recoil = kind === '-damage' && tags.from === 'Recoil';
   const self = kind === '-damage' && tags.from === 'confusion';
   if (!drain && !recoil && !self && (kind !== '-damage' || tags.from)) return;
@@ -2003,6 +2010,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     let next = best;
     const further = () => next.score[0] > best.score[0] || next.score[1] > best.score[1];
+    // Whether what stopped a trial says which way its stats have to go.
+    const readable = trial => Number.isFinite(trial.score[2]) ||
+      !trial.built.report.complete && Boolean(missedHit(trial, difference(trial), turns, slots));
     const retreats = [];
     // The same, off the team a refused item was taken from.
     let freed = null;
@@ -2793,7 +2803,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             last = trial;
             if (better(trial.score, next.score)) next = trial;
             if (further()) return made;
-            if (Number.isFinite(trial.score[2])) made.push({ trial, moved: [...moved] });
+            if (readable(trial)) made.push({ trial, moved: [...moved] });
           }
         }
       } finally { model.destroy(); }
@@ -2843,7 +2853,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const { trial, moved } = ordered || step;
         if (better(trial.score, next.score)) next = trial;
         if (further()) return true;
-        if (Number.isFinite(trial.score[2])) made.push({ trial, moved });
+        if (readable(trial)) made.push({ trial, moved });
         return false;
       };
       try {
@@ -2966,7 +2976,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
           if (further()) return [];
-          if (Number.isFinite(trial.score[2]) && better(best.score, trial.score)) made.push({ trial, moved: [`${slot.side}:${slot.i}:swap`] });
+          if (readable(trial) && better(best.score, trial.score)) made.push({ trial, moved: [`${slot.side}:${slot.i}:swap`] });
         }
       }
       return made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : better(b.trial.score, a.trial.score) ? 1 : 0).slice(0, 12);
@@ -2989,7 +2999,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         if (further()) return [];
-        if (Number.isFinite(trial.score[2])) made.push({ trial, moved: [`${slot.side}:${slot.i}:item`] });
+        if (readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:item`] });
       }
       return made;
     };
@@ -3028,7 +3038,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             announcements++;
             if (better(trial.score, next.score)) next = trial;
             if (further()) return true;
-            if (Number.isFinite(trial.score[2])) undone.push({ trial, moved: [`${slot.side}:${slot.i}:item`] });
+            if (readable(trial)) undone.push({ trial, moved: [`${slot.side}:${slot.i}:item`] });
           }
         }
         return false;
@@ -3049,7 +3059,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!trial) continue;
         announcements++;
         if (better(trial.score, next.score)) { next = trial; return true; }
-        if (Number.isFinite(trial.score[2])) undone.push({ trial, moved: [`${slot.side}:${slot.i}:${field}`] });
+        if (readable(trial)) undone.push({ trial, moved: [`${slot.side}:${slot.i}:${field}`] });
         const other = difference(trial);
         if (other.turn !== diff.turn || other.index !== diff.index || other.actual === actual) continue;
         if (await tryAnnouncement(trial, new Set([...changed, slot]), undone)) return true;
@@ -3121,7 +3131,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const trial = !done() && await test(replace(best.sets, refused, { item: item.name }), best);
             if (!trial) continue;
             if (better(trial.score, next.score)) { next = trial; return true; }
-            if (Number.isFinite(trial.score[2])) held.push({ trial, moved: [`${id}:item`] });
+            if (readable(trial)) held.push({ trial, moved: [`${id}:item`] });
           }
           if (await chase(held.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1))) return true;
         }
@@ -3143,7 +3153,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             try { step = await inOrder(model, step); } finally { model.destroy(); }
             if (step && better(step.trial.score, next.score)) { next = step.trial; return true; }
           }
-          if (step && Number.isFinite(step.trial.score[2]) && await chase([step])) return true;
+          if (step && readable(step.trial) && await chase([step])) return true;
         }
         if (!Number.isFinite(free.score[2])) continue;
         const { hints, equipment } = await inspectStats(free);
