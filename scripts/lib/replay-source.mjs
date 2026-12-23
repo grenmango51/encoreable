@@ -68,6 +68,27 @@ export function formatFromTier(lines) {
   return formatid;
 }
 
+/**
+ * The format with the bans lifted that the replay shows were made after it.
+ * Only what a public line shows and today's rules refuse is let back in: a
+ * Pokemon on the preview, a Mega Evolution or a chosen move. Showdown takes
+ * such exceptions in the format's name, so its own validator and battles apply them.
+ */
+export function formatWhenPlayed(formatid, lines) {
+  if (!expandedFormat(formatid)) return formatid;
+  for (const side of ['p1', 'p2']) {
+    for (;;) {
+      let conflict;
+      try { setsFromLog(lines, side, formatid, { standIn: true }); } catch (e) { conflict = e.conflict; }
+      const rule = conflict && (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`);
+      // refused even with its ban lifted: something else is wrong with it
+      if (!rule || formatid.split(/@@@|,/).includes(rule)) break;
+      formatid += (formatid.includes('@@@') ? ',' : '@@@') + rule;
+    }
+  }
+  return formatid;
+}
+
 /** The `|player|pN|name|...` names, in slot order. */
 function playersFromLog(lines) {
   const names = [];
@@ -1879,13 +1900,14 @@ export function parseSource(file, raw) {
 
 /** Share the replay reader between a downloaded file and a corpus entry. */
 export function replaySource(link, lines = String(link.log || '').split('\n').map(line => line.replace(/\r$/, '')), file = null, raw = '') {
-  const formatid = formatFromTier(lines);
+  const tier = formatFromTier(lines);
+  const formatid = formatWhenPlayed(tier, lines);
   const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
   return {
     kind: 'replay',
     file,
     formatid,
-    usageFormat: link?.formatid || (bo3 ? `${formatid}bo3` : formatid),
+    usageFormat: link?.formatid || (bo3 ? `${tier}bo3` : tier),
     battleDate: battleDateOf(lines),
     players: playersFromLog(lines),
     packedTeams: [null, null], // a replay never carries stat points

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { battleLines } from './protocol.mjs';
-import { expandedFormat } from './formats.mjs';
+import { baseFormat, expandedFormat } from './formats.mjs';
 import { alignedTeam, chosenMovesMissing, loadSource, playerOptionsFromInputLog, replaySource, setsFromLog } from './replay-source.mjs';
 import { hash, readRows, withheldIds } from './replay-corpus.mjs';
 import { verifiedReplay } from './reconstruct.mjs';
@@ -57,12 +57,12 @@ export async function playInput(inputLog, watch = false) {
     }
     const raw = stream.battle.log.join('\n');
     const channels = extractChannelMessages(raw, [-1, 0, 1, 2]);
-    return { channels, selected, players: playerOptionsFromInputLog(inputLog), errors, formatid: stream.battle.format.id };
+    return { channels, selected, players: playerOptionsFromInputLog(inputLog), errors, format: stream.battle.format };
   } finally { stream.destroy(); await drain; }
 }
 
-function problems({ players, formatid, errors }) {
-  const validator = TeamValidator.get(formatid);
+function problems({ players, format, errors }) {
+  const validator = TeamValidator.get(format);
   return errors.concat(ids.flatMap((id, i) => {
     if (!players[i]?.team) return [id + ' missing team'];
     return validator.validateTeam(Teams.unpack(players[i].team)) || [];
@@ -115,7 +115,7 @@ export function sourceGame(spec) {
   const row = spec.index == null ? JSON.parse(fs.readFileSync(spec.file, 'utf8')) : readRows(spec.file, spec.span)[spec.index];
   if (row.private || row.password || row.id !== spec.id || hash(row.log) !== spec.sha256) throw new Error('source changed since selection');
   const source = replaySource(row);
-  if (source.formatid !== spec.format.replace(/bo3$/, '')) throw new Error(`unexpected tier ${source.formatid}`);
+  if (baseFormat(source.formatid) !== spec.format.replace(/bo3$/, '')) throw new Error(`unexpected tier ${source.formatid}`);
   return source;
 }
 
@@ -124,7 +124,7 @@ export async function fixture(spec) {
     if (hash(fs.readFileSync(spec.file)) !== spec.sha256) throw new Error('recording changed since selection');
     const saved = loadSource(spec.file);
     const played = await playInput(saved.inputLog);
-    if (played.formatid !== spec.format) throw new Error('unexpected recording format');
+    if (played.format.id !== spec.format) throw new Error('unexpected recording format');
     const asSaved = fingerprint(played.channels[-1]) === fingerprint(saved.lines);
     const lines = played.channels[spec.channel];
     return {
@@ -134,8 +134,9 @@ export async function fixture(spec) {
       ended: lines.some(l => /^\|(?:win|tie)\|/.test(l)), recording: { asSaved, problems: problems(played) },
     };
   }
-  const formatid = spec.format.replace(/bo3$/, '');
-  const source = spec.file ? sourceGame(spec) : { formatid, usageFormat: spec.format, battleDate: PLANT_DATE };
+  const source = spec.file ? sourceGame(spec)
+    : { formatid: spec.format.replace(/bo3$/, ''), usageFormat: spec.format, battleDate: PLANT_DATE };
+  const { formatid } = source;
   if (['public', 'regression'].includes(spec.kind)) return { source };
   let recipe;
   if (spec.kind === 'mimic' && !expandedFormat(formatid)) {
@@ -187,7 +188,7 @@ export async function screenGame(game, format, maxTrials) {
   const out = {};
   try {
     const source = replaySource(game);
-    if (source.formatid !== format.replace(/bo3$/, '')) throw new Error(`unexpected tier ${source.formatid}`);
+    if (baseFormat(source.formatid) !== format.replace(/bo3$/, '')) throw new Error(`unexpected tier ${source.formatid}`);
     phase = 'sets';
     const inputs = enter(source, null, 0);
     phase = 'search';

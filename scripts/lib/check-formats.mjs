@@ -15,13 +15,14 @@ import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { containsSpread, freshKnowledge, fullEvs, intersectKnowledge } from './inference/knowledge.mjs';
-import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
+import { REPLAY_FORMATS, expandedFormat, replayFormat, replayFormatId } from './formats.mjs';
 import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs';
+import { plantOf } from './replay-plants.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
-import { searchReplay } from './inference/replay-search.mjs';
+import { heldSpread, itemWeights, orderedSpeeds, searchReplay, speedsOf, typedSpread } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
-import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, loadSource, maxHpFromLog, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam, guessTeam, hpGuess, replayMovePool, trainingFor } from './replay-teams.mjs';
 import { reconstruct, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
@@ -481,6 +482,55 @@ console.log('PASS: an unseen wildcard keeps its uncertainty when the validator a
 }
 console.log('PASS: a public choice can establish a move ban independently of starting guesses.');
 
+// A replay is read under today's rules, with only the bans lifted that a
+// public line shows were made after it. The battle rebuilt from it is played
+// and validated under the same rules.
+{
+  const cnd = 'gen9championsnationaldex';
+  const starmie = ['|poke|p1|Starmie|', '|poke|p2|Garchomp|', '|switch|p1a: J|Starmie|100/100'];
+  assert.equal(formatWhenPlayed(cnd, starmie), cnd);
+  const mega = formatWhenPlayed(cnd, [...starmie, '|-mega|p1a: J|Starmie|Starminite']);
+  assert.equal(mega, cnd + '@@@+pokemon:starmiemega');
+  assert.equal(formatWhenPlayed(cnd, ['|poke|p1|Pheromosa|', '|poke|p2|Lugia|']), cnd + '@@@+pokemon:pheromosa,+pokemon:lugia');
+  // no legal set at all is no ban, and VGC keeps its own regulations
+  assert.equal(formatWhenPlayed(cnd, [...starmie, '|move|p1a: J|Behemoth Bash|p2a: T']), cnd);
+  assert.equal(formatWhenPlayed('gen9championsvgc2026regmd', ['|poke|p1|Pheromosa|']), 'gen9championsvgc2026regmd');
+  assert(expandedFormat(mega) && replayFormat(mega) && closedPlayerView(mega, 1));
+  assert.deepEqual(formatGuesses(mega, '2026-12-19'), formatGuesses(cnd, '2026-12-19'));
+  assert.deepEqual(trainingFor(mega), trainingFor(cnd));
+
+  const formatid = 'gen9ou@@@+pokemon:roaringmoon,+move:yawn';
+  const teams = [
+    [{ species: 'Roaring Moon', ability: 'Protosynthesis', item: 'Booster Energy', nature: 'Jolly',
+      evs: { atk: 252, spd: 4, spe: 252 }, moves: ['Dragon Dance', 'Crunch'] }],
+    [{ species: 'Dondozo', ability: 'Unaware', item: 'Leftovers', gender: 'M', nature: 'Impish',
+      evs: { hp: 252, def: 252, spd: 4 }, moves: ['Yawn', 'Wave Crash'] }],
+  ].map((team, i) => checkedTeam(formatid, team, sides[i]));
+  const game = await playInput([
+    '>start ' + JSON.stringify({ formatid, seed: '1,2,3,4' }),
+    ...teams.map((team, i) => '>player ' + sides[i] + ' ' + JSON.stringify({ name: 'AB'[i], team: Teams.pack(team) })),
+    '>p1 team 1', '>p2 team 1', '>p1 move 1', '>p2 move 1', '>p1 move 2', '>p2 move 2', '>p1 move 2', '>p2 move 2',
+  ]);
+  assert.deepEqual(game.errors, []);
+  // the server's own log has no notice of custom rules
+  const observed = game.channels[0].filter(line => !line.startsWith('|raw|'));
+  const source = replaySource({ id: 'gen9ou-1', formatid: 'gen9ou', log: observed.join('\n') });
+  assert.equal(source.formatid, formatid);
+  assert.equal(source.usageFormat, 'gen9ou');
+  const sets = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true, channel: 0 }).sets);
+  const result = await inferSpreads({ formatid, observed, channel: 0, sets, known: [false, false],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  assert.deepEqual(fresh.format.customRules, ['+pokemon:roaringmoon', '+move:yawn']);
+  for (const player of fresh.players) assert(!TeamValidator.get(formatid).validateTeam(Teams.unpack(player.team)));
+  for (const [i, team] of teams.entries()) {
+    assert(result.pokemon.find(p => p.id === sides[i] + ':0').contains(fullEvs(team[0].evs), team[0].nature, team[0].ivs));
+  }
+}
+console.log('PASS: a replay older than a ban is read and rebuilt with only that ban lifted.');
+
 // A called move can finish on the next turn. Its forced release
 // belongs in the action sequence without taking up a starting slot.
 {
@@ -656,6 +706,248 @@ console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut an
 }
 console.log('PASS: a shorter legal move list restores a refused choice and keeps the original guesses intact.');
 
+// Which items a missed hit is worth a trial with comes from Showdown's own damage.
+{
+  const formatid = 'gen9ou';
+  const trialOf = (...leads) => ({ built: { inputLog: [`>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...leads.map(([species, ability, moves, item], s) => `>player ${sides[s]} ${JSON.stringify({ name: 'AB'[s], team: Teams.pack(checkedTeam(
+      formatid, [{ species, ability, item, moves, nature: 'Serious', evs: { hp: 252, atk: 252, spe: 4 } }], sides[s])) })}`),
+    '>p1 team 1', '>p2 team 1', '>p1 move 1', '>p2 move 1', '>p1 move 2', '>p2 move 2'] } });
+  const heatran = ['Heatran', 'Flame Body', ['Protect', 'Taunt'], ''];
+  const trial = trialOf(['Garchomp', 'Rough Skin', ['Swords Dance', 'Earthquake'], 'Leftovers'], heatran);
+  const held = await itemWeights(trial, { s: 0, i: 0 }, 2, Infinity, ['Leftovers', 'Choice Band', 'Choice Specs', 'Life Orb', 'Soft Sand']);
+  assert.deepEqual([...held.keys()], ['Choice Band', 'Life Orb', 'Soft Sand']);
+  for (const [item, times] of [['Choice Band', 1.5], ['Life Orb', 1.3], ['Soft Sand', 1.2]]) {
+    assert(Math.abs(held.get(item) - times) < 0.02, `${item}: ${held.get(item)}`);
+  }
+  // The other side of the same hit, and a line the hit had not come before.
+  const taken = await itemWeights(trial, { s: 1, i: 0 }, 2, Infinity, ['Leftovers', 'Shuca Berry', 'Assault Vest']);
+  assert.deepEqual([...taken.keys()], ['Shuca Berry']);
+  assert(Math.abs(taken.get('Shuca Berry') - 0.5) < 0.01);
+  assert.equal((await itemWeights(trial, { s: 0, i: 0 }, 2, 0, ['Choice Band'])).size, 0);
+  // Beat Up uses up its list of allies when asked, and can still be asked again.
+  const beaten = await itemWeights(trialOf(['Weavile', 'Pressure', ['Swords Dance', 'Beat Up'], 'Leftovers'], heatran),
+    { s: 0, i: 0 }, 2, Infinity, ['Leftovers', 'Choice Band', 'Life Orb']);
+  assert.deepEqual([...beaten.keys()], ['Choice Band', 'Life Orb']);
+}
+console.log('PASS: the damage Showdown deals tells which items change a missed hit, and by how much.');
+
+// Download reads both defences of whoever faces it. What tells them apart can
+// undo an earlier hit, which its attacker or the maximum then has to explain.
+{
+  const formatid = 'gen9ou';
+  const evs = (...stats) => ({ [stats[0]]: 252, [stats[1]]: 252, [stats[2]]: 4 });
+  const teams = [
+    [['Clodsire', 'Unaware', ['Recover', 'Earthquake'], 'Careful', evs('hp', 'spd', 'def'), 'Leftovers'],
+      ['Corviknight', 'Pressure', ['Roost'], 'Impish', evs('hp', 'def', 'spd'), 'Rocky Helmet']],
+    [['Moltres', 'Flame Body', ['U-turn', 'Flamethrower'], 'Timid', evs('spa', 'spe', 'hp'), 'Heavy-Duty Boots'],
+      ['Porygon2', 'Download', ['Facade', 'Ice Beam'], 'Quiet', evs('hp', 'spa', 'def'), 'Eviolite']],
+  ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(([species, ability, moves, nature, evs, item]) =>
+    ({ species, ability, item, moves, nature, evs })), sides[s])));
+  const game = new Battle({ formatid, seed: '3,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  for (const [one, two] of [['team 12', 'team 12'], ['move 2', 'move 2'], ['move 2', 'move 1'], ['move 1', 'move 1'], ['move 2', 'move 2']]) {
+    game.makeChoices(one, two);
+    while (game.requestState === 'switch') game.makeChoices(...game.sides.map(side => side.activeRequest?.forceSwitch ? 'switch 2' : ''));
+  }
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  assert(observed.includes('|-boost|p2a: Porygon2|atk|1'));
+  const { built, work } = await searchReplay({
+    formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  assert(work.rebuilds < 60, `${work.rebuilds} trial teams`);
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+}
+console.log('PASS: a Download boost holds both defences while the hit before it is mended.');
+
+// Without Prankster, Tailwind waits for a slow Pokemon that is still faster: the
+// guessed ability and a Speed have to change together.
+{
+  const formatid = 'gen9ou';
+  const evs = (...stats) => ({ [stats[0]]: 252, [stats[1]]: 252, [stats[2]]: 4 });
+  const teams = [
+    ['Corviknight', 'Pressure', ['Iron Defense', 'Roost'], 'Jolly', evs('hp', 'spe', 'def'), 'Leftovers'],
+    ['Murkrow', 'Insomnia', ['Tailwind', 'Foul Play'], 'Impish', evs('hp', 'def', 'spd'), 'Eviolite'],
+  ].map(([species, ability, moves, nature, evs, item], s) => Teams.pack(checkedTeam(formatid,
+    [{ species, ability, item, moves, nature, evs }], sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  for (const order of ['team 1', 'move 1', 'move 2']) game.makeChoices(order, order);
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  const [first, second] = ['Iron Defense', 'Tailwind'].map(move => observed.findIndex(line => line.startsWith('|move|') && line.includes(`|${move}|`)));
+  assert(first > 0 && first < second);
+  const { built, work } = await searchReplay({
+    formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  assert(work.rebuilds < 60, `${work.rebuilds} trial teams`);
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+}
+console.log('PASS: an ability that gave a move priority is replaced together with the Speeds.');
+
+// A drain that finishes its target gives a share of the HP that was left: the
+// amount goes by both maxima, and each hit before it by one and a defence.
+{
+  const formatid = 'gen9ou';
+  const evs = (...stats) => ({ [stats[0]]: 252, [stats[1]]: 252, [stats[2]]: 4 });
+  const teams = [
+    ['Sinistcha', 'Heatproof', ['Matcha Gotcha', 'Calm Mind'], 'Modest', evs('spa', 'hp', 'def'), 'Heavy-Duty Boots'],
+    ['Garganacl', 'Purifying Salt', ['Earthquake', 'Recover'], 'Careful', evs('spd', 'atk', 'def'), 'Leftovers'],
+  ].map(([species, ability, moves, nature, evs, item], s) => Teams.pack(checkedTeam(formatid,
+    [{ species, ability, item, moves, nature, evs }], sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  for (const [one, two] of [['team 1', 'team 1'], ['move 2', 'move 1'], ['move 1', 'move 1'], ['move 1', 'move 1']]) game.makeChoices(one, two);
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  assert(game.ended && observed.includes('|-heal|p1a: Sinistcha|92/100|[from] drain|[of] p2a: Garganacl'));
+  game.destroy();
+  const { built, work } = await searchReplay({
+    formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  assert(work.rebuilds < 400, `${work.rebuilds} trial teams`);
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+}
+console.log('PASS: the amount a drain gives is mended through both maxima at once.');
+
+// Showdown names a Keldeo with Secret Sword Keldeo-Resolute on the preview.
+// The usage of both forms is counted together, so the guess has to leave it out.
+{
+  const formatid = 'gen9ou';
+  const observed = ['|player|p1|A||', '|poke|p1|Keldeo|', '|teampreview'];
+  const read = setsFromLog(observed, 'p1', formatid, { standIn: true }).sets;
+  const [set] = guessTeam(formatid, read, '2026-12-10');
+  assert(set.moves.length === 4 && !set.moves.includes('Secret Sword'), set.moves.join());
+  assert.equal(checkedTeam(formatid, [{ ...set, evs: { spa: 252 } }], 'p1')[0].species, 'Keldeo');
+}
+console.log('PASS: a move that would make a Pokémon another forme than the shown one is not guessed.');
+
+// Two guesses can be wrong at one line. No Guard never misses, and Poltergeist
+// fails on one without an item. A Prankster's Charm does nothing to a Dark type,
+// and any other ability leaves the order of the turn before to the Speeds.
+{
+  const evs = (...stats) => ({ [stats[0]]: 252, [stats[1]]: 252, [stats[2]]: 4 });
+  for (const [formatid, seed, limit, shown, leads, choices] of [
+    ['gen9nationaldex', '13,2,3,4', 60, '|move|p1a: Golurk|Poltergeist|p2a: Gholdengo|[miss]', [
+      ['Golurk', 'Iron Fist', ['Poltergeist', 'Rock Polish'], 'Adamant', evs('atk', 'hp', 'def')],
+      ['Gholdengo', 'Good as Gold', ['Nasty Plot', 'Recover'], 'Timid', evs('spa', 'spe', 'hp')],
+    ], [['team 1', 'team 1'], ['move 1', 'move 1'], ['move 2', 'move 1']]],
+    ['gen9ou', '1,2,3,4', 240, '|-unboost|p2a: Meowscarada|atk|2', [
+      ['Whimsicott', 'Infiltrator', ['Substitute', 'Charm'], 'Timid', evs('spe', 'hp', 'def')],
+      ['Meowscarada', 'Overgrow', ['Knock Off', 'Hone Claws'], 'Adamant', evs('atk', 'hp', 'def')],
+    ], [['team 1', 'team 1'], ['move 1', 'move 1'], ['move 2', 'move 1'], ['move 2', 'move 1']]],
+  ]) {
+    const teams = leads.map(([species, ability, moves, nature, evs], s) => Teams.pack(checkedTeam(formatid,
+      [{ species, ability, item: 'Leftovers', moves, nature, evs }], sides[s])));
+    const game = new Battle({ formatid, seed, p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    for (const [one, two] of choices) if (!game.ended) game.makeChoices(one, two);
+    const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+    assert(observed.includes(shown), shown);
+    game.destroy();
+    const { built, work } = await searchReplay({
+      formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+      known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+    });
+    assert(built.report.complete, JSON.stringify(built.report.diffs));
+    assert(work.rebuilds < limit, `${work.rebuilds} trial teams`);
+    const fresh = await playInput(built.inputLog);
+    assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  }
+}
+console.log('PASS: two wrong guesses at one line are changed together, an ability also with the Speeds.');
+
+// In doubles the second wrong guess can be a bystander's: a Drought that never
+// came hides an Armor Tail that would have stopped the next move. And the right
+// item can bring the trial to an order that was wrong all along.
+{
+  const formatid = 'gen9doublesou', bulky = { hp: 252, spd: 252, def: 4 }, fast = { spe: 252, hp: 252, def: 4 };
+  for (const [seed, limit, shown, leads, choices] of [
+    ['8,2,3,4', 40, '|-end|p2b: Garganacl|Infestation|[partiallytrapped]', [[
+      ['Toxapex', 'Regenerator', ['Infestation', 'Recover'], 'Calm', bulky],
+      ['Dragonite', 'Inner Focus', ['Extreme Speed', 'Roost'], 'Careful', bulky],
+      ['Torkoal', 'White Smoke', ['Protect', 'Yawn'], 'Quiet', bulky],
+    ], [
+      ['Farigiraf', 'Cud Chew', ['Protect', 'Nasty Plot'], 'Quiet', { hp: 252, def: 252, spd: 4 }],
+      ['Garganacl', 'Purifying Salt', ['Recover', 'Protect'], 'Careful', { hp: 252, atk: 4, spd: 252 }],
+    ]], [['team 123', 'team 12'], ['move 1 2, move 2', 'move 2, move 1'], ...Array(3).fill(['move 2, move 2', 'move 2, move 1']),
+      ['switch 3, move 1 2', 'move 2, move 2']]],
+    ['2,2,3,4', 320, '|move|p2a: Chien-Pao|Throat Chop|p1a: Dondozo', [[
+      ['Dondozo', 'Unaware', ['Curse', 'Rest'], 'Jolly', fast, 'Covert Cloak'],
+      ['Hippowdon', 'Sand Force', ['Slack Off', 'Stockpile'], 'Impish', bulky],
+    ], [
+      ['Chien-Pao', 'Sword of Ruin', ['Throat Chop', 'Protect'], 'Jolly', { spe: 252, atk: 252, hp: 4 }],
+      ['Garganacl', 'Purifying Salt', ['Recover', 'Iron Defense'], 'Careful', bulky],
+    ]], [['team 12', 'team 12'], ...Array(2).fill(['move 1, move 1', 'move 1 1, move 2'])]],
+  ]) {
+    const teams = leads.map((team, s) => Teams.pack(checkedTeam(formatid, team.map(([species, ability, moves, nature, evs, item = 'Leftovers']) =>
+      ({ species, ability, item, moves, nature, evs })), sides[s])));
+    const game = new Battle({ formatid, seed, p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    for (const [one, two] of choices) game.makeChoices(one, two);
+    const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+    assert(observed.includes(shown), shown);
+    game.destroy();
+    const { built, work } = await searchReplay({
+      formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+      known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+    });
+    assert(built.report.complete, JSON.stringify(built.report.diffs));
+    assert(work.rebuilds < limit, `${work.rebuilds} trial teams`);
+    const fresh = await playInput(built.inputLog);
+    assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  }
+}
+console.log('PASS: a second wrong ability is found on a bystander, and a spared effect leaves the order to the Speeds.');
+
+// Through Gen 6 the chance a confused Pokémon has is to act, not to hit itself.
+{
+  const formatid = 'gen3ou';
+  const teams = [['Machamp', 'Guts', ['Dynamic Punch', 'Rest']], ['Snorlax', 'Immunity', ['Body Slam', 'Rest']]].map(([species, ability, moves], s) =>
+    Teams.pack(checkedTeam(formatid, [{ species, ability, moves, gender: 'M', item: 'Leftovers', nature: 'Adamant', evs: { hp: 252, atk: 252, def: 4 } }], sides[s])));
+  for (const [seed, itself] of [['1,2,3,4', false], ['3,2,3,4', true]]) {
+    const game = new Battle({ formatid, seed, p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    for (let i = 0; i < 4 && !game.ended; i++) game.makeChoices('move 1', 'move 1');
+    const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+    game.destroy();
+    assert(observed.includes('|-activate|p2a: Snorlax|confusion') && observed.some(line => line.endsWith('[from] confusion')) === itself);
+    const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1, threads: 1 });
+    assert(built.report.complete, JSON.stringify(built.report.diffs));
+  }
+}
+console.log('PASS: whether a confused Pokémon acts is read the way its generation rolls it.');
+
+// A sleeper never shows what it chose. It was to Roar on one turn, after the
+// other's move, and to attack on the next, before it: both have to be guessed.
+{
+  const formatid = 'gen3ou';
+  const teams = [[
+    ['Blissey', 'Natural Cure', ['Seismic Toss'], 'Calm', { hp: 252, def: 252, spd: 4 }],
+    ['Salamence', 'Intimidate', ['Earthquake', 'Roar'], 'Adamant', { atk: 252, spe: 252, hp: 4 }],
+  ], [
+    ['Breloom', 'Effect Spore', ['Spore', 'Mach Punch', 'Leech Seed', 'Brick Break'], 'Adamant', { hp: 252, atk: 252, def: 4 }],
+  ]].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(([species, ability, moves, nature, evs]) =>
+    ({ species, ability, item: 'Leftovers', moves, nature, evs })), sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  for (const [one, two] of [['switch 2', 'move 1'], ['move 2', 'move 4'], ['move 1', 'move 4'], ['move 2', 'move 4']]) game.makeChoices(one, two);
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  assert.equal(observed.map(line => line.split('|')[1]).filter(kind => kind === 'move' || kind === 'cant').join(), 'move,move,cant,cant,move,move,cant');
+  game.destroy();
+  const { built, work } = await searchReplay({
+    formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  assert(work.rebuilds < 60, `${work.rebuilds} trial teams`);
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+}
+console.log('PASS: a sleeper gets a move for each place its turns were in.');
+
 // The next public line names the other side. The simulator instead
 // ended a field effect set by a Pokémon that has already switched out.
 {
@@ -739,9 +1031,10 @@ console.log('PASS: an earlier item can explain an extra field announcement befor
 
   // The target and the unobserved action both vary. Use the same
   // variant in a short retry, even when its trial cannot reach that
-  // variant by enumerating the choices again.
+  // variant by enumerating the choices again. Focus Punch could wait as long
+  // as Trick Room, but it would have shown at the start of the turn.
   const choices = Teams.unpack(packed[1]);
-  choices[1].moves.unshift('Expanding Force');
+  choices[1].moves.unshift('Focus Punch');
   const retry = { formatid, packedTeams: [packed[0], Teams.pack(choices)], observed: view, channel: 1,
     playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, maxVariants: 4, stopAtMismatch: true, fixedReadings: true };
   const initial = await reconstruct(retry);
@@ -1556,7 +1849,7 @@ const initialHP = recovery.p1.active[0].maxhp;
 recovery.destroy();
 const healed = await inferSpreads({ formatid: sv, observed: recoveryLog, playerNames: ['A', 'B'], channel: 0,
   sets: sides.map(side => setsFromLog(recoveryLog, side, sv, { standIn: true }).sets),
-  known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 30 });
+  known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 60 });
 assert(healed.complete);
 const heals = healed.events.filter(e => e.residual === '-heal');
 assert(heals.length >= 2 && heals[0].turn < heals.at(-1).turn);
@@ -1911,6 +2204,146 @@ for (const [formatid, seed, atk, item, reserve = false] of [
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[1]).match);
 }
 console.log('PASS: an exact hit retains the hidden attacker across critical hits and opening item conditions.');
+
+// A known Pokemon that transformed plays with the stats of a hidden one: its
+// hits, and the hits it takes, say nothing certain about anyone else.
+{
+  const teams = [
+    [{ species: 'Mew', ability: 'Synchronize', item: 'Leftovers', nature: 'Timid',
+      evs: { hp: 252, spe: 252, spd: 4 }, moves: ['Transform'] }],
+    [{ species: 'Landorus-Therian', ability: 'Intimidate', item: 'Leftovers', nature: 'Adamant', gender: 'M',
+      evs: { atk: 252, hp: 252, spd: 4 }, moves: ['Stealth Rock', 'U-turn', 'Earthquake', 'Brick Break'] },
+    { species: 'Toucannon', ability: 'Skill Link', item: 'Leftovers', nature: 'Bold', gender: 'M',
+      evs: { def: 252, spd: 252, spe: 4 }, moves: ['Tailwind', 'Roost'] }],
+  ].map((team, i) => checkedTeam(sv, team, sides[i]));
+  const battle = new Battle({ formatid: sv, seed: '1,2,3,7',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  if (battle.requestState === 'teampreview') battle.makeChoices('team 1', 'team 12');
+  battle.makeChoices('move transform', 'move stealthrock');
+  battle.makeChoices('move brickbreak', 'switch 2');
+  battle.makeChoices('move brickbreak', 'move roost');
+  const observed = extractChannelMessages(battle.log.join('\n'), [1])[1];
+  battle.destroy();
+  assert(observed.some(l => l.startsWith('|-damage|p2a: Toucannon|')));
+  const seen = setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 }).sets;
+  const result = await inferSpreads({ formatid: sv, observed, channel: 1, sets: [teams[0], seen],
+    known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  for (const [i, real] of teams[1].entries()) {
+    const hidden = result.pokemon.find(p => p.id === 'p2:' + i);
+    assert(hidden.contains(fullEvs(real.evs), real.nature, real.ivs), `${real.species} lost its real spread: ${JSON.stringify(hidden.initialStats)}`);
+  }
+}
+console.log('PASS: a known Pokémon that copied a hidden one does not lend its guessed stats.');
+
+// A Pokemon that comes in and faints to a hazard is replaced in the same turn.
+// With both players switching, no action separates the choice from the
+// replacement.
+{
+  const teams = [
+    [{ species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] },
+      { species: 'Shedinja', ability: 'Wonder Guard', nature: 'Adamant', evs: { atk: 252 }, moves: ['X-Scissor'] },
+      { species: 'Donphan', ability: 'Sturdy', nature: 'Adamant', gender: 'F', evs: { atk: 252 }, moves: ['Earthquake'] }],
+    [{ species: 'Skarmory', ability: 'Sturdy', nature: 'Impish', gender: 'M', evs: { hp: 252, def: 252 }, moves: ['Stealth Rock'] },
+      { species: 'Slowking', ability: 'Regenerator', nature: 'Bold', gender: 'M', evs: { hp: 252, def: 252 }, moves: ['Slack Off'] }],
+  ].map((team, i) => checkedTeam('gen9nationaldex', team, sides[i]));
+  const battle = new Battle({ formatid: 'gen9nationaldex', seed: '1,2,3,7',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 123', 'team 12');
+  battle.makeChoices('move 1', 'move 1');
+  battle.makeChoices('switch 2', 'switch 2');
+  battle.makeChoices('switch 3', '');
+  battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const turn = observed.slice(observed.indexOf('|turn|2'), observed.indexOf('|turn|3'));
+  assert.equal(turn.filter(l => l.startsWith('|switch|p1a: ')).length, 2);
+  assert(turn.includes('|faint|p1a: Shedinja') && !turn.some(l => l.startsWith('|move|')));
+  const built = await reconstruct({ formatid: 'gen9nationaldex', observed, channel: 0,
+    packedTeams: teams.map(team => Teams.pack(team)), playerNames: ['A', 'B'] });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+}
+console.log('PASS: a replacement after a hazard is not the switch its player chose.');
+
+// Pursuit can knock out a Pokemon on its way out. The switch its player chose
+// is then never shown, only that it was leaving; through Gen 4 it goes on.
+for (const [formatid, leaving, move] of [['gen9nationaldex', 'Gengar', 'Nasty Plot'], ['gen3ou', 'Shedinja', 'Protect']]) {
+  const old = formatid === 'gen3ou';
+  const teams = [
+    [{ species: 'Tyranitar', ability: old ? 'Sand Stream' : 'Unnerve', nature: 'Adamant', gender: 'M', evs: { atk: 252 }, moves: ['Pursuit'] }],
+    [{ species: leaving, ability: old ? 'Wonder Guard' : 'Cursed Body', nature: 'Timid', ...!old && { gender: 'M' }, evs: { spe: 252 }, moves: [move] },
+      { species: 'Slowking', ability: 'Own Tempo', nature: 'Bold', gender: 'M', evs: { hp: 252, def: 252 }, moves: ['Surf'] },
+      { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
+  ].map((team, i) => checkedTeam(formatid, team, sides[i]));
+  const battle = new Battle({ formatid, seed: '1,2,3,7',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  if (battle.requestState === 'teampreview') battle.makeChoices('team 1', 'team 123');
+  battle.makeChoices('move 1', 'switch 3');
+  if (battle.requestState === 'switch') battle.makeChoices('', 'switch 2');
+  battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  assert(observed.includes(`|-activate|p2a: ${leaving}|move: Pursuit`) && observed.includes(`|faint|p2a: ${leaving}`));
+  assert.equal(observed.some(l => l.startsWith('|switch|p2a: Blissey')), old);
+  const built = await reconstruct({ formatid, observed, channel: 0,
+    packedTeams: teams.map(team => Teams.pack(team)), playerNames: ['A', 'B'] });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+}
+console.log('PASS: a switch that Pursuit cut short is chosen again.');
+
+// Speeds are given out together: every pair in the order shown, and two that
+// were shown in both orders equally fast.
+{
+  const battle = new Battle({ formatid: 'gen3ou' }), training = { ...trainingFor('gen3ou'), ivsOf: () => [0, 31] };
+  const known = new Map(['Umbreon', 'Vaporeon', 'Snorlax'].map((species, i) => {
+    const set = { species, nature: 'Careful', level: 100, moves: [], evs: fullEvs({ spe: [100, 0, 252][i] }) };
+    const speeds = speedsOf(battle, set, null, training);
+    return [species, { now: battle.statModify(battle.dex.species.get(species).baseStats, { ...set, ivs: { spe: 31 } }, 'spe'), speeds }];
+  }));
+  const pair = (first, second) => ({ first, second, tables: [first, second].map(name => known.get(name).speeds.map(x => x.value)) });
+  const speed = (pairs, ties) => {
+    const found = orderedSpeeds(pairs, known, ties);
+    return found && Object.fromEntries([...found].map(([name, { value }]) => [name, value]));
+  };
+  const chain = speed([pair('Snorlax', 'Vaporeon'), pair('Vaporeon', 'Umbreon')]);
+  assert(chain.Snorlax > chain.Vaporeon && chain.Vaporeon > chain.Umbreon, JSON.stringify(chain));
+  const both = [pair('Umbreon', 'Vaporeon'), pair('Vaporeon', 'Umbreon')];
+  assert.equal(speed(both), undefined);
+  const tied = speed(both, true);
+  assert.equal(tied.Umbreon, tied.Vaporeon);
+
+  // A bulkier Pikachu that stays as fast and as strong: only another nature
+  // pays for it, with some of the values the hit allows and not with others.
+  {
+    const quick = { species: 'Pikachu', nature: 'Hasty', level: 100, moves: ['Thunderbolt'], evs: fullEvs({ hp: 4, spa: 252, spe: 252 }),
+      ivs: { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 } };
+    const stats = ({ nature, evs, ivs }) => battle.spreadModify(battle.dex.species.get('Pikachu').baseStats, { ...quick, nature, evs, ivs });
+    const natures = battle.dex.natures.all().map(n => n.name), { atk, def, ...rest } = stats(quick);
+    assert.equal(heldSpread(battle, quick, 'def', Math.round(def * 1.07), natures, training), undefined);
+    const patch = heldSpread(battle, quick, 'def', def * 1.07, natures, training, undefined, [def * 1.07, def * 1.25]);
+    const { atk: _, def: now, ...kept } = stats(patch);
+    assert.deepEqual(kept, rest);
+    assert(now >= def * 1.07 && now <= def * 1.25, `${def} -> ${now}`);
+  }
+
+  // Another type of Hidden Power needs other IVs, and nothing else changes.
+  const set = { species: 'Zapdos', nature: 'Bold', level: 100, moves: ['Thunderbolt', 'Hidden Power Ghost'],
+    evs: fullEvs({ hp: 20, def: 8, spa: 128, spd: 12, spe: 4 }), ivs: { hp: 15, atk: 31, def: 0, spa: 31, spd: 0, spe: 31 } };
+  const stats = ({ evs, ivs }) => battle.spreadModify(battle.dex.species.get(set.species).baseStats, { ...set, evs, ivs });
+  const { atk, ...read } = stats(set);
+  let types = 0;
+  for (const move of battle.dex.moves.all().filter(m => m.id === 'hiddenpower' && m.name !== 'Hidden Power')) {
+    const patch = typedSpread(battle, set, move.name, training);
+    if (!patch) continue;
+    types++;
+    assert.equal(battle.dex.getHiddenPower(patch.ivs).type, move.type);
+    const { atk: _, ...now } = stats(patch);
+    assert.deepEqual(now, read, move.name);
+  }
+  assert(types >= 12, `only ${types} types`);
+  battle.destroy();
+}
+console.log('PASS: a repair of Speeds, of one stat or of a Hidden Power leaves the other stats alone.');
 
 // A legal alternative to a public completion is a second witness.
 // Neither side becomes an answer key for the retention grade.
@@ -2796,4 +3229,22 @@ for (const example of [
   { id: 'gen3ou-2731543135', turn: 4, active: 1, brought: 6 },
 ]) {
   if (!selection || selection === replayFormatId(example.id)) await checkReplay(example);
+}
+// Generated battles whose own teams the search has to keep. Each used to stop
+// at one line that takes two changes at once.
+for (const [id, channel] of [
+  // The item that makes a hit large enough does nothing under the holder's
+  // guessed ability, Klutz.
+  ['planted:gen9nationaldex:dev:104', 1],
+  // Hits over several turns that each undo the last one's repair.
+  ['planted:gen9nationaldex:dev:103', 2],
+  // A guessed knockout says nothing of the HP it should have left, only how far
+  // it went past zero.
+  ['fuzz:gen9nationaldex:dev:102', 2],
+]) {
+  const plant = plantOf(id);
+  if (selection && selection !== plant.format) continue;
+  const row = await gradeReplay({ ...plant, channel });
+  assert.equal(row.result, 'PASS', JSON.stringify(row));
+  console.log(`PASS: ${id} from p${channel}, with the hidden teams it was played with.`);
 }

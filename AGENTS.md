@@ -21,8 +21,12 @@ December balance patch changed, which no Showdown mod keeps. Replay analysis als
 Scarlet/Violet OU (`gen9ou`), Gen 9 National Dex (`gen9nationaldex`),
 Gen 9 Doubles OU (`gen9doublesou`) and Gen 3 OU (`gen3ou`).
 The additional formats use their standard ladders. A custom rules announcement
-stops the reader before it applies the standard validator. The replay entry points and the order of starting guesses are in
-`scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
+stops the reader before it applies the standard validator. Their bans change, so a
+replay can be older than one: `formatWhenPlayed` lifts the ban on a species of the
+preview, a Mega Evolution or a chosen move that today's rules refuse, and on nothing
+else, in the format's own name (`gen9ou@@@+pokemon:roaringmoon`), which Showdown's
+validator and battles read. Compare such a name with `baseFormat`. The replay entry
+points and the order of starting guesses are in `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
 Random battles and Gen 9 VGC are out of scope.
 
@@ -317,18 +321,32 @@ earlier line from the edited team before it drops the edit. Right after the
 first order it follows such edits in a chain. A missed hit, drain or recoil
 shows by how much one stat of the attacker or the target is off, by the
 simulator's own stat formula. The two stats are the ones Showdown read for that
-hit; a transformed Pokémon's are changed on the one it copied. The chain moves
-that stat within the range the sixteen rolls allow, goes to the hit the edit
+hit; a transformed Pokémon's, its Speed too, are changed on the one it copied. A
+Substitute prints no HP, but whether it held or broke tells which way the hit was
+off, and a hit too small to move the percentage was at most half a point. The
+chain moves that stat within the range the sixteen rolls allow, goes to the hit the edit
 undoes, and mends that one with a stat it has not moved that way yet. Each step
 holds every other stat a move uses at its value, under another nature if the
-budget needs it, with only IVs the validator takes. Where two hits want one stat
-moved both ways, the chain tries the items Showdown consulted there. Where an
-edit leaves two actions in the wrong order, it tries another Speed for either.
+budget needs it and with any value of the moved stat the hit allows, with only IVs the validator takes. Where two hits want one stat
+moved both ways, or one is already at the end of its range, the chain tries the
+items Showdown consulted there. Showdown's own damage for that hit, all with the
+same dice, says which of them move it the right way (`itemWeights`), and only
+those get a trial, the nearest first. One that overshoots, or undoes an earlier
+hit, is kept for the stats to bring back. A knockout is told from another
+by how far it went past zero, and a confused Pokémon that hurts itself deals and
+takes a hit. Another type of Hidden Power comes with the nearest IVs that leave
+the stats already read alone. Where an edit leaves two actions in the wrong order, it tries
+another Speed for either; where that puts other pairs wrong, it learns each pair
+from the trial that got it wrong and gives all of them Speeds that fit together.
+Two that moved in either order share one Speed. An order is mended this way before
+any item is tried for it. Two that are replaced go by the Speeds of those that left.
 
 An amount that follows from the maximum HP alone first tries the maxima that can
 print the most of the percentages shown. What share of a maximum an effect moves
 is read off the trials' own logs. HP that one Pokémon gave another, or that two
-shared out, follows from either maximum. A heal a point off in a percentage can
+shared out, follows from either maximum. So does a drain or a recoil once the hit
+itself is right: a few maxima for each side are tried, each with the defences its
+hits used moved the other way. A heal a point off in a percentage can
 also come from the hit before it, and a maximum can move again while its heal
 comes closer.
 
@@ -336,18 +354,34 @@ A Speed that puts two actions in order can undo an amount before them: the same
 chain mends that amount and holds the Speed. Where one Speed acts too early and
 another too late, under the item held or one Showdown consulted for Speed, it
 halves the gap; so it does for a third actor the first two leave out of order.
-It also tries each Speed with the actor's other abilities. When a Pokémon could
+It also tries each Speed with the actor's other abilities, and fits all Speeds
+again under an ability that upsets the order or an item that only now shows it was
+wrong. An ability or item that puts something else on the same line may have mended
+one of two wrong guesses, so the search tries the other from there, also on a
+bystander whose ability stopped the move. When a Pokémon could
 not move, hit itself or fainted before it acted, its choice was never shown, so
 where its place in the order is wrong a trial walks every choice of that turn,
 also where only an edit put it there; so it does for a move printed without its
-target. A choice Showdown refuses is mended before anything else, one slot at a
-time.
+target. A guess for it that fits an earlier turn stays beside the next one. It tries first the choices whose priority and Speed fit that place. A move
+that needs no target but names another one than the replay has that die drawn
+again, and after several Speeds were put in order at once so has any other line
+that isn't the next actor's. A choice Showdown refuses is mended before anything else, one slot at a
+time. An unwanted secondary can hide that the wrong Pokémon acts next, or what an item
+or ability did: the trial reports the line behind it.
+
+A guess can sit where nothing points at it: an item given for an earlier hit
+that now announces itself, keeps a move from being chosen, lets entry damage or
+a secondary effect through or fails to make a field effect last, or the ability that stops a move.
+The search asks which ability or item Showdown consulted there, changes that,
+and the chain refits the hit it had been guessed for. In place of an item that
+announces itself it first tries those that change that hit the same way. Where
+Download tells two defences apart, both stay as set while the chain mends the
+hit before it.
 
 An edit can add a die early or take one away, which gives every later die
 another number: the trial moves them along and plays again. A duration drawn
-earlier that comes out another length is drawn again. A knockout does not show
-how far off a hit was, so a second team that ends on the same one gets its own
-repair. After every order of the search has run once, it goes on from the best
+earlier that comes out another length is drawn again. Two teams that end on the
+same knockout each get their own repair. After every order of the search has run once, it goes on from the best
 team with wider limits for as long as that reaches later turns.
 
 `npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
@@ -422,9 +456,9 @@ the rest up to 12. The grade distinguishes a capped log from a natural finish. T
 `--report <background-run-dir> [--failures]` grades every submitted case, with
 player views separate, against fresh commands and the format validator in
 `scripts/lib/replay-grade.mjs`. Unavailable, custom-rule and no-turn inputs are
-counted separately. On a failed start the reader reports a rejected public
-preview, Mega Evolution or directly chosen banned move separately from
-a missing legal guess. Both fail
+counted separately. On a failed start the reader reports a public
+preview, Mega Evolution or directly chosen move that stays rejected with its
+ban lifted separately from a missing legal guess. Both fail
 the grade, as do an unfinished run, removal, broken proof or partial.
 Add `--compare <prior-run-dir>` to check the same cases and report individual
 gains and losses. Pending views remain in the submission total. The

@@ -83,6 +83,13 @@ const FORMATS = [
   'gen9ou', 'gen9nationaldex', 'gen9doublesou', 'gen3ou',
 ].flatMap(format => [...generated('planted', format, 5), ...generated('fuzz', format, 5)]);
 FORMATS.push('planted:gen9ou:dev:1875'); // a Future Sight whose user has left: a trial's Special Attack stayed on it
+// Hidden teams a trial search only reaches by changing several things at once, or
+// a choice nothing showed: none of these could be rebuilt before 2026-12-23.
+FORMATS.push(
+  'planted:gen9doublesou:dev:104', 'planted:gen9doublesou:dev:109', 'fuzz:gen9doublesou:dev:110',
+  'planted:gen9championsdoublesou:dev:109', 'fuzz:gen9championsdoublesou:dev:101', 'fuzz:gen9championsnationaldex:dev:103',
+  'planted:gen9nationaldex:dev:103', 'fuzz:gen9nationaldex:dev:102', 'planted:gen3ou:dev:102',
+);
 
 // Mimic battles: 100 game-1s of Reg M-C Bo3 sets uploaded on 2026-10-30
 // (`npm run crawl -- --pick 100 --day 2026-10-30`), each in

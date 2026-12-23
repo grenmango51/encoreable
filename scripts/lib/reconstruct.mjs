@@ -178,6 +178,7 @@ function planSegment(segment, dex, readAnnouncements) {
     forced: { p1: [], p2: [] },     // in log order
     megas: new Set(),
     teras: new Set(),
+    leaving: new Set(),             // `${side}:${slot}` caught by Pursuit as it switched out
     order: [],                      // start-of-turn slot actions in execution order
     reordered: [],                  // `${side}:${slot}` moved by Quash / After You
   };
@@ -251,6 +252,13 @@ function planSegment(segment, dex, readAnnouncements) {
       continue;
     }
 
+    if (kind === '-activate' && parts[3] === 'move: Pursuit') {
+      const side = identSide(parts[2]);
+      const orig = startOf[side]?.[identSlot(parts[2])] ?? -1;
+      if (orig >= 0) plan.leaving.add(`${side}:${orig}`);
+      continue;
+    }
+
     if (kind === '-activate' && /^move: (Quash|After You)$/.test(parts[3] || '')) {
       const side = identSide(parts[2]);
       const orig = startOf[side]?.[identSlot(parts[2])] ?? -1;
@@ -284,7 +292,12 @@ function planSegment(segment, dex, readAnnouncements) {
       const slot = identSlot(parts[2]);
       const name = identName(parts[2]);
       const orig = startOf[side]?.[slot] ?? slot;
-      if (i < cutoff && !tagsOf(line).from) plan.switches[side][slot] = name;
+      // A Pokemon that came in and fainted to a hazard is replaced in the same
+      // turn, before any action when nobody else has one to show. Through Gen 4
+      // a switch goes on after Pursuit knocked out the one leaving.
+      const chosen = !left[side]?.has(orig) ||
+        dex.gen < 5 && plan.leaving.has(`${side}:${orig}`) && !plan.switches[side][slot];
+      if (i < cutoff && !tagsOf(line).from && chosen) plan.switches[side][slot] = name;
       else {
         if (left[side] && orig >= 0 && !left[side].has(orig) && !plan.actions[side][orig]) {
           plan.order.push({ side, slot: orig, kind: 'faint' });
@@ -1185,6 +1198,13 @@ function choiceFor(side, plan, state, notes) {
     }
 
     const action = plan.actions[sideId][i];
+    // One that Pursuit knocked out on its way out never shows who was to come
+    // in for it, and nothing after depends on who that was.
+    if (!action && plan.leaving.has(`${sideId}:${i}`)) {
+      const at = request.side.pokemon.findIndex(p => !p.active && !p.condition.endsWith(' fnt') &&
+        !Object.values(plan.switches[sideId]).includes(identName(p.ident)));
+      if (at >= 0) return `switch ${at + 1}`;
+    }
     const transform = action?.zMove ? ' zmove'
       : plan.teras.has(`${sideId}:${i}`) && slot.canTerastallize ? ' terastallize'
       : plan.megas.has(`${sideId}${'abc'[i]}`) && slot.canMegaEvo ? ' mega' : '';
@@ -1205,15 +1225,24 @@ function choiceFor(side, plan, state, notes) {
       const pos = at < 0 ? order.length : at;
       let minPrio = -Infinity;
       let maxPrio = Infinity;
+      // At one priority the faster acts first, so there only another fits
+      // between two whose Speeds are the wrong way round.
+      const paceOf = e => battle.getSide(e.side).active[e.slot]?.getActionSpeed();
+      const pace = paceOf({ side: sideId, slot: i });
+      const crossed = new Set();
       if (!reordered.has(ownKey)) {
         for (const e of order.slice(0, pos)) {
           if (e.kind !== 'move' || reordered.has(`${e.side}:${e.slot}`)) continue;
-          maxPrio = Math.min(maxPrio, priorityRange(battle, e.side, e.slot, e.moveid, plan)[1]);
+          const range = priorityRange(battle, e.side, e.slot, e.moveid, plan);
+          maxPrio = Math.min(maxPrio, range[1]);
+          if (pace > paceOf(e)) crossed.add(range[2]);
         }
         if (order[pos]?.kind === 'cant') {
           for (const e of order.slice(pos + 1)) {
             if (e.kind !== 'move' || reordered.has(`${e.side}:${e.slot}`)) continue;
-            minPrio = Math.max(minPrio, priorityRange(battle, e.side, e.slot, e.moveid, plan)[0]);
+            const range = priorityRange(battle, e.side, e.slot, e.moveid, plan);
+            minPrio = Math.max(minPrio, range[0]);
+            if (pace < paceOf(e)) crossed.add(range[2]);
           }
         }
         if (minPrio > maxPrio) { minPrio = -Infinity; maxPrio = Infinity; }
@@ -1232,6 +1261,7 @@ function choiceFor(side, plan, state, notes) {
         })
         .filter(m => !m.disabled)
         .sort((a, b) => Number(b.id === hint) - Number(a.id === hint) || a.miss - b.miss
+          || Number(crossed.has(a.prio)) - Number(crossed.has(b.prio))
           || (shown ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
           || Math.abs(a.prio) - Math.abs(b.prio)
           || state.selfSwitchLast(a, b)
@@ -2107,7 +2137,8 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
             if (next.startsWith(`|-curestatus|${ident}|frz`)) want = true;
             else if (next === `|cant|${ident}|frz`) want = false;
           } else if (eff.id === 'confusion') {
-            want = slice.some(l => l.startsWith(`|-damage|${ident}|`) && tagsOf(l).from === 'confusion');
+            // Through Gen 6 this chance is to act in spite of it.
+            want = slice.some(l => l.startsWith(`|-damage|${ident}|`) && tagsOf(l).from === 'confusion') === battle.gen > 6;
           }
           if (want !== null) {
             const entry = chanceEntry({ i: ord, n, d }, want);
@@ -3136,6 +3167,19 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   });
   if (!from && subs && Object.keys(subs).length) await stream.write(atLine(subs));
 
+  // A knockout prints 0 however far past the HP left the hit went. A search for
+  // the sets behind a hit that should have been survived needs to know how far.
+  const excess = [];
+  const { spreadDamage } = battle;
+  battle.spreadDamage = function (amounts, targets, ...rest) {
+    const left = targets?.map(p => p && p.hp);
+    const dealt = spreadDamage.call(this, amounts, targets, ...rest);
+    targets?.forEach((p, i) => {
+      if (p && left[i] > 0 && !p.hp && amounts[i] > left[i]) excess.push({ who: String(p), hp: amounts[i] - left[i], max: p.maxhp });
+    });
+    return dealt;
+  };
+
   const compare = (k, slice) => compareTurn({ segments, exact, channel, lenientFrom }, k, slice);
   const at = { k: 0, logAt: 0 };
   // Record the earliest log position at which each active slot's explicit
@@ -3465,8 +3509,11 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
         state.refused = waiting.flatMap(side => {
           if (!side.choice.error || side.requestState !== 'move') return [];
           const actor = side.active[side.choice.actions.length];
-          const index = actor && slotOf(side, actor);
-          return index >= 0 && actor ? [`${side.id}:${index}`] : [];
+          if (!actor) return [];
+          // Imprison refuses a move because its user knows the move too.
+          const by = new Set(actor.moveSlots.filter(m => m.disabled).map(m => toID(m.disabledSource)));
+          const blockers = actor.foes().filter(foe => Object.keys(foe.volatiles).some(id => by.has(id)));
+          return [actor, ...blockers].map(p => `${p.side.id}:${slotOf(p.side, p)}`);
         });
         state.accepted = waiting.reduce((n, side) => n + side.choice.actions.length, 0);
         break;
@@ -3514,7 +3561,9 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       }
     }
     if (diff) {
-      diffs.push({ turn: k, ...diff });
+      const [, kind, who, hp] = String(diff.actual || '').split('|');
+      const over = kind === '-damage' && hp === '0 fnt' && excess.findLast(x => x.who === who);
+      diffs.push({ turn: k, ...diff, ...(over && { over: over.hp / over.max }) });
       badTurn = k;
       targetRead = targetsWatched ? [...curTargetRead.entries()] : null;
       if (!tolerant) break;
@@ -3897,6 +3946,9 @@ export function opensMoveAct(text) {
   return true;
 }
 
+/** Whether a line says what an item or an ability did. */
+const announces = text => /^\|-(?:item|enditem|ability)\|/.test(text) || /^(?:item|ability): /.test(tagsOf(text).from);
+
 /**
  * How well a run agreed with turn `t`, as `[lines, fields, shared]`.
  *
@@ -3932,6 +3984,12 @@ function scoreOf(run, t) {
   for (let i = 0; i < want.length && i < got.length; i++) {
     if (crossActorMove && i === 4) continue;
     if (want[i] === got[i]) shared++;
+  }
+  // Two misses of one spread move are two draws: each target right is closer.
+  const [here, there] = [want, got].map(line => /^\[spread\] (.*)$/.exec(line[fields] ?? '')?.[1].split(',').filter(Boolean));
+  if (here && there) {
+    const wrong = new Set([...here.filter(x => !there.includes(x)), ...there.filter(x => !here.includes(x))]).size;
+    fields += 1 / (1 + wrong);
   }
   return [diff.index, fields, shared];
 }
@@ -4115,6 +4173,15 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   const ask = prober(common, t);
   const remember = (probe) => {
     const start = probe.starts?.[t] ?? 0;
+    // With an unwanted secondary rolled away, an action by another Pokemon can
+    // still be there, or what an item or ability of the trial's does. Name it:
+    // no roll changes which of them acts first, or what they hold.
+    const [d] = probe.badTurn === t ? probe.diffs : [];
+    const expected = d?.expected || '', actual = d?.actual || '', { behind } = common;
+    if (d && !(behind?.turn === t && behind.index > d.index) && (announces(actual) ? !announces(expected) :
+      opensMoveAct(expected) && opensMoveAct(actual) && expected.split('|')[2] !== actual.split('|')[2])) {
+      common.behind = { turn: t, index: d.index, actual };
+    }
     return {
       score: scoreOf(probe, t),
       diffs: probe.diffs,
@@ -6461,6 +6528,9 @@ async function reconstructOnce({
     common.limits = kept.limits;
   }
 
+  const [last] = run.diffs, { behind } = common;
+  if (last && behind?.turn === last.turn && behind.index === last.index && (announces(behind.actual) ?
+    /^\|-(?:status|start|unboost|boost)\|/.test(last.actual) && !tagsOf(last.actual).from : !opensMoveAct(last.actual || ''))) last.behind = behind.actual;
   const verifiedThroughTurn = complete ? segments.length - 1 : Math.max(0, (run.diffs[0]?.turn ?? 1) - 1);
 
   return {
