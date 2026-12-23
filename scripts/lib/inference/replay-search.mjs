@@ -10,7 +10,7 @@ import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { checkedTeam, guessTeam, hpAt, hpGuess, legalSet, replayMovePool, trainingFor } from '../replay-teams.mjs';
+import { checkedTeam, guessTeam, hpAt, hpGuess, legalIvs, legalSet, replayMovePool, trainingFor } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, cloneKnowledge, closestSpread, defaultSpread, freshKnowledge, fullEvs,
@@ -1273,17 +1273,12 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
   const maxima = maxHpFromLog(observed);
   const model = new Battle({ formatid });
   const current = TeamValidator.get(formatid);
-  // The IVs a set may have in one stat. An event can fix them, and an edit that
-  // asks for another is no legal set: the lowest is then not zero.
+  // An event or the type of a Hidden Power can fix IVs. An edit that asks for
+  // another is no legal set, so the lowest one to ask for is not always zero.
   const allowed = new Map();
   const ivsOf = (set, stat) => {
-    const key = [set.species, ...set.moves, stat].join('|');
-    if (!allowed.has(key)) {
-      const every = Array.from({ length: training.ivCap + 1 }, (_, iv) => iv);
-      const legal = iv => legalSet(current, { ...set, ivs: { [stat]: iv } });
-      const some = legal(0) ? every : every.filter(legal);
-      allowed.set(key, some.length ? some : every);
-    }
+    const key = JSON.stringify([set.species, set.moves, stat, { ...set.ivs, [stat]: undefined }]);
+    if (!allowed.has(key)) allowed.set(key, legalIvs(current, set, stat, training.ivCap));
     return allowed.get(key);
   };
   const training = { ...trainingFor(formatid), ivsOf };
