@@ -1322,6 +1322,24 @@ function gainOff(diff, turns) {
     widened((shown - before) / (played - before), shown - before, /\/100\b/.test(hpToken(want)) ? 1 : 0) : undefined;
 }
 
+// HP that two Pokemon share out is printed for one after the other, each out of
+// its own maximum. How many times larger each maximum has to be, by name, and
+// how far off the two are together.
+function splitOff(trial, diff, turns, channel) {
+  const lines = extractChannelMessages(trial.built.rawLog.join('\n'), [channel])[channel];
+  const at = lines.indexOf(diff.actual, lines.lastIndexOf(`|turn|${diff.turn}`));
+  const times = new Map();
+  let off = 0;
+  for (const by of at < 0 ? [] : [-1, 0, 1]) {
+    const [want, got] = [turns[diff.turn][diff.index + by], lines[at + by]].map(line => String(line).split('|'));
+    if (want[1] !== '-sethp' || got[1] !== '-sethp' || want[2] !== got[2]) continue;
+    const [shown, played] = [want, got].map(p => parseFloat(hpToken(p)));
+    off += Math.abs(shown - played);
+    if (shown && played) times.set(want[2], widened(played / shown, shown, /\/100\b/.test(hpToken(want)) ? 1 : 0));
+  }
+  return times.size > 1 ? { times, off } : null;
+}
+
 // An amount that follows from the maximum, named by its cause.
 function shareName(line) {
   const { from } = tagsOf(line);
@@ -3048,6 +3066,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (gave && !holders.includes(gave)) holders.push(gave);
             // What is given is a share of the giver's maximum, shown out of the taker's.
             const times = gave && gainOff(missed, turns);
+            const split = gave && kind === '-sethp' && splitOff(trial, missed, turns, channel);
             const hints = [...holders.map(slot => ({ slot, by: slot, stat: 'hp', raises: Boolean(hit?.shares) && slot === hit.target })),
               ...hit ? readings(hit.target) : []];
             for (const { slot, by, stat, at, raises: attack } of hints) {
@@ -3057,7 +3076,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 .map(sign => `${slot.side}:${slot.i}:${stat}${sign}`);
               const back = moved.includes(opposite);
               // A maximum can move again while what it is for comes closer.
-              const key = hit ? step : `${step}${trial.score[2]}`;
+              const key = split ? `${step}${split.off}` : hit ? step : `${step}${trial.score[2]}`;
+              const larger = split ? split.times.get([...split.times.keys()].find(name => identSide(name) === slot.side && identName(name) === slot.name)) :
+                times && (slot === gave ? times : times.map(by => 1 / by));
               // One without a direction was set against another stat and stays.
               const spent = moved.includes(key) || moved.includes(`${slot.side}:${slot.i}:${stat}`);
               if (spent && stat === 'hp' || !hit && (spent || moved.includes(step) || back)) continue;
@@ -3066,7 +3087,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const wanted = (stat === 'hp' && hit?.shares || hit?.steps)?.map(times => attack ? times : 1 / times);
               const patches = spent ? [] : hit && !(hit.diff && stat === 'hp') ? wanted.map(times => scaledStat(model, set, stat, times,
                 options.sets[slot.s][slot.i].nature, training, moved.includes(`${slot.side}:${slot.i}:spe`), [Math.min(...wanted), Math.max(...wanted)]))
-                : likelyHp(trial, slot, times && (slot === gave ? times : times.map(by => 1 / by))).filter((_, i, all) => i < 8 ||
+                : likelyHp(trial, slot, larger).filter((_, i, all) => i < 8 ||
                   (i - 7) % Math.max(1, Math.ceil((all.length - 8) / 8)) === 0).map(patch => {
                   if (!patch.evs || STAT_IDS.every(s => s === 'hp' || patch.evs[s] === set.evs[s])) return patch;
                   const wanted = hpAt(model, model.dex.species.get(set.species), set, patch.evs.hp);
@@ -3075,7 +3096,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 });
               // Every percentage a hit left is shown out of this maximum too: the
               // defences those hits used go the other way by as much.
-              const shared = stat === 'hp' && (hit?.shares || times) ? ['def', 'spd'].filter(s => !unread(slot, missed).has(s)) : [];
+              const shared = stat === 'hp' && (hit?.shares || larger) ? ['def', 'spd'].filter(s => !unread(slot, missed).has(s)) : [];
               const bulky = patch => shared.reduce((made, s) => {
                 const next = { ...set, ...made };
                 const [now, then] = [set, next].map(x => hpAt(model, model.dex.species.get(set.species), x, x.evs.hp));
@@ -3087,14 +3108,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 let edited = await test(replace(trial.sets, slot, patch), trial);
                 if (!edited) continue;
                 // A new maximum can need another roll of the hit before the heal.
-                if (!hit && !edited.built.report.complete && Number.isFinite(edited.score[2]) &&
+                if ((!hit || split) && !edited.built.report.complete && Number.isFinite(edited.score[2]) &&
                   (gave && better(trial.score, edited.score) || hitBefore(difference(edited), turns, slots))) {
                   const redrawn = await test(edited.sets, edited, 'redraw');
                   if (better(redrawn.score, edited.score)) edited = redrawn;
                 }
                 // A maximum that leaves the amount as far off explains nothing.
                 const same = edited.score[0] === trial.score[0] && edited.score[1] === trial.score[1];
-                if ((!hit || hit.diff) && same && edited.score[2] <= trial.score[2]) continue;
+                const nearer = split && same && splitOff(edited, difference(edited), turns, channel)?.off < split.off;
+                if ((!hit || hit.diff) && same && !nearer && edited.score[2] <= trial.score[2]) continue;
                 if (await keep({ trial: edited, moved: [...moved, key] }, made)) return true;
               }
               // Two hits that want one stat moved both ways can differ by an item
