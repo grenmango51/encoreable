@@ -1014,6 +1014,59 @@ async function statHints(trial, slots, channel, d, earlierHits) {
   } finally { stream.destroy(); await drain; }
 }
 
+/**
+ * How many times larger a hit gets with each of these items in the hands of one
+ * of its two Pokemon, by Showdown's own damage for it, all with the same dice. An
+ * item that leaves the hit as it was is left out. This plays the trial again and
+ * throws that replay away, so it only says which items are worth a trial.
+ */
+export async function itemWeights(trial, { s, i }, turn, at, items) {
+  const weights = new Map();
+  const stream = new BattleStream({ keepAlive: true });
+  const drain = (async () => { for await (const chunk of stream) void chunk; })();
+  let hooked = false;
+  try {
+    for (const command of trial.built.inputLog) {
+      await stream.write(command);
+      const b = stream.battle;
+      if (!b?.p2?.team) continue;
+      if (b.turn > turn) break;
+      if (hooked) continue;
+      hooked = true;
+      const { getDamage } = b.actions;
+      b.actions.getDamage = function (source, target, move, ...rest) {
+        const mon = [source, target].find(x => x?.set === b.sides[s].team[i]);
+        if (mon && b.turn === turn && b.log.length <= at) {
+          const { item, itemState, lastItem, usedItemThisTurn, ateBerry } = mon, lines = b.log.length;
+          const still = { random: () => 0, randomChance: () => false, sample: list => list[0] };
+          const own = Object.keys(still).filter(k => Object.hasOwn(b, k)).map(k => [k, b[k]]);
+          const amount = id => {
+            Object.assign(mon, { item: id, itemState: { ...itemState, id } });
+            try { return Number(getDamage.call(this, source, target, typeof move === 'object' ? { ...move } : move, true)); } finally {
+              Object.assign(mon, { item, itemState, lastItem, usedItemThisTurn, ateBerry });
+              b.log.length = lines;
+            }
+          };
+          Object.assign(b, still);
+          try {
+            const held = amount(item);
+            weights.clear();
+            if (held > 0) for (const name of items) {
+              const times = amount(toID(name)) / held;
+              if (times >= 0 && times !== 1) weights.set(name, times);
+            }
+          } finally {
+            for (const k of Object.keys(still)) delete b[k];
+            Object.assign(b, Object.fromEntries(own));
+          }
+        }
+        return getDamage.call(this, source, target, move, ...rest);
+      };
+    }
+    return weights;
+  } finally { stream.destroy(); await drain; }
+}
+
 function* neighbours(set, stat, dex, fixedNature, training) {
   const evs = set.evs;
   const { cap, budget } = training;
@@ -1934,8 +1987,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (again && better(again.score, drawn.score)) drawn = again;
       else unhelped.set(spot, failed + 1);
     }
+    // Several Speeds put in order at once deal the dice of a turn out anew, so
+    // there any line but the next actor's can be a die.
+    const unlucky = (d = difference(drawn)) => otherLength(d) || otherHits(d) || otherTarget(d, validator.dex) ||
+      retry === 'speeds' && ![d.expected, d.actual].every(line => opensMoveAct(line) || String(line).startsWith('|switch|'));
     while (base && (!retry || retry === 'speeds') && !better(drawn.score, best.score) && !Number.isFinite(drawn.score[2]) &&
-      !drawn.built.report.complete && [otherLength, otherHits, otherTarget].some(unlucky => unlucky(difference(drawn), validator.dex))) {
+      !drawn.built.report.complete && unlucky()) {
       const redrawn = await test(sets, drawn, 'redraw');
       if (!better(redrawn.score, drawn.score)) break;
       drawn = redrawn;
@@ -2833,12 +2890,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // much from an earlier attacker, whose other targets then take too little.
     // Follow each edit to the hit it undoes and mend that one with a stat not
     // moved yet, keeping the teams that get furthest at each step.
+    // The items that move a missed hit the way it has to go, those that make it
+    // about as large as it has to be first.
+    const itemsFor = async (trial, by, hit, turn, at, items) => {
+      const weights = await itemWeights(trial, by, turn, at, items);
+      const [least, most] = [Math.min(...hit.steps), Math.max(...hit.steps)];
+      const off = item => Math.max(0, Math.log(least / weights.get(item)), Math.log(weights.get(item) / most));
+      return [...items].filter(item => weights.has(item) && weights.get(item) > 1 === hit.more).sort((a, b) => off(a) - off(b));
+    };
     const chase = async (from = [{ trial: best, moved: [] }]) => {
       if (!from.length) return false;
       const limit = trials() + (from[0].moved.length ? 160 : 320) * budgetScale;
       const model = new Battle({ formatid });
-      // Items that left an amount as it was.
-      const idle = new Set();
       let plans = 0;
       // The nearest maxima among those that print the most of what was shown.
       const likelyHp = (trial, slot, times) => {
@@ -2936,33 +2999,39 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               // alone, and so can one that no value of the stat explains. With
               // another one held, the holder's stats are open again.
               const id = `${by.side}:${by.i}`;
-              if (!hit || !back && !spent || moved.includes(`${id}:item`) || !by.items.length) continue;
-              const asked = equipment.get(id)?.get(at), held = trial.sets[by.s][by.i].item;
-              const items = by.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked));
-              const seen = item => `${id} ${held} ${item} ${missed.turn} ${missed.index}`;
-              for (const item of new Set([...items, ...by.extraItems(asked && new Map([[0, asked]]))].slice(0, 10))) {
+              const atEnd = hit && stat !== 'hp' && patches.length > 0 && patches.every(({ nature, evs, ivs }) => nature === set.nature &&
+                STAT_IDS.every(s => evs[s] === set.evs[s] && (ivs?.[s] ?? set.ivs?.[s]) === set.ivs?.[s]));
+              if (!hit || !back && !spent && !atEnd || moved.includes(`${id}:item`) || !by.items.length) continue;
+              const asked = equipment.get(id)?.get(at);
+              const offered = new Set([...by.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked)),
+                ...by.extraItems(asked && new Map([[0, asked]]))]);
+              for (const item of (await itemsFor(trial, by, hit, (hit.diff || missed).turn, at, offered)).slice(0, 10)) {
                 if (done() || trials() >= limit) return false;
-                if (item === held || idle.has(seen(item))) continue;
                 const edited = await test(replace(trial.sets, by, { item }), trial);
                 if (!edited) continue;
-                if (edited.score.every((v, i) => v === trial.score[i])) { idle.add(seen(item)); continue; }
                 // One that takes the amount past what was shown leaves the rest to
-                // the stats it opens again.
+                // the stats it opens again. So does one that undoes an earlier hit,
+                // where the stat was at the end of its range.
                 const past = edited.score[0] === trial.score[0] && edited.score[1] === trial.score[1] &&
                   missedHit(edited, difference(edited), turns, slots)?.more === !hit.more;
-                if ((past || better(edited.score, trial.score)) && await keep({ trial: edited,
+                const undid = atEnd && better(trial.score, edited.score) && readable(edited);
+                if ((past || undid || better(edited.score, trial.score)) && await keep({ trial: edited,
                   moved: [...moved.filter(m => !m.startsWith(`${id}:`) || m.endsWith(':spe')), `${id}:item`] }, made)) return true;
               }
             }
           }
           // The same stats moved by other amounts often stop at the same line:
-          // two of each are enough to go on from.
+          // two of each are enough to go on from. Different stats that lead there
+          // under the same equipment leave room for four, for others to be tried.
           const kept = new Map();
           front = made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : better(b.trial.score, a.trial.score) ? 1 : 0)
             .filter(({ trial, moved }) => {
-              const path = [...moved.toSorted(), trial.score[0], trial.score[1]].join();
-              kept.set(path, (kept.get(path) || 0) + 1);
-              return kept.get(path) <= 2;
+              const [turn, line] = trial.score;
+              const paths = [[2, moved.toSorted()], [4, trial.sets.flat().map(set => [set.item, set.ability])]]
+                .map(([most, by]) => [most, `${most} ${turn} ${line} ${by.join()}`]);
+              if (paths.some(([most, path]) => kept.get(path) >= most)) return false;
+              for (const [, path] of paths) kept.set(path, (kept.get(path) || 0) + 1);
+              return true;
             }).slice(0, 12);
         }
         return false;
@@ -3793,6 +3862,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       const extras = new Map(relevant.map(slot => [slot, slot.extraItems(equipment.get(`${slot.side}:${slot.i}`))]));
+      const missedBy = missedHit(best, diff, turns, slots);
+      for (const { by, at } of missedBy ? reads.readings(missedBy.target) : []) {
+        const list = extras.get(by);
+        if (list?.length > 1) extras.set(by, [...new Set([...await itemsFor(best, by, missedBy, diff.turn, at, list), ...list])]);
+      }
       for (let i = 0; i < 16; i++) {
         for (const [slot, list] of extras) {
           if (list[i] && await tryChange(slot, { item: list[i] })) break experiments;
