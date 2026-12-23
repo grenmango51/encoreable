@@ -1218,8 +1218,12 @@ function missedHit({ built }, diff, turns, slots) {
   // A drain off a knockout is a share of the HP that was left, not of the hit.
   if (drain && dealt?.[2] === drain && /^0 fnt/.test(dealt[3])) return;
   const struck = drain || (recoil ? dealt?.[2] : who);
-  // A share of the hit is shown out of the maximum of the one it goes to.
-  return { target: struck && slotOf(struck), taker: struck !== who && slotOf(who), more: ratio > 1, steps };
+  // A share of the hit is shown out of the maximum of the one it goes to. The
+  // hit itself was shown right, so the share also goes by the other maximum: as
+  // many times larger as the amount, give or take what a percentage hides.
+  const slack = ratio > 1 ? 1 + hidden / lost : 1 - hidden / (lost + hidden);
+  return { target: struck && slotOf(struck), taker: struck !== who && slotOf(who), more: ratio > 1, steps,
+    ...(struck !== who && { shares: [ratio, ratio * slack, (1 + ratio) / 2] }) };
 }
 
 // A heal or a passive loss that ends a point off can start from the wrong exact
@@ -2971,8 +2975,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (gave && !holders.includes(gave)) holders.push(gave);
             // What is given is a share of the giver's maximum, shown out of the taker's.
             const times = gave && gainOff(missed, turns);
-            const hints = [...holders.map(slot => ({ slot, by: slot, stat: 'hp' })), ...hit ? readings(hit.target) : []];
-            for (const { slot, by, stat, at, raises: attack = false } of hints) {
+            const hints = [...holders.map(slot => ({ slot, by: slot, stat: 'hp', raises: Boolean(hit?.shares) && slot === hit.target })),
+              ...hit ? readings(hit.target) : []];
+            for (const { slot, by, stat, at, raises: attack } of hints) {
               const set = trial.sets[slot.s][slot.i];
               if (slot.pinned || stat === 'hp' && slot.max) continue;
               const [step, opposite] = (hit && hit.more === attack ? '+-' : '-+').split('')
@@ -2985,7 +2990,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (spent && stat === 'hp' || !hit && (spent || moved.includes(step) || back)) continue;
               // An amount no hit dealt follows from the maximum alone. A heal can
               // need one far off: the nearest eight, then eight over the rest.
-              const wanted = hit?.steps.map(times => attack ? times : 1 / times);
+              const wanted = (stat === 'hp' && hit?.shares || hit?.steps)?.map(times => attack ? times : 1 / times);
               const patches = spent ? [] : hit && !(hit.diff && stat === 'hp') ? wanted.map(times => scaledStat(model, set, stat, times,
                 options.sets[slot.s][slot.i].nature, training, moved.includes(`${slot.side}:${slot.i}:spe`), [Math.min(...wanted), Math.max(...wanted)]))
                 : likelyHp(trial, slot, times && (slot === gave ? times : 1 / times)).filter((_, i, all) => i < 8 ||
@@ -3064,32 +3069,39 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Another ability, or another variant of a move, can be what this line needs
     // and still undo the hits its holder was fitted to before it. Each of those
-    // is a place for the chain to start.
-    const swaps = async () => {
+    // is a place for the chain to start. One that gives an action another
+    // priority leaves its place to the Speeds, which then have to fit as well.
+    const swaps = async (model, actors = null) => {
       const made = [];
-      for (const slot of relevant.filter(x => !x.pinned)) {
-        const set = best.sets[slot.s][slot.i];
+      for (const slot of actors || relevant.filter(x => !x.pinned)) {
+        const set = best.sets[slot.s][slot.i], moved = [`${slot.side}:${slot.i}:swap`];
         for (const patch of [
           ...slot.abilities.filter(ability => toID(ability) !== toID(set.ability)).map(ability => ({ ability })),
-          ...typed(slot),
+          ...actors ? [] : typed(slot),
         ]) {
           if (done()) return [];
           const trial = await test(replace(best.sets, slot, patch), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
           if (further()) return [];
-          if (readable(trial) && better(best.score, trial.score)) made.push({ trial, moved: [`${slot.side}:${slot.i}:swap`] });
+          if (readable(trial) && better(best.score, trial.score)) made.push({ trial, moved });
+          const paced = patch.ability && misplaced.includes(slot) && !Number.isFinite(trial.score[2]) && await allInOrder(model, { trial, moved });
+          if (!paced) continue;
+          if (better(paced.trial.score, next.score)) next = paced.trial;
+          if (further()) return [];
+          if (readable(paced.trial)) made.push(paced);
         }
       }
       return made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : better(b.trial.score, a.trial.score) ? 1 : 0).slice(0, 12);
     };
-    // An effect only the trial has can be one an item keeps away. Showdown
-    // asked about that item just before it, and the holder may have been given
-    // another for an earlier hit.
+    // An effect only the trial has, a hit's secondary one too, can be one an item
+    // keeps away. Showdown asked about that item just before it, and the holder
+    // may have been given another for an earlier hit.
     const spared = async () => {
       const made = [], { from } = tagsOf(String(diff.actual));
       const slot = slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2]));
-      if (!from || /^(item|ability): /.test(from) || !slot?.items.length || got[1] === want[1] && got[2] === want[2]) return made;
+      if (!from && !['-unboost', '-status', '-start'].includes(got[1]) || /^(item|ability): /.test(from) ||
+        !slot?.items.length || got[1] === want[1] && got[2] === want[2]) return made;
       reads ??= await inspectStats(best);
       const asked = [...reads.equipment.get(`${slot.side}:${slot.i}`) || []].sort((a, b) => b[0] - a[0])[0]?.[1];
       const set = best.sets[slot.s][slot.i], held = set.item;
@@ -3355,19 +3367,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return false;
     };
     let mended = false;
+    // Two actions in the wrong order.
+    const actors = opensMoveAct(String(diff.expected)) && opensMoveAct(String(diff.actual)) && want[2] !== got[2] ?
+      [want, got].map(p => slots.find(x => x.side === identSide(p[2]) && x.name === identName(p[2]))) : [];
+    const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
       if (order === 'chain') {
         if (!await chase()) await chase(await swaps());
         break experiments;
       }
-      // Two actions in the wrong order need a move nothing showed, or other
-      // Speeds, before any item is worth a trial.
-      if (!chaining && opensMoveAct(String(diff.expected)) && opensMoveAct(String(diff.actual)) && want[2] !== got[2]) {
-        if (await tryStopped(best, [want, got], [want, got].map(p => slots.find(x => x.side === identSide(p[2]) && x.name === identName(p[2]))))) break experiments;
+      // They need a move nothing showed, or other Speeds, or another ability,
+      // before any item is worth a trial.
+      if (!chaining && actors.length) {
+        if (await tryStopped(best, [want, got], actors)) break experiments;
         const model = new Battle({ formatid });
         try {
           const step = await inOrder(model, { trial: best, moved: [] }) || await allInOrder(model, { trial: best, moved: [] });
           if (step && better(step.trial.score, next.score)) next = step.trial;
+          if (!further()) await swaps(model, misplaced);
         } finally { model.destroy(); }
         if (further()) break experiments;
       }
@@ -3377,11 +3394,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         mended = true;
         if (await mendRefused()) break experiments;
       } else if (chaining) {
-        const made = [...await swaps(), ...await facing(), ...await spared()];
-        if (further()) break experiments;
-        if (field && await tryAnnouncement(best, new Set(), made)) break experiments;
-        const model = new Battle({ formatid });
+        const model = new Battle({ formatid }), made = [];
         try {
+          made.push(...await swaps(model), ...await facing(), ...await spared());
+          if (further()) break experiments;
+          if (field && await tryAnnouncement(best, new Set(), made)) break experiments;
           const step = await allInOrder(model, { trial: best, moved: [] });
           if (step && better(step.trial.score, next.score)) next = step.trial;
           else if (step) made.push(step);

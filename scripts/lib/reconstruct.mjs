@@ -3945,6 +3945,9 @@ export function opensMoveAct(text) {
   return true;
 }
 
+/** Whether a line says what an item or an ability did. */
+const announces = text => /^\|-(?:item|enditem|ability)\|/.test(text) || /^(?:item|ability): /.test(tagsOf(text).from);
+
 /**
  * How well a run agreed with turn `t`, as `[lines, fields, shared]`.
  *
@@ -4170,10 +4173,13 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   const remember = (probe) => {
     const start = probe.starts?.[t] ?? 0;
     // With an unwanted secondary rolled away, an action by another Pokemon can
-    // still be there. Name it: no roll changes which of them acts first.
+    // still be there, or what an item or ability of the trial's does. Name it:
+    // no roll changes which of them acts first, or what they hold.
     const [d] = probe.badTurn === t ? probe.diffs : [];
-    if (d && opensMoveAct(d.expected || '') && opensMoveAct(d.actual || '') && d.expected.split('|')[2] !== d.actual.split('|')[2]) {
-      common.behind = { turn: t, index: d.index, actual: d.actual };
+    const expected = d?.expected || '', actual = d?.actual || '', { behind } = common;
+    if (d && !(behind?.turn === t && behind.index > d.index) && (announces(actual) ? !announces(expected) :
+      opensMoveAct(expected) && opensMoveAct(actual) && expected.split('|')[2] !== actual.split('|')[2])) {
+      common.behind = { turn: t, index: d.index, actual };
     }
     return {
       score: scoreOf(probe, t),
@@ -6522,7 +6528,8 @@ async function reconstructOnce({
   }
 
   const [last] = run.diffs, { behind } = common;
-  if (last && behind?.turn === last.turn && behind.index === last.index && !opensMoveAct(last.actual || '')) last.behind = behind.actual;
+  if (last && behind?.turn === last.turn && behind.index === last.index && (announces(behind.actual) ?
+    /^\|-(?:status|start|unboost|boost)\|/.test(last.actual) && !tagsOf(last.actual).from : !opensMoveAct(last.actual || ''))) last.behind = behind.actual;
   const verifiedThroughTurn = complete ? segments.length - 1 : Math.max(0, (run.diffs[0]?.turn ?? 1) - 1);
 
   return {
