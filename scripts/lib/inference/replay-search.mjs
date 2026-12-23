@@ -1135,7 +1135,10 @@ function missedHit({ built }, diff, turns, slots) {
   const opens = line => self ? line.startsWith(`|-activate|${who}|confusion`) : line.startsWith('|move|');
   if (!last || !seen.some(opens)) return;
   const before = share(last[HP_FIELD[last[1]]]);
-  const lost = before - share(wanted), played = before - share(String(diff.actual).split('|')[3]) + (diff.over || 0);
+  // A percentage hides up to a point of the loss, much of a small one and all
+  // of a smaller.
+  const hidden = /\/100\b/.test(wanted) ? 0.01 : 0;
+  const lost = before - share(wanted) || hidden / 2, played = before - share(String(diff.actual).split('|')[3]) + (diff.over || 0);
   const ratio = lost / played;
   if (!(ratio > 0 && ratio < Infinity)) return;
   // The amount played is one roll's, of the sixteen from 85% to 100%.
@@ -1145,8 +1148,6 @@ function missedHit({ built }, diff, turns, slots) {
   // stat of attack or defence.
   if (roll && roll.at <= raw.findLastIndex((line, i) => i < shown && opens(line))) return;
   const top = ratio * (100 - (roll?.value ?? (ROLLS >> 1))) / 100, bottom = top / 0.85;
-  // A percentage hides up to a point of the loss, much of a small one.
-  const hidden = /\/100\b/.test(wanted) ? 0.01 : 0;
   const steps = ratio > 1 ? [Math.max(1.01, top * lost / (lost + hidden)), (top + bottom) / 2, bottom] :
     [Math.min(0.99, bottom * (lost + hidden) / lost), (top + bottom) / 2, top];
   const dealt = seen.find(line => line.startsWith('|-damage|'))?.split('|');
