@@ -899,7 +899,8 @@ async function statHints(trial, slots, channel, d, earlierHits) {
       const slot = slots.find(slot => !slot.pinned && !slot.max && slot.side === who.slice(0, 2) && slot.name === who.slice(5));
       if (slot) hints.push({ slot, stat: 'hp' });
     }
-    // The latest reading of each side of a hit on this Pokemon.
+    // The latest reading of each side of a hit on this Pokemon, or without one
+    // on the supplied team, whose hits still tell the attacker's stat.
     const readings = struck => [false, true].map(raises => hits.find(h =>
       h.struck === struck && h.raises === raises && h.at >= start && seenBefore(h.at) <= end)).filter(Boolean);
     for (const { slot, stat, at, calculation } of hits.reverse()) {
@@ -2492,7 +2493,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               .map(by => turns[missed.turn]?.[missed.index + by]).find(line => line?.startsWith('|-sethp|'))?.split('|')[2]);
             const gave = giver && slots.find(x => x.side === identSide(giver) && x.name === identName(giver));
             if (gave && !holders.includes(gave)) holders.push(gave);
-            const hints = [...holders.map(slot => ({ slot, by: slot, stat: 'hp' })), ...hit?.target ? readings(hit.target) : []];
+            const hints = [...holders.map(slot => ({ slot, by: slot, stat: 'hp' })), ...hit ? readings(hit.target) : []];
             for (const { slot, by, stat, at, raises: attack = false } of hints) {
               const set = trial.sets[slot.s][slot.i];
               if (slot.pinned || stat === 'hp' && slot.max) continue;
