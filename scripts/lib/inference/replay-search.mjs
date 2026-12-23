@@ -986,31 +986,38 @@ function hitBefore(diff, turns, slots) {
     diff: { turn: hit.turn, index: hit.index, expected: line, actual: line } };
 }
 
-// How many of the percentages shown for this Pokemon each maximum cannot print.
-// An amount that follows from the maximum is the same share of any other, cut to
-// a whole number: read the shares off a trial's log, then step every HP a display
-// can hide from one line to the next. An unlabelled hit can be of any size.
-// This only says where to look first: a share read wrong costs a few trials.
-function unshownBy(formatid, set, log, slot, turns) {
-  const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
-  const tokenOf = p => String(p[HP_FIELD[p[1]]]).split(' ')[0];
-  const effect = line => {
-    const { from } = tagsOf(line);
-    return from && !/^(recoil|drain)$/i.test(from) && `${line.split('|')[1]} ${from}`;
-  };
-  const shares = new Map();
-  let before;
+const hpToken = parts => String(parts[HP_FIELD[parts[1]]]).split(' ')[0];
+
+// An amount that follows from the maximum, named by its cause.
+function shareName(line) {
+  const { from } = tagsOf(line);
+  return from && !/^(recoil|drain)$/i.test(from) && `${line.split('|')[1]} ${from}`;
+}
+
+// Such an amount is the same share of any maximum, cut to a whole number. Read
+// off a trial's log what each cause's share can be. Every other maximum a trial
+// plays narrows it; one that is no fixed share ends up with none left.
+function learnShares(shares, log) {
+  const before = new Map();
   for (const line of log) {
     const p = line.split('|');
-    if (!about(p)) continue;
-    const [hp, max] = tokenOf(p).split('/').map(Number);
-    const name = max && effect(line);
-    if (name && before && hp !== max) {
-      const lost = Math.abs(hp - before), share = shares.get(name) || [0, 1];
-      shares.set(name, [Math.max(share[0], lost / max), Math.min(share[1], (lost + 1) / max)]);
-    }
-    before = max ? hp : 0;
+    if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) continue;
+    const who = `${identSide(p[2])} ${identName(p[2])}`, was = before.get(who);
+    const [hp, max] = hpToken(p).split('/').map(Number);
+    before.set(who, max ? hp : 0);
+    const name = max && was && hp !== max && shareName(line);
+    if (!name) continue;
+    const lost = Math.abs(hp - was), share = shares.get(name) || [0, 1];
+    shares.set(name, [Math.max(share[0], lost / max), Math.min(share[1], (lost + 1) / max)]);
   }
+}
+
+// How many of the percentages shown for this Pokemon each maximum cannot print:
+// step every HP a display can hide from one line to the next by those shares. An
+// unlabelled hit can be of any size. This only says where to look first: a share
+// read wrong costs a few trials.
+function unshownBy(formatid, set, shares, slot, turns) {
+  const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
   const shown = turns.flat().filter(line => about(line.split('|')));
   const battle = new Battle({ formatid });
   battle.reportPercentages = shown.some(line => /\/100/.test(line));
@@ -1021,12 +1028,12 @@ function unshownBy(formatid, set, log, slot, turns) {
     let hidden, token, wrong = 0;
     for (const line of shown) {
       const p = line.split('|'), last = token, held = hidden;
-      token = tokenOf(p);
+      token = hpToken(p);
       const all = displays.get(token) || [];
       if (/^(switch|drag|replace)$/.test(p[1]) && token === last) continue;
       hidden = all;
       if (!held?.length || !all.length) continue;
-      const share = shares.get(effect(line)), sign = p[1] === '-heal' ? 1 : -1;
+      const share = shares.get(shareName(line)), sign = p[1] === '-heal' ? 1 : -1;
       if (share && share[0] < share[1]) {
         const least = Math.floor(max * share[0] + 1e-9), most = Math.ceil(max * share[1] - 1e-9) - 1;
         hidden = all.filter(hp => held.some(from => {
@@ -1321,7 +1328,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (sets.some(team => team.some(set => !set))) return null;
     options = { ...options, sets };
   }
-  const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), trialPlan: {} };
+  const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), shares: new Map(), trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
   let best, earlyTrial, otherHealth, otherKO;
@@ -1496,7 +1503,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   return whole();
 }
 
-async function searchOrder(options, { teams, slots, training, valid, misses, turns, difference, trialPlan }, order, resume, propose) {
+async function searchOrder(options, { teams, slots, training, valid, misses, shares, turns, difference, trialPlan }, order, resume, propose) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const guided = order === 'guided' || order === 'empty';
@@ -1589,6 +1596,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
       snapshotHint: base?.built.report.diffs?.[0]?.turn,
     });
     if (built.pins) built.pins = { ...built.pins, layouts: built.layouts };
+    learnShares(shares, built.log);
     work.rebuilds++;
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     const rank = score(built, channel);
@@ -2308,12 +2316,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     const chase = async (from = [{ trial: best, moved: [] }]) => {
       const limit = trials() + (from[0].moved.length ? 160 : 320) * budgetScale;
       const model = new Battle({ formatid });
-      // The nearest maxima among those that print the most of what was shown. A
-      // trial recalled from an earlier order kept no log: the best one has the same
-      // shares.
+      // The nearest maxima among those that print the most of what was shown.
       const likelyHp = (trial, slot) => {
         const set = trial.sets[slot.s][slot.i], species = model.dex.species.get(set.species);
-        const wrong = unshownBy(formatid, set, trial.built.log || best.built.log || [], slot, turns);
+        const wrong = unshownBy(formatid, set, shares, slot, turns);
         const all = nearbyHp(formatid, set, training, Infinity).map(patch => {
           const next = { ...set, ...patch };
           return { patch, wrong: wrong(hpAt(model, species, next, next.evs.hp)) };
