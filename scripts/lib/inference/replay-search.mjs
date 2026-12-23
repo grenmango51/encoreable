@@ -2899,6 +2899,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const off = item => Math.max(0, Math.log(least / weights.get(item)), Math.log(weights.get(item) / most));
       return [...items].filter(item => weights.has(item) && weights.get(item) > 1 === hit.more).sort((a, b) => off(a) - off(b));
     };
+    const askedItems = (slot, asked) => new Set([...slot.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked)),
+      ...slot.extraItems(asked && new Map([[0, asked]]))]);
     const chase = async (from = [{ trial: best, moved: [] }]) => {
       if (!from.length) return false;
       const limit = trials() + (from[0].moved.length ? 160 : 320) * budgetScale;
@@ -3004,9 +3006,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const atEnd = hit && stat !== 'hp' && patches.length > 0 && patches.every(({ nature, evs, ivs }) => nature === set.nature &&
                 STAT_IDS.every(s => evs[s] === set.evs[s] && (ivs?.[s] ?? set.ivs?.[s]) === set.ivs?.[s]));
               if (!hit || !back && !spent && !atEnd || moved.includes(`${id}:item`) || !by.items.length) continue;
-              const asked = equipment.get(id)?.get(at);
-              const offered = new Set([...by.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked)),
-                ...by.extraItems(asked && new Map([[0, asked]]))]);
+              const offered = askedItems(by, equipment.get(id)?.get(at));
               for (const item of (await itemsFor(trial, by, hit, (hit.diff || missed).turn, at, offered)).slice(0, 10)) {
                 if (done() || trials() >= limit) return false;
                 const edited = await test(replace(trial.sets, by, { item }), trial);
@@ -3142,8 +3142,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (toID(current[field]) !== toID(ability || item)) return false;
       const offered = ability ? slot.abilities : slot.items;
       if (!offered.length) return false;
-      const choices = new Set(ability ? offered : ['', ...offered]);
-      for (const value of choices) {
+      let choices = ability ? offered : ['', ...offered], weighed = Boolean(ability);
+      while (choices.length) {
+        const [value] = choices;
+        choices = choices.filter(x => x !== value);
         if (toID(value) === toID(current[field])) continue;
         if (announcements >= 16 || done()) return false;
         const trial = await test(replace(base.sets, slot, { [field]: value }), base);
@@ -3152,6 +3154,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (better(trial.score, next.score)) { next = trial; return true; }
         if (readable(trial)) undone.push({ trial, moved: [`${slot.side}:${slot.i}:${field}`] });
         const other = difference(trial);
+        // The hit the item was given for: others that make it larger or smaller
+        // the same way come before the usual ones.
+        const hit = !weighed && missedHit(trial, other, turns, slots);
+        if (hit) {
+          weighed = true;
+          const { readings, equipment } = await statHints(trial, slots, channel, hit.diff || other, false);
+          const read = readings(hit.target).find(({ by }) => by === slot);
+          if (read) {
+            const items = askedItems(slot, equipment.get(`${slot.side}:${slot.i}`)?.get(read.at));
+            choices = [...new Set([...(await itemsFor(trial, slot, hit, (hit.diff || other).turn, read.at, items)).slice(0, 8), ...choices])];
+          }
+        }
         if (other.turn !== diff.turn || other.index !== diff.index || other.actual === actual) continue;
         if (await tryAnnouncement(trial, new Set([...changed, slot]), undone)) return true;
         // The announced item can prevent a different effect from asking

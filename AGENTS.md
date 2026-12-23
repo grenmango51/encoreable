@@ -367,7 +367,10 @@ A guess can sit where nothing points at it: an item given for an earlier hit
 that now announces itself, keeps a move from being chosen, lets entry damage
 through or fails to make a field effect last, or the ability that stops a move.
 The search asks which ability or item Showdown consulted there, changes that,
-and the chain refits the hit it had been guessed for.
+and the chain refits the hit it had been guessed for. In place of an item that
+announces itself it first tries those that change that hit the same way. Where
+Download tells two defences apart, both stay as set while the chain mends the
+hit before it.
 
 An edit can add a die early or take one away, which gives every later die
 another number: the trial moves them along and plays again. A duration drawn
