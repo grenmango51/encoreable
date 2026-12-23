@@ -1417,11 +1417,11 @@ export function splitOff(trial, diff, turns, channel) {
   return { times: new Map(shares.map(({ name, by }, i) => [name, widened(by / shares[1 - i].by, 1, hidden)])), off };
 }
 
-// An amount that follows from the maximum, named by its cause: a heal that names none
-// is that of its Pokemon's own move just before (Soft-Boiled).
+// An amount that follows from the maximum, named by its cause: one that names none
+// is that of its Pokemon's own move just before (Soft-Boiled, Substitute).
 function shareName(line, acted = '') {
   const { from } = tagsOf(line), [, kind, who] = line.split('|'), [, , mover, move] = acted.split('|');
-  if (!from && kind === '-heal' && who === mover && !/\|\[/.test(line)) return `${kind} ${move}`;
+  if (!from && /^-(heal|damage)$/.test(kind) && who === mover && !/\|\[/.test(line)) return `${kind} ${move}`;
   return from && !/^(recoil|drain)$/i.test(from) && `${kind} ${from}`;
 }
 
@@ -3841,7 +3841,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         return missing.get(slot);
       };
-      const share = ({ raises, against, max }) => (raises?.value ?? 1) / (against?.value ?? 1) / max;
+      const share = ({ raises, against, given, max }) => (raises?.value ?? 1) * (given?.value ?? 1) / (against?.value ?? 1) / max;
       const reach = trial => {
         if (better(trial.score, next.score)) next = trial;
         return further();

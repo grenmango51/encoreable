@@ -122,6 +122,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const dealt = /\[from\] (?:drain|Recoil)/i.test(log[line.at]) && lines.slice(0, lines.indexOf(line)).findLast(x => x.hit);
       if (dealt?.turn === line.turn && !dealt.now && last && line.now && line.now !== max) {
         dealt.spent = line;
+        line.left = dealt;
       } else if (dealt?.turn === line.turn && last && line.now && line.now !== max) {
         line.shared = { hit: dealt.hit, part: Math.abs(line.now - last.now) / dealt.hit.amount, sign: Math.sign(line.now - last.now) };
       }
@@ -153,6 +154,19 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // A knockout only says that the hit took no less than was left. Showdown
         // cuts to whole numbers after the roll as well.
         takes: [was[0] - is[1] - 1 / hit.max, is[1] === 0 ? Infinity : was[1] - is[0] + 1 / hit.max] });
+    }
+    // Off a knockout, a drain is a share of the HP that was left, which any roll
+    // of the hits before can have changed. It says how many times the one maximum is
+    // the other.
+    for (const line of lines) {
+      const { last, left, turn, index } = line, fallen = left?.last;
+      const [was, is, had] = [last, line, fallen].map(x => x && behind(x));
+      if (!was || !is || !had || !(left.hit.hp > 0) || !left.hit.max) continue;
+      const gained = line.now > last.now, [from, to] = gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
+      found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max,
+        given: { slot: holders.get(left.who), value: left.hit.max },
+        top: had[1] * left.hit.max * Math.abs(line.now - last.now) / left.hit.hp, low: had[0] / had[1],
+        takes: [from - 1 / line.max, to + 1 / line.max] });
     }
     // A Substitute shows no amount, only whether the hit was at least what it had left.
     for (const hit of hits) {
@@ -317,6 +331,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (const [slot, stat, species, value, sign] of [
       hit.raises && [hit.raises.slot, hit.raises.stat, hit.raises.species, hit.raises.value, 1],
       hit.against && [hit.against.slot, hit.against.stat, hit.against.species, hit.against.value, -1],
+      health && hit.given && !hit.given.slot?.max && [hit.given.slot, 'hp', null, hit.given.value, 1],
       health && !hit.target?.max && [hit.target, 'hp', null, hit.max, -1]].filter(Boolean)) {
       const state = stateOf(slot);
       if (state) part.ends.push({ state, stat, sign, value: Math.log(value), table: tableOf(state, stat, species) });
