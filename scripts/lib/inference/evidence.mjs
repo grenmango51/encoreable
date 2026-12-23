@@ -11275,7 +11275,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (p !== ownHP && (!rec.kn.known || !rec.exact)) {
         for (const k of ['hp', 'maxhp', 'baseMaxhp']) watch(p, k, () => { if (!livenessDepth) uncertain(); });
       }
-      if (rec.kn.known) continue;
+      if (rec.kn.known) {
+        // What Transform or a split wrote on it can be a hidden Pokemon's.
+        for (const stat of rec.unmapped) watch(p.storedStats, stat, uncertain);
+        if (p.transformed) for (const k of ['hpType', 'hpPower']) watch(p, k, uncertain);
+        continue;
+      }
       watchTrainingFields(rec, watch, uncertain, readStat);
     }
   }

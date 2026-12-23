@@ -1912,6 +1912,37 @@ for (const [formatid, seed, atk, item, reserve = false] of [
 }
 console.log('PASS: an exact hit retains the hidden attacker across critical hits and opening item conditions.');
 
+// A known Pokemon that transformed plays with the stats of a hidden one: its
+// hits, and the hits it takes, say nothing certain about anyone else.
+{
+  const teams = [
+    [{ species: 'Mew', ability: 'Synchronize', item: 'Leftovers', nature: 'Timid',
+      evs: { hp: 252, spe: 252, spd: 4 }, moves: ['Transform'] }],
+    [{ species: 'Landorus-Therian', ability: 'Intimidate', item: 'Leftovers', nature: 'Adamant', gender: 'M',
+      evs: { atk: 252, hp: 252, spd: 4 }, moves: ['Stealth Rock', 'U-turn', 'Earthquake', 'Brick Break'] },
+    { species: 'Toucannon', ability: 'Skill Link', item: 'Leftovers', nature: 'Bold', gender: 'M',
+      evs: { def: 252, spd: 252, spe: 4 }, moves: ['Tailwind', 'Roost'] }],
+  ].map((team, i) => checkedTeam(sv, team, sides[i]));
+  const battle = new Battle({ formatid: sv, seed: '1,2,3,7',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  if (battle.requestState === 'teampreview') battle.makeChoices('team 1', 'team 12');
+  battle.makeChoices('move transform', 'move stealthrock');
+  battle.makeChoices('move brickbreak', 'switch 2');
+  battle.makeChoices('move brickbreak', 'move roost');
+  const observed = extractChannelMessages(battle.log.join('\n'), [1])[1];
+  battle.destroy();
+  assert(observed.some(l => l.startsWith('|-damage|p2a: Toucannon|')));
+  const seen = setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 }).sets;
+  const result = await inferSpreads({ formatid: sv, observed, channel: 1, sets: [teams[0], seen],
+    known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  for (const [i, real] of teams[1].entries()) {
+    const hidden = result.pokemon.find(p => p.id === 'p2:' + i);
+    assert(hidden.contains(fullEvs(real.evs), real.nature, real.ivs), `${real.species} lost its real spread: ${JSON.stringify(hidden.initialStats)}`);
+  }
+}
+console.log('PASS: a known Pokémon that copied a hidden one does not lend its guessed stats.');
+
 // A legal alternative to a public completion is a second witness.
 // Neither side becomes an answer key for the retention grade.
 {
