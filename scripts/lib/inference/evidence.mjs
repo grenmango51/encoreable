@@ -8934,6 +8934,64 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
   }
 
+  // A move's effects run again on this Pokemon alone when it is one of
+  // their targets, and not at all when it is neither a target nor the user.
+  function frameRun(p, frame) {
+    if (frame.kind !== 'effects') return () => frame.rerun();
+    const [, targets, source] = frame.args;
+    if (targets.includes(p)) return () => frame.rerun({ only: p });
+    return source === p ? () => frame.rerun() : null;
+  }
+
+  /**
+   * Whether the code that made the HP change being read hands the Pokemon the
+   * fraction `k` of its max HP as it is. An amount that comes out whole at the
+   * scaffold's own max HP does not say, so the code is run again one HP higher.
+   * That asks how the code rounds and nothing about what is hidden: a change
+   * that was a fraction at once is read without asking either.
+   */
+  function handsFraction(T, before, k) {
+    const p = T.pokemon;
+    if (typeof before !== 'number') return false;
+    const stack = frames.slice();
+    const M = p.maxhp;
+    const after = p.hp;
+    return natureMemo(`fra|${changeOrdinal}${passKey}`, () => {
+      // What the code hands the battle, before the battle rounds it.
+      let amounts;
+      const undo = [];
+      const watch = (name, of) => {
+        const own = battle[name];
+        undo.push(override(battle, name, function (...args) {
+          const amount = of(...args);
+          if (amount !== undefined) amounts.push(amount);
+          return own.apply(this, args);
+        }));
+      };
+      watch('heal', (d, target) => ((target || battle.event?.target) === p ? d : undefined));
+      watch('directDamage', (d, target) => ((target || battle.event?.target) === p ? d : undefined));
+      watch('spreadDamage', (ds, targets) => (targets?.includes(p) ? ds[targets.indexOf(p)] : undefined));
+      hiddenSafe++;
+      try {
+        for (let i = stack.length - 1; i >= 0; i--) {
+          if (stack[i].kind === 'action' && i < stack.length - 1) break;
+          const run = frameRun(p, stack[i]);
+          amounts = [];
+          if (!run || traced(T, M, before, run).hp !== after || amounts.length !== 1) continue;
+          amounts = [];
+          traced(T, M + 1, before, run);
+          return amounts.length === 1 && !Number.isInteger(amounts[0]) && Math.abs(amounts[0] - (M + 1) * k) < 1e-9;
+        }
+      } catch (error) {
+        if (error === UNRESOLVED_DRY) throw error;
+      } finally {
+        hiddenSafe--;
+        for (const u of undo.reverse()) u();
+      }
+      return false;
+    });
+  }
+
   /**
    * An HP change some code of the simulator's made - a handler an event
    * applied, an effect's own handler, a move's effects, a queued action - run
@@ -8954,14 +9012,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const p = T.pokemon;
     if (typeof before !== 'number') return { reason: 'the HP it was on before is not known' };
     const stack = frames.slice();
-    // A move's effects run again on this Pokemon alone when it is one of
-    // their targets, and not at all when it is neither a target nor the user.
-    const runOf = (frame) => {
-      if (frame.kind !== 'effects') return () => frame.rerun();
-      const [, targets, source] = frame.args;
-      if (targets.includes(p)) return () => frame.rerun({ only: p });
-      return source === p ? () => frame.rerun() : null;
-    };
+    const runOf = frame => frameRun(p, frame);
     const ord = changeOrdinal;
     const asked = natureMemo(`frm|${ord}${passKey}`, () => {
       const M = p.maxhp;
@@ -9901,7 +9952,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
     // Everything else that scales is written as a fraction of max HP. A raw
     // amount that is not a whole number proves the fraction was passed
-    // unrounded. A whole one was rounded, and the code that rounded it - a
+    // unrounded, and so does one that is no whole number at another max HP
+    // (`handsFraction`). Any other was rounded, and the code that rounded it - a
     // hazard's, a Berry's, Recover's `heal`, Heal Pulse's ceiling, Moonlight's
     // `modify` - is run again for each candidate (`framesChange`). Where that
     // reads what the code handed the Pokemon as an amount carried from earlier
@@ -9913,7 +9965,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const way = kind === 'sethp' ? 'any' : dir;
     const said = kind === 'sethp' ? `HP set on ${named(T)}` : what;
     const k = FRACTIONS.find(f => Math.abs(raw - M0 * f) < 1e-9);
-    const whole = Number.isInteger(raw);
+    const whole = Number.isInteger(raw) && !(k !== undefined && handsFraction(T, before, k));
     const amounts = M => (whole ? [...new Set([Math.floor(M * k), Math.ceil(M * k)])] : [M * k]);
     const scaled = () => (kind === 'sethp' ? setChange(T, amounts, said) : amountChange(T, kind, amounts, ctx, said));
     // What Leech Seed takes from a Pokemon shown as a percentage is what its
