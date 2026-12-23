@@ -865,7 +865,6 @@ async function statHints(trial, slots, channel, d, earlierHits) {
   const queries = [];
   const questions = new Map();
   const speedReads = new Map();
-  const active = new Map();
   let unavailable;
   let readingSpeed = false;
   let readingHit;
@@ -904,13 +903,6 @@ async function statHints(trial, slots, channel, d, earlierHits) {
       });
       if (!b?.p2?.team) continue;
       if (b.turn > d.turn) break;
-      if (b.turn === d.turn && want[1] === 'switch' && !active.size) {
-        for (const team of b.sides) for (const mon of team.active) {
-          if (!mon) continue;
-          const slot = slots.find(x => x.side === team.id && mon.set === team.team[x.i]);
-          if (slot) active.set(mon.getSlot(), slot);
-        }
-      }
       // A refused action can look like an order error if the simulator
       // offered just one different move. Read the actual request.
       if (b.turn === d.turn && want[1] === 'move' && /^p[12][a-d]: /.test(want[2]) && want[3] && !unavailable) {
@@ -1014,7 +1006,7 @@ async function statHints(trial, slots, channel, d, earlierHits) {
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    return { hints, readings, equipment, questions, speedReads, active, damageReads, statReads, earlierTargets, unavailable };
+    return { hints, readings, equipment, questions, speedReads, damageReads, statReads, earlierTargets, unavailable };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -1083,6 +1075,20 @@ function otherLength(diff) {
 function otherHits(diff) {
   const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|[spread]'));
   return want[0].startsWith('|move|') && want[0] === got[0] && want.length === 2 && got.length === 2;
+}
+
+// Who stood in each position just before the replay went another way.
+function standing(diff, turns, slots) {
+  const at = new Map();
+  for (const line of [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]) {
+    const [, kind, who, to] = line.split('|');
+    if (kind === 'switch' || kind === 'drag') at.set(who.slice(0, 3), who);
+    if (kind !== 'swap') continue;
+    const [from, onto] = [who.slice(0, 3), who.slice(0, 2) + 'abc'[to]], other = at.get(onto);
+    at.set(onto, at.get(from)).set(from, other);
+  }
+  return new Map([...at].map(([position, who]) => [position,
+    slots.find(x => who && x.side === identSide(who) && x.name === identName(who))]));
 }
 
 // The hit behind a differing HP display: who dealt it, who took it, and how
@@ -2239,10 +2245,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Whether a trial stopped on this Pokemon acting too early or too late. Two
     // that are replaced go in the order of the Speeds of those that left.
-    let left = null;
     const mover = (line, d) => {
       const [, kind, who] = String(line).split('|');
-      if (kind === 'switch') return left?.turn === d.turn && left.index === d.index ? left.active.get(who.slice(0, 3)) : undefined;
+      if (kind === 'switch') return standing(d, turns, slots).get(who.slice(0, 3));
       return opensMoveAct(line) ? slots.find(x => x.side === identSide(who) && x.name === identName(who)) : undefined;
     };
     const paceOf = (trial, slot) => {
@@ -2330,7 +2335,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!who.every(Boolean) || who[0] === who[1]) return;
         const switching = lines.every(line => line.startsWith('|switch|'));
         if (!switching && !lines.every(opensMoveAct) && !lines.every(line => line.startsWith('|-'))) return;
-        const active = switching && (await inspectStats(trial)).active;
+        const active = switching && standing(d, turns, slots);
         const actors = who.map(name => {
           const slot = switching ? active.get(name.slice(0, 3)) :
             slots.find(x => x.side === identSide(name) && x.name === identName(name));
@@ -2344,7 +2349,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return { side: slot.side, name: slot.name, slot, speeds: known.get(slot).speeds };
         });
         if (!actors.every(Boolean)) return;
-        const tables = await paces(trial, d.turn, lines.every(line => line.startsWith('|-')), actors);
+        // A replacement goes by the Speed left to the one that fainted.
+        const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') : lines.every(line => line.startsWith('|-'));
+        const tables = await paces(trial, d.turn, over, actors);
         if (!tables) return;
         pairs.push({ first: actors[0].slot, second: actors[1].slot, tables });
         const speeds = orderedSpeeds(pairs, known);
@@ -2387,14 +2394,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         turns[d.turn].indexOf('|upkeep') > d.index;
       if (!actions && !switching && !leads && !residual && !(announced && lines[0][1] === lines[1][1])) return false;
       if (!lines.every(p => /^p[12][a-d]: /.test(p[2])) || lines[0][2] === lines[1][2]) return false;
-      // A voluntary switch announces the incoming set. Ask the simulator
-      // who occupied the position when the choices were made.
-      let active;
-      if (switching) {
-        const source = base === best ? reads ??= await inspectStats(base) : await inspectStats(base);
-        active = source.active;
-        left = { turn: d.turn, index: d.index, active };
-      }
+      // A switch announces the incoming set, and goes by the Speed of the other.
+      const active = switching && standing(d, turns, slots);
       const actors = lines.map(p => switching ? active.get(p[2].slice(0, 3)) :
         slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5)));
       if (chaining && base === best && (actions || switching)) {
@@ -2913,6 +2914,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : better(b.trial.score, a.trial.score) ? 1 : 0).slice(0, 12);
     };
+    // An effect only the trial has can be one an item keeps away. Showdown
+    // asked about that item just before it, and the holder may have been given
+    // another for an earlier hit.
+    const spared = async () => {
+      const made = [], { from } = tagsOf(String(diff.actual));
+      const slot = slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2]));
+      if (!from || /^(item|ability): /.test(from) || !slot?.items.length || got[1] === want[1] && got[2] === want[2]) return made;
+      reads ??= await inspectStats(best);
+      const asked = [...reads.equipment.get(`${slot.side}:${slot.i}`) || []].sort((a, b) => b[0] - a[0])[0]?.[1];
+      const held = best.sets[slot.s][slot.i].item;
+      const items = asked ? slot.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked)) : [];
+      for (const item of new Set([...items, ...slot.extraItems(asked && new Map([[0, asked]]))].slice(0, 10))) {
+        const trial = item !== held && !done() && await test(replace(best.sets, slot, { item }), best);
+        if (!trial) continue;
+        if (better(trial.score, next.score)) next = trial;
+        if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return [];
+        if (Number.isFinite(trial.score[2])) made.push({ trial, moved: [`${slot.side}:${slot.i}:item`] });
+      }
+      return made;
+    };
     // Several lead effects may be absent from the log. Removing only
     // the first can expose a different holder's announcement on exactly
     // the same line. Follow that line while it names a new hidden slot.
@@ -3160,7 +3181,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         mended = true;
         if (await mendRefused()) break experiments;
       } else if (chaining) {
-        const made = [...await swaps(), ...await facing()];
+        const made = [...await swaps(), ...await facing(), ...await spared()];
         if (field && await tryAnnouncement(best, new Set(), made)) break experiments;
         const model = new Battle({ formatid });
         try {

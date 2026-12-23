@@ -322,8 +322,13 @@ that stat within the range the sixteen rolls allow, goes to the hit the edit
 undoes, and mends that one with a stat it has not moved that way yet. Each step
 holds every other stat a move uses at its value, under another nature if the
 budget needs it, with only IVs the validator takes. Where two hits want one stat
-moved both ways, the chain tries the items Showdown consulted there. Where an
-edit leaves two actions in the wrong order, it tries another Speed for either.
+moved both ways, the chain tries the items Showdown consulted there, and keeps
+one that overshoots for the stats to bring back. A knockout is told from another
+by how far it went past zero, and a confused Pokémon that hurts itself deals and
+takes a hit. Where an edit leaves two actions in the wrong order, it tries
+another Speed for either; where that puts other pairs wrong, it learns each pair
+from the trial that got it wrong and gives all of them Speeds that fit together.
+Two that are replaced go by the Speeds of those that left.
 
 An amount that follows from the maximum HP alone first tries the maxima that can
 print the most of the percentages shown. What share of a maximum an effect moves
@@ -341,13 +346,19 @@ not move, hit itself or fainted before it acted, its choice was never shown, so
 where its place in the order is wrong a trial walks every choice of that turn,
 also where only an edit put it there; so it does for a move printed without its
 target. A choice Showdown refuses is mended before anything else, one slot at a
-time.
+time. An unwanted secondary can hide that the wrong Pokémon acts next: the trial
+reports the one behind it.
+
+A guess can sit where nothing points at it: an item given for an earlier hit
+that now announces itself, keeps a move from being chosen, lets entry damage
+through or fails to make a field effect last, or the ability that stops a move.
+The search asks which ability or item Showdown consulted there, changes that,
+and the chain refits the hit it had been guessed for.
 
 An edit can add a die early or take one away, which gives every later die
 another number: the trial moves them along and plays again. A duration drawn
-earlier that comes out another length is drawn again. A knockout does not show
-how far off a hit was, so a second team that ends on the same one gets its own
-repair. After every order of the search has run once, it goes on from the best
+earlier that comes out another length is drawn again. Two teams that end on the
+same knockout each get their own repair. After every order of the search has run once, it goes on from the best
 team with wider limits for as long as that reaches later turns.
 
 `npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
