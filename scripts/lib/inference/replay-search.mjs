@@ -1739,8 +1739,10 @@ const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtr
  * locally successful edit may make a later observation impossible to
  * match. Start again in a different order before giving up, retaining
  * the longest replayed prefix. No trial removes a set from the evidence.
+ * `opening` stops after that many trials, and `pause` after the first order:
+ * what they return goes on with `more`.
  */
-export async function searchReplay(options, propose = null, { priorityPools = false, opening = 0 } = {}) {
+export async function searchReplay(options, propose = null, { priorityPools = false, opening = 0, pause = false } = {}) {
   if (priorityPools) {
     const sets = options.sets.map((team, s) => options.known?.[s] ? team :
       guessTeam(options.formatid, team, options.battleDate, { trial: true }));
@@ -1900,8 +1902,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     const { resume, beforeProposal, ...result } = kept;
     return { ...result, work, capped };
   };
-  const whole = async () => {
-    await advance(orders);
+  const whole = async (first = orders) => {
+    await advance(first);
     scale *= WIDER;
     for (let pass = 1, turn = -1; pass < MOST_PASSES; pass++) {
       if (best.built.report.complete || options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity)) break;
@@ -1914,10 +1916,10 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     }
     return outcome();
   };
-  if (opening) {
-    await advance(['guided'], opening);
+  if (opening || pause) {
+    await advance(pause ? orders.slice(0, 1) : ['guided'], opening);
     if (best.built.report.complete) return outcome();
-    return { ...outcome(), more: whole };
+    return { ...outcome(), more: () => whole(pause ? orders.slice(1) : orders) };
   }
   return whole();
 }

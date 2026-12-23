@@ -27,7 +27,7 @@ import { createRequire } from 'module';
 import { expandedFormat } from '../formats.mjs';
 import { checkedTeam, hpGuess, trainingFor } from '../replay-teams.mjs';
 import { evValues, inferEVs, moveEV } from './evs.mjs';
-import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../protocol.mjs';
+import { battleLines, unmaskIllusion, unsettledStays } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
   ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
@@ -408,51 +408,43 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
   });
 }
 
-// The trials each reading of a disguise opens with, and the most readings to open.
-const READING_TRIALS = 192;
+// The most readings of its disguises one team search opens.
 const MOST_READINGS = 8;
 
 /**
  * The switch-ins the log leaves open to have been the Illusion user under a
- * teammate's name, and those only it can explain. A hidden set's moves are
- * guesses, so its side is judged by whole move pools.
+ * teammate's name. A hidden set's moves are guesses, so whole move pools judge
+ * its side.
  */
-function disguisedStays({ formatid, sets, known, observed, channel }) {
+function disguisedStays({ formatid, sets, known, observed, channel }, lines) {
   const dex = Dex.forFormat(formatid);
-  const lines = observed.filter(l => typeof l === 'string');
-  const proved = [], open = [];
-  if (!sets.some(team => team.some(set => couldDisguise(dex, set)))) return { lines, proved, open };
+  if (!sets.some(team => team.some(set => couldDisguise(dex, set)))) return [];
   const guessed = known.flatMap((k, s) => k ? [] : [`p${s + 1}`]);
-  if (known.some(Boolean)) {
-    open.push(...unsettledDisguises(formatid, sets.map(team => Teams.pack(team)), channel, observed, guessed)
-      .filter(stay => !guessed.includes(stay.side)));
-  }
-  const seen = unmaskIllusion(lines).lines;
-  for (const side of guessed) {
-    const sheets = illusionSheetsFromLog(lines, formatid, side);
-    if (!sheets[side]) continue;
-    open.push(...unsettledStays(lines, sheets));
-    const named = unmaskIllusion(lines, sheets).lines;
-    proved.push(...illusionStays(seen, sheets).map(stay => stay.at).filter(at => named[at] !== seen[at]));
-  }
-  return { lines, proved, open };
+  const own = !known.some(Boolean) ? [] :
+    unsettledDisguises(formatid, sets.map(team => Teams.pack(team)), channel, observed, guessed);
+  return [...own.filter(stay => !guessed.includes(stay.side)),
+    ...guessed.flatMap(side => unsettledStays(lines, illusionSheetsFromLog(lines, formatid, side)))];
 }
 
 /**
  * The team search under each reading of who came in. The log can end without
- * showing that a teammate was the Illusion user, and no sets then replay it
- * under the names shown. Where the search stalls, open it again with each
- * switch-in so far read as the Illusion user, and go on from the reading that
- * gets furthest. Reproducing the log proves no reading: the sets keep the
- * plain one's record of what was read, and every spread stays possible.
+ * showing that a teammate was the Illusion user, and no sets may then replay it
+ * under the names shown. Where a stop is about who a switched-in Pokemon was,
+ * and nowhere else before the plain search has run out, open the search again
+ * with that switch-in read as the Illusion user, and go on from the reading that
+ * gets furthest. Reproducing the log proves no reading: the sets keep the plain
+ * one's record of what was read, and every spread stays possible.
  */
 export async function searchReadings(options, propose = null) {
   const { formatid, sets, known, channel, pin, onProgress = () => {}, deadline = Infinity } = options;
-  const { lines, proved, open } = disguisedStays(options);
-  if (!proved.length && !open.length) return searchReplay(options, propose);
+  const lines = options.observed.filter(l => typeof l === 'string');
+  const open = disguisedStays(options, lines);
+  if (!open.length) return searchReplay(options, propose);
   const readings = [];
+  const tried = new Set();
   const read = async (forced) => {
-    if (forced.length) onProgress(`Reading the switch-in at line ${forced.at(-1)} as the Illusion user.`);
+    tried.add(String(forced));
+    if (forced.length) onProgress(`Reading the switch-ins at lines ${forced.join(', ')} as the Illusion user.`);
     const unmasked = forced.length ? linesForForced(sets, known, lines, formatid, forced) : null;
     let teams;
     try {
@@ -463,33 +455,34 @@ export async function searchReadings(options, propose = null) {
       return;
     }
     readings.push({ forced, trial: await searchReplay({ ...options, forced, unmasked, sets: teams },
-      propose && (trial => propose(trial, forced)), { opening: READING_TRIALS }) });
+      propose && (trial => propose(trial, forced)), { pause: true }) });
   };
-  const reach = ({ trial }) => trial.built.report.complete ? [Infinity] :
-    [trial.built.report.diffs[0].turn, trial.built.report.diffs[0].index];
+  const reach = ({ trial: { built: { report } } }) => report.complete ? [Infinity] : [report.diffs[0].turn, report.diffs[0].index];
   const further = (a, b) => {
     const [x, y] = [reach(a), reach(b)];
     return x[0] !== y[0] ? x[0] > y[0] : x[1] > y[1];
   };
   const furthest = list => list.reduce((a, b) => (further(b, a) ? b : a));
-  const done = () => furthest(readings).trial.built.report.complete || Date.now() >= deadline;
-  await read(proved);
-  if (!readings.length) await read([]);
-  let base = readings[0];
-  while (!done()) {
-    const { turn, expected, actual } = base.trial.built.report.diffs[0];
-    const named = ({ slot, name }) => [expected, actual].some(line => line?.includes(`${slot}: ${name}`));
-    const next = open.filter(stay => !base.forced.includes(stay.at) && stay.turn <= turn)
-      .sort((a, b) => Number(named(b)) - Number(named(a)) || b.at - a.at);
-    for (const { at } of next) {
-      const forced = [...base.forced, at].sort((a, b) => a - b);
-      if (readings.length >= MOST_READINGS || done()) break;
-      if (!readings.some(r => String(r.forced) === String(forced))) await read(forced);
-    }
-    const waiting = readings.filter(r => r.trial.more);
-    if (done() || !waiting.length) break;
-    base = furthest(waiting);
-    base.trial = await base.trial.more();
+  // The readings a stop asks for. While its search can go on, only those of a
+  // switch-in the stop names, and not over how much HP a hit or a heal left.
+  const suspects = ({ forced, trial }) => {
+    const { turn, expected, actual } = trial.built.report.diffs[0];
+    const said = [expected, actual].map(String);
+    const identity = !said.every(line => /^\|-(damage|heal|sethp)\|/.test(line));
+    const named = ({ slot, name }) => said.some(line => line.includes(`${slot}: ${name}`));
+    return open.filter(stay => !forced.includes(stay.at) && stay.turn <= turn && (!trial.more || identity && named(stay)))
+      .sort((a, b) => Number(named(b)) - Number(named(a)) || b.at - a.at)
+      .map(({ at }) => [...forced, at].sort((a, b) => a - b)).filter(next => !tried.has(String(next)));
+  };
+  await read([]);
+  while (!furthest(readings).trial.built.report.complete && Date.now() < deadline) {
+    const waiting = readings.filter(r => !r.spent);
+    if (!waiting.length) break;
+    const base = furthest(waiting);
+    const next = readings.length < MOST_READINGS ? suspects(base) : [];
+    if (next.length) await read(next[0]);
+    else if (base.trial.more) base.trial = await base.trial.more();
+    else base.spent = true;
   }
   const { trial } = furthest(readings);
   const work = {};
