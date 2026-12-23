@@ -83,7 +83,7 @@ import { battleLines } from './lib/protocol.mjs';
 import { listLogFiles, newestLogFile, posix as toPosix, writeReconstruction } from './lib/recordings.mjs';
 import { certifyRanges, combineGames, inferSpreads, inferenceRecord } from './lib/inference/infer.mjs';
 import { containsSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
-import { expandedFormat } from './lib/formats.mjs';
+import { baseFormat, expandedFormat } from './lib/formats.mjs';
 import { closedPlayerView, closedUsageFor, formatGuesses, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
 import { reconstruct, suppliedHpProblems, unpackTeams, verifiedReplay } from './lib/reconstruct.mjs';
@@ -642,7 +642,7 @@ async function runOne({
   if (inference && withFiles.length) {
     const others = withFiles.map(f => ({ recording: toPosix(ROOT, f), ...JSON.parse(fs.readFileSync(f, 'utf8')) }));
     const game = {
-      recording: label, bestOf, complete, p1: source.players[0], p2: source.players[1], format: source.formatid,
+      recording: label, bestOf, complete, p1: source.players[0], p2: source.players[1], format: baseFormat(source.formatid),
       inference: inferenceRecord(inference, inferred, null, inferenceSource),
     };
     const set = combineGames(game, others);
@@ -688,7 +688,7 @@ async function runOne({
       inference: inference ? inferenceRecord(inference, inferred, certified, inferenceSource) : undefined,
       inputLog: built.inputLog,
       log: built.log,
-      format: source.formatid,
+      format: baseFormat(source.formatid),
       battleDate: source.battleDate,
       usageFormat: source.usageFormat,
       timestamp: new Date().toISOString(),

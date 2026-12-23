@@ -21,8 +21,12 @@ December balance patch changed, which no Showdown mod keeps. Replay analysis als
 Scarlet/Violet OU (`gen9ou`), Gen 9 National Dex (`gen9nationaldex`),
 Gen 9 Doubles OU (`gen9doublesou`) and Gen 3 OU (`gen3ou`).
 The additional formats use their standard ladders. A custom rules announcement
-stops the reader before it applies the standard validator. The replay entry points and the order of starting guesses are in
-`scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
+stops the reader before it applies the standard validator. Their bans change, so a
+replay can be older than one: `formatWhenPlayed` lifts the ban on a species of the
+preview, a Mega Evolution or a chosen move that today's rules refuse, and on nothing
+else, in the format's own name (`gen9ou@@@+pokemon:roaringmoon`), which Showdown's
+validator and battles read. Compare such a name with `baseFormat`. The replay entry
+points and the order of starting guesses are in `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
 Random battles and Gen 9 VGC are out of scope.
 
@@ -439,9 +443,9 @@ the rest up to 12. The grade distinguishes a capped log from a natural finish. T
 `--report <background-run-dir> [--failures]` grades every submitted case, with
 player views separate, against fresh commands and the format validator in
 `scripts/lib/replay-grade.mjs`. Unavailable, custom-rule and no-turn inputs are
-counted separately. On a failed start the reader reports a rejected public
-preview, Mega Evolution or directly chosen banned move separately from
-a missing legal guess. Both fail
+counted separately. On a failed start the reader reports a public
+preview, Mega Evolution or directly chosen move that stays rejected with its
+ban lifted separately from a missing legal guess. Both fail
 the grade, as do an unfinished run, removal, broken proof or partial.
 Add `--compare <prior-run-dir>` to check the same cases and report individual
 gains and losses. Pending views remain in the submission total. The

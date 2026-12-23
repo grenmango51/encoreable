@@ -15,14 +15,14 @@ import examples from '../fixtures/replay-examples.js';
 import { inferSpreads, inferenceRecord } from './inference/infer.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { containsSpread, freshKnowledge, fullEvs, intersectKnowledge } from './inference/knowledge.mjs';
-import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
+import { REPLAY_FORMATS, expandedFormat, replayFormat, replayFormatId } from './formats.mjs';
 import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs';
 import { plantOf } from './replay-plants.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
 import { orderedSpeeds, searchReplay, speedsOf, typedSpread } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
-import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, loadSource, maxHpFromLog, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { checkedTeam, guessTeam, hpGuess, replayMovePool, trainingFor } from './replay-teams.mjs';
 import { reconstruct, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
@@ -481,6 +481,55 @@ console.log('PASS: an unseen wildcard keeps its uncertainty when the validator a
   assert(!read(move + '|[from] move: Metronome').boxes[0].shownMoves.length);
 }
 console.log('PASS: a public choice can establish a move ban independently of starting guesses.');
+
+// A replay is read under today's rules, with only the bans lifted that a
+// public line shows were made after it. The battle rebuilt from it is played
+// and validated under the same rules.
+{
+  const cnd = 'gen9championsnationaldex';
+  const starmie = ['|poke|p1|Starmie|', '|poke|p2|Garchomp|', '|switch|p1a: J|Starmie|100/100'];
+  assert.equal(formatWhenPlayed(cnd, starmie), cnd);
+  const mega = formatWhenPlayed(cnd, [...starmie, '|-mega|p1a: J|Starmie|Starminite']);
+  assert.equal(mega, cnd + '@@@+pokemon:starmiemega');
+  assert.equal(formatWhenPlayed(cnd, ['|poke|p1|Pheromosa|', '|poke|p2|Lugia|']), cnd + '@@@+pokemon:pheromosa,+pokemon:lugia');
+  // no legal set at all is no ban, and VGC keeps its own regulations
+  assert.equal(formatWhenPlayed(cnd, [...starmie, '|move|p1a: J|Behemoth Bash|p2a: T']), cnd);
+  assert.equal(formatWhenPlayed('gen9championsvgc2026regmd', ['|poke|p1|Pheromosa|']), 'gen9championsvgc2026regmd');
+  assert(expandedFormat(mega) && replayFormat(mega) && closedPlayerView(mega, 1));
+  assert.deepEqual(formatGuesses(mega, '2026-12-19'), formatGuesses(cnd, '2026-12-19'));
+  assert.deepEqual(trainingFor(mega), trainingFor(cnd));
+
+  const formatid = 'gen9ou@@@+pokemon:roaringmoon,+move:yawn';
+  const teams = [
+    [{ species: 'Roaring Moon', ability: 'Protosynthesis', item: 'Booster Energy', nature: 'Jolly',
+      evs: { atk: 252, spd: 4, spe: 252 }, moves: ['Dragon Dance', 'Crunch'] }],
+    [{ species: 'Dondozo', ability: 'Unaware', item: 'Leftovers', gender: 'M', nature: 'Impish',
+      evs: { hp: 252, def: 252, spd: 4 }, moves: ['Yawn', 'Wave Crash'] }],
+  ].map((team, i) => checkedTeam(formatid, team, sides[i]));
+  const game = await playInput([
+    '>start ' + JSON.stringify({ formatid, seed: '1,2,3,4' }),
+    ...teams.map((team, i) => '>player ' + sides[i] + ' ' + JSON.stringify({ name: 'AB'[i], team: Teams.pack(team) })),
+    '>p1 team 1', '>p2 team 1', '>p1 move 1', '>p2 move 1', '>p1 move 2', '>p2 move 2', '>p1 move 2', '>p2 move 2',
+  ]);
+  assert.deepEqual(game.errors, []);
+  // the server's own log has no notice of custom rules
+  const observed = game.channels[0].filter(line => !line.startsWith('|raw|'));
+  const source = replaySource({ id: 'gen9ou-1', formatid: 'gen9ou', log: observed.join('\n') });
+  assert.equal(source.formatid, formatid);
+  assert.equal(source.usageFormat, 'gen9ou');
+  const sets = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true, channel: 0 }).sets);
+  const result = await inferSpreads({ formatid, observed, channel: 0, sets, known: [false, false],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+  assert(result.complete, JSON.stringify(result.built.report.diffs));
+  const fresh = await playInput(result.built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  assert.deepEqual(fresh.format.customRules, ['+pokemon:roaringmoon', '+move:yawn']);
+  for (const player of fresh.players) assert(!TeamValidator.get(formatid).validateTeam(Teams.unpack(player.team)));
+  for (const [i, team] of teams.entries()) {
+    assert(result.pokemon.find(p => p.id === sides[i] + ':0').contains(fullEvs(team[0].evs), team[0].nature, team[0].ivs));
+  }
+}
+console.log('PASS: a replay older than a ban is read and rebuilt with only that ban lifted.');
 
 // A called move can finish on the next turn. Its forced release
 // belongs in the action sequence without taking up a starting slot.

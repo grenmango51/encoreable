@@ -4,7 +4,7 @@
  */
 
 import { createRequire } from 'module';
-import { REPLAY_FORMATS, VGC as championsVgc, replayFormat } from '../formats.mjs';
+import { REPLAY_FORMATS, VGC as championsVgc, baseFormat, replayFormat } from '../formats.mjs';
 import guesses from '../../fixtures/usage-formats.json' with { type: 'json' };
 import history from '../../fixtures/usage-equipment.json' with { type: 'json' };
 
@@ -19,7 +19,8 @@ export const FORMAT_USAGE_FILE = 'scripts/fixtures/usage-formats.json';
 
 /** A short list of starting guesses, never an equipment cut or evidence. */
 export function formatGuesses(formatid, battleDate) {
-  const sources = Object.hasOwn(REPLAY_FORMATS, formatid) ? REPLAY_FORMATS[formatid] :
+  const id = baseFormat(formatid);
+  const sources = Object.hasOwn(REPLAY_FORMATS, id) ? REPLAY_FORMATS[id] :
     /^gen9championsvgc2026regmd(?:bo3)?$/.test(formatid) ? [formatid, 'gen9championsvgc2026regmcbo3'] : null;
   if (!sources || !battleDate || !Number.isFinite(Date.parse(battleDate))) return;
   const month = new Date(battleDate).toISOString().slice(0, 7);

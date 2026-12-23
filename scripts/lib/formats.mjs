@@ -18,6 +18,8 @@ export const REPLAY_FORMATS = {
   gen3ou: ['gen3ou'],
 };
 
-export const expandedFormat = id => Object.hasOwn(REPLAY_FORMATS, id);
+/** The format itself, without the bans lifted for one old replay (`gen9ou@@@+pokemon:roaringmoon`). */
+export const baseFormat = id => String(id).split('@@@')[0];
+export const expandedFormat = id => Object.hasOwn(REPLAY_FORMATS, baseFormat(id));
 export const replayFormat = id => VGC.test(id) || expandedFormat(id);
 export const replayFormatId = id => /^(?:[a-z0-9]+-)?([a-z0-9]+)-\d+(?:-[a-z0-9]+pw)?$/i.exec(id)?.[1]?.toLowerCase();

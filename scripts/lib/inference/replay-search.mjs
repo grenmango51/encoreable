@@ -5,7 +5,7 @@
  * trial's pins only as a starting point for the next replay.
  */
 import { createRequire } from 'module';
-import { expandedFormat } from '../formats.mjs';
+import { baseFormat, expandedFormat } from '../formats.mjs';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
@@ -1522,7 +1522,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin }) {
     return allowed.get(key);
   };
   const training = { ...trainingFor(formatid), ivsOf };
-  const old = usage && usage.format !== formatid ? TeamValidator.get(usage.format) : null;
+  const old = usage && usage.format !== baseFormat(formatid) ? TeamValidator.get(usage.format) : null;
   const slots = [];
   const popular = new Map();
   for (const row of Object.values(usage?.sets || {})) {

@@ -26,6 +26,7 @@ import {
   BUDGET, FLAT, SPAN, STAT_IDS, freshKnowledge, pinKnowledge, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
   spreadAt, spreadReachable, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
+import { baseFormat } from '../../scripts/lib/formats.mjs';
 import { trainingFor } from '../../scripts/lib/replay-teams.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, intersectEVs, moveEV } from '../../scripts/lib/inference/evs.mjs';
 import {
@@ -39,6 +40,9 @@ const rng = simRequire(RNG_COMMAND);
 rng.teachStream(BattleStream);
 
 const SIDES = ['p1', 'p2'];
+
+/** The format a battle is played in, with the bans that were lifted for its replay. */
+const rulesOf = ({ format }) => [format.id, ...(format.customRules ? [format.customRules.join(',')] : [])].join('@@@');
 const CHANNEL = { p1: 1, p2: 2 };
 // How long the page waits before showing the furthest rebuild so far.
 // A rebuild that stops short says so in the banner.
@@ -526,7 +530,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], e
         teamEvidence: teamEvidence(source, packedTeams, [supplied(0), supplied(1)], channel),
         inputLog: built.inputLog,
         log: built.log,
-        format: source.formatid,
+        format: baseFormat(source.formatid),
         battleDate: source.battleDate,
         usageFormat: source.usageFormat,
         timestamp: new Date().toISOString(),
@@ -1008,7 +1012,7 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
   const rosters = JSON.stringify(flexible);
   const packedTeams = texts.map((text, i) => {
     if (cache.teams[i]?.text === text && cache.teams[i].flexible === rosters && typeof text === 'string') return cache.teams[i].packed;
-    const packed = editedTeam(text, original[i], battle.format.id, `p${i + 1}`, flexible);
+    const packed = editedTeam(text, original[i], rulesOf(battle), `p${i + 1}`, flexible);
     cache.teams[i] = { text, flexible: rosters, packed, changed: teamText(Teams.unpack(packed)) !== cache.original[i] };
     return packed;
   });
@@ -1030,7 +1034,7 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
   if (!opened) {
     if (battle.turn < 2) return { ok: false, message: 'The edited teams did not reproduce team preview and the opening position. The original branch is unchanged.' };
     const options = {
-      formatid: battle.format.id, packedTeams, playerNames: battle.sides.map(side => side.name),
+      formatid: rulesOf(battle), packedTeams, playerNames: battle.sides.map(side => side.name),
       observed: target, channel: 0, threads, maxProbes,
     };
     let built = await search({ ...options, token, edited, originalTeams: original.map(team => Teams.pack(team)) });
@@ -1221,7 +1225,7 @@ async function reference(context) {
       const knowledge = new Map((inference?.pokemon || []).filter(p => p.knowledge && inference.complete)
         .map(p => [p.id, unpackKnowledge(p.knowledge)]));
       return { ...context, groups, target, raw, full, channel, knowledge, draws: draws ?? rng.snapshot(s.battle).draws,
-        players: s.battle.sides.map(side => side.name), formatid: s.battle.format.id, turn: s.battle.turn };
+        players: s.battle.sides.map(side => side.name), formatid: rulesOf(s.battle), turn: s.battle.turn };
     } finally { original.stream.destroy(); }
   } finally { s.stream.destroy(); }
 }
