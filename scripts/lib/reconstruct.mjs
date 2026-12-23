@@ -3136,6 +3136,19 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   });
   if (!from && subs && Object.keys(subs).length) await stream.write(atLine(subs));
 
+  // A knockout prints 0 however far past the HP left the hit went. A search for
+  // the sets behind a hit that should have been survived needs to know how far.
+  const excess = [];
+  const { spreadDamage } = battle;
+  battle.spreadDamage = function (amounts, targets, ...rest) {
+    const left = targets?.map(p => p && p.hp);
+    const dealt = spreadDamage.call(this, amounts, targets, ...rest);
+    targets?.forEach((p, i) => {
+      if (p && left[i] > 0 && !p.hp && amounts[i] > left[i]) excess.push({ who: String(p), hp: amounts[i] - left[i], max: p.maxhp });
+    });
+    return dealt;
+  };
+
   const compare = (k, slice) => compareTurn({ segments, exact, channel, lenientFrom }, k, slice);
   const at = { k: 0, logAt: 0 };
   // Record the earliest log position at which each active slot's explicit
@@ -3517,7 +3530,9 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       }
     }
     if (diff) {
-      diffs.push({ turn: k, ...diff });
+      const [, kind, who, hp] = String(diff.actual || '').split('|');
+      const over = kind === '-damage' && hp === '0 fnt' && excess.findLast(x => x.who === who);
+      diffs.push({ turn: k, ...diff, ...(over && { over: over.hp / over.max }) });
       badTurn = k;
       targetRead = targetsWatched ? [...curTargetRead.entries()] : null;
       if (!tolerant) break;
