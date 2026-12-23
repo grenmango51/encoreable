@@ -2797,6 +2797,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const replayed = await test(step.trial.sets, step.trial, 'walk');
           if (better(replayed.score, step.trial.score)) step = { ...step, trial: replayed };
         }
+        // Putting it in order can undo what this edit reached, so that waits.
+        if (better(step.trial.score, next.score)) next = step.trial;
+        if (further()) return true;
         const ordered = !Number.isFinite(step.trial.score[2]) && !step.trial.built.report.complete &&
           (await inOrder(model, step) || plans++ < 8 && await allInOrder(model, step));
         const { trial, moved } = ordered || step;
