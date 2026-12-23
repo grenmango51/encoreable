@@ -808,8 +808,10 @@ function speedsOf(battle, set, fixedNature, training) {
 }
 
 /** One Speed for each Pokemon that puts every pair in the order shown, each as
- * near what it has as the others leave it. Nothing where none does. */
-function orderedSpeeds(pairs, known) {
+ * near what it has as the others leave it. Nothing where none does. Two shown
+ * in both orders can only be equally fast, and Showdown's dice decide. */
+function orderedSpeeds(pairs, known, ties = false) {
+  const before = (fast, slow) => ties ? fast >= slow : fast > slow;
   const open = new Map([...known].map(([slot, { speeds }]) => [slot, speeds.map((_, i) => i)]));
   const settle = () => {
     for (let changed = true; changed;) {
@@ -817,7 +819,7 @@ function orderedSpeeds(pairs, known) {
       for (const { first, second, tables } of pairs) {
         const paces = [first, second].map((slot, k) => (slot ? open.get(slot) : [0]).map(i => tables[k][i]));
         const least = Math.min(...paces[1]), most = Math.max(...paces[0]);
-        for (const [slot, k, fits] of [[first, 0, x => x > least], [second, 1, x => x < most]]) {
+        for (const [slot, k, fits] of [[first, 0, x => before(x, least)], [second, 1, x => before(most, x)]]) {
           if (!slot) { if (!fits(tables[k][0])) return false; continue; }
           const kept = open.get(slot).filter(i => fits(tables[k][i]));
           if (!kept.length) return false;
@@ -839,10 +841,10 @@ function orderedSpeeds(pairs, known) {
     wrong = false;
     for (const { first, second, tables } of pairs) {
       const [fast, slow] = [first, second].map((slot, k) => tables[k][slot ? at.get(slot) : 0]);
-      if (fast > slow) continue;
+      if (before(fast, slow)) continue;
       wrong = true;
-      const middle = !first ? fast - 1 : !second ? slow : (fast + slow) / 2;
-      if (first) at.set(first, near(first, valueAt(first), i => tables[0][i] > middle) ?? at.get(first));
+      const middle = !first ? fast - (ties ? 0 : 1) : !second ? slow : (fast + slow) / 2;
+      if (first) at.set(first, near(first, valueAt(first), i => before(tables[0][i], middle)) ?? at.get(first));
       if (second) at.set(second, near(second, valueAt(second), i => tables[1][i] <= middle) ?? at.get(second));
     }
   }
@@ -2355,7 +2357,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const tables = await paces(trial, d.turn, over, actors);
         if (!tables) return;
         pairs.push({ first: actors[0].slot, second: actors[1].slot, tables });
-        const speeds = orderedSpeeds(pairs, known);
+        const speeds = orderedSpeeds(pairs, known) || orderedSpeeds(pairs, known, true);
         if (!speeds) return;
         let { sets } = base;
         const changed = [];
