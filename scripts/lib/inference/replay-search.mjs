@@ -1219,11 +1219,9 @@ function missedHit({ built }, diff, turns, slots) {
   if (drain && dealt?.[2] === drain && /^0 fnt/.test(dealt[3])) return;
   const struck = drain || (recoil ? dealt?.[2] : who);
   // A share of the hit is shown out of the maximum of the one it goes to. The
-  // hit itself was shown right, so the share also goes by the other maximum: as
-  // many times larger as the amount, give or take what a percentage hides.
-  const slack = ratio > 1 ? 1 + hidden / lost : 1 - hidden / (lost + hidden);
+  // hit itself was shown right, so the share also goes by the other maximum.
   return { target: struck && slotOf(struck), taker: struck !== who && slotOf(who), more: ratio > 1, steps,
-    ...(struck !== who && { shares: [ratio, ratio * slack, (1 + ratio) / 2] }) };
+    ...(struck !== who && { shares: widened(ratio, lost, hidden) }) };
 }
 
 // A heal or a passive loss that ends a point off can start from the wrong exact
@@ -1269,7 +1267,14 @@ function drained(before, heal) {
 
 const hpToken = parts => String(parts[HP_FIELD[parts[1]]]).split(' ')[0];
 
-// How many times larger a heal has to be to print what was shown.
+// How many times larger a share of a hit or a heal has to be to print what was
+// shown: by as much as it is off, by all that a percentage hides on top of it,
+// and halfway.
+function widened(ratio, amount, hidden) {
+  return [ratio, ratio * (ratio > 1 ? 1 + hidden / amount : 1 - hidden / (amount + hidden)), (1 + ratio) / 2];
+}
+
+// The same for a heal that another Pokemon gave.
 function gainOff(diff, turns) {
   const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
   if (want[1] !== '-heal' || got[1] !== '-heal' || want[2] !== got[2]) return;
@@ -1277,7 +1282,8 @@ function gainOff(diff, turns) {
   const last = seen.findLast(p => HP_FIELD[p[1]] && identSide(p[2]) === identSide(want[2]) && identName(p[2]) === identName(want[2]));
   if (!last) return;
   const [before, shown, played] = [last, want, got].map(p => parseFloat(hpToken(p)));
-  return shown > before && played > before ? (shown - before) / (played - before) : undefined;
+  return shown > before && played > before ?
+    widened((shown - before) / (played - before), shown - before, /\/100\b/.test(hpToken(want)) ? 1 : 0) : undefined;
 }
 
 // An amount that follows from the maximum, named by its cause.
@@ -2930,12 +2936,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         });
         const least = Math.min(...all.map(x => x.wrong));
         const likely = all.filter(x => x.wrong === least);
-        if (times) {
-          const wanted = hpAt(model, species, set, set.evs.hp) * times;
-          const off = ({ patch }) => Math.abs(hpAt(model, species, { ...set, ...patch }, (patch.evs || set.evs).hp) - wanted);
-          likely.sort((a, b) => off(a) - off(b));
-        }
-        return likely.map(x => x.patch);
+        if (!times || !likely.length) return likely.map(x => x.patch);
+        const now = hpAt(model, species, set, set.evs.hp);
+        return [...new Set(times.map(by => likely.reduce((a, b) => {
+          const off = ({ patch }) => Math.abs(hpAt(model, species, { ...set, ...patch }, (patch.evs || set.evs).hp) - now * by);
+          return off(b) < off(a) ? b : a;
+        }).patch))];
       };
       // Keep an edit that got further, or say that the search has what it needs.
       const keep = async (step, made) => {
@@ -2993,14 +2999,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const wanted = (stat === 'hp' && hit?.shares || hit?.steps)?.map(times => attack ? times : 1 / times);
               const patches = spent ? [] : hit && !(hit.diff && stat === 'hp') ? wanted.map(times => scaledStat(model, set, stat, times,
                 options.sets[slot.s][slot.i].nature, training, moved.includes(`${slot.side}:${slot.i}:spe`), [Math.min(...wanted), Math.max(...wanted)]))
-                : likelyHp(trial, slot, times && (slot === gave ? times : 1 / times)).filter((_, i, all) => i < 8 ||
+                : likelyHp(trial, slot, times && (slot === gave ? times : times.map(by => 1 / by))).filter((_, i, all) => i < 8 ||
                   (i - 7) % Math.max(1, Math.ceil((all.length - 8) / 8)) === 0).map(patch => {
                   if (!patch.evs || STAT_IDS.every(s => s === 'hp' || patch.evs[s] === set.evs[s])) return patch;
                   const wanted = hpAt(model, model.dex.species.get(set.species), set, patch.evs.hp);
                   return heldSpread(model, set, 'hp', wanted, options.sets[slot.s][slot.i].nature ? [set.nature] :
                     model.dex.natures.all().map(n => n.name), training) || patch;
                 });
-              for (const patch of patches) {
+              // Every percentage a hit left is shown out of this maximum too: the
+              // defences those hits used go the other way by as much.
+              const shared = stat === 'hp' && (hit?.shares || times) ? ['def', 'spd'].filter(s => !unread(slot, missed).has(s)) : [];
+              const bulky = patch => shared.reduce((made, s) => {
+                const next = { ...set, ...made };
+                const [now, then] = [set, next].map(x => hpAt(model, model.dex.species.get(set.species), x, x.evs.hp));
+                return { ...made, ...scaledStat(model, next, s, now / then, options.sets[slot.s][slot.i].nature, training,
+                  moved.includes(`${slot.side}:${slot.i}:spe`)) };
+              }, patch);
+              for (const patch of shared.length ? patches.flatMap(patch => [bulky(patch), patch]) : patches) {
                 if (done() || trials() >= limit) return false;
                 let edited = await test(replace(trial.sets, slot, patch), trial);
                 if (!edited) continue;
