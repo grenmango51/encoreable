@@ -317,20 +317,37 @@ An edit can explain one line and undo an earlier one. The search then mends the
 earlier line from the edited team before it drops the edit. Right after the
 first order it follows such edits in a chain. A missed hit, drain or recoil
 shows by how much one stat of the attacker or the target is off, by the
-simulator's own stat formula. The chain moves that stat within the range the
-sixteen rolls allow, goes to the hit the edit undoes, and mends that one with a
-stat it has not moved that way yet. Each step holds every other stat a move uses
-at its value, under another nature if the budget needs it. A heal a point off in
-a percentage can also come from the hit before it. A Speed that puts two actions
-in order can undo an amount before them: the same chain mends that amount and
-holds the Speed. Where one Speed acts too early and another too late, under the
-item held or one Showdown consulted for Speed, it halves the gap. When a Pokémon
-could not move, hit itself or fainted before it acted, its choice was never
-shown, so where its place in the order is wrong a trial walks every choice of
-that turn; so it does for a move printed without its target. A knockout does not
-show how far off a hit was, so a second team that ends on the same one gets its
-own repair. After every order of the search has run once, it goes on from the
-best team with wider limits for as long as that reaches later turns.
+simulator's own stat formula. The two stats are the ones Showdown read for that
+hit; a transformed Pokémon's are changed on the one it copied. The chain moves
+that stat within the range the sixteen rolls allow, goes to the hit the edit
+undoes, and mends that one with a stat it has not moved that way yet. Each step
+holds every other stat a move uses at its value, under another nature if the
+budget needs it, with only IVs the validator takes. Where two hits want one stat
+moved both ways, the chain tries the items Showdown consulted there. Where an
+edit leaves two actions in the wrong order, it tries another Speed for either.
+
+An amount that follows from the maximum HP alone first tries the maxima that can
+print the most of the percentages shown. What share of a maximum an effect moves
+is read off the trials' own logs. A heal a point off in a percentage can also
+come from the hit before it, and a maximum can move again while its heal comes
+closer.
+
+A Speed that puts two actions in order can undo an amount before them: the same
+chain mends that amount and holds the Speed. Where one Speed acts too early and
+another too late, under the item held or one Showdown consulted for Speed, it
+halves the gap; so it does for a third actor the first two leave out of order.
+It also tries each Speed with the actor's other abilities. When a Pokémon could
+not move, hit itself or fainted before it acted, its choice was never shown, so
+where its place in the order is wrong a trial walks every choice of that turn;
+so it does for a move printed without its target. A choice Showdown refuses is
+mended before anything else, one slot at a time.
+
+An edit can add a die early or take one away, which gives every later die
+another number: the trial moves them along and plays again. A duration drawn
+earlier that comes out another length is drawn again. A knockout does not show
+how far off a hit was, so a second team that ends on the same one gets its own
+repair. After every order of the search has run once, it goes on from the best
+team with wider limits for as long as that reaches later turns.
 
 `npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
 eight ladders and Reg M-D including Bo3, each to an empty public search page.

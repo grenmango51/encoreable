@@ -994,7 +994,10 @@ function missedHit({ built }, diff, turns, slots) {
   const hidden = /\/100\b/.test(wanted) ? 0.01 : 0;
   const steps = ratio > 1 ? [Math.max(1.01, top * lost / (lost + hidden)), (top + bottom) / 2, bottom] :
     [Math.min(0.99, bottom * (lost + hidden) / lost), (top + bottom) / 2, top];
-  const struck = drain || (recoil ? seen.find(line => line.startsWith('|-damage|'))?.split('|')[2] : who);
+  const dealt = seen.find(line => line.startsWith('|-damage|'))?.split('|');
+  // A drain off a knockout is a share of the HP that was left, not of the hit.
+  if (drain && dealt?.[2] === drain && /^0 fnt/.test(dealt[3])) return;
+  const struck = drain || (recoil ? dealt?.[2] : who);
   return { target: struck && slotOf(struck), more: ratio > 1, steps };
 }
 
@@ -2461,9 +2464,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const made = [];
           for (const { trial, moved } of front) {
             const missed = difference(trial);
-            const hit = missedHit(trial, missed, turns, slots) || hitBefore(missed, turns, slots);
+            const dealt = missedHit(trial, missed, turns, slots);
+            const hit = dealt || hitBefore(missed, turns, slots);
             const { readings, equipment } = hit ? await statHints(trial, slots, channel, hit.diff || missed, false) : {};
             const holders = hit ? [hit.target].filter(Boolean) : focus(missed, turns, slots).filter(x => !x.pinned && !x.max).slice(0, 2);
+            // What another Pokemon gave it follows from that one's maximum as well.
+            const giver = !dealt && String(missed.expected).startsWith('|-heal|') && tagsOf(missed.expected).of;
+            const gave = giver && slots.find(x => x.side === identSide(giver) && x.name === identName(giver));
+            if (gave && !holders.includes(gave)) holders.push(gave);
             const hints = [...holders.map(slot => ({ slot, by: slot, stat: 'hp' })), ...hit?.target ? readings(hit.target) : []];
             for (const { slot, by, stat, at, raises: attack = false } of hints) {
               const set = trial.sets[slot.s][slot.i];
