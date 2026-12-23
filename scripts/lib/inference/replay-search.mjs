@@ -769,6 +769,9 @@ async function statHints(trial, slots, channel, d, earlierHits) {
   let unavailable;
   let readingSpeed = false;
   let readingHit;
+  // The hit being worked out. Showdown reads the stat behind it before the one
+  // against it, whichever two stats a move uses and whoever they belong to.
+  let striking;
   const earlierTargets = new Map(), owners = new Map();
   // A transformed Pokemon plays with the stats of the one it copied.
   const copied = new Map();
@@ -820,18 +823,17 @@ async function statHints(trial, slots, channel, d, earlierHits) {
       }
       if (hooked) continue;
       hooked = true;
-      if (earlierHits) {
-        const damage = b.actions.getDamage;
-        b.actions.getDamage = function (...args) {
-          const previous = readingHit;
-          readingHit = b.turn < d.turn && { source: args[0], target: owners.get(args[1]) };
-          try { return damage.apply(this, args); } finally { readingHit = previous; }
-        };
-      }
+      const damage = b.actions.getDamage;
+      b.actions.getDamage = function (...args) {
+        const previous = [readingHit, striking];
+        striking = { struck: owners.get(args[1]), reads: 0 };
+        readingHit = earlierHits && b.turn < d.turn && { source: args[0], target: striking.struck };
+        try { return damage.apply(this, args); } finally { [readingHit, striking] = previous; }
+      };
       for (const slot of slots) {
         const mon = b.sides[slot.s].pokemon.find(p => p.set === b.sides[slot.s].team[slot.i]);
         if (!mon) continue;
-        if (earlierHits) owners.set(mon, slot);
+        owners.set(mon, slot);
         lookups.hookMon(mon, `${slot.side}:${slot.i}`);
         const { transformInto } = mon;
         mon.transformInto = function (other, ...args) {
@@ -844,9 +846,11 @@ async function statHints(trial, slots, channel, d, earlierHits) {
           const base = mon[method];
           mon[method] = function (stat, ...args) {
             const owner = mon.transformed && stat !== 'hp' && copied.get(mon) || slot;
+            const calculation = method === 'calculateStat';
+            const role = calculation && striking && { struck: striking.struck, raises: !striking.reads++ };
             if (owner.pinned) return base.call(this, stat, ...args);
-            if (b.turn === d.turn) hits.push({ slot: owner, by: slot, stat, at: b.log.length, calculation: method === 'calculateStat' });
-            if (readingHit && method === 'calculateStat') {
+            if (b.turn === d.turn) hits.push({ slot: owner, by: slot, stat, at: b.log.length, calculation, ...role });
+            if (readingHit && calculation) {
               if (!statReads.has(owner)) statReads.set(owner, new Set());
               statReads.get(owner).add(stat);
               if (readingHit.source === mon && readingHit.target && readingHit.target.side !== slot.side) {
@@ -883,14 +887,17 @@ async function statHints(trial, slots, channel, d, earlierHits) {
     if (hp) {
       const who = d.expected.split('|')[2];
       const slot = slots.find(slot => !slot.pinned && !slot.max && slot.side === who.slice(0, 2) && slot.name === who.slice(5));
-      if (slot) hints.push({ slot, by: slot, stat: 'hp' });
+      if (slot) hints.push({ slot, stat: 'hp' });
     }
-    for (const { slot, by, stat, at, calculation } of hits.reverse()) {
+    // The latest reading of each side of a hit on this Pokemon.
+    const readings = struck => [false, true].map(raises => hits.find(h =>
+      h.struck === struck && h.raises === raises && h.at >= start && seenBefore(h.at) <= end)).filter(Boolean);
+    for (const { slot, stat, at, calculation } of hits.reverse()) {
       if (at < start || (hp && !calculation)) continue;
-      if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.by === by && h.stat === stat)) continue;
-      hints.push({ slot, by, stat, at });
+      if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
+      hints.push({ slot, stat });
     }
-    return { hints, equipment, questions, speedReads, active, damageReads, statReads, earlierTargets, unavailable };
+    return { hints, readings, equipment, questions, speedReads, active, damageReads, statReads, earlierTargets, unavailable };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -986,7 +993,7 @@ function missedHit({ built }, diff, turns, slots) {
   const steps = ratio > 1 ? [Math.max(1.01, top * lost / (lost + hidden)), (top + bottom) / 2, bottom] :
     [Math.min(0.99, bottom * (lost + hidden) / lost), (top + bottom) / 2, top];
   const struck = drain || (recoil ? seen.find(line => line.startsWith('|-damage|'))?.split('|')[2] : who);
-  return { target: struck && slotOf(struck), source: slotOf(move), more: ratio > 1, steps };
+  return { target: struck && slotOf(struck), more: ratio > 1, steps };
 }
 
 // A heal or a passive loss that ends a point off can start from the wrong exact
@@ -1018,7 +1025,7 @@ function hitBefore(diff, turns, slots) {
   if (!move || !(lost > 0)) return;
   const slotOf = name => slots.find(x => x.side === identSide(name) && x.name === identName(name));
   const line = turns[hit.turn][hit.index];
-  return { target: slotOf(want[2]), source: slotOf(move), more: gap > 0, steps: [1 / 3, 2 / 3, 1].map(k => (lost + gap * k) / lost),
+  return { target: slotOf(want[2]), more: gap > 0, steps: [1 / 3, 2 / 3, 1].map(k => (lost + gap * k) / lost),
     diff: { turn: hit.turn, index: hit.index, expected: line, actual: line } };
 }
 
@@ -2440,14 +2447,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           for (const { trial, moved } of front) {
             const missed = difference(trial);
             const hit = missedHit(trial, missed, turns, slots) || hitBefore(missed, turns, slots);
-            const { hints, equipment } = hit ? await statHints(trial, slots, channel, hit.diff || missed, false) : {
-              hints: focus(missed, turns, slots).filter(x => !x.pinned && !x.max).slice(0, 2).map(slot => ({ slot, stat: 'hp' })),
-            };
-            for (const { slot, by, stat, at } of hints) {
+            const { readings, equipment } = hit ? await statHints(trial, slots, channel, hit.diff || missed, false) : {};
+            const holders = hit ? [hit.target].filter(Boolean) : focus(missed, turns, slots).filter(x => !x.pinned && !x.max).slice(0, 2);
+            const hints = [...holders.map(slot => ({ slot, by: slot, stat: 'hp' })), ...hit?.target ? readings(hit.target) : []];
+            for (const { slot, by, stat, at, raises: attack = false } of hints) {
               const set = trial.sets[slot.s][slot.i];
-              const attack = stat === 'atk' || stat === 'spa';
-              if (hit && by !== (attack ? hit.source : hit.target) || slot.pinned || stat === 'spe' ||
-                stat === 'hp' && slot.max) continue;
+              if (slot.pinned || stat === 'hp' && slot.max) continue;
               const [step, opposite] = (hit && hit.more === attack ? '+-' : '-+').split('')
                 .map(sign => `${slot.side}:${slot.i}:${stat}${sign}`);
               const back = moved.includes(opposite);
@@ -2481,7 +2486,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               }
               // Two hits that want one stat moved both ways can differ by an item
               // alone. With another one held, the holder's stats are open again.
-              const id = `${by?.side}:${by?.i}`;
+              const id = `${by.side}:${by.i}`;
               if (!hit || !back || moved.includes(`${id}:item`) || !by.items.length) continue;
               const asked = equipment.get(id)?.get(at), held = trial.sets[by.s][by.i].item;
               const items = by.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked));
