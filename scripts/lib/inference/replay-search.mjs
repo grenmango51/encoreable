@@ -1008,7 +1008,8 @@ function missedHit({ built }, diff, turns, slots) {
   // A drain off a knockout is a share of the HP that was left, not of the hit.
   if (drain && dealt?.[2] === drain && /^0 fnt/.test(dealt[3])) return;
   const struck = drain || (recoil ? dealt?.[2] : who);
-  return { target: struck && slotOf(struck), more: ratio > 1, steps };
+  // A share of the hit is shown out of the maximum of the one it goes to.
+  return { target: struck && slotOf(struck), taker: struck !== who && slotOf(who), more: ratio > 1, steps };
 }
 
 // A heal or a passive loss that ends a point off can start from the wrong exact
@@ -2483,7 +2484,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const dealt = missedHit(trial, missed, turns, slots);
             const hit = dealt || hitBefore(missed, turns, slots);
             const { readings, equipment } = hit ? await statHints(trial, slots, channel, hit.diff || missed, false) : {};
-            const holders = hit ? [hit.target].filter(Boolean) : focus(missed, turns, slots).filter(x => !x.pinned && !x.max).slice(0, 2);
+            const holders = hit ? [hit.target, hit.taker].filter(Boolean) : focus(missed, turns, slots).filter(x => !x.pinned && !x.max).slice(0, 2);
             // What another Pokemon gave it follows from that one's maximum as well,
             // and HP two of them share out is printed for one after the other.
             const kind = String(missed.expected).split('|')[1];
