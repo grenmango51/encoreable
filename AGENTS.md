@@ -345,9 +345,8 @@ An amount that follows from the maximum HP alone first tries the maxima that can
 print the most of the percentages shown. What share of a maximum an effect moves
 is read off the trials' own logs. HP that one Pokémon gave another, or that two
 shared out, follows from either maximum. So does a drain or a recoil once the hit
-itself is right: the exact HP the trial had give a few maxima for each side, each
-tried with the defences its hits used moved the other way, and the hit before can
-have left other HP behind the same percentage. A heal a point off in a percentage can
+itself is right: a few maxima for each side are tried, each with the defences its
+hits used moved the other way. A heal a point off in a percentage can
 also come from the hit before it, and a maximum can move again while its heal
 comes closer.
 
@@ -356,9 +355,10 @@ chain mends that amount and holds the Speed. Where one Speed acts too early and
 another too late, under the item held or one Showdown consulted for Speed, it
 halves the gap; so it does for a third actor the first two leave out of order.
 It also tries each Speed with the actor's other abilities, and fits all Speeds
-again under an ability that upsets the order. An ability or item that puts something
-else on the same line may have mended one of two wrong guesses, so the search tries
-the other from there. When a Pokémon could
+again under an ability that upsets the order or an item that only now shows it was
+wrong. An ability or item that puts something else on the same line may have mended
+one of two wrong guesses, so the search tries the other from there, also on a
+bystander whose ability stopped the move. When a Pokémon could
 not move, hit itself or fainted before it acted, its choice was never shown, so
 where its place in the order is wrong a trial walks every choice of that turn,
 also where only an edit put it there; so it does for a move printed without its

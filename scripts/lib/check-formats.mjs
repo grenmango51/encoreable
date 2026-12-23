@@ -862,6 +862,48 @@ console.log('PASS: a move that would make a Pokémon another forme than the show
 }
 console.log('PASS: two wrong guesses at one line are changed together, an ability also with the Speeds.');
 
+// In doubles the second wrong guess can be a bystander's: a Drought that never
+// came hides an Armor Tail that would have stopped the next move. And the right
+// item can bring the trial to an order that was wrong all along.
+{
+  const formatid = 'gen9doublesou', bulky = { hp: 252, spd: 252, def: 4 }, fast = { spe: 252, hp: 252, def: 4 };
+  for (const [seed, limit, shown, leads, choices] of [
+    ['8,2,3,4', 40, '|-end|p2b: Garganacl|Infestation|[partiallytrapped]', [[
+      ['Toxapex', 'Regenerator', ['Infestation', 'Recover'], 'Calm', bulky],
+      ['Dragonite', 'Inner Focus', ['Extreme Speed', 'Roost'], 'Careful', bulky],
+      ['Torkoal', 'White Smoke', ['Protect', 'Yawn'], 'Quiet', bulky],
+    ], [
+      ['Farigiraf', 'Cud Chew', ['Protect', 'Nasty Plot'], 'Quiet', { hp: 252, def: 252, spd: 4 }],
+      ['Garganacl', 'Purifying Salt', ['Recover', 'Protect'], 'Careful', { hp: 252, atk: 4, spd: 252 }],
+    ]], [['team 123', 'team 12'], ['move 1 2, move 2', 'move 2, move 1'], ...Array(3).fill(['move 2, move 2', 'move 2, move 1']),
+      ['switch 3, move 1 2', 'move 2, move 2']]],
+    ['2,2,3,4', 320, '|move|p2a: Chien-Pao|Throat Chop|p1a: Dondozo', [[
+      ['Dondozo', 'Unaware', ['Curse', 'Rest'], 'Jolly', fast, 'Covert Cloak'],
+      ['Hippowdon', 'Sand Force', ['Slack Off', 'Stockpile'], 'Impish', bulky],
+    ], [
+      ['Chien-Pao', 'Sword of Ruin', ['Throat Chop', 'Protect'], 'Jolly', { spe: 252, atk: 252, hp: 4 }],
+      ['Garganacl', 'Purifying Salt', ['Recover', 'Iron Defense'], 'Careful', bulky],
+    ]], [['team 12', 'team 12'], ...Array(2).fill(['move 1, move 1', 'move 1 1, move 2'])]],
+  ]) {
+    const teams = leads.map((team, s) => Teams.pack(checkedTeam(formatid, team.map(([species, ability, moves, nature, evs, item = 'Leftovers']) =>
+      ({ species, ability, item, moves, nature, evs })), sides[s])));
+    const game = new Battle({ formatid, seed, p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    for (const [one, two] of choices) game.makeChoices(one, two);
+    const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+    assert(observed.includes(shown), shown);
+    game.destroy();
+    const { built, work } = await searchReplay({
+      formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+      known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+    });
+    assert(built.report.complete, JSON.stringify(built.report.diffs));
+    assert(work.rebuilds < limit, `${work.rebuilds} trial teams`);
+    const fresh = await playInput(built.inputLog);
+    assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  }
+}
+console.log('PASS: a second wrong ability is found on a bystander, and a spared effect leaves the order to the Speeds.');
+
 // Through Gen 6 the chance a confused Pokémon has is to act, not to hit itself.
 {
   const formatid = 'gen3ou';
