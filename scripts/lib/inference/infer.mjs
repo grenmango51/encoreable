@@ -454,9 +454,16 @@ export async function searchReadings(options, propose = null) {
   const read = async (forced) => {
     if (forced.length) onProgress(`Reading the switch-in at line ${forced.at(-1)} as the Illusion user.`);
     const unmasked = forced.length ? linesForForced(sets, known, lines, formatid, forced) : null;
-    readings.push({ forced, trial: await searchReplay({
-      ...options, forced, unmasked, sets: setsForForced(sets, known, lines, formatid, forced, pin?.id, channel),
-    }, propose && (teams => propose(teams, forced)), { opening: READING_TRIALS }) });
+    let teams;
+    try {
+      teams = setsForForced(sets, known, lines, formatid, forced, pin?.id, channel);
+    } catch (e) {
+      // The moves it showed can make a set no Illusion user could have.
+      if (!forced.length || !(e.noStart || e.conflict)) throw e;
+      return;
+    }
+    readings.push({ forced, trial: await searchReplay({ ...options, forced, unmasked, sets: teams },
+      propose && (trial => propose(trial, forced)), { opening: READING_TRIALS }) });
   };
   const reach = ({ trial }) => trial.built.report.complete ? [Infinity] :
     [trial.built.report.diffs[0].turn, trial.built.report.diffs[0].index];
@@ -467,6 +474,7 @@ export async function searchReadings(options, propose = null) {
   const furthest = list => list.reduce((a, b) => (further(b, a) ? b : a));
   const done = () => furthest(readings).trial.built.report.complete || Date.now() >= deadline;
   await read(proved);
+  if (!readings.length) await read([]);
   let base = readings[0];
   while (!done()) {
     const { turn, expected, actual } = base.trial.built.report.diffs[0];

@@ -763,32 +763,58 @@ async function tiedInvestments(base, actors, turn, training) {
   } finally { stream.destroy(); await drain; }
 }
 
-/** How fast Showdown has these two act, for every Speed either could have, at
- * the start of this turn or once it is over. */
-async function paces(trial, turn, ended, actors) {
+/** How fast Showdown has these two act, for every Speed either could have: for
+ * two moves where it last put them in order, which a Mega Evolution earlier in
+ * the turn can change, and else at the start of the turn or once it is over.
+ * `changed` says which of them then had another forme's Speed. */
+async function paces(trial, turn, { ended = false, moves = false }, actors) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  const read = b => {
-    // One that copied another acts by that one's Speed, which is its slot here.
-    const mons = actors.map(({ side, name, slot }) => b.getSide(side).pokemon.find(p =>
-      slot && slot.side === side && slot.name === name ? p.set === p.side.team[slot.i] : p.name === name));
-    return mons.every(Boolean) && mons.map((mon, k) => {
-      const saved = mon.storedStats.spe;
-      try {
-        return (actors[k].speeds || [null]).map(speed => {
-          if (speed) mon.storedStats.spe = b.statModify(mon.species.baseStats, { ...mon.set, ...speed.set }, 'spe');
-          return mon.getActionSpeed();
-        });
-      } finally { mon.storedStats.spe = saved; }
-    });
+  // One that copied another acts by that one's Speed, which is its slot here.
+  const monsOf = b => actors.map(({ side, name, slot }) => b.getSide(side).pokemon.find(p =>
+    slot && slot.side === side && slot.name === name ? p.set === p.side.team[slot.i] : p.name === name));
+  const table = (b, mon, k) => {
+    const saved = mon.storedStats.spe;
+    try {
+      return (actors[k].speeds || [null]).map(speed => {
+        if (speed) mon.storedStats.spe = b.statModify(mon.species.baseStats, { ...mon.set, ...speed.set }, 'spe');
+        return mon.getActionSpeed();
+      });
+    } finally { mon.storedStats.spe = saved; }
+  };
+  let mons, tables;
+  const read = (b) => {
+    mons = monsOf(b);
+    tables = mons.every(Boolean) ? mons.map((mon, k) => table(b, mon, k)) : null;
+  };
+  const paced = b => tables && { tables, changed: mons.map(mon =>
+    mon.species.baseStats.spe !== b.dex.species.get(mon.set.species).baseStats.spe) };
+  const follow = (b) => {
+    const { getActionSpeed, runAction } = b;
+    let acted = false;
+    b.getActionSpeed = (action) => {
+      const k = acted || action.choice !== 'move' ? -1 : mons.indexOf(action.pokemon);
+      if (k >= 0) tables[k] = table(b, mons[k], k);
+      return getActionSpeed.call(b, action);
+    };
+    b.runAction = (action) => {
+      acted ||= action.choice === 'move' && mons.includes(action.pokemon);
+      return runAction.call(b, action);
+    };
   };
   try {
     for (const line of trial.built.inputLog) {
       await stream.write(line);
       const b = stream.battle;
-      if (b?.p2?.team && (ended ? b.turn > turn || b.ended : b.turn === turn)) return read(b);
+      if (!b?.p2?.team) continue;
+      if (tables && (b.turn > turn || b.ended)) break;
+      if (tables || !(ended ? b.turn > turn || b.ended : b.turn === turn)) continue;
+      read(b);
+      if (!tables || !moves) break;
+      follow(b);
     }
-    return ended && stream.battle?.p2?.team ? read(stream.battle) : null;
+    if (!tables && ended && stream.battle?.p2?.team) read(stream.battle);
+    return paced(stream.battle);
   } finally { stream.destroy(); await drain; }
 }
 
@@ -2484,7 +2510,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // and that one a third. Learn each pair from the trial that got it wrong, and
     // give all of them Speeds that fit every pair met so far.
     const allInOrder = async (model, { trial: base, moved }) => {
-      const known = new Map(), pairs = [];
+      const known = new Map(), pairs = [], formes = new Set();
       let trial = base;
       while (pairs.length < 10 && !done()) {
         const d = difference(trial);
@@ -2509,8 +2535,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!actors.every(Boolean)) return;
         // A replacement goes by the Speed left to the one that fainted.
         const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') : lines.every(line => line.startsWith('|-'));
-        const tables = await paces(trial, d.turn, over, actors);
-        if (!tables) return;
+        const paced = await paces(trial, d.turn, { ended: over, moves: lines.every(opensMoveAct) }, actors);
+        if (!paced) return;
+        const { tables } = paced;
+        for (const [k, { slot }] of actors.entries()) if (slot && paced.changed[k]) formes.add(slot);
         // Told the same twice, the Speeds are not what is wrong.
         const pair = { first: actors[0].slot, second: actors[1].slot, tables };
         if (pairs.some(x => x.first === pair.first && x.second === pair.second && JSON.stringify(x.tables) === JSON.stringify(tables))) return;
@@ -2523,8 +2551,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (value === known.get(slot).now) continue;
           const set = base.sets[slot.s][slot.i];
           changed.push(`${slot.side}:${slot.i}:spe`);
+          // Two natures that give one Speed give another forme two.
+          const natures = model.dex.natures.all().filter(n => !formes.has(slot) ||
+            ['plus', 'minus'].every(sign => (n[sign] === 'spe') === (model.dex.natures.get(nature)[sign] === 'spe')));
           sets = replace(sets, slot, heldSpread(model, set, 'spe', value, options.sets[slot.s][slot.i].nature ? [set.nature] :
-            model.dex.natures.all().map(n => n.name), training, unread(slot, difference(base))) ||
+            natures.map(n => n.name), training, unread(slot, difference(base))) ||
             { nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs }) });
         }
         const played = changed.length && await test(sets, trial, 'speeds');
