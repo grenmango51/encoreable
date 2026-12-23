@@ -4513,6 +4513,27 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
             choiceHint = { score: rec.score, actual: rec.diffs[0].actual, subs: { ...subs, [draw.i]: v },
               subTurn: { ...subTurn, [draw.i]: t }, trace: drawsOf(rec.trace, t) };
           }
+          // A message names no Pokemon or effect, so no line shows a die that came
+          // closer to one. The die thrown after it can decide that: which status a
+          // contact ability gives, and with it whether Sleep Clause stops it.
+          if (run.diffs[0]?.expected?.startsWith('|-message|') && draw.chance && probes + 2 <= budget &&
+            rec.score[0] === score[0] && rec.diffs[0]?.actual !== run.diffs[0].actual) {
+            const next = { ...subs, [draw.i]: v };
+            const flipped = await runTo(common, next, t, t);
+            probes++;
+            const later = drawsOf(flipped.trace, t).find(d => d.i > draw.i);
+            for (const face of later && !later.chance && later.hi - later.lo < 8 ? candidates(later, flipped.steer, false) : []) {
+              if (probes >= budget) break;
+              const paired = await ask.get({ ...next, [later.i]: face });
+              probes++;
+              if (scoreOf(paired, t)[0] <= score[0]) continue;
+              commit(draw.i, v, shapeOf(draw));
+              commit(later.i, face, shapeOf(later));
+              count('messages reached by two dice');
+              committed = true;
+              break single;
+            }
+          }
           // A spread hit can write two unwanted lines before either
           // target's HP. Removing just the first leaves the second at the
           // same offset. Its die was beyond the original divergence, so

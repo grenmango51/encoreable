@@ -1105,7 +1105,9 @@ function beatUpOrder(dex, mons, size, lines, side) {
     if (entry || kind === '-damage' || kind === '-heal') {
       const [now, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * now / max : 0;
       if (use && kind === '-damage' && !own) {
-        use.hits.push({ by: line.includes('|[from]') || use.crit || !now ? 0 : left.get(who) - share, target: whom.name });
+        // A knockout only shows the least the hit did.
+        const by = line.includes('|[from]') ? 0 : (left.get(who) - share) / (use.crit ? dex.gen < 6 ? 2 : 1.5 : 1);
+        use.hits.push({ by: now ? by : 0, least: now ? 0 : by, target: whom.name });
         use.crit = false;
       }
       left.set(who, share);
@@ -1129,17 +1131,23 @@ function beatUpOrder(dex, mons, size, lines, side) {
       }
       const able = party.filter(x => !use.out.has(x.mon?.name));
       off += Math.max(0, use.hits.length - able.length);
-      for (const [i, { by, target }] of use.hits.entries()) {
-        if (by > 0 && able[i]) byTarget.set(target, [...byTarget.get(target) || [], { by, x: able[i] }]);
+      for (const [i, { by, least, target }] of use.hits.entries()) {
+        if ((by > 0 || least > 0) && able[i]) byTarget.set(target, [...byTarget.get(target) || [], { by, least, x: able[i] }]);
       }
     }
-    const asked = new Map();
+    const asked = new Map(), atLeast = new Map();
     for (const hits of byTarget.values()) {
-      const known = hits.filter(({ x }) => x.mon).map(({ by, x }) => Math.log(by / attack(x.mon)));
+      const known = hits.filter(({ by, x }) => by > 0 && x.mon).map(({ by, x }) => Math.log(by / attack(x.mon)));
       if (!known.length) continue;
       const mean = known.reduce((a, b) => a + b, 0) / known.length;
       off += known.reduce((sum, v) => sum + (v - mean) ** 2, 0);
-      for (const { by, x } of hits) if (!x.mon) asked.set(x, [...asked.get(x) || [], by / Math.exp(mean)]);
+      for (const { by, least, x } of hits) {
+        if (least > 0) {
+          const needs = least / Math.exp(mean);
+          if (x.mon) off += Math.max(0, Math.log(needs / attack(x.mon))) ** 2;
+          else atLeast.set(x, Math.max(needs, atLeast.get(x) || 0));
+        } else if (!x.mon) asked.set(x, [...asked.get(x) || [], by / Math.exp(mean)]);
+      }
     }
     for (const list of asked.values()) {
       const mean = list.reduce((a, b) => a + Math.log(b), 0) / list.length;
@@ -1147,8 +1155,11 @@ function beatUpOrder(dex, mons, size, lines, side) {
       // Nobody hits much harder or softer than these.
       off += Math.max(0, Math.log(45 / Math.exp(mean)), Math.log(Math.exp(mean) / 135));
     }
+    for (const [x, needs] of atLeast) off += Math.max(0, Math.log(needs / 135));
     if (best && off >= best.off - 1e-9) continue;
-    best = { off, order: order.map(x => x.mon ? x : { atk: asked.has(x) ? asked.get(x).reduce((a, b) => a + b, 0) / asked.get(x).length : null }) };
+    const guess = x => asked.has(x) ? asked.get(x).reduce((a, b) => a + b, 0) / asked.get(x).length : null;
+    // Rolls go down to 85%, so a knockout from someone unseen asks for a little more.
+    best = { off, order: order.map(x => x.mon ? x : { atk: atLeast.has(x) ? Math.max(guess(x) || 0, atLeast.get(x) / 0.92) : guess(x) }) };
   }
   return best.order;
 }

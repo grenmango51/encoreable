@@ -1077,8 +1077,10 @@ async function statHints(trial, slots, channel, d, earlierHits) {
       return before.get(at);
     };
     const equipment = new Map();
+    // Showdown adds a miss to a move's line after it printed that.
+    const last = end + Number(sameMove(...[d.expected, d.actual].map(line => String(line).split('|'))));
     for (const { pid, event, at } of queries) {
-      if (at < start || seenBefore(at) > end || event === '#grounded' || event === '#item:*') continue;
+      if (at < start || seenBefore(at) > last || event === '#grounded' || event === '#item:*') continue;
       if (!equipment.has(pid)) equipment.set(pid, new Map());
       const byLine = equipment.get(pid);
       if (!byLine.has(at)) byLine.set(at, new Set());
@@ -2248,8 +2250,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A fitted group can reach a later choice in the wrong order.
     // Retry that order before returning to the next hit.
     if (fitting) order = Number.isFinite(best.score[2]) ? 'fit' : 'repair';
-    if (chaining) order = Number.isFinite(best.score[2]) ? 'chain' : 'repair';
     const diff = difference(best);
+    if (chaining) order = Number.isFinite(best.score[2]) || missedHit(best, diff, turns, slots) ? 'chain' : 'repair';
     const relevant = focus(diff, turns, slots, best.built.rawLog);
     const raw = best.built.report.diffs[0];
     onProgress(`trial ${work.rebuilds}: turn ${diff.turn}, line ${diff.index}: ${raw.expected} / ${raw.actual}` +
@@ -2653,7 +2655,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, kind, who, name] = line.split('|');
         if (kind === 'move') [by, move] = [who, validator.dex.moves.get(name)];
         if (kind === '-damage' && tagsOf(line).from === 'confusion' && its(who)) for (const s of ['atk', 'def']) free.delete(s);
-        if (kind !== '-damage' || !move || tagsOf(line).from) continue;
+        // What a Substitute costs is no hit.
+        if (kind !== '-damage' || !move || move.category === 'Status' || tagsOf(line).from) continue;
         const physical = move.category === 'Physical';
         if (its(by)) free.delete(move.overrideOffensiveStat || (physical ? 'atk' : 'spa'));
         if (its(who)) free.delete(move.overrideDefensiveStat || (physical ? 'def' : 'spd'));
@@ -3340,13 +3343,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Every other variant of a move this slot could have. The set's IVs, and the type
     // the validator noted in it, belong to the one it has now.
     const typed = slot => {
-      const set = best.sets[slot.s][slot.i];
+      const set = best.sets[slot.s][slot.i], packed = pack(best.sets[slot.s], slot.s);
       const others = slot.variants.filter(({ j, name }) => name !== set.moves[j]);
       if (!others.length) return [];
+      // The validator filled in the IVs a set left open.
+      const ivs = set.ivs || packed && Teams.unpack(packed)[slot.i]?.ivs;
       const model = new Battle({ formatid });
       try {
         return others.map(({ j, name }) => ({ moves: set.moves.with(j, name), ivs: undefined, hpType: undefined,
-          ...typedSpread(model, set, name, training, unread(slot, diff)) }));
+          ...typedSpread(model, { ...set, ivs }, name, training, unread(slot, diff)) }));
       } finally { model.destroy(); }
     };
     // A move can go by what no log shows of its user: the first move it knows
@@ -3381,20 +3386,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         /\.moveSlots\b/.test(String(validator.dex.moves.get(want[3]).onTry)) && await tryChange(slot, { moves });
     };
     // A move that failed only in the trial can go by what its target had chosen
-    // (Sucker Punch). One knocked out before it acted never showed that, and the
-    // guesses for it may all be status moves.
+    // (Sucker Punch), and by the priority of that (Upper Hand). One knocked out before
+    // it acted never showed it, and the guesses for it may hold no such move.
     const tryAttacks = async () => {
       const failed = want[1] === 'move' && got[1] === 'move' && want[2] === got[2] && want[3] === got[3] &&
         String(diff.actual).includes('|[still]') && !String(diff.expected).includes('|[still]');
       const slot = failed && slots.find(x => x.side === identSide(want[4]) && x.name === identName(want[4])), { dex } = validator;
       const set = slot && best.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
-      if (!optional.length || slot.pinned || set.moves.some(m => dex.moves.get(m).category !== 'Status') ||
+      if (!optional.length || slot.pinned ||
         turns[diff.turn].some(line => ['move', 'cant'].some(kind => line.startsWith(`|${kind}|${want[4]}|`)))) return false;
       const required = set.moves.filter(m => !optional.includes(m));
       const attacks = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id))
-        .filter(move => move.category !== 'Status' && !move.priority && !move.flags.charge);
-      for (const move of attacks.slice(0, 4)) {
-        if (await tryChange(slot, { moves: [...required, move.name] })) return true;
+        .filter(move => move.category !== 'Status' && move.priority >= 0 && !move.flags.charge);
+      for (const first of [false, true]) {
+        const fits = attacks.filter(move => move.priority > 0 === first);
+        if (fits.some(move => set.moves.includes(move.name))) continue;
+        for (const move of fits.slice(0, 4)) {
+          if (await tryChange(slot, { moves: [...required, move.name] })) return true;
+        }
       }
       return false;
     };
