@@ -2498,6 +2498,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (await tryChange(slot, { item }, base, { slot: actors[1 - i], patch })) return true;
             }
             const paces = new Set(changed && [paceOf(changed, slot)]);
+            // The item alone may have been tried at an earlier stop.
+            let held = changed;
             for (const patch of edits[i]) {
               if (done()) return true;
               const end = await test(replace(base.sets, slot, { item, ...patch }), base);
@@ -2505,9 +2507,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (better(end.score, next.score)) next = end;
               if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
               paces.add(paceOf(end, slot));
+              held ??= end;
             }
             // Too slow at one end with this item and too fast at the other.
-            if (changed && paces.has('early') && paces.has('late') && await betweenSpeeds(changed, slot)) return true;
+            if (paces.has('early') && paces.has('late') && await betweenSpeeds(held, slot)) return true;
           }
         }
       }
@@ -2664,8 +2667,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const actual = d.actual || '';
       const [, kind, who, name] = actual.split('|');
       const tags = tagsOf(actual);
-      const ability = kind === '-ability' ? name : /^ability: (.+)$/.exec(tags.from)?.[1];
-      const item = ['-item', '-enditem'].includes(kind) ? name : /^item: (.+)$/.exec(tags.from)?.[1];
+      const effect = kind === '-activate' ? name : tags.from;
+      const ability = kind === '-ability' ? name : /^ability: (.+)$/.exec(effect)?.[1];
+      const item = ['-item', '-enditem'].includes(kind) ? name : /^item: (.+)$/.exec(effect)?.[1];
       // Behind it can wait a field effect that ended too early: the item that
       // makes it last is on whoever set it.
       if (!ability && !item) {
