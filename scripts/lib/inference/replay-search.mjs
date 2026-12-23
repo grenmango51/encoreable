@@ -76,7 +76,7 @@ function searchContext(observed) {
 
 // Try the subjects of the differing lines, then the participants of the
 // preceding action. A mismatch orders experiments, it never blames a set.
-function focus(diff, turns, slots) {
+function focus(diff, turns, slots, log = []) {
   const found = new Set();
   for (const id of diff.refused || []) {
     const actor = slots.find(slot => `${slot.side}:${slot.i}` === id);
@@ -88,6 +88,12 @@ function focus(diff, turns, slots) {
       if (slot) found.add(slot);
     }
   };
+  // A move that only failed in the trial is followed by whose ability or item
+  // stopped it.
+  if (/^\|move\|.*\|\[still\]/.test(diff.actual || '') && !/\|\[still\]/.test(diff.expected || '')) {
+    const why = log[log.indexOf(diff.actual, log.lastIndexOf(`|turn|${diff.turn}`)) + 1];
+    if (/\|(ability|item): /.test(why || '')) read(why);
+  }
   read(diff.expected);
   read(diff.actual);
   if (diff.index < 0) {
@@ -1796,7 +1802,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     if (fitting) order = Number.isFinite(best.score[2]) ? 'fit' : 'repair';
     if (chaining) order = Number.isFinite(best.score[2]) ? 'chain' : 'repair';
     const diff = difference(best);
-    const relevant = focus(diff, turns, slots);
+    const relevant = focus(diff, turns, slots, best.built.rawLog);
     const raw = best.built.report.diffs[0];
     onProgress(`trial ${work.rebuilds}: turn ${diff.turn}, line ${diff.index}: ${raw.expected} / ${raw.actual}` +
       ` (${best.built.report.stop}, ${best.built.report.attempts} plays)`);
@@ -2485,12 +2491,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // amount before them depends on. Mend that amount and hold the Speed.
       if ((actions || switching && chaining) && (base === best || base === freed?.base) && order === 'repair' && resume && !done()) {
         const seen = new Map();
-        const from = [...base === best ? retreats.slice(earlier) : freed.trials, ...undone].sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1)
-          .filter(({ slot, trial: { score } }) => {
-            const at = [slot.side, slot.i, score[0], score[1]].join();
+        // The one that acted too early slower, or the other one faster, first.
+        const speeds = new Battle({ formatid });
+        const speedOf = (set, { baseStats } = speeds.dex.species.get(set.species)) =>
+          speeds.statModify(baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
+        const aside = ({ slot, trial }) => {
+          const [now, was] = [trial, base].map(({ sets }) => speedOf(sets[slot.s][slot.i]));
+          return Number(slot === actors[1] ? now >= was : now <= was);
+        };
+        const from = [...base === best ? retreats.slice(earlier) : freed.trials, ...undone].map(x => ({ ...x, aside: aside(x) }))
+          .sort((a, b) => a.aside - b.aside || (better(a.trial.score, b.trial.score) ? -1 : 1))
+          .filter(({ slot, trial: { score }, aside }) => {
+            const at = [slot.side, slot.i, score[0], score[1], aside].join();
             seen.set(at, (seen.get(at) || 0) + 1);
             return seen.get(at) <= 2;
           }).slice(0, 8).map(({ slot, trial }) => ({ trial, moved: [`${slot.side}:${slot.i}:spe`] }));
+        speeds.destroy();
         if (from.length && await chase(from)) return true;
       }
       // One actor's item and the other actor's investment can have to
@@ -2699,7 +2715,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // the first can expose a different holder's announcement on exactly
     // the same line. Follow that line while it names a new hidden slot.
     let announcements = 0;
-    const tryAnnouncement = async (base, changed = new Set()) => {
+    const tryAnnouncement = async (base, changed = new Set(), undone = []) => {
       const d = difference(base);
       const actual = d.actual || '';
       const [, kind, who, name] = actual.split('|');
@@ -2740,9 +2756,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!trial) continue;
         announcements++;
         if (better(trial.score, next.score)) { next = trial; return true; }
+        if (Number.isFinite(trial.score[2])) undone.push({ trial, moved: [`${slot.side}:${slot.i}:${field}`] });
         const other = difference(trial);
         if (other.turn !== diff.turn || other.index !== diff.index || other.actual === actual) continue;
-        if (await tryAnnouncement(trial, new Set([...changed, slot]))) return true;
+        if (await tryAnnouncement(trial, new Set([...changed, slot]), undone)) return true;
         // The announced item can prevent a different effect from asking
         // about equipment. Consult the questions from the empty slot too.
         if (!ability && !value) {
@@ -3315,7 +3332,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const statsFirst = (order === 'stats' || order === 'trade') && Number.isFinite(best.score[2]);
       if (statsFirst && await tryStats(true)) break experiments;
       if (!usageFirst && await tryOrder(best)) break experiments;
-      if (await tryAnnouncement(best)) break experiments;
+      const undone = [];
+      if (await tryAnnouncement(best, new Set(), undone)) break experiments;
+      // What was announced may have been guessed for an earlier amount, which
+      // then needs other stats.
+      if (chaining && await chase(undone.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8))) break experiments;
       // A small residual discrepancy can be the first visible sign
       // that two otherwise indistinguishable HP maxima differ. Nearby
       // maxima come from the simulator, including at a zero HP spend.
