@@ -31,6 +31,8 @@ const better = (x, y) => {
   return false;
 };
 
+const sameMove = (want, got) => want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]);
+
 function score(built, channel) {
   if (built.report.complete) return [Infinity, Infinity, 0];
   const d = built.report.diffs[0];
@@ -41,6 +43,9 @@ function score(built, channel) {
   const { expected, actual } = { ...d, ...d.hit };
   const want = String(expected || '').split('|');
   const got = String(actual || '').split('|');
+  // The right Pokemon using the right move is nearer than another one's turn, even
+  // where it hits and the replay shows a miss.
+  if (sameMove(want, got)) at[1] += 0.25;
   // The HP a Rocky Helmet left is no nearer to what recoil should have.
   if (want[2] && want[2] === got[2] && want[1] === got[1] && tagsOf(expected || '').from === tagsOf(actual || '').from) {
     const exact = channel === -1 || want[2].startsWith(`p${channel}`);
@@ -2234,7 +2239,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const fitted = new Set();
   const fitting = order === 'fit' || order === 'joint' || order === 'linked';
   const chaining = order === 'chain';
+  let explored = null;
   search: while (!best.built.report.complete && !done()) {
+    // Other dice took the same teams further. What was tried from the earlier line
+    // says nothing about this one.
+    if (best.sets === explored) tried.clear();
+    explored = best.sets;
     // A fitted group can reach a later choice in the wrong order.
     // Retry that order before returning to the next hit.
     if (fitting) order = Number.isFinite(best.score[2]) ? 'fit' : 'repair';
@@ -2247,8 +2257,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Several rolls on an earlier turn may have printed the same HP,
     // or a duration may first show when an effect ends. Try an earlier
     // draw before moving a team that already replayed the whole prefix.
-    const position = `${diff.turn}|${diff.index}`;
     const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
+    const position = `${diff.turn}|${diff.index}${sameMove(want, got) ? '|move' : ''}`;
     const sameEffect = otherLength(diff);
     // The choice nothing showed may be all that is wrong.
     if (!walked.has(position) && unshown(best)) {
@@ -2455,6 +2465,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
+    // Another ability can bring back what the old one kept away before this line, such
+    // as the damage of Spikes. An item can keep that away as well.
+    const keptAway = async (slot, trial) => {
+      const actual = String(difference(trial).actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
+      if (!better(best.score, trial.score) || !from || /^(?:item|ability): /.test(from) || !slot.items.length ||
+        identSide(who) !== slot.side || identName(who) !== slot.name) return false;
+      for (const item of slot.items) if (await tryChange(slot, { item }, trial)) return true;
+      return false;
+    };
     const tryChange = async (slot, patch, base = best, other = null, tiedOrders = null) => {
       if (done()) return true;
       if (patch.item && !patch.ability && slot.working.length) {
@@ -2483,7 +2502,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         (trial.score[0] < best.score[0] || resume && trial.score[1] < best.score[1])) {
         retreats.push({ slot, trial, changedItem: patch.item !== undefined, changedAbility: patch.ability !== undefined });
       } else if (trial && base === freed?.base && !other && Number.isFinite(trial.score[2])) freed.trials.push({ slot, trial });
-      else if (trial && base === best && !other) noteTurned(slot, trial, patch);
+      else if (trial && base === best && !other) {
+        noteTurned(slot, trial, patch);
+        if (Object.keys(patch).join() === 'ability' && await keptAway(slot, trial)) return true;
+      }
       return further();
     };
     // Changing an estimated maximum can disturb an earlier attack.
@@ -3478,6 +3500,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) return [];
           if (readable(trial) && better(best.score, trial.score)) made.push({ trial, moved });
           noteTurned(slot, trial, patch);
+          if (patch.ability && await keptAway(slot, trial)) return [];
           const paced = patch.ability && await inPlace(model, { trial, moved });
           if (further()) return [];
           if (paced) made.push(paced);

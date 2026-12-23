@@ -3966,8 +3966,9 @@ function prober(common, t) {
 }
 
 // A Pokemon's turn to act opens with its move, with what kept it from moving,
-// with its confusion, or with its waking up or thawing.
-const OPENS_ACT = /^\|(move|cant)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
+// with its confusion, or with its waking up or thawing. A Z-Power and a change of
+// forme that names no cause (Stance Change) are printed just before the move.
+const OPENS_ACT = /^\|(move|cant|-zpower)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$|^\|-formechange\|[^|]+\|[^|]+\|?$/;
 
 export function opensMoveAct(text) {
   if (!OPENS_ACT.test(text)) return false;

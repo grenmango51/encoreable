@@ -15,6 +15,8 @@ const require = createRequire(import.meta.url);
 const { BattleStream } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
+const SUBSTITUTE = /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/;
+
 const tokenOf = line => String(line.split('|')[HP_FIELD[line.split('|')[1]]] || '').split(' ')[0];
 
 // The share of the maximum behind a printed HP, from and to.
@@ -51,7 +53,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         return rolled;
       };
       b.actions.getDamage = function (source, target, ...rest) {
-        const outer = current, mine = current = { target, turn: b.turn, at: b.log.length, hp: target?.hp, max: target?.maxhp, reads: [] };
+        const outer = current, mine = current = { target, turn: b.turn, at: b.log.length, hp: target?.hp, max: target?.maxhp,
+          behind: target?.volatiles?.substitute?.hp, reads: [] };
         try {
           const amount = getDamage.call(this, source, target, ...rest);
           if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount }));
@@ -75,16 +78,17 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
       }
     }
-    const log = stream.battle.log, found = [], lines = [];
+    const log = stream.battle.log, found = [], lines = [], starts = new Map([[0, 0]]);
+    const indexOf = (turn, i) => battleLines(extractChannelMessages(log.slice(starts.get(turn), i).join('\n'), [channel])[channel]).length;
     // Where each printed HP is in the log shown, beside the exact one.
-    for (let i = 0, turn = 0, start = 0; i < log.length; i++) {
+    for (let i = 0, turn = 0; i < log.length; i++) {
       const next = /^\|turn\|(\d+)/.exec(log[i]);
-      if (next) [turn, start] = [Number(next[1]), i + 1];
+      if (next) starts.set(turn = Number(next[1]), i + 1);
       if (turn > lastTurn) break;
       if (!log[i].startsWith('|split|')) continue;
       const p = log[i + 1].split('|');
       if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) continue;
-      let index = battleLines(extractChannelMessages(log.slice(start, i).join('\n'), [channel])[channel]).length;
+      let index = indexOf(turn, i);
       // Held at 1 HP. Where the log shows an ordinary hit, that one is a line sooner.
       const held = heldHit([log[i - 1], log[i + 1]], 0) && (heldHit(turns[turn] || [], index - 1) ? 'both' : 'here');
       if (held === 'here') index--;
@@ -149,6 +153,20 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // A knockout only says that the hit took no less than was left. Showdown
         // cuts to whole numbers after the roll as well.
         takes: [was[0] - is[1] - 1 / hit.max, is[1] === 0 ? Infinity : was[1] - is[0] + 1 / hit.max] });
+    }
+    // A Substitute shows no amount, only whether the hit was at least what it had left.
+    for (const hit of hits) {
+      if (!hit.behind || !starts.has(hit.turn)) continue;
+      const who = `${hit.target.side.id} ${hit.target.name}`;
+      const at = log.findIndex((line, i) => i >= hit.at && /^\|(?:move|turn|-(?:activate|end|damage))\|/.test(line));
+      const played = SUBSTITUTE.exec(log[at]);
+      if (!played || `${identSide(played[2])} ${identName(played[2])}` !== who) continue;
+      const index = indexOf(hit.turn, at), shown = SUBSTITUTE.exec(turns[hit.turn]?.[index]);
+      if (!shown || shown[2] !== played[2] || hit.turn === lastTurn && index > lastIndex) continue;
+      const [raises, against] = hit.reads;
+      found.push({ key: `${hit.turn}|${index}`, turn: hit.turn, index, target: owners.get(hit.target), max: hit.max,
+        raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
+        takes: shown[1] === 'end' ? [hit.behind / hit.max, Infinity] : [0, (hit.behind - 1) / hit.max] });
     }
     for (const line of lines) line.room = behind(line);
     return { hits: found, lines };
