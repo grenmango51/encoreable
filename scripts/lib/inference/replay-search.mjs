@@ -1978,7 +1978,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // One Speed can move an actor too early and another too late, with the one
     // that fits both neighbours in between. Halve the gap until it is found.
-    const betweenSpeeds = async (base, slot) => {
+    const betweenSpeeds = async (base, slot, amounts = []) => {
       const set = base.sets[slot.s][slot.i], { dex } = validator;
       const at = async (nature, v) => {
         const edited = await test(replace(base.sets, slot, {
@@ -1987,6 +1987,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!edited) return;
         if (better(edited.score, next.score)) next = edited;
         if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return 'found';
+        if (Number.isFinite(edited.score[2]) && better(edited.score, base.score)) amounts.push(edited);
         return paceOf(edited, slot);
       };
       const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : new Set([set.nature, 'Serious',
@@ -2224,14 +2225,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         if (usageFirst) return false;
         // The pair that gives this order can break an earlier one with a third
-        // actor, whose own Speed then has to fit between other actions.
+        // actor, whose own Speed then has to fit between other actions. Where
+        // it does and an amount is off next, mend that and hold all three.
         if (actions && base === best && order === 'repair' && !done()) {
           const pair = await test(replace(replace(base.sets, actors[0], edits[0][0]), actors[1], edits[1][1]), base, 'between');
           const missed = pair && behind(pair) && difference(pair);
           for (const line of missed ? [missed.expected, missed.actual] : []) {
             const p = String(line).split('|');
             const third = opensMoveAct(line) && slots.find(x => x.side === identSide(p[2]) && x.name === identName(p[2]));
-            if (third && !third.pinned && !actors.includes(third) && await betweenSpeeds(pair, third)) return true;
+            if (!third || third.pinned || actors.includes(third)) continue;
+            const amounts = [];
+            if (await betweenSpeeds(pair, third, amounts)) return true;
+            const moved = [...actors, third].map(x => `${x.side}:${x.i}:spe`);
+            const from = amounts.sort((a, b) => better(a.score, b.score) ? -1 : better(b.score, a.score) ? 1 : 0)
+              .slice(0, 2).map(trial => ({ trial, moved }));
+            if (from.length && await chase(from)) return true;
           }
         }
         // Both extreme orders can conflict with the entrance order of
