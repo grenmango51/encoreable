@@ -17,7 +17,7 @@ import {
   intersectKnowledge, orderSpeeds, pinKnowledge, restrictKnowledge, spreadAt, tighten, valuesOfKnowledge,
 } from './knowledge.mjs';
 import { applyJoints, indexJoints } from './joints.mjs';
-import { evProposals } from './evs.mjs';
+import { evProposals, healthDisplays } from './evs.mjs';
 import { atLine } from '../rng-control.mjs';
 import { evidencePass, replayRaw } from './evidence.mjs';
 
@@ -983,6 +983,61 @@ function hitBefore(diff, turns, slots) {
   const line = turns[hit.turn][hit.index];
   return { target: slotOf(want[2]), source: slotOf(move), more: gap > 0, steps: [1 / 3, 2 / 3, 1].map(k => (lost + gap * k) / lost),
     diff: { turn: hit.turn, index: hit.index, expected: line, actual: line } };
+}
+
+// How many of the percentages shown for this Pokemon each maximum cannot print.
+// An amount that follows from the maximum is the same share of any other, cut to
+// a whole number: read the shares off a trial's log, then step every HP a display
+// can hide from one line to the next. An unlabelled hit can be of any size.
+// This only says where to look first: a share read wrong costs a few trials.
+function unshownBy(formatid, set, log, slot, turns) {
+  const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
+  const tokenOf = p => String(p[HP_FIELD[p[1]]]).split(' ')[0];
+  const effect = line => {
+    const { from } = tagsOf(line);
+    return from && !/^(recoil|drain)$/i.test(from) && `${line.split('|')[1]} ${from}`;
+  };
+  const shares = new Map();
+  let before;
+  for (const line of log) {
+    const p = line.split('|');
+    if (!about(p)) continue;
+    const [hp, max] = tokenOf(p).split('/').map(Number);
+    const name = max && effect(line);
+    if (name && before && hp !== max) {
+      const lost = Math.abs(hp - before), share = shares.get(name) || [0, 1];
+      shares.set(name, [Math.max(share[0], lost / max), Math.min(share[1], (lost + 1) / max)]);
+    }
+    before = max ? hp : 0;
+  }
+  const shown = turns.flat().filter(line => about(line.split('|')));
+  const battle = new Battle({ formatid });
+  battle.reportPercentages = shown.some(line => /\/100/.test(line));
+  battle.setPlayer('p1', { name: '', team: [set] });
+  const mon = battle.sides[0].pokemon[0];
+  return max => {
+    const displays = healthDisplays(mon, false, max);
+    let hidden, token, wrong = 0;
+    for (const line of shown) {
+      const p = line.split('|'), last = token, held = hidden;
+      token = tokenOf(p);
+      const all = displays.get(token) || [];
+      if (/^(switch|drag|replace)$/.test(p[1]) && token === last) continue;
+      hidden = all;
+      if (!held?.length || !all.length) continue;
+      const share = shares.get(effect(line)), sign = p[1] === '-heal' ? 1 : -1;
+      if (share && share[0] < share[1]) {
+        const least = Math.floor(max * share[0] + 1e-9), most = Math.ceil(max * share[1] - 1e-9) - 1;
+        hidden = all.filter(hp => held.some(from => {
+          const moved = (hp - from) * sign;
+          return moved >= least && moved <= most || hp === max && moved <= most;
+        }));
+      } else if (!/^\-(heal|damage)$/.test(p[1])) continue;
+      else hidden = all.filter(hp => held.some(from => (hp - from) * sign > 0));
+      if (!hidden.length) { wrong++; hidden = all; }
+    }
+    return wrong;
+  };
 }
 
 // The spread nearest this one with one stat at another value and the rest as
@@ -2221,6 +2276,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     const chase = async (from = [{ trial: best, moved: [] }]) => {
       const limit = trials() + (from[0].moved.length ? 160 : 320) * budgetScale;
       const model = new Battle({ formatid });
+      // The nearest maxima among those that print the most of what was shown. A
+      // trial recalled from an earlier order kept no log: the best one has the same
+      // shares.
+      const likelyHp = (trial, slot) => {
+        const set = trial.sets[slot.s][slot.i], species = model.dex.species.get(set.species);
+        const wrong = unshownBy(formatid, set, trial.built.log || best.built.log || [], slot, turns);
+        const all = nearbyHp(formatid, set, training, Infinity).map(patch => {
+          const next = { ...set, ...patch };
+          return { patch, wrong: wrong(hpAt(model, species, next, next.evs.hp)) };
+        });
+        const least = Math.min(...all.map(x => x.wrong));
+        return all.filter(x => x.wrong === least).map(x => x.patch);
+      };
       try {
         let front = from;
         for (let depth = 0; depth < 6 && front.length; depth++) {
@@ -2245,7 +2313,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
               // need one far off: the nearest eight, then eight over the rest.
               const patches = hit && !(hit.diff && stat === 'hp') ? hit.steps.map(times => scaledStat(model, set, stat, attack ? times : 1 / times,
                 options.sets[slot.s][slot.i].nature, training, moved.includes(`${slot.side}:${slot.i}:spe`)))
-                : nearbyHp(formatid, set, training, Infinity).filter((_, i, all) => i < 8 ||
+                : likelyHp(trial, slot).filter((_, i, all) => i < 8 ||
                   (i - 7) % Math.max(1, Math.ceil((all.length - 8) / 8)) === 0).map(patch => {
                   if (!patch.evs || STAT_IDS.every(s => s === 'hp' || patch.evs[s] === set.evs[s])) return patch;
                   const wanted = hpAt(model, model.dex.species.get(set.species), set, patch.evs.hp);
