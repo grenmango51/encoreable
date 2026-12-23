@@ -2473,8 +2473,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const hit = dealt || hitBefore(missed, turns, slots);
             const { readings, equipment } = hit ? await statHints(trial, slots, channel, hit.diff || missed, false) : {};
             const holders = hit ? [hit.target].filter(Boolean) : focus(missed, turns, slots).filter(x => !x.pinned && !x.max).slice(0, 2);
-            // What another Pokemon gave it follows from that one's maximum as well.
-            const giver = !dealt && String(missed.expected).startsWith('|-heal|') && tagsOf(missed.expected).of;
+            // What another Pokemon gave it follows from that one's maximum as well,
+            // and HP two of them share out is printed for one after the other.
+            const kind = String(missed.expected).split('|')[1];
+            const giver = !dealt && (kind === '-heal' ? tagsOf(missed.expected).of : kind === '-sethp' && [-1, 1]
+              .map(by => turns[missed.turn]?.[missed.index + by]).find(line => line?.startsWith('|-sethp|'))?.split('|')[2]);
             const gave = giver && slots.find(x => x.side === identSide(giver) && x.name === identName(giver));
             if (gave && !holders.includes(gave)) holders.push(gave);
             const hints = [...holders.map(slot => ({ slot, by: slot, stat: 'hp' })), ...hit?.target ? readings(hit.target) : []];
