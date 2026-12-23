@@ -1330,21 +1330,24 @@ function gainOff(diff, turns) {
 }
 
 // HP that two Pokemon share out is printed for one after the other, each out of
-// its own maximum. How many times larger each maximum has to be, by name, and
-// how far off the two are together.
+// its own maximum, so the two lines say how many times the one maximum is the
+// other. How many times larger each has to be if the other stays, by name, and
+// how far off the two lines are together.
 export function splitOff(trial, diff, turns, channel) {
   const lines = extractChannelMessages((trial.built.rawLog || []).join('\n'), [channel])[channel];
   const at = lines.indexOf(diff.actual, lines.lastIndexOf(`|turn|${diff.turn}`));
-  const times = new Map();
+  const shares = [];
   let off = 0;
   for (const by of at < 0 ? [] : [-1, 0, 1]) {
     const [want, got] = [turns[diff.turn][diff.index + by], lines[at + by]].map(line => String(line).split('|'));
     if (want[1] !== '-sethp' || got[1] !== '-sethp' || want[2] !== got[2]) continue;
     const [shown, played] = [want, got].map(p => parseFloat(hpToken(p)));
     off += Math.abs(shown - played);
-    if (shown && played) times.set(want[2], widened(played / shown, shown, /\/100\b/.test(hpToken(want)) ? 1 : 0));
+    if (shown && played) shares.push({ name: want[2], by: played / shown, hidden: /\/100\b/.test(hpToken(want)) ? 1 / shown : 0 });
   }
-  return times.size > 1 ? { times, off } : null;
+  if (shares.length !== 2) return null;
+  const hidden = shares[0].hidden + shares[1].hidden;
+  return { times: new Map(shares.map(({ name, by }, i) => [name, widened(by / shares[1 - i].by, 1, hidden)])), off };
 }
 
 // An amount that follows from the maximum, named by its cause.

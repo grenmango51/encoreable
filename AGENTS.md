@@ -353,7 +353,7 @@ the trial before that choice as well.
 
 How far off an amount is counts only against a line with the same cause: what a Rocky
 Helmet left is no nearer to what recoil should have. HP that two Pokémon share out
-is printed out of both maxima, and the two lines together say which one is off.
+is printed out of both maxima, so the two lines say how many times one is the other.
 Recoil off a knockout, like a drain, is a share of the HP the target had left.
 
 Outside VGC a search that no order gets further starts over from other dice

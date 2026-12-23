@@ -2981,9 +2981,8 @@ console.log('PASS: an IV change preserves the other IVs supplied by the validato
   for (const set of [planted, changed]) assert(kept.contains(set.evs, set.nature, set.ivs));
 }
 console.log('PASS: the hit after a shared HP change guides a fresh trial.');
-// Pain Split leaves both with the same HP, each shown out of its own maximum.
-// The first line is a point off at most, and the second tells whose maximum is
-// wrong and by how much.
+// Pain Split leaves both with the same HP, each shown out of its own maximum, so
+// the two lines tell how many times the one maximum is the other.
 {
   const formatid = 'gen9nationaldex';
   const play = hp => {
@@ -3005,9 +3004,9 @@ console.log('PASS: the hit after a shared HP change guides a fresh trial.');
   const { times, off } = splitOff({ built: trial }, { turn: 1, index, expected: turn[index], actual: guess[index] }, [[], turn], 0);
   assert.deepEqual([...times.keys()].sort(), ['p1a: Muk', 'p2a: Corviknight']);
   assert(off > 0 && Math.abs(times.get('p1a: Muk')[0] - real.max / trial.max) < 0.03, JSON.stringify([...times]));
-  assert(Math.abs(times.get('p2a: Corviknight')[0] - 1) < Math.abs(times.get('p1a: Muk')[0] - 1));
+  assert(Math.abs(times.get('p2a: Corviknight')[0] - trial.max / real.max) < 0.03, JSON.stringify([...times]));
 }
-console.log('PASS: both lines of a shared HP change say which maximum is off.');
+console.log('PASS: both lines of a shared HP change say how far off one maximum is against the other.');
 
 const advTeams = [
   [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'] }],
