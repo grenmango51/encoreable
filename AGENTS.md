@@ -328,9 +328,10 @@ edit leaves two actions in the wrong order, it tries another Speed for either.
 
 An amount that follows from the maximum HP alone first tries the maxima that can
 print the most of the percentages shown. What share of a maximum an effect moves
-is read off the trials' own logs. A heal a point off in a percentage can also
-come from the hit before it, and a maximum can move again while its heal comes
-closer.
+is read off the trials' own logs. HP that one Pokémon gave another, or that two
+shared out, follows from either maximum. A heal a point off in a percentage can
+also come from the hit before it, and a maximum can move again while its heal
+comes closer.
 
 A Speed that puts two actions in order can undo an amount before them: the same
 chain mends that amount and holds the Speed. Where one Speed acts too early and
@@ -338,9 +339,10 @@ another too late, under the item held or one Showdown consulted for Speed, it
 halves the gap; so it does for a third actor the first two leave out of order.
 It also tries each Speed with the actor's other abilities. When a Pokémon could
 not move, hit itself or fainted before it acted, its choice was never shown, so
-where its place in the order is wrong a trial walks every choice of that turn;
-so it does for a move printed without its target. A choice Showdown refuses is
-mended before anything else, one slot at a time.
+where its place in the order is wrong a trial walks every choice of that turn,
+also where only an edit put it there; so it does for a move printed without its
+target. A choice Showdown refuses is mended before anything else, one slot at a
+time.
 
 An edit can add a die early or take one away, which gives every later die
 another number: the trial moves them along and plays again. A duration drawn
