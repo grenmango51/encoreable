@@ -2860,7 +2860,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A boost can follow from the stats of whoever faces the one it names
     // (Download): one of those as high or low as it goes, then the others the
-    // other way, first under the nature that took and then under any.
+    // other way, first under the nature that took and then under any. What that
+    // frees goes to the first again.
     const facing = async () => {
       const made = [];
       if (!otherStat(diff)) return made;
@@ -2877,13 +2878,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const natures = options.sets[slot.s][slot.i].nature ? [best.sets[slot.s][slot.i].nature] :
             validator.dex.natures.all().map(n => n.name);
           let { sets } = best, last = best;
-          for (const s of [stat, ...stats.filter(x => x !== stat)]) {
+          for (const s of [stat, ...stats.filter(x => x !== stat), stat]) {
             if (done()) return made;
             const set = sets[slot.s][slot.i];
             const patch = heldEnd(model, set, s, (s === stat) === most, mild && s !== stat ? [set.nature] : natures, training, free);
             if (!patch) break;
             free.delete(s);
-            moved.push(`${slot.side}:${slot.i}:${s}`);
+            if (!moved.includes(`${slot.side}:${slot.i}:${s}`)) moved.push(`${slot.side}:${slot.i}:${s}`);
             sets = replace(sets, slot, patch);
             const trial = await test(sets, last);
             if (!trial) continue;
