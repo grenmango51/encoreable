@@ -789,9 +789,10 @@ console.log('PASS: an earlier item can explain an extra field announcement befor
 
   // The target and the unobserved action both vary. Use the same
   // variant in a short retry, even when its trial cannot reach that
-  // variant by enumerating the choices again.
+  // variant by enumerating the choices again. Focus Punch could wait as long
+  // as Trick Room, but it would have shown at the start of the turn.
   const choices = Teams.unpack(packed[1]);
-  choices[1].moves.unshift('Expanding Force');
+  choices[1].moves.unshift('Focus Punch');
   const retry = { formatid, packedTeams: [packed[0], Teams.pack(choices)], observed: view, channel: 1,
     playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, maxVariants: 4, stopAtMismatch: true, fixedReadings: true };
   const initial = await reconstruct(retry);
