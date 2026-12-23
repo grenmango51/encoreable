@@ -1536,11 +1536,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     work.rebuilds++;
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     const rank = score(built, channel);
+    const trial = { sets, built, score: rank, sampleSeed };
+    // An edit can move the dice after it. A duration drawn before then comes out
+    // another length, which says nothing about the edit: draw it again.
+    if (base && !retry && !built.report.complete && !better(rank, base.score) && !Number.isFinite(rank[2]) &&
+      otherLength(difference(trial))) {
+      const redrawn = await test(sets, trial, 'redraw');
+      if (better(redrawn.score, rank)) return redrawn;
+    }
     if (remember && !built.report.complete && !better(rank, base.score) && misses.size < 2400) {
       const { inputLog, pins, report: { diffs } } = built;
       misses.set(key, { pinsKey: base.pinsKey, built: { inputLog, pins, report: { diffs } }, score: rank });
     }
-    return { sets, built, score: rank, sampleSeed };
+    return trial;
   };
   // Move an assumed item off another slot if the validator's clause requires
   // it. Fixed equipment never moves. The whole changed team is revalidated.
@@ -2246,13 +2254,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
                 });
               for (const patch of patches) {
                 if (done() || trials() >= limit) return false;
-                let edited = await test(replace(trial.sets, slot, patch), trial);
+                const edited = await test(replace(trial.sets, slot, patch), trial);
                 if (!edited) continue;
-                // The edit moved the dice after it, not the hit it was made for.
-                if (!Number.isFinite(edited.score[2]) && otherLength(difference(edited))) {
-                  const redrawn = await test(edited.sets, edited, 'redraw');
-                  if (better(redrawn.score, edited.score)) edited = redrawn;
-                }
                 if (better(edited.score, next.score)) next = edited;
                 if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
                 // A maximum that leaves the amount as far off explains nothing.
