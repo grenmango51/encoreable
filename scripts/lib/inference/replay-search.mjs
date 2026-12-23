@@ -1964,6 +1964,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
     }
     let next = best;
+    const further = () => next.score[0] > best.score[0] || next.score[1] > best.score[1];
     const retreats = [];
     // The same, off the team a refused item was taken from.
     let freed = null;
@@ -2003,7 +2004,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (played && better(played.score, next.score)) next = played;
         if (played?.built.report.complete) return true;
       }
-      return next.score[0] > best.score[0] || next.score[1] > best.score[1];
+      return further();
     };
     // Two recipients can depend on one earlier attack stat. Try a
     // change there with the previous hits on both recipients refitted.
@@ -2044,7 +2045,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (done()) return;
             const played = await test(sets, { built: { ...best.built, pins } }, 'prior');
             if (played && better(played.score, next.score)) next = played;
-            if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+            if (further()) return true;
           }
         }
         break;
@@ -2115,7 +2116,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const prior = { built: { ...best.built, pins: { ...pins, subs } } };
             const trial = await test(teams, prior, 'prior');
             if (trial && better(trial.score, next.score)) next = trial;
-            if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+            if (further()) return true;
           }
           break;
         }
@@ -2149,7 +2150,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         (trial.score[0] < best.score[0] || resume && trial.score[1] < best.score[1])) {
         retreats.push({ slot, trial, changedItem: patch.item !== undefined, changedAbility: patch.ability !== undefined });
       } else if (trial && base === freed?.base && !other && Number.isFinite(trial.score[2])) freed.trials.push({ slot, trial });
-      return next.score[0] > best.score[0] || next.score[1] > best.score[1];
+      return further();
     };
     // Changing an estimated maximum can disturb an earlier attack.
     // Ask which items the simulator consulted there, keep the ones
@@ -2177,7 +2178,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const altered = await test(replace(trial.sets, other, { item }), trial);
               if (!altered) continue;
               if (better(altered.score, next.score)) next = altered;
-              if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+              if (further()) return true;
               const prior = difference(trial);
               const mismatch = difference(altered);
               if (mismatch?.turn === prior.turn && mismatch.index === prior.index &&
@@ -2265,7 +2266,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }), base, 'between');
         if (!edited) return;
         if (better(edited.score, next.score)) next = edited;
-        if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return 'found';
+        if (further()) return 'found';
         if (Number.isFinite(edited.score[2])) (better(edited.score, base.score) ? amounts : undone).push(edited);
         return paceOf(edited, slot);
       };
@@ -2425,7 +2426,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         try {
           const ordered = await inOrder(model, { trial: best, moved: [] });
           if (ordered && better(ordered.trial.score, next.score)) next = ordered.trial;
-          if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+          if (further()) return true;
         } finally { model.destroy(); }
       }
       if (fixed) {
@@ -2702,7 +2703,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const end = await test(replace(base.sets, slot, { item, ...patch }), base);
               if (!end) continue;
               if (better(end.score, next.score)) next = end;
-              if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+              if (further()) return true;
               paces.add(paceOf(end, slot));
               held ??= end;
             }
@@ -2753,7 +2754,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (!trial) continue;
             last = trial;
             if (better(trial.score, next.score)) next = trial;
-            if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return made;
+            if (further()) return made;
             if (Number.isFinite(trial.score[2])) made.push({ trial, moved: [...moved] });
           }
         }
@@ -2800,7 +2801,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           (await inOrder(model, step) || plans++ < 8 && await allInOrder(model, step));
         const { trial, moved } = ordered || step;
         if (better(trial.score, next.score)) next = trial;
-        if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+        if (further()) return true;
         if (Number.isFinite(trial.score[2])) made.push({ trial, moved });
         return false;
       };
@@ -2911,7 +2912,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = await test(replace(best.sets, slot, patch), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
-          if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return [];
+          if (further()) return [];
           if (Number.isFinite(trial.score[2]) && better(best.score, trial.score)) made.push({ trial, moved: [`${slot.side}:${slot.i}:swap`] });
         }
       }
@@ -2926,13 +2927,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!from || /^(item|ability): /.test(from) || !slot?.items.length || got[1] === want[1] && got[2] === want[2]) return made;
       reads ??= await inspectStats(best);
       const asked = [...reads.equipment.get(`${slot.side}:${slot.i}`) || []].sort((a, b) => b[0] - a[0])[0]?.[1];
-      const held = best.sets[slot.s][slot.i].item;
+      const set = best.sets[slot.s][slot.i], held = set.item;
       const items = asked ? slot.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked)) : [];
-      for (const item of new Set([...items, ...slot.extraItems(asked && new Map([[0, asked]]))].slice(0, 10))) {
+      const named = [...asked || []].filter(event => event.startsWith('#item:')).map(event => validator.dex.items.get(event.slice(6)))
+        .filter(item => item.exists && !validator.checkItem({ ...set, item: item.name }, item, {})).map(item => item.name);
+      for (const item of new Set([...named, ...items, ...slot.extraItems(asked && new Map([[0, asked]]))].slice(0, 10))) {
         const trial = item !== held && !done() && await test(replace(best.sets, slot, { item }), best);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
-        if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return [];
+        if (further()) return [];
         if (Number.isFinite(trial.score[2])) made.push({ trial, moved: [`${slot.side}:${slot.i}:item`] });
       }
       return made;
@@ -2971,7 +2974,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (!trial) continue;
             announcements++;
             if (better(trial.score, next.score)) next = trial;
-            if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) return true;
+            if (further()) return true;
             if (Number.isFinite(trial.score[2])) undone.push({ trial, moved: [`${slot.side}:${slot.i}:item`] });
           }
         }
@@ -3187,7 +3190,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const step = await inOrder(model, { trial: best, moved: [] }) || await allInOrder(model, { trial: best, moved: [] });
           if (step && better(step.trial.score, next.score)) next = step.trial;
         } finally { model.destroy(); }
-        if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+        if (further()) break experiments;
       }
       // A refused choice names the slot to change. Start there once the ordinary
       // edits have had their turn: a sweep over items leaves nothing for it.
@@ -3196,6 +3199,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (await mendRefused()) break experiments;
       } else if (chaining) {
         const made = [...await swaps(), ...await facing(), ...await spared()];
+        if (further()) break experiments;
         if (field && await tryAnnouncement(best, new Set(), made)) break experiments;
         const model = new Battle({ formatid });
         try {
@@ -3203,7 +3207,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (step && better(step.trial.score, next.score)) next = step.trial;
           else if (step) made.push(step);
         } finally { model.destroy(); }
-        if (next.score[0] > best.score[0] || next.score[1] > best.score[1] || await chase(made)) break experiments;
+        if (further() || await chase(made)) break experiments;
       }
       // A field effect can outlast the source's stay. Revisit the item
       // Showdown asked about then. If the change disturbs an earlier
@@ -3390,7 +3394,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               }
             }
             if (better(trial.score, next.score)) next = trial;
-            if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+            if (further()) break experiments;
           }
         }
       }
@@ -3460,7 +3464,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (!repeated || !pins) continue;
               const trial = await test(replace(best.sets, attacker, patch), { built: { ...best.built, pins } }, 'prior');
               if (trial && better(trial.score, next.score)) next = trial;
-              if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+              if (further()) break experiments;
             }
           }
         }
@@ -3491,7 +3495,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 const sets = change ? replace(proposed, slot, change) : proposed;
                 const trial = await test(sets, { built: { ...best.built, pins } }, 'prior');
                 if (trial && better(trial.score, next.score)) next = trial;
-                if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+                if (further()) break experiments;
               }
             }
           }
@@ -3524,7 +3528,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const teams = replace(best.sets, slot, patch);
               const played = await test(teams, base, pins ? 'prior' : undefined);
               if (played && better(played.score, next.score)) next = played;
-              if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+              if (further()) break experiments;
               if (partner && repeated && pins && !done()) {
                 if (await refitTransfer(teams, slot, partner, pins)) break experiments;
                 partner = null;
@@ -3536,7 +3540,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 const evs = { ...patch.evs, [hint.other]: 0 };
                 const again = await test(replace(best.sets, slot, { ...patch, evs }), base, 'prior');
                 if (again && better(again.score, next.score)) next = again;
-                if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+                if (further()) break experiments;
               }
               if (outgoing && pins && await tryChange(slot, patch)) break experiments;
             }
@@ -3551,7 +3555,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (done()) break;
               const trial = await test(earlier.sets, { built: { ...earlier.built, pins } }, 'prior');
               if (trial && better(trial.score, next.score)) next = trial;
-              if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
+              if (further()) break experiments;
             }
           }
           if (linked && want[1] === '-damage' && best.score[2] >= -4 && !done()) {
