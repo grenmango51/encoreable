@@ -448,7 +448,7 @@ function project(rec, stat, space, alive) {
 
 // Invert Showdown's own display. For any one maximum, a percentage can
 // describe more than one HP value. Keep them all, including at 100%.
-function healthDisplays(mon, exact, max) {
+export function healthDisplays(mon, exact, max) {
   const displays = new Map();
   const saved = { hp: mon.hp, maxhp: mon.maxhp };
   try {

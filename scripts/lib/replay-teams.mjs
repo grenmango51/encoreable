@@ -81,6 +81,21 @@ export function legalSet(validator, set) {
   return !validator.validateSet(copySet(set), {})?.length;
 }
 
+/**
+ * The IVs worth asking for in one stat of this set beside its others, lowest
+ * first: all of them where zero is legal, or where the set is refused whatever
+ * it has there. The validator writes the IVs of a typed Hidden Power into a set
+ * that has none, so the others are read after it.
+ */
+export function legalIvs(validator, set, stat, cap) {
+  const every = Array.from({ length: cap + 1 }, (_, iv) => iv);
+  const own = copySet(set);
+  validator.validateSet(own, {});
+  const legal = iv => legalSet(validator, { ...set, ivs: { ...own.ivs, [stat]: iv } });
+  const some = legal(0) ? every : every.filter(legal);
+  return some.length ? some : every;
+}
+
 /** Validate a copy. Showdown rewrites levels, formes and sometimes moves. */
 export function checkedTeam(formatid, team, side, { trial = false, noStart = false } = {}) {
   const copy = team.map(copySet);
