@@ -3462,14 +3462,13 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
         // The rejected *trial* can point the team search at an active
         // slot even when neither side has printed an action. This is
         // not an observation of the original battle.
-        if (expandedFormat(battle.format.id)) {
-          state.refused = waiting.flatMap(side => {
-            if (!side.choice.error || side.requestState !== 'move') return [];
-            const actor = side.active[side.choice.actions.length];
-            const index = actor && slotOf(side, actor);
-            return index >= 0 && actor ? [`${side.id}:${index}`] : [];
-          });
-        }
+        state.refused = waiting.flatMap(side => {
+          if (!side.choice.error || side.requestState !== 'move') return [];
+          const actor = side.active[side.choice.actions.length];
+          const index = actor && slotOf(side, actor);
+          return index >= 0 && actor ? [`${side.id}:${index}`] : [];
+        });
+        state.accepted = waiting.reduce((n, side) => n + side.choice.actions.length, 0);
         break;
       }
       if (state.unsatisfied) break;
@@ -3504,7 +3503,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // `cap` marks a turn our own guard gave up on, which no refusal decided.
     const diff = state.unsatisfied && !finished
       ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '',
-        ...(state.refused?.length ? { refused: state.refused } : {}), ...(state.cap ? { cap: state.cap } : {}) }) : found;
+        ...(state.refused?.length ? { refused: state.refused, accepted: state.accepted } : {}), ...(state.cap ? { cap: state.cap } : {}) }) : found;
 
     if (reading && (state.unsatisfied || (variant && unseen !== (radices?.[k] || 0)))) reading = false;
     if (reading && diff) {

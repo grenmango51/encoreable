@@ -34,8 +34,9 @@ function score(built, channel) {
   if (built.report.complete) return [Infinity, Infinity, 0];
   const d = built.report.diffs[0];
   // Resolving a refused request is progress even when the first move
-  // then plays in a different order. Keep the matched lines worth more.
-  const at = [d.turn, d.index < 0 ? (d.prefix ?? 0) - 0.5 : d.index];
+  // then plays in a different order, and so is getting another slot's choice
+  // accepted first. Keep the matched lines worth more.
+  const at = [d.turn, d.index < 0 ? (d.prefix ?? 0) - 0.5 + (d.accepted ?? 0) / 10 : d.index];
   const want = String(d.expected || '').split('|');
   const got = String(d.actual || '').split('|');
   if (want[2] && want[2] === got[2] && want[1] === got[1]) {
@@ -2214,6 +2215,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           if (await tryOrder(trial, false, actors)) return true;
         }
         if (usageFirst) return false;
+        // The pair that gives this order can break an earlier one with a third
+        // actor, whose own Speed then has to fit between other actions.
+        if (actions && base === best && order === 'repair' && !done()) {
+          const pair = await test(replace(replace(base.sets, actors[0], edits[0][0]), actors[1], edits[1][1]), base, 'between');
+          const missed = pair && behind(pair) && difference(pair);
+          for (const line of missed ? [missed.expected, missed.actual] : []) {
+            const p = String(line).split('|');
+            const third = opensMoveAct(line) && slots.find(x => x.side === identSide(p[2]) && x.name === identName(p[2]));
+            if (third && !third.pinned && !actors.includes(third) && await betweenSpeeds(pair, third)) return true;
+          }
+        }
         // Both extreme orders can conflict with the entrance order of
         // a third Pokémon. Try a middle investment on the other actor.
         for (const i of [0, 1]) {
@@ -2440,10 +2452,123 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
     // Either log can announce a field change while the other names
     // the next actor. The earlier holder need not still be active.
     const field = [diff.expected, diff.actual].some(line => /^\|-/.test(line) && !/p[12][a-d]: /.test(line));
+    // Changing the item on a slot whose choice Showdown refused can
+    // disturb a previous turn. Repair that earlier order or hit while
+    // the new item is still in place. None of this is an exclusion.
+    const mendRefused = async () => {
+      // A Pokemon left with nothing but Struggle was refused the move it showed.
+      const struggled = got[1] === '-activate' && got[3] === 'move: Struggle' &&
+        slots.find(slot => slot.side === identSide(got[2]) && slot.name === identName(got[2]));
+      for (const id of struggled ? [`${struggled.side}:${struggled.i}`] : diff.refused || []) {
+        const refused = relevant.find(slot => `${slot.side}:${slot.i}` === id);
+        if (!refused) continue;
+        const current = best.sets[refused.s][refused.i];
+        const moves = withoutFillers(current);
+        if (moves && await tryChange(refused, { moves })) return true;
+        if (!refused.items.length || !current.item) continue;
+        // The empty slot may already have failed before we reached the
+        // refusal. We need that trial's earlier mismatch and its reads,
+        // even if the same team has been tested with other pins.
+        if (done()) return true;
+        const free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
+        if (!free) continue;
+        if (better(free.score, next.score)) { next = free; return true; }
+        if (await tryOrder(free, true)) return true;
+        if (!Number.isFinite(free.score[2])) continue;
+        if (chaining && await chase([{ trial: free, moved: ['item'] }])) return true;
+        const { hints, equipment } = await inspectStats(free);
+        if (order === 'repair' && !training.evs) {
+          const targets = [refused, ...hints.map(h => h.slot)];
+          const limit = work.passes + 72 * budgetScale;
+          const stop = () => done() || work.passes >= limit;
+          for await (const [edit, other] of fitSpreads(free, targets, options, work, stop)) {
+            if (await tryChange(edit.slot, edit.patch, free, other)) return true;
+          }
+        }
+        const earlier = hints.find(h => h.slot === refused && h.stat !== 'hp');
+        if (earlier) {
+          // Use the simulator's equipment questions from the earlier
+          // hit. At the refused request the hit never got to run.
+          const set = free.sets[refused.s][refused.i];
+          const stat = earlier.stat;
+          const fixed = options.sets[refused.s][refused.i].nature;
+          const ends = extremes(refused, set, stat, validator.dex, fixed, training);
+          // An assumed ability on the other participant can be
+          // hiding the effect of this item. Try both changes together.
+          if (order === 'repair') {
+            for (const slot of new Set(hints.map(h => h.slot))) {
+              if (slot === refused || slot.pinned) continue;
+              for (const ability of slot.abilities) {
+                if (toID(ability) === toID(free.sets[slot.s][slot.i].ability)) continue;
+                if (await tryChange(slot, { ability }, free)) return true;
+                for (const { evs } of ends) {
+                  for (const nature of new Set([set.nature, fixed || 'Serious'])) {
+                    if (await tryChange(slot, { ability }, free, { slot: refused, patch: { evs, nature } })) return true;
+                  }
+                }
+              }
+            }
+          }
+          const reads = equipment.get(id);
+          const previous = best.sets[refused.s][refused.i].item;
+          const items = new Set(['', ...refused.items, ...refused.extraItems(reads, previous).slice(0, 8),
+            ...refused.extraItems(reads).slice(0, 20)]);
+          // A different item on the actor can support the earlier
+          // action only after the other participant also changes.
+          // Rank candidate items by that earlier replay, and spend
+          // the first few paired trials on the closest ones.
+          if (resume) {
+            const related = hints.filter(h => h.slot !== refused);
+            const attempts = [];
+            for (const item of items) {
+              if (done() || !related.length) break;
+              if (item === previous) continue;
+              const trial = item ? await test(replace(free.sets, refused, { item }), free) : free;
+              if (!trial) continue;
+              if (better(trial.score, next.score)) { next = trial; return true; }
+              if (Number.isFinite(trial.score[2])) attempts.push(trial);
+            }
+            attempts.sort((a, b) => better(a.score, b.score) ? -1 : better(b.score, a.score) ? 1 : 0);
+            for (const trial of attempts.slice(0, 6)) {
+              for (const { slot, stat } of related) {
+                const current = trial.sets[slot.s][slot.i];
+                const fixed = options.sets[slot.s][slot.i].nature;
+                const patches = stat === 'hp' ? [...neighbours(current, stat, validator.dex, fixed, training)].slice(0, 2)
+                  : [...extremes(slot, current, stat, validator.dex, fixed, training), ...slot.guesses.slice(0, 3)];
+                for (const patch of patches) if (await tryChange(slot, patch, trial)) return true;
+              }
+            }
+          }
+          for (const item of items) {
+            if (item === previous) continue;
+            for (const spread of ends) {
+              if (await tryChange(refused, { item, ...spread }, free)) return true;
+            }
+          }
+        }
+        if (await mendHit(free, hints)) return true;
+        const first = trials();
+        for (const { slot, stat } of hints.sort((a, b) => Number(a.stat === 'hp') - Number(b.stat === 'hp'))) {
+          const set = free.sets[slot.s][slot.i];
+          for (const patch of [...slot.guesses, ...neighbours(set, stat, validator.dex, options.sets[slot.s][slot.i].nature, training)]) {
+            if (trials() - first >= 56) break;
+            if (await tryChange(slot, patch, free)) return true;
+          }
+        }
+      }
+      return false;
+    };
+    let mended = false;
     experiments: {
       if (order === 'chain') {
         await chase();
         break experiments;
+      }
+      // A refused choice names the slot to change. Start there once the ordinary
+      // edits have had their turn: a sweep over items leaves nothing for it.
+      if (chaining && diff.refused?.length) {
+        mended = true;
+        if (await mendRefused()) break experiments;
       }
       // A field effect can outlast the source's stay. Revisit the item
       // Showdown asked about then. If the change disturbs an earlier
@@ -2876,108 +3001,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
           if (next !== best) redirected = true;
         }
       }
-      // Changing the item on a slot whose choice Showdown refused can
-      // disturb a previous turn. Repair that earlier order or hit while
-      // the new item is still in place. None of this is an exclusion.
-      // A Pokemon left with nothing but Struggle was refused the move it showed.
-      const struggled = got[1] === '-activate' && got[3] === 'move: Struggle' &&
-        slots.find(slot => slot.side === identSide(got[2]) && slot.name === identName(got[2]));
-      for (const id of struggled ? [`${struggled.side}:${struggled.i}`] : diff.refused || []) {
-        const refused = relevant.find(slot => `${slot.side}:${slot.i}` === id);
-        if (!refused) continue;
-        const current = best.sets[refused.s][refused.i];
-        const moves = withoutFillers(current);
-        if (moves && await tryChange(refused, { moves })) break experiments;
-        if (!refused.items.length || !current.item) continue;
-        // The empty slot may already have failed before we reached the
-        // refusal. We need that trial's earlier mismatch and its reads,
-        // even if the same team has been tested with other pins.
-        if (done()) break experiments;
-        const free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
-        if (!free) continue;
-        if (better(free.score, next.score)) { next = free; break experiments; }
-        if (await tryOrder(free, true)) break experiments;
-        if (!Number.isFinite(free.score[2])) continue;
-        const { hints, equipment } = await inspectStats(free);
-        if (order === 'repair' && !training.evs) {
-          const targets = [refused, ...hints.map(h => h.slot)];
-          const limit = work.passes + 72 * budgetScale;
-          const stop = () => done() || work.passes >= limit;
-          for await (const [edit, other] of fitSpreads(free, targets, options, work, stop)) {
-            if (await tryChange(edit.slot, edit.patch, free, other)) break experiments;
-          }
-        }
-        const earlier = hints.find(h => h.slot === refused && h.stat !== 'hp');
-        if (earlier) {
-          // Use the simulator's equipment questions from the earlier
-          // hit. At the refused request the hit never got to run.
-          const set = free.sets[refused.s][refused.i];
-          const stat = earlier.stat;
-          const fixed = options.sets[refused.s][refused.i].nature;
-          const ends = extremes(refused, set, stat, validator.dex, fixed, training);
-          // An assumed ability on the other participant can be
-          // hiding the effect of this item. Try both changes together.
-          if (order === 'repair') {
-            for (const slot of new Set(hints.map(h => h.slot))) {
-              if (slot === refused || slot.pinned) continue;
-              for (const ability of slot.abilities) {
-                if (toID(ability) === toID(free.sets[slot.s][slot.i].ability)) continue;
-                if (await tryChange(slot, { ability }, free)) break experiments;
-                for (const { evs } of ends) {
-                  for (const nature of new Set([set.nature, fixed || 'Serious'])) {
-                    if (await tryChange(slot, { ability }, free, { slot: refused, patch: { evs, nature } })) break experiments;
-                  }
-                }
-              }
-            }
-          }
-          const reads = equipment.get(id);
-          const previous = best.sets[refused.s][refused.i].item;
-          const items = new Set(['', ...refused.items, ...refused.extraItems(reads, previous).slice(0, 8),
-            ...refused.extraItems(reads).slice(0, 20)]);
-          // A different item on the actor can support the earlier
-          // action only after the other participant also changes.
-          // Rank candidate items by that earlier replay, and spend
-          // the first few paired trials on the closest ones.
-          if (resume) {
-            const related = hints.filter(h => h.slot !== refused);
-            const attempts = [];
-            for (const item of items) {
-              if (done() || !related.length) break;
-              if (item === previous) continue;
-              const trial = item ? await test(replace(free.sets, refused, { item }), free) : free;
-              if (!trial) continue;
-              if (better(trial.score, next.score)) { next = trial; break experiments; }
-              if (Number.isFinite(trial.score[2])) attempts.push(trial);
-            }
-            attempts.sort((a, b) => better(a.score, b.score) ? -1 : better(b.score, a.score) ? 1 : 0);
-            for (const trial of attempts.slice(0, 6)) {
-              for (const { slot, stat } of related) {
-                const current = trial.sets[slot.s][slot.i];
-                const fixed = options.sets[slot.s][slot.i].nature;
-                const patches = stat === 'hp' ? [...neighbours(current, stat, validator.dex, fixed, training)].slice(0, 2)
-                  : [...extremes(slot, current, stat, validator.dex, fixed, training), ...slot.guesses.slice(0, 3)];
-                for (const patch of patches) if (await tryChange(slot, patch, trial)) break experiments;
-              }
-            }
-          }
-          for (const item of items) {
-            if (item === previous) continue;
-            for (const spread of ends) {
-              if (await tryChange(refused, { item, ...spread }, free)) break experiments;
-            }
-          }
-        }
-        if (await mendHit(free, hints)) break experiments;
-        const first = trials();
-        for (const { slot, stat } of hints.sort((a, b) => Number(a.stat === 'hp') - Number(b.stat === 'hp'))) {
-          const set = free.sets[slot.s][slot.i];
-          for (const patch of [...slot.guesses, ...neighbours(set, stat, validator.dex, options.sets[slot.s][slot.i].nature, training)]) {
-            if (trials() - first >= 56) break;
-            if (await tryChange(slot, patch, free)) break experiments;
-          }
-        }
-      }
+      if (!mended && await mendRefused()) break experiments;
       for (const slot of relevant) {
         const { s, i } = slot;
         for (const patch of namedStatTrials(diff, slot, best.sets[s][i], validator.dex, options.sets[s][i].nature, training)) {
