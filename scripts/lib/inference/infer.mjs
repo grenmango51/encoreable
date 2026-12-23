@@ -27,7 +27,7 @@ import { createRequire } from 'module';
 import { expandedFormat } from '../formats.mjs';
 import { checkedTeam, hpGuess, trainingFor } from '../replay-teams.mjs';
 import { evValues, inferEVs, moveEV } from './evs.mjs';
-import { battleLines, unmaskIllusion, unsettledStays } from '../protocol.mjs';
+import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
   ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
@@ -412,9 +412,10 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
 const MOST_READINGS = 8;
 
 /**
- * The switch-ins the log leaves open to have been the Illusion user under a
- * teammate's name. A hidden set's moves are guesses, so whole move pools judge
- * its side.
+ * The switch-ins that could have been the Illusion user under a teammate's name,
+ * those only it can explain among them: the rebuild sees through these, but the
+ * sets were read off the names shown. A hidden set's moves are guesses, so whole
+ * move pools judge its side.
  */
 function disguisedStays({ formatid, sets, known, observed, channel }, lines) {
   const dex = Dex.forFormat(formatid);
@@ -422,8 +423,13 @@ function disguisedStays({ formatid, sets, known, observed, channel }, lines) {
   const guessed = known.flatMap((k, s) => k ? [] : [`p${s + 1}`]);
   const own = !known.some(Boolean) ? [] :
     unsettledDisguises(formatid, sets.map(team => Teams.pack(team)), channel, observed, guessed);
-  return [...own.filter(stay => !guessed.includes(stay.side)),
-    ...guessed.flatMap(side => unsettledStays(lines, illusionSheetsFromLog(lines, formatid, side)))];
+  return [...own.filter(stay => !guessed.includes(stay.side)), ...guessed.flatMap((side) => {
+    const sheets = illusionSheetsFromLog(lines, formatid, side);
+    const shown = unmaskIllusion(lines).lines, seen = unmaskIllusion(lines, sheets).lines;
+    const proved = illusionStays(shown, sheets).filter(({ at }) => seen[at] !== shown[at]).map(({ at, turn }) =>
+      ({ at, turn, side, slot: lines[at].split('|')[2].slice(0, 3), name: identName(lines[at].split('|')[2]) }));
+    return [...proved, ...unsettledStays(lines, sheets)];
+  })];
 }
 
 /**
