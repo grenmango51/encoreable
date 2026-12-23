@@ -2227,10 +2227,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, tur
               const attack = stat === 'atk' || stat === 'spa';
               if (hit && slot !== (attack ? hit.source : hit.target) || slot.pinned || stat === 'spe' ||
                 stat === 'hp' && slot.max) continue;
-              const [key, opposite] = (hit && hit.more === attack ? '+-' : '-+').split('')
+              const [step, opposite] = (hit && hit.more === attack ? '+-' : '-+').split('')
                 .map(sign => `${slot.side}:${slot.i}:${stat}${sign}`);
               const back = moved.includes(opposite);
-              if (moved.includes(key) || back && !hit) continue;
+              // A maximum can move again while what it is for comes closer.
+              const key = hit ? step : `${step}${trial.score[2]}`;
+              if (moved.includes(key) || !hit && (moved.includes(step) || back)) continue;
               // An amount no hit dealt follows from the maximum alone. A heal can
               // need one far off: the nearest eight, then eight over the rest.
               const patches = hit && !(hit.diff && stat === 'hp') ? hit.steps.map(times => scaledStat(model, set, stat, attack ? times : 1 / times,
