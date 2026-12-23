@@ -19,7 +19,7 @@ import { REPLAY_FORMATS, expandedFormat, replayFormat, replayFormatId } from './
 import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs';
 import { plantOf } from './replay-plants.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
-import { orderedSpeeds, searchReplay, speedsOf, typedSpread } from './inference/replay-search.mjs';
+import { itemWeights, orderedSpeeds, searchReplay, speedsOf, typedSpread } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
@@ -705,6 +705,29 @@ console.log('PASS: BSS team import, preview, singles targets, pivot, turn cut an
   assert.equal(hidden[0].moves.length, 4);
 }
 console.log('PASS: a shorter legal move list restores a refused choice and keeps the original guesses intact.');
+
+// Which items a missed hit is worth a trial with comes from Showdown's own damage.
+{
+  const formatid = 'gen9ou';
+  const teams = [['Garchomp', 'Rough Skin', ['Swords Dance', 'Earthquake'], 'Leftovers'], ['Heatran', 'Flame Body', ['Protect', 'Taunt'], '']]
+    .map(([species, ability, moves, item], s) => Teams.pack(checkedTeam(formatid,
+      [{ species, ability, item, moves, nature: 'Serious', evs: { hp: 252, atk: 252, spe: 4 } }], sides[s])));
+  const inputLog = [`>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...teams.map((team, s) => `>player ${sides[s]} ${JSON.stringify({ name: 'AB'[s], team })}`),
+    '>p1 team 1', '>p2 team 1', '>p1 move 1', '>p2 move 1', '>p1 move 2', '>p2 move 2'];
+  const trial = { built: { inputLog } };
+  const held = await itemWeights(trial, { s: 0, i: 0 }, 2, Infinity, ['Leftovers', 'Choice Band', 'Choice Specs', 'Life Orb', 'Soft Sand']);
+  assert.deepEqual([...held.keys()], ['Choice Band', 'Life Orb', 'Soft Sand']);
+  for (const [item, times] of [['Choice Band', 1.5], ['Life Orb', 1.3], ['Soft Sand', 1.2]]) {
+    assert(Math.abs(held.get(item) - times) < 0.02, `${item}: ${held.get(item)}`);
+  }
+  // The other side of the same hit, and a line the hit had not come before.
+  const taken = await itemWeights(trial, { s: 1, i: 0 }, 2, Infinity, ['Leftovers', 'Shuca Berry', 'Assault Vest']);
+  assert.deepEqual([...taken.keys()], ['Shuca Berry']);
+  assert(Math.abs(taken.get('Shuca Berry') - 0.5) < 0.01);
+  assert.equal((await itemWeights(trial, { s: 0, i: 0 }, 2, 0, ['Choice Band'])).size, 0);
+}
+console.log('PASS: the damage Showdown deals tells which items change a missed hit, and by how much.');
 
 // The next public line names the other side. The simulator instead
 // ended a field effect set by a Pokémon that has already switched out.

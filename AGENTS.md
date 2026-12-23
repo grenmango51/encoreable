@@ -328,8 +328,11 @@ chain moves that stat within the range the sixteen rolls allow, goes to the hit 
 undoes, and mends that one with a stat it has not moved that way yet. Each step
 holds every other stat a move uses at its value, under another nature if the
 budget needs it, with only IVs the validator takes. Where two hits want one stat
-moved both ways, the chain tries the items Showdown consulted there, and keeps
-one that overshoots for the stats to bring back. A knockout is told from another
+moved both ways, or one is already at the end of its range, the chain tries the
+items Showdown consulted there. Showdown's own damage for that hit, all with the
+same dice, says which of them move it the right way (`itemWeights`), and only
+those get a trial, the nearest first. One that overshoots is kept for the stats
+to bring back. A knockout is told from another
 by how far it went past zero, and a confused Pokémon that hurts itself deals and
 takes a hit. Another type of Hidden Power comes with the nearest IVs that leave
 the stats already read alone. Where an edit leaves two actions in the wrong order, it tries
@@ -355,7 +358,8 @@ where its place in the order is wrong a trial walks every choice of that turn,
 also where only an edit put it there; so it does for a move printed without its
 target. It tries first the choices whose priority and Speed fit that place. A move
 that needs no target but names another one than the replay has that die drawn
-again. A choice Showdown refuses is mended before anything else, one slot at a
+again, and after several Speeds were put in order at once so has any other line
+that isn't the next actor's. A choice Showdown refuses is mended before anything else, one slot at a
 time. An unwanted secondary can hide that the wrong Pokémon acts next: the trial
 reports the one behind it.
 
