@@ -1081,6 +1081,14 @@ function otherHits(diff) {
   return want[0].startsWith('|move|') && want[0] === got[0] && want.length === 2 && got.length === 2;
 }
 
+// Whether a move nobody aims, such as Stealth Rock, only names another target
+// than the replay shows. Showdown picks the one it names with a die.
+function otherTarget(diff, dex) {
+  const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
+  return want[1] === 'move' && want.slice(0, 4).join() === got.slice(0, 4).join() && Boolean(want[4] && got[4]) && want[4] !== got[4] &&
+    !['normal', 'any', 'adjacentFoe', 'adjacentAlly', 'adjacentAllyOrSelf'].includes(dex.moves.get(want[3]).target);
+}
+
 // Who stood in each position just before the replay went another way.
 function standing(diff, turns, slots) {
   const at = new Map();
@@ -1892,7 +1900,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // A doubles turn can need many dice. Walking many choices as well costs
         // more than the trial can tell.
         maxProbes: Math.min(wide ? 32 : 96, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
-        maxVariants: wide ? 24 : 4, stopAtMismatch: true, fixedReadings: true,
+        maxVariants: retry === 'walk' ? 96 : wide ? 24 : 4, stopAtMismatch: true, fixedReadings: true,
       }),
       pins: base?.built.pins,
       // An unseen choice keeps its number only under the layout it was found in.
@@ -1926,8 +1934,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (again && better(again.score, drawn.score)) drawn = again;
       else unhelped.set(spot, failed + 1);
     }
-    while (base && !retry && !better(drawn.score, best.score) && !Number.isFinite(drawn.score[2]) &&
-      (otherLength(difference(drawn)) || otherHits(difference(drawn)))) {
+    while (base && (!retry || retry === 'speeds') && !better(drawn.score, best.score) && !Number.isFinite(drawn.score[2]) &&
+      !drawn.built.report.complete && [otherLength, otherHits, otherTarget].some(unlucky => unlucky(difference(drawn), validator.dex))) {
       const redrawn = await test(sets, drawn, 'redraw');
       if (!better(redrawn.score, drawn.score)) break;
       drawn = redrawn;
