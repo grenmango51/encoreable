@@ -1296,6 +1296,42 @@ function heldSpread(battle, set, stat, wanted, natures, training, free) {
   return best?.patch;
 }
 
+// The IVs decide the type of a Hidden Power. Those nearest this set's that give
+// it another one, with every stat the battle has read left as it is. Nothing
+// where none do: the validator then fills in IVs of its own.
+function typedSpread(battle, set, name, training, free) {
+  if (!training.evs || !set.ivs) return;
+  const { baseStats } = battle.dex.species.get(set.species), { type } = battle.dex.moves.get(name);
+  const used = category => (set.moves || []).some(m => battle.dex.moves.get(m).category === category);
+  const value = (s, v, iv) => battle.statModify(baseStats, { ...set, evs: { ...set.evs, [s]: v }, ivs: { [s]: iv } }, s);
+  const own = s => set.ivs[s] ?? training.ivCap;
+  const loose = STAT_IDS.filter(s => free?.has(s) || (s === 'atk' || s === 'spa') && !used(s === 'atk' ? 'Physical' : 'Special'));
+  const other = new Map(STAT_IDS.map(s => {
+    const iv = own(s) ^ 1, goal = value(s, set.evs[s], own(s));
+    if (loose.includes(s)) return [s, { iv, v: set.evs[s] }];
+    let found;
+    for (let v = 0; v <= training.cap; v += 4) {
+      if (value(s, v, iv) === goal && (!found || Math.abs(v - set.evs[s]) < Math.abs(found.v - set.evs[s]))) found = { iv, v };
+    }
+    return [s, found];
+  }));
+  let best;
+  for (let mask = 0; mask < 64; mask++) {
+    const changed = STAT_IDS.filter((_, k) => mask >> k & 1);
+    if (changed.some(s => !other.get(s))) continue;
+    const ivs = Object.fromEntries(STAT_IDS.map(s => [s, changed.includes(s) ? other.get(s).iv : own(s)]));
+    if (battle.dex.getHiddenPower(ivs).type !== type) continue;
+    const evs = { ...set.evs };
+    for (const s of changed) evs[s] = other.get(s).v;
+    let over = STAT_IDS.reduce((sum, s) => sum + evs[s], -training.budget);
+    for (const s of loose) { const take = Math.max(0, Math.min(over, evs[s])); evs[s] -= take; over -= take; }
+    if (over > 0) continue;
+    const cost = changed.length * 4 + STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0);
+    if (!best || cost < best.cost) best = { cost, patch: { ivs, evs } };
+  }
+  return best?.patch;
+}
+
 // The spread with the most or the least of one stat that leaves the others as
 // they are.
 function heldEnd(battle, set, stat, most, natures, training, free) {
@@ -2902,6 +2938,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return false;
       } finally { model.destroy(); }
     };
+    // Every other variant of a move this slot could have. The set's IVs belong to
+    // the one it has now.
+    const typed = slot => {
+      const set = best.sets[slot.s][slot.i];
+      const others = slot.variants.filter(({ j, name }) => name !== set.moves[j]);
+      if (!others.length) return [];
+      const model = new Battle({ formatid });
+      try {
+        return others.map(({ j, name }) => ({ moves: set.moves.with(j, name), ivs: undefined,
+          ...typedSpread(model, set, name, training, unread(slot, diff)) }));
+      } finally { model.destroy(); }
+    };
     // Another ability, or another variant of a move, can be what this line needs
     // and still undo the hits its holder was fitted to before it. Each of those
     // is a place for the chain to start.
@@ -2911,7 +2959,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const set = best.sets[slot.s][slot.i];
         for (const patch of [
           ...slot.abilities.filter(ability => toID(ability) !== toID(set.ability)).map(ability => ({ ability })),
-          ...slot.variants.filter(({ j, name }) => name !== set.moves[j]).map(({ j, name }) => ({ moves: set.moves.with(j, name), ivs: undefined })),
+          ...typed(slot),
         ]) {
           if (done()) return [];
           const trial = await test(replace(best.sets, slot, patch), best);
@@ -3655,13 +3703,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const patch of namedStatTrials(diff, slot, best.sets[s][i], validator.dex, options.sets[s][i].nature, training)) {
           if (await tryChange(slot, patch)) break experiments;
         }
-        // The set's IVs belong to the variant it has now: another needs its
-        // own, which the validator fills in.
         const first = retreats.length;
-        for (const { j, name } of slot.variants) {
-          if (name === best.sets[s][i].moves[j]) continue;
-          if (await tryChange(slot, { moves: best.sets[s][i].moves.with(j, name), ivs: undefined })) break experiments;
-        }
+        for (const patch of typed(slot)) if (await tryChange(slot, patch)) break experiments;
         // Another variant can have been taken to explain an earlier hit that
         // was the item's or the spread's doing. From each that falls short of
         // that hit's amount alone, try those with it.
