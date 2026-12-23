@@ -2591,6 +2591,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       };
       // Keep an edit that got further, or say that the search has what it needs.
       const keep = async (step, made) => {
+        // The team can be right about an order that only a choice nothing showed
+        // still gets wrong.
+        if (!Number.isFinite(step.trial.score[2]) && !step.trial.built.report.complete && !done() && unshown(step.trial)) {
+          const replayed = await test(step.trial.sets, step.trial, 'walk');
+          if (better(replayed.score, step.trial.score)) step = { ...step, trial: replayed };
+        }
         const ordered = !Number.isFinite(step.trial.score[2]) && !step.trial.built.report.complete && await inOrder(model, step);
         const { trial, moved } = ordered || step;
         if (better(trial.score, next.score)) next = trial;

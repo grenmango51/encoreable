@@ -17,6 +17,7 @@ import { evidencePass } from './inference/evidence.mjs';
 import { containsSpread, freshKnowledge, fullEvs, intersectKnowledge } from './inference/knowledge.mjs';
 import { REPLAY_FORMATS, replayFormat, replayFormatId } from './formats.mjs';
 import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs';
+import { plantOf } from './replay-plants.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
@@ -2827,4 +2828,22 @@ for (const example of [
   { id: 'gen3ou-2731543135', turn: 4, active: 1, brought: 6 },
 ]) {
   if (!selection || selection === replayFormatId(example.id)) await checkReplay(example);
+}
+// Generated battles whose own teams the search has to keep. Each used to stop
+// at one line that takes two changes at once.
+for (const [id, channel] of [
+  // The item that makes a hit large enough does nothing under the holder's
+  // guessed ability, Klutz.
+  ['planted:gen9nationaldex:dev:104', 1],
+  // Hits over several turns that each undo the last one's repair.
+  ['planted:gen9nationaldex:dev:103', 2],
+  // A guessed knockout says nothing of the HP it should have left, only how far
+  // it went past zero.
+  ['fuzz:gen9nationaldex:dev:102', 2],
+]) {
+  const plant = plantOf(id);
+  if (selection && selection !== plant.format) continue;
+  const row = await gradeReplay({ ...plant, channel });
+  assert.equal(row.result, 'PASS', JSON.stringify(row));
+  console.log(`PASS: ${id} from p${channel}, with the hidden teams it was played with.`);
 }
