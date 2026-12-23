@@ -1980,6 +1980,9 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
 
   const none = wrong => ({ reps: [], groups: new Map(), wrong });
 
+  // Whether a rule such as Sleep Clause refused a status in these lines.
+  const refusedBy = lines => lines.some(line => line.startsWith('|-message|'));
+
   function bracket(source, target, move, clone, items, seen, current, real, thrown, selfHit = null) {
     // No HP line for this target before the next action: the hit landed on
     // nothing the log shows, and its roll has nothing to fix - unless a
@@ -2227,6 +2230,9 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
               if (face === undefined || !roll.holder || !roll.victim) continue;
               const hasProc = lines => lines.some(l =>
                 l.split('|')[2] === String(roll.victim) && tagsOf(l).from === `ability: ${roll.eff.name}` && tagsOf(l).of === String(roll.holder));
+              // Sleep Clause refuses Effect Spore's sleep with a message that
+              // names no ability, so this chance may have come up.
+              if (!hasProc(slice) && refusedBy(slice) && !refusedBy(emitted)) continue;
               if (face < roll.n && !hasProc(emitted)) out.set(roll.i, none(false));
               else {
                 const entry = chanceEntry(roll, hasProc(slice));
@@ -2386,8 +2392,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     if (cur.sec.status && !boosts && !cur.sec.volatileStatus && !cur.sec.onHit) {
       if (chance !== undefined && chance < 100) {
         // A rule can refuse the status, and then says so instead.
-        const refused = lines => lines.some(line => line.startsWith('|-message|'));
-        const want = moveStatusOf(slice) === cur.sec.status || refused(slice);
+        const want = moveStatusOf(slice) === cur.sec.status || refusedBy(slice);
         // A refused status can still have printed a public line. If
         // that line is absent in the recording, try the other outcome.
         if (procced && moveStatusOf(cur.emitted) !== cur.sec.status &&
