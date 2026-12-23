@@ -327,7 +327,7 @@ off, and a hit too small to move the percentage was at most half a point. The
 chain moves that stat within the range the sixteen rolls allow, goes to the hit the edit
 undoes, and mends that one with a stat it has not moved that way yet. Each step
 holds every other stat a move uses at its value, under another nature if the
-budget needs it, with only IVs the validator takes. Where two hits want one stat
+budget needs it and with any value of the moved stat the hit allows, with only IVs the validator takes. Where two hits want one stat
 moved both ways, or one is already at the end of its range, the chain tries the
 items Showdown consulted there. Showdown's own damage for that hit, all with the
 same dice, says which of them move it the right way (`itemWeights`), and only

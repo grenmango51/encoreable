@@ -1040,9 +1040,12 @@ export async function itemWeights(trial, { s, i }, turn, at, items) {
           const { item, itemState, lastItem, usedItemThisTurn, ateBerry } = mon, lines = b.log.length;
           const still = { random: () => 0, randomChance: () => false, sample: list => list[0] };
           const own = Object.keys(still).filter(k => Object.hasOwn(b, k)).map(k => [k, b[k]]);
+          // A move can use up a list of its own when it is asked (Beat Up's allies).
+          const fresh = () => typeof move !== 'object' ? move :
+            Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
           const amount = id => {
             Object.assign(mon, { item: id, itemState: { ...itemState, id } });
-            try { return Number(getDamage.call(this, source, target, typeof move === 'object' ? { ...move } : move, true)); } finally {
+            try { return Number(getDamage.call(this, source, target, fresh(), true)); } finally {
               Object.assign(mon, { item, itemState, lastItem, usedItemThisTurn, ateBerry });
               b.log.length = lines;
             }
@@ -1050,7 +1053,7 @@ export async function itemWeights(trial, { s, i }, turn, at, items) {
           Object.assign(b, still);
           try {
             const held = amount(item);
-            weights.clear();
+            if (held > 0) weights.clear();
             if (held > 0) for (const name of items) {
               const times = amount(toID(name)) / held;
               if (times >= 0 && times !== 1) weights.set(name, times);
@@ -1337,8 +1340,8 @@ function unshownBy(formatid, set, shares, slot, turns) {
 // they are. A full budget takes the points for one stat from another, and a new
 // nature moves two: either undoes hits already matched. Another nature can often
 // pay for all of them. Nothing where none does. An attack no move uses is free,
-// and so is what the caller says.
-function heldSpread(battle, set, stat, wanted, natures, training, free) {
+// and so is what the caller says. With a range, the nearest value in it will do.
+export function heldSpread(battle, set, stat, wanted, natures, training, free, range = [wanted, wanted]) {
   const { baseStats } = battle.dex.species.get(set.species);
   const value = (s, nature, v, iv) => battle.statModify(baseStats,
     { ...set, nature, evs: { ...set.evs, [s]: v }, ivs: { [s]: iv } }, s);
@@ -1346,32 +1349,36 @@ function heldSpread(battle, set, stat, wanted, natures, training, free) {
   const used = category => (set.moves || []).some(m => battle.dex.moves.get(m).category === category);
   const held = STAT_IDS.filter(s => s === stat || !free?.has(s) &&
     (s !== 'atk' && s !== 'spa' || used(s === 'atk' ? 'Physical' : 'Special')));
-  const goals = new Map(held.map(s => [s, s === stat ? wanted : value(s, set.nature, set.evs[s], own(s))]));
+  const others = held.filter(s => s !== stat);
+  const goals = new Map(others.map(s => [s, value(s, set.nature, set.evs[s], own(s))]));
   const step = training.evs ? 4 : 1;
   let best;
   for (const nature of natures) {
     const evs = { ...set.evs }, ivs = { ...set.ivs };
-    let moved = nature === set.nature ? 0 : 1, fits = true;
-    for (const s of held) {
-      if (nature === set.nature && s !== stat) continue;
-      let found;
-      for (const iv of training.evs ? new Set([own(s), training.ivCap, ...(s === stat ? [training.ivsOf(set, s)[0]] : [])]) : [own(s)]) {
-        for (let v = 0; v <= training.cap; v += step) {
-          if (value(s, nature, v, iv) !== goals.get(s)) continue;
-          if (!found || v < found.v) found = { v, iv };
-          break;
+    let moved = nature === set.nature ? 0 : 1, left = training.budget, off = 0;
+    // The others first, then the stat itself with what they leave.
+    for (const s of [...others, stat]) {
+      const [least, most] = s === stat ? range : [goals.get(s), goals.get(s)];
+      let found = nature === set.nature && s !== stat && { v: evs[s], iv: ivs[s] };
+      for (const iv of found ? [] : training.evs ? new Set([own(s), training.ivCap, ...(s === stat ? [training.ivsOf(set, s)[0]] : [])]) : [own(s)]) {
+        for (let v = 0; v <= Math.min(training.cap, left); v += step) {
+          const now = value(s, nature, v, iv);
+          if (now > most) break;
+          if (now < least) continue;
+          const far = s === stat ? Math.abs(now - wanted) : 0;
+          if (!found || far < found.far || far === found.far && v < found.v) found = { v, iv, far };
         }
       }
-      if (!found) { fits = false; break; }
+      left -= found ? found.v : Infinity;
+      if (left < 0) break;
+      if (s === stat) off = found.far;
       moved += Math.abs(found.v - set.evs[s]);
       evs[s] = found.v;
-      if (training.evs) ivs[s] = found.iv;
+      if (training.evs && found.iv !== undefined) ivs[s] = found.iv;
     }
-    if (!fits) continue;
-    let left = training.budget - held.reduce((sum, s) => sum + evs[s], 0);
     if (left < 0) continue;
     for (const s of STAT_IDS) if (!held.includes(s)) { evs[s] = Math.min(evs[s], left); left -= evs[s]; }
-    if (!best || moved < best.moved) best = { moved, patch: { nature, evs, ...(training.evs && { ivs }) } };
+    if (!best || off < best.off || off === best.off && moved < best.moved) best = { off, moved, patch: { nature, evs, ...(training.evs && { ivs }) } };
   }
   return best?.patch;
 }
@@ -1430,8 +1437,9 @@ function heldEnd(battle, set, stat, most, natures, training, free) {
 }
 
 // The spread nearest this one whose stat, by the simulator's own formula, is
-// so many times what it is.
-function scaledStat(battle, set, stat, times, fixedNature, training, keepSpeed = false) {
+// so many times what it is, or anything in the range where that leaves the
+// other stats alone.
+function scaledStat(battle, set, stat, times, fixedNature, training, keepSpeed = false, range = [times, times]) {
   const { baseStats } = battle.dex.species.get(set.species);
   const value = ({ nature = set.nature, evs = set.evs, iv = set.ivs?.[stat] ?? training.ivCap }) =>
     battle.statModify(baseStats, { ...set, nature, evs, ivs: { [stat]: iv } }, stat);
@@ -1451,9 +1459,10 @@ function scaledStat(battle, set, stat, times, fixedNature, training, keepSpeed =
     }
   }
   const spent = STAT_IDS.reduce((sum, s) => sum + (s === stat ? best.v : set.evs[s]), 0);
-  const held = (best.nature !== set.nature || spent > training.budget) && heldSpread(battle, set, stat, value({
-    nature: best.nature, evs: { ...set.evs, [stat]: best.v }, iv: best.iv,
-  }), fixedNature ? [set.nature] : battle.dex.natures.all().map(n => n.name), training);
+  const wanted = value({ nature: best.nature, evs: { ...set.evs, [stat]: best.v }, iv: best.iv });
+  const every = fixedNature ? [set.nature] : battle.dex.natures.all().map(n => n.name);
+  const held = (best.nature !== set.nature || spent > training.budget) && (heldSpread(battle, set, stat, wanted, every, training) ||
+    heldSpread(battle, set, stat, goal, every, training, undefined, range.map(times => value({}) * times)));
   return held || { nature: best.nature, evs: invest(set.evs, stat, best.v, training.budget, undefined, keepSpeed ? 'spe' : undefined),
     ...(training.evs && { ivs: { ...set.ivs, [stat]: best.iv } }) };
 }
@@ -2975,8 +2984,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (spent && stat === 'hp' || !hit && (spent || moved.includes(step) || back)) continue;
               // An amount no hit dealt follows from the maximum alone. A heal can
               // need one far off: the nearest eight, then eight over the rest.
-              const patches = spent ? [] : hit && !(hit.diff && stat === 'hp') ? hit.steps.map(times => scaledStat(model, set, stat, attack ? times : 1 / times,
-                options.sets[slot.s][slot.i].nature, training, moved.includes(`${slot.side}:${slot.i}:spe`)))
+              const wanted = hit?.steps.map(times => attack ? times : 1 / times);
+              const patches = spent ? [] : hit && !(hit.diff && stat === 'hp') ? wanted.map(times => scaledStat(model, set, stat, times,
+                options.sets[slot.s][slot.i].nature, training, moved.includes(`${slot.side}:${slot.i}:spe`), [Math.min(...wanted), Math.max(...wanted)]))
                 : likelyHp(trial, slot, times && (slot === gave ? times : 1 / times)).filter((_, i, all) => i < 8 ||
                   (i - 7) % Math.max(1, Math.ceil((all.length - 8) / 8)) === 0).map(patch => {
                   if (!patch.evs || STAT_IDS.every(s => s === 'hp' || patch.evs[s] === set.evs[s])) return patch;

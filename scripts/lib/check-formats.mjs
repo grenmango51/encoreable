@@ -19,7 +19,7 @@ import { REPLAY_FORMATS, expandedFormat, replayFormat, replayFormatId } from './
 import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs';
 import { plantOf } from './replay-plants.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
-import { itemWeights, orderedSpeeds, searchReplay, speedsOf, typedSpread } from './inference/replay-search.mjs';
+import { heldSpread, itemWeights, orderedSpeeds, searchReplay, speedsOf, typedSpread } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
@@ -709,13 +709,12 @@ console.log('PASS: a shorter legal move list restores a refused choice and keeps
 // Which items a missed hit is worth a trial with comes from Showdown's own damage.
 {
   const formatid = 'gen9ou';
-  const teams = [['Garchomp', 'Rough Skin', ['Swords Dance', 'Earthquake'], 'Leftovers'], ['Heatran', 'Flame Body', ['Protect', 'Taunt'], '']]
-    .map(([species, ability, moves, item], s) => Teams.pack(checkedTeam(formatid,
-      [{ species, ability, item, moves, nature: 'Serious', evs: { hp: 252, atk: 252, spe: 4 } }], sides[s])));
-  const inputLog = [`>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
-    ...teams.map((team, s) => `>player ${sides[s]} ${JSON.stringify({ name: 'AB'[s], team })}`),
-    '>p1 team 1', '>p2 team 1', '>p1 move 1', '>p2 move 1', '>p1 move 2', '>p2 move 2'];
-  const trial = { built: { inputLog } };
+  const trialOf = (...leads) => ({ built: { inputLog: [`>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...leads.map(([species, ability, moves, item], s) => `>player ${sides[s]} ${JSON.stringify({ name: 'AB'[s], team: Teams.pack(checkedTeam(
+      formatid, [{ species, ability, item, moves, nature: 'Serious', evs: { hp: 252, atk: 252, spe: 4 } }], sides[s])) })}`),
+    '>p1 team 1', '>p2 team 1', '>p1 move 1', '>p2 move 1', '>p1 move 2', '>p2 move 2'] } });
+  const heatran = ['Heatran', 'Flame Body', ['Protect', 'Taunt'], ''];
+  const trial = trialOf(['Garchomp', 'Rough Skin', ['Swords Dance', 'Earthquake'], 'Leftovers'], heatran);
   const held = await itemWeights(trial, { s: 0, i: 0 }, 2, Infinity, ['Leftovers', 'Choice Band', 'Choice Specs', 'Life Orb', 'Soft Sand']);
   assert.deepEqual([...held.keys()], ['Choice Band', 'Life Orb', 'Soft Sand']);
   for (const [item, times] of [['Choice Band', 1.5], ['Life Orb', 1.3], ['Soft Sand', 1.2]]) {
@@ -726,6 +725,10 @@ console.log('PASS: a shorter legal move list restores a refused choice and keeps
   assert.deepEqual([...taken.keys()], ['Shuca Berry']);
   assert(Math.abs(taken.get('Shuca Berry') - 0.5) < 0.01);
   assert.equal((await itemWeights(trial, { s: 0, i: 0 }, 2, 0, ['Choice Band'])).size, 0);
+  // Beat Up uses up its list of allies when asked, and can still be asked again.
+  const beaten = await itemWeights(trialOf(['Weavile', 'Pressure', ['Swords Dance', 'Beat Up'], 'Leftovers'], heatran),
+    { s: 0, i: 0 }, 2, Infinity, ['Leftovers', 'Choice Band', 'Life Orb']);
+  assert.deepEqual([...beaten.keys()], ['Choice Band', 'Life Orb']);
 }
 console.log('PASS: the damage Showdown deals tells which items change a missed hit, and by how much.');
 
@@ -2124,6 +2127,20 @@ console.log('PASS: a switch that Pursuit cut short is chosen again.');
   const tied = speed(both, true);
   assert.equal(tied.Umbreon, tied.Vaporeon);
 
+  // A bulkier Pikachu that stays as fast and as strong: only another nature
+  // pays for it, with some of the values the hit allows and not with others.
+  {
+    const quick = { species: 'Pikachu', nature: 'Hasty', level: 100, moves: ['Thunderbolt'], evs: fullEvs({ hp: 4, spa: 252, spe: 252 }),
+      ivs: { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 } };
+    const stats = ({ nature, evs, ivs }) => battle.spreadModify(battle.dex.species.get('Pikachu').baseStats, { ...quick, nature, evs, ivs });
+    const natures = battle.dex.natures.all().map(n => n.name), { atk, def, ...rest } = stats(quick);
+    assert.equal(heldSpread(battle, quick, 'def', Math.round(def * 1.07), natures, training), undefined);
+    const patch = heldSpread(battle, quick, 'def', def * 1.07, natures, training, undefined, [def * 1.07, def * 1.25]);
+    const { atk: _, def: now, ...kept } = stats(patch);
+    assert.deepEqual(kept, rest);
+    assert(now >= def * 1.07 && now <= def * 1.25, `${def} -> ${now}`);
+  }
+
   // Another type of Hidden Power needs other IVs, and nothing else changes.
   const set = { species: 'Zapdos', nature: 'Bold', level: 100, moves: ['Thunderbolt', 'Hidden Power Ghost'],
     evs: fullEvs({ hp: 20, def: 8, spa: 128, spd: 12, spe: 4 }), ivs: { hp: 15, atk: 31, def: 0, spa: 31, spd: 0, spe: 31 } };
@@ -2141,7 +2158,7 @@ console.log('PASS: a switch that Pursuit cut short is chosen again.');
   assert(types >= 12, `only ${types} types`);
   battle.destroy();
 }
-console.log('PASS: a repair of Speeds or of a Hidden Power leaves the other stats alone.');
+console.log('PASS: a repair of Speeds, of one stat or of a Hidden Power leaves the other stats alone.');
 
 // A legal alternative to a public completion is a second witness.
 // Neither side becomes an answer key for the retention grade.
