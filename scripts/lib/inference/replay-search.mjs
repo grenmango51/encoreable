@@ -1251,8 +1251,9 @@ function missedHit({ built }, diff, turns, slots) {
   const steps = ratio > 1 ? [Math.max(1.01, top * lost / (lost + hidden)), (top + bottom) / 2, bottom] :
     [Math.min(0.99, bottom * (lost + hidden) / lost), (top + bottom) / 2, top];
   const dealt = seen.find(line => line.startsWith('|-damage|'))?.split('|');
-  // A drain off a knockout is a share of the HP that was left, not of the hit.
-  if (drain && dealt?.[2] === drain && /^0 fnt/.test(dealt[3])) return;
+  // A drain or a recoil off a knockout is a share of the HP that was left, not
+  // of the hit.
+  if ((recoil || drain && dealt?.[2] === drain) && /^0 fnt/.test(dealt?.[3])) return;
   const struck = drain || (recoil ? dealt?.[2] : who);
   // A share of the hit is shown out of the maximum of the one it goes to. The
   // hit itself was shown right, so the share also goes by the other maximum.
@@ -1310,16 +1311,22 @@ function widened(ratio, amount, hidden) {
   return [ratio, ratio * (ratio > 1 ? 1 + hidden / amount : 1 - hidden / (amount + hidden)), (1 + ratio) / 2];
 }
 
-// The same for a heal that another Pokemon gave.
+// Whom the recoil of a knockout goes by: it is a share of the HP that one had left.
+function felled(diff, turns) {
+  const last = tagsOf(diff.expected).from === 'Recoil' && turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|-damage|'))?.split('|');
+  return last && /^0 fnt/.test(last[3]) ? last[2] : undefined;
+}
+
+// The same for a heal that another Pokemon gave, or that recoil.
 function gainOff(diff, turns) {
   const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
-  if (want[1] !== '-heal' || got[1] !== '-heal' || want[2] !== got[2]) return;
+  if (want[1] !== got[1] || want[2] !== got[2] || want[1] !== '-heal' && !(felled(diff, turns) && got[1] === '-damage')) return;
   const seen = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)].map(line => line.split('|'));
   const last = seen.findLast(p => HP_FIELD[p[1]] && identSide(p[2]) === identSide(want[2]) && identName(p[2]) === identName(want[2]));
   if (!last) return;
-  const [before, shown, played] = [last, want, got].map(p => parseFloat(hpToken(p)));
-  return shown > before && played > before ?
-    widened((shown - before) / (played - before), shown - before, /\/100\b/.test(hpToken(want)) ? 1 : 0) : undefined;
+  const [before, ...after] = [last, want, got].map(p => parseFloat(hpToken(p)));
+  const [shown, played] = after.map(hp => (hp - before) * (want[1] === '-heal' ? 1 : -1));
+  return shown > 0 && played > 0 ? widened(shown / played, shown, /\/100\b/.test(hpToken(want)) ? 1 : 0) : undefined;
 }
 
 // HP that two Pokemon share out is printed for one after the other, each out of
@@ -1751,6 +1758,9 @@ const TRIALS_PER_TURN = 28, START_LIMIT = 740;
 // A search that runs out of teams goes over the orders again with wider
 // limits, then on from the best it has for as long as that gets a turn further.
 const WIDER = 4, MOST_PASSES = 8;
+// How often a search that got nowhere starts over from other dice, and how far
+// apart their seeds are.
+const FRESH_STARTS = 3, FRESH_SEED = 100;
 const ONWARD = ['guided', 'chain', 'recover', 'finish', 'linked', 'joint', 'repair', 'chain', 'fit'];
 const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0, passes: 0, fallback: 0 });
 
@@ -1778,6 +1788,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     ['guided', 'chain', 'recover', 'stats', 'finish', 'linked', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'chain', 'fit'] : ['usage'];
   let retrace = true;
   let scale = options.budgetScale ?? 1;
+  // The first dice of this start, and the trials spent before it.
+  let firstSeed = options.sampleSeed ?? 1, earlier = 0;
   const advance = async (orders, openingTrials = 0) => {
     for (const order of orders) {
       if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
@@ -1829,7 +1841,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       // A chance announcement can hide the HP difference that would
       // guide an investment trade. In that case retry from another
       // reproducible seed. Keep misses separate between seed searches.
-      let sampleSeed = options.sampleSeed ?? 1;
+      let sampleSeed = firstSeed;
       if (order === 'trade' && !Number.isFinite(best.resume.score[2])) {
         const diff = best.resume.built.report.diffs[0];
         const want = String(diff.expected).split('|'), got = String(diff.actual).split('|');
@@ -1877,7 +1889,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
           // A successful repair can borrow at most one start from the
           // allowance for stats, usage, local, trade and empty.
           const limit = START_LIMIT * scale;
-          search.healthBudget = Math.max(0, Math.min(5 * limit - work.rebuilds - work.reused, limit));
+          search.healthBudget = Math.max(0, Math.min(5 * limit - (work.rebuilds + work.reused - earlier), limit));
         }
         const suggest = order === 'recover' || order === (options.known.some(Boolean) ? 'guided' : 'repair');
         const trial = await searchOrder(search, { ...start, teams },
@@ -1922,8 +1934,24 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     const { resume, beforeProposal, ...result } = kept;
     return { ...result, work, capped };
   };
+  // Which spreads the first hits suggest hangs on the dice they were tried with,
+  // and every later order goes on from there. Other dice can lead past a line that
+  // no further team from the same start explains.
+  const afresh = async () => {
+    for (let n = 1; n <= FRESH_STARTS && !best.built.report.complete && Date.now() < (options.deadline ?? Infinity); n++) {
+      const kept = [best, earlyTrial, otherHealth, otherKO];
+      best = earlyTrial = otherHealth = otherKO = undefined;
+      retrace = true;
+      firstSeed = (options.sampleSeed ?? 1) + n * FRESH_SEED;
+      earlier = work.rebuilds + work.reused;
+      options.onProgress?.('Starting the replay over from other dice.');
+      await advance(orders);
+      if (!better(best.resume.score, kept[0].resume.score)) [best, earlyTrial, otherHealth, otherKO] = kept;
+    }
+  };
   const whole = async (first = orders) => {
     await advance(first);
+    if (!priorityPools && options.maxTrials == null) await afresh();
     scale *= WIDER;
     for (let pass = 1, turn = -1; pass < MOST_PASSES; pass++) {
       if (best.built.report.complete || options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity)) break;
@@ -3060,7 +3088,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // What another Pokemon gave it follows from that one's maximum as well,
             // and HP two of them share out is printed for one after the other.
             const kind = String(missed.expected).split('|')[1];
-            const giver = !dealt && (kind === '-heal' ? tagsOf(missed.expected).of || drained(turns[missed.turn]?.[missed.index - 1], missed.expected) : kind === '-sethp' && [-1, 1]
+            const giver = !dealt && (kind === '-heal' ? tagsOf(missed.expected).of || drained(turns[missed.turn]?.[missed.index - 1], missed.expected) :
+              kind === '-damage' ? felled(missed, turns) : kind === '-sethp' && [-1, 1]
               .map(by => turns[missed.turn]?.[missed.index + by]).find(line => line?.startsWith('|-sethp|'))?.split('|')[2]);
             const gave = giver && slots.find(x => x.side === identSide(giver) && x.name === identName(giver));
             if (gave && !holders.includes(gave)) holders.push(gave);
