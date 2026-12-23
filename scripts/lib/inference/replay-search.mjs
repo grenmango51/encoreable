@@ -2373,6 +2373,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (better(trial.score, base.score) || Number.isFinite(trial.score[2])) return step;
       }
     };
+    // A stand-in that acted too soon can hide a choice that never
+    // executed. Rank alternatives by the Dex and let the simulator
+    // decide the order, including any effects that change priority.
+    // An action that sleep or a flinch stopped shows no move at all: one of
+    // each other priority is enough to find its place.
+    const tryStopped = async (base, lines, actors) => {
+      const stopped = lines.findIndex(l => l[1] === 'cant' && !l[4]), slot = actors[stopped];
+      if (!slot || slot.pinned) return false;
+      const set = base.sets[slot.s][slot.i];
+      const optional = set.boxes?.standIns || [];
+      const required = set.moves.filter(m => !optional.includes(m));
+      const has = new Set(set.moves.map(m => validator.dex.moves.get(m).priority));
+      const kinds = new Map();
+      for (const id of optional.length ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
+        const move = validator.dex.moves.get(id), key = `${move.priority} ${move.category === 'Status'}`;
+        if (stopped ? move.priority < 0 : move.priority > 0) if (!has.has(move.priority) && !kinds.has(key)) kinds.set(key, move);
+      }
+      for (const move of kinds.values()) {
+        if (await tryChange(slot, { moves: [...required, move.name] }, base)) return true;
+      }
+      return false;
+    };
     // Two actors printed the same kind of line in the opposite order.
     // Ask about their common spreads and both extremes together before
     // trying equipment that could also disturb the following request.
@@ -2417,26 +2439,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         return false;
       }
-      // A stand-in that acted too soon can hide a choice that never
-      // executed. Rank alternatives by the Dex and let the simulator
-      // decide the order, including any effects that change priority.
-      // An action that sleep or a flinch stopped shows no move at all: one of
-      // each other priority is enough to find its place.
-      const stopped = lines.findIndex(l => l[1] === 'cant' && !l[4]);
-      if (actions && stopped >= 0 && actors[stopped] && !actors[stopped].pinned) {
-        const slot = actors[stopped], set = base.sets[slot.s][slot.i];
-        const optional = set.boxes?.standIns || [];
-        const required = set.moves.filter(m => !optional.includes(m));
-        const has = new Set(set.moves.map(m => validator.dex.moves.get(m).priority));
-        const kinds = new Map();
-        for (const id of optional.length ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
-          const move = validator.dex.moves.get(id), key = `${move.priority} ${move.category === 'Status'}`;
-          if (stopped ? move.priority < 0 : move.priority > 0) if (!has.has(move.priority) && !kinds.has(key)) kinds.set(key, move);
-        }
-        for (const move of kinds.values()) {
-          if (await tryChange(slot, { moves: [...required, move.name] }, base)) return true;
-        }
-      }
+      if (actions && await tryStopped(base, lines, actors)) return true;
       if (actions && actors[1] && !actors[1].pinned && lines[1][1] === 'move') {
         const slot = actors[1], set = base.sets[slot.s][slot.i];
         const { dex } = validator;
@@ -3174,6 +3177,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (order === 'chain') {
         if (!await chase()) await chase(await swaps());
         break experiments;
+      }
+      // Two actions in the wrong order need a move nothing showed, or other
+      // Speeds, before any item is worth a trial.
+      if (!chaining && opensMoveAct(String(diff.expected)) && opensMoveAct(String(diff.actual)) && want[2] !== got[2]) {
+        if (await tryStopped(best, [want, got], [want, got].map(p => slots.find(x => x.side === identSide(p[2]) && x.name === identName(p[2]))))) break experiments;
+        const model = new Battle({ formatid });
+        try {
+          const step = await inOrder(model, { trial: best, moved: [] }) || await allInOrder(model, { trial: best, moved: [] });
+          if (step && better(step.trial.score, next.score)) next = step.trial;
+        } finally { model.destroy(); }
+        if (next.score[0] > best.score[0] || next.score[1] > best.score[1]) break experiments;
       }
       // A refused choice names the slot to change. Start there once the ordinary
       // edits have had their turn: a sweep over items leaves nothing for it.

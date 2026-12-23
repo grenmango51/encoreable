@@ -1225,15 +1225,24 @@ function choiceFor(side, plan, state, notes) {
       const pos = at < 0 ? order.length : at;
       let minPrio = -Infinity;
       let maxPrio = Infinity;
+      // At one priority the faster acts first, so there only another fits
+      // between two whose Speeds are the wrong way round.
+      const paceOf = e => battle.getSide(e.side).active[e.slot]?.getActionSpeed();
+      const pace = paceOf({ side: sideId, slot: i });
+      const crossed = new Set();
       if (!reordered.has(ownKey)) {
         for (const e of order.slice(0, pos)) {
           if (e.kind !== 'move' || reordered.has(`${e.side}:${e.slot}`)) continue;
-          maxPrio = Math.min(maxPrio, priorityRange(battle, e.side, e.slot, e.moveid, plan)[1]);
+          const range = priorityRange(battle, e.side, e.slot, e.moveid, plan);
+          maxPrio = Math.min(maxPrio, range[1]);
+          if (pace > paceOf(e)) crossed.add(range[2]);
         }
         if (order[pos]?.kind === 'cant') {
           for (const e of order.slice(pos + 1)) {
             if (e.kind !== 'move' || reordered.has(`${e.side}:${e.slot}`)) continue;
-            minPrio = Math.max(minPrio, priorityRange(battle, e.side, e.slot, e.moveid, plan)[0]);
+            const range = priorityRange(battle, e.side, e.slot, e.moveid, plan);
+            minPrio = Math.max(minPrio, range[0]);
+            if (pace < paceOf(e)) crossed.add(range[2]);
           }
         }
         if (minPrio > maxPrio) { minPrio = -Infinity; maxPrio = Infinity; }
@@ -1252,6 +1261,7 @@ function choiceFor(side, plan, state, notes) {
         })
         .filter(m => !m.disabled)
         .sort((a, b) => Number(b.id === hint) - Number(a.id === hint) || a.miss - b.miss
+          || Number(crossed.has(a.prio)) - Number(crossed.has(b.prio))
           || (shown ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
           || Math.abs(a.prio) - Math.abs(b.prio)
           || state.selfSwitchLast(a, b)
