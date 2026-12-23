@@ -48,7 +48,18 @@ function sandbox(t) {
     const [name] = fs.existsSync(lane) ? fs.readdirSync(lane) : [];
     return name && fs.existsSync(path.join(lane, name, 'spec.json')) && path.join(lane, name);
   };
-  return { root, score, run };
+  return { root, checkout, score, run };
+}
+
+/** What a worker of this checkout says first. */
+async function firstWords(cwd) {
+  const child = spawn(process.execPath, [script, '--serve', '--threads', '1'], { cwd });
+  try {
+    for await (const line of readline.createInterface({ input: child.stdout })) {
+      if (line.startsWith('@score ')) return JSON.parse(line.slice(7));
+    }
+    throw new Error('the worker said nothing');
+  } finally { child.kill('SIGKILL'); }
 }
 
 const FINISHED = '{"why":null,"crashed":0}\n';
@@ -65,6 +76,9 @@ test('a score is submitted, waits, and is graded in its own checkout', async t =
   assert.deepEqual([spec.project, spec.name, spec.priority, spec.copies], ['encoreable', 'a trial', 'urgent', true]);
   assert.match(spec.worker, new RegExp(`run-branch\\.sh ${spec.expect.commit} node scripts/local-score\\.mjs --serve$`));
   assert.deepEqual(spec.cases.map(c => [c.id, c.view]), [['fuzz:101', 'p2@p1']]);
+  // The queue leaves out a worker that does not say everything the run expects.
+  const { hello } = await firstWords(q.checkout);
+  assert.deepEqual({ ...hello, ...spec.expect }, hello);
   assert.equal((await q.score('--collect', ref)).code, 75);
   fs.writeFileSync(path.join(dir, 'records.jsonl'), JSON.stringify({ id: 'fuzz:101', view: 'p2@p1', result: 'PASS', host: 'one' }) + '\n');
   fs.writeFileSync(path.join(dir, 'done'), FINISHED);

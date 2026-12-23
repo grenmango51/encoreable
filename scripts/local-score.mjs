@@ -701,6 +701,9 @@ const RUN_BRANCH = 'bash ~/projects/encoreable-cluster/run-branch.sh';
 // shell's, npm's - is not for the queue.
 const TAG = '@score ';
 
+/** What a worker says it is, and what a run expects of its workers: which code grades which battles. */
+const checkout = () => ({ commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint() });
+
 /**
  * This checkout as a worker of the queue: a line on stdout for each thread
  * that wants a case, one back on stdin, the case or null, and a line on stdout
@@ -714,7 +717,7 @@ async function serve(threads) {
   const waiting = [];
   readline.createInterface({ input: process.stdin }).on('line', line => waiting.shift()?.(JSON.parse(line)));
   process.stdin.on('close', () => process.exit(1));
-  say({ hello: { threads, commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint() } });
+  say({ hello: { threads, ...checkout() } });
   await runPool(threads, threads, () => new Promise((resolve) => {
     waiting.push(resolve);
     say({ want: true });
@@ -730,12 +733,11 @@ async function serve(threads) {
  * spec.json is published; the caller can stop reading without cancelling it.
  */
 async function runQueue(cases, qdir, about, job, onRecord = null, cost = () => 0) {
-  const me = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint() };
   const at = new Map(cases.map((c, i) => [keyOf(c), i]));
   const out = new Array(cases.length);
   let done = 0;
   const started = Date.now();
-  const dir = publishScore(qdir, about, me, job, cases, cost);
+  const dir = publishScore(qdir, about, job, cases, cost);
   await followQueue(qdir, dir, record => {
     const i = at.get(keyOf(record));
     if (i === undefined || out[i]) return;
@@ -747,7 +749,8 @@ async function runQueue(cases, qdir, about, job, onRecord = null, cost = () => 0
 }
 
 /** `about` is what the queue shows and sorts by: the run's name and priority. */
-function publishScore(qdir, about, me, job, cases, cost, grade, logged) {
+function publishScore(qdir, about, job, cases, cost, grade, logged) {
+  const me = checkout();
   if (me.dirty !== false || !me.commit) throw new Error('--queue: the machines run the commit, and this checkout has changes it does not name');
   const run = `${RUN_BRANCH} ${me.commit.slice(0, 12)}`;
   const id = `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}-${os.hostname()}-${process.pid}`;
@@ -1263,7 +1266,7 @@ async function main() {
     // that did not check it cannot stand in for one that did.
     const verified = verify.length ? [...new Set(verify)].sort() : undefined;
     const logFile = opt('--log') ? path.resolve(opt('--log')) : null;
-    const meta = { commit: commitOf(), dirty: dirtyOf(), pool: poolPrint(), usage: usagePrint(), budget, tier, only, views, tests, mimicDir, verify: verified };
+    const meta = { ...checkout(), budget, tier, only, views, tests, mimicDir, verify: verified };
     const logged = logFile ? readLog(logFile, meta) : new Map();
     const todo = cases.filter(c => !logged.has(keyOf(c)));
     const onRecord = logFile ? record => fs.appendFileSync(logFile, `${JSON.stringify(record)}\n`) : null;
@@ -1272,7 +1275,7 @@ async function main() {
     const about = { name: opt('--name') || `${tier} score of ${meta.commit}`, priority: opt('--priority', 'normal') };
     if (!['urgent', 'normal', 'idle'].includes(about.priority)) throw new Error('--priority urgent|normal|idle');
     if (submitOnly) {
-      const dir = publishScore(queue, about, meta, job, cases, cost, { ...meta, host: os.hostname(), queue },
+      const dir = publishScore(queue, about, job, cases, cost, { ...meta, host: os.hostname(), queue },
         new Map(cases.filter(c => logged.has(keyOf(c))).map(c => [keyOf(c), logged.get(keyOf(c))])));
       console.log(path.relative(queue, dir).split(path.sep).join('/'));
       return;
