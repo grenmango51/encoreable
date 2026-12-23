@@ -16,11 +16,26 @@ export function trainingFor(formatid) {
   return { evs, cap: evs ? 255 : SPAN - 1, budget: rules.evLimit, ivCap: 31, tera };
 }
 
+// Moves with which the validator turns the species into another forme. The
+// replay would have shown that one instead: a Keldeo with Secret Sword is a
+// Keldeo-Resolute.
+function otherFormeMoves(dex, formatid, speciesid) {
+  const species = dex.species.get(speciesid);
+  return (species.otherFormes || []).map(forme => toID(dex.species.get(forme).requiredMove)).filter(move => {
+    if (!move) return false;
+    const set = { species: species.name, item: '', ability: species.abilities[0], moves: [move] };
+    TeamValidator.get(formatid).validateForme(set);
+    return set.species !== species.name;
+  });
+}
+
 // A mod can host both ladders. In particular Champions species that do
 // not appear in its regional Dex may have an empty default move pool.
 export function replayMovePool(dex, formatid, speciesid) {
   const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
-  return dex.species.getMovePool(speciesid, rules.has('natdexmod'));
+  const pool = dex.species.getMovePool(speciesid, rules.has('natdexmod'));
+  const other = otherFormeMoves(dex, formatid, speciesid);
+  return other.length ? new Set([...pool].filter(move => !other.includes(move))) : pool;
 }
 
 // The public name of an attacking Z-Move usually hides its base move.
@@ -281,9 +296,10 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
     const items = boxes.item !== 'assumed' ? [set.item] : unique([
       ...zOptions.map(o => o.item), ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',
     ]).filter(couldHold);
+    const otherForme = otherFormeMoves(dex, formatid, species.id);
     const guesses = unique([...possible, ...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
       ...(replayMovePool(dex, formatid, species.id) || [])].filter(Boolean))
-      .map(m => dex.moves.get(m)).filter(m => m.exists && !boxes.acquired?.includes(m.id) &&
+      .map(m => dex.moves.get(m)).filter(m => m.exists && !boxes.acquired?.includes(m.id) && !otherForme.includes(m.id) &&
         !moves.some(shown => dex.moves.get(shown).id === m.id));
     // The test spread is incidental. Stat inference supplies the witness's
     // own investment, which is checked again on the whole team.

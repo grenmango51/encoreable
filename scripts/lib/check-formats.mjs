@@ -790,6 +790,44 @@ console.log('PASS: a Download boost holds both defences while the hit before it 
 }
 console.log('PASS: an ability that gave a move priority is replaced together with the Speeds.');
 
+// A drain that finishes its target gives a share of the HP that was left: the
+// amount goes by both maxima, and each hit before it by one and a defence.
+{
+  const formatid = 'gen9ou';
+  const evs = (...stats) => ({ [stats[0]]: 252, [stats[1]]: 252, [stats[2]]: 4 });
+  const teams = [
+    ['Sinistcha', 'Heatproof', ['Matcha Gotcha', 'Calm Mind'], 'Modest', evs('spa', 'hp', 'def'), 'Heavy-Duty Boots'],
+    ['Garganacl', 'Purifying Salt', ['Earthquake', 'Recover'], 'Careful', evs('spd', 'atk', 'def'), 'Leftovers'],
+  ].map(([species, ability, moves, nature, evs, item], s) => Teams.pack(checkedTeam(formatid,
+    [{ species, ability, item, moves, nature, evs }], sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  for (const [one, two] of [['team 1', 'team 1'], ['move 2', 'move 1'], ['move 1', 'move 1'], ['move 1', 'move 1']]) game.makeChoices(one, two);
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  assert(game.ended && observed.includes('|-heal|p1a: Sinistcha|92/100|[from] drain|[of] p2a: Garganacl'));
+  game.destroy();
+  const { built, work } = await searchReplay({
+    formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  assert(work.rebuilds < 400, `${work.rebuilds} trial teams`);
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+}
+console.log('PASS: the amount a drain gives is mended through both maxima at once.');
+
+// Showdown names a Keldeo with Secret Sword Keldeo-Resolute on the preview.
+// The usage of both forms is counted together, so the guess has to leave it out.
+{
+  const formatid = 'gen9ou';
+  const observed = ['|player|p1|A||', '|poke|p1|Keldeo|', '|teampreview'];
+  const read = setsFromLog(observed, 'p1', formatid, { standIn: true }).sets;
+  const [set] = guessTeam(formatid, read, '2026-12-10');
+  assert(set.moves.length === 4 && !set.moves.includes('Secret Sword'), set.moves.join());
+  assert.equal(checkedTeam(formatid, [{ ...set, evs: { spa: 252 } }], 'p1')[0].species, 'Keldeo');
+}
+console.log('PASS: a move that would make a Pokémon another forme than the shown one is not guessed.');
+
 // The next public line names the other side. The simulator instead
 // ended a field effect set by a Pokémon that has already switched out.
 {

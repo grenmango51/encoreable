@@ -331,8 +331,8 @@ budget needs it and with any value of the moved stat the hit allows, with only I
 moved both ways, or one is already at the end of its range, the chain tries the
 items Showdown consulted there. Showdown's own damage for that hit, all with the
 same dice, says which of them move it the right way (`itemWeights`), and only
-those get a trial, the nearest first. One that overshoots is kept for the stats
-to bring back. A knockout is told from another
+those get a trial, the nearest first. One that overshoots, or undoes an earlier
+hit, is kept for the stats to bring back. A knockout is told from another
 by how far it went past zero, and a confused Pokémon that hurts itself deals and
 takes a hit. Another type of Hidden Power comes with the nearest IVs that leave
 the stats already read alone. Where an edit leaves two actions in the wrong order, it tries
@@ -344,7 +344,9 @@ any item is tried for it. Two that are replaced go by the Speeds of those that l
 An amount that follows from the maximum HP alone first tries the maxima that can
 print the most of the percentages shown. What share of a maximum an effect moves
 is read off the trials' own logs. HP that one Pokémon gave another, or that two
-shared out, follows from either maximum. A heal a point off in a percentage can
+shared out, follows from either maximum. So does a drain or a recoil once the hit
+itself is right: the ratio of the two amounts gives a few maxima for each side,
+each tried with the defences its hits used moved the other way. A heal a point off in a percentage can
 also come from the hit before it, and a maximum can move again while its heal
 comes closer.
 
@@ -352,7 +354,8 @@ A Speed that puts two actions in order can undo an amount before them: the same
 chain mends that amount and holds the Speed. Where one Speed acts too early and
 another too late, under the item held or one Showdown consulted for Speed, it
 halves the gap; so it does for a third actor the first two leave out of order.
-It also tries each Speed with the actor's other abilities. When a Pokémon could
+It also tries each Speed with the actor's other abilities, and fits all Speeds
+again under one that gives the move another priority. When a Pokémon could
 not move, hit itself or fainted before it acted, its choice was never shown, so
 where its place in the order is wrong a trial walks every choice of that turn,
 also where only an edit put it there; so it does for a move printed without its
@@ -360,12 +363,12 @@ target. It tries first the choices whose priority and Speed fit that place. A mo
 that needs no target but names another one than the replay has that die drawn
 again, and after several Speeds were put in order at once so has any other line
 that isn't the next actor's. A choice Showdown refuses is mended before anything else, one slot at a
-time. An unwanted secondary can hide that the wrong Pokémon acts next: the trial
-reports the one behind it.
+time. An unwanted secondary can hide that the wrong Pokémon acts next, or what an item
+or ability did: the trial reports the line behind it.
 
 A guess can sit where nothing points at it: an item given for an earlier hit
-that now announces itself, keeps a move from being chosen, lets entry damage
-through or fails to make a field effect last, or the ability that stops a move.
+that now announces itself, keeps a move from being chosen, lets entry damage or
+a secondary effect through or fails to make a field effect last, or the ability that stops a move.
 The search asks which ability or item Showdown consulted there, changes that,
 and the chain refits the hit it had been guessed for. In place of an item that
 announces itself it first tries those that change that hit the same way. Where
