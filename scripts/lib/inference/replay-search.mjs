@@ -3870,7 +3870,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const hit of read.hits) known.set(hit.key, hit);
             const hitAt = ({ turn, index }) => read.hits.find(hit => hit.key === `${turn}|${index}`);
             const missed = missedHit(trial, d, turns, slots), back = !(missed && hitAt(d)) && hitBefore(d, turns, slots);
-            const hit = hitAt(back ? back.diff : d), more = (back || missed)?.more;
+            const hit = hitAt(back ? back.diff : d), more = (back || missed)?.more ?? (hit?.given && gainOff(d, turns)?.[0] > 1);
             if (!hit || more == null) break;
             const bound = bounds.get(hit.key) || {}, x = share(hit);
             if (more) bound.floor = Math.max(bound.floor || 0, x * 1.002);
@@ -3879,7 +3879,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const patches = fitHits(model, [...known.values()].map(hit => {
               const { floor = 0, ceiling = Infinity } = bounds.get(hit.key) || {}, x = share(hit);
               return { ...hit, floor: floor / x, ceiling: ceiling / x };
-            }), trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near: near || round > 0, unshown, seed: round + 1 });
+            }), trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near: near || round > 0, unshown, ranks: read.ranks, seed: round + 1 });
             if (!patches.length) break;
             let played = await test(patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets), best);
             if (!played) break;

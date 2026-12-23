@@ -30,10 +30,12 @@ function shareOf(token) {
 
 /**
  * Every hit up to a line, with the two stats behind it, the damage of its best
- * roll at those, and the share of the target's HP the log shows it took.
+ * roll at those, and the share of the target's HP the log shows it took. With them
+ * the stats of one Pokemon that an effect compared (Download, Protosynthesis), the
+ * one it took first.
  */
 export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: lastIndex }) {
-  const hits = [], owners = new Map(), copied = new Map();
+  const hits = [], owners = new Map(), copied = new Map(), compared = new Map();
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   let hooked = false, current = null, low = 1;
@@ -64,12 +66,22 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       for (const mon of b.getAllPokemon()) {
         const slot = slots.find(x => mon.set === b.sides[x.s].team[x.i]);
         if (slot) owners.set(mon, slot);
-        const { transformInto, calculateStat } = mon;
+        const { transformInto, calculateStat, getStat } = mon;
         mon.transformInto = function (other, ...args) {
           const from = copied.get(other) || owners.get(other);
           const done = transformInto.call(this, other, ...args);
           if (done) copied.set(mon, from);
           return done;
+        };
+        mon.getStat = function (stat, ...args) {
+          const value = getStat.call(this, stat, ...args);
+          if (!current && b.event && b.effect?.id) {
+            const key = `${b.log.length} ${b.event.id} ${b.effect.id}`;
+            if (!compared.has(key)) compared.set(key, { turn: b.turn, read: [] });
+            compared.get(key).read.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat, value,
+              by: value / this.storedStats[stat], species: this.species.name });
+          }
+          return value;
         };
         mon.calculateStat = function (stat, ...args) {
           current?.reads.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat,
@@ -79,7 +91,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       }
     }
     const log = stream.battle.log, found = [], lines = [], starts = new Map([[0, 0]]);
-    const indexOf = (turn, i) => battleLines(extractChannelMessages(log.slice(starts.get(turn), i).join('\n'), [channel])[channel]).length;
+    const shownBy = (turn, i) => battleLines(extractChannelMessages(log.slice(starts.get(turn), i).join('\n'), [channel])[channel]).length;
+    // A server says more about a battle before it starts (|rated|) than the simulator.
+    const opened = log.indexOf('|start'), told = (turns[0] || []).indexOf('|start');
+    const ahead = opened < 0 || told < 0 ? 0 : told - shownBy(0, opened);
+    const indexOf = (turn, i) => shownBy(turn, i) + (turn ? 0 : ahead);
     // Where each printed HP is in the log shown, beside the exact one.
     for (let i = 0, turn = 0; i < log.length; i++) {
       const next = /^\|turn\|(\d+)/.exec(log[i]);
@@ -124,7 +140,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         dealt.spent = line;
         line.left = dealt;
       } else if (dealt?.turn === line.turn && last && line.now && line.now !== max) {
-        line.shared = { hit: dealt.hit, part: Math.abs(line.now - last.now) / dealt.hit.amount, sign: Math.sign(line.now - last.now) };
+        line.shared = { dealt, hit: dealt.hit, part: Math.abs(line.now - last.now) / dealt.hit.amount, sign: Math.sign(line.now - last.now) };
       }
       if (shown) {
         const from = Math.max(line.stay.from, shown[0] - line.shift), to = Math.min(line.stay.to, shown[1] - line.shift);
@@ -147,6 +163,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, to + 1 / line.max] });
+        // It is a share of the same roll the hit had, so whatever that one was, the
+        // two lines say how many times the one maximum is the other.
+        const [had, left] = [shared.dealt.last, shared.dealt].map(x => x && behind(x));
+        if (had && left && had[1] > left[0]) {
+          found.push({ key: `${turn}|${index}|share`, turn, index, target: holders.get(line.who), max: line.max,
+            given: { slot: owners.get(hit.target), value: hit.max }, top: (had[1] - left[0]) * hit.max * shared.part,
+            low: Math.max(0, had[0] - left[1]) / (had[1] - left[0]), takes: [from - 1 / line.max, to + 1 / line.max] });
+        }
         continue;
       }
       found.push({ key: `${turn}|${index}`, turn, index, target: owners.get(hit.target), max: hit.max,
@@ -183,7 +207,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         takes: shown[1] === 'end' ? [hit.behind / hit.max, Infinity] : [0, (hit.behind - 1) / hit.max] });
     }
     for (const line of lines) line.room = behind(line);
-    return { hits: found, lines };
+    // Over several Pokemon an effect adds them up, which says nothing of one alone.
+    const ranks = [...compared.values()].filter(({ turn, read }) => turn < lastTurn && read.every(x => x.slot === read[0].slot)).map(({ read }) => {
+      const stats = [...new Map([...read].reverse().map(x => [x.stat, x])).values()].reverse();
+      const best = Math.max(...stats.map(x => x.value)), first = stats.findIndex(x => x.value === best);
+      // The first of two equal ones is taken.
+      return { slot: read[0].slot, first: stats[first], others: stats.filter((_, i) => i !== first).map(x => ({ ...x, before: stats.indexOf(x) < first })) };
+    }).filter(rank => rank.slot && rank.others.length);
+    return { hits: found, lines, ranks };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -284,10 +315,10 @@ function dice(seed) {
  * Spreads under which every one of these hits can take what the log shows, with as
  * many of its rolls as the others leave it, and each near the given sets. The Speeds
  * stay, and the maxima do unless `health`; `near` mends spreads that are almost
- * right. `unshown` counts the lines a slot's maximum cannot print. Returns the
- * changed sets by slot.
+ * right. `unshown` counts the lines a slot's maximum cannot print, and `ranks` holds
+ * the stats that have to stay the largest. Returns the changed sets by slot.
  */
-export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, steps = 24000 }) {
+export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
@@ -349,6 +380,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       if (!counts.has(hp)) counts.set(hp, missed(Math.round(Math.exp(tableOf(state, 'hp', null)(state.evs, state.nature)))));
       return counts.get(hp);
     } : () => 0;
+    state.ranks = ranks.filter(rank => rank.slot === state.slot).map(({ first, others }) => [first, ...others]
+      .map(({ stat, species, by, before }) => ({ table: tableOf(state, stat, species), by: Math.log(by), before })));
     state.stats = STAT_IDS.map(stat => tableOf(state, stat, null));
     state.from = state.stats.map(table => table(state.set.evs, state.own));
   }
@@ -370,6 +403,13 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const cost = state => {
     let sum = 0.02 * state.missed();
     for (const part of state.hits) sum += off(part);
+    for (const [first, ...others] of state.ranks) {
+      const top = first.table(state.evs, state.nature) + first.by;
+      for (const { table, by, before } of others) {
+        const over = table(state.evs, state.nature) + by - top;
+        if (over > (before ? -1e-9 : 1e-9)) sum += 0.1 + over;
+      }
+    }
     for (let i = 0; i < state.stats.length; i++) sum += 0.004 * Math.abs(state.stats[i](state.evs, state.nature) - state.from[i]);
     return sum;
   };
