@@ -729,6 +729,37 @@ console.log('PASS: a shorter legal move list restores a refused choice and keeps
 }
 console.log('PASS: the damage Showdown deals tells which items change a missed hit, and by how much.');
 
+// Download reads both defences of whoever faces it. What tells them apart can
+// undo an earlier hit, which its attacker or the maximum then has to explain.
+{
+  const formatid = 'gen9ou';
+  const evs = (...stats) => ({ [stats[0]]: 252, [stats[1]]: 252, [stats[2]]: 4 });
+  const teams = [
+    [['Clodsire', 'Unaware', ['Recover', 'Earthquake'], 'Careful', evs('hp', 'spd', 'def'), 'Leftovers'],
+      ['Corviknight', 'Pressure', ['Roost'], 'Impish', evs('hp', 'def', 'spd'), 'Rocky Helmet']],
+    [['Moltres', 'Flame Body', ['U-turn', 'Flamethrower'], 'Timid', evs('spa', 'spe', 'hp'), 'Heavy-Duty Boots'],
+      ['Porygon2', 'Download', ['Facade', 'Ice Beam'], 'Quiet', evs('hp', 'spa', 'def'), 'Eviolite']],
+  ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(([species, ability, moves, nature, evs, item]) =>
+    ({ species, ability, item, moves, nature, evs })), sides[s])));
+  const game = new Battle({ formatid, seed: '3,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  for (const [one, two] of [['team 12', 'team 12'], ['move 2', 'move 2'], ['move 2', 'move 1'], ['move 1', 'move 1'], ['move 2', 'move 2']]) {
+    game.makeChoices(one, two);
+    while (game.requestState === 'switch') game.makeChoices(...game.sides.map(side => side.activeRequest?.forceSwitch ? 'switch 2' : ''));
+  }
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  assert(observed.includes('|-boost|p2a: Porygon2|atk|1'));
+  const { built, work } = await searchReplay({
+    formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  assert(work.rebuilds < 60, `${work.rebuilds} trial teams`);
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+}
+console.log('PASS: a Download boost holds both defences while the hit before it is mended.');
+
 // The next public line names the other side. The simulator instead
 // ended a field effect set by a Pokémon that has already switched out.
 {
