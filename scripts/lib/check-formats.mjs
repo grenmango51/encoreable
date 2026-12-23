@@ -1944,6 +1944,61 @@ console.log('PASS: an exact hit retains the hidden attacker across critical hits
 }
 console.log('PASS: a known Pokémon that copied a hidden one does not lend its guessed stats.');
 
+// A Pokemon that comes in and faints to a hazard is replaced in the same turn.
+// With both players switching, no action separates the choice from the
+// replacement.
+{
+  const teams = [
+    [{ species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] },
+      { species: 'Shedinja', ability: 'Wonder Guard', nature: 'Adamant', evs: { atk: 252 }, moves: ['X-Scissor'] },
+      { species: 'Donphan', ability: 'Sturdy', nature: 'Adamant', gender: 'F', evs: { atk: 252 }, moves: ['Earthquake'] }],
+    [{ species: 'Skarmory', ability: 'Sturdy', nature: 'Impish', gender: 'M', evs: { hp: 252, def: 252 }, moves: ['Stealth Rock'] },
+      { species: 'Slowking', ability: 'Regenerator', nature: 'Bold', gender: 'M', evs: { hp: 252, def: 252 }, moves: ['Slack Off'] }],
+  ].map((team, i) => checkedTeam('gen9nationaldex', team, sides[i]));
+  const battle = new Battle({ formatid: 'gen9nationaldex', seed: '1,2,3,7',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  battle.makeChoices('team 123', 'team 12');
+  battle.makeChoices('move 1', 'move 1');
+  battle.makeChoices('switch 2', 'switch 2');
+  battle.makeChoices('switch 3', '');
+  battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  const turn = observed.slice(observed.indexOf('|turn|2'), observed.indexOf('|turn|3'));
+  assert.equal(turn.filter(l => l.startsWith('|switch|p1a: ')).length, 2);
+  assert(turn.includes('|faint|p1a: Shedinja') && !turn.some(l => l.startsWith('|move|')));
+  const built = await reconstruct({ formatid: 'gen9nationaldex', observed, channel: 0,
+    packedTeams: teams.map(team => Teams.pack(team)), playerNames: ['A', 'B'] });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+}
+console.log('PASS: a replacement after a hazard is not the switch its player chose.');
+
+// Pursuit can knock out a Pokemon on its way out. The switch its player chose
+// is then never shown, only that it was leaving; through Gen 4 it goes on.
+for (const [formatid, leaving, move] of [['gen9nationaldex', 'Gengar', 'Nasty Plot'], ['gen3ou', 'Shedinja', 'Protect']]) {
+  const old = formatid === 'gen3ou';
+  const teams = [
+    [{ species: 'Tyranitar', ability: old ? 'Sand Stream' : 'Unnerve', nature: 'Adamant', gender: 'M', evs: { atk: 252 }, moves: ['Pursuit'] }],
+    [{ species: leaving, ability: old ? 'Wonder Guard' : 'Cursed Body', nature: 'Timid', ...!old && { gender: 'M' }, evs: { spe: 252 }, moves: [move] },
+      { species: 'Slowking', ability: 'Own Tempo', nature: 'Bold', gender: 'M', evs: { hp: 252, def: 252 }, moves: ['Surf'] },
+      { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
+  ].map((team, i) => checkedTeam(formatid, team, sides[i]));
+  const battle = new Battle({ formatid, seed: '1,2,3,7',
+    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
+  if (battle.requestState === 'teampreview') battle.makeChoices('team 1', 'team 123');
+  battle.makeChoices('move 1', 'switch 3');
+  if (battle.requestState === 'switch') battle.makeChoices('', 'switch 2');
+  battle.makeChoices('move 1', 'move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  assert(observed.includes(`|-activate|p2a: ${leaving}|move: Pursuit`) && observed.includes(`|faint|p2a: ${leaving}`));
+  assert.equal(observed.some(l => l.startsWith('|switch|p2a: Blissey')), old);
+  const built = await reconstruct({ formatid, observed, channel: 0,
+    packedTeams: teams.map(team => Teams.pack(team)), playerNames: ['A', 'B'] });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+}
+console.log('PASS: a switch that Pursuit cut short is chosen again.');
+
 // A legal alternative to a public completion is a second witness.
 // Neither side becomes an answer key for the retention grade.
 {

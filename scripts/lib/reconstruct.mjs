@@ -178,6 +178,7 @@ function planSegment(segment, dex, readAnnouncements) {
     forced: { p1: [], p2: [] },     // in log order
     megas: new Set(),
     teras: new Set(),
+    leaving: new Set(),             // `${side}:${slot}` caught by Pursuit as it switched out
     order: [],                      // start-of-turn slot actions in execution order
     reordered: [],                  // `${side}:${slot}` moved by Quash / After You
   };
@@ -251,6 +252,13 @@ function planSegment(segment, dex, readAnnouncements) {
       continue;
     }
 
+    if (kind === '-activate' && parts[3] === 'move: Pursuit') {
+      const side = identSide(parts[2]);
+      const orig = startOf[side]?.[identSlot(parts[2])] ?? -1;
+      if (orig >= 0) plan.leaving.add(`${side}:${orig}`);
+      continue;
+    }
+
     if (kind === '-activate' && /^move: (Quash|After You)$/.test(parts[3] || '')) {
       const side = identSide(parts[2]);
       const orig = startOf[side]?.[identSlot(parts[2])] ?? -1;
@@ -284,7 +292,12 @@ function planSegment(segment, dex, readAnnouncements) {
       const slot = identSlot(parts[2]);
       const name = identName(parts[2]);
       const orig = startOf[side]?.[slot] ?? slot;
-      if (i < cutoff && !tagsOf(line).from) plan.switches[side][slot] = name;
+      // A Pokemon that came in and fainted to a hazard is replaced in the same
+      // turn, before any action when nobody else has one to show. Through Gen 4
+      // a switch goes on after Pursuit knocked out the one leaving.
+      const chosen = !left[side]?.has(orig) ||
+        dex.gen < 5 && plan.leaving.has(`${side}:${orig}`) && !plan.switches[side][slot];
+      if (i < cutoff && !tagsOf(line).from && chosen) plan.switches[side][slot] = name;
       else {
         if (left[side] && orig >= 0 && !left[side].has(orig) && !plan.actions[side][orig]) {
           plan.order.push({ side, slot: orig, kind: 'faint' });
@@ -1185,6 +1198,13 @@ function choiceFor(side, plan, state, notes) {
     }
 
     const action = plan.actions[sideId][i];
+    // One that Pursuit knocked out on its way out never shows who was to come
+    // in for it, and nothing after depends on who that was.
+    if (!action && plan.leaving.has(`${sideId}:${i}`)) {
+      const at = request.side.pokemon.findIndex(p => !p.active && !p.condition.endsWith(' fnt') &&
+        !Object.values(plan.switches[sideId]).includes(identName(p.ident)));
+      if (at >= 0) return `switch ${at + 1}`;
+    }
     const transform = action?.zMove ? ' zmove'
       : plan.teras.has(`${sideId}:${i}`) && slot.canTerastallize ? ' terastallize'
       : plan.megas.has(`${sideId}${'abc'[i]}`) && slot.canMegaEvo ? ' mega' : '';
