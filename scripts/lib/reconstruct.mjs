@@ -3951,6 +3951,12 @@ function scoreOf(run, t) {
     if (crossActorMove && i === 4) continue;
     if (want[i] === got[i]) shared++;
   }
+  // Two misses of one spread move are two draws: each target right is closer.
+  const [here, there] = [want, got].map(line => /^\[spread\] (.*)$/.exec(line[fields] ?? '')?.[1].split(',').filter(Boolean));
+  if (here && there) {
+    const wrong = new Set([...here.filter(x => !there.includes(x)), ...there.filter(x => !here.includes(x))]).size;
+    fields += 1 / (1 + wrong);
+  }
   return [diff.index, fields, shared];
 }
 

@@ -1058,6 +1058,12 @@ function hitBefore(diff, turns, slots) {
     diff: { turn: hit.turn, index: hit.index, expected: line, actual: line } };
 }
 
+// Leech Seed heals without saying from whom: the line before it does.
+function drained(before, heal) {
+  const [, kind, who] = String(before).split('|');
+  if (kind === '-damage' && tagsOf(before).of === heal.split('|')[2]) return who;
+}
+
 const hpToken = parts => String(parts[HP_FIELD[parts[1]]]).split(' ')[0];
 
 // An amount that follows from the maximum, named by its cause.
@@ -2558,7 +2564,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // What another Pokemon gave it follows from that one's maximum as well,
             // and HP two of them share out is printed for one after the other.
             const kind = String(missed.expected).split('|')[1];
-            const giver = !dealt && (kind === '-heal' ? tagsOf(missed.expected).of : kind === '-sethp' && [-1, 1]
+            const giver = !dealt && (kind === '-heal' ? tagsOf(missed.expected).of || drained(turns[missed.turn]?.[missed.index - 1], missed.expected) : kind === '-sethp' && [-1, 1]
               .map(by => turns[missed.turn]?.[missed.index + by]).find(line => line?.startsWith('|-sethp|'))?.split('|')[2]);
             const gave = giver && slots.find(x => x.side === identSide(giver) && x.name === identName(giver));
             if (gave && !holders.includes(gave)) holders.push(gave);
@@ -2864,6 +2870,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (chaining && diff.refused?.length) {
         mended = true;
         if (await mendRefused()) break experiments;
+      } else if (chaining) {
+        const made = await swaps();
+        if (next.score[0] > best.score[0] || next.score[1] > best.score[1] || await chase(made)) break experiments;
       }
       // A field effect can outlast the source's stay. Revisit the item
       // Showdown asked about then. If the change disturbs an earlier
