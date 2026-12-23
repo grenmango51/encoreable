@@ -768,7 +768,9 @@ async function paces(trial, turn, ended, actors) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   const read = b => {
-    const mons = actors.map(({ side, name, slot }) => b.getSide(side).pokemon.find(p => slot ? p.set === p.side.team[slot.i] : p.name === name));
+    // One that copied another acts by that one's Speed, which is its slot here.
+    const mons = actors.map(({ side, name, slot }) => b.getSide(side).pokemon.find(p =>
+      slot && slot.side === side && slot.name === name ? p.set === p.side.team[slot.i] : p.name === name));
     return mons.every(Boolean) && mons.map((mon, k) => {
       const saved = mon.storedStats.spe;
       try {
@@ -1091,6 +1093,15 @@ function standing(diff, turns, slots) {
   }
   return new Map([...at].map(([position, who]) => [position,
     slots.find(x => who && x.side === identSide(who) && x.name === identName(who))]));
+}
+
+// Whose Speed this Pokemon acts by just before the replay went another way: its
+// own, or that of the one it has copied since it came in.
+function pacedBy(who, diff, turns, slots) {
+  const lines = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, Math.max(0, diff.index))];
+  const last = lines.findLast(line => ['switch', 'drag', '-transform'].some(kind => line.startsWith(`|${kind}|${who}|`)))?.split('|');
+  const name = last?.[1] === '-transform' ? last[3] : who;
+  return slots.find(x => x.side === identSide(name) && x.name === identName(name));
 }
 
 // The hit behind a differing HP display: who dealt it, who took it, and how
@@ -2297,7 +2308,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const mover = (line, d) => {
       const [, kind, who] = String(line).split('|');
       if (kind === 'switch') return standing(d, turns, slots).get(who.slice(0, 3));
-      return opensMoveAct(line) ? slots.find(x => x.side === identSide(who) && x.name === identName(who)) : undefined;
+      return opensMoveAct(line) ? pacedBy(who, d, turns, slots) : undefined;
     };
     const paceOf = (trial, slot) => {
       const d = difference(trial);
@@ -2386,8 +2397,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!switching && !lines.every(opensMoveAct) && !lines.every(line => line.startsWith('|-'))) return;
         const active = switching && standing(d, turns, slots);
         const actors = who.map(name => {
-          const slot = switching ? active.get(name.slice(0, 3)) :
-            slots.find(x => x.side === identSide(name) && x.name === identName(name));
+          const slot = switching ? active.get(name.slice(0, 3)) : pacedBy(name, d, turns, slots);
           if (switching && !slot) return null;
           if (!slot || slot.pinned) return { side: identSide(name), name: identName(name) };
           if (!known.has(slot)) {
@@ -2395,7 +2405,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const now = model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
             known.set(slot, { now, speeds: speedsOf(model, set, options.sets[slot.s][slot.i].nature, training) });
           }
-          return { side: slot.side, name: slot.name, slot, speeds: known.get(slot).speeds };
+          return { ...switching ? { side: slot.side, name: slot.name } : { side: identSide(name), name: identName(name) },
+            slot, speeds: known.get(slot).speeds };
         });
         if (!actors.every(Boolean)) return;
         // A replacement goes by the Speed left to the one that fainted.
@@ -2468,7 +2479,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A switch announces the incoming set, and goes by the Speed of the other.
       const active = switching && standing(d, turns, slots);
       const actors = lines.map(p => switching ? active.get(p[2].slice(0, 3)) :
-        slots.find(s => s.side === p[2].slice(0, 2) && s.name === p[2].slice(5)));
+        pacedBy(p[2], d, turns, slots));
       if (chaining && base === best && (actions || switching)) {
         const model = new Battle({ formatid });
         try {
