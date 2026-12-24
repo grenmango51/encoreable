@@ -87,6 +87,12 @@ const OLD_WORDING = [
 // mostly "Pokemon" since: both sides are brought to the plain spelling.
 const RULE_ACCENT = /^\|rule\|/;
 
+/** A line of a battle in the words of today. */
+export function inTodaysWords(line) {
+  for (const [old, today] of OLD_WORDING) line = line.replace(old, today);
+  return line.replace(UNBOOST_BY_NAME, (all, head, name, tail) => `${head}${STAT_ID[name]}${tail}`);
+}
+
 /** Mask the simulator's wall-clock ticks when a comparison needs raw log offsets. */
 export function maskTimestamps(lines) {
   const prefix = `|${TIMESTAMP}|`;
@@ -123,9 +129,8 @@ export function battleLines(log, { keepPlayerMetadata = false } = {}) {
     // the server appends a rating field to |player| that the sim does not
     if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');
     if (RULE_ACCENT.test(line)) return line.replace(/é/g, 'e');
-    for (const [old, today] of OLD_WORDING) line = line.replace(old, today);
-    if (!keepPlayerMetadata && line.startsWith('|-hint|')) line = line.replace(/é/g, 'e');
-    return line.replace(UNBOOST_BY_NAME, (all, head, name, tail) => `${head}${STAT_ID[name]}${tail}`);
+    line = inTodaysWords(line);
+    return !keepPlayerMetadata && line.startsWith('|-hint|') ? line.replace(/é/g, 'e') : line;
   });
 }
 

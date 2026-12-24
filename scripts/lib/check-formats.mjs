@@ -515,6 +515,9 @@ console.log('PASS: a public choice can establish a move ban independently of sta
     ['|-curestatus|p2a: B|tox|[from] ability: Natural Cure', '|-curestatus|p2a: B|tox|[from] ability: Natural Cure|[silent]'],
     ['|move|p1a: E|Thunder Wave|p2a: B|[from]ability: Magic Bounce', '|move|p1a: E|Thunder Wave|p2a: B|[from] ability: Magic Bounce'],
   ]) assert.deepEqual([battleLines([old]), battleLines([now])], [[now], [now]]);
+  // What Sleep Talk calls is a move of its user, in the old words as well.
+  const told = inTodaysLines(['|switch|p1a: Snorlax|Snorlax, F|100/100', '|move|p1a: Snorlax|Sleep Talk|p1a: Snorlax', '|move|p1a: Snorlax|Curse|p1a: Snorlax|[from]Sleep Talk']);
+  assert.deepEqual(setsFromLog(told, 'p1', 'gen3ou', { standIn: true }).boxes[0].shownMoves, ['Sleep Talk', 'Curse']);
 }
 console.log('PASS: an older log is read as Showdown prints it today.');
 
@@ -528,7 +531,7 @@ console.log('PASS: an older log is read as Showdown prints it today.');
 
   // For a time, a Mummy told of both the new ability and the old one, a line each.
   const mummy = '|-activate|p2a: C|ability: Mummy|Intimidate|[of] p1a: L';
-  assert.deepEqual(inTodaysLines(['|-ability|p1a: L|Mummy|Intimidate|[from] ability: Mummy|[of] p2a: C', mummy]), [mummy]);
+  assert.deepEqual(inTodaysLines(['|-ability|p1a: L|Mummy|Intimidate|[from] ability: Mummy|[of] p2a: C', mummy]), battleLines([mummy]));
 
   // A room can be given its tournament's name after the battle began.
   const rated = ['|gen|3', '|rated|', '|start', '|turn|1'];
