@@ -3967,6 +3967,20 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Kingambit', ability: 'Defiant', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Swords Dance'] }],
     ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1 2, move 1'], ['move 1, move 2 1', 'move 2, move 1']], 0),
     [{}, { item: 'Assault Vest', nature: 'Careful' }], 4],
+    // An Iron Valiant whose best stat is its Speed was still slower than a Tyrantrum: with a Choice Scarf.
+    [played('gen9nationaldex', [
+      [{ species: 'Iron Valiant', ability: 'Quark Drive', nature: 'Modest', evs: { hp: 252, spe: 252 }, moves: ['Calm Mind'] },
+        { species: 'Tapu Koko', ability: 'Electric Surge', moves: ['Calm Mind'] }],
+      [{ species: 'Tyrantrum', ability: 'Rock Head', item: 'Choice Scarf', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Stealth Rock'] }],
+    ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['switch 2', 'move 1'], ['switch 2', 'move 1']], 0),
+    [{ nature: 'Modest' }, {}], 20],
+    // A Chilly Reception is told of before it is used, which is when its user's turn to move came.
+    [played('gen9ou', [
+      [{ species: 'Slowking-Galar', ability: 'Regenerator', nature: 'Sassy', evs: { hp: 252, spd: 252 }, ivs: { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 0 }, moves: ['Chilly Reception'] },
+        { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+      [{ species: 'Torkoal', ability: 'White Smoke', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Iron Defense'] }],
+    ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['switch 2', 'move 1']], 0),
+    [{}, {}], 5],
     // A Primarina knocked out before it moved was not held to its Protect by a Choice item.
     [played('gen9ou', [
       [{ species: 'Zapdos', ability: 'Static', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Agility', 'Thunderbolt'] }],
