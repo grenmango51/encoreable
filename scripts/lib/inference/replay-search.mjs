@@ -1440,7 +1440,7 @@ export function splitOff(trial, diff, turns, channel) {
 function shareName(line, acted = '') {
   const { from } = tagsOf(line), [, kind, who] = line.split('|'), [, , mover, move] = acted.split('|');
   if (!from && /^-(heal|damage)$/.test(kind) && who === mover && !/\|\[/.test(line)) return `${kind} ${move}`;
-  return from && !/^(recoil|drain)$/i.test(from) && `${kind} ${from}`;
+  return from && !/^(Recoil|drain)$/.test(from) && `${kind} ${from}`;
 }
 
 // Such an amount is the same share of any maximum, cut to a whole number. Read

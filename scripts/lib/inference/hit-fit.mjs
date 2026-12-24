@@ -169,14 +169,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const last = latest.get(line.who), max = line.max || last?.max;
       const shown = line.line && shareOf(tokenOf(line.line), printed);
       const apart = !last || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' ||
-        /\[from\] (?:drain|Recoil)/i.test(log[line.at]);
+        /\[from\] (?:drain|Recoil)/.test(log[line.at]);
       line.max = max;
       line.stay = apart ? { from: -Infinity, to: Infinity } : last.stay;
       line.shift = apart ? 0 : last.shift + (line.now - last.now) / max;
       line.last = last;
-      // A drain or a recoil is a share of the hit before it, shown out of the
-      // other maximum. Off a knockout it goes by the HP that was left.
-      const dealt = /\[from\] (?:drain|Recoil)/i.test(log[line.at]) && lines.slice(0, lines.indexOf(line)).findLast(x => x.hit);
+      // A drain or a recoil is a share of the hit before it, shown out of the other
+      // maximum. Off a knockout it goes by the HP that was left. Struggle's, printed
+      // in lower case, is a share of its own maximum.
+      const dealt = /\[from\] (?:drain|Recoil)/.test(log[line.at]) && lines.slice(0, lines.indexOf(line)).findLast(x => x.hit);
       if (dealt?.turn === line.turn && !dealt.now && last && line.now && line.now !== max) {
         dealt.spent = line;
         line.left = dealt;

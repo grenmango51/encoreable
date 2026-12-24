@@ -3093,7 +3093,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -3597,11 +3597,17 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       const [, kind, who, hp] = String(diff.actual || '').split('|');
       const over = kind === '-damage' && hp === '0 fnt' && excess.findLast(x => x.who === who);
       // A hit one side was held at 1 HP through is still a hit of another size. One
-      // held only in the trial, by what the replay never shows, is not about size.
+      // held only in the trial, by what the replay never shows, is not about size,
+      // unless that Pokemon can have nothing else.
       const [real, tried] = [wantHard, gotHard].map(lines => diff.index >= 0 && heldHit(lines, diff.index));
+      const certain = held => {
+        const bearer = battle.sides.flatMap(side => side.active).find(p => p && held.split('|')[2] === `${p.side.id}${'abc'[p.position]}: ${p.name}`);
+        return bearer && (guessed && !guessed.includes(bearer.side.id) ||
+          diff.actual.startsWith('|-ability|') && new Set(Object.values(bearer.baseSpecies.abilities)).size === 1);
+      };
       const plain = (line, held) => /^\|-damage\|[^|]+\|[^|]+$/.test(line || '') && line.split('|')[2] === held.split('|')[2];
       const hit = real && plain(diff.actual, real) ? { expected: real } :
-        tried && plain(diff.expected, tried) && segments.some(lines => lines.includes(diff.actual)) ? { actual: tried } : null;
+        tried && plain(diff.expected, tried) && (segments.some(lines => lines.includes(diff.actual)) || certain(tried)) ? { actual: tried } : null;
       diffs.push({ turn: k, ...diff, ...(over && { over: over.hp / over.max }), ...(hit && { hit }) });
       badTurn = k;
       targetRead = targetsWatched ? [...curTargetRead.entries()] : null;
@@ -5339,7 +5345,7 @@ async function reconstructOnce({
   const localExact = exact ? new Map(exact) : null;
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
-    directed,
+    directed, guessed,
     id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: { ...layouts }, maxVariants, recorded,
     unusedPriorityDraws: stopAtMismatch && expandedFormat(formatid),
     lateRolls: !!trialPlan && stopAtMismatch && expandedFormat(formatid),
