@@ -118,7 +118,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }
         try {
           const amount = getDamage.call(this, source, target, ...rest);
-          if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount, waits: Boolean(rest[0]?.flags?.futuremove) && mine.reads.length > 0 }));
+          if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount, waits: Boolean(move?.flags?.futuremove) && mine.reads.length > 0, drain: move?.drain, recoil: move?.recoil }));
           return amount;
         } finally {
           current = outer;
@@ -263,7 +263,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         /\[from\] (?:drain|Recoil)/.test(log[line.at]);
       line.max = max;
       line.stay = apart ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
-      if (!apart) line.stay.steps.push(shareStep(max, line.now - last.now, portions.get(line.at - 1), line.kind === '-heal' && !/\[from\]/.test(log[line.at])));
+      if (!apart) line.stay.steps.push(shareStep(max, line.now - last.now, ...(line.kind === '-heal' && !/\[from\]/.test(log[line.at]) ? [undefined, true] : [portions.get(line.at - 1)])));
       line.step = line.stay.steps.length;
       line.shift = apart ? 0 : last.shift + (line.now - last.now) / max;
       line.last = last;
@@ -332,8 +332,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const [raises, against] = hit.reads;
       if (shared && !line.hit) {
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
+        const { dealt } = shared, share = shared.sign > 0 ? hit.drain : hit.recoil;
+        const step = shareStep(hit.amount, line.now - last.now, share && share[0] / share[1], true), amounts = hit.raw && hit.roll && amountsOf(hit);
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
-          top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, to + 1 / line.max] });
+          top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, to + 1 / line.max],
+          ...(amounts && { exact: { of: `${dealt.turn}|${dealt.index}`, room: max => {
+            const [was, is] = [wholes(last, max), wholes(line, max)];
+            return was && is && (shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
+          }, amounts: times => amounts(times).map(x => [step(x)].flat().map(Math.abs)) } }) });
         // It is a share of the same roll the hit had, so whatever that one was, the
         // two lines say how many times the one maximum is the other.
         const [had, left] = [shared.dealt.last, shared.dealt].map(x => x && behind(x));
@@ -447,16 +453,21 @@ function simplest(from, to) {
 // move heals (`near`) can be cut to the nearest whole number, a half either way: then the least
 // and the most that each way of cutting that gave this one gives.
 function shareStep(max, by, exact, near = false) {
-  const size = Math.abs(by), least = Array.from({ length: 48 }, (_, i) => i + 1).find(q => exact > 0 && Math.abs(exact * q - Math.round(exact * q)) < 1e-9);
-  if (!near && least && Math.max(1, Math.floor(max * exact + 1e-9)) === size) return other => Math.sign(by) * Math.max(1, Math.floor(other * exact + 1e-9));
-  const cuts = [Math.floor, ...(near ? [x => Math.floor(x + 0.5), x => Math.ceil(x - 0.5)] : [])];
+  const size = Math.abs(by), cuts = [Math.floor, ...(near ? [x => Math.floor(x + 0.5), x => Math.ceil(x - 0.5)] : [])];
+  const cutAs = share => {
+    const whole = cuts.map(cut => x => Math.max(1, cut(x * share + (cut === Math.floor ? 1e-9 : 0)))), same = whole.filter(cut => cut(max) === size);
+    if (same.length) return other => {
+      const all = same.map(cut => Math.sign(by) * cut(other));
+      return near ? [Math.min(...all), Math.max(...all)] : all[0];
+    };
+  };
+  const simple = exact > 0 && (near || Array.from({ length: 48 }, (_, i) => i + 1).some(q => Math.abs(exact * q - Math.round(exact * q)) < 1e-9));
+  const asked = simple && cutAs(exact);
+  if (asked) return asked;
   for (let q = 1; size && q <= max; q++) {
     for (const p of new Set([Math.ceil(size * q / max - 1e-9), ...(near ? [Math.round(size * q / max)] : [])])) {
-      const same = cuts.filter(cut => cut(max * p / q) === size);
-      if (p && same.length) return other => {
-        const all = same.map(cut => Math.sign(by) * cut(other * p / q));
-        return near ? [Math.min(...all), Math.max(...all)] : all[0];
-      };
+      const found = p && cutAs(p / q);
+      if (found) return found;
     }
   }
   return () => by;
@@ -719,21 +730,35 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     state.stats = STAT_IDS.map(stat => tableOf(state, stat, null));
     state.from = state.stats.map(table => table(state.set.evs, state.own));
   }
+  // A drain or a recoil comes from the same roll as the hit before it.
+  for (const part of parts) {
+    part.of = part.hit?.exact?.of && parts.find(({ hit }) => hit?.exact?.amounts && hit.key === part.hit.exact.of);
+    for (const { state } of part.of?.ends || []) if (!state.hits.includes(part)) state.hits.push(part);
+  }
   // How many of its rolls leave an HP that prints what the log shows. A hit takes whole
   // numbers, so between two rolls next to each other some amounts are never dealt.
-  const rollsOf = ({ hit: { exact, max }, ends }) => {
-    if (!exact?.amounts) return;
-    let force = 0, whole = max;
-    for (const { state, stat, table, value, sign } of ends) {
-      if (stat === 'hp') whole = Math.round(Math.exp(table(state.evs, state.nature)));
-      else force += sign * (table(state.evs, state.nature) - value);
-    }
-    exact.rooms ??= new Map();
-    if (!exact.rooms.has(whole)) exact.rooms.set(whole, exact.room(whole));
-    const room = exact.rooms.get(whole), key = Math.round(force * 1e5) * 1000 + whole;
+  const within = (x, [from, to]) => (Array.isArray(x) ? x[0] <= to && x.at(-1) >= from : x >= from && x <= to);
+  const rollsOf = part => {
+    if (!part.hit.exact?.amounts) return;
+    const [own, first] = [part, part.of].map(part => {
+      if (!part) return;
+      const { hit: { exact, max }, ends } = part;
+      let force = 0, whole = max;
+      for (const { state, stat, table, value, sign } of ends) {
+        if (stat === 'hp') whole = Math.round(Math.exp(table(state.evs, state.nature)));
+        else force += sign * (table(state.evs, state.nature) - value);
+      }
+      exact.rooms ??= new Map();
+      if (!exact.rooms.has(whole)) exact.rooms.set(whole, exact.room(whole));
+      return { exact, force, whole, room: exact.rooms.get(whole) };
+    });
+    const { exact, force, whole, room } = own, times = Math.round(force * 1e5), key = first?.room ? `${times} ${whole} ${first.whole}` : times * 1000 + whole;
     if (!room) return 0;
     exact.known ??= new Map();
-    if (!exact.known.has(key)) exact.known.set(key, exact.amounts(Math.exp(force)).filter(x => x >= room[0] && x <= room[1]).length);
+    if (!exact.known.has(key)) {
+      const dealt = first?.room && first.exact.amounts(Math.exp(force));
+      exact.known.set(key, exact.amounts(Math.exp(force)).filter((x, i) => within(x, room) && (!dealt || within(dealt[i], first.room))).length);
+    }
     return exact.known.get(key);
   };
   // How far a hit is, as a share, from what it took whatever its roll. Where some

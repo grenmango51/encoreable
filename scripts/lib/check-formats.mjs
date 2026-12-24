@@ -3974,6 +3974,48 @@ for (const [formatid, name, teams, wrong, choices, seed] of [
     assert(room && real.took[i] >= room[0] && real.took[i] <= room[1], `${name} ${hit.key}: ${room} without ${real.took[i]} of ${real.max}`);
   }
 }
+// A drain and a recoil come from the same roll as the hit before them: only rolls that explain
+// both lines count, whatever the spreads they were read from.
+for (const [user, move] of [
+  [{ species: 'Venusaur', ability: 'Overgrow', evs: { spa: 252, hp: 4 } }, 'Giga Drain'],
+  [{ species: 'Staraptor', ability: 'Intimidate', evs: { atk: 252, hp: 4 } }, 'Brave Bird'],
+]) {
+  const formatid = 'gen9ou', training = trainingFor(formatid), play = (evs) => {
+    const teams = [[{ ...user, ...evs && { evs }, moves: [move] }], [{ species: 'Garchomp', ability: 'Rough Skin', evs: { hp: 252, spd: 4 }, moves: ['Bulldoze'] }]]
+      .map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    game.makeChoices('team 1', 'team 1');
+    game.makeChoices('move 1', 'move 1');
+    game.makeChoices('move 1', 'move 1');
+    const inputLog = game.inputLog.slice(), [secret, open] = [1, 0].map(channel => battleLines(extractChannelMessages(game.log.join('\n'), [channel])[channel]));
+    const { maxhp } = game.p1.pokemon[0];
+    game.destroy();
+    let had = maxhp;
+    const moved = secret.filter(line => /^\|-(damage|heal)\|p1a/.test(line)).flatMap(line => {
+      const by = parseInt(line.split('|')[3]) - had;
+      had += by;
+      return /\[from\] (drain|Recoil)/.test(line) ? [Math.abs(by)] : [];
+    });
+    return { inputLog, turns: splitTurns(open), moved, maxhp };
+  };
+  const slots = [user.species, 'Garchomp'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null, pinned: s === 1 }));
+  const stat = Object.keys(user.evs)[0], wrong = { hp: 252, [stat]: 100 }, real = play(), end = real.turns.length - 1;
+  const { hits } = await readHits({ built: { inputLog: play(wrong).inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
+  const drains = hits.filter(hit => hit.exact?.of);
+  assert(drains.length && drains.length === real.moved.length, `${move} ${drains.length} ${real.moved}\n${real.turns.slice(1).flat().join('\n')}`);
+  const bare = evs => ({ hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0, ...evs });
+  const setOf = evs => ({ species: user.species, level: 100, nature: 'Serious', evs: bare(evs) });
+  const model = new Battle({ formatid }), statOf = evs => model.statModify(model.dex.species.get(user.species).baseStats, { ...setOf(evs), ivs: { [stat]: 31 } }, stat);
+  for (const [i, hit] of drains.entries()) {
+    const room = hit.exact.room(real.maxhp), all = hit.exact.amounts(statOf(user.evs) / statOf(wrong)).flat();
+    assert(room && real.moved[i] >= room[0] && real.moved[i] <= room[1] && all.includes(real.moved[i]), `${move} ${room} ${all} without ${real.moved[i]}`);
+    assert(hits.some(({ key, exact }) => key === hit.exact.of && exact), `${move} ${hit.exact.of}`);
+  }
+  // The real spread explains every line, and no other roll of the hit has to.
+  const pay = fitHits(model, hits, [[setOf(user.evs)], [{ species: 'Garchomp', level: 100, nature: 'Serious', evs: bare({ hp: 252, spd: 4 }) }]], { training, fixed: () => true, health: true, near: true, steps: 0 });
+  model.destroy();
+  assert.equal(pay.unfit, 0, JSON.stringify(real.turns.slice(1)));
+}
 // What changes a hit at its end (Life Orb) is asked after the log says how effective it is.
 for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['Snorlax', 'Thick Fat', false]]) {
   const formatid = 'gen9ou', teams = [
