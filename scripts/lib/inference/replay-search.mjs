@@ -2042,7 +2042,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   // The first dice of this start, and the trials spent before it.
   let firstSeed = options.sampleSeed ?? 1, earlier = 0;
   // Every order has run out once, so solve the hits before chasing any one.
-  let searchedOnce = false;
+  let searchedOnce = Boolean(process.env.ONCE);
   const advance = async function* (orders, openingTrials = 0) {
     for (const order of orders) {
       if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
@@ -2243,6 +2243,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const guided = order === 'guided' || order === 'empty';
   const usageFirst = order === 'usage' || guided;
   let redirected = false;
+  if (true) console.log('ORDER', order, resume ? 'resume' : '');
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const inspectStats = (trial, earlier = order === 'fit') =>
@@ -2308,9 +2309,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     });
   };
   const unhelped = new Map();
+  let best0 = null;
   const test = async (sets, base, retry) => {
     const packedTeams = sets.map(pack);
-    if (packedTeams.some(x => !x)) {
+    const dbg = msg => { if (true) { const was = (base?.sets ? base : best0)?.sets; const ch = []; if (was) sets.forEach((t, x) => t.forEach((m, y) => { const o = was[x][y]; for (const k of ['item', 'ability', 'nature', 'moves', 'evs', 'ivs']) if (JSON.stringify(m[k]) !== JSON.stringify(o?.[k])) ch.push(`${m.species}.${k}=${JSON.stringify(m[k])}`); })); console.log('   test', retry || '', ch.join(' ').slice(0, 300), '=>', msg); } };
+    if (packedTeams.some(x => !x)) { dbg('ILLEGAL');
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
       return;
     }
@@ -2360,6 +2363,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     const rank = score(built, channel);
     const trial = { sets, built, score: rank, sampleSeed };
+    dbg(JSON.stringify(rank) + ' ' + String(built.report.diffs?.[0]?.actual).slice(0, 90));
+    best0 ||= trial;
     // An edit can move the dice after it. Durations drawn before then come out
     // another length, which says nothing about the edit: draw them again. The
     // search does so itself for a team that gets further than the best one.
@@ -4348,7 +4353,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const known = new Map(), chains = new Map(), paces = new Map();
           let trial = start, furthest = null;
           // Each answer starts from the last, as long as they get anywhere.
-          for (let round = 0, idle = 0; idle < 1; round++) {
+          for (let round = 0, idle = 0; idle < (+process.env.IDLE || 1); round++) {
             let d = difference(trial), read = await readHits(trial, slots, turns, channel, d, halves);
             // The same spreads with other rolls can be enough. What a roll does is
             // only worked out until it is played, so an equal trial can teach the next.
@@ -4357,6 +4362,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
               const again = await test(trial.sets, { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } }, 'prior');
               for (const [i, face] of Object.entries(rolls.subs)) if (again.built.pins?.subs[i] !== face) refused.add(`${i} ${face}`);
+              console.log('   PRIOR', d.turn, d.index, d.expected, '/', d.actual, 'rolls', JSON.stringify(rolls.subs), 'got', Object.keys(rolls.subs).map(i => again.built.pins?.subs[i]).join(), 'score', again.score.join());
               if (better(trial.score, again.score)) break;
               if (reach(again)) return top;
               if (better(again.score, trial.score)) refused.clear();
@@ -4389,6 +4395,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const hit = hitAt(back ? back.diff : d);
             let more = (back || missed)?.more ?? (hit?.given && gainOff(d, turns)?.[0] > 1);
             if (hit?.leaves && more != null) more = !more;
+            if (true) console.log('   SOLVE', health, near, round, d.turn, d.index, 'hit', JSON.stringify(hit && { ...hit, target: hit.target?.name, given: hit.given && hit.given.slot?.name, raises: hit.raises?.stat + hit.raises?.value, against: hit.against?.stat + hit.against?.value }), 'more', more, 'keys', read.hits.map(h => h.key).join());
             // An effect that compared two stats can have gone the other way (Download).
             const other = more == null && sameButStat(d) && read.turned;
             if (read.overtaken) crossed = true;
@@ -4437,8 +4444,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const { slot, patch } of lowered) sets = replace(sets, slot, { ivs: Object.fromEntries(Object.entries(patch.ivs).map(([stat, iv]) => [stat, stat === 'spe' ? iv : iv | 1])) });
             const { pins } = trial.built;
             const rolls = pins && rollsFor(model, read, trial.built.dice, sets, trial.sets, training);
-            let played = await test(sets, rolls ? { ...trial, pinsKey: undefined, built: { ...trial.built, pins: { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } } } } : best, crossed && 'speeds');
+            let played = await test(sets, rolls ? { ...trial, pinsKey: undefined, built: { ...trial.built, pins: { ...pins, aimed: true, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } } } } : best, crossed && 'speeds');
             if (!played) break;
+            if (!played.built.report.complete) { const now = await readHits(played, slots, turns, channel, difference(played)); for (const l of now.lines) { const was = read.lines.find(x => x.turn === l.turn && x.index === l.index && x.who === l.who); if (was?.told !== undefined && was.told !== l.now) { console.log('   TOLD', l.who, l.turn, l.index, 'told', was.told, 'was', was.now, was.max, 'is', l.now, l.max, 'before', was.last?.told, l.last?.now, was.line, was.hit ? 'hit' : was.shared ? 'shared' : was.step ? 'step' : '?', JSON.stringify([was, l].map(x => x.hit && { reads: x.hit.reads.map(r => [r.slot?.name, r.stat, r.value, r.made?.map(m => [m.value, m.made])]), cuts: x.hit.cuts?.slice(-4), raw: x.hit.raw, die: x.hit.die?.i, face: x.hit.die?.value, amount: x.hit.amount, steps: x.hit.steps?.map(s => [s.value, s.made]) }))); break; } } }
+            console.log('   AIMED', JSON.stringify(rolls?.subs), 'got', Object.keys(rolls?.subs || {}).map(i => played.built.pins?.subs[i]).join(), 'score', played.score.join(), JSON.stringify(played.built.report.complete ? 'DONE' : difference(played)).slice(0, 300));
+            if (true && !played.built.report.complete) { const now = await readHits(played, slots, turns, channel, difference(played)); for (const h of now.hits) { const was = known.get(h.key); if (!was?.exact?.amounts || !h.exact?.amounts) continue; const q = share({ ...h, max: 1 }) / share({ ...was, max: 1 }); const say = was.exact.amounts(q, [h.raises?.value, h.against?.value]), real = h.exact.amounts(1); if (say.join() !== real.join()) console.log('MODEL', h.key, h.raises?.stat, q.toFixed(4), say.join() === real.join() ? 'same' : say.every((x, i) => Math.abs(x - real[i]) <= 2) ? 'near' : 'OFF', say.slice(0, 3).join(), real.slice(0, 3).join()); } }
             // The hit before a heal that is off can have been any roll that printed
             // the same.
             played = await otherDice(played);
@@ -4518,6 +4528,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           .map(hp => ({ hp, lines: lost(slot, { ...set, evs: { ...set.evs, hp } }) })) : [];
         return all.filter(x => x.lines < lines).sort((a, b) => a.lines - b.lines || Math.abs(a.hp - hp) - Math.abs(b.hp - hp))[0];
       };
+      for (const slot of struck) { const set = start.sets[slot.s][slot.i]; if (!lost(slot, set)) continue; console.log('   MAXIMA', slot.name, bodyIn(model, slot, set).name, Array.from({ length: 33 }, (_, n) => { const hp = training.evs ? n * 8 - (n > 31 ? 4 : 0) : n; const m = hpAt(model, bodyIn(model, slot, set), set, hp); return `${m}:${unshown(slot)(m)}`; }).join(' ')); }
       const maxima = new Map(struck.map(slot => [slot, printing(slot, start.sets)?.hp]).filter(([, hp]) => hp !== undefined));
       const fit = (hits, steps, maxima, gear, seed) => {
         const patches = fitHits(model, hits, start.sets, { gear, seed, training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
@@ -4584,6 +4595,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const solve = async () => {
       if (solved.has(position)) return;
       solved.add(position);
+      if (true) console.log('   SETS', best.score.join(), best.sets.flat().map(x => `${x.species} ${x.item} ${x.nature} ${Object.values(x.evs).join('/')}`).join(' ; '));
       const fitted = await solveHits();
       if (!further()) await solveSwapped(fitted);
       // An amount that goes by the maximum alone can be off by a point because only a
