@@ -3439,6 +3439,24 @@ console.log('PASS: both lines of a shared HP change say how far off one maximum 
 }
 console.log('PASS: the hit after a shared HP change moves both maxima together.');
 
+// A hit so weak that Showdown raises it from 0 to 1 has no list of what each roll does.
+// The HP it leads to is followed all the same.
+{
+  const formatid = 'gen9nationaldex', names = ['Caterpie', 'Skarmory'];
+  const team = set => Teams.pack([{ nature: 'Hardy', evs: { hp: 4 }, ...set }]);
+  const battle = new Battle({ formatid, seed: '1,2,3,4',
+    p1: { name: 'A', team: team({ species: names[0], ability: 'Run Away', item: 'Life Orb', moves: ['Bug Bite'], level: 10 }) },
+    p2: { name: 'B', team: team({ species: names[1], ability: 'Keen Eye', moves: ['Iron Defense'], level: 100 }) } });
+  for (const choice of ['team 1', 'move 1']) battle.makeChoices(choice, choice);
+  const turns = splitTurns(battleLines(extractChannelMessages(battle.log.join('\n'), [-1])[-1])), inputLog = battle.inputLog.slice();
+  battle.destroy();
+  const slots = names.map((name, s) => ({ s, i: 0, side: sides[s], name, max: null })), index = turns[1].length - 1;
+  const { hits, chains } = await readHits({ built: { inputLog } }, slots, turns, -1, { turn: 1, index });
+  assert.deepEqual(hits.map(hit => [Boolean(hit.exact), Boolean(hit.exact?.amounts)]), [[true, false]]);
+  assert.equal(chains.length, 2);
+}
+console.log('PASS: a hit too weak to follow roll by roll keeps its place among the others.');
+
 // A move an ability drew in was chosen for another target.
 for (const [ability, drawer, move, species, own] of [
   ['Lightning Rod', 'Raichu', 'Thunderbolt', 'Blissey', 'Natural Cure'], ['Storm Drain', 'Gastrodon', 'Scald', 'Slowking', 'Oblivious']]) {
