@@ -1180,9 +1180,8 @@ export async function itemWeights(trial, slot, turn, at, items) {
   return all.at(-1)?.weights || new Map();
 }
 
-// The same for each of its hits, up to a turn or in that one alone.
-export async function itemTimes(trial, { s, i }, items, turn, wanted) {
-  const all = [];
+// Plays the trial again up to a turn, with `hook` put in once the battle has its teams.
+async function playedAgain(trial, turn, hook) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   let hooked = false;
@@ -1192,45 +1191,82 @@ export async function itemTimes(trial, { s, i }, items, turn, wanted) {
       const b = stream.battle;
       if (!b?.p2?.team) continue;
       if (b.turn > turn) break;
-      if (hooked) continue;
+      if (!hooked) hook(b);
       hooked = true;
-      const { getDamage } = b.actions;
-      b.actions.getDamage = function (source, target, move, ...rest) {
-        const mon = [source, target].find(x => x?.set === b.sides[s].team[i]);
-        if (mon && (!wanted || b.turn === turn && wanted(b.log.length))) {
-          const { item, itemState, lastItem, usedItemThisTurn, ateBerry } = mon, lines = b.log.length;
-          const still = { random: () => 0, randomChance: () => false, sample: list => list[0] };
-          const own = Object.keys(still).filter(k => Object.hasOwn(b, k)).map(k => [k, b[k]]);
-          // A move can use up a list of its own when it is asked (Beat Up's allies).
-          const fresh = () => typeof move !== 'object' ? move :
-            Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
-          const amount = id => {
-            Object.assign(mon, { item: id, itemState: { ...itemState, id } });
-            try { return Number(getDamage.call(this, source, target, fresh(), true)); } finally {
-              Object.assign(mon, { item, itemState, lastItem, usedItemThisTurn, ateBerry });
-              b.log.length = lines;
-            }
-          };
-          Object.assign(b, still);
-          try {
-            const held = amount(item), weights = new Map();
-            if (held > 0) all.push({ turn: b.turn, at: lines, target: target.set, weights });
-            if (held > 0) for (const name of items) {
-              const times = amount(toID(name)) / held;
-              if (times >= 0 && times !== 1) weights.set(name, times);
-            }
-          } finally {
-            for (const k of Object.keys(still)) delete b[k];
-            Object.assign(b, Object.fromEntries(own));
-          }
-        }
-        return getDamage.call(this, source, target, move, ...rest);
-      };
     }
-    const setOf = stream.battle?.sides.flatMap(({ team }, s) => team.map((set, i) => [set, `${s}:${i}`]));
-    for (const hit of all) hit.target = new Map(setOf).get(hit.target);
-    return all;
   } finally { stream.destroy(); await drain; }
+}
+
+// What `ask` answers with each of these items in this Pokemon's hands. Nothing it does
+// stays, and it moves no dice.
+function withEach(b, mon, items, ask) {
+  const { item, itemState, lastItem, usedItemThisTurn, ateBerry } = mon, lines = b.log.length;
+  const still = { random: () => 0, randomChance: () => false, sample: list => list[0] };
+  const own = Object.keys(still).filter(k => Object.hasOwn(b, k)).map(k => [k, b[k]]);
+  Object.assign(b, still);
+  try {
+    return items.map((name) => {
+      const id = toID(name);
+      Object.assign(mon, { item: id, itemState: { ...itemState, id } });
+      try { return ask(); } finally {
+        Object.assign(mon, { item, itemState, lastItem, usedItemThisTurn, ateBerry });
+        b.log.length = lines;
+      }
+    });
+  } finally {
+    for (const k of Object.keys(still)) delete b[k];
+    Object.assign(b, Object.fromEntries(own));
+  }
+}
+
+// The same for each of its hits, up to a turn or in that one alone.
+export async function itemTimes(trial, { s, i }, items, turn, wanted) {
+  const all = [], names = [...items];
+  let setOf;
+  await playedAgain(trial, turn, (b) => {
+    setOf = new Map(b.sides.flatMap(({ team }, s) => team.map((set, i) => [set, `${s}:${i}`])));
+    const { getDamage } = b.actions;
+    b.actions.getDamage = function (source, target, move, ...rest) {
+      const mon = [source, target].find(x => x?.set === b.sides[s].team[i]);
+      if (mon && (!wanted || b.turn === turn && wanted(b.log.length))) {
+        // A move can use up a list of its own when it is asked (Beat Up's allies).
+        const fresh = () => typeof move !== 'object' ? move :
+          Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
+        const [held, ...others] = withEach(b, mon, [mon.item, ...names], () => Number(getDamage.call(this, source, target, fresh(), true)));
+        const weights = names.map((name, k) => [name, others[k] / held]).filter(([, times]) => times >= 0 && times !== 1);
+        if (held > 0) all.push({ turn: b.turn, at: b.log.length, target: setOf.get(target.set), weights: new Map(weights) });
+      }
+      return getDamage.call(this, source, target, move, ...rest);
+    };
+  });
+  return all;
+}
+
+// The items that would have spared this Pokemon, without a word, a part of what was done
+// to it in that turn: a hit's secondary effect, a status, a stat drop.
+const SPARING = ['ModifySecondaries', 'SetStatus', 'TryAddVolatile', 'TryBoost'];
+async function sparingItems(validator, trial, { s, i }, turn) {
+  const set = trial.sets[s][i], sparing = new Set(), items = validator.dex.items.all().filter(item => item.exists &&
+    SPARING.some(id => item[`on${id}`]) && !validator.checkItem({ ...set, item: item.name }, item, {})).map(item => item.name);
+  const much = x => (x && typeof x === 'object' ? Object.keys(x).length : Number(Boolean(x)));
+  await playedAgain(trial, turn, (b) => {
+    const { runEvent } = b;
+    let asking = false;
+    b.runEvent = function (id, target, source, effect, relay, ...rest) {
+      if (!asking && b.turn === turn && target?.set === b.sides[s].team[i] && SPARING.includes(id)) {
+        asking = true;
+        const [held, ...others] = withEach(b, target, [target.item, ...items], () => {
+          const lines = b.log.length, fresh = Array.isArray(relay) ? [...relay] : relay && relay.constructor === Object ? { ...relay } : relay;
+          const left = much(runEvent.call(this, id, target, source, effect, fresh, ...rest));
+          return b.log.length > lines ? Infinity : left;
+        });
+        items.forEach((name, k) => { if (others[k] < held) sparing.add(name); });
+        asking = false;
+      }
+      return runEvent.call(this, id, target, source, effect, relay, ...rest);
+    };
+  });
+  return [...sparing];
 }
 
 function* neighbours(set, stat, dex, fixedNature, training) {
@@ -3631,6 +3667,29 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       } finally { model.destroy(); }
       return false;
     };
+    // What a move did to one Pokemon only in the trial (a flinch, a drop, a status) can be
+    // what its item or its ability spares it. Without the one it had, the hits before it
+    // can need other stats. It can then uncover the same on the next one that move hit, or
+    // what an item or an ability that was only a guess does there.
+    const trySparing = async (base = best, before = []) => {
+      const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
+      const slot = slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2])), id = slot && `${slot.side}:${slot.i}`;
+      if (!(got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1])) || tagsOf(String(d.actual)).from ||
+        !slot || slot.pinned || before.includes(id) || got[1] === want[1] && got[2] === want[2]) return false;
+      const set = base.sets[slot.s][slot.i], spares = ability => SPARING.some(event => validator.dex.abilities.get(ability)[`on${event}`]);
+      const items = slot.items.length ? await sparingItems(validator, base, slot, d.turn) : [];
+      for (const patch of [...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability)).map(ability => ({ ability }))]) {
+        const trial = !done() && await test(replace(base.sets, slot, patch), base);
+        if (!trial) continue;
+        if (better(trial.score, next.score)) next = trial;
+        const solved = !further() && chaining && readable(trial) ? await solveHits(trial) : trial;
+        if (further()) return true;
+        if (solved.score.some((v, k) => v !== base.score[k]) || difference(solved).actual === d.actual) continue;
+        const moved = [...before, id];
+        if (await trySparing(solved, moved) || await tryAnnouncement(solved, new Set(moved.flatMap(id => [`${id}:item`, `${id}:ability`])))) return true;
+      }
+      return false;
+    };
     // One that flinched only in the log can have been hit by a move that needs an item
     // or an ability for that (King's Rock, Stench). The hits it was given another one
     // for can then need other stats.
@@ -4399,6 +4458,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
       if (await tryFewer() || await tryAttacks() || await tryForeseen() || await tryTaste()) break experiments;
+      if (await trySparing()) break experiments;
       const stopped = await flinches();
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
       const mistyped = mistypedBy(diff, turns, slots, validator.dex);

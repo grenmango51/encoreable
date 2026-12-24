@@ -3852,6 +3852,24 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 12, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
+  // Neither a flinch nor a drop, on two that were hit: each has an item that spares it that,
+  // and the hit on one was fitted with another.
+  {
+    const cloaked = (species, ability, moves) => ({ species, ability, item: 'Covert Cloak', nature: 'Calm', evs: { hp: 252, spd: 252 }, moves });
+    const game = played('gen9doublesou', [
+      [{ species: 'Incineroar', ability: 'Blaze', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Fake Out'] },
+        { species: 'Milotic', ability: 'Marvel Scale', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Icy Wind'] }],
+      [cloaked('Blastoise', 'Torrent', ['Iron Defense']), cloaked('Rillaboom', 'Overgrow', ['Drum Beating'])],
+    ], ['team 12', 'team 12'], [['move 1 1, move 1', 'move 1, move 1 2']], 0);
+    assert(game.observed.some(line => line.startsWith('|move|p2a: Blastoise')) && !game.observed.some(line => /^\|-unboost\|p2/.test(line)), game.observed.join('\n'));
+    const sets = readOff(game).map((team, s) => team.map((set, i) => {
+      const { ability, nature, evs, moves } = game.sets[s][i];
+      return Object.assign(set, { ability, nature, evs, moves });
+    }));
+    Object.assign(sets[1][1], { item: 'Assault Vest', evs: { ...sets[1][1].evs, def: 252, spd: 0 }, nature: 'Bold' });
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 260, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
   // A battle put back to an earlier turn keeps the rules added to its format's name.
   {
     const game = played('gen9ou@@@hproundeddownmod', [
