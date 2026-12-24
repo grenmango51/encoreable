@@ -4145,8 +4145,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return trial;
       };
       const fit = async (slot, patch) => {
-        const trial = await test(replace(start.sets, slot, patch), start), edited = patch.ability ? await covered(slot, trial) : trial;
+        let edited = await test(replace(start.sets, slot, patch), start);
+        if (patch.ability) edited = await covered(slot, edited);
         if (edited && better(edited.score, next.score)) next = edited;
+        if (edited && !further() && !readable(edited) && sooner(edited)) {
+          // A larger hit can set off an item that was only a guess (Focus Sash).
+          const undone = [];
+          announcements = 12;
+          await tryAnnouncement(edited, new Set(Object.keys(patch).map(field => `${slot.side}:${slot.i}:${field}`)), undone);
+          edited = undone[0]?.trial;
+        }
         if (!further() && edited && readable(edited)) await solveHits(edited, passes);
         return further() || done();
       };
