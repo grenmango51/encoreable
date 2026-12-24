@@ -1011,6 +1011,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     }
   }
   all.forEach((state, i) => Object.assign(state, kept[i]));
+  if (true) { parts.forEach(off); const bad = parts.filter(p => p.wrong); console.log('   FIT health', health, 'near', near, 'cost', best.toFixed(3), 'parts', parts.length, 'wrong', bad.map(({ hit, wrong }) => `${hit.key} ${hit.target?.name}${hit.given ? ' given ' + (hit.given.slot?.name) : ''} ${wrong.toFixed(4)} takes ${hit.takes.map(x => x.toFixed(3))} has ${(hit.top * hit.low / hit.max).toFixed(3)},${(hit.top / hit.max).toFixed(3)} floor ${(hit.floor||0).toFixed(3)} ceil ${(hit.ceiling||9).toFixed(3)}`).join(' ; ')); }
   parts.forEach(off);
   return Object.assign(all.filter(({ set, own, evs, nature }) => nature !== own || STAT_IDS.some(s => evs[s] !== set.evs[s]))
     .map(({ slot, set, own, evs, nature }) => ({ slot, patch: { evs, nature: nature === own ? set.nature : nature.name } })),
