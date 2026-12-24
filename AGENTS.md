@@ -410,7 +410,7 @@ a spread counts by how many of them fit, cut to whole numbers the way Showdown c
 printed between two hits narrows what both took, and a drain or a recoil is the same
 hit shown out of another maximum: only rolls of that hit that print both lines count. Under each maximum only some whole numbers of HP print every line between two hits, so what
 a hit can have taken is worked out again for each maximum a spread gives. The share of a maximum an effect takes is the one
-Showdown asked for before it cut it to a whole number; what Leech Seed or a Wish gives can be any amount its giver's maxima allow. A hit on itself in confusion goes by
+Showdown asked for before it cut it to a whole number, and Toxic takes a sixteenth that is cut first a number of times; what Leech Seed or a Wish gives can be any amount its giver's maxima allow. A hit on itself in confusion goes by
 the Pokémon's own Attack over its own Defense. What share a printed HP stands for is read off the simulator's
 own display (`printedShares`): Champions rounds a percentage down and marks which side of a half or a fifth it is on, other
 formats round it up. A Substitute bounds the hit it stopped, a delayed hit up to Gen 4 (Doom Desire) goes by the stats

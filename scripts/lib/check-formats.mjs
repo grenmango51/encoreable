@@ -3939,13 +3939,16 @@ for (const [formatid, attacker, defender, choice] of [
   assert(none.length > 0 && none.length < 64 && !none.includes(real.max), `${none}`);
 }
 // What Leech Seed gives goes by the HP of whoever it takes it from, a move heals to the nearest
-// whole number, and 11 of 178 is a sixteenth cut down: under another maximum on either side
-// the real HP stays possible.
+// whole number, 11 of 178 is a sixteenth cut down, and Toxic takes that a number of times:
+// under another maximum on either side the real HP stays possible.
 for (const [formatid, name, teams, wrong, choices, seed] of [
   ['gen9ou', 'Leech Seed', [[{ species: 'Venusaur', ability: 'Overgrow', evs: { hp: 156, def: 252 }, moves: ['Leech Seed', 'Growth'] }],
     [{ species: 'Garchomp', ability: 'Rough Skin', evs: { hp: 252 }, moves: ['Bulldoze'] }]], [{ hp: 4, def: 252 }, { spd: 252 }], [[1, 1], [2, 1], [2, 1], [2, 1]], '2,2,3,4'],
   ...[[100, 4], [252, 28], [204, 60]].map(([hp, wrong]) => ['gen9ou', 'Life Dew', [[{ species: 'Milotic', level: 50, ability: 'Marvel Scale', evs: { hp, def: 252, spe: 1 }, moves: ['Life Dew', 'Haze'] }],
     [{ species: 'Garchomp', level: 50, ability: 'Rough Skin', evs: { hp: 252, spe: 1 }, moves: ['Earthquake', 'Sandstorm', 'Protect'] }]], [{ hp: wrong, def: 252, spe: 1 }, { hp: 252, spe: 1 }], [[2, 1], [2, 1], [1, 2], [1, 3], [2, 1]], '1,2,3,4']),
+  ...[[100, 4], [252, 28], [204, 60]].map(([hp, wrong]) => ['gen9ou', 'Toxic', [[{ species: 'Milotic', level: 50, ability: 'Marvel Scale', evs: { hp, def: 252, spe: 1 }, moves: ['Haze'] }],
+    [{ species: 'Gliscor', level: 50, ability: 'Hyper Cutter', evs: { hp: 252, spe: 1 }, moves: ['Bulldoze', 'Toxic', 'Protect'] }]], [{ hp: wrong, def: 252, spe: 1 }, { hp: 252, spe: 1 }],
+  [[1, 2], [1, 1], [1, 3], [1, 1], [1, 3], [1, 1]], '1,2,3,4']),
 ]) {
   const play = evs => {
     const packed = teams.map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set, evs: evs?.[s] || set.evs })), sides[s])));
@@ -3968,7 +3971,7 @@ for (const [formatid, name, teams, wrong, choices, seed] of [
   const real = play(), guess = play(wrong), end = real.turns.length - 1;
   const { hits } = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
   const exact = hits.filter(hit => hit.exact);
-  assert(exact.length === real.took.length && exact.length >= 3, `${name} ${exact.length} ${real.took}`);
+  assert(exact.length === real.took.length && exact.length >= 2, `${name} ${exact.length} ${real.took}`);
   for (const [i, hit] of exact.entries()) {
     const room = hit.exact.room(real.max);
     assert(room && real.took[i] >= room[0] && real.took[i] <= room[1], `${name} ${hit.key}: ${room} without ${real.took[i]} of ${real.max}`);

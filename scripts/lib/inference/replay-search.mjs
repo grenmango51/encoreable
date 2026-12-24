@@ -4147,10 +4147,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               else bound.ceiling = Math.min(bound.ceiling || Infinity, x / step);
               bounds.set(hit.key, bound);
             }
-            const patches = fitHits(model, [...known.values()].map(hit => {
+            const asked = [...known.values()].map(hit => {
               const { floor = 0, ceiling = Infinity, apart = [] } = bounds.get(hit.key) || {}, x = share(hit);
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
-            }), trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && read.paces, seed: round + 1 });
+            });
+            const answer = seed => fitHits(model, asked, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health,
+              near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && read.paces, seed });
+            // Working one out again from other numbers costs far less than a trial.
+            let patches = answer(round + 1);
+            for (let again = 1; patches.unfit && again < 4; again++) {
+              const other = answer(round + 1 + 97 * again);
+              if (other.unfit < patches.unfit) patches = other;
+            }
             ({ unfit } = patches);
             if (!patches.length) break;
             let played = await test(patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets), best);
