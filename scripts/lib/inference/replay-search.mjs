@@ -3904,7 +3904,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return missing.get(slot);
       };
       const share = ({ raises, against, given, max }) => (raises?.value ?? 1) * (given?.value ?? 1) / (against?.value ?? 1) / max;
+      let top = start;
       const reach = trial => {
+        if (better(trial.score, top.score)) top = trial;
         if (better(trial.score, next.score)) next = trial;
         return further();
       };
@@ -3922,13 +3924,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
               const again = await test(trial.sets, { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } }, 'prior');
               if (better(trial.score, again.score)) break;
-              if (reach(again)) return;
+              if (reach(again)) return top;
               if (!better(again.score, trial.score)) same++;
               trial = again;
               d = difference(trial);
               read = await readHits(trial, slots, turns, channel, d);
             }
-            if (done()) return;
+            if (done()) return top;
             for (const hit of read.hits) known.set(hit.key, hit);
             const hitAt = ({ turn, index }) => read.hits.find(hit => hit.key === `${turn}|${index}`);
             const missed = missedHit(trial, d, turns, slots), back = !(missed && hitAt(d)) && hitBefore(d, turns, slots);
@@ -3952,13 +3954,35 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (!better(redrawn.score, played.score)) break;
               played = redrawn;
             }
-            if (reach(played)) return;
+            if (reach(played)) return top;
             if (!furthest || better(played.score, furthest)) [furthest, idle] = [played.score, 0];
             else idle++;
             trial = played;
           }
         }
+        return top;
       } finally { model.destroy(); }
+    };
+    // No spread does it where that hit takes another item as well. The hits before it
+    // then have to fit again, all of them at once.
+    const solveHolding = async (start, passes) => {
+      if (!readable(start)) return;
+      const missed = difference(start), hit = missedHit(start, missed, turns, slots) || hitBefore(missed, turns, slots);
+      if (!hit) return;
+      const { readings, equipment } = await statHints(start, slots, channel, hit.diff || missed, false), holding = new Set();
+      for (const { by, at } of readings(hit.target)) {
+        if (holding.has(by) || !by.items.length) continue;
+        holding.add(by);
+        const offered = askedItems(by, equipment.get(`${by.side}:${by.i}`)?.get(at));
+        for (const item of (await itemsFor(start, by, hit, (hit.diff || missed).turn, at, offered)).slice(0, 6)) {
+          if (done()) return;
+          const edited = await test(replace(start.sets, by, { item }), start);
+          if (edited && better(edited.score, next.score)) next = edited;
+          if (further()) return;
+          if (edited && readable(edited)) await solveHits(edited, passes);
+          if (further()) return;
+        }
+      }
     };
     const solve = async () => {
       if (solved.has(position)) return;
@@ -3987,7 +4011,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // The hits before it usually need other rolls under another maximum.
         const start = await test(sets, best, 'redraw');
         if (better(start.score, next.score)) next = start;
-        if (!further() && readable(start)) await solveHits(start, [[false, true], [false, false]]);
+        if (further()) return;
+        if (!readable(start)) continue;
+        const fitted = await solveHits(start, [[false, true], [false, false]]);
+        if (!further()) await solveHolding(fitted, [[false, true], [false, false]]);
         if (further()) return;
       }
     };
