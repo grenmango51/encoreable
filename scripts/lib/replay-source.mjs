@@ -25,7 +25,7 @@ import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
 import { broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
-import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
+import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { inTodaysLines } from './older-logs.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -1088,9 +1088,10 @@ export function settledEntrances(lines, formatid, side, index) {
  * The order a party without a preview started in, by the hits of an old Beat Up: one
  * by each member that has not fainted and has no status, in the order they stand in,
  * and as strong as its base Attack. That orders guesses only. Members never seen
- * come back without a `mon`, with the base Attack their hits ask for.
+ * come back without a `mon`, with the base Attack their hits ask for, which should
+ * be about that of a Pokemon played in the format.
  */
-function beatUpOrder(dex, mons, size, lines, side) {
+function beatUpOrder(formatid, dex, mons, size, lines, side) {
   const steps = [], out = new Set(), left = new Map();
   let use = null;
   for (const line of lines) {
@@ -1120,6 +1121,8 @@ function beatUpOrder(dex, mons, size, lines, side) {
     else if (own && kind === '-cureteam') for (const mon of mons) if (left.get(`${side}a: ${mon.name}`)) out.delete(mon.name);
   }
   const attack = mon => dex.species.get(mon.species).baseStats.atk;
+  const played = Object.keys(formatGuesses(formatid, battleDateOf(lines))?.spreads || {}).map(name => dex.species.get(name));
+  const attacks = new Set((played.length ? played : dex.species.all().filter(sp => !sp.isNonstandard)).map(sp => sp.baseStats.atk));
   const middle = list => list.reduce((sum, { v, counts }) => sum + v * counts, 0) / list.reduce((sum, { counts }) => sum + counts, 0);
   const apart = (list, mean) => list.reduce((sum, { v, counts }) => sum + counts * (v - mean) ** 2, 0);
   const unseen = Array.from({ length: Math.max(0, (size || 0) - mons.length) }, () => ({}));
@@ -1156,8 +1159,8 @@ function beatUpOrder(dex, mons, size, lines, side) {
     for (const list of asked.values()) {
       const mean = middle(list);
       off += apart(list, mean);
-      // Nobody hits much harder or softer than these.
-      off += Math.max(0, Math.log(45 / Math.exp(mean)), Math.log(Math.exp(mean) / 135));
+      const nearest = Math.min(...[...attacks].map(atk => Math.abs(Math.log(atk) - mean)));
+      off += Math.max(0, nearest - 0.12) * Math.min(1, list.reduce((sum, { counts }) => sum + counts, 0));
     }
     for (const [x, needs] of atLeast) off += Math.max(0, Math.log(needs / 135));
     if (best && off >= best.off - 1e-9) continue;
@@ -1256,7 +1259,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   // So do the hits of a Beat Up that names nobody, and what those not seen are like.
   let gaps = [];
   if (hiddenRoster && lines.some(line => line.startsWith(`|move|${side}a: `) && line.split('|')[3] === 'Beat Up')) {
-    const order = beatUpOrder(dex, mons, teamSize, lines, side);
+    const order = beatUpOrder(formatid, dex, mons, teamSize, lines, side);
     mons.splice(0, mons.length, ...order.filter(x => x.mon).map(x => x.mon));
     gaps = order.flatMap((x, at) => x.mon ? [] : [{ at, atk: x.atk }]);
   }
@@ -1811,7 +1814,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       })),
     };
   }
-  return { sets, assumed, boxes };
+  return { sets, assumed, boxes, gaps };
 }
 
 /**
@@ -1942,7 +1945,8 @@ export function alignedTeam(source, packed, i, supplied = true) {
   if (size && !source.lines.some(l => l.startsWith(`|poke|${side}|`)) && Teams.unpack(packed).length !== Number(size.split('|')[3])) {
     throw new Error(`${side}: the replay announces a team of ${size.split('|')[3]} Pokémon. Supply the entire roster.`);
   }
-  return teamInLogOrder(source.formatid, packed, setsFromLog(source.lines, side, source.formatid).sets, side);
+  const { sets, gaps } = setsFromLog(source.lines, side, source.formatid);
+  return teamInLogOrder(source.formatid, packed, sets, side, gaps);
 }
 
 /**

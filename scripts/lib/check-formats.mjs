@@ -2612,7 +2612,7 @@ console.log('PASS: a rebuild asks for a Speed without touching the dice.');
     assert(now >= def * 1.07 && now <= def * 1.25, `${def} -> ${now}`);
   }
 
-  // Another type of Hidden Power needs other IVs, and nothing else changes.
+  // Another type of Hidden Power needs other IVs, and nothing else changes but by a point.
   const set = { species: 'Zapdos', nature: 'Bold', level: 100, moves: ['Thunderbolt', 'Hidden Power Ghost'],
     evs: fullEvs({ hp: 20, def: 8, spa: 128, spd: 12, spe: 4 }), ivs: { hp: 15, atk: 31, def: 0, spa: 31, spd: 0, spe: 31 } };
   const stats = ({ evs, ivs }) => battle.spreadModify(battle.dex.species.get(set.species).baseStats, { ...set, evs, ivs });
@@ -2620,13 +2620,14 @@ console.log('PASS: a rebuild asks for a Speed without touching the dice.');
   let types = 0;
   for (const move of battle.dex.moves.all().filter(m => m.id === 'hiddenpower' && m.name !== 'Hidden Power')) {
     const patch = typedSpread(battle, set, move.name, training);
-    if (!patch) continue;
-    types++;
     assert.equal(battle.dex.getHiddenPower(patch.ivs).type, move.type);
-    const { atk: _, ...now } = stats(patch);
-    assert.deepEqual(now, read, move.name);
+    const { atk: _, ...now } = stats(patch), off = Object.keys(read).map(s => Math.abs(now[s] - read[s]));
+    assert(Math.max(...off) <= 1, `${move.name} ${off}`);
+    types += Number(!off.some(Boolean));
   }
   assert(types >= 12, `only ${types} types`);
+  // The slowest a Grass one allows, not the 31 IVs the validator would fill in.
+  assert.equal(typedSpread(battle, { ...set, evs: fullEvs({ hp: 252, spa: 252 }), ivs: { ...set.ivs, spe: 0 } }, 'Hidden Power Grass', training).ivs.spe, 1);
   battle.destroy();
 }
 console.log('PASS: a repair of Speeds, of one stat or of a Hidden Power leaves the other stats alone.');
@@ -3467,6 +3468,53 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
   }
   // Both teams hidden, read off the log.
   const readOff = game => sides.map(side => setsFromLog(game.observed, side, game.formatid, { standIn: true, channel: 0 }).sets);
+  // Guesses that are right but for what one line tells. A side without any is known.
+  for (const [game, wrong, most] of [
+    // The Weezing that acted too soon in the trial is a Zoroark there as well.
+    [played('gen9ou', [
+      [{ species: 'Gholdengo', ability: 'Good as Gold', nature: 'Modest', moves: ['Nasty Plot', 'Shadow Ball', 'Make It Rain'] }],
+      [{ species: 'Zoroark-Hisui', ability: 'Illusion', nature: 'Quiet', evs: { hp: 252 }, ivs: { spe: 0 }, moves: ['Nasty Plot'] },
+        { species: 'Weezing-Galar', ability: 'Levitate', moves: ['Protect'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 3', 'move 1']], 0),
+    [null, { nature: 'Timid', evs: { spa: 252, spe: 252 }, ivs: { spe: 31 } }], 12],
+    // A spread move tells only by their places whom it reached.
+    [played('gen9doublesou', [
+      [{ species: 'Primarina', ability: 'Torrent', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252, spd: 4 }, moves: ['Hyper Voice'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+      [{ species: 'Kommo-o', ability: 'Bulletproof', item: 'Leftovers', nature: 'Calm', evs: { hp: 252, spd: 252, spe: 4 }, moves: ['Clangorous Soul'] }, { species: 'Heatran', ability: 'Flash Fire', moves: ['Will-O-Wisp'] }],
+    ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1, move 1 2']], 0),
+    [{ ability: 'Torrent', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252, spd: 4 } },
+      { ability: 'Soundproof', item: 'Leftovers', nature: 'Calm', evs: { hp: 252, spd: 252, spe: 4 } }], 12],
+    // One a Wiki Berry did not confuse has no nature that lowers its Sp. Atk.
+    [played('gen9ou', [
+      [{ species: 'Garchomp', ability: 'Rough Skin', evs: { hp: 252 }, moves: ['Earthquake'] }],
+      [{ species: 'Kingambit', ability: 'Defiant', item: 'Wiki Berry', nature: 'Lonely', evs: { hp: 252, atk: 252, spd: 4 }, moves: ['Iron Head'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1'], ['move 1', 'move 1']], 0),
+    [null, {}], 20],
+    // Sun makes a Hidden Power stronger only where that is Fire, and a Snorlax it hurts
+    // that much then has no Thick Fat.
+    [played('gen3ou', [
+      [{ species: 'Snorlax', ability: 'Immunity', item: 'Leftovers', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Curse'] }],
+      [{ species: 'Magneton', ability: 'Magnet Pull', item: 'Leftovers', nature: 'Modest', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Hidden Power Fire', 'Sunny Day'] }],
+    ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 1']], 0),
+    [{ ability: 'Thick Fat', item: 'Leftovers', nature: 'Careful', evs: { hp: 252, spd: 252 } },
+      { item: 'Leftovers', nature: 'Modest', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Hidden Power Rock', 'Sunny Day'] }], 12],
+  ]) {
+    const sets = readOff(game).map((team, s) => wrong[s] ? team : game.sets[s]);
+    for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s][0], patch);
+    const { built, work } = await searchReplay({ ...game, sets, known: wrong.map(patch => !patch) });
+    assert(built.report.complete && work.rebuilds <= most, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  {
+    // The hits of a Beat Up also show where in a supplied team those never seen stood.
+    const party = ['Dugtrio', 'Alakazam', 'Metagross', 'Chansey', 'Skarmory'];
+    const game = played('gen3ou', [
+      party.map((species, i) => ({ species, ability: ['Arena Trap', 'Synchronize', 'Clear Body', 'Natural Cure', 'Keen Eye'][i], moves: [i ? 'Protect' : 'Beat Up'] })),
+      [{ species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
+    ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['switch 3', 'move 1'], ['switch 5', 'move 1']], 0);
+    const [lead, ...rest] = game.sets[0];
+    const mine = alignedTeam({ formatid: game.formatid, lines: game.observed }, Teams.pack([lead, ...rest.reverse()]), 0);
+    assert.deepEqual(Teams.unpack(mine).map(set => set.species), party);
+  }
   {
     // After an Agility, Mega Metagross still moves behind a Darkrai: that takes a
     // Choice Scarf, and little Speed on the other side as well.
@@ -3512,6 +3560,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Crobat', ability: 'Inner Focus', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Confuse Ray', 'Nasty Plot'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 1', 'move 2']], 0, '4,2,3,4'),
     0, ['Calm Mind'], ['Psychic', 'Ice Beam', 'Surf'], '|-damage|p1a: Slowbro|96/100|[from] confusion', 80],
+    // What an ability tells of its foes' moves as it comes in, or does not.
+    ...[[['Light Screen', 'Hex'], ['Thunder Wave', 'Dragon Dance', 'Will-O-Wisp'], '|-ability|p1a: Hatterene|Anticipation'],
+      [['Light Screen', 'Thunder'], ['Thunder Wave', 'Hex', 'Shadow Ball'], '|turn|1']].map(([moves, standIns, shown]) => [played('gen9ou', [
+      [{ species: 'Hatterene', ability: 'Anticipation', moves: ['Calm Mind'] }], [{ species: 'Dragapult', ability: 'Infiltrator', moves }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Light Screen'], standIns, shown, 4]),
+    [played('gen9nationaldex', [
+      [{ species: 'Jynx', ability: 'Forewarn', moves: ['Calm Mind'] }], [{ species: 'Garchomp', ability: 'Rough Skin', moves: ['Protect', 'Earthquake'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Protect'], ['Fire Blast', 'Stone Edge', 'Swords Dance'], '|-activate|p1a: Jynx|ability: Forewarn|Earthquake', 6],
   ]) {
     assert(game.observed.some(line => line.startsWith(shown)), game.observed.join('\n'));
     const [guess] = readOff(game)[s], team = [Object.defineProperty({ ...guess, moves: [...seen, ...standIns] }, 'boxes', { value: { ...guess.boxes, standIns } })];

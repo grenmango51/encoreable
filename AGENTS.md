@@ -351,7 +351,8 @@ same dice, says which of them move it the right way (`itemWeights`), and only
 those get a trial, the nearest first. One that overshoots, or undoes an earlier
 hit, is kept for the stats to bring back. A knockout is told from another
 by how far it went past zero. A hit a Focus Sash, a Sturdy or an Endure held at 1 HP
-counts as the knockout it would have been (`heldHit`). A confused Pokémon that hurts itself deals and
+counts as the knockout it would have been (`heldHit`), where the replay shows what held it or that Pokémon can have
+nothing else. A confused Pokémon that hurts itself deals and
 takes a hit. Another type of Hidden Power comes with the nearest IVs that leave
 the stats already read alone. Where an edit leaves two actions in the wrong order, it tries
 another Speed for either; where that puts other pairs wrong, it learns each pair
@@ -410,7 +411,8 @@ and a maximum that cannot print the HP shown counts against them. The rolls are 
 that leave every Pokémon with a whole number of HP that prints all its lines. A roll that also sets a drain or a recoil has
 to suit both Pokémon, and one a play refused is not asked for again.
 Once every order has run out, and an amount that no hit dealt is still off, the hits are solved again from each of
-the likeliest maxima: a heal cut to a whole number leaves only a few that print every line. Where one of those asks
+the likeliest maxima: a heal cut to a whole number leaves only a few that print every line. What share of a maximum each cause
+takes is learned from the trials, for all Pokémon together and for each alone (Stealth Rock goes by the type). Where one of those asks
 for a hit no spread deals, they are solved once more under each item Showdown consulted there that moves it the right way.
 
 A Speed that puts two actions in order can undo an amount before them: the same
