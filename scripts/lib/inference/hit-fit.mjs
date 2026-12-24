@@ -529,6 +529,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (let i = 0; i < state.stats.length; i++) sum += 0.004 * Math.abs(state.stats[i](state.evs, state.nature) - state.from[i]);
     return sum;
   };
+  if (globalThis.probeTruth) probeHits(model, hits, sets, training);
   const donors = health ? STAT_IDS.filter(s => s !== 'spe') : STAT_IDS.filter(s => s !== 'spe' && s !== 'hp');
   let now = 0, best = 0, wrong = [];
   let kept = all.map(({ evs, nature }) => ({ evs, nature }));
@@ -565,4 +566,35 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   all.forEach((state, i) => Object.assign(state, kept[i]));
   return all.filter(({ set, own, evs, nature }) => nature !== own || STAT_IDS.some(s => evs[s] !== set.evs[s]))
     .map(({ slot, set, own, evs, nature }) => ({ slot, patch: { evs, nature: nature === own ? set.nature : nature.name } }));
+}
+
+export function probeHits(model, hits, sets, training) {
+  // Probe: does the model accept the real teams?
+  for (const hit of hits) {
+    const base = Math.log(hit.top / hit.max);
+    const real = slot => globalThis.probeTruth[slot.s][slot.i], plain = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const slotsIn = [hit.target, hit.raises?.slot, hit.against?.slot, hit.given?.slot].filter(Boolean);
+    if (slotsIn.some(slot => !real(slot) || plain(real(slot).species || real(slot).name) !== plain(sets[slot.s][slot.i].species))) continue;
+    const same = slotsIn.every(slot => ['item', 'ability'].every(k => plain(real(slot)[k]) === plain(sets[slot.s][slot.i][k])));
+    let force = 0;
+    const ends = [];
+    for (const [slot, stat, species, value, sign] of [
+      hit.raises && [hit.raises.slot, hit.raises.stat, hit.raises.species, hit.raises.value, 1],
+      hit.against && [hit.against.slot, hit.against.stat, hit.against.species, hit.against.value, -1],
+      hit.given && [hit.given.slot, 'hp', null, hit.given.value, 1], hit.target && [hit.target, 'hp', null, hit.max, -1]].filter(x => x?.[0])) {
+      const set = real(slot), forme = model.dex.species.get(species || sets[slot.s][slot.i].species);
+      const evs = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0, ...set.evs }, ivs = { ...Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap])), ...set.ivs };
+      const is = stat === 'hp' ? hpAt(model, forme, { ...set, ivs, evs }, evs.hp) : model.statModify(forme.baseStats, { ...set, level: set.level || sets[slot.s][slot.i].level, evs, ivs }, stat);
+      force += sign * Math.log(is / value);
+      ends.push(`${stat} ${value}>${is}`);
+    }
+    const most = Math.exp(base + force), least = most * hit.low, [from, to] = hit.takes;
+    const why = from > most ? 'weak' : to < least ? 'strong' : hit.floor > 0 && force < Math.log(hit.floor) || hit.ceiling < Infinity && force > Math.log(hit.ceiling) ? 'bound' :
+      hit.apart?.some(by => Math.abs(force - by) < 0.001) ? 'apart' : null;
+    const note = globalThis.probeModel, id = `${hit.key}|${same}`, had = note.get(id) || { key: hit.key, same, asked: 0, wrong: 0 };
+    had.asked++;
+    if (why) Object.assign(had, { wrong: had.wrong + 1, why, by: +(why === 'weak' ? Math.log(from / most) : why === 'strong' ? Math.log(least / Math.max(to, 1e-3)) : 0).toFixed(4), ends: ends.join(' '),
+      takes: hit.takes.map(x => +x.toFixed(4)), can: [+least.toFixed(4), +most.toFixed(4)] });
+    note.set(id, had);
+  }
 }

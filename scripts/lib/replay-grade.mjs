@@ -8,20 +8,21 @@ import { battleLines } from './protocol.mjs';
 import { baseFormat, expandedFormat } from './formats.mjs';
 import { alignedTeam, chosenMovesMissing, loadSource, playerOptionsFromInputLog, replaySource, setsFromLog } from './replay-source.mjs';
 import { hash, readRows, withheldIds } from './replay-corpus.mjs';
-import { verifiedReplay } from './reconstruct.mjs';
+import { splitTurns, verifiedReplay } from './reconstruct.mjs';
 import { mimicRecipe, playMimic, readIntents, usageSpreads } from './mimic.mjs';
 import { playFuzz } from './fuzz.mjs';
 import { plantRecipe, PLANT_DATE } from './replay-plants.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { clearCensus, eventsNow } from './inference/census.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
+import { probeHits, readHits } from './inference/hit-fit.mjs';
 import { fullEvs, containsSpread, STAT_IDS } from './inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
 import { closedUsageFor, outsideUsageFields } from './inference/usage.mjs';
 import { trainingFor, replayMovePool } from './replay-teams.mjs';
 
 const require = createRequire(import.meta.url);
-const { BattleStream, Dex, Teams, TeamValidator, toID } = require('pokemon-showdown');
+const { Battle, BattleStream, Dex, Teams, TeamValidator, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 const simulator = require('../../package.json').dependencies['pokemon-showdown'].split('#').at(-1);
 const fingerprint = lines => hash(battleLines(lines).join('\n'));
@@ -447,6 +448,8 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
     row.turns = Number(observed.findLast(l => l.startsWith('|turn|'))?.slice(6) || 0);
     row.battle = battle || fingerprint(observed);
     if (played) Object.assign(row, { ended, cap, followed, slots });
+    globalThis.probeModel = new Map();
+    globalThis.probeTruth = played?.players.map((p, s) => Teams.unpack(alignedTeam(source, p.team, s)));
     const tail = [];
     const inf = await inferSpreads({ ...inputs, budgetScale, onProgress(message) {
       // A worker's console waits for an event loop the search seldom reaches.
@@ -455,6 +458,22 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
       if (tail.length > 4) tail.shift();
     } });
     row.events = inf.work?.events;
+    {
+      const turns = splitTurns(battleLines(observed)), { formatid } = inputs;
+      const told = all => ({ asked: all.length, same: all.filter(x => x.same).length, wrong: all.filter(x => x.wrong).map(x => { const [t, i] = x.key.split('|').map(Number);
+        const lines = turns[t] || [], move = lines.slice(0, i).findLast(l => /^\|(move|cant|-activate|-end)\|/.test(l)); return { ...x, line: lines[i], move }; }) });
+      row.model = told([...globalThis.probeModel.values()]);
+      if (globalThis.probeTruth && inf.built?.inputLog?.length && inf.complete) {
+        globalThis.probeModel = new Map();
+        const teams = playerOptionsFromInputLog(inf.built.inputLog).map(p => Teams.unpack(p.team).map(set => ({ ...set, species: set.species || set.name, name: set.name || set.species })));
+        const slots = teams.flatMap((team, s) => team.map((set, i) => ({ s, i, side: ['p1', 'p2'][s], name: set.name, max: null })));
+        const model = new Battle({ formatid }), end = turns.length - 1;
+        const { hits } = await readHits({ built: { inputLog: inf.built.inputLog } }, slots, turns, spec.channel, { turn: end, index: turns[end].length });
+        probeHits(model, hits, teams, trainingFor(formatid));
+        model.destroy();
+        row.witnessModel = { ...told([...globalThis.probeModel.values()]), hits: hits.length };
+      }
+    }
     row.rebuildEvents = inf.census?.counts?.['rebuilds events'] ?? 0;
     row.probes = inf.work?.probes;
     row.cpu = inf.cpu;
