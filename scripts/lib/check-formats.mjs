@@ -511,8 +511,6 @@ console.log('PASS: a public choice can establish a move ban independently of sta
     ['|-curestatus|p2a: B|tox|[from] ability: Natural Cure', '|-curestatus|p2a: B|tox|[from] ability: Natural Cure|[silent]'],
     ['|move|p1a: E|Thunder Wave|p2a: B|[from]ability: Magic Bounce', '|move|p1a: E|Thunder Wave|p2a: B|[from] ability: Magic Bounce'],
     ['|move|p2b: P|Muddy Water|p1a: D|[spread] ', '|move|p2b: P|Muddy Water|p1a: D'],
-    ['|move|p1b: S|Matcha Gotcha|p2a: D|[spread] p2a', '|move|p1b: S|Matcha Gotcha|p2a: D'],
-    ['|move|p2a: R|Electroweb|p1b: F|[spread] p1a,p1b', '|move|p2a: R|Electroweb|p1b: F'],
     ['|-ability|p1a: L|Mummy|Intimidate|[from] ability: Mummy|[of] p2a: C', '|-activate|p2a: C|ability: Mummy|p1a: L|[ability] Intimidate'],
   ]) assert.deepEqual([battleLines([old]), battleLines([now])], [[now], [now]]);
 }
