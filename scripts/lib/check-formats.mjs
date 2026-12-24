@@ -905,6 +905,30 @@ console.log('PASS: a sleep that Sleep Clause stopped is found behind its message
 }
 console.log('PASS: the simulator repeats a called move without a fifth move slot.');
 
+// A Pledge that waits for its partner's says that the partner chose one too,
+// which no line names once the partner has fallen asleep.
+{
+  const formatid = 'gen9doublesou';
+  const teams = [
+    [['Lilligant-Hisui', 'Hustle', ['Sleep Powder'], 'F'], ['Blissey', 'Natural Cure', ['Soft-Boiled'], 'F']],
+    [['Sceptile', 'Overgrow', ['Grass Pledge']], ['Primarina', 'Torrent', ['Moonblast', 'Water Pledge']]],
+  ].map((sets, i) => Teams.pack(checkedTeam(formatid, sets.map(([species, ability, moves, gender = 'M']) => (
+    { species, ability, moves, gender, nature: 'Serious', evs: { hp: 4, spe: i ? 0 : 252 } })), sides[i])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  game.makeChoices('team 12', 'team 12');
+  game.makeChoices('move 1 2, move 1', 'move 1 1, move 2 1');
+  const lines = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  assert(lines.includes('|-waiting|p2a: Sceptile|p2b: Primarina') && lines.includes('|cant|p2b: Primarina|slp'));
+  const read = shown => setsFromLog(shown, 'p2', formatid, { standIn: true }).boxes[1];
+  assert.deepEqual(read(lines).shownMoves, ['Water Pledge']);
+  assert.deepEqual(read(lines.filter(l => !l.startsWith('|-waiting|'))).shownMoves, []);
+  // One that can learn both of the moves waited for may have chosen either.
+  const either = read(lines.map(l => l.replaceAll('Primarina', 'Smeargle')));
+  assert.deepEqual([either.shownMoves, either.assumedMoves.toSorted()], [[], ['Fire Pledge', 'Water Pledge']]);
+}
+console.log('PASS: a Pledge that waits names the move of the ally it waits for.');
+
 const doubles = TeamValidator.get('gen9championsdoublesou');
 assert.equal(doubles.format.gameType, 'doubles');
 assert.equal(doubles.ruleTable.pickedTeamSize, null);

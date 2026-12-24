@@ -763,6 +763,17 @@ function refusedStandIn(dex, species, formatid, effect, shown) {
   }
 }
 
+/**
+ * What an ally can have chosen for `moveName` to wait for it (`|-waiting|`, the
+ * pledges): the moves the simulator's hook looks for, of those the ally can learn.
+ */
+function awaitedMoves(dex, formatid, moveName, species) {
+  const hook = String(dex.moves.get(moveName).onPrepareHit || '');
+  if (!/['"]-waiting['"]/.test(hook)) return [];
+  return [...replayMovePool(dex, formatid, dex.species.get(species).id) || []].map(m => dex.moves.get(m))
+    .filter(move => new RegExp(`['"]${move.id}['"]`).test(hook));
+}
+
 const holderMoveTests = new Map();
 
 /**
@@ -1610,6 +1621,14 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
           if (mon) (mon.acquired ??= new Set()).add(acquired.id);
         }
       }
+    }
+    // `|-waiting|X|Y`: Y had chosen a move that X's joins with, and no line
+    // names it if Y then falls asleep on it or is knocked out.
+    if (kind === '-waiting' && sKey === lastMover && lastMove) {
+      const ms = movesetOf(keyOf(identOf(p[3])));
+      const mon = ms?.origin && monOf(ms.origin);
+      const options = mon ? awaitedMoves(dex, formatid, lastMove, mon.species) : [];
+      for (const move of options) addMove(ms, move.name, options.length > 1);
     }
     if (kind === 'move') {
       lastMover = sKey;
