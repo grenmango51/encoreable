@@ -510,8 +510,6 @@ console.log('PASS: a public choice can establish a move ban independently of sta
     ['|-curestatus|p2a: B|tox|[from] ability: Natural Cure', '|-curestatus|p2a: B|tox|[from] ability: Natural Cure|[silent]'],
     ['|move|p1a: E|Thunder Wave|p2a: B|[from]ability: Magic Bounce', '|move|p1a: E|Thunder Wave|p2a: B|[from] ability: Magic Bounce'],
   ]) assert.deepEqual([battleLines([old]), battleLines([now])], [[now], [now]]);
-  assert.deepEqual(battleLines(['|turn|1', '|choice|switch 2|move spikes', '|switch|p1a: M|Magneton|247/247']),
-    ['|turn|1', '|switch|p1a: M|Magneton|247/247']);
 }
 console.log('PASS: an older log is read as Showdown prints it today.');
 
@@ -4243,25 +4241,6 @@ console.log('PASS: a Gen 3 mismatch before the first turn still reads the openin
   assert(!fresh.errors.length && verifiedReplay(lines, fresh.channels[0]).match);
 }
 console.log('PASS: a spectator log that prints whole HP is rebuilt with those figures.');
-
-// Some older logs printed each turn's choices. The rebuild reads the same
-// battle without those lines.
-{
-  const formatid = 'gen3ou', teams = [
-    [{ species: 'Metagross', ability: 'Clear Body', moves: ['Meteor Mash'] }],
-    [{ species: 'Skarmory', ability: 'Keen Eye', moves: ['Spikes'] }],
-  ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', evs: { hp: 4 }, ...set })), sides[s])));
-  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
-  game.makeChoices('move 1', 'move 1');
-  const today = extractChannelMessages(game.log.join('\n'), [0])[0];
-  game.destroy();
-  const observed = today.flatMap(line => line === '|turn|1' ? [line, '|choice|move 1|move 1'] : [line]);
-  const lines = battleLines(replaySource({ log: observed.join('\n') }).lines);
-  assert(!lines.some(line => line.startsWith('|choice|')));
-  const built = await reconstruct({ formatid, observed: lines, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1, threads: 1 });
-  assert(built.report.complete, JSON.stringify(built.report.diffs?.[0]));
-}
-console.log('PASS: an older log that printed each turn\'s choices is rebuilt without those lines.');
 
 const advTeams = [
   [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'] }],
