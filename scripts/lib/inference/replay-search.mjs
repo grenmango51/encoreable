@@ -2356,6 +2356,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!better(redrawn.score, drawn.score)) break;
       drawn = redrawn;
     }
+    // A choice Showdown refused for the guesses beside the move it showed (Last Resort) says
+    // nothing about what was asked here: ask it again without them. Not one held to another
+    // move by its item.
+    for (const id of base && !drawn.built.report.complete ? difference(drawn).refused || [] : []) {
+      const slot = slots.find(x => `${x.side}:${x.i}` === id), set = slot && !slot.pinned && drawn.sets[slot.s][slot.i];
+      const moves = set && !validator.dex.items.get(set.item).isChoice && withoutFillers(set);
+      const bare = moves && await test(replace(drawn.sets, slot, { moves }), drawn);
+      if (bare && better(bare.score, drawn.score)) return bare;
+    }
     if (drawn !== trial) return drawn;
     if (remember && !built.report.complete && !better(rank, base.score) && misses.size < 2400) {
       const { inputLog, pins, report: { diffs } } = built;
@@ -4081,23 +4090,29 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             try { step = await inOrder(model, step); } finally { model.destroy(); }
             if (step && better(step.trial.score, next.score)) { next = step.trial; return true; }
           }
+          // The hits so far were fitted with that item. All of them at once, without it, and
+          // then one after the other.
+          if (step && Number.isFinite(step.trial.score[2])) {
+            await solveHits(step.trial);
+            if (further()) return true;
+          }
           if (step && readable(step.trial) && await chase([step])) return true;
-          // The item had made one of two faster in an earlier turn, which an
-          // ability of either can explain as well (Gale Wings, Unburden), at times only
-          // with other Speeds (Slush Rush).
-          const model = new Battle({ formatid });
-          try {
-            for (const slot of actorsOf(difference(free))) {
-              for (const ability of slot && !slot.pinned ? slot.abilities : []) {
-                const trial = toID(ability) !== toID(free.sets[slot.s][slot.i].ability) && !done() && await test(replace(free.sets, slot, { ability }), free);
-                if (!trial) continue;
-                if (better(trial.score, next.score)) next = trial;
-                const step = !further() && await inPlace(model, { trial, moved: ['item', `${slot.side}:${slot.i}:ability`] });
-                if (further() || step && await chase([step])) return true;
-              }
-            }
-          } finally { model.destroy(); }
         }
+        // The item had made one of two faster in an earlier turn, which an
+        // ability of either can explain as well (Gale Wings, Unburden), at times only
+        // with other Speeds (Slush Rush).
+        const model = new Battle({ formatid });
+        try {
+          for (const slot of actorsOf(difference(free))) {
+            for (const ability of slot && !slot.pinned ? slot.abilities : []) {
+              const trial = toID(ability) !== toID(free.sets[slot.s][slot.i].ability) && !done() && await test(replace(free.sets, slot, { ability }), free);
+              if (!trial) continue;
+              if (better(trial.score, next.score)) next = trial;
+              const step = !further() && await inPlace(model, { trial, moved: ['item', `${slot.side}:${slot.i}:ability`] });
+              if (further() || chaining && step && await chase([step])) return true;
+            }
+          }
+        } finally { model.destroy(); }
         if (!Number.isFinite(free.score[2])) continue;
         const { hints, equipment } = await inspectStats(free);
         if (order === 'repair' && !training.evs) {

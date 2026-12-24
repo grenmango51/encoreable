@@ -3892,6 +3892,35 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 260, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
+  // A choice Showdown refuses for the item that put the hits or an order right before it: what
+  // else does that is an ability with other Speeds (Slush Rush), or other spreads, and then the
+  // guesses beside the moves it showed are in the way as well (Last Resort).
+  const spare = { species: 'Pinsir', ability: 'Hyper Cutter', evs: { hp: 32 }, moves: ['Protect'] };
+  for (const { formatid, teams, lead, choices, guess, most } of [
+    { formatid: 'gen9championsdoublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 2 2, move 1'], ['move 1, move 1', 'move 1 1, move 1']], most: 60,
+      teams: [
+        [{ species: 'Weavile', ability: 'Pressure', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Swords Dance'] }, { species: 'Slowbro', ability: 'Oblivious', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Calm Mind'] }, ...bench],
+        [{ species: 'Beartic', ability: 'Slush Rush', evs: { hp: 2, atk: 32, spe: 32 }, moves: ['Aqua Jet', 'Icicle Crash'] }, { species: 'Ninetales-Alola', ability: 'Snow Warning', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Nasty Plot'] }, ...bench],
+      ],
+      guess: ([, [beartic]]) => Object.assign(beartic, { ability: 'Swift Swim', item: 'Choice Scarf' }) },
+    { formatid: 'gen9championsou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 1']], most: 60,
+      teams: [
+        [{ species: 'Kangaskhan', ability: 'Scrappy', nature: 'Adamant', evs: { hp: 2, atk: 32, spe: 32 }, moves: ['Fake Out', 'Last Resort'] }, spare, ...bench],
+        [{ species: 'Slowbro', ability: 'Oblivious', nature: 'Bold', evs: { hp: 32, def: 32, spd: 2 }, moves: ['Calm Mind'] }, spare, ...bench],
+      ],
+      guess: ([[kangaskhan]]) => {
+        Object.assign(kangaskhan, { item: 'Choice Band', nature: 'Jolly', evs: { ...kangaskhan.evs, atk: 0, hp: 32 }, moves: ['Fake Out', 'Last Resort', 'Sucker Punch', 'Crunch'] });
+        kangaskhan.boxes.standIns = ['Sucker Punch', 'Crunch'];
+      } },
+  ]) {
+    const game = played(formatid, teams, lead, choices, 0), sets = readOff(game).map((team, s) => team.map((set, i) => {
+      const { ability, nature, evs, moves } = game.sets[s][i];
+      return Object.assign(set, { ability, nature, evs, moves });
+    }));
+    guess(sets);
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= most, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
   // A battle put back to an earlier turn keeps the rules added to its format's name.
   {
     const game = played('gen9ou@@@hproundeddownmod', [
