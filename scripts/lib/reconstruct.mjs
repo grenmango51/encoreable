@@ -1265,7 +1265,7 @@ function choiceFor(side, plan, state, notes) {
       // Keep every other legal move and target in the radix.
       const shown = action?.recovered || (state.openSheet && action?.target);
       const loc = shown && action.target ? targetLoc(side, action.target) : null;
-      const hint = plan.hints?.[sideId][i] || (state.openSheet && order[at]?.tried);
+      const hint = plan.hints?.[sideId][i] || order[at]?.tried;
       const usable = slot.moves
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
@@ -3976,6 +3976,16 @@ function prober(common, t) {
   };
 }
 
+// A Pokemon that changes forme or is cured as it leaves (Zero to Hero, Natural Cure)
+// says so before the switch that sends another one in.
+const LEAVES = /^\|(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: /;
+
+/** The switch that the line at this place belongs to, if one leaves with it. */
+export function switchAfter(lines, i) {
+  const next = LEAVES.test(lines[i] || '') && lines[i + 1];
+  return next && next.startsWith(`|switch|${lines[i].split('|')[2].slice(0, 3)}: `) ? next : null;
+}
+
 // A Pokemon's turn to act opens with its move, with what kept it from moving,
 // with its confusion, or with its waking up or thawing. A Z-Power and a change of
 // forme that names no cause (Stance Change) are printed just before the move.
@@ -6599,6 +6609,10 @@ async function reconstructOnce({
   const [last] = run.diffs, { behind } = common;
   if (last && behind?.turn === last.turn && behind.index === last.index && (announces(behind.actual) ?
     /^\|-(?:status|start|unboost|boost)\|/.test(last.actual) && !tagsOf(last.actual).from : !opensMoveAct(last.actual || ''))) last.behind = behind.actual;
+  if (last?.index >= 0 && LEAVES.test(last.actual || '')) {
+    const lines = onChannel(run.rawLog, channel), entry = switchAfter(lines, lines.indexOf(last.actual, lines.lastIndexOf(`|turn|${last.turn}`)));
+    if (entry) last.entry = entry;
+  }
   const verifiedThroughTurn = complete ? segments.length - 1 : Math.max(0, (run.diffs[0]?.turn ?? 1) - 1);
 
   return {
