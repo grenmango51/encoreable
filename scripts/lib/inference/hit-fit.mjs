@@ -77,17 +77,21 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (hooked) continue;
       hooked = true;
       printed = printedShares(b.p1.pokemon[0]);
-      const { randomizer } = b, { getDamage } = b.actions;
+      const { randomizer } = b, { getDamage, getConfusionDamage } = b.actions;
       low = randomizer.call(Object.create(b, { random: { value: n => n - 1 } }), 1e6) / 1e6;
       b.randomizer = function (amount) {
-        const at = this.log.length, rolled = randomizer.call(this, amount);
+        const at = this.log.length, raw = cut, rolled = randomizer.call(this, amount);
         if (current && amount > 0) Object.assign(current, { roll: rolled / amount, rolled, base: amount, rolledAt: at });
+        if (current?.own && Math.floor(raw) + 2 === amount) Object.assign(current, { raw, steps: [] });
         return rolled;
       };
       // What the stats made of a hit, before it was cut to a whole number, and each
       // time it was changed and cut again after that.
       const { trunc, modify } = b, { modifyDamage } = b.actions;
-      b.trunc = (amount, ...bits) => trunc(cut = amount, ...bits);
+      b.trunc = (amount, ...bits) => {
+        if (!bits.length) cut = amount;
+        return trunc(amount, ...bits);
+      };
       b.modify = function (value, ...by) {
         const made = modify.call(this, value, ...by);
         const apply = x => modify.call({ trunc }, x, ...by);
@@ -119,6 +123,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           current = outer;
           if (damageCallback) move.damageCallback = damageCallback;
         }
+      };
+      // A confused one hits itself, by its own Attack over its own Defense.
+      b.actions.getConfusionDamage = function (mon, ...args) {
+        const outer = current, mine = current = { target: mon, turn: b.turn, at: b.log.length, hp: mon.hp, max: mon.maxhp, reads: [], own: true };
+        try {
+          const amount = getConfusionDamage.call(this, mon, ...args);
+          hits.push(Object.assign(mine, { amount }));
+          return amount;
+        } finally { current = outer; }
       };
       for (const mon of b.getAllPokemon()) {
         const slot = slots.find(x => mon.set === b.sides[x.s].team[x.i]);

@@ -3839,6 +3839,30 @@ for (const [formatid, attacker, defender, choice] of [
     assert(dealt.includes(Math.round(least * hit.max)), `${formatid} ${attacker.species} ${dealt} ${least * hit.max}`);
   }
 }
+// A confused Pokemon hits itself by its own Attack over its own Defense, which says as
+// much of the two as any other hit.
+{
+  const formatid = 'gen9ou', play = (atk, def) => {
+    const teams = [
+      [{ species: 'Dragonite', ability: 'Inner Focus', evs: { hp: 4, atk, def }, moves: ['Roost'] }],
+      [{ species: 'Gengar', ability: 'Cursed Body', evs: { hp: 252 }, moves: ['Confuse Ray'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    game.makeChoices('team 1', 'team 1');
+    for (let n = 0; n < 12 && !game.log.some(line => line.includes('[from] confusion')); n++) game.makeChoices('move 1', 'move 1');
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    game.destroy();
+    return { inputLog, turns };
+  };
+  const slots = ['Dragonite', 'Gengar'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const real = play(252, 0), guess = play(0, 252), end = real.turns.length - 1;
+  const [is, was] = await Promise.all([real, guess].map(async ({ inputLog }) => (await readHits({ built: { inputLog } }, slots, real.turns, 0,
+    { turn: end, index: real.turns[end].length })).hits.filter(hit => hit.exact)));
+  assert.deepEqual([is.length, was.length], [1, 1], JSON.stringify(real.turns.slice(1)));
+  const times = is[0].raises.value / was[0].raises.value * was[0].against.value / is[0].against.value;
+  assert(times > 1.4 && was[0].raises.slot === slots[0] && was[0].against.slot === slots[0]);
+  assert.deepEqual(was[0].exact.amounts(times), is[0].exact.amounts(1));
+}
 // Leftovers and burns between two hits leave few whole numbers of HP that print every line.
 // Read from a guess with another maximum, they still leave the real ones.
 {
