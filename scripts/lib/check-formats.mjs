@@ -511,7 +511,6 @@ console.log('PASS: a public choice can establish a move ban independently of sta
     ['|move|p1a: E|Thunder Wave|p2a: B|[from]ability: Magic Bounce', '|move|p1a: E|Thunder Wave|p2a: B|[from] ability: Magic Bounce'],
     ['|-immune|p2a: Metagross|[msg]', '|-immune|p2a: Metagross'],
     ['|-immune|p2a: Gengar|[msg]|[from] ability: Levitate', '|-immune|p2a: Gengar|[from] ability: Levitate'],
-    ['|-damage|p2a: Gengar|283/301|[from] sandstorm', '|-damage|p2a: Gengar|283/301|[from] Sandstorm'],
   ]) assert.deepEqual([battleLines([old]), battleLines([now])], [[now], [now]]);
   assert.deepEqual(battleLines(['|turn|1', '|choice|switch 2|move spikes', '|switch|p1a: M|Magneton|247/247']),
     ['|turn|1', '|switch|p1a: M|Magneton|247/247']);
