@@ -408,7 +408,9 @@ each hit. Damage goes by the first over the second, so spreads under which every
 hit can take what its line shows are found without a trial for each. A hit deals one of sixteen amounts and none between them, so
 a spread counts by how many of them fit, cut to whole numbers the way Showdown cut this one (`amountsOf`). Every HP
 printed between two hits narrows what both took, and a drain or a recoil is the same
-hit shown out of another maximum. What share a printed HP stands for is read off the simulator's
+hit shown out of another maximum. Under each maximum only some whole numbers of HP print every line between two hits, so what
+a hit can have taken is worked out again for each maximum a spread gives. A hit on itself in confusion goes by
+the Pokémon's own Attack over its own Defense. What share a printed HP stands for is read off the simulator's
 own display (`printedShares`): Champions rounds a percentage down and marks which side of a half or a fifth it is on, other
 formats round it up. A Substitute bounds the hit it stopped, a delayed hit up to Gen 4 (Doom Desire) goes by the stats
 of the turn its move was used, and of the stats an effect compared (Download) the one it took stays the largest, or becomes it where
@@ -420,6 +422,12 @@ one gets no further; the smallest changes are tried before spreads from anywhere
 and a maximum that cannot print the HP shown counts against them. The rolls are chosen together too: the fewest changes
 that leave every Pokémon with a whole number of HP that prints all its lines. A roll that also sets a drain or a recoil has
 to suit both Pokémon, and one a play refused is not asked for again.
+The Speeds stay as they are at first. Where a hit still does not fit, its points can come out of Speed, or go into it, as far as
+every pair that only Speed put in order stays in that order. Where no spreads fit every hit, another item can be missing in the
+hands of a Pokémon that has no part in the missed line: Showdown says how many times larger each item it consulted makes each
+of that Pokémon's hits (`itemTimes`), and only an item under which everything fits is played (`solveSwapped`). An item Showdown
+asked about by its name at the missed line (Heavy-Duty Boots) is tried as well, and the hits before are then solved again without the
+item they were fitted with. The hits of a Beat Up go by the Attack of each party member in turn, so they order a bench that never came in.
 Once every order has run out, and an amount that no hit dealt is still off, the hits are solved again from each of
 the likeliest maxima: a heal cut to a whole number leaves only a few that print every line. What share of a maximum each cause
 takes is learned from the trials, for all Pokémon together and for each alone (Stealth Rock goes by the type). Where one of those asks
