@@ -3575,10 +3575,10 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     [played('gen9ou', [
       [{ species: 'Hippowdon', ability: 'Sand Force', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Slack Off'] },
         { species: 'Galvantula', ability: 'Compound Eyes', item: 'Focus Sash', moves: ['Sticky Web'] }],
-      [{ species: 'Kingambit', ability: 'Defiant', item: 'Heavy-Duty Boots', nature: 'Adamant', evs: { hp: 252, atk: 252, spd: 4 }, moves: ['Kowtow Cleave', 'Protect'] },
+      [{ species: 'Kingambit', ability: 'Defiant', item: 'Heavy-Duty Boots', nature: 'Careful', evs: { hp: 252, atk: 252, spd: 4 }, moves: ['Kowtow Cleave', 'Protect'] },
         { species: 'Blissey', ability: 'Natural Cure', evs: { hp: 252 }, moves: ['Soft-Boiled'] }],
     ], ['team 12', 'team 12'], [['move 1', 'move 1'], ['switch 2', 'move 2'], ['move 1', 'move 2'], ['switch 2', 'switch 2'], ['move 1', 'switch 2'], ['move 1', 'move 1']], 0),
-    [null, { item: 'Black Glasses', nature: 'Adamant', evs: { hp: 252, atk: 4, spd: 252 } }], 60],
+    [null, { item: 'Black Glasses', nature: 'Careful', evs: { hp: 252, atk: 4, spd: 252 } }], 240],
     // A Gengar that outran the Electrode is faster than any Breloom that outran it, but for a Choice Scarf.
     [played('gen9ou', [
       [{ species: 'Gengar', ability: 'Cursed Body', item: 'Air Balloon', nature: 'Modest', evs: { spa: 252, spe: 188 }, moves: ['Nasty Plot'] }],
@@ -3829,7 +3829,7 @@ for (const [formatid, attacker, defender, choice] of [
     const other = is[i], times = other.raises.value / hit.raises.value * hit.against.value / other.against.value;
     assert.deepEqual(hit.exact.amounts(times), other.exact.amounts(1), `${formatid} ${attacker.species}`);
     // Only one amount, that of the real spreads' weakest roll, is left to it.
-    const least = other.exact.amounts(1).at(-1) / hit.max, exact = { ...hit.exact, was: [1, 1], is: [1 - least, 1 - least] };
+    const least = other.exact.amounts(1).at(-1) / hit.max, exact = { ...hit.exact, room: () => [least * hit.max, least * hit.max].map(Math.round) };
     const bare = [attacker, defender].map((set, s) => [{ ...set, level: 100, nature: 'Serious', evs: { hp: s ? 252 : 4, atk: 0, def: s ? 252 : 0, spa: 0, spd: 0, spe: 0 } }]);
     const [model, one] = [new Battle({ formatid }), { ...hit, exact, takes: [least - 1 / hit.max, least + 1 / hit.max] }];
     const evs = fitHits(model, [one], bare, { training, fixed: () => true }).reduce((sets, { slot, patch }) => sets.map((x, s) => (s === slot.s ? patch.evs : x)), bare.map(([x]) => x.evs));
@@ -3838,6 +3838,36 @@ for (const [formatid, attacker, defender, choice] of [
     model.destroy();
     assert(dealt.includes(Math.round(least * hit.max)), `${formatid} ${attacker.species} ${dealt} ${least * hit.max}`);
   }
+}
+// Leftovers and burns between two hits leave few whole numbers of HP that print every line.
+// Read from a guess with another maximum, they still leave the real ones.
+{
+  const formatid = 'gen9ou', play = hp => {
+    const teams = [
+      [{ species: 'Snorlax', ability: 'Thick Fat', item: 'Leftovers', evs: { hp, def: 128 }, moves: ['Curse'] }],
+      [{ species: 'Ninetales', ability: 'Flash Fire', evs: { hp: 252 }, moves: ['Will-O-Wisp', 'Flamethrower', 'Calm Mind'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    game.makeChoices('team 1', 'team 1');
+    for (const move of [2, 1, 3, 3, 2, 3, 2]) game.makeChoices('move 1', `move ${move}`);
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    const max = game.p1.pokemon[0].maxhp;
+    game.destroy();
+    return { inputLog, turns, max };
+  };
+  const slots = ['Snorlax', 'Ninetales'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const real = play(156), guess = play(4), end = real.turns.length - 1;
+  const [is, was] = await Promise.all([real, guess].map(async ({ inputLog }) => (await readHits({ built: { inputLog } }, slots, real.turns, 0,
+    { turn: end, index: real.turns[end].length })).hits.filter(hit => hit.exact)));
+  assert(is.length >= 3 && was.length === is.length, JSON.stringify(real.turns.slice(1)));
+  for (const [i, hit] of was.entries()) {
+    const room = hit.exact.room(real.max), rolls = is[i].exact.amounts(1);
+    assert.deepEqual(room, is[i].exact.room(real.max), hit.key);
+    assert(rolls.some(x => x >= room[0] && x <= room[1]) && room[1] - room[0] <= 5, `${hit.key} ${room} ${rolls}`);
+  }
+  // Some maxima print none of it.
+  const none = Array.from({ length: 64 }, (_, k) => 461 + k).filter(max => was.some(hit => !hit.exact.room(max)));
+  assert(none.length > 0 && none.length < 64 && !none.includes(real.max), `${none}`);
 }
 // What changes a hit at its end (Life Orb) is asked after the log says how effective it is.
 for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['Snorlax', 'Thick Fat', false]]) {

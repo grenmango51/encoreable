@@ -203,7 +203,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const apart = !last || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' || line.healed?.by ||
         /\[from\] (?:drain|Recoil)/.test(log[line.at]);
       line.max = max;
-      line.stay = apart ? { from: -Infinity, to: Infinity } : last.stay;
+      line.stay = apart ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
+      if (!apart) line.stay.steps.push(shareStep(max, line.now - last.now));
+      line.step = line.stay.steps.length;
       line.shift = apart ? 0 : last.shift + (line.now - last.now) / max;
       line.last = last;
       // A drain or a recoil is a share of the hit before it, shown out of the other
@@ -224,9 +226,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (gift && last && from.now && (line.now !== max || line.healed)) line.gift = from;
       const giver = wished(log[line.at], stream.battle.dex)?.replace(/^(p\d).: /, '$1 '), lender = giver && latest.get(giver);
       if (lender?.max && last && (line.now !== max || line.healed)) line.gift = { who: giver, max: lender.max };
+      // That is no share of its own maximum.
+      if (line.gift && !apart) line.stay.steps[line.step - 1] = () => line.now - last.now;
       const cut = apart || line.gift;
       line.own = cut ? { stay: { from: -Infinity, to: Infinity }, shift: 0 } : { stay: last.own.stay, shift: last.own.shift + (line.now - last.now) / max };
       if (shown) {
+        line.stay.rows.push({ shown, step: line.step });
         for (const { stay, shift } of [line, line.own]) {
           const from = Math.max(stay.from, shown[0] - shift), to = Math.min(stay.to, shown[1] - shift);
           // No HP prints all of them under this maximum.
@@ -239,6 +244,19 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const behind = ({ stay, shift, shown }) => {
       const share = [stay.from + shift, stay.to + shift];
       return share.every(Number.isFinite) && (!shown || share[0] <= shown[1] && share[1] >= shown[0]) ? share : shown;
+    };
+    // The least and the most HP it can have had there under a maximum, in whole numbers.
+    // Nothing where none prints every line up to the next hit.
+    const wholes = ({ stay: { rows, steps }, step }, max) => {
+      const sums = [0];
+      for (const by of steps) sums.push(sums.at(-1) + by(max));
+      let [least, most] = [1, max];
+      for (const { shown: [from, to], step: at } of rows) {
+        const off = sums[step] - sums[at];
+        least = Math.max(least, Math.ceil(from * max - 1e-6) + off);
+        most = Math.min(most, Math.floor(to * max + 1e-6) + off);
+      }
+      return least <= most ? [least, most] : null;
     };
     const holders = new Map([...owners].map(([mon, slot]) => [`${mon.side.id} ${mon.name}`, slot]));
     for (const line of lines) {
@@ -277,7 +295,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // A knockout only says that the hit took no less than was left. Showdown
         // cuts to whole numbers after the roll as well.
         takes: [was[0] - is[1] - 1 / hit.max, is[1] === 0 ? Infinity : was[1] - is[0] + 1 / hit.max],
-        ...(line.hit && hit.raw && hit.roll && is[1] > 0 && { exact: { was, is, raw: hit.raw, amounts: amountsOf(hit) } }) });
+        ...(line.hit && hit.raw && hit.roll && is[1] > 0 && { exact: { room: max => {
+          const [was, is] = [wholes(last, max), wholes(line, max)];
+          return was && is && [was[0] - is[1], was[1] - is[0]];
+        }, amounts: amountsOf(hit) } }) });
     }
     // Off a knockout, a drain is a share of the HP that was left, which any roll
     // of the hits before can have changed. It says how many times the one maximum is
@@ -345,6 +366,16 @@ function simplest(from, to) {
   const whole = Math.floor(from);
   if (whole === from || whole + 1 < to) return whole === from ? whole : whole + 1;
   return whole + 1 / simplest(1 / (to - whole), 1 / (from - whole));
+}
+
+// What a loss or a gain that is a share of the maximum comes to under another one.
+function shareStep(max, by) {
+  const size = Math.abs(by);
+  for (let q = 1; size && q <= max; q++) {
+    const p = Math.ceil(size * q / max - 1e-9);
+    if (p / q * max < size + 1 - 1e-9) return other => Math.sign(by) * Math.floor(other * p / q + 1e-9);
+  }
+  return () => by;
 }
 
 // What makes one whole number of another: the least fraction that does, cut down, of
@@ -592,15 +623,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       if (stat === 'hp') whole = Math.round(Math.exp(table(state.evs, state.nature)));
       else force += sign * (table(state.evs, state.nature) - value);
     }
-    const [was, is] = [exact.was, exact.is].map(([from, to]) => {
-      const least = Math.ceil(from * whole - 1e-6), most = Math.floor(to * whole + 1e-6);
-      return least > most ? [Math.round((from + to) / 2 * whole), Math.round((from + to) / 2 * whole)] : [least, most];
-    });
-    const key = Math.round(force * 1e5) * 1000 + whole;
+    exact.rooms ??= new Map();
+    if (!exact.rooms.has(whole)) exact.rooms.set(whole, exact.room(whole));
+    const room = exact.rooms.get(whole), key = Math.round(force * 1e5) * 1000 + whole;
+    if (!room) return 0;
     exact.known ??= new Map();
-    if (!exact.known.has(key)) {
-      exact.known.set(key, exact.amounts(Math.exp(force)).filter(x => x >= was[0] - is[1] && x <= was[1] - is[0]).length);
-    }
+    if (!exact.known.has(key)) exact.known.set(key, exact.amounts(Math.exp(force)).filter(x => x >= room[0] && x <= room[1]).length);
     return exact.known.get(key);
   };
   // How far a hit is, as a share, from what it took whatever its roll. Where some
