@@ -65,10 +65,10 @@ function shareOf(token, printed) {
  * `paces` holds each two that Showdown put in order by nothing but their Speeds.
  */
 export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: lastIndex }) {
-  const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), speeds = new Map(), sorted = [];
+  const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), speeds = new Map(), sorted = [], portions = new Map();
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  let hooked = false, current = null, asked = null, read = null, cut = NaN, low = 1, printed;
+  let hooked = false, portion = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed;
   try {
     for (const command of trial.built.inputLog) {
       await stream.write(command);
@@ -155,6 +155,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             ({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : owners.get(mon), by: own / stat, value: stat, species })) });
         }
       };
+      // What an effect deals or heals, before it is cut to a whole number.
+      for (const by of ['damage', 'heal']) {
+        const inner = b[by];
+        b[by] = function (amount, target = this.event?.target, ...args) {
+          const outer = portion;
+          portion = target?.maxhp ? amount / target.maxhp : null;
+          try { return inner.call(this, amount, target, ...args); } finally { portion = outer; }
+        };
+      }
       // A confused one hits itself, by its own Attack over its own Defense.
       b.actions.getConfusionDamage = function (mon, ...args) {
         const outer = current, mine = current = { target: mon, turn: b.turn, at: b.log.length, hp: mon.hp, max: mon.maxhp, reads: [], own: true };
@@ -172,9 +181,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         let { hp } = mon;
         Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, set(value) { hp = value; }, get() { asked?.add(mon); return hp; } });
         // The whole of a heal, before it is cut at the maximum.
-        const { heal } = mon;
+        const { heal, damage } = mon;
+        mon.damage = function (...args) {
+          portions.set(b.log.length, portion);
+          return damage.apply(this, args);
+        };
         mon.heal = function (amount, ...args) {
           // Some are a stat the move has just read (Strength Sap).
+          portions.set(b.log.length, portion);
           healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === amount ? read : null });
           return heal.call(this, amount, ...args);
         };
@@ -249,7 +263,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         /\[from\] (?:drain|Recoil)/.test(log[line.at]);
       line.max = max;
       line.stay = apart ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
-      if (!apart) line.stay.steps.push(shareStep(max, line.now - last.now));
+      if (!apart) line.stay.steps.push(shareStep(max, line.now - last.now, portions.get(line.at - 1), line.kind === '-heal' && !/\[from\]/.test(log[line.at])));
       line.step = line.stay.steps.length;
       line.shift = apart ? 0 : last.shift + (line.now - last.now) / max;
       line.last = last;
@@ -271,8 +285,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (gift && last && from.now && (line.now !== max || line.healed)) line.gift = from;
       const giver = wished(log[line.at], stream.battle.dex)?.replace(/^(p\d).: /, '$1 '), lender = giver && latest.get(giver);
       if (lender?.max && last && (line.now !== max || line.healed)) line.gift = { who: giver, max: lender.max };
-      // That is no share of its own maximum.
-      if (line.gift && !apart) line.stay.steps[line.step - 1] = () => line.now - last.now;
+      // That is no share of its own maximum, but one of whatever maximum the giver can have.
+      if (line.gift && !apart) {
+        const [mon, slot] = [...owners].find(([mon]) => `${mon.side.id} ${mon.name}` === line.gift.who) || [];
+        const by = shareStep(line.gift.max, line.now - last.now, (line.now - last.now) / line.gift.max);
+        const room = !mon || slot.pinned || slot.max ? 0 : Math.ceil(0.63 * mon.level);
+        line.stay.steps[line.step - 1] = () => (room ? [by(Math.max(1, line.gift.max - room)), by(line.gift.max + room)] : line.now - last.now);
+      }
       const cut = apart || line.gift;
       line.own = cut ? { stay: { from: -Infinity, to: Infinity }, shift: 0 } : { stay: last.own.stay, shift: last.own.shift + (line.now - last.now) / max };
       if (shown) {
@@ -293,13 +312,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // The least and the most HP it can have had there under a maximum, in whole numbers.
     // Nothing where none prints every line up to the next hit.
     const wholes = ({ stay: { rows, steps }, step }, max) => {
-      const sums = [0];
-      for (const by of steps) sums.push(sums.at(-1) + by(max));
+      const sums = [[0, 0]];
+      for (const step of steps) {
+        const by = step(max), [low, high] = Array.isArray(by) ? by : [by, by], last = sums.at(-1);
+        sums.push([last[0] + low, last[1] + high]);
+      }
       let [least, most] = [1, max];
       for (const { shown: [from, to], step: at } of rows) {
-        const off = sums[step] - sums[at];
-        least = Math.max(least, Math.ceil(from * max - 1e-6) + off);
-        most = Math.min(most, Math.floor(to * max + 1e-6) + off);
+        const [low, high] = [0, 1].map(k => sums[step][k] - sums[at][k]).sort((a, b) => a - b);
+        least = Math.max(least, Math.ceil(from * max - 1e-6) + low);
+        most = Math.min(most, Math.floor(to * max + 1e-6) + high);
       }
       return least <= most ? [least, most] : null;
     };
@@ -420,12 +442,22 @@ function simplest(from, to) {
   return whole + 1 / simplest(1 / (to - whole), 1 / (from - whole));
 }
 
-// What a loss or a gain that is a share of the maximum comes to under another one.
-function shareStep(max, by) {
-  const size = Math.abs(by);
+// What a loss or a gain that is a share of the maximum comes to under another one. `exact` is
+// what Showdown asked for before it was cut, as a share. A share is cut down, but one that a
+// move heals (`near`) can be cut to the nearest whole number, a half either way: then the least
+// and the most that each way of cutting that gave this one gives.
+function shareStep(max, by, exact, near = false) {
+  const size = Math.abs(by), least = Array.from({ length: 48 }, (_, i) => i + 1).find(q => exact > 0 && Math.abs(exact * q - Math.round(exact * q)) < 1e-9);
+  if (!near && least && Math.max(1, Math.floor(max * exact + 1e-9)) === size) return other => Math.sign(by) * Math.max(1, Math.floor(other * exact + 1e-9));
+  const cuts = [Math.floor, ...(near ? [x => Math.floor(x + 0.5), x => Math.ceil(x - 0.5)] : [])];
   for (let q = 1; size && q <= max; q++) {
-    const p = Math.ceil(size * q / max - 1e-9);
-    if (p / q * max < size + 1 - 1e-9) return other => Math.sign(by) * Math.floor(other * p / q + 1e-9);
+    for (const p of new Set([Math.ceil(size * q / max - 1e-9), ...(near ? [Math.round(size * q / max)] : [])])) {
+      const same = cuts.filter(cut => cut(max * p / q) === size);
+      if (p && same.length) return other => {
+        const all = same.map(cut => Math.sign(by) * cut(other * p / q));
+        return near ? [Math.min(...all), Math.max(...all)] : all[0];
+      };
+    }
   }
   return () => by;
 }
@@ -596,9 +628,10 @@ function dice(seed) {
  * stay, and the maxima do unless `health`; `near` mends spreads that are almost
  * right. `unshown` counts the lines a slot's maximum cannot print, and `ranks` holds
  * the stats that have to stay the largest. With `paces` the Speeds are free as far as
- * those stay in order. Returns the changed sets by slot, and how many hits stay `unfit`.
+ * those stay in order. `maxima` holds the HP investment of some slots at another value.
+ * Returns the changed sets by slot, and how many hits stay `unfit`.
  */
-export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, steps = 24000 }) {
+export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, maxima, steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
@@ -616,8 +649,17 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const stateOf = slot => {
     if (!slot || slot.pinned) return null;
     if (!states.has(slot)) {
-      const set = sets[slot.s][slot.i], own = kindOf(set.nature);
-      states.set(slot, { slot, set, own, evs: { ...set.evs }, nature: own, tables: new Map(), hits: [],
+      const set = sets[slot.s][slot.i], own = kindOf(set.nature), evs = { ...set.evs }, held = maxima?.has(slot);
+      if (held) {
+        evs.hp = maxima.get(slot);
+        let excess = STAT_IDS.reduce((sum, s) => sum + evs[s], -training.budget);
+        for (const s of STAT_IDS.filter(s => s !== 'hp').sort((a, b) => evs[b] - evs[a])) {
+          const take = Math.min(evs[s], Math.ceil(Math.max(0, excess) / step) * step);
+          evs[s] -= take;
+          excess -= take;
+        }
+      }
+      states.set(slot, { slot, set, own, held, evs, nature: own, tables: new Map(), hits: [],
         natures: fixed(slot) ? [own] : [...kinds.values()].filter(kind => paces || kind.signs.spe === own.signs.spe) });
     }
     return states.get(slot);
@@ -744,8 +786,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (n % 64 === 0) { parts.forEach(off); wrong = parts.filter(part => part.wrong); apart = told.filter(({ state }) => torn(state)); }
     const heat = Math.max(1e-5, (near ? 0.005 : 0.05) * (1 - n / steps) ** 3);
     const { state, stat } = apart.length && random() < 0.5 ? pick(apart) : pick((wrong.length && random() < 0.7 ? pick(wrong) : pick(parts)).ends);
-    const { evs, nature } = state;
+    const { evs, nature, held } = state;
     let next = evs, other = nature;
+    if (held && stat === 'hp') continue;
     if (random() < 0.15) other = pick(state.natures);
     else {
       const to = random() < 0.3 ? Math.floor(random() * (cap / step + 1)) * step :
@@ -755,7 +798,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       for (const s of STAT_IDS) excess += next[s];
       for (let k = Math.floor(random() * donors.length), left = donors.length; excess > 0 && left > 0; k++, left--) {
         const from = donors[k % donors.length];
-        if (from === stat) continue;
+        if (from === stat || held && from === 'hp') continue;
         const take = Math.min(next[from], Math.ceil(excess / step) * step);
         next[from] -= take;
         excess -= take;

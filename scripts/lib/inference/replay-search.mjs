@@ -4061,17 +4061,30 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
-    // Spreads for all the hits so far at once. A line the answer still gets wrong
-    // bounds the hit behind it for the next one.
-    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
-      const model = new Battle({ formatid }), bounds = new Map(), missing = new Map(), turned = new Map();
-      const unshown = slot => {
+    // How many lines of a slot each maximum cannot print.
+    const unshownIn = () => {
+      const missing = new Map();
+      return slot => {
         if (!missing.has(slot)) {
           const counts = new Map(), count = unshownBy(formatid, best.sets[slot.s][slot.i], shares, slot, turns);
           missing.set(slot, max => counts.get(max) ?? counts.set(max, count(max)).get(max));
         }
         return missing.get(slot);
       };
+    };
+    // Other dice for the same sets, as long as they get further.
+    const otherDice = async trial => {
+      while (!trial.built.report.complete && !done()) {
+        const other = await test(trial.sets, trial, 'redraw');
+        if (!better(other.score, trial.score)) break;
+        trial = other;
+      }
+      return trial;
+    };
+    // Spreads for all the hits so far at once. A line the answer still gets wrong
+    // bounds the hit behind it for the next one.
+    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
+      const model = new Battle({ formatid }), bounds = new Map(), turned = new Map(), unshown = unshownIn();
       const share = ({ raises, against, given, max }) => (raises?.value ?? 1) * (given?.value ?? 1) / (against?.value ?? 1) / max;
       let top = start;
       const reach = trial => {
@@ -4144,11 +4157,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (!played) break;
             // The hit before a heal that is off can have been any roll that printed
             // the same.
-            while (!played.built.report.complete && !done()) {
-              const redrawn = await test(played.sets, played, 'redraw');
-              if (!better(redrawn.score, played.score)) break;
-              played = redrawn;
-            }
+            played = await otherDice(played);
             if (reach(played)) return top;
             if (!furthest || better(played.score, furthest)) [furthest, idle] = [played.score, 0];
             else idle++;
@@ -4207,17 +4216,37 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
     };
     // The hits can also ask for another item in the hands of one that has no part in the
-    // missed hit: only with it do any spreads fit them all. Showdown says how many times
-    // larger each of its hits gets, so that only an item that lets them fit costs a trial.
+    // missed line: only with it do any spreads fit them all, under maxima that print every
+    // line. Another maximum moves every hit on that Pokemon, so those are set first. Showdown
+    // says how many times larger each of its hits gets, so that only an item that lets them
+    // fit costs a trial.
     const solveSwapped = async (start) => {
-      if (!missedHit(start, difference(start), turns, slots)) return;
-      const read = await readHits(start, slots, turns, channel, difference(start)), model = new Battle({ formatid });
-      const fit = (hits, steps) => fitHits(model, hits, start.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
-        health: true, paces: read.paces, ranks: read.ranks, steps });
+      if (!readable(start)) return;
+      const read = await readHits(start, slots, turns, channel, difference(start)), model = new Battle({ formatid }), unshown = unshownIn();
+      const struck = [...new Set(read.hits.map(hit => hit.target))].filter(slot => slot && !slot.pinned && !slot.max);
+      const lost = (slot, set) => unshown(slot)(hpAt(model, validator.dex.species.get(set.species), set, set.evs.hp));
+      // The investment nearest to this one whose maximum prints the most lines.
+      const printing = (slot, sets) => {
+        const set = sets[slot.s][slot.i], { hp } = set.evs, step = training.evs ? 4 : 1;
+        const lines = lost(slot, set), all = lines ? Array.from({ length: (training.evs ? 252 : training.cap) / step + 1 }, (_, n) => n * step)
+          .map(hp => ({ hp, lines: lost(slot, { ...set, evs: { ...set.evs, hp } }) })) : [];
+        return all.filter(x => x.lines < lines).sort((a, b) => a.lines - b.lines || Math.abs(a.hp - hp) - Math.abs(b.hp - hp))[0];
+      };
+      const maxima = new Map(struck.map(slot => [slot, printing(slot, start.sets)?.hp]).filter(([, hp]) => hp !== undefined));
+      const fit = (hits, steps, maxima) => {
+        const patches = fitHits(model, hits, start.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+          health: true, unshown, paces: read.paces, ranks: read.ranks, steps, maxima });
+        const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
+        return { sets, off: patches.unfit || struck.some(slot => printing(slot, sets)) };
+      };
       try {
-        if (!read.hits.length || !fit(read.hits).unfit) return;
+        if (!read.hits.length || !fit(read.hits).off) return;
         const found = [], partOf = slot => read.hits.filter(hit => hit.at !== undefined && (hit.raises?.slot === slot || hit.target === slot));
-        for (const slot of slots) {
+        if (maxima.size) {
+          const { sets, off } = fit(read.hits, undefined, maxima);
+          if (!off) found.push(sets);
+        }
+        for (const slot of found.length ? [] : slots) {
           const own = slot.pinned || !slot.items.length ? [] : partOf(slot);
           if (!own.length) continue;
           const line = turns[own[0].turn][own[0].index];
@@ -4235,14 +4264,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           for (const { item, by } of alike.values()) {
             const heavier = new Map(own.map((hit, i) => [hit, { ...hit, top: hit.top * by[i],
               ...(hit.exact && { exact: { room: hit.exact.room, amounts: hit.exact.amounts && (times => hit.exact.amounts(times * by[i])) } }) }]));
-            const patches = fit(read.hits.map(hit => heavier.get(hit) || hit), 8000);
-            if (!patches.unfit) found.push({ slot, item, patches });
+            const { sets, off } = fit(read.hits.map(hit => heavier.get(hit) || hit), 8000, maxima);
+            if (!off) found.push(replace(sets, slot, { item }));
           }
         }
-        for (const { slot, item, patches } of found.slice(0, 6)) {
+        for (const sets of found.slice(0, 6)) {
           if (done()) return;
-          const sets = replace(patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets), slot, { item });
-          const played = await test(sets, start);
+          const first = await test(sets, start), played = first && await otherDice(first);
           if (!played) continue;
           if (better(played.score, next.score)) next = played;
           if (!further() && readable(played)) await solveHits(played);
