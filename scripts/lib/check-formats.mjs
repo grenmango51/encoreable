@@ -3489,6 +3489,17 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 12, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
+  // A hit held at 1 HP by the only ability its target can have was too strong, though the
+  // replay never shows a Sturdy. Its user is known, so the target is bulkier.
+  {
+    const game = played('gen9ou', [
+      [{ species: 'Slowbro', ability: 'Oblivious', moves: ['Calm Mind'] },
+        { species: 'Ogerpon-Cornerstone', ability: 'Sturdy', item: 'Cornerstone Mask', nature: 'Bold', evs: { def: 252, hp: 4 }, moves: ['Swords Dance'] }],
+      [{ species: 'Heracross', ability: 'Guts', evs: { hp: 252 }, moves: ['Close Combat'] }],
+    ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['switch 2', 'move 1']], 0);
+    const { built, work } = await searchReplay({ ...game, sets: [readOff(game)[0], game.sets[1]], known: [false, true] });
+    assert(built.report.complete && work.rebuilds <= 80, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
   // A move nothing showed: the priority attack an Upper Hand stopped, and the Protect
   // of one that hit itself in confusion before anyone had moved.
   for (const [game, s, seen, standIns, shown, most] of [
@@ -3600,6 +3611,22 @@ for (const [formatid, marked] of [['gen9championsbssregmd', true], ['gen9ou', fa
     const most = top * real.maxima[given.slot.s] / given.value / real.maxima[target.s];
     assert(takes[0] <= most && takes[1] >= most * low, `${key} ${takes} ${most}`);
   }
+}
+{
+  // Struggle takes a quarter of its user's own maximum. Only a move's recoil goes by the hit.
+  const formatid = 'gen9ou', teams = [
+    [{ species: 'Snorlax', ability: 'Thick Fat', item: 'Assault Vest', moves: ['Curse'] }],
+    [{ species: 'Talonflame', ability: 'Flame Body', item: '', moves: ['Brave Bird'] }],
+  ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', evs: { hp: 252 }, ...set })), sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  game.makeChoices('team 1', 'team 1');
+  game.makeChoices('move struggle', 'move 1');
+  const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0])), end = turns.length - 1;
+  game.destroy();
+  const slots = ['Snorlax', 'Talonflame'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const { hits } = await readHits({ built: { inputLog } }, slots, turns, 0, { turn: end, index: turns[end].length });
+  const read = tag => { const at = turns[1].findIndex(line => line.endsWith(tag)); assert(at > 0, turns[1].join('\n')); return hits.some(hit => hit.key === `1|${at}`); };
+  assert.deepEqual([read('|[from] recoil'), read('|[from] Recoil')], [false, true]);
 }
 {
   // 45 of 200 leaves a point too many for the heal after it: only 46 prints both.
