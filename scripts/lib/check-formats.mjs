@@ -720,7 +720,13 @@ console.log('PASS: a replay older than a ban is read and rebuilt with only that 
   assert.deepEqual([140, 143, 160, 175].map(wrong('Eevee', eaten, ['|-damage|p2a: Eevee|50/100', '|-heal|p2a: Eevee|55/100|[from] item: Leftovers'])), [0, 1, 1, 0]);
   // So does what a move costs its own user.
   const paid = learnt(team('Chansey', ['Tail Whip'], { level: 60 }), team('Eevee', ['Substitute'], { level: 50 }));
-  assert.deepEqual([...paid.keys()], ['-damage Substitute']);
+  assert(paid.has('-damage Substitute'), [...paid.keys()].join());
+  // What goes by the type is another share for each Pokemon, and as good a clue.
+  const hurt = learnt(team('Skarmory', ['Spikes']), team('Eevee', ['Tail Whip']));
+  learnShares(hurt, ['|switch|p2a: Eevee|Eevee, F|251/251', '|-damage|p2a: Eevee|220/251|[from] Stealth Rock',
+    '|switch|p2a: Moltres|Moltres|321/321', '|-damage|p2a: Moltres|161/321|[from] Stealth Rock']);
+  assert(!(hurt.get('-damage Stealth Rock')[0] < hurt.get('-damage Stealth Rock')[1]));
+  assert.deepEqual([320, 321].map(wrong('Moltres', hurt, ['|-damage|p2a: Moltres|50/100|[from] Stealth Rock'])), [0, 1]);
 }
 console.log('PASS: a heal by a share of the maximum tells an odd one from an even one.');
 

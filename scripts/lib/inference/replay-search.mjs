@@ -1445,7 +1445,8 @@ function shareName(line, acted = '') {
 
 // Such an amount is the same share of any maximum, cut to a whole number. Read
 // off a trial's log what each cause's share can be. Every other maximum a trial
-// plays narrows it; one that is no fixed share ends up with none left.
+// plays narrows it; one that is no fixed share ends up with none left. It can still
+// be one for each Pokemon: Stealth Rock and Salt Cure go by its type.
 export function learnShares(shares, log) {
   const before = new Map();
   let acted;
@@ -1458,8 +1459,11 @@ export function learnShares(shares, log) {
     before.set(who, max ? hp : 0);
     const name = max && was && hp !== max && shareName(line, acted);
     if (!name) continue;
-    const lost = Math.abs(hp - was), share = shares.get(name) || [0, 1];
-    shares.set(name, [Math.max(share[0], lost / max), Math.min(share[1], (lost + 1) / max)]);
+    const lost = Math.abs(hp - was);
+    for (const key of [name, `${name} ${who}`]) {
+      const share = shares.get(key) || [0, 1];
+      shares.set(key, [Math.max(share[0], lost / max), Math.min(share[1], (lost + 1) / max)]);
+    }
   }
 }
 
@@ -1492,8 +1496,10 @@ export function unshownBy(formatid, set, shares, slot, turns) {
   battle.reportPercentages = shown.some(line => /\/100/.test(line));
   battle.setPlayer('p1', { name: '', team: [set] });
   const mon = battle.sides[0].pokemon[0];
-  const fractions = new Map([...new Set(names)].filter(name => shares.get(name)?.[0] < shares.get(name)?.[1])
-    .map(name => [name, fractionsIn(shares.get(name))]));
+  const fractions = new Map([...new Set(names)].flatMap(name => {
+    const share = [name, `${name} ${slot.side} ${slot.name}`].map(key => shares.get(key)).find(range => range?.[0] < range?.[1]);
+    return share ? [[name, fractionsIn(share)]] : [];
+  }));
   return max => {
     const displays = healthDisplays(mon, false, max);
     let hidden, token, wrong = 0;
@@ -4006,8 +4012,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         } finally { model.destroy(); }
       };
       for (let patch; (patch = likeliest());) {
-        const sets = !done() && replace(best.sets, holder, patch);
-        if (!sets || sets.some((team, s) => !pack(team, s))) continue;
+        if (done()) return;
+        const sets = replace(best.sets, holder, patch);
+        if (sets.some((team, s) => !pack(team, s))) continue;
         // The hits before it usually need other rolls under another maximum.
         const start = await test(sets, best, 'redraw');
         if (better(start.score, next.score)) next = start;
