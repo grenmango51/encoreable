@@ -4076,6 +4076,35 @@ for (const [formatid, attacker, defender, choice] of [
   assert(other && !(last.top >= other[0] && last.top <= other[1]), `${last.key} ${other} still allows ${last.top} of ${guess.max}`);
 }
 console.log('PASS: a Leech Seed heal is read by the whole numbers of HP that print each line.');
+// A hit that reads no stat and throws no damage roll, Seismic Toss, still tells the
+// target's maximum by the whole numbers of HP that print the line.
+{
+  const formatid = 'gen3ou', play = hp => {
+    const teams = [
+      [{ species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Seismic Toss', 'Soft-Boiled'] }],
+      [{ species: 'Claydol', ability: 'Levitate', item: 'Leftovers', nature: 'Bold', evs: { hp, def: 252 }, moves: ['Earthquake', 'Rest'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team, sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    game.makeChoices('move 1', 'move 1');
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    const max = game.p2.pokemon[0].maxhp;
+    const secret = extractChannelMessages(game.log.join('\n'), [-1])[-1];
+    const at = secret.findIndex(entry => entry.startsWith('|-damage|p2a: Claydol|'));
+    const hit = max - parseInt(secret[at].split('|')[3]);
+    const line = turns[1].find(entry => entry.startsWith('|-damage|p2a: Claydol|'));
+    game.destroy();
+    return { inputLog, turns, max, hit, line };
+  };
+  const slots = ['Blissey', 'Claydol'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const real = play(252), guess = play(4), end = real.turns.length - 1;
+  assert.notEqual(real.line, guess.line);
+  const found = (await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0,
+    { turn: end, index: real.turns[end].length })).hits.find(hit => hit.target === slots[1] && !hit.raises && !hit.against);
+  const room = found?.exact?.room(real.max), other = found?.exact?.room(guess.max);
+  assert(room && real.hit >= room[0] && real.hit <= room[1], `${found?.key} ${room} without ${real.hit} of ${real.max}`);
+  assert(other && !(found.top >= other[0] && found.top <= other[1]), `${found?.key} ${other} still allows ${found?.top} of ${guess.max}`);
+}
+console.log('PASS: a hit of a fixed amount is read by the whole numbers of HP that print the line.');
 // What Leech Seed gives goes by the HP of whoever it takes it from, a move heals to the nearest
 // whole number, 11 of 178 is a sixteenth cut down, and Toxic takes that a number of times:
 // under another maximum on either side the real HP stays possible.

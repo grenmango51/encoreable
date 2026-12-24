@@ -1380,10 +1380,10 @@ function missedHit({ built }, diff, turns, slots) {
   const raw = built.rawLog || [], shown = raw.indexOf(built.report.diffs[0].actual, raw.lastIndexOf(`|turn|${diff.turn}`));
   const rolled = (from, to) => built.dice?.findLast(d => d.at >= from && d.at <= to && d.from === ROLLS && d.to === -1);
   const using = delayed ? raw.findLastIndex((line, i) => i < shown && started(line)) : -1;
-  const roll = shown < 0 ? null : delayed ? rolled(raw.lastIndexOf(turns[diff.turn][diff.index - 1], shown), shown) || rolled(0, using) : rolled(0, shown);
+  let roll = shown < 0 ? null : delayed ? rolled(raw.lastIndexOf(turns[diff.turn][diff.index - 1], shown), shown) || rolled(0, using) : rolled(0, shown);
   // Endeavor's amount, like a share of the HP left, has no roll and reads no
-  // stat of attack or defence.
-  if (roll && !delayed && roll.at <= raw.findLastIndex((line, i) => i < shown && opens(line))) return;
+  // stat of attack or defence. A roll from the hit before is not this one's.
+  if (roll && !delayed && roll.at <= raw.findLastIndex((line, i) => i < shown && opens(line))) roll = null;
   const top = ratio * (100 - (roll?.value ?? (ROLLS >> 1))) / 100, bottom = top / 0.85;
   const steps = ratio > 1 ? [Math.max(1.01, top * lost / (lost + hidden)), (top + bottom) / 2, bottom] :
     [Math.min(0.99, bottom * (lost + hidden) / lost), (top + bottom) / 2, top];
