@@ -3934,7 +3934,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
       [{ species: 'Iron Thorns', ability: 'Quark Drive', item: 'Booster Energy', nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, ivs: { atk: 0, def: 0 }, moves: ['Stealth Rock'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0),
-    [null, {}], 24],
+    [null, {}], 8],
+    // The slower species Mega Evolved first, which neither of them alone makes up for.
+    [played('gen9championsdoublesou', [
+      [{ species: 'Salamence', ability: 'Intimidate', item: 'Salamencite', nature: 'Modest', evs: { hp: 32, spa: 32 }, moves: ['Protect'] }, ...others],
+      [{ species: 'Tatsugiri', ability: 'Commander', item: 'Tatsugirinite', nature: 'Modest', evs: { spa: 32, spe: 32 }, moves: ['Protect'] }, ...others],
+    ], ['team 123456', 'team 123456'], [['move 1 mega, move 1', 'move 1 mega, move 1']], 0),
+    [{}, {}], 6],
     // A Primarina knocked out before it moved was not held to its Protect by a Choice item.
     [played('gen9ou', [
       [{ species: 'Zapdos', ability: 'Static', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Agility', 'Thunderbolt'] }],

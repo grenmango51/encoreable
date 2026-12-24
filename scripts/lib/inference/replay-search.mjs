@@ -834,6 +834,9 @@ async function tiedInvestments(base, actors, turn, training) {
   } finally { stream.destroy(); await drain; }
 }
 
+// A Mega Evolution or a Terastallization goes by Speed as well, before any move.
+const evolves = line => /^\|(?:detailschange|-terastallize)\|/.test(line);
+
 /** How fast Showdown has these two act, for every Speed either could have: for
  * two moves where it last put them in order, which a Mega Evolution earlier in
  * the turn can change, for two effects at its end just before the first of those
@@ -2920,7 +2923,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
         if (!who.every(Boolean) || who[0] === who[1]) return;
         const switching = lines.every(line => line.startsWith('|switch|'));
-        if (!switching && !lines.every(opensMoveAct) && !lines.every(line => line.startsWith('|-'))) return;
+        const evolving = lines.every(evolves);
+        if (!switching && !evolving && !lines.every(opensMoveAct) && !lines.every(line => line.startsWith('|-'))) return;
         const active = switching && standing(d, turns, slots);
         const actors = who.map(name => {
           const slot = switching ? active.get(name.slice(0, 3)) : pacedBy(name, d, turns, slots);
@@ -2936,7 +2940,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         });
         if (!actors.every(Boolean)) return;
         // A replacement goes by the Speed left to the one that fainted.
-        const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') : lines.every(line => line.startsWith('|-'));
+        const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') : !evolving && lines.every(line => line.startsWith('|-'));
         const closing = !switching && over && atClose(d, turns);
         const paced = await paces(trial, d.turn, { ended: over && !closing, moves: lines.every(opensMoveAct), closing }, actors);
         if (!paced) return;
@@ -4732,14 +4736,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     let mended = false;
     // Two actions in the wrong order.
     const actorsOf = d => {
-      const [first, second] = [d.expected, d.actual].map(line => opensMoveAct(String(line)) && String(line).split('|')[2]);
+      const lines = [d.expected, d.actual].map(String), opens = lines.every(evolves) ? evolves : opensMoveAct;
+      const [first, second] = lines.map(line => opens(line) && line.split('|')[2]);
       return first && second && first !== second ?
         [first, second].map(who => slots.find(x => x.side === identSide(who) && x.name === identName(who))) : [];
     };
     // Two effects of two Pokemon at the end of a turn.
     const closing = d => {
       const [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
-      return [want, got].every(p => p[1]?.startsWith('-') && /^p[12][a-d]: /.test(p[2])) && want[2] !== got[2] && atClose(d, turns);
+      if (![want, got].every(p => p[1]?.startsWith('-') && /^p[12][a-d]: /.test(p[2])) || want[2] === got[2] || !atClose(d, turns)) return false;
+      // What only the trial has is not in the wrong place.
+      const effect = line => [...line.split('|', 3), tagsOf(line).from].join('|');
+      return turns[d.turn].slice(d.index + 1).some(line => effect(line) === effect(d.actual));
     };
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
