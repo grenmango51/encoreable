@@ -235,7 +235,13 @@ function shone(lines) {
   });
 }
 
+// A room given its tournament's name after the battle began prints it there.
+function named(lines) {
+  const start = lines.indexOf('|start');
+  return start < 0 ? lines : lines.filter((line, i) => i < start || !line.startsWith('|rated|'));
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, gen3, shone].reduce((log, rule) => rule(log), lines);
+  return [named, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, gen3, shone].reduce((log, rule) => rule(log), lines);
 }

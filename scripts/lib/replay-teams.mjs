@@ -244,8 +244,13 @@ function rejectedPreview(validator, set, lines, side) {
   const { dex } = validator;
   const species = dex.species.get(set.species);
   if (!species.exists || set.boxes.maskedForm) return;
-  const preview = lines.find(line => line.startsWith(`|poke|${side}|`) &&
-    dex.species.get(line.split('|')[3].split(',')[0]).id === species.id);
+  // The preview names it, or its first entrance does: Gen 3 has no preview, and a
+  // wildcard on one (Urshifu-*) names no forme.
+  const preview = lines.find((line) => {
+    const [, kind, who, name] = line.split('|');
+    return ['poke', 'switch', 'drag'].includes(kind) && who.slice(0, 2) === side && !name.includes('-*') &&
+      dex.species.get(name.split(',')[0]).id === species.id;
+  });
   if (!preview) return;
   // A base species is sometimes allowed with one of its items. Require
   // the actual form change or check even the tier tags of the forms it can take.

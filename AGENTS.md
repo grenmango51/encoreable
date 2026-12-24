@@ -23,9 +23,9 @@ Gen 9 Doubles OU (`gen9doublesou`) and Gen 3 OU (`gen3ou`).
 The additional formats use their standard ladders. A custom rules announcement
 stops the reader before it applies the standard validator. Their bans change, so a
 replay can be older than one: `formatWhenPlayed` lifts the ban on a species of the
-preview, a Mega Evolution, a chosen move, an ability or item a line shows (or the only ability a species has) or an
-item that made a weather, terrain or screen last longer, and a clause that prints no line of its own where what a set
-shows breaks it. It follows the clauses the log itself lists, in the format's own name
+preview (or of an entrance, where no preview names it), a Mega Evolution, a chosen move, an ability or item a line
+shows (or the only ability a species has) or an item that made a weather, terrain or screen last longer, and a clause
+that prints no line of its own where what a set shows breaks it. It follows the clauses the log itself lists, in the format's own name
 (`gen9ou@@@+pokemon:roaringmoon`), which Showdown's validator and battles read. Nothing else is lifted.
 `battleLines` brings an older log to today's header order and wording (`OLD_WORDING`), and leaves out
 the silent lines that only some versions print and that tell nothing new (`UNTOLD`). `inTodaysLines` in

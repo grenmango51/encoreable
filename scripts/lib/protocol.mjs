@@ -73,6 +73,7 @@ const OLD_WORDING = [
   [/^(\|-activate\|[^|]*\|)move: (?=Skill Swap\|)/, '$1'],
   [/^(\|-ability\|[^|]*\|[^|]*\|)(?=\[from\] ability: (Trace|Receiver|Power of Alchemy)\|)/, '$1$2|'],
   [/^(\|-activate\|[^|]*\|ability: (?:Mummy|Lingering Aroma)\|)([^|]*)\|\[of\] ([^|]*)$/, '$1$3|[ability] $2'],
+  [/^\|-activate\|([^|]*)\|ability: Wandering Spirit\|([^|]*)\|Wandering Spirit\|\[of\] ([^|]*)$/, '|-activate|$3|Skill Swap|Wandering Spirit|$2|[of] $1'],
   [/^(\|-hint\|Psychic Terrain doesn't affect )Pokémon immune to Ground\.$/, '$1airborne Pokémon.'],
   [/^(\|-ability\|[^|]*\|Supersweet Syrup)\|boost$/, '$1'],
   [/^(\|-item\|.*\|\[from\] ability: Frisk\|.*)\|\[identify\]$/, '$1'],

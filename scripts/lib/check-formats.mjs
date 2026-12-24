@@ -472,7 +472,11 @@ console.log('PASS: historical bans require a rejected preview or a recorded evol
   assert(!boxes[0].shownMoves.length);
   const team = checkedTeam(formatid, [{ ...sets[0], nature: 'Serious', evs: { hp: 1 } }], 'p1');
   assert.deepEqual(crossCheckLog(lines, 'p1', formatid, Teams.pack(team)), []);
-  assert.throws(() => setsFromLog([...lines, '|switch|p1a: J|Urshifu, M|100/100'], 'p1', formatid, { standIn: true }));
+  // once it has entered, its forme is as public as on any preview, and so is a ban made since
+  assert.throws(() => setsFromLog([...lines, '|switch|p1a: J|Urshifu, M|100/100'], 'p1', formatid, { standIn: true }),
+    e => e.conflict?.species === 'Urshifu');
+  const crowned = ['|poke|p2|Zamazenta-*|', '|switch|p2a: Z|Zamazenta-Crowned|100/100', '|move|p2a: Z|Behemoth Bash|p1a: J'];
+  assert.equal(formatWhenPlayed(formatid, crowned), `${formatid}@@@+pokemon:zamazentacrowned`);
 }
 console.log('PASS: an unseen wildcard keeps its uncertainty when the validator accepts a different forme.');
 {
@@ -525,6 +529,10 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   // For a time, a Mummy told of both the new ability and the old one, a line each.
   const mummy = '|-activate|p2a: C|ability: Mummy|Intimidate|[of] p1a: L';
   assert.deepEqual(inTodaysLines(['|-ability|p1a: L|Mummy|Intimidate|[from] ability: Mummy|[of] p2a: C', mummy]), [mummy]);
+
+  // A room can be given its tournament's name after the battle began.
+  const rated = ['|gen|3', '|rated|', '|start', '|turn|1'];
+  assert.deepEqual(inTodaysLines([...rated, '|rated|Smogon Premier League', ice]), [...rated, ice]);
 }
 
 // HP as it was printed: exactly for both sides until November 2023, and in the spring of
@@ -642,6 +650,10 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
     [[`|-enditem|${hitmonlee}|Normal Gem|[from] gem`], [`|-enditem|${hitmonlee}|Normal Gem|[from] gem|[move] Fake Out`]],
     [[`|-damage|${hitmonlee}|121/241|[from] highjumpkick`], [`|-damage|${hitmonlee}|121/241|[from] axekick`]],
   ]);
+
+  const wander = play('gen9customgame', [team(['Runerigus', 'Wandering Spirit', ['Splash']]), team(['Kingambit', 'Supreme Overlord', ['Iron Head']])], ['team 1', 'team 1'], ['move 1', 'move 1']);
+  check(wander, [[['|-activate|p1a: Runerigus|ability: Wandering Spirit|Supreme Overlord|Wandering Spirit|[of] p2a: Kingambit'],
+    ['|-activate|p2a: Kingambit|Skill Swap|Wandering Spirit|Supreme Overlord|[of] p1a: Runerigus']]]);
 
   const [arcanine, tyranitar, gengar] = ['p1a: Arcanine', 'p2a: Tyranitar', 'p1a: Gengar'];
   const sand = `|-weather|Sandstorm|[from] ability: Sand Stream|[of] ${tyranitar}`, wary = scares(arcanine, [tyranitar]);
