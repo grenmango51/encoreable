@@ -4699,6 +4699,24 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const hp = slots.map(slot => at[1].find(x => x.slot === slot)?.patch.evs.hp);
     assert(at[0].unfit > 0 && at[1].unfit === 0 && hp.every(x => x === 252), JSON.stringify([at.map(x => x.unfit), hp]));
   }
+  // So do two that both start wrong, where none of the maxima of one goes with the first of the other.
+  {
+    const play = (...hp) => duel([
+      { species: 'Whimsicott', ability: 'Prankster', evs: { hp: hp[0], spe: 4 }, moves: ['Leech Seed', 'Protect', 'Moonblast'] },
+      { species: 'Blissey', ability: 'Natural Cure', evs: { hp: hp[1], spa: 4 }, moves: ['Seismic Toss'] },
+    ], [1, 3, 3, 2, 3, 2].map(n => [`move ${n}`, 'move 1']));
+    const guess = play(100, 200), read = await guess.read(play(60, 252).turns);
+    for (const seed of [1, 2, 3]) assert.equal(fit(guess, read, { health: true, near: true, seed }).unfit, 0, `${seed}`);
+  }
+  // Half of what is left, taken once off all of it, is printed as 50% of an even maximum only.
+  {
+    const play = hp => duel([{ species: 'Pachirisu', ability: 'Volt Absorb', evs: { spe: 252 }, moves: ['Super Fang'] },
+      { species: 'Snorlax', ability: 'Thick Fat', evs: { hp }, moves: ['Curse'] }], [['move 1', 'move 1']]);
+    const guess = play(8), real = play(4), read = await guess.read(real.turns);
+    assert.deepEqual([real, guess].map(x => x.maxima[1] % 2), [0, 1], JSON.stringify([real.maxima, guess.maxima]));
+    const at = [0, 1].map(steps => fit(guess, read, { health: true, ...(steps ? {} : { steps: 0 }) }).unfit);
+    assert(at[0] > 0 && at[1] === 0, JSON.stringify(at));
+  }
 }
 console.log('PASS: spreads for every hit at once, the share behind every HP printed, the rolls that leave each HP shown, at these spreads or at others, and an item, a Speed, an IV or two maxima that the hits ask for.');
 
