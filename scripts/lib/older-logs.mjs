@@ -269,6 +269,16 @@ function relieved(lines) {
   return out;
 }
 
+// A Fickle Beam at double power says so with its move as well, since 30 December 2023.
+function allOut(lines) {
+  const out = lines.slice();
+  for (const [i, line] of lines.entries()) {
+    const user = /^\|-activate\|([^|]*)\|move: Fickle Beam$/.exec(line)?.[1], at = user && out.findLastIndex((x, k) => k < i && x.startsWith('|move|'));
+    if (out[at]?.startsWith(`|move|${user}|Fickle Beam|`) && !out[at].includes('|[anim]')) out[at] += '|[anim] Fickle Beam All Out';
+  }
+  return out;
+}
+
 // A room given its tournament's name after the battle began prints it there.
 function named(lines) {
   const start = lines.indexOf('|start');
@@ -277,5 +287,5 @@ function named(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, gen3, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, gen3, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
