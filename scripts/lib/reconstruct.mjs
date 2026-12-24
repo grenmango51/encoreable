@@ -3434,7 +3434,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (snaps && (!from || k > from.turn) && k === snapshotAt && k >= 1) {
       const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides });
       if (snap) {
-        if (roster || expandedFormat(battle.format.id) && battle.sides.some(side => side.pokemon.length !== side.team.length)) {
+        if (roster || battle.sides.some(side => side.pokemon.length !== side.team.length)) {
           snap.roster = battle.sides.map(side => side.pokemon.map(p => slotOf(side, p)));
         }
         keepSnapshot(snaps, k, snap);

@@ -1432,8 +1432,10 @@ console.log('PASS: Reg M-D hidden spectator preview has legal teams and preserve
 
 // Restoring the turn after a lead was selected from late in the preview
 // must send the search back to that lead if Showdown refuses its move.
-{
-  const formatid = bss.formatid;
+for (const [formatid, picks, ...turns] of [
+  [bss.formatid, ['team 463', 'team 263'], ['move 1', 'move 1'], ['move 2', 'move 2']],
+  ['gen9championsvgc2026regmd', ['team 4531', 'team 2163'], ...[1, 2].map(n => Array(2).fill(`move ${n}, move 1 1`))],
+]) {
   const roster = [
     { species: 'Hippowdon', ability: 'Sand Stream', moves: ['Yawn'] },
     { species: 'Sableye', ability: 'Prankster', moves: ['Light Screen', 'Reflect'] },
@@ -1444,9 +1446,7 @@ console.log('PASS: Reg M-D hidden spectator preview has legal teams and preserve
   ].map(set => ({ ...set, gender: 'M', nature: 'Serious', evs: { hp: 32, spe: 32, def: 2 } }));
   const team = Teams.pack(checkedTeam(formatid, roster, 'p1'));
   const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team }, p2: { name: 'B', team } });
-  game.makeChoices('team 463', 'team 263');
-  game.makeChoices('move 1', 'move 1');
-  game.makeChoices('move 2', 'move 2');
+  for (const choices of [picks, ...turns]) game.makeChoices(...choices);
   const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
   assert.equal(game.turn, 3);
   game.destroy();
