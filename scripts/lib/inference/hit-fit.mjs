@@ -19,13 +19,34 @@ const SUBSTITUTE = /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[dam
 
 const tokenOf = line => String(line.split('|')[HP_FIELD[line.split('|')[1]]] || '').split(' ')[0];
 
-// The share of the maximum behind a printed HP, from and to.
-function shareOf(token) {
+// The share of the maximum behind each HP this battle can print, from and to. Some
+// formats round it down and some up, and some mark which side of a half or a fifth
+// it is on.
+function printedShares(mon) {
+  const saved = { hp: mon.hp, maxhp: mon.maxhp }, shares = new Map(), whole = 1e6, coarse = whole / 1000;
+  const at = hp => { mon.hp = hp; return mon.getHealth().shared.split(' ')[0]; };
+  try {
+    mon.maxhp = whole;
+    for (let from = 1, token = at(1); from <= whole;) {
+      let last = from, other = from;
+      while (other <= whole && at(other) === token) { last = other; other += coarse; }
+      other = Math.min(other, whole + 1);
+      while (other - last > 1) {
+        const middle = (last + other) >> 1;
+        if (at(middle) === token) last = middle; else other = middle;
+      }
+      shares.set(token, [from / whole, last / whole]);
+      from = last + 1;
+      if (from <= whole) token = at(from);
+    }
+    return shares;
+  } finally { Object.assign(mon, saved); }
+}
+
+function shareOf(token, printed) {
   if (/^0\b/.test(token)) return [0, 0];
-  const [hp, max] = token.split('/').map(Number);
-  if (!max) return;
-  // Percentages are rounded up.
-  return /\/100$/.test(token) && hp < 100 ? [(hp - 1) / 100 + 1e-6, hp / 100] : [hp / max, hp / max];
+  const [hp, max] = token.split('/').map(parseFloat);
+  return max ? printed.get(token) || [hp / max, hp / max] : undefined;
 }
 
 /**
@@ -38,7 +59,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
   const hits = [], owners = new Map(), copied = new Map(), compared = new Map();
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  let hooked = false, current = null, low = 1;
+  let hooked = false, current = null, low = 1, printed;
   try {
     for (const command of trial.built.inputLog) {
       await stream.write(command);
@@ -47,6 +68,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (b.turn > lastTurn) break;
       if (hooked) continue;
       hooked = true;
+      printed = printedShares(b.p1.pokemon[0]);
       const { randomizer } = b, { getDamage } = b.actions;
       low = randomizer.call(Object.create(b, { random: { value: n => n - 1 } }), 1e6) / 1e6;
       b.randomizer = function (amount) {
@@ -131,7 +153,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const latest = new Map();
     for (const line of lines) {
       const last = latest.get(line.who), max = line.max || last?.max;
-      const shown = line.line && shareOf(tokenOf(line.line));
+      const shown = line.line && shareOf(tokenOf(line.line), printed);
       const apart = !last || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' ||
         /\[from\] (?:drain|Recoil)/i.test(log[line.at]);
       line.max = max;

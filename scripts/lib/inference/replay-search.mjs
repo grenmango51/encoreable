@@ -1320,7 +1320,7 @@ function missedHit({ built }, diff, turns, slots) {
   const before = share(last[HP_FIELD[last[1]]]);
   // A percentage hides up to a point of the loss, much of a small one and all
   // of a smaller.
-  const hidden = /\/100\b/.test(wanted) ? 0.01 : 0;
+  const hidden = /\/100(?!\d)/.test(wanted) ? 0.01 : 0;
   const lost = before - share(wanted) || hidden / 2, played = before - share(String(diff.actual).split('|')[3]) + (diff.over || 0);
   const ratio = lost / played;
   if (!(ratio > 0 && ratio < Infinity)) return;
@@ -1359,7 +1359,7 @@ function hitBefore(diff, turns, slots) {
   };
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === identSide(want[2]) && identName(p[2]) === identName(want[2]);
   const gap = share(got[HP_FIELD[got[1]]]) - share(want[HP_FIELD[want[1]]]);
-  if (!/\/100\b/.test(want[HP_FIELD[want[1]]]) || !gap || Math.abs(gap) > 0.025) return;
+  if (!/\/100(?!\d)/.test(want[HP_FIELD[want[1]]]) || !gap || Math.abs(gap) > 0.025) return;
   let hit, move, at;
   for (let turn = diff.turn; turn >= 0 && !at; turn--) {
     const lines = turns[turn] || [];
@@ -1411,7 +1411,7 @@ function gainOff(diff, turns) {
   if (!last) return;
   const [before, ...after] = [last, want, got].map(p => parseFloat(hpToken(p)));
   const [shown, played] = after.map(hp => (hp - before) * (want[1] === '-heal' ? 1 : -1));
-  return shown > 0 && played > 0 ? widened(shown / played, shown, /\/100\b/.test(hpToken(want)) ? 1 : 0) : undefined;
+  return shown > 0 && played > 0 ? widened(shown / played, shown, /\/100(?!\d)/.test(hpToken(want)) ? 1 : 0) : undefined;
 }
 
 // HP that two Pokemon share out is printed for one after the other, each out of
@@ -1428,7 +1428,7 @@ export function splitOff(trial, diff, turns, channel) {
     if (want[1] !== '-sethp' || got[1] !== '-sethp' || want[2] !== got[2]) continue;
     const [shown, played] = [want, got].map(p => parseFloat(hpToken(p)));
     off += Math.abs(shown - played);
-    if (shown && played) shares.push({ name: want[2], by: played / shown, hidden: /\/100\b/.test(hpToken(want)) ? 1 / shown : 0 });
+    if (shown && played) shares.push({ name: want[2], by: played / shown, hidden: /\/100(?!\d)/.test(hpToken(want)) ? 1 / shown : 0 });
   }
   if (shares.length !== 2) return null;
   const hidden = shares[0].hidden + shares[1].hidden;
