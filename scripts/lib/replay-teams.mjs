@@ -145,8 +145,10 @@ export function checkedTeam(formatid, team, side, { trial = false, noStart = fal
 }
 
 /** The server receives a validated team. Match it one-to-one to team preview
- * before adopting the names and cosmetic details visible in this battle. */
-export function teamInLogOrder(formatid, packed, seen, side) {
+ * before adopting the names and cosmetic details visible in this battle. Those
+ * never seen come last, or in the `gaps` an old Beat Up showed for them, the one
+ * whose base Attack is nearest to what the hits there had. */
+export function teamInLogOrder(formatid, packed, seen, side, gaps = []) {
   const dex = Dex.forFormat(formatid);
   const left = checkedTeam(formatid, Teams.unpack(packed), side);
   const ordered = seen.map(mon => {
@@ -162,6 +164,18 @@ export function teamInLogOrder(formatid, packed, seen, side) {
     return { ...set, name: entered ? mon.name : set.name, shiny: entered ? mon.shiny : mon.shiny || set.shiny,
       gender: mon.gender || set.gender };
   });
+  const far = (set, atk) => Math.abs(Math.log(dex.species.get(set.species).baseStats.atk / atk));
+  const pairs = gaps.flatMap(gap => gap.atk ? left.map(set => ({ gap, set, off: far(set, gap.atk) })) : []);
+  const placed = new Map();
+  for (const { gap, set } of pairs.sort((a, b) => a.off - b.off)) {
+    if (placed.has(gap) || !left.includes(set)) continue;
+    placed.set(gap, set);
+    left.splice(left.indexOf(set), 1);
+  }
+  for (const gap of gaps) {
+    const set = placed.get(gap) || left.shift();
+    if (set) ordered.splice(gap.at, 0, set);
+  }
   // Event and transfer restrictions can also concern gender or shininess.
   // Validate the team that will actually be handed to the simulator.
   return Teams.pack(checkedTeam(formatid, [...ordered, ...left], side));

@@ -25,7 +25,7 @@ import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
 import { broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
-import { closedPlayerView, formesShownAs, shownAbilities } from './inference/usage.mjs';
+import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { inTodaysLines } from './older-logs.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -1088,9 +1088,10 @@ export function settledEntrances(lines, formatid, side, index) {
  * The order a party without a preview started in, by the hits of an old Beat Up: one
  * by each member that has not fainted and has no status, in the order they stand in,
  * and as strong as its base Attack. That orders guesses only. Members never seen
- * come back without a `mon`, with the base Attack their hits ask for.
+ * come back without a `mon`, with the base Attack their hits ask for, which should
+ * be about that of a Pokemon played in the format.
  */
-function beatUpOrder(dex, mons, size, lines, side) {
+function beatUpOrder(formatid, dex, mons, size, lines, side) {
   const steps = [], out = new Set(), left = new Map();
   let use = null;
   for (const line of lines) {
@@ -1105,7 +1106,11 @@ function beatUpOrder(dex, mons, size, lines, side) {
     if (entry || kind === '-damage' || kind === '-heal') {
       const [now, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * now / max : 0;
       if (use && kind === '-damage' && !own) {
-        use.hits.push({ by: line.includes('|[from]') || use.crit || !now ? 0 : left.get(who) - share, target: whom.name });
+        // A knockout only shows the least the hit did.
+        const lost = line.includes('|[from]') ? 0 : left.get(who) - share, by = lost / (use.crit ? dex.gen < 6 ? 2 : 1.5 : 1);
+        // Rolls spread by 5%. Whole percentages leave a small hit much less exact.
+        const spread = max === 100 && lost > 0 ? 0.4 / lost : 0;
+        use.hits.push({ by: now ? by : 0, least: now ? 0 : by, target: whom.name, counts: 0.05 ** 2 / (0.05 ** 2 + spread ** 2) });
         use.crit = false;
       }
       left.set(who, share);
@@ -1116,6 +1121,10 @@ function beatUpOrder(dex, mons, size, lines, side) {
     else if (own && kind === '-cureteam') for (const mon of mons) if (left.get(`${side}a: ${mon.name}`)) out.delete(mon.name);
   }
   const attack = mon => dex.species.get(mon.species).baseStats.atk;
+  const played = Object.keys(formatGuesses(formatid, battleDateOf(lines))?.spreads || {}).map(name => dex.species.get(name));
+  const attacks = new Set((played.length ? played : dex.species.all().filter(sp => !sp.isNonstandard)).map(sp => sp.baseStats.atk));
+  const middle = list => list.reduce((sum, { v, counts }) => sum + v * counts, 0) / list.reduce((sum, { counts }) => sum + counts, 0);
+  const apart = (list, mean) => list.reduce((sum, { v, counts }) => sum + counts * (v - mean) ** 2, 0);
   const unseen = Array.from({ length: Math.max(0, (size || 0) - mons.length) }, () => ({}));
   let best;
   for (const rest of permutations([...mons.slice(1).map(mon => ({ mon })), ...unseen])) {
@@ -1129,26 +1138,35 @@ function beatUpOrder(dex, mons, size, lines, side) {
       }
       const able = party.filter(x => !use.out.has(x.mon?.name));
       off += Math.max(0, use.hits.length - able.length);
-      for (const [i, { by, target }] of use.hits.entries()) {
-        if (by > 0 && able[i]) byTarget.set(target, [...byTarget.get(target) || [], { by, x: able[i] }]);
+      for (const [i, { target, ...hit }] of use.hits.entries()) {
+        if ((hit.by > 0 || hit.least > 0) && able[i]) byTarget.set(target, [...byTarget.get(target) || [], { ...hit, x: able[i] }]);
       }
     }
-    const asked = new Map();
+    const asked = new Map(), atLeast = new Map();
     for (const hits of byTarget.values()) {
-      const known = hits.filter(({ x }) => x.mon).map(({ by, x }) => Math.log(by / attack(x.mon)));
+      const known = hits.filter(({ by, x }) => by > 0 && x.mon).map(({ by, x, counts }) => ({ v: Math.log(by / attack(x.mon)), counts }));
       if (!known.length) continue;
-      const mean = known.reduce((a, b) => a + b, 0) / known.length;
-      off += known.reduce((sum, v) => sum + (v - mean) ** 2, 0);
-      for (const { by, x } of hits) if (!x.mon) asked.set(x, [...asked.get(x) || [], by / Math.exp(mean)]);
+      const mean = middle(known);
+      off += apart(known, mean);
+      for (const { by, least, counts, x } of hits) {
+        if (least > 0) {
+          const needs = least / Math.exp(mean);
+          if (x.mon) off += Math.max(0, Math.log(needs / attack(x.mon))) ** 2;
+          else atLeast.set(x, Math.max(needs, atLeast.get(x) || 0));
+        } else if (!x.mon) asked.set(x, [...asked.get(x) || [], { v: Math.log(by) - mean, counts }]);
+      }
     }
     for (const list of asked.values()) {
-      const mean = list.reduce((a, b) => a + Math.log(b), 0) / list.length;
-      off += list.reduce((sum, v) => sum + (Math.log(v) - mean) ** 2, 0);
-      // Nobody hits much harder or softer than these.
-      off += Math.max(0, Math.log(45 / Math.exp(mean)), Math.log(Math.exp(mean) / 135));
+      const mean = middle(list);
+      off += apart(list, mean);
+      const nearest = Math.min(...[...attacks].map(atk => Math.abs(Math.log(atk) - mean)));
+      off += Math.max(0, nearest - 0.12) * Math.min(1, list.reduce((sum, { counts }) => sum + counts, 0));
     }
+    for (const [x, needs] of atLeast) off += Math.max(0, Math.log(needs / 135));
     if (best && off >= best.off - 1e-9) continue;
-    best = { off, order: order.map(x => x.mon ? x : { atk: asked.has(x) ? asked.get(x).reduce((a, b) => a + b, 0) / asked.get(x).length : null }) };
+    const guess = x => asked.has(x) ? Math.exp(middle(asked.get(x))) : null;
+    // Rolls go down to 85%, so a knockout from someone unseen asks for a little more.
+    best = { off, order: order.map(x => x.mon ? x : { atk: atLeast.has(x) ? Math.max(guess(x) || 0, atLeast.get(x) / 0.92) : guess(x) }) };
   }
   return best.order;
 }
@@ -1241,7 +1259,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   // So do the hits of a Beat Up that names nobody, and what those not seen are like.
   let gaps = [];
   if (hiddenRoster && lines.some(line => line.startsWith(`|move|${side}a: `) && line.split('|')[3] === 'Beat Up')) {
-    const order = beatUpOrder(dex, mons, teamSize, lines, side);
+    const order = beatUpOrder(formatid, dex, mons, teamSize, lines, side);
     mons.splice(0, mons.length, ...order.filter(x => x.mon).map(x => x.mon));
     gaps = order.flatMap((x, at) => x.mon ? [] : [{ at, atk: x.atk }]);
   }
@@ -1796,7 +1814,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       })),
     };
   }
-  return { sets, assumed, boxes };
+  return { sets, assumed, boxes, gaps };
 }
 
 /**
@@ -1927,7 +1945,8 @@ export function alignedTeam(source, packed, i, supplied = true) {
   if (size && !source.lines.some(l => l.startsWith(`|poke|${side}|`)) && Teams.unpack(packed).length !== Number(size.split('|')[3])) {
     throw new Error(`${side}: the replay announces a team of ${size.split('|')[3]} Pokémon. Supply the entire roster.`);
   }
-  return teamInLogOrder(source.formatid, packed, setsFromLog(source.lines, side, source.formatid).sets, side);
+  const { sets, gaps } = setsFromLog(source.lines, side, source.formatid);
+  return teamInLogOrder(source.formatid, packed, sets, side, gaps);
 }
 
 /**

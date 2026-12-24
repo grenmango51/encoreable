@@ -165,6 +165,47 @@ export function curedInOrder(names, lines, side) {
 }
 
 /**
+ * How far the hits of a side's Beat Ups are from what a party that started in this
+ * order deals: one by each member that has not fainted and has no status, in the order
+ * they stand in, each as strong as `strengths` says. Rolls spread by 5%, and a whole
+ * percentage leaves a small hit much less exact.
+ */
+export function beatUpOff(names, strengths, lines, side) {
+  const strong = new Map(names.map((name, i) => [name, strengths[i]])), party = names.slice(), unfit = new Set(), left = new Map();
+  let use = null, off = 0;
+  const weigh = () => {
+    const hits = use?.hits.map((hit, i) => ({ ...hit, by: strong.get(use.able[i]) })).filter(hit => hit.by) || [];
+    use = null;
+    const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
+    if (hits.length > 1) off += sum(x => (x.lost - scale * x.by) ** 2 / ((0.05 * scale * x.by) ** 2 + x.exact ** 2));
+  };
+  for (const line of lines) {
+    const [, kind, who, what, hp] = line.split('|');
+    const [, of, slot, name] = /^(p[1-4])([a-d]?): (.+)$/.exec(who) || [];
+    if (use && /^(?:move|switch|drag|turn|upkeep|win)$/.test(kind)) weigh();
+    if (!of) continue;
+    const enters = kind === 'switch' || kind === 'drag', now = of === side && slot ? 'abcd'.indexOf(slot) : -1;
+    if (kind === 'move' && of === side && what === 'Beat Up') {
+      use = { target: hp, hits: [], able: party.filter(one => one === name || !unfit.has(one)) };
+    } else if (enters || kind === '-damage' || kind === '-heal') {
+      const token = enters ? hp : what, [has, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * has / max : 0;
+      // A knockout only shows the least the hit did.
+      if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
+        if (has) use.hits.push({ lost: left.get(who) - share, exact: max === 100 ? 0.4 : 40 / max });
+        else use.able.length = 0;
+      }
+      left.set(who, share);
+      if (of === side) unfit[/ (?!fnt)|^0/.test(token) ? 'add' : 'delete'](name);
+    } else if (of === side && kind === '-status') unfit.add(name);
+    else if (of === side && kind === '-curestatus') unfit.delete(name);
+    const from = now < 0 ? -1 : kind === 'swap' ? Number(what) : enters ? party.indexOf(name) : -1;
+    if (from >= 0) [party[now], party[from]] = [party[from], party[now]];
+  }
+  weigh();
+  return off;
+}
+
+/**
  * Check where each side submitted a choice before comparing simulator-serialized
  * choices. Keep every other input command intact, including seeds and RNG rules.
  */

@@ -33,7 +33,7 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { announcedMove, battleLines, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, beatUpOff, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
@@ -1062,7 +1062,7 @@ function priorityRange(battle, sideId, slotIndex, moveid, plan) {
 
 // Enumerate the bench once for the same preview. The selected
 // digit and its notes still belong to each separate play.
-function previewOrders(bench, leads, sideId, state) {
+function previewOrders(bench, leads, sideId, state, beatUps) {
   const key = state.previews && JSON.stringify([sideId, leads, bench]);
   const prior = state.previews?.get(key);
   if (prior) return prior;
@@ -1120,6 +1120,15 @@ function previewOrders(bench, leads, sideId, state) {
     const fits = opt => curedInOrder([...front, ...opt.back, ...opt.ends].map(at => bench[at]), state.unmaskedLines, sideId);
     options.sort((a, b) => Number(fits(b)) - Number(fits(a)));
   }
+  // And the hits of a Beat Up, each as strong as the one it goes by.
+  const strengths = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
+  if (strengths) {
+    const off = new Map(options.map(opt => {
+      const order = [...front, ...opt.back, ...opt.ends];
+      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId)];
+    }));
+    options.sort((a, b) => off.get(a) - off.get(b));
+  }
   const result = { options, front };
   state.previews?.set(key, result);
   return result;
@@ -1138,7 +1147,10 @@ function choiceFor(side, plan, state, notes) {
 
   if (request.teamPreview) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
-    const { options, front } = previewOrders(bench, side.active.length, sideId, state);
+    const { options, front } = previewOrders(bench, side.active.length, sideId, state, () => {
+      const { battle } = side, { basePowerCallback } = battle.dex.moves.get('Beat Up');
+      return side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
+    });
     const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
     if (state.sizes[sideId] < bench.length) {
       for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
@@ -1265,7 +1277,7 @@ function choiceFor(side, plan, state, notes) {
       // Keep every other legal move and target in the radix.
       const shown = action?.recovered || (state.openSheet && action?.target);
       const loc = shown && action.target ? targetLoc(side, action.target) : null;
-      const hint = plan.hints?.[sideId][i] || (state.openSheet && order[at]?.tried);
+      const hint = plan.hints?.[sideId][i] || order[at]?.tried;
       const usable = slot.moves
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
@@ -1980,6 +1992,9 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
 
   const none = wrong => ({ reps: [], groups: new Map(), wrong });
 
+  // Whether a rule such as Sleep Clause refused a status in these lines.
+  const refusedBy = lines => lines.some(line => line.startsWith('|-message|'));
+
   function bracket(source, target, move, clone, items, seen, current, real, thrown, selfHit = null) {
     // No HP line for this target before the next action: the hit landed on
     // nothing the log shows, and its roll has nothing to fix - unless a
@@ -2227,6 +2242,9 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
               if (face === undefined || !roll.holder || !roll.victim) continue;
               const hasProc = lines => lines.some(l =>
                 l.split('|')[2] === String(roll.victim) && tagsOf(l).from === `ability: ${roll.eff.name}` && tagsOf(l).of === String(roll.holder));
+              // Sleep Clause refuses Effect Spore's sleep with a message that
+              // names no ability, so this chance may have come up.
+              if (!hasProc(slice) && refusedBy(slice) && !refusedBy(emitted)) continue;
               if (face < roll.n && !hasProc(emitted)) out.set(roll.i, none(false));
               else {
                 const entry = chanceEntry(roll, hasProc(slice));
@@ -2386,8 +2404,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     if (cur.sec.status && !boosts && !cur.sec.volatileStatus && !cur.sec.onHit) {
       if (chance !== undefined && chance < 100) {
         // A rule can refuse the status, and then says so instead.
-        const refused = lines => lines.some(line => line.startsWith('|-message|'));
-        const want = moveStatusOf(slice) === cur.sec.status || refused(slice);
+        const want = moveStatusOf(slice) === cur.sec.status || refusedBy(slice);
         // A refused status can still have printed a public line. If
         // that line is absent in the recording, try the other outcome.
         if (procced && moveStatusOf(cur.emitted) !== cur.sec.status &&
@@ -3088,7 +3105,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -3592,11 +3609,17 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       const [, kind, who, hp] = String(diff.actual || '').split('|');
       const over = kind === '-damage' && hp === '0 fnt' && excess.findLast(x => x.who === who);
       // A hit one side was held at 1 HP through is still a hit of another size. One
-      // held only in the trial, by what the replay never shows, is not about size.
+      // held only in the trial, by what the replay never shows, is not about size,
+      // unless that Pokemon can have nothing else.
       const [real, tried] = [wantHard, gotHard].map(lines => diff.index >= 0 && heldHit(lines, diff.index));
+      const certain = held => {
+        const bearer = battle.sides.flatMap(side => side.active).find(p => p && held.split('|')[2] === `${p.side.id}${'abc'[p.position]}: ${p.name}`);
+        return bearer && (guessed && !guessed.includes(bearer.side.id) ||
+          diff.actual.startsWith('|-ability|') && new Set(Object.values(bearer.baseSpecies.abilities)).size === 1);
+      };
       const plain = (line, held) => /^\|-damage\|[^|]+\|[^|]+$/.test(line || '') && line.split('|')[2] === held.split('|')[2];
       const hit = real && plain(diff.actual, real) ? { expected: real } :
-        tried && plain(diff.expected, tried) && segments.some(lines => lines.includes(diff.actual)) ? { actual: tried } : null;
+        tried && plain(diff.expected, tried) && (segments.some(lines => lines.includes(diff.actual)) || certain(tried)) ? { actual: tried } : null;
       diffs.push({ turn: k, ...diff, ...(over && { over: over.hp / over.max }), ...(hit && { hit }) });
       badTurn = k;
       targetRead = targetsWatched ? [...curTargetRead.entries()] : null;
@@ -3965,9 +3988,20 @@ function prober(common, t) {
   };
 }
 
+// A Pokemon that changes forme or is cured as it leaves (Zero to Hero, Natural Cure)
+// says so before the switch that sends another one in.
+const LEAVES = /^\|(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: /;
+
+/** The switch that the line at this place belongs to, if one leaves with it. */
+export function switchAfter(lines, i) {
+  const next = LEAVES.test(lines[i] || '') && lines[i + 1];
+  return next && next.startsWith(`|switch|${lines[i].split('|')[2].slice(0, 3)}: `) ? next : null;
+}
+
 // A Pokemon's turn to act opens with its move, with what kept it from moving,
-// with its confusion, or with its waking up or thawing.
-const OPENS_ACT = /^\|(move|cant)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
+// with its confusion, or with its waking up or thawing. A Z-Power and a change of
+// forme that names no cause (Stance Change) are printed just before the move.
+const OPENS_ACT = /^\|(move|cant|-zpower)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$|^\|-formechange\|[^|]+\|[^|]+\|?$/;
 
 export function opensMoveAct(text) {
   if (!OPENS_ACT.test(text)) return false;
@@ -4511,6 +4545,27 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
               rec.diffs[0]?.actual?.split('|')[2] === diff.expected.split('|')[2]) {
             choiceHint = { score: rec.score, actual: rec.diffs[0].actual, subs: { ...subs, [draw.i]: v },
               subTurn: { ...subTurn, [draw.i]: t }, trace: drawsOf(rec.trace, t) };
+          }
+          // A message names no Pokemon or effect, so no line shows a die that came
+          // closer to one. The die thrown after it can decide that: which status a
+          // contact ability gives, and with it whether Sleep Clause stops it.
+          if (run.diffs[0]?.expected?.startsWith('|-message|') && draw.chance && probes + 2 <= budget &&
+            rec.score[0] === score[0] && rec.diffs[0]?.actual !== run.diffs[0].actual) {
+            const next = { ...subs, [draw.i]: v };
+            const flipped = await runTo(common, next, t, t);
+            probes++;
+            const later = drawsOf(flipped.trace, t).find(d => d.i > draw.i);
+            for (const face of later && !later.chance && later.hi - later.lo < 8 ? candidates(later, flipped.steer, false) : []) {
+              if (probes >= budget) break;
+              const paired = await ask.get({ ...next, [later.i]: face });
+              probes++;
+              if (scoreOf(paired, t)[0] <= score[0]) continue;
+              commit(draw.i, v, shapeOf(draw));
+              commit(later.i, face, shapeOf(later));
+              count('messages reached by two dice');
+              committed = true;
+              break single;
+            }
           }
           // A spread hit can write two unwanted lines before either
           // target's HP. Removing just the first leaves the second at the
@@ -5312,7 +5367,7 @@ async function reconstructOnce({
   const localExact = exact ? new Map(exact) : null;
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
-    directed,
+    directed, guessed,
     id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: { ...layouts }, maxVariants, recorded,
     unusedPriorityDraws: stopAtMismatch && expandedFormat(formatid),
     lateRolls: !!trialPlan && stopAtMismatch && expandedFormat(formatid),
@@ -6566,6 +6621,10 @@ async function reconstructOnce({
   const [last] = run.diffs, { behind } = common;
   if (last && behind?.turn === last.turn && behind.index === last.index && (announces(behind.actual) ?
     /^\|-(?:status|start|unboost|boost)\|/.test(last.actual) && !tagsOf(last.actual).from : !opensMoveAct(last.actual || ''))) last.behind = behind.actual;
+  if (last?.index >= 0 && LEAVES.test(last.actual || '')) {
+    const lines = onChannel(run.rawLog, channel), entry = switchAfter(lines, lines.indexOf(last.actual, lines.lastIndexOf(`|turn|${last.turn}`)));
+    if (entry) last.entry = entry;
+  }
   const verifiedThroughTurn = complete ? segments.length - 1 : Math.max(0, (run.diffs[0]?.turn ?? 1) - 1);
 
   return {
