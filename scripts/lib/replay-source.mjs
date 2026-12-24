@@ -1688,11 +1688,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (kind === '-mega') nameItem(holding(sKey), p[4]);
     if (kind === '-enditem' && sKey) {
       if (/^move: (Trick|Switcheroo)$/.test(from)) {
-        nameItem(holding(trick?.[sKey]), p[3]);
+        const given = holding(trick?.[sKey]);
+        nameItem(given, p[3]);
         // The silent loss says the token received in the swap was empty.
         // Only a token still tracing to a starting slot proves it was empty then.
         if (trackItemOrigins && trick?.[sKey]) {
-          nameItem(holding(sKey), '');
+          const token = holding(sKey);
+          // One that held nothing gave this away: it came to it without a line (a Sticky
+          // Barb, from one that it touched), maybe from the one that has nothing now.
+          if (given) nameItem(token, '');
+          else for (const item of [p[3], '']) monOf(token?.origin)?.assumedItems.add(item);
           changeHolding(sKey, null);
         }
       } else if (!trackItemOrigins && /^move: Thief$|^ability: Pickpocket$/.test(from)) {

@@ -651,9 +651,17 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
     [[`|-damage|${hitmonlee}|121/241|[from] highjumpkick`], [`|-damage|${hitmonlee}|121/241|[from] axekick`]],
   ]);
 
-  const wander = play('gen9customgame', [team(['Runerigus', 'Wandering Spirit', ['Splash']]), team(['Kingambit', 'Supreme Overlord', ['Iron Head']])], ['team 1', 'team 1'], ['move 1', 'move 1']);
-  check(wander, [[['|-activate|p1a: Runerigus|ability: Wandering Spirit|Supreme Overlord|Wandering Spirit|[of] p2a: Kingambit'],
-    ['|-activate|p2a: Kingambit|Skill Swap|Wandering Spirit|Supreme Overlord|[of] p1a: Runerigus']]]);
+  const swapped = [['|-activate|p1a: Runerigus|ability: Wandering Spirit|Supreme Overlord|Wandering Spirit|[of] p2a: Kingambit'],
+    ['|-activate|p2a: Kingambit|Skill Swap|Wandering Spirit|Supreme Overlord|[of] p1a: Runerigus']];
+  const kingambit = team(['Kingambit', 'Supreme Overlord', ['Iron Head']]), runerigus = level => ['Runerigus', 'Wandering Spirit', ['Splash'], '', level];
+  const swap = play('gen9customgame', [team(runerigus(100)), kingambit], ['team 1', 'team 1'], ['move 1', 'move 1']);
+  check(swap, [swapped]);
+  // For a time the ability each of the two got was told of as well.
+  check(swap, [[['|-ability|p2a: Kingambit|Wandering Spirit|Supreme Overlord|[from] ability: Wandering Spirit|[of] p1a: Runerigus', ...swapped[0],
+    '|-ability|p1a: Runerigus|Supreme Overlord|Wandering Spirit|[from] ability: Wandering Spirit'], swapped[1]]]);
+  // Knocked out by that hit, it was told nothing of the fallen it now counts.
+  check(play('gen9customgame', [team(['Caterpie', 'Run Away', ['Splash'], '', 1], runerigus(1)), kingambit], ['team 12', 'team 1'], ['move 1', 'move 1'], ['switch 2', ''], ['move 1', 'move 1']),
+    [[swapped[0], [...swapped[1], '|-activate|p1a: Runerigus|ability: Supreme Overlord', '|-start|p1a: Runerigus|fallen1|[silent]']]]);
 
   const [arcanine, tyranitar, gengar] = ['p1a: Arcanine', 'p2a: Tyranitar', 'p1a: Gengar'];
   const sand = `|-weather|Sandstorm|[from] ability: Sand Stream|[of] ${tyranitar}`, wary = scares(arcanine, [tyranitar]);
@@ -3439,6 +3447,24 @@ console.log('PASS: both lines of a shared HP change say how far off one maximum 
 }
 console.log('PASS: the hit after a shared HP change moves both maxima together.');
 
+// A hit so weak that Showdown raises it from 0 to 1 has no list of what each roll does.
+// The HP it leads to is followed all the same.
+{
+  const formatid = 'gen9nationaldex', names = ['Caterpie', 'Skarmory'];
+  const team = set => Teams.pack([{ nature: 'Hardy', evs: { hp: 4 }, ...set }]);
+  const battle = new Battle({ formatid, seed: '1,2,3,4',
+    p1: { name: 'A', team: team({ species: names[0], ability: 'Run Away', item: 'Life Orb', moves: ['Bug Bite'], level: 10 }) },
+    p2: { name: 'B', team: team({ species: names[1], ability: 'Keen Eye', moves: ['Iron Defense'], level: 100 }) } });
+  for (const choice of ['team 1', 'move 1']) battle.makeChoices(choice, choice);
+  const turns = splitTurns(battleLines(extractChannelMessages(battle.log.join('\n'), [-1])[-1])), inputLog = battle.inputLog.slice();
+  battle.destroy();
+  const slots = names.map((name, s) => ({ s, i: 0, side: sides[s], name, max: null })), index = turns[1].length - 1;
+  const { hits, chains } = await readHits({ built: { inputLog } }, slots, turns, -1, { turn: 1, index });
+  assert.deepEqual(hits.map(hit => [Boolean(hit.exact), Boolean(hit.exact?.amounts)]), [[true, false]]);
+  assert.equal(chains.length, 2);
+}
+console.log('PASS: a hit too weak to follow roll by roll keeps its place among the others.');
+
 // A move an ability drew in was chosen for another target.
 for (const [ability, drawer, move, species, own] of [
   ['Lightning Rod', 'Raichu', 'Thunderbolt', 'Blissey', 'Natural Cure'], ['Storm Drain', 'Gastrodon', 'Scald', 'Slowking', 'Oblivious']]) {
@@ -3838,6 +3864,44 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 120, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
+  // How well a Hidden Power did on two that it hit leaves one type, and that is the guess.
+  {
+    const game = played('gen9nationaldex', [
+      [{ species: 'Roserade', ability: 'Natural Cure', nature: 'Modest', evs: { spa: 252, spe: 252 }, moves: ['Hidden Power Psychic'] }],
+      [{ species: 'Metagross', ability: 'Clear Body', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Protect'] },
+        { species: 'Toxapex', ability: 'Merciless', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Protect'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'switch 2'], ['move 1', 'switch 2']], 0);
+    assert(['-supereffective', '-resisted'].every(kind => game.observed.some(line => line.startsWith(`|${kind}|`))));
+    const sets = readOff(game);
+    assert.equal(sets[0][0].moves[0], 'Hidden Power Psychic');
+    sets[0][0].moves[0] = 'Hidden Power Grass';
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 140, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // A Sticky Barb goes to an empty-handed attacker without a line, so the Trick that brings it
+  // back with nothing in return does not say that its first holder never had an item.
+  {
+    const game = played('gen9ou', [
+      [{ species: 'Lycanroc-Dusk', ability: 'Tough Claws', item: 'Air Balloon', moves: ['Accelerock'] }],
+      [{ species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Swift', 'Healing Wish'] },
+        { species: 'Uxie', ability: 'Levitate', item: 'Sticky Barb', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Trick'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'move 2'], ['', 'switch 2'], ['move 1', 'move 1']], 0);
+    assert(game.observed.some(line => line.startsWith('|-enditem|p1a: Lycanroc|Sticky Barb|[silent]')));
+    const sets = readOff(game), uxie = sets[1].find(set => set.species === 'Uxie');
+    assert.deepEqual([uxie.item, uxie.boxes.item, uxie.boxes.assumedItems], ['Sticky Barb', 'assumed', ['Sticky Barb', '']]);
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 260, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // One that a partial trap holds can only leave with an item for that.
+  {
+    const bulky = { nature: 'Calm', evs: { hp: 252, spd: 252 } };
+    const game = played('gen9ou', [
+      [{ species: 'Toxapex', ability: 'Merciless', ...bulky, moves: ['Infestation'] }],
+      [{ species: 'Clodsire', ability: 'Unaware', item: 'Shed Shell', ...bulky, moves: ['Recover'] }, { species: 'Dondozo', ability: 'Unaware', ...bulky, moves: ['Rest'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2']], 0);
+    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 60, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
   // Two effects at the end of a turn come in the order of their holders' Speeds, and an
   // Immunity would have kept the poison off.
   {
@@ -3851,6 +3915,63 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert.equal(sets[0][0].ability, 'Toxic Boost');
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 12, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // Neither a flinch nor a drop, on two that were hit: each has an item that spares it that,
+  // and the hit on one was fitted with another.
+  {
+    const cloaked = (species, ability, moves) => ({ species, ability, item: 'Covert Cloak', nature: 'Calm', evs: { hp: 252, spd: 252 }, moves });
+    const game = played('gen9doublesou', [
+      [{ species: 'Incineroar', ability: 'Blaze', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Fake Out'] },
+        { species: 'Milotic', ability: 'Marvel Scale', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Icy Wind'] }],
+      [cloaked('Blastoise', 'Torrent', ['Iron Defense']), cloaked('Rillaboom', 'Overgrow', ['Drum Beating'])],
+    ], ['team 12', 'team 12'], [['move 1 1, move 1', 'move 1, move 1 2']], 0);
+    assert(game.observed.some(line => line.startsWith('|move|p2a: Blastoise')) && !game.observed.some(line => /^\|-unboost\|p2/.test(line)), game.observed.join('\n'));
+    const sets = readOff(game).map((team, s) => team.map((set, i) => {
+      const { ability, nature, evs, moves } = game.sets[s][i];
+      return Object.assign(set, { ability, nature, evs, moves });
+    }));
+    Object.assign(sets[1][1], { item: 'Assault Vest', evs: { ...sets[1][1].evs, def: 252, spd: 0 }, nature: 'Bold' });
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 260, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // A choice Showdown refuses for the item that put the hits or an order right before it: what
+  // else does that is an ability with other Speeds (Slush Rush), or other spreads, and then the
+  // guesses beside the moves it showed are in the way as well (Last Resort).
+  const spare = { species: 'Pinsir', ability: 'Hyper Cutter', evs: { hp: 32 }, moves: ['Protect'] };
+  for (const { formatid, teams, lead, choices, guess, most } of [
+    { formatid: 'gen9championsdoublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 2 2, move 1'], ['move 1, move 1', 'move 1 1, move 1']], most: 60,
+      teams: [
+        [{ species: 'Weavile', ability: 'Pressure', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Swords Dance'] }, { species: 'Slowbro', ability: 'Oblivious', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Calm Mind'] }, ...bench],
+        [{ species: 'Beartic', ability: 'Slush Rush', evs: { hp: 2, atk: 32, spe: 32 }, moves: ['Aqua Jet', 'Icicle Crash'] }, { species: 'Ninetales-Alola', ability: 'Snow Warning', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Nasty Plot'] }, ...bench],
+      ],
+      guess: ([, [beartic]]) => Object.assign(beartic, { ability: 'Swift Swim', item: 'Choice Scarf' }) },
+    { formatid: 'gen9championsou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 1']], most: 60,
+      teams: [
+        [{ species: 'Kangaskhan', ability: 'Scrappy', nature: 'Adamant', evs: { hp: 2, atk: 32, spe: 32 }, moves: ['Fake Out', 'Last Resort'] }, spare, ...bench],
+        [{ species: 'Slowbro', ability: 'Oblivious', nature: 'Bold', evs: { hp: 32, def: 32, spd: 2 }, moves: ['Calm Mind'] }, spare, ...bench],
+      ],
+      guess: ([[kangaskhan]]) => {
+        Object.assign(kangaskhan, { item: 'Choice Band', nature: 'Jolly', evs: { ...kangaskhan.evs, atk: 0, hp: 32 }, moves: ['Fake Out', 'Last Resort', 'Sucker Punch', 'Crunch'] });
+        kangaskhan.boxes.standIns = ['Sucker Punch', 'Crunch'];
+      } },
+    // Imprison refuses its foes the moves its user knows as well.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1 -1'], ['move 1, move 1', 'move 1, move 1 -1']], most: 4,
+      teams: [
+        [{ species: 'Farigiraf', ability: 'Armor Tail', moves: ['Imprison'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }, { species: 'Indeedee-F', ability: 'Own Tempo', moves: ['Helping Hand'] }],
+      ],
+      guess: ([[farigiraf]]) => {
+        farigiraf.moves = ['Imprison', 'Helping Hand'];
+        farigiraf.boxes.standIns = ['Helping Hand'];
+      } },
+  ]) {
+    const game = played(formatid, teams, lead, choices, 0), sets = readOff(game).map((team, s) => team.map((set, i) => {
+      const { ability, nature, evs, moves } = game.sets[s][i];
+      return Object.assign(set, { ability, nature, evs, moves });
+    }));
+    guess(sets);
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= most, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
   // A battle put back to an earlier turn keeps the rules added to its format's name.
   {
