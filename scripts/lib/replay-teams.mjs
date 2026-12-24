@@ -104,6 +104,13 @@ export function legalSet(validator, set) {
   return !validator.validateSet(copySet(set), {})?.length;
 }
 
+/** The IVs Showdown gives a set that leaves some out: a typed Hidden Power or an event needs its own. */
+export function ivsGiven(validator, set) {
+  const own = copySet(set);
+  validator.validateSet(own, {});
+  return own.ivs;
+}
+
 /**
  * The IVs worth asking for in one stat of this set beside its others, lowest
  * first: all of them where the least and the most are legal, or where the set is
@@ -112,9 +119,8 @@ export function legalSet(validator, set) {
  */
 export function legalIvs(validator, set, stat, cap) {
   const every = Array.from({ length: cap + 1 }, (_, iv) => iv);
-  const own = copySet(set);
-  validator.validateSet(own, {});
-  const legal = iv => legalSet(validator, { ...set, ivs: { ...own.ivs, [stat]: iv } });
+  const own = ivsGiven(validator, set);
+  const legal = iv => legalSet(validator, { ...set, ivs: { ...own, [stat]: iv } });
   const some = legal(0) && legal(cap) ? every : every.filter(legal);
   return some.length ? some : every;
 }
@@ -301,9 +307,10 @@ function rejectedShown(validator, set, legal) {
   const abilities = boxes.ability === 'read' ? [set.ability] : shownAbilities(dex, set.species);
   if (abilities.length && abilities.every(banned('ability'))) return { rule: `+ability:${toID(abilities[0])}`, reason: `${abilities[0]} is banned.` };
   if (boxes.item === 'read' && set.item && banned('item')(set.item)) return { rule: `+item:${toID(set.item)}`, reason: `${set.item} is banned.` };
-  for (const id of ruleTable.keys()) {
+  // The validator itself holds what an event Pokemon has to be (a Terapagos could be female).
+  for (const id of [...ruleTable.keys()].filter(id => id !== 'obtainablemisc').concat(ruleTable.has('obtainablemisc') ? 'obtainablemisc' : [])) {
     const { onBegin, onValidateSet, name } = /^\w+$/.test(id) ? dex.formats.get(id) : {};
-    if (onBegin || !onValidateSet) continue;
+    if (onBegin || !onValidateSet && id !== 'obtainablemisc') continue;
     const without = TeamValidator.get(`${format.id}@@@${[...(format.customRules || []), `!${id}`].join()}`);
     if (legal(without)) return { rule: `!${id}`, reason: `${name} rejects ${set.name}.` };
   }

@@ -473,12 +473,13 @@ function steadyReading(open, unmaskedFor) {
  * with that switch-in read as the Illusion user, and go on from the reading that
  * gets furthest. Start from the reading the HP shown asks for. Reproducing the log proves no reading: the sets keep the plain
  * one's record of what was read, and every spread stays possible.
+ * `priorityPools` is `searchReplay`'s; none where no reading has a legal team.
  */
-export async function searchReadings(options, propose = null) {
+export async function searchReadings(options, propose = null, { priorityPools = false } = {}) {
   const { formatid, sets, known, channel, pin, onProgress = () => {}, deadline = Infinity } = options;
   const lines = options.observed.filter(l => typeof l === 'string');
   const open = disguisedStays(options, lines);
-  if (!open.length) return searchReplay(options, propose);
+  if (!open.length) return searchReplay(options, propose, { priorityPools });
   const readings = [];
   const tried = new Set();
   const read = async (forced) => {
@@ -493,8 +494,9 @@ export async function searchReadings(options, propose = null) {
       if (!forced.length || !(e.noStart || e.conflict)) throw e;
       return;
     }
-    readings.push({ forced, trial: await searchReplay({ ...options, forced, unmasked, sets: teams },
-      propose && (trial => propose(trial, forced)), { pause: true }) });
+    const trial = await searchReplay({ ...options, forced, unmasked, sets: teams },
+      propose && (trial => propose(trial, forced)), { priorityPools, pause: true });
+    if (trial) readings.push({ forced, trial });
   };
   const reach = ({ trial: { built: { report } } }) => report.complete ? [Infinity] : [report.diffs[0].turn, report.diffs[0].index];
   const further = (a, b) => {
@@ -515,6 +517,7 @@ export async function searchReadings(options, propose = null) {
   };
   await read(steadyReading(open, forced => linesForForced(sets, known, lines, formatid, forced)));
   if (!readings.length) await read([]);
+  if (!readings.length) return null;
   while (!furthest(readings).trial.built.report.complete && Date.now() < deadline) {
     const waiting = readings.filter(r => !r.spent), room = readings.length < MOST_READINGS;
     if (!waiting.length) {
@@ -2699,11 +2702,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
 
   // The spectator has neither team to anchor an equipment search. Try
-  // one legal completion of each priority pool first. Keep the original
-  // pools intact for unsettled disguises and when the trial falls short.
+  // one legal completion of each priority pool first, under each reading of who
+  // came in where a Pokemon could have been the Illusion user. Keep the original
+  // pools intact for when the trial falls short.
   const spectator = /^gen9championsvgc2026regmd(?:bo3)?$/.test(formatid) && channel === 0 &&
     !known.some(Boolean) && !options.pin && !options.forced?.length &&
-    options.sets.every(team => team.every(set => set.boxes && !couldDisguise(dex, set)));
+    options.sets.every(team => team.every(set => set.boxes));
   // With one side known, open with a few of the same trials, then the likeliest
   // equipment, and hand what neither rebuilds to the rest of that search.
   const oneSided = player && !expandedFormat(formatid) && known.some(Boolean) && !options.pin &&
@@ -2718,7 +2722,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }) : null;
   let playback = expandedFormat(formatid) ? await searchReadings(options, propose) : null;
   if (spectator) {
-    const trial = await searchReplay(options, propose, { priorityPools: true });
+    const trial = await searchReadings(options, propose, { priorityPools: true });
     if (trial?.built.report.complete) {
       count('closed legal spectator starts rebuilt');
       playback = trial;
