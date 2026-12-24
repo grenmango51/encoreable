@@ -3523,6 +3523,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Crobat', ability: 'Inner Focus', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Confuse Ray', 'Nasty Plot'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 1', 'move 2']], 0, '4,2,3,4'),
     0, ['Calm Mind'], ['Psychic', 'Ice Beam', 'Surf'], '|-damage|p1a: Slowbro|96/100|[from] confusion', 80],
+    // What an ability tells of its foes' moves as it comes in, or does not.
+    ...[[['Light Screen', 'Hex'], ['Thunder Wave', 'Dragon Dance', 'Will-O-Wisp'], '|-ability|p1a: Hatterene|Anticipation'],
+      [['Light Screen', 'Thunder'], ['Thunder Wave', 'Hex', 'Shadow Ball'], '|turn|1']].map(([moves, standIns, shown]) => [played('gen9ou', [
+      [{ species: 'Hatterene', ability: 'Anticipation', moves: ['Calm Mind'] }], [{ species: 'Dragapult', ability: 'Infiltrator', moves }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Light Screen'], standIns, shown, 4]),
+    [played('gen9nationaldex', [
+      [{ species: 'Jynx', ability: 'Forewarn', moves: ['Calm Mind'] }], [{ species: 'Garchomp', ability: 'Rough Skin', moves: ['Protect', 'Earthquake'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Protect'], ['Fire Blast', 'Stone Edge', 'Swords Dance'], '|-activate|p1a: Jynx|ability: Forewarn|Earthquake', 6],
   ]) {
     assert(game.observed.some(line => line.startsWith(shown)), game.observed.join('\n'));
     const [guess] = readOff(game)[s], team = [Object.defineProperty({ ...guess, moves: [...seen, ...standIns] }, 'boxes', { value: { ...guess.boxes, standIns } })];

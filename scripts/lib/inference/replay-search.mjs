@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { baseFormat, expandedFormat } from '../formats.mjs';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
-import { HP_FIELD, ROLLS, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
+import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { checkedTeam, guessTeam, hpAt, hpGuess, legalIvs, legalSet, replayMovePool, trainingFor } from '../replay-teams.mjs';
@@ -63,10 +63,12 @@ function score(built, channel) {
 // choosing a set to edit. So can `unmasked`, the log under a reading of a
 // disguise nothing gave away. Scoring and replay still use the public lines.
 function searchContext(observed, unmasked) {
+  // A difference counts without the lines that never have to match before the first turn.
+  const split = log => splitTurns(log).map((turn, t) => t ? turn : turn.filter(line => !SOFT_PRETURN.has(line.split('|')[1])));
   const lines = battleLines(observed);
-  const visible = splitTurns(lines);
-  const turns = unmasked ? splitTurns(battleLines(unmasked)) : lines.some(line => line.startsWith('|replace|')) ?
-    splitTurns(unmaskIllusion(lines).lines) : visible;
+  const visible = split(lines);
+  const turns = unmasked ? split(battleLines(unmasked)) : lines.some(line => line.startsWith('|replace|')) ?
+    split(unmaskIllusion(lines).lines) : visible;
   const difference = trial => {
     let d = trial.built.report.diffs[0];
     const seen = d.expected;
@@ -3445,6 +3447,42 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // An ability can tell what it saw among its foes' moves when it came in, those never
+    // shown as well (Anticipation, Forewarn). Its own handler says which of the moves a
+    // foe can know make it tell that, or which guesses made it speak only in the trial.
+    const tryForeseen = async () => {
+      const { dex } = validator, abilityOf = p => dex.abilities.get(String(p[3]).replace(/^ability: /, ''));
+      const tells = p => ['-ability', '-activate'].includes(p[1]) && /\.moveSlots\b/.test(String(abilityOf(p).onStart));
+      const by = [want, got].find(tells), side = by && identSide(by[2]);
+      const holder = by && best.sets[Number(side[1]) - 1]?.find(set => (set.name || set.species) === identName(by[2]));
+      if (!holder) return false;
+      const { types } = dex.species.get(holder.species), { of } = tagsOf(String(diff.expected));
+      const told = move => {
+        const said = [], foe = { moveSlots: [{ move }], hpType: dex.moves.get(move).type };
+        abilityOf(by).onStart.call({ dex, sample: list => list[0], add: (...line) => said.push(line) }, { types, getTypes: () => types, foes: () => [foe] });
+        return said[0];
+      };
+      const foes = [...standing(diff, turns, slots).values()].filter(x => x && x.side !== side && !x.pinned &&
+        best.sets[x.s][x.i].boxes?.standIns?.length);
+      const required = x => best.sets[x.s][x.i].moves.filter(m => !best.sets[x.s][x.i].boxes.standIns.includes(m));
+      if (by !== want) {
+        const [first, second] = foes.map(slot => ({ slot, patch: { moves: best.sets[slot.s][slot.i].moves.filter(m => required(slot).includes(m) || !told(m)) } }))
+          .filter(({ slot, patch }) => patch.moves.length && patch.moves.length < best.sets[slot.s][slot.i].moves.length);
+        return !!first && await tryChange(first.slot, first.patch, best, second);
+      }
+      const named = want[4] && !want[4].startsWith('[') ? toID(want[4]) : '';
+      for (const slot of foes) {
+        if (of && !(slot.side === identSide(of) && slot.name === identName(of))) continue;
+        const set = best.sets[slot.s][slot.i], own = required(slot), others = set.moves.filter(m => !own.includes(m)).slice(0, 3 - own.length);
+        const fits = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id))
+          .filter(move => !set.moves.includes(move.name) && told(move.name) && (!named || move.id === named));
+        for (const move of fits.slice(0, 4)) {
+          if (await tryChange(slot, { moves: [...own, ...others, move.name] })) return true;
+          if (named && others.length && await tryChange(slot, { moves: [...own, move.name] })) return true;
+        }
+      }
+      return false;
+    };
     // One that flinched only in the log can have been hit by a move that needs an item
     // or an ability for that (King's Rock, Stench). The hits it was given another one
     // for can then need other stats.
@@ -4047,7 +4085,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      if (await tryFewer() || await tryAttacks()) break experiments;
+      if (await tryFewer() || await tryAttacks() || await tryForeseen()) break experiments;
       const stopped = await flinches();
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
       const mistyped = mistypedBy(diff, turns, slots);
