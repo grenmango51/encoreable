@@ -81,8 +81,6 @@ const OLD_WORDING = [
   [/\|\[from\] move: (?=Pursuit$)/, '|[from] '],
   [/^(\|move\|.*\|\[from\] )(?=(?:Assist|Copycat|Instruct|Metronome|Mirror Move|Nature Power|Sleep Talk)(?:\||$))/, '$1move: '],
   [/^(\|-side(?:start|end)\|[^|]*\|)(?=Light Screen$)/, '$1move: '],
-  [/^(\|move\|[^|]*\|[^|]*\|[^|]*(?:\|.*)?)\|\[spread\] ?$/, '$1'],
-  [/^\|-ability\|([^|]*)\|(Mummy|Lingering Aroma)\|([^|[]+)\|\[from\] ability: \2\|\[of\] ([^|]*)$/, '|-activate|$4|ability: $2|$1|[ability] $3'],
 ];
 // A format's rules and hints, which upstream spelled "Pokémon" until October 2026 and
 // mostly "Pokemon" since: both sides are brought to the plain spelling.

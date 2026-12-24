@@ -72,6 +72,8 @@ function announced(lines) {
     // Some versions of Gen 3 told both abilities a Skill Swap moved, in lines of their own.
     if (/^\|-(?:end)?ability\|.*\|\[from\] move: Skill Swap$/.test(line)) return [];
     if (/^\|-activate\|[^|]*\|(?:move: )?Skill Swap$/.test(line) && target) line = `${line.replace('move: ', '')}|||[of] ${target}`;
+    // For a time in 2025, a Mummy was told of twice.
+    if (/^\|-ability\|.*\|\[from\] ability: (?:Mummy|Lingering Aroma)\|/.test(line) && /^\|-activate\|[^|]*\|ability: (?:Mummy|Lingering Aroma)\|/.test(lines[i + 1])) return [];
     const stays = /^\|-start\|([^|]*)\|move: No Retreat$/.exec(line)?.[1], trapped = `|-activate|${stays}|trapped`;
     if (stays && lines[i - 1] !== trapped) return [trapped, line];
     if (/^\|-enditem\|.*\|\[from\] move: Knock Off$/.test(line)) return [`${line}|[of] ${user}`];

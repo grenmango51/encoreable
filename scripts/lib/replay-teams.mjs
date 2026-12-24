@@ -331,6 +331,29 @@ function legalFillers(validator, team) {
   return result;
 }
 
+/** These abilities, those last with which Showdown would have kept a status off
+ * this Pokemon that the log shows it getting (an Immunity takes no poison, not
+ * even from its holder's own Toxic Orb). Its ability may have changed by then,
+ * so such a one is a last guess, never an impossible one. */
+export function abilitiesByStatus(formatid, set, abilities, lines, side) {
+  if (abilities.length < 2) return abilities;
+  const statuses = unique(lines.map(line => line.split('|')).filter(([, kind, who]) => kind === '-status' &&
+    who.slice(0, 2) === side && who.slice(who.indexOf(': ') + 2) === set.name).map(p => p[3]));
+  if (!statuses.length) return abilities;
+  const takes = (ability, status) => {
+    const battle = new Battle({ formatid });
+    try {
+      const team = [{ name: 'A', species: set.species, ability, item: '', moves: ['Splash'], level: set.level || 100 }];
+      for (const player of ['p1', 'p2']) battle.setPlayer(player, { name: player, team });
+      const mon = battle.sides[0].pokemon[0];
+      mon.isActive = true;
+      return mon.setStatus(status, mon);
+    } finally { battle.destroy(); }
+  };
+  const fit = abilities.filter(ability => statuses.every(status => takes(ability, status)));
+  return [...fit, ...abilities.filter(ability => !fit.includes(ability))];
+}
+
 /** A search move is never evidence. In particular, Showdown must accept
  * the complete movepool on the witness, including moves it never used. */
 export function guessTeam(formatid, sets, date, { trial = false, lines = [], side } = {}) {
@@ -360,9 +383,9 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
     if (species.requiredMove && !moves.some(m => toID(m) === toID(species.requiredMove))) moves.push(species.requiredMove);
     const couldHold = item => !clause || !clause.call(validator, [...held, { ...set, item }], validator.format, {})?.length;
     const allowed = formatAbilities(validator, set);
-    const abilities = boxes.ability !== 'assumed' ? [set.ability] : unique([
+    const abilities = boxes.ability !== 'assumed' ? [set.ability] : abilitiesByStatus(formatid, { ...set, name: set.name || species.name }, unique([
       ...(prior?.abilities || []), set.ability, ...allowed,
-    ]).filter(id => allowed.some(a => toID(a) === toID(id)));
+    ]).filter(id => allowed.some(a => toID(a) === toID(id))), lines, side);
     const zOptions = boxes.zOptions || [];
     const items = boxes.item !== 'assumed' ? [set.item] : unique([
       ...zOptions.map(o => o.item), ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',

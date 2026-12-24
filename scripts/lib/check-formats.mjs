@@ -510,8 +510,6 @@ console.log('PASS: a public choice can establish a move ban independently of sta
     ['|-damage|p1a: D|75/100|[from] Recoil|[of] p2a: B', '|-damage|p1a: D|75/100|[from] Recoil'],
     ['|-curestatus|p2a: B|tox|[from] ability: Natural Cure', '|-curestatus|p2a: B|tox|[from] ability: Natural Cure|[silent]'],
     ['|move|p1a: E|Thunder Wave|p2a: B|[from]ability: Magic Bounce', '|move|p1a: E|Thunder Wave|p2a: B|[from] ability: Magic Bounce'],
-    ['|move|p2b: P|Muddy Water|p1a: D|[spread] ', '|move|p2b: P|Muddy Water|p1a: D'],
-    ['|-ability|p1a: L|Mummy|Intimidate|[from] ability: Mummy|[of] p2a: C', '|-activate|p2a: C|ability: Mummy|p1a: L|[ability] Intimidate'],
   ]) assert.deepEqual([battleLines([old]), battleLines([now])], [[now], [now]]);
 }
 console.log('PASS: an older log is read as Showdown prints it today.');
@@ -523,6 +521,10 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   assert.deepEqual(inTodaysLines(today), today);
   assert.deepEqual(inTodaysLines([...lines, '|-activate|p1a: B|move: Skill Swap', '|-endability|p1a: B|Insomnia|[from] move: Skill Swap',
     '|-endability|p2a: C|Natural Cure|[from] move: Skill Swap', ice]), today);
+
+  // For a time, a Mummy told of both the new ability and the old one, a line each.
+  const mummy = '|-activate|p2a: C|ability: Mummy|Intimidate|[of] p1a: L';
+  assert.deepEqual(inTodaysLines(['|-ability|p1a: L|Mummy|Intimidate|[from] ability: Mummy|[of] p2a: C', mummy]), [mummy]);
 }
 
 // HP as it was printed: exactly for both sides until November 2023, and in the spring of
@@ -3763,6 +3765,29 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert(game.observed.some(line => line.endsWith('|341/341')));
     const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 120, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // Two effects at the end of a turn come in the order of their holders' Speeds, and an
+  // Immunity would have kept the poison off.
+  {
+    const game = played('gen9nationaldex', [
+      [{ species: 'Zangoose', ability: 'Toxic Boost', item: 'Toxic Orb', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Protect'] }],
+      [{ species: 'Blaziken', ability: 'Speed Boost', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Swords Dance'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1']], 0);
+    const told = ['|-ability|p2a: Blaziken|Speed Boost|boost', '|-status|p1a: Zangoose|tox|[from] item: Toxic Orb'].map(line => game.observed.indexOf(line));
+    assert(told[0] > 0 && told[0] < told[1], game.observed.join('\n'));
+    const sets = readOff(game);
+    assert.equal(sets[0][0].ability, 'Toxic Boost');
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 12, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // A battle put back to an earlier turn keeps the rules added to its format's name.
+  {
+    const game = played('gen9ou@@@hproundeddownmod', [
+      [{ species: 'Raikou', ability: 'Pressure', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Scald', 'Volt Switch'] }],
+      [{ species: 'Great Tusk', ability: 'Protosynthesis', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Rapid Spin', 'Bulk Up'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1']], 0, '1,2,3,6');
+    const { built, work } = await searchReplay({ ...game, known: [true, true] });
+    assert(built.report.complete && work.rebuilds <= 2, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
   // Arbok comes back with more HP than it left with, so the Zoroark behind it was
   // one of the two. That reading comes first, before any search under the names shown.

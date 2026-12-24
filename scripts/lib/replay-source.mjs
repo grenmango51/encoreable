@@ -24,9 +24,10 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
+import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { inTodaysLines } from './older-logs.mjs';
+import { ROUNDED_DOWN } from './rounded-hp.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
@@ -120,23 +121,7 @@ function clausesThen(dex, rules, lines) {
     parts.has(one) || !now.has(one) && !rules.has(one) && ['Rule', 'ValidatorRule'].includes(dex.formats.get(one).effectType))];
 }
 
-// For some days in the spring of 2026 Showdown rounded the HP it showed down and marked
-// a half and a fifth, in every format as it does in the Champions ones. A rule of our
-// own lets the Showdown of today print it that way, by its own Champions printing.
-const ROUNDED_DOWN = 'HP Rounded Down Mod';
-Dex.data.Rulesets[toID(ROUNDED_DOWN)] = {
-  effectType: 'Rule', name: ROUNDED_DOWN, desc: 'Shows the HP of Pokemon in percentages, rounded down',
-  onBegin() {
-    for (const pokemon of this.getAllPokemon()) {
-      const { getHealth } = pokemon;
-      pokemon.getHealth = () => {
-        const { dex } = this;
-        this.dex = Object.create(dex, { currentMod: { value: 'champions' } });
-        try { return getHealth(); } finally { this.dex = dex; }
-      };
-    }
-  },
-};
+// When Showdown rounded down the HP it printed (rounded-hp.mjs): from, everywhere until, and on some servers until.
 const ROUNDED = [Date.UTC(2026, 3, 25, 12), Date.UTC(2026, 4, 1, 16), Date.UTC(2026, 4, 4)];
 function roundedDown(dex, lines) {
   const date = Date.parse(battleDateOf(lines));
@@ -1872,7 +1857,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     });
     if (!ability && abilities.length === 1) ability = abilities[0];
     if (!ability) {
-      ability = abilities[0] || '';
+      ability = abilitiesByStatus(formatid, { name, species: species.name, level: mon.level }, abilities, lines, side)[0] || '';
       notes.push(`ability ${ability || 'none'} (one of ${abilities.join(', ')})`);
     }
     if (mon.item === null) notes.push(assumedItem ? `item ${assumedItem} (under a possible Illusion)` : 'no item');
