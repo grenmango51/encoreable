@@ -3865,6 +3865,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Electrode', ability: 'Static', item: 'Air Balloon', nature: 'Quiet', evs: { hp: 252 }, ivs: { spe: 0 }, moves: ['Light Screen'] }],
     ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 1']], 0),
     [{ nature: 'Modest', evs: { spa: 252, spe: 252 } }, { item: 'Leftovers', nature: 'Jolly', evs: { atk: 252, spe: 252 } }], 60],
+    // A Hidden Power of a type needs IVs of its own, which the guess leaves to Showdown and another Speed keeps.
+    [played('gen3ou', [
+      [{ species: 'Suicune', ability: 'Pressure', item: 'Leftovers', nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Ice Beam', 'Calm Mind'] }],
+      [{ species: 'Celebi', ability: 'Natural Cure', item: 'Leftovers', nature: 'Timid', evs: { hp: 252, def: 4, spe: 252 }, moves: ['Hidden Power Fire', 'Calm Mind'] }],
+    ], ['move 1', 'move 1'], [['move 1', 'move 1']], 0, '1,2,3,7'),
+    [null, { moves: ['Hidden Power Fire', 'Calm Mind'], nature: 'Bold', evs: { hp: 252, def: 124, spa: 40, spd: 60, spe: 32 } }], 12],
   ]) {
     const sets = readOff(game).map((team, s) => wrong[s] ? team : game.sets[s]);
     for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s].at(patch.ability === 'Magnet Pull' ? -1 : 0), patch);

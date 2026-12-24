@@ -104,6 +104,13 @@ export function legalSet(validator, set) {
   return !validator.validateSet(copySet(set), {})?.length;
 }
 
+/** The IVs Showdown gives a set that leaves some out: a typed Hidden Power or an event needs its own. */
+export function ivsGiven(validator, set) {
+  const own = copySet(set);
+  validator.validateSet(own, {});
+  return own.ivs;
+}
+
 /**
  * The IVs worth asking for in one stat of this set beside its others, lowest
  * first: all of them where the least and the most are legal, or where the set is
@@ -112,9 +119,8 @@ export function legalSet(validator, set) {
  */
 export function legalIvs(validator, set, stat, cap) {
   const every = Array.from({ length: cap + 1 }, (_, iv) => iv);
-  const own = copySet(set);
-  validator.validateSet(own, {});
-  const legal = iv => legalSet(validator, { ...set, ivs: { ...own.ivs, [stat]: iv } });
+  const own = ivsGiven(validator, set);
+  const legal = iv => legalSet(validator, { ...set, ivs: { ...own, [stat]: iv } });
   const some = legal(0) && legal(cap) ? every : every.filter(legal);
   return some.length ? some : every;
 }

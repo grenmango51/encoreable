@@ -10,7 +10,7 @@ import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits } from '../replay-teams.mjs';
+import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsGiven, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, cloneKnowledge, closestSpread, defaultSpread, freshKnowledge, fullEvs,
@@ -896,6 +896,7 @@ const topIv = (training, set, stat) => training.ivsOf(set, stat).at(-1);
 
 /** Every Speed a spread can give this set, with one way to get it. */
 export function speedsOf(battle, set, fixedNature, training) {
+  set = training.settled?.(set) ?? set;
   const { baseStats } = battle.dex.species.get(set.species);
   const natures = fixedNature ? [set.nature] : new Set([set.nature, 'Serious',
     ...['plus', 'minus'].map(sign => battle.dex.natures.all().find(n => n[sign] === 'spe').name)]);
@@ -1653,6 +1654,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
 // pay for all of them. Nothing where none does. An attack no move uses is free,
 // and so is what the caller says. With a range, the nearest value in it will do.
 export function heldSpread(battle, set, stat, wanted, natures, training, free, range = [wanted, wanted]) {
+  set = training.settled?.(set) ?? set;
   const { baseStats } = battle.dex.species.get(set.species);
   const value = (s, nature, v, iv) => battle.statModify(baseStats,
     { ...set, nature, evs: { ...set.evs, [s]: v }, ivs: { [s]: iv } }, s);
@@ -1734,6 +1736,7 @@ export function typedSpread(battle, set, name, training, free) {
 // The spread with the most or the least of one stat that leaves the others as
 // they are.
 function heldEnd(battle, set, stat, most, natures, training, free) {
+  set = training.settled?.(set) ?? set;
   const { baseStats } = battle.dex.species.get(set.species);
   const values = new Set();
   for (const nature of natures) for (const iv of training.evs ? [training.ivsOf(set, stat)[0], topIv(training, set, stat)] : [undefined]) {
@@ -1752,6 +1755,7 @@ function heldEnd(battle, set, stat, most, natures, training, free) {
 // so many times what it is, or anything in the range where that leaves the
 // other stats alone.
 function scaledStat(battle, set, stat, times, fixedNature, training, keepSpeed = false, range = [times, times]) {
+  set = training.settled?.(set) ?? set;
   const { baseStats } = battle.dex.species.get(set.species);
   const value = ({ nature = set.nature, evs = set.evs, iv = set.ivs?.[stat] ?? training.ivCap }) =>
     battle.statModify(baseStats, { ...set, nature, evs, ivs: { [stat]: iv } }, stat);
@@ -1896,6 +1900,17 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
     return allowed.get(key);
   };
   const training = { ...trainingFor(formatid), ivsOf };
+  // Edits start from the IVs the set has in battle, also where it leaves them to Showdown.
+  const given = new Map();
+  training.settled = (set) => {
+    if (!training.evs || STAT_IDS.every(stat => set.ivs?.[stat] != null)) return set;
+    const key = JSON.stringify([set.species, set.ability, set.moves, set.ivs]);
+    if (!given.has(key)) {
+      const ivs = TeamValidator.fillStats(ivsGiven(current, set) || null, training.ivCap);
+      given.set(key, STAT_IDS.some(stat => ivs[stat] !== training.ivCap) && ivs);
+    }
+    return given.get(key) ? { ...set, ivs: { ...given.get(key) } } : set;
+  };
   const old = usage && usage.format !== baseFormat(formatid) ? TeamValidator.get(usage.format) : null;
   const slots = [];
   const popular = new Map();

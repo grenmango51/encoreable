@@ -800,7 +800,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
  */
 export function rollsFor(model, { lines }, dice, sets, before, training) {
   const { species } = model.dex, changed = slot => slot && sets[slot.s][slot.i] !== before[slot.s][slot.i], stats = new Map();
-  const ivs = set => Object.fromEntries(STAT_IDS.map(s => [s, set.ivs?.[s] ?? training.ivCap]));
+  const ivs = set => Object.fromEntries(STAT_IDS.map(s => [s, (training.settled?.(set) ?? set).ivs?.[s] ?? training.ivCap]));
   const now = read => {
     if (!read || !changed(read.slot)) return read?.value ?? 1;
     const { slot, stat } = read, key = `${slot.side}:${slot.i} ${stat} ${read.species}`, set = sets[slot.s][slot.i];
@@ -873,7 +873,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const stateOf = slot => {
     if (!slot || slot.pinned) return null;
     if (!states.has(slot)) {
-      const set = sets[slot.s][slot.i], own = kindOf(set.nature), held = maxima?.has(slot);
+      const guess = sets[slot.s][slot.i], set = training.settled?.(guess) ?? guess, own = kindOf(set.nature), held = maxima?.has(slot);
       const least = set.moves?.some(move => /^hiddenpower/.test(model.dex.moves.get(move).id)) ? 0 : -under;
       const invested = (s, ev) => { const less = least ? training.ivCap - (set.ivs?.[s] ?? training.ivCap) : 0; return less ? ev - ev % step - less * step : ev; };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };
