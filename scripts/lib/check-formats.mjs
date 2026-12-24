@@ -3727,6 +3727,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Gengar', ability: 'Cursed Body', nature: 'Modest', evs: { hp: 32, spa: 32 }, moves: ['Protect', 'Nasty Plot'] }, ...bench],
     ], ['team 123456', 'team 123456'], [['move 1, move 1', 'move 1, move 1'], ['move 2, move 1', 'move 2, move 2']], 0),
     [{}, null], 40],
+    // A Roserade that uses a second move holds no Choice Scarf. It then needs the Speed to go first, and what it
+    // took and drained asks for the rest again: one answer settles both.
+    [played('gen9nationaldex', [
+      [{ species: 'Roserade', ability: 'Natural Cure', item: 'Yache Berry', nature: 'Modest', evs: { hp: 100, spa: 156, spe: 252 }, moves: ['Giga Drain', 'Spikes'] }],
+      [{ species: 'Togekiss', ability: 'Serene Grace', item: 'Colbur Berry', nature: 'Modest', evs: { hp: 60, spa: 196, spe: 252 }, moves: ['Dazzling Gleam', 'Roost'] }],
+    ], ['team 1', 'team 1'], [1, 1, 2, 1, 1, 2, 1].map(n => ['move 1', `move ${n}`]).concat([['move 2', 'move 2']]), 0),
+    [{ item: 'Choice Scarf' }, null], 400],
     // A Landorus that hurts nobody who touches it holds no Rocky Helmet. Protective Pads explain a
     // U-turn as well, but the Cinderace then comes back over Stealth Rock unhurt, in its boots.
     [played('gen9ou', [

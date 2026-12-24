@@ -2334,7 +2334,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       } : {
         // A doubles turn can need many dice. Walking many choices as well costs
         // more than the trial can tell, except where the choice is what is asked.
-        maxProbes: Math.min(wide && retry !== 'walk' ? 32 : 96, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
+        // Spreads worked out for a whole battle, with other Speeds, deal every die anew.
+        maxProbes: Math.min(retry === 'speeds' ? 384 : wide && retry !== 'walk' ? 32 : 96, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
         maxVariants: retry === 'walk' ? 96 : wide ? 24 : 4, stopAtMismatch: true, fixedReadings: true,
       }),
       pins: base?.built.pins,
@@ -4179,6 +4180,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
         if (!free) continue;
         if (better(free.score, next.score)) { next = free; return true; }
+        // The hits so far were fitted with that item, and so was who acted first (Choice Scarf):
+        // both at once, without it.
+        if (chaining && (readable(free) || actorsOf(difference(free)).length === 2)) {
+          await solveHits(free, readable(free) ? undefined : [[false, true, true], [true, true, true], [true, false, true]]);
+          if (further()) return true;
+        }
         freed = chaining && { base: free, trials: [] };
         if (await tryOrder(free, true)) return true;
         freed = null;
