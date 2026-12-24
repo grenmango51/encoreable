@@ -318,7 +318,15 @@ function named(lines) {
   return start < 0 ? lines : lines.filter((line, i) => i < start || !line.startsWith('|rated|'));
 }
 
+// The breeds of a Paldean Tauros went by their types, and the first one by no name of its
+// own, until 21 January 2023.
+const BREED = { '-Fire': '-Blaze', '-Water': '-Aqua', '': '-Combat' };
+function bred(lines) {
+  return lines.map(line => line.replace(/^(\|(?:poke|switch|drag|replace)\|[^|]*\|Tauros-Paldea)(-Fire|-Water|)(?=[,|])/,
+    (all, head, type) => head + BREED[type]));
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, bred, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

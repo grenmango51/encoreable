@@ -307,9 +307,10 @@ function rejectedShown(validator, set, legal) {
   const abilities = boxes.ability === 'read' ? [set.ability] : shownAbilities(dex, set.species);
   if (abilities.length && abilities.every(banned('ability'))) return { rule: `+ability:${toID(abilities[0])}`, reason: `${abilities[0]} is banned.` };
   if (boxes.item === 'read' && set.item && banned('item')(set.item)) return { rule: `+item:${toID(set.item)}`, reason: `${set.item} is banned.` };
-  for (const id of ruleTable.keys()) {
+  // The validator itself holds what an event Pokemon has to be (a Terapagos could be female).
+  for (const id of [...ruleTable.keys()].filter(id => id !== 'obtainablemisc').concat(ruleTable.has('obtainablemisc') ? 'obtainablemisc' : [])) {
     const { onBegin, onValidateSet, name } = /^\w+$/.test(id) ? dex.formats.get(id) : {};
-    if (onBegin || !onValidateSet) continue;
+    if (onBegin || !onValidateSet && id !== 'obtainablemisc') continue;
     const without = TeamValidator.get(`${format.id}@@@${[...(format.customRules || []), `!${id}`].join()}`);
     if (legal(without)) return { rule: `!${id}`, reason: `${name} rejects ${set.name}.` };
   }
