@@ -2132,6 +2132,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       if (order === 'finish' && otherKO && best.resume.score.every((v, i) => v === otherKO.score[i])) {
         resumes.push(otherKO);
       }
+      // The hits that a fit in a group got further with have not all been solved together yet.
+      if (order === 'chain' && earlyTrial && better(earlyTrial.resume.score, best.resume.score)) resumes[0] = earlyTrial.resume;
       for (const resume of resumes) {
         // A new announcement or rejected request after a proposal needs
         // paired edits first. The earlier fit is still available below.
@@ -2146,7 +2148,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
         }
         const suggest = order === 'recover' || order === (options.known.some(Boolean) ? 'guided' : 'repair');
         const trial = await searchOrder(search, { ...start, teams },
-          resume && resume === otherHealth ? 'finish' : paired ? 'repair' : order, resume, suggest ? propose : null);
+          resume && resume === otherHealth ? 'finish' : follow && Number.isFinite(resume.score[2]) ? 'chain' : paired ? 'repair' : order,
+          resume, suggest ? propose : null);
         if (order === 'guided') retrace = trial.redirected || trial.capped;
         for (const key of Object.keys(work)) work[key] += trial.work[key];
         capped ||= trial.capped;
