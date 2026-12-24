@@ -4209,6 +4209,10 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         farigiraf.moves = ['Imprison', 'Helping Hand'];
         farigiraf.boxes.standIns = ['Helping Hand'];
       } },
+    // Held to its Protect by an Encore it could only struggle: the Sableye that sealed it knows that move.
+    { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 3', 'move 1'], ['move 1', 'move 1']], most: 12,
+      teams: [[{ species: 'Sableye', ability: 'Prankster', moves: ['Recover', 'Encore', 'Imprison', 'Protect'] }], [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Protect', 'Calm Mind'] }]],
+      guess: ([[sableye]]) => { sableye.moves = ['Recover', 'Encore', 'Imprison']; } },
     // Whimsicott flinched with a choice its Prankster does not bring forward, unlike all it is known
     // by, and it was faster than the Glimmora beside it.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1, move 1', 'move 1 1, move 1'], ['move 2, move 1', 'move 2, move 1'], ['move 3, move 1', 'move 2, move 1']], most: 30,

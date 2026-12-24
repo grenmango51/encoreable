@@ -4177,6 +4177,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // One can struggle with moves to spare because a foe knows them as well and sealed them
+    // (Imprison): the move it was held to (Encore), or all of them.
+    const trySealed = async () => {
+      const names = (line, { side, name }) => identSide(line.split('|')[2]) === side && identName(line.split('|')[2]) === name;
+      const rest = (turns[diff.turn] || []).slice(Math.max(0, diff.index)), before = turns.slice(0, diff.turn).flat();
+      const struggled = slots.find(x => rest.some(line => /^\|move\|[^|]*\|Struggle\|/.test(line) && names(line, x)));
+      if (!struggled) return false;
+      const shown = ({ s, i }) => { const { moves, boxes } = best.sets[s][i]; return moves.filter(move => !boxes?.standIns?.includes(move)); };
+      const last = before.findLast(line => line.startsWith('|move|') && names(line, struggled))?.split('|')[3];
+      for (const foe of slots.filter(x => x.side !== struggled.side && !x.pinned)) {
+        const told = before.findLast(line => /^\|(?:switch|drag)\||^\|-start\|[^|]*\|(?:move: )?Imprison$/.test(line) && names(line, foe));
+        if (!told?.startsWith('|-start|')) continue;
+        for (const sealed of [[last], shown(struggled)]) {
+          const moves = [...new Set([...shown(foe), ...sealed.filter(Boolean)])];
+          if (moves.length <= 4 && moves.length > shown(foe).length && await tryChange(foe, { moves })) return true;
+        }
+      }
+      return false;
+    };
     const namesActor = /p[12][a-d]: /.test([diff.expected, diff.actual].join(' '));
     // Either log can announce a field change while the other names
     // the next actor. The earlier holder need not still be active.
@@ -4725,7 +4744,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      if (await tryFewer() || await tryAttacks() || await tryForeseen() || await tryTaste()) break experiments;
+      if (await tryFewer() || await trySealed() || await tryAttacks() || await tryForeseen() || await tryTaste()) break experiments;
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
