@@ -1455,6 +1455,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       && next.cause === tags.from && toID(next.item) === toID(parts[3])) return next;
     return null;
   };
+  // Whether another Pokemon threw this Berry at the one it works on: the log tells
+  // what it did first, without `[of]`, and then who threw it.
+  const thrownAt = (at, who, item) => {
+    for (const line of unmasked.slice(at + 1)) {
+      const [, kind, holder, name] = line.split('|');
+      if (['move', 'cant', 'switch', 'drag', 'upkeep'].includes(kind)) break;
+      if (kind === '-enditem' && holder !== who && name === item && line.endsWith('|[from] move: Fling')) return true;
+    }
+    return false;
+  };
   const gainAfterStart = (at, recipient, item) => {
     const next = unmasked[at + 1] || '';
     const gain = gainAt(at + 1) || pairedGain(at + 1, next.split('|'), tagsOf(next));
@@ -1753,7 +1763,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       const item = from.slice(6);
       const ownGain = kind === '-heal' && (!dex.items.get(item).isBerry || ateOwn.has(sKey));
       if (!tags.of && eating.get(sKey) === toID(item)) eating.delete(sKey);
-      else nameItem(itemOf(oKey && oKey !== sKey && !ownGain ? oKey : sKey), item);
+      else if (tags.of || !thrownAt(idx, p[2], item)) nameItem(itemOf(oKey && oKey !== sKey && !ownGain ? oKey : sKey), item);
     }
 
     // Abilities, only ever as the species could have them. A changed ability

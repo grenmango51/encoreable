@@ -553,6 +553,20 @@ console.log('PASS: an older log is read as Showdown prints it today.');
 }
 console.log('PASS: HP is read exactly, rounded up or rounded down, as the log printed it.');
 
+// A Berry that Fling throws works on the one it hits, whose own item stays unknown.
+{
+  const formatid = 'gen9ou', set = (species, ability, item, move) => Teams.pack([{ species, ability, item, moves: [move], nature: 'Hardy', level: 100, evs: { hp: 252 } }]);
+  for (const berry of ['Maranga Berry', 'Sitrus Berry', 'Lum Berry']) {
+    const battle = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: set('Politoed', 'Damp', berry, 'Fling') }, p2: { name: 'B', team: set('Blissey', 'Natural Cure', '', 'Seismic Toss') } });
+    for (const choice of ['team 1', 'move 1']) battle.makeChoices(choice, choice);
+    const lines = extractChannelMessages(battle.log.join('\n'), [0])[0], [thrower, hit] = ['p1', 'p2'].map(side => setsFromLog(lines, side, formatid, { standIn: true }).sets[0]);
+    battle.destroy();
+    assert(lines.includes(`|-enditem|p1a: Politoed|${berry}|[from] move: Fling`));
+    assert.deepEqual([thrower.item, thrower.boxes.item, hit.boxes.item], [berry, 'read', 'assumed']);
+  }
+}
+console.log('PASS: a thrown Berry was its thrower\'s.');
+
 // What older logs print otherwise around other lines: each part of a battle played by
 // the pinned Showdown is written as it was then, and read as it is now.
 {

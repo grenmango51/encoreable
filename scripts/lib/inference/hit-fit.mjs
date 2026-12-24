@@ -446,14 +446,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       hit.body = bodyAt(hit.target, hit.max);
       if (hit.given) hit.given.body = bodyAt(hit.given.slot, hit.given.value);
     }
-    // Two lines that set HP together leave both with the same HP, each shown out of
-    // its own maximum. A later hit on either one goes by that shared HP.
-    const paired = [];
-    for (let i = 1; i < lines.length; i++) {
-      const [a, b] = [lines[i - 1], lines[i]];
-      if (a.kind !== '-sethp' || b.kind !== '-sethp' || a.who === b.who || a.turn !== b.turn || !a.line || !b.line) continue;
-      const side = line => ({ slot: holders.get(line.who), token: tokenOf(line.line), max: line.max, body: bodyAt(holders.get(line.who), line.max) });
-      if (side(a).slot && side(b).slot) paired.push({ turn: a.turn, index: b.index, a: side(a), b: side(b) });
+    // Two lines that set HP together leave both with the same HP, each shown out of its
+    // own maximum: one shown as full can have been given more than it takes.
+    const splits = [];
+    for (const [i, line] of lines.entries()) {
+      const pair = [lines[i - 1], line];
+      if (!pair.every(x => x?.kind === '-sethp' && x.line && holders.get(x.who)) || pair[0].who === line.who || pair[0].turn !== line.turn) continue;
+      splits.push(pair.map(x => {
+        const [low, high] = shareOf(tokenOf(x.line), printed);
+        return { slot: holders.get(x.who), shown: [low, high >= 1 ? Infinity : high], max: x.max, body: bodyAt(holders.get(x.who), x.max) };
+      }));
     }
     for (const line of lines) line.room = behind(line);
     // Over several Pokemon an effect adds them up, which says nothing of one alone.
@@ -493,7 +495,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       chain.items.push({ shown, gain: by > 0, ...(hit && some && hit.exact.amounts(1).flat().includes(some) ? { key: hit.key } :
         !hit && share && [share(max)].flat().sort((a, b) => a - b).every((x, i, all) => (i ? x >= by : x <= by) || all.length === 1 && x === by) && { share }) });
     }
-    return { hits: found, lines, ranks, turned, paces: [...paces.values()], chains, splits: paired };
+    return { hits: found, lines, ranks, turned, paces: [...paces.values()], chains, splits };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -699,7 +701,7 @@ function dice(seed) {
  * those stay in order. `maxima` holds the HP investment of some slots at another value.
  * Returns the changed sets by slot, and how many hits stay `unfit`.
  */
-export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: paired = [], maxima, steps = 24000 }) {
+export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
@@ -761,30 +763,19 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     parts.push(part);
     for (const state of new Set(part.ends.map(end => end.state))) state.hits.push(part);
   }
-  const printed = (() => {
-    const battle = new model.constructor({ formatid: model.formatid });
-    try {
-      battle.setPlayer('p1', { name: 'A', team: [{ species: 'Ditto', moves: ['Transform'] }] });
-      battle.setPlayer('p2', { name: 'B', team: [{ species: 'Ditto', moves: ['Transform'] }] });
-      return printedShares(battle.p1.pokemon[0]);
-    } finally { battle.destroy(); }
-  })();
-  const together = (maxA, tokenA, maxB, tokenB) => {
-    const [a, b] = [shareOf(tokenA, printed), shareOf(tokenB, printed)];
-    if (!a || !b) return true;
-    for (let hp = 1; hp <= Math.min(maxA, maxB); hp++) {
-      if (hp / maxA >= a[0] && hp / maxA <= a[1] && hp / maxB >= b[0] && hp / maxB <= b[1]) return true;
-    }
-    return false;
+  // Whether some HP is shown as both lines of a Pain Split out of these maxima.
+  const together = pair => {
+    const rooms = pair.map(([max, { shown: [low, high] }]) => [Math.max(1, Math.ceil(low * max - 1e-6)), Math.floor(high * max + 1e-6)]);
+    return Math.max(...rooms.map(room => room[0])) <= Math.min(...rooms.map(room => room[1]));
   };
-  for (const split of paired) {
-    const part = { split, wrong: 0, ends: [] };
-    for (const side of [split.a, split.b]) {
-      const state = health && !side.slot?.max ? stateOf(side.slot) : null;
-      if (state) part.ends.push({ state, stat: 'hp', sign: 1, value: Math.log(side.max), table: tableOf(state, 'hp', side.body) });
-    }
+  const maxOf = (state, side, { evs, nature } = state) => Math.round(Math.exp(tableOf(state, 'hp', side.body)(evs, nature)));
+  if (health) for (const split of shared) {
+    const ends = split.map(side => ({ state: side.slot.max ? null : stateOf(side.slot), stat: 'hp', sign: 1, value: Math.log(side.max) }));
+    const part = { split: split.map((side, k) => [side, ends[k].state]), wrong: 0, ends: ends.filter(end => end.state) };
+    for (const end of part.ends) end.table = tableOf(end.state, 'hp', split[ends.indexOf(end)].body);
+    if (!part.ends.length) continue;
     parts.push(part);
-    for (const state of new Set(part.ends.map(end => end.state))) state.hits.push(part);
+    for (const { state } of part.ends) state.hits.push(part);
   }
   if (!parts.length) return Object.assign([], { unfit: 0 });
   // Only who took part in a hit moves for it.
@@ -900,11 +891,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       return part.wrong && part.wrong + 0.03;
     }
     if (part.split) {
-      const maxOf = side => {
-        const end = part.ends.find(end => end.state.slot === side.slot);
-        return end ? Math.round(Math.exp(end.table(end.state.evs, end.state.nature))) : side.max;
-      };
-      part.wrong = together(maxOf(part.split.a), part.split.a.token, maxOf(part.split.b), part.split.b.token) ? 0 : 1;
+      part.wrong = together(part.split.map(([side, state]) => [state ? maxOf(state, side) : side.max, side])) ? 0 : 1;
       return part.wrong && part.wrong + 0.03;
     }
     let force = 0;
@@ -959,97 +946,69 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   for (const chain of linked) chain.cost = 0.03 * splits(chain);
   let now = 0, best = 0, wrong = [], apart = [], lost = [];
   let kept = all.map(({ evs, nature }) => ({ evs, nature }));
-  const pay = (state, evs, keep) => {
-    const next = Object.fromEntries(STAT_IDS.map(s => [s, evs[s] || 0]));
-    let excess = STAT_IDS.reduce((sum, s) => sum + next[s], -training.budget);
-    for (const s of donors) {
-      if (excess <= 0) break;
-      if (s === keep || state.held && s === 'hp') continue;
-      const take = Math.min(next[s], Math.ceil(excess / step) * step);
-      next[s] -= take;
+  // The investment with this one in `stat`, paid for by others where the budget needs it.
+  const paid = ({ evs, held }, stat, to) => {
+    const next = { ...evs, [stat]: Math.max(0, Math.min(cap, to)) };
+    let excess = -training.budget;
+    for (const s of STAT_IDS) excess += next[s];
+    for (let k = Math.floor(random() * donors.length), left = donors.length; excess > 0 && left > 0; k++, left--) {
+      const from = donors[k % donors.length];
+      if (from === stat || held && from === 'hp') continue;
+      const take = Math.min(next[from], Math.ceil(excess / step) * step);
+      next[from] -= take;
       excess -= take;
     }
     return excess > 0 ? null : next;
   };
-  for (let n = 0; n < steps; n++) {
-    if (n % 64 === 0) { parts.forEach(off); wrong = parts.filter(part => part.wrong && part.ends.length).concat(linked.flatMap(chain => (splits(chain) ? chain.split.slice() : []))); apart = told.filter(({ state }) => torn(state)); lost = unprinted().map(state => ({ state, stat: 'hp' })); }
-    const heat = Math.max(1e-5, (near ? 0.005 : 0.05) * (1 - n / steps) ** 3);
-    // A shared HP change ties the two maxima: move them together, or the next hit
-    // can stay off by a point while each line of the share still prints.
-    if (health && paired.length && random() < 0.25) {
-      const split = pick(paired), one = states.get(split.a.slot), two = states.get(split.b.slot);
-      if (one && two && !one.held && !two.held) {
-        const shown = printing(one), hp1 = shown.length && random() < 0.5 ? pick(shown) : Math.floor(random() * (cap / step + 1)) * step;
-        const evs1 = pay(one, { ...one.evs, hp: hp1 }, 'hp');
-        const max1 = evs1 && Math.round(Math.exp(tableOf(one, 'hp', split.a.body)(evs1, one.nature)));
-        const fits = [];
-        if (max1) for (let hp = 0; hp <= cap; hp += step) {
-          const max2 = Math.round(Math.exp(tableOf(two, 'hp', split.b.body)({ ...two.evs, hp }, two.nature)));
-          if (together(max1, split.a.token, max2, split.b.token)) fits.push(hp);
-        }
-        const evs2 = fits.length && pay(two, { ...two.evs, hp: pick(fits) }, 'hp');
-        if (evs1 && evs2) {
-          const was = [one, two].map(state => ({ evs: state.evs, nature: state.nature }));
-          let change = -cost(one) - cost(two);
-          one.evs = evs1;
-          two.evs = evs2;
-          change += cost(one) + cost(two);
-          const touched = [...new Set([...one.hits, ...two.hits])];
-          for (const part of touched) change += (part.next = off(part)) - part.cost;
-          const held = [...new Set([...one.chains, ...two.chains])];
-          let least = 0;
-          for (const chain of held) least -= chain.cost;
-          const most = -heat * Math.log(1 - random());
-          if (change + least <= most) for (const chain of held) change += (chain.next = 0.03 * splits(chain)) - chain.cost;
-          if (change > most) {
-            [one, two].forEach((state, i) => Object.assign(state, was[i]));
-          } else {
-            for (const part of touched) part.cost = part.next;
-            for (const chain of held) chain.cost = chain.next;
-            now += change;
-            if (now < best - 1e-9) { best = now; kept = all.map(({ evs, nature }) => ({ evs, nature })); }
-          }
-        }
-      }
-      continue;
+  const anywhere = () => Math.floor(random() * (cap / step + 1)) * step;
+  // Changes these together, unless it costs more than this heat allows.
+  const change = (changes, heat) => {
+    const was = changes.map(([{ evs, nature }]) => ({ evs, nature })), one = changes.length < 2;
+    const { hits, chains } = one ? changes[0][0] : { hits: new Set(changes.flatMap(([state]) => state.hits)), chains: new Set(changes.flatMap(([state]) => state.chains)) };
+    let more = 0, least = 0;
+    for (const [state, evs, nature] of changes) {
+      more -= cost(state);
+      state.evs = evs;
+      state.nature = nature;
+      more += cost(state);
     }
-    const movable = parts.filter(part => part.ends.length);
-    if (!movable.length) break;
-    const { state, stat } = apart.length && random() < 0.5 ? pick(apart) : lost.length && random() < 0.2 ? pick(lost) : pick((wrong.length && random() < 0.7 ? pick(wrong) : pick(movable)).ends);
-    const { evs, nature, held } = state;
-    let next = evs, other = nature;
-    if (held && stat === 'hp') continue;
-    if (random() < 0.15) other = pick(state.natures);
-    else {
-      const to = stat === 'hp' && random() < 0.5 ? pick(printing(state)) : random() < 0.3 ? Math.floor(random() * (cap / step + 1)) * step :
-        evs[stat] + (random() < 0.5 ? -step : step) * (1 + Math.floor(random() ** 2 * cap / step / 3));
-      next = { ...evs, [stat]: Math.max(0, Math.min(cap, to)) };
-      let excess = -training.budget;
-      for (const s of STAT_IDS) excess += next[s];
-      for (let k = Math.floor(random() * donors.length), left = donors.length; excess > 0 && left > 0; k++, left--) {
-        const from = donors[k % donors.length];
-        if (from === stat || held && from === 'hp') continue;
-        const take = Math.min(next[from], Math.ceil(excess / step) * step);
-        next[from] -= take;
-        excess -= take;
-      }
-      if (excess > 0) continue;
-    }
-    const { hits, chains } = state;
-    let change = -cost(state), least = 0;
-    state.evs = next;
-    state.nature = other;
-    change += cost(state);
-    for (const part of hits) change += (part.next = off(part)) - part.cost;
+    for (const part of hits) more += (part.next = off(part)) - part.cost;
     // Following HP costs the most: only where it can still make this one worth it.
     const most = -heat * Math.log(1 - random());
     for (const chain of chains) least -= chain.cost;
-    if (change + least <= most) for (const chain of chains) change += (chain.next = 0.03 * splits(chain)) - chain.cost;
-    if (change > most) { state.evs = evs; state.nature = nature; continue; }
+    if (more + least <= most) for (const chain of chains) more += (chain.next = 0.03 * splits(chain)) - chain.cost;
+    if (more > most) { changes.forEach(([state], i) => Object.assign(state, was[i])); return; }
     for (const part of hits) part.cost = part.next;
     for (const chain of chains) chain.cost = chain.next;
-    now += change;
+    now += more;
     if (now < best - 1e-9) { best = now; kept = all.map(({ evs, nature }) => ({ evs, nature })); }
+  };
+  const pairs = parts.filter(({ split }) => split?.every(([, state]) => state && !state.held));
+  for (let n = 0; n < steps; n++) {
+    if (n % 64 === 0) { parts.forEach(off); wrong = parts.filter(part => part.wrong).concat(linked.flatMap(chain => (splits(chain) ? chain.split.slice() : []))); apart = told.filter(({ state }) => torn(state)); lost = unprinted().map(state => ({ state, stat: 'hp' })); }
+    const heat = Math.max(1e-5, (near ? 0.005 : 0.05) * (1 - n / steps) ** 3);
+    // What a Pain Split shows ties the two maxima: neither moves far without the other.
+    if (pairs.length && random() < 0.25) {
+      const { split } = pick(pairs), [[side, state], [side2, state2]] = random() < 0.5 ? split : split.toReversed();
+      const evs = paid(state, 'hp', random() < 0.5 ? pick(printing(state)) : anywhere());
+      if (!evs) continue;
+      const max = maxOf(state, side, { evs, nature: state.nature }), fits = [];
+      for (let hp = 0; hp <= cap; hp += step) {
+        if (together([[max, side], [maxOf(state2, side2, { evs: { ...state2.evs, hp }, nature: state2.nature }), side2]])) fits.push(hp);
+      }
+      const evs2 = fits.length && paid(state2, 'hp', pick(fits));
+      if (evs2) change([[state, evs, state.nature], [state2, evs2, state2.nature]], heat);
+      continue;
+    }
+    const { state, stat } = apart.length && random() < 0.5 ? pick(apart) : lost.length && random() < 0.2 ? pick(lost) : pick((wrong.length && random() < 0.7 ? pick(wrong) : pick(parts)).ends);
+    const { evs, nature, held } = state;
+    if (held && stat === 'hp') continue;
+    if (random() < 0.15) change([[state, evs, pick(state.natures)]], heat);
+    else {
+      const next = paid(state, stat, stat === 'hp' && random() < 0.5 ? pick(printing(state)) : random() < 0.3 ? anywhere() :
+        evs[stat] + (random() < 0.5 ? -step : step) * (1 + Math.floor(random() ** 2 * cap / step / 3)));
+      if (next) change([[state, next, nature]], heat);
+    }
   }
   all.forEach((state, i) => Object.assign(state, kept[i]));
   parts.forEach(off);
