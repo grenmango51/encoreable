@@ -1599,8 +1599,8 @@ export function heldSpread(battle, set, stat, wanted, natures, training, free, r
 }
 
 // The IVs decide the type of a Hidden Power. Those nearest this set's that give
-// it another one, with every stat the battle has read left as it is. Nothing
-// where none do: the validator then fills in IVs of its own.
+// it another one, with every stat the battle has read left as it is, or as near as
+// they can: a Speed as low as it gets is one more with the odd IV of a Grass.
 export function typedSpread(battle, set, name, training, free) {
   if (!training.evs || !set.ivs) return;
   const { baseStats } = battle.dex.species.get(set.species), { type } = battle.dex.moves.get(name);
@@ -1610,17 +1610,17 @@ export function typedSpread(battle, set, name, training, free) {
   const loose = STAT_IDS.filter(s => free?.has(s) || (s === 'atk' || s === 'spa') && !used(s === 'atk' ? 'Physical' : 'Special'));
   const other = new Map(STAT_IDS.map(s => {
     const iv = own(s) ^ 1, goal = value(s, set.evs[s], own(s));
-    if (loose.includes(s)) return [s, { iv, v: set.evs[s] }];
+    if (loose.includes(s)) return [s, { iv, v: set.evs[s], off: 0 }];
     let found;
     for (let v = 0; v <= training.cap; v += 4) {
-      if (value(s, v, iv) === goal && (!found || Math.abs(v - set.evs[s]) < Math.abs(found.v - set.evs[s]))) found = { iv, v };
+      const off = Math.abs(value(s, v, iv) - goal), nearer = off - (found?.off ?? Infinity);
+      if (nearer < 0 || nearer === 0 && Math.abs(v - set.evs[s]) < Math.abs(found.v - set.evs[s])) found = { iv, v, off };
     }
     return [s, found];
   }));
   let best;
   for (let mask = 0; mask < 64; mask++) {
     const changed = STAT_IDS.filter((_, k) => mask >> k & 1);
-    if (changed.some(s => !other.get(s))) continue;
     const ivs = Object.fromEntries(STAT_IDS.map(s => [s, changed.includes(s) ? other.get(s).iv : own(s)]));
     if (battle.dex.getHiddenPower(ivs).type !== type) continue;
     const evs = { ...set.evs };
@@ -1628,7 +1628,8 @@ export function typedSpread(battle, set, name, training, free) {
     let over = STAT_IDS.reduce((sum, s) => sum + evs[s], -training.budget);
     for (const s of loose) { const take = Math.max(0, Math.min(over, evs[s])); evs[s] -= take; over -= take; }
     if (over > 0) continue;
-    const cost = changed.length * 4 + STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0);
+    const off = changed.reduce((sum, s) => sum + other.get(s).off, 0);
+    const cost = off * 1e4 + changed.length * 4 + STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0);
     if (!best || cost < best.cost) best = { cost, patch: { ivs, evs } };
   }
   return best?.patch;

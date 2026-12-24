@@ -2612,7 +2612,7 @@ console.log('PASS: a rebuild asks for a Speed without touching the dice.');
     assert(now >= def * 1.07 && now <= def * 1.25, `${def} -> ${now}`);
   }
 
-  // Another type of Hidden Power needs other IVs, and nothing else changes.
+  // Another type of Hidden Power needs other IVs, and nothing else changes but by a point.
   const set = { species: 'Zapdos', nature: 'Bold', level: 100, moves: ['Thunderbolt', 'Hidden Power Ghost'],
     evs: fullEvs({ hp: 20, def: 8, spa: 128, spd: 12, spe: 4 }), ivs: { hp: 15, atk: 31, def: 0, spa: 31, spd: 0, spe: 31 } };
   const stats = ({ evs, ivs }) => battle.spreadModify(battle.dex.species.get(set.species).baseStats, { ...set, evs, ivs });
@@ -2620,13 +2620,14 @@ console.log('PASS: a rebuild asks for a Speed without touching the dice.');
   let types = 0;
   for (const move of battle.dex.moves.all().filter(m => m.id === 'hiddenpower' && m.name !== 'Hidden Power')) {
     const patch = typedSpread(battle, set, move.name, training);
-    if (!patch) continue;
-    types++;
     assert.equal(battle.dex.getHiddenPower(patch.ivs).type, move.type);
-    const { atk: _, ...now } = stats(patch);
-    assert.deepEqual(now, read, move.name);
+    const { atk: _, ...now } = stats(patch), off = Object.keys(read).map(s => Math.abs(now[s] - read[s]));
+    assert(Math.max(...off) <= 1, `${move.name} ${off}`);
+    types += Number(!off.some(Boolean));
   }
   assert(types >= 12, `only ${types} types`);
+  // The slowest a Grass one allows, not the 31 IVs the validator would fill in.
+  assert.equal(typedSpread(battle, { ...set, evs: fullEvs({ hp: 252, spa: 252 }), ivs: { ...set.ivs, spe: 0 } }, 'Hidden Power Grass', training).ivs.spe, 1);
   battle.destroy();
 }
 console.log('PASS: a repair of Speeds, of one stat or of a Hidden Power leaves the other stats alone.');
