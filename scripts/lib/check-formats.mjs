@@ -692,6 +692,11 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
   check(play('gen9customgame', [team(['Caterpie', 'Run Away', ['Splash'], '', 1], runerigus(1)), kingambit], ['team 12', 'team 1'], ['move 1', 'move 1'], ['switch 2', ''], ['move 1', 'move 1']),
     [[swapped[0], [...swapped[1], '|-activate|p1a: Runerigus|ability: Supreme Overlord', '|-start|p1a: Runerigus|fallen1|[silent]']]]);
 
+  // A Taunt kept it from the Chilly Reception that is announced all the same today.
+  const taunted = '|cant|p1a: Slowking|move: Taunt|Chilly Reception';
+  check(play('gen9customgame', [team(['Slowking', 'Own Tempo', ['Chilly Reception', 'Splash']]), team(['Weavile', 'Pressure', ['Taunt']])],
+    ['team 1', 'team 1'], ['move 1', 'move 1']), [[[taunted], ['|-prepare|p1a: Slowking|Chilly Reception|[premajor]', taunted]]]);
+
   const [arcanine, tyranitar, gengar] = ['p1a: Arcanine', 'p2a: Tyranitar', 'p1a: Gengar'];
   const sand = `|-weather|Sandstorm|[from] ability: Sand Stream|[of] ${tyranitar}`, wary = scares(arcanine, [tyranitar]);
   const gen3 = play('gen3customgame', [

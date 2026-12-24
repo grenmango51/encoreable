@@ -54,7 +54,7 @@ function prepared(lines) {
   if (!playedBefore(lines, FIRST_PREPARED) || lines.some(line => line.endsWith('|Chilly Reception|[premajor]'))) return lines;
   const out = [];
   for (const line of lines) {
-    const user = !line.includes('|[from]') && /^\|move\|([^|]*)\|Chilly Reception(?:\||$)/.exec(line)?.[1];
+    const user = !line.includes('|[from]') && /^\|(?:move|cant)\|([^|]*)\|(?:move: [^|]*\|)?Chilly Reception(?:\||$)/.exec(line)?.[1];
     if (user) out.splice(beforeMoving(out, out.length, user), 0, `|-prepare|${user}|Chilly Reception|[premajor]`);
     out.push(line);
   }
