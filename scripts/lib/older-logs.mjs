@@ -202,12 +202,23 @@ function balloonFirst(lines) {
 // Pokemon that leaves, so it is told that it cannot move once the switch is done.
 const WEATHER = /^\|-weather\|[^|]*\|\[from\] ability: [^|]*\|\[of\] (.*)$/;
 const LATE_SWITCH = '|-hint|Previously chosen switches continue in Gen 2-4 after a Pursuit target faints.';
+// Since 18 October 2026 a Pokemon that a future move knocks out faints once the turn has
+// ended, unless some effect still runs after it: a protection counts on for a turn, a
+// charge, a recharge or a Perish Song as well.
+const FAINT_FIRST = Date.UTC(2026, 9, 19);
+const RUNS_ON = /^\|-(?:singleturn\|[^|]*\|(?:move: )?(?:Protect|Endure)|prepare\||start\|[^|]*\|perish)|^\|move\|[^|]*\|(?:Hyper Beam|Blast Burn|Frenzy Plant|Hydro Cannon|Lock-On|Mind Reader|Outrage|Petal Dance|Thrash)\|/;
 function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
-  const out = lines.slice();
-  let turn = 0;
+  const out = lines.slice(), sooner = playedBefore(lines, FAINT_FIRST);
+  let turn = 0, began = 0;
   for (let i = 0; i < out.length; i++) {
-    if (out[i].startsWith('|turn|')) turn++;
+    if (out[i].startsWith('|turn|')) { turn++; began = i; }
+    if (sooner && /^\|-end\|[^|]*\|move: (?:Doom Desire|Future Sight)$/.test(out[i])) {
+      const hit = from(out, i + 1, line => /^\|-(?:supereffective|resisted|crit)\|/.test(line)), fell = /^\|-damage\|([^|]*)\|0 fnt$/.exec(out[hit])?.[1];
+      if (fell && out[hit + 1] === `|faint|${fell}` && out[hit + 2] === '|upkeep' && !out.slice(began, i).some(line => RUNS_ON.test(line))) {
+        out.splice(hit + 1, 2, out[hit + 2], out[hit + 1]);
+      }
+    }
     const leaving = /^\|-activate\|([^|]*)\|move: Pursuit$/.exec(out[i])?.[1];
     if (leaving && /^\|cant\|[^|]*\|(?:slp|frz)$/.test(out[i + 1]) && out[i + 2]?.startsWith(`|switch|${leaving.slice(0, 3)}`)) {
       const end = from(out, i + 3, line => !NEXT_ACTION.test(line));

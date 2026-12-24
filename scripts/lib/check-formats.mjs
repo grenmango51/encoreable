@@ -26,7 +26,7 @@ import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requi
 import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { inTodaysLines } from './older-logs.mjs';
 import { fitHits, fittingRolls, readHits } from './inference/hit-fit.mjs';
-import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, replayMovePool, trainingFor } from './replay-teams.mjs';
+import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, legalIvs, replayMovePool, trainingFor } from './replay-teams.mjs';
 import { reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
@@ -686,6 +686,13 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
   const [gone, slept] = [[`|switch|${gengar}|Gengar, L70, M|185/185`], [`|cant|${tyranitar}|slp`]];
   check(play('gen3customgame', [team(['Vileplume', 'Chlorophyll', ['Spore']], ['Gengar', 'Levitate', ['Splash'], '', 70]), team(['Tyranitar', 'Sand Stream', ['Pursuit']])],
     ['move 1', 'move 1'], ['switch 2', 'move 1']), [[['|-activate|p1a: Vileplume|move: Pursuit', ...slept, ...gone], [...gone, ...slept]]]);
+  // What a future move knocks out faints when the turn is over, or sooner where an effect still runs.
+  const doomed = (...last) => play('gen3customgame', [team(['Jirachi', 'Serene Grace', ['Doom Desire', 'Splash']]), team(['Skarmory', 'Keen Eye', ['Splash', 'Protect'], '', 20], ['Celebi', 'Natural Cure', ['Splash']])],
+    ['move 1', 'move 1'], ['move 2', 'move 1'], ...last);
+  const ending = ['|upkeep', '|faint|p2a: Skarmory'];
+  check(doomed(['move 2', 'move 1']), [[ending.toReversed(), ending]]);
+  assert(doomed(['move 2', 'move 2']).join('\n').includes(ending.toReversed().join('\n')));
+  check(doomed(['move 2', 'move 2']), []);
   const shiny = ['|tier|[Gen 9 Champions] OU', '|poke|p1|Gyarados, L50, M, shiny|', '|poke|p2|Gyarados, L50, M|', '|start', '|switch|p1a: J|Gyarados, L50, M, shiny|100/100', '|switch|p2a: K|Gyarados, L50, M|100/100'];
   check(dated(['|t:|1', ...shiny], '2026-04-13'), [[[shiny[1].replace(', shiny', '')], [shiny[1]]]]);
   check(play('gen3customgame', [team(['Arcanine', 'Intimidate', ['Splash']]), team(['Tyranitar', 'Sand Stream', ['Splash']])]), [[[...wary, sand], [sand, ...wary]]]);
@@ -3866,6 +3873,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert(game.observed.some(line => line.endsWith('|341/341')));
     const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 120, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // The type of a Hidden Power can take an even IV: 0 is one then, and 31 is not. The fastest
+  // such a set gets is one point slower.
+  {
+    const magneton = { species: 'Magneton', ability: 'Magnet Pull', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Hidden Power Fire', 'Thunderbolt'],
+      ivs: { hp: 31, atk: 30, def: 31, spa: 30, spd: 31, spe: 30 } };
+    const ivs = legalIvs(TeamValidator.get('gen3ou'), magneton, 'spe', 31);
+    assert.deepEqual([ivs[0], ivs.at(-1), ivs.length], [0, 30, 16]);
   }
   // How well a Hidden Power did on two that it hit leaves one type, and that is the guess.
   {

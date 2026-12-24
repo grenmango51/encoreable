@@ -891,6 +891,9 @@ async function paces(trial, turn, { ended = false, moves = false, closing = fals
   } finally { stream.destroy(); await drain; }
 }
 
+// The highest IV it can have there: the type of a Hidden Power can rule out 31.
+const topIv = (training, set, stat) => training.ivsOf(set, stat).at(-1);
+
 /** Every Speed a spread can give this set, with one way to get it. */
 export function speedsOf(battle, set, fixedNature, training) {
   const { baseStats } = battle.dex.species.get(set.species);
@@ -898,7 +901,7 @@ export function speedsOf(battle, set, fixedNature, training) {
     ...['plus', 'minus'].map(sign => battle.dex.natures.all().find(n => n[sign] === 'spe').name)]);
   const found = new Map();
   for (const nature of natures) {
-    for (const iv of training.evs ? new Set([set.ivs?.spe ?? training.ivCap, training.ivCap, training.ivsOf(set, 'spe')[0]]) : [undefined]) {
+    for (const iv of training.evs ? new Set([set.ivs?.spe ?? training.ivCap, topIv(training, set, 'spe'), training.ivsOf(set, 'spe')[0]]) : [undefined]) {
       for (let v = 0; v <= training.cap; v += training.evs ? 4 : 1) {
         const evs = { ...set.evs, spe: v }, ivs = training.evs ? { ...set.ivs, spe: iv } : set.ivs;
         const value = battle.statModify(baseStats, { ...set, nature, evs, ivs: ivs || {} }, 'spe');
@@ -1281,7 +1284,7 @@ function* neighbours(set, stat, dex, fixedNature, training) {
   }
   if (training.evs) {
     const allowed = training.ivsOf(set, stat);
-    for (const iv of [allowed[0], training.ivCap, training.ivCap - 1, training.ivCap >> 1]) {
+    for (const iv of new Set([allowed[0], allowed.at(-1), training.ivCap - 1, training.ivCap >> 1])) {
       if (!allowed.includes(iv)) continue;
       if (iv !== (set.ivs?.[stat] ?? training.ivCap)) yield { ivs: { ...set.ivs, [stat]: iv } };
     }
@@ -1306,7 +1309,7 @@ function extremes(slot, set, stat, dex, fixedNature, training) {
     return {
       nature: fixedNature || match?.name || set.nature,
       evs: invest(set.evs, stat, high ? training.cap : 0, training.budget),
-      ...(training.evs && { ivs: { ...set.ivs, [stat]: high ? training.ivCap : training.ivsOf(set, stat)[0] } }),
+      ...(training.evs && { ivs: { ...set.ivs, [stat]: high ? topIv(training, set, stat) : training.ivsOf(set, stat)[0] } }),
     };
   });
 }
@@ -1315,13 +1318,13 @@ function extremes(slot, set, stat, dex, fixedNature, training) {
 // its whole range, under the current nature first, then a neutral one, one
 // that raises it and one that lowers it.
 function levels(set, stat, dex, fixedNature, training) {
-  const { cap, budget, ivCap } = training;
+  const { cap, budget } = training;
   const steps = [0, 1, 2, 3, 4].map(n => Math.round(cap * n / 4));
   const kinds = [n => !n.plus || n.plus === n.minus, n => n.plus === stat, n => n.minus === stat];
   const natures = fixedNature || stat === 'hp' ? [set.nature] : [...new Set([set.nature,
     ...kinds.map(kind => dex.natures.all().find(kind)?.name).filter(Boolean)])];
   return natures.flatMap(nature => steps.map(v => ({
-    nature, evs: invest(set.evs, stat, v, budget), ...(training.evs && { ivs: { ...set.ivs, [stat]: ivCap } }),
+    nature, evs: invest(set.evs, stat, v, budget), ...(training.evs && { ivs: { ...set.ivs, [stat]: topIv(training, set, stat) } }),
   })));
 }
 
@@ -1666,7 +1669,7 @@ export function heldSpread(battle, set, stat, wanted, natures, training, free, r
     for (const s of [...others, stat]) {
       const [least, most] = s === stat ? range : [goals.get(s), goals.get(s)];
       let found = nature === set.nature && s !== stat && { v: evs[s], iv: ivs[s] };
-      for (const iv of found ? [] : training.evs ? new Set([own(s), training.ivCap, ...(s === stat ? [training.ivsOf(set, s)[0]] : [])]) : [own(s)]) {
+      for (const iv of found ? [] : training.evs ? new Set([own(s), topIv(training, set, s), ...(s === stat ? [training.ivsOf(set, s)[0]] : [])]) : [own(s)]) {
         for (let v = 0; v <= Math.min(training.cap, left); v += step) {
           const now = value(s, nature, v, iv);
           if (now > most) break;
@@ -1731,7 +1734,7 @@ export function typedSpread(battle, set, name, training, free) {
 function heldEnd(battle, set, stat, most, natures, training, free) {
   const { baseStats } = battle.dex.species.get(set.species);
   const values = new Set();
-  for (const nature of natures) for (const iv of training.evs ? [training.ivsOf(set, stat)[0], training.ivCap] : [undefined]) {
+  for (const nature of natures) for (const iv of training.evs ? [training.ivsOf(set, stat)[0], topIv(training, set, stat)] : [undefined]) {
     for (let i = 0; i <= 8; i++) {
       const evs = { ...set.evs, [stat]: Math.round(training.cap * i / 8) };
       values.add(battle.statModify(baseStats, { ...set, nature, evs, ivs: { [stat]: iv } }, stat));
@@ -1757,7 +1760,7 @@ function scaledStat(battle, set, stat, times, fixedNature, training, keepSpeed =
     [...new Set([set.nature, 'Serious', ...kinds])].filter(name => !keepSpeed || !paced(name));
   let best;
   for (const nature of natures) {
-    for (const iv of training.evs ? new Set([set.ivs?.[stat] ?? training.ivCap, training.ivCap, training.ivsOf(set, stat)[0]]) : [undefined]) {
+    for (const iv of training.evs ? new Set([set.ivs?.[stat] ?? training.ivCap, topIv(training, set, stat), training.ivsOf(set, stat)[0]]) : [undefined]) {
       for (let v = 0; v <= training.cap; v += training.evs ? 4 : 1) {
         const cost = Math.abs(value({ nature, evs: { ...set.evs, [stat]: v }, iv }) - goal) * 1000 +
           Math.abs(v - set.evs[stat]) + (nature === set.nature ? 0 : 128);
@@ -2813,7 +2816,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = base.sets[slot.s][slot.i], { dex } = validator;
       const at = async (nature, v) => {
         const edited = await test(replace(base.sets, slot, {
-          nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs: { ...set.ivs, spe: training.ivCap } }),
+          nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs: { ...set.ivs, spe: topIv(training, set, 'spe') } }),
         }), base, 'between');
         if (!edited) return;
         if (better(edited.score, next.score)) next = edited;
