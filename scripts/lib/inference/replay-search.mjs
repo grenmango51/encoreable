@@ -4398,21 +4398,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      // A status the log shows can be missing because the guessed ability stops
-      // it. The next line is then another Pokemon's, which looks like the wrong order.
-      const shown = trial => (splitTurns(battleLines(trial.built.rawLog || []))[diff.turn] || []).includes(String(diff.expected));
-      if (false && want[1] === '-status' && want[2] && !shown(best)) {
-        const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
-        if (slot && !slot.pinned) {
-          for (const ability of slot.abilities) {
-            if (done() || toID(ability) === toID(best.sets[slot.s][slot.i].ability)) continue;
-            const trial = await test(replace(best.sets, slot, { ability }), best);
-            if (!trial || !shown(trial)) continue;
-            next = trial;
-            if (further() || await tryOrder(trial)) break experiments;
-          }
-        }
-      }
       if (await tryFewer() || await tryAttacks() || await tryForeseen() || await tryTaste()) break experiments;
       const stopped = await flinches();
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
