@@ -8,7 +8,7 @@
 import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, heldHit, identName, identSide, tagsOf } from '../reconstruct.mjs';
-import { hpAt } from '../replay-teams.mjs';
+import { bodyOf, hpAt } from '../replay-teams.mjs';
 import { STAT_IDS } from './knowledge.mjs';
 
 const require = createRequire(import.meta.url);
@@ -424,6 +424,17 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
         takes: shown[1] === 'end' ? [hit.behind / hit.max, Infinity] : [0, (hit.behind - 1) / hit.max] });
     }
+    // The forme behind each maximum: another investment gives that one another maximum.
+    const bodies = new Map(), sets = new Map([...owners].map(([mon, slot]) => [slot, mon.set]));
+    const bodyAt = (slot, max) => {
+      const key = `${slot?.side}:${slot?.i} ${max}`;
+      if (!bodies.has(key)) bodies.set(key, sets.has(slot) ? bodyOf(stream.battle, sets.get(slot), max).name : null);
+      return bodies.get(key);
+    };
+    for (const hit of found) {
+      hit.body = bodyAt(hit.target, hit.max);
+      if (hit.given) hit.given.body = bodyAt(hit.given.slot, hit.given.value);
+    }
     for (const line of lines) line.room = behind(line);
     // Over several Pokemon an effect adds them up, which says nothing of one alone.
     const alone = [...compared.values()].filter(({ read }) => read[0].slot && read.every(x => x.slot === read[0].slot));
@@ -704,8 +715,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (const [slot, stat, species, value, sign] of [
       hit.raises && [hit.raises.slot, hit.raises.stat, hit.raises.species, hit.raises.value, 1],
       hit.against && [hit.against.slot, hit.against.stat, hit.against.species, hit.against.value, -1],
-      health && hit.given && !hit.given.slot?.max && [hit.given.slot, 'hp', null, hit.given.value, 1],
-      health && !hit.target?.max && [hit.target, 'hp', null, hit.max, -1]].filter(Boolean)) {
+      health && hit.given && !hit.given.slot?.max && [hit.given.slot, 'hp', hit.given.body, hit.given.value, 1],
+      health && !hit.target?.max && [hit.target, 'hp', hit.body, hit.max, -1]].filter(Boolean)) {
       const state = stateOf(slot);
       if (state) part.ends.push({ state, stat, sign, value: Math.log(value), table: tableOf(state, stat, species) });
     }
@@ -728,10 +739,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const told = ranks.flatMap(({ slot, first, others }) => { const state = stateOf(slot); return state ? [first, ...others].map(({ stat }) => ({ state, stat })) : []; });
   const all = [...states.values()];
   for (const state of all) {
-    const missed = health && unshown?.(state.slot), counts = new Map();
+    const missed = health && unshown?.(state.slot), counts = new Map(), body = hits.findLast(hit => hit.target === state.slot)?.body;
     state.missed = missed ? () => {
       const { hp } = state.evs;
-      if (!counts.has(hp)) counts.set(hp, missed(Math.round(Math.exp(tableOf(state, 'hp', null)(state.evs, state.nature)))));
+      if (!counts.has(hp)) counts.set(hp, missed(Math.round(Math.exp(tableOf(state, 'hp', body)(state.evs, state.nature)))));
       return counts.get(hp);
     } : () => 0;
     state.ranks = ranks.filter(rank => rank.slot === state.slot).map(({ first, others }) => [first, ...others]
@@ -747,20 +758,19 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // How many of its rolls leave an HP that prints what the log shows. A hit takes whole
   // numbers, so between two rolls next to each other some amounts are never dealt.
   const within = (x, [from, to]) => (Array.isArray(x) ? x[0] <= to && x.at(-1) >= from : x >= from && x <= to);
+  const windowOf = ({ hit: { exact, max }, ends }) => {
+    let force = 0, whole = max;
+    for (const { state, stat, table, value, sign } of ends) {
+      if (stat === 'hp') whole = Math.round(Math.exp(table(state.evs, state.nature)));
+      else force += sign * (table(state.evs, state.nature) - value);
+    }
+    exact.rooms ??= new Map();
+    if (!exact.rooms.has(whole)) exact.rooms.set(whole, exact.room(whole));
+    return { exact, force, whole, room: exact.rooms.get(whole) };
+  };
   const rollsOf = part => {
     if (!part.hit.exact?.amounts) return;
-    const [own, first] = [part, part.of].map(part => {
-      if (!part) return;
-      const { hit: { exact, max }, ends } = part;
-      let force = 0, whole = max;
-      for (const { state, stat, table, value, sign } of ends) {
-        if (stat === 'hp') whole = Math.round(Math.exp(table(state.evs, state.nature)));
-        else force += sign * (table(state.evs, state.nature) - value);
-      }
-      exact.rooms ??= new Map();
-      if (!exact.rooms.has(whole)) exact.rooms.set(whole, exact.room(whole));
-      return { exact, force, whole, room: exact.rooms.get(whole) };
-    });
+    const [own, first] = [part, part.of].map(part => part && windowOf(part));
     const { exact, force, whole, room } = own, times = Math.round(force * 1e5), key = first?.room ? `${times} ${whole} ${first.whole}` : times * 1000 + whole;
     if (!room) return 0;
     exact.known ??= new Map();
@@ -812,19 +822,33 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (let i = 0; i < state.stats.length; i++) sum += 0.004 * Math.abs(state.stats[i](state.evs, state.nature) - state.from[i]);
     return sum;
   };
+  // Only some maxima print every line, with many between them that do not: the investments
+  // whose maximum prints the most, to go straight from one to another.
+  const printing = state => state.printing ??= (() => {
+    const { evs } = state, lost = [], hits = state.hits.filter(part => part.hit?.exact?.amounts && part.ends.some(end => end.state === state && end.stat === 'hp'));
+    for (let hp = 0; hp <= cap; hp += step) {
+      state.evs = { ...evs, hp };
+      lost.push([hp, state.missed() + hits.filter(part => !windowOf(part).room).length]);
+    }
+    state.evs = evs;
+    const least = Math.min(...lost.map(([, n]) => n));
+    return lost.filter(([, n]) => n === least).map(([hp]) => hp);
+  })();
   const donors = STAT_IDS.filter(s => (paces || s !== 'spe') && (health || s !== 'hp'));
-  let now = 0, best = 0, wrong = [], apart = [];
+  // Whose maximum prints fewer lines than another would, whether or not a hit says so.
+  const unprinted = () => (health ? all.filter(state => !state.held && !printing(state).includes(state.evs.hp)) : []);
+  let now = 0, best = 0, wrong = [], apart = [], lost = [];
   let kept = all.map(({ evs, nature }) => ({ evs, nature }));
   for (let n = 0; n < steps; n++) {
-    if (n % 64 === 0) { parts.forEach(off); wrong = parts.filter(part => part.wrong); apart = told.filter(({ state }) => torn(state)); }
+    if (n % 64 === 0) { parts.forEach(off); wrong = parts.filter(part => part.wrong); apart = told.filter(({ state }) => torn(state)); lost = unprinted().map(state => ({ state, stat: 'hp' })); }
     const heat = Math.max(1e-5, (near ? 0.005 : 0.05) * (1 - n / steps) ** 3);
-    const { state, stat } = apart.length && random() < 0.5 ? pick(apart) : pick((wrong.length && random() < 0.7 ? pick(wrong) : pick(parts)).ends);
+    const { state, stat } = apart.length && random() < 0.5 ? pick(apart) : lost.length && random() < 0.2 ? pick(lost) : pick((wrong.length && random() < 0.7 ? pick(wrong) : pick(parts)).ends);
     const { evs, nature, held } = state;
     let next = evs, other = nature;
     if (held && stat === 'hp') continue;
     if (random() < 0.15) other = pick(state.natures);
     else {
-      const to = random() < 0.3 ? Math.floor(random() * (cap / step + 1)) * step :
+      const to = stat === 'hp' && random() < 0.5 ? pick(printing(state)) : random() < 0.3 ? Math.floor(random() * (cap / step + 1)) * step :
         evs[stat] + (random() < 0.5 ? -step : step) * (1 + Math.floor(random() ** 2 * cap / step / 3));
       next = { ...evs, [stat]: Math.max(0, Math.min(cap, to)) };
       let excess = -training.budget;
@@ -850,5 +874,5 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   parts.forEach(off);
   return Object.assign(all.filter(({ set, own, evs, nature }) => nature !== own || STAT_IDS.some(s => evs[s] !== set.evs[s]))
     .map(({ slot, set, own, evs, nature }) => ({ slot, patch: { evs, nature: nature === own ? set.nature : nature.name } })),
-  { unfit: parts.filter(part => part.wrong && !part.pace).length });
+  { unfit: parts.filter(part => part.wrong && !part.pace).length + unprinted().length });
 }
