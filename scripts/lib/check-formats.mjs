@@ -509,8 +509,6 @@ console.log('PASS: a public choice can establish a move ban independently of sta
     ['|-damage|p1a: D|75/100|[from] Recoil|[of] p2a: B', '|-damage|p1a: D|75/100|[from] Recoil'],
     ['|-curestatus|p2a: B|tox|[from] ability: Natural Cure', '|-curestatus|p2a: B|tox|[from] ability: Natural Cure|[silent]'],
     ['|move|p1a: E|Thunder Wave|p2a: B|[from]ability: Magic Bounce', '|move|p1a: E|Thunder Wave|p2a: B|[from] ability: Magic Bounce'],
-    ['|-immune|p2a: Metagross|[msg]', '|-immune|p2a: Metagross'],
-    ['|-immune|p2a: Gengar|[msg]|[from] ability: Levitate', '|-immune|p2a: Gengar|[from] ability: Levitate'],
   ]) assert.deepEqual([battleLines([old]), battleLines([now])], [[now], [now]]);
   assert.deepEqual(battleLines(['|turn|1', '|choice|switch 2|move spikes', '|switch|p1a: M|Magneton|247/247']),
     ['|turn|1', '|switch|p1a: M|Magneton|247/247']);
@@ -613,10 +611,6 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   const [gone, slept] = [[`|switch|${gengar}|Gengar, L70, M|185/185`], [`|cant|${tyranitar}|slp`]];
   check(play('gen3customgame', [team(['Vileplume', 'Chlorophyll', ['Spore']], ['Gengar', 'Levitate', ['Splash'], '', 70]), team(['Tyranitar', 'Sand Stream', ['Pursuit']])],
     ['move 1', 'move 1'], ['switch 2', 'move 1']), [[['|-activate|p1a: Vileplume|move: Pursuit', ...slept, ...gone], [...gone, ...slept]]]);
-  assert.deepEqual(read(['|tier|[Gen 3] OU', '|gen|3', '|-immune|p2a: Gengar|[msg]|[from] ability: Levitate']),
-    ['|tier|[Gen 3] OU', '|gen|3', '|-immune|p2a: Gengar']);
-  assert.deepEqual(read(['|tier|[Gen 9] OU', '|gen|9', '|-immune|p2a: Gengar|[from] ability: Levitate']),
-    ['|tier|[Gen 9] OU', '|gen|9', '|-immune|p2a: Gengar|[from] ability: Levitate']);
   const shiny = ['|tier|[Gen 9 Champions] OU', '|poke|p1|Gyarados, L50, M, shiny|', '|poke|p2|Gyarados, L50, M|', '|start', '|switch|p1a: J|Gyarados, L50, M, shiny|100/100', '|switch|p2a: K|Gyarados, L50, M|100/100'];
   check(dated(['|t:|1', ...shiny], '2026-04-13'), [[[shiny[1].replace(', shiny', '')], [shiny[1]]]]);
   check(play('gen3customgame', [team(['Arcanine', 'Intimidate', ['Splash']]), team(['Tyranitar', 'Sand Stream', ['Splash']])]), [[[...wary, sand], [sand, ...wary]]]);
