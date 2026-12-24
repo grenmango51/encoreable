@@ -1477,6 +1477,31 @@ console.log('PASS: the order before a replacement guides edits to the disguised 
 }
 console.log('PASS: Reg M-D hidden spectator preview has legal teams and preserves the priority pools.');
 
+// An Illusion user on a team leaves open who came in, which is no reason to
+// skip that search: the slow climb over items and abilities was all it had.
+{
+  const formatid = 'gen9championsvgc2026regmd';
+  const packed = [
+    [['Venusaur', 'Overgrow', 'Leftovers'], ['Zoroark-Hisui', 'Illusion', 'Focus Sash']],
+    [['Charizard', 'Blaze', 'Leftovers'], ['Garchomp', 'Rough Skin', 'Focus Sash']],
+  ].map((team, s) => Teams.pack(checkedTeam(formatid, [...team, ['Pidgeot', 'Keen Eye', 'Sitrus Berry'],
+    ['Arbok', 'Intimidate', 'Lum Berry'], ['Clefable', 'Magic Guard', 'Choice Scarf'], ['Ampharos', 'Static', 'Shell Bell'],
+  ].map(([species, ability, item]) => ({ species, ability, item, nature: 'Serious', evs: { hp: 32 }, moves: ['Protect'] })), sides[s])));
+  const battle = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: packed[0] }, p2: { name: 'B', team: packed[1] } });
+  battle.makeChoices('team 1342', 'team 1234');
+  battle.makeChoices('move 1, move 1', 'move 1, move 1');
+  const observed = battleLines(extractChannelMessages(battle.log.join('\n'), [0])[0]);
+  battle.destroy();
+  const sets = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets);
+  const inf = await inferSpreads({ formatid, channel: 0, observed, sets, known: [false, false], playerNames: ['A', 'B'],
+    threads: 1, battleDate: '2026-12-20', sampleSeed: 1 });
+  assert(inf.complete, inf.stop);
+  assert.equal(inf.census.counts['closed legal spectator starts rebuilt'], 1);
+  // Any of the four could have been the Illusion user, so none loses a spread.
+  assert(inf.pokemon.filter(p => p.id.startsWith('p1')).every(p => p.contains({ hp: 0, atk: 0, def: 2, spa: 0, spd: 32, spe: 32 }, 'Timid')));
+}
+console.log('PASS: a Reg M-D team with an Illusion user is searched like any other.');
+
 // Restoring the turn after a lead was selected from late in the preview
 // must send the search back to that lead if Showdown refuses its move.
 for (const [formatid, picks, ...turns] of [
