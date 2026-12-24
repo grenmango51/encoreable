@@ -3926,12 +3926,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             let d = difference(trial), read = await readHits(trial, slots, turns, channel, d);
             // The same spreads with other rolls can be enough. What a roll does is
             // only worked out until it is played, so an equal trial can teach the next.
-            for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice));) {
+            const refused = new Set();
+            for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
               const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
               const again = await test(trial.sets, { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } }, 'prior');
+              for (const [i, face] of Object.entries(rolls.subs)) if (again.built.pins?.subs[i] !== face) refused.add(`${i} ${face}`);
               if (better(trial.score, again.score)) break;
               if (reach(again)) return top;
-              if (!better(again.score, trial.score)) same++;
+              if (better(again.score, trial.score)) refused.clear();
+              else same++;
               trial = again;
               d = difference(trial);
               read = await readHits(trial, slots, turns, channel, d);
@@ -3939,16 +3942,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (done()) return top;
             for (const hit of read.hits) known.set(hit.key, hit);
             const hitAt = ({ turn, index }) => read.hits.find(hit => hit.key === `${turn}|${index}`);
-            const missed = missedHit(trial, d, turns, slots), back = !(missed && hitAt(d)) && hitBefore(d, turns, slots);
-            const hit = hitAt(back ? back.diff : d), more = (back || missed)?.more ?? (hit?.given && gainOff(d, turns)?.[0] > 1);
+            // One that goes by the user's HP has no roll to read a direction from.
+            const [want, got] = [d.expected, d.actual].map(line => parseFloat(String(line).split('|')[3]));
+            const missed = hitAt(d)?.leaves !== undefined ? want !== got && { more: want < got } : missedHit(trial, d, turns, slots);
+            const back = !(missed && hitAt(d)) && hitBefore(d, turns, slots);
+            const hit = hitAt(back ? back.diff : d);
+            let more = (back || missed)?.more ?? (hit?.given && gainOff(d, turns)?.[0] > 1);
+            if (hit?.leaves && more != null) more = !more;
             if (!hit || more == null) break;
             const bound = bounds.get(hit.key) || {}, x = share(hit);
-            if (more) bound.floor = Math.max(bound.floor || 0, x * 1.002);
+            // Where its rolls reach past what it took on both sides, a weaker one can do
+            // it as well as a stronger one: only the same again cannot.
+            const [least, most] = [hit.top * hit.low / hit.max, hit.top / hit.max];
+            if (least < hit.takes[1] && hit.takes[0] < most) bound.apart = [...bound.apart || [], x];
+            else if (more) bound.floor = Math.max(bound.floor || 0, x * 1.002);
             else bound.ceiling = Math.min(bound.ceiling || Infinity, x / 1.002);
             bounds.set(hit.key, bound);
             const patches = fitHits(model, [...known.values()].map(hit => {
-              const { floor = 0, ceiling = Infinity } = bounds.get(hit.key) || {}, x = share(hit);
-              return { ...hit, floor: floor / x, ceiling: ceiling / x };
+              const { floor = 0, ceiling = Infinity, apart = [] } = bounds.get(hit.key) || {}, x = share(hit);
+              return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
             }), trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near: near || round > 0, unshown, ranks: read.ranks, seed: round + 1 });
             if (!patches.length) break;
             let played = await test(patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets), best);

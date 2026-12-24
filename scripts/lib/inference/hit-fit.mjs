@@ -59,7 +59,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
   const hits = [], owners = new Map(), copied = new Map(), compared = new Map();
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  let hooked = false, current = null, low = 1, printed;
+  let hooked = false, current = null, asked = null, low = 1, printed;
   try {
     for (const command of trial.built.inputLog) {
       await stream.write(command);
@@ -79,16 +79,30 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       b.actions.getDamage = function (source, target, ...rest) {
         const outer = current, mine = current = { target, turn: b.turn, at: b.log.length, hp: target?.hp, max: target?.maxhp,
           behind: target?.volatiles?.substitute?.hp, reads: [] };
+        // Some amounts go by the HP the two have and not by a stat (Endeavor).
+        const [move] = rest, { damageCallback } = move || {};
+        if (damageCallback) {
+          mine.from = { mon: source, hp: source.hp, max: source.maxhp };
+          move.damageCallback = function (...args) {
+            asked = new Set();
+            try { return damageCallback.apply(this, args); } finally { mine.asked = asked; asked = null; }
+          };
+        }
         try {
           const amount = getDamage.call(this, source, target, ...rest);
           if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount, waits: Boolean(rest[0]?.flags?.futuremove) && mine.reads.length > 0 }));
           return amount;
-        } finally { current = outer; }
+        } finally {
+          current = outer;
+          if (damageCallback) move.damageCallback = damageCallback;
+        }
       };
       for (const mon of b.getAllPokemon()) {
         const slot = slots.find(x => mon.set === b.sides[x.s].team[x.i]);
         if (slot) owners.set(mon, slot);
         const { transformInto, calculateStat, getStat } = mon;
+        let { hp } = mon;
+        Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, set(value) { hp = value; }, get() { asked?.add(mon); return hp; } });
         mon.transformInto = function (other, ...args) {
           const from = copied.get(other) || owners.get(other);
           const done = transformInto.call(this, other, ...args);
@@ -169,11 +183,21 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       } else if (dealt?.turn === line.turn && last && line.now && line.now !== max) {
         line.shared = { dealt, hit: dealt.hit, part: Math.abs(line.now - last.now) / dealt.hit.amount, sign: Math.sign(line.now - last.now) };
       }
+      // What Leech Seed takes from one Pokemon is a share of that one's maximum, and
+      // the other gains as much. Such a line says how many times the one is the other,
+      // read from the HP between two of them.
+      const from = lines[lines.indexOf(line) - 1], gift = from?.kind === '-damage' && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
+        String(/\[of\] (p[12])[a-d]: ([^|]+)/.exec(log[from.at])?.slice(1).join(' ')) === line.who;
+      if (gift && last && from.now && line.now !== max) line.gift = from;
+      const cut = apart || line.gift;
+      line.own = cut ? { stay: { from: -Infinity, to: Infinity }, shift: 0 } : { stay: last.own.stay, shift: last.own.shift + (line.now - last.now) / max };
       if (shown) {
-        const from = Math.max(line.stay.from, shown[0] - line.shift), to = Math.min(line.stay.to, shown[1] - line.shift);
-        // No HP prints all of them under this maximum.
-        if (from <= to) Object.assign(line.stay, { from, to });
-        line.shown = shown;
+        for (const { stay, shift } of [line, line.own]) {
+          const from = Math.max(stay.from, shown[0] - shift), to = Math.min(stay.to, shown[1] - shift);
+          // No HP prints all of them under this maximum.
+          if (from <= to) Object.assign(stay, { from, to });
+        }
+        line.shown = line.own.shown = shown;
       }
       latest.set(line.who, line);
     }
@@ -200,6 +224,19 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }
         continue;
       }
+      const own = hit.asked?.has(hit.target), other = hit.asked?.has(hit.from.mon) && hit.from;
+      // A share of the HP it has is the same share of any maximum (Super Fang).
+      if (own && !other) continue;
+      if (other) {
+        const user = `${other.mon.side.id} ${other.mon.name}`, seen = lines.slice(0, lines.indexOf(line)).findLast(x => x.who === user);
+        const had = seen && behind(seen) || [other.hp / other.max, other.hp / other.max];
+        // What it takes, or what it leaves where both are asked for, is the user's HP.
+        found.push({ key: `${turn}|${index}`, turn, index, target: owners.get(hit.target), max: hit.max, leaves: Boolean(own),
+          given: { slot: owners.get(other.mon), value: other.max }, top: had[1] * other.max, low: had[0] / had[1],
+          takes: own ? [is[0] - 1 / hit.max, is[1] + 1 / hit.max] :
+            [was[0] - is[1] - 1 / hit.max, is[1] === 0 ? Infinity : was[1] - is[0] + 1 / hit.max] });
+        continue;
+      }
       found.push({ key: `${turn}|${index}`, turn, index, target: owners.get(hit.target), max: hit.max,
         raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
         // A knockout only says that the hit took no less than was left. Showdown
@@ -218,6 +255,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         given: { slot: holders.get(left.who), value: left.hit.max },
         top: had[1] * left.hit.max * Math.abs(line.now - last.now) / left.hit.hp, low: had[0] / had[1],
         takes: [from - 1 / line.max, to + 1 / line.max] });
+    }
+    for (const { turn, index, last, own, gift, who, now, max } of lines) {
+      const was = gift && behind(last.own), is = gift && behind(own);
+      if (was && is) found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max,
+        given: { slot: holders.get(gift.who), value: gift.max }, top: now - last.now, low: 1,
+        takes: [is[0] - was[1] - 1 / max, is[1] - was[0] + 1 / max] });
     }
     // A Substitute shows no amount, only whether the hit was at least what it had left.
     for (const hit of hits) {
@@ -257,9 +300,10 @@ function simplest(from, to) {
  * Other rolls for the hits of a trial, by the number of their die: the fewest
  * changes that leave every Pokemon with an HP that prints all its lines. The first
  * roll that prints a hit right can leave a point too many for a heal long after it.
- * Nothing where the trial has them all, or where no rolls do.
+ * `refused` holds the ones a play could not keep. Nothing where the trial has them
+ * all, or where no rolls do.
  */
-export function fittingRolls(lines, dice) {
+export function fittingRolls(lines, dice, refused = new Set()) {
   const used = new Set(), faces = new Map();
   for (const { hit } of lines) {
     if (hit?.rolledAt == null) continue;
@@ -271,16 +315,30 @@ export function fittingRolls(lines, dice) {
     const times = simplest(hit.amount / hit.rolled, (hit.amount + 1) / hit.rolled);
     hit.at = face => face === hit.die.value ? hit.amount : Math.floor(Math.floor(hit.base * (100 - face) / 100) * times + 1e-6);
   }
-  // What each roll of the hit behind a line changes the HP there by.
-  const changeOf = ({ hit, shared, now, last }) => {
-    if (hit) return hit.die && [hit.die, face => -hit.at(face)];
-    if (!shared?.hit.die) return;
-    const { hit: dealt, sign } = shared, some = Math.abs(now - last.now);
-    const part = simplest((some - 0.5) / dealt.amount, (some + 0.5) / dealt.amount);
-    return [dealt.die, face => face === dealt.die.value ? now - last.now : sign * Math.max(1, Math.round(dealt.at(face) * part))];
+  // Some generations cut a share of a hit down and some round it. The ones played
+  // tell which, as far as they came out differently.
+  const partOf = ({ shared: { hit }, now, last }) => {
+    const some = Math.abs(now - last.now);
+    return [some, simplest((some - 0.5) / hit.amount, (some + 0.5) / hit.amount)];
   };
-  // The fewest changes for one Pokemon to the rolls chosen so far.
-  const follow = who => {
+  const cuts = [Math.floor, Math.round], told = lines.filter(line => line.shared && line.last && line.now !== line.max).flatMap(line => {
+    const [some, part] = partOf(line), fit = cuts.filter(cut => cut(line.shared.hit.amount * part + 1e-9) === some);
+    return fit.length === 1 ? fit : [];
+  });
+  const cut = cuts.filter(cut => !told.length || told.includes(cut));
+  // What each roll of the hit behind a line can change the HP there by.
+  const changeOf = line => {
+    const { hit, shared, now, last } = line;
+    if (hit) return hit.die && [hit.die, face => [-hit.at(face)]];
+    if (!shared?.hit.die) return;
+    const { hit: dealt, sign } = shared, [, part] = partOf(line);
+    return [dealt.die, face => face === dealt.die.value ? [now - last.now] :
+      [...new Set(cut.map(cut => sign * Math.max(1, cut(dealt.at(face) * part + 1e-9))))]];
+  };
+  const fewest = states => [...states.values()].reduce((a, b) => b.changes < a.changes ? b : a);
+  // The fewest changes to the rolls behind one Pokemon's HP, with some of them given.
+  // Undefined where no rolls do it.
+  const follow = (who, given) => {
     // Each HP it can have after a line, with the fewest changes that lead there.
     let states = null;
     for (const line of lines) {
@@ -302,28 +360,58 @@ export function fittingRolls(lines, dice) {
           const [from, to] = after > before.now ? [was + least(hp), was + most(hp)] : [was - most(hp), was - least(hp)];
           if (!fits || to >= fits[0] - 1e-9 && from <= fits[1] + 1e-9) add(0, state.changes, state);
         }
-      } else if (!states || !last || max !== last.max || now === max || !now || line.kind === '-sethp') add(now, 0, null);
+      } else if (!states || !last || max !== last.max || now === max || !now || line.kind === '-sethp') {
+        // From any HP before it. The rolls that led there still count.
+        const before = states && fewest(states);
+        add(now, before?.changes || 0, before);
+      }
       else for (const [hp, state] of states) {
         if (!change) add(line.held ? now : hp + now - last.now, state.changes, state);
         else for (let face = 0; face < ROLLS; face++) {
-          const to = hp + change[1](face);
-          if (to > 0) add(to, state.changes + (face !== faces.get(change[0])), state, change[0], face);
+          if (given.has(change[0]) && given.get(change[0]) !== face) continue;
+          if (refused.has(`${change[0].i} ${face}`)) continue;
+          for (const by of change[1](face)) {
+            if (hp + by > 0) add(hp + by, state.changes + (face !== change[0].value), state, change[0], face);
+          }
         }
       }
-      // No roll does it under these spreads: say nothing about this one.
-      if (!next.size) return false;
+      if (!next.size) return;
       states = next;
     }
-    let at = states && [...states.values()].reduce((a, b) => b.changes < a.changes ? b : a);
-    if (!at?.changes) return false;
-    for (; at; at = at.from) if (at.die) faces.set(at.die, at.face);
-    return true;
+    const rolls = new Map();
+    let at = states && fewest(states);
+    if (at?.changes) for (; at; at = at.from) if (at.die) rolls.set(at.die, at.face);
+    return rolls;
   };
-  // A drain or a recoil ties the roll of one Pokemon to the HP of another.
-  for (let round = 0, changed = true; changed && round < 4; round++) {
-    changed = false;
-    for (const who of new Set(lines.map(line => line.who))) changed = follow(who) || changed;
+  // One that no rolls suit under these spreads says nothing about its own.
+  const none = new Map(), alone = new Map([...new Set(lines.map(line => line.who))].flatMap(who => {
+    const rolls = follow(who, none);
+    return rolls ? [[who, rolls]] : [];
+  }));
+  // A drain or a recoil ties the roll of one Pokemon to the HP of another, so that
+  // roll has to suit both.
+  const tied = new Map();
+  for (const { hit, shared, who } of lines) {
+    const die = !hit && shared?.hit.die, struck = die && lines.find(x => x.hit === shared.hit)?.who;
+    if (struck && struck !== who && alone.has(struck) && alone.has(who)) tied.set(die, [struck, who]);
   }
+  let left = 600;
+  const settle = (dice, given, found) => {
+    if (!dice.length) return found;
+    const [die, ...rest] = dice;
+    const wanted = [die.value, ...tied.get(die).map(who => found.get(who).get(die)), ...Array(ROLLS).keys()];
+    for (const face of new Set(wanted)) {
+      if (face === undefined) continue;
+      if (left-- <= 0) return;
+      const both = new Map(given).set(die, face), next = new Map(found);
+      if (!tied.get(die).every(who => { const rolls = follow(who, both); return rolls && next.set(who, rolls); })) continue;
+      const settled = settle(rest, both, next);
+      if (settled) return settled;
+    }
+  };
+  const settled = settle([...tied.keys()], none, alone);
+  if (!settled) return null;
+  for (const rolls of settled.values()) for (const [die, face] of rolls) faces.set(die, face);
   const other = [...faces].filter(([die, face]) => face !== die.value);
   return other.length ? { subs: Object.fromEntries(other.map(([die, face]) => [die.i, face])),
     turns: Object.fromEntries(other.map(([die]) => [die.i, die.mark])) } : null;
@@ -423,6 +511,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     else if (to < least) part.wrong = Math.log(least / Math.max(to, 1e-3));
     if (floor > 0 && force < Math.log(floor)) part.wrong = Math.max(part.wrong, Math.log(floor) - force);
     if (ceiling < Infinity && force > Math.log(ceiling)) part.wrong = Math.max(part.wrong, force - Math.log(ceiling));
+    if (!part.wrong && part.hit.apart?.some(by => Math.abs(force - by) < 0.001)) part.wrong = 0.001;
     if (part.wrong) return part.wrong + 0.03;
     const rolls = most > least ? (Math.min(most, to) - Math.max(least, from)) / (most - least) : 1;
     return -0.002 * Math.log(Math.max(rolls, 0.02));
