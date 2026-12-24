@@ -3575,6 +3575,32 @@ for (const [formatid, marked] of [['gen9championsbssregmd', true], ['gen9ou', fa
   assert.equal(hits.length, turns.flat().filter(line => line.startsWith('|-damage|p2a: Snorlax|')).length, formatid);
   if (lead[1] === 'Download') assert.deepEqual([ranks[0].slot.side, [ranks[0].first, ...ranks[0].others].map(x => x.stat).sort()], ['p2', ['def', 'spd']], JSON.stringify(ranks));
 }
+// What goes by the HP of another Pokemon (Endeavor, Leech Seed) ties the two maxima
+// together: read from a guess with other maxima, each line still allows the real ones.
+{
+  const formatid = 'gen9ou', play = hp => {
+    const teams = [
+      [{ species: 'Whimsicott', ability: 'Prankster', moves: ['Leech Seed', 'Endeavor'] }],
+      [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Seismic Toss'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', evs: { hp: hp[s] }, item: '', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    game.makeChoices('team 1', 'team 1');
+    for (const move of [1, 1, 2]) game.makeChoices(`move ${move}`, 'move 1');
+    const maxima = game.sides.map(side => side.pokemon[0].maxhp), inputLog = game.inputLog.slice();
+    const turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    game.destroy();
+    return { maxima, inputLog, turns };
+  };
+  const real = play([252, 252]), guess = play([4, 4]), end = real.turns.length - 1;
+  const slots = ['Whimsicott', 'Blissey'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const { hits } = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
+  const between = hits.filter(hit => hit.given);
+  assert.deepEqual([between.filter(hit => hit.leaves).length, between.filter(hit => hit.leaves === undefined).length >= 2], [1, true], JSON.stringify(hits));
+  for (const { key, given, target, top, low, takes } of between) {
+    const most = top * real.maxima[given.slot.s] / given.value / real.maxima[target.s];
+    assert(takes[0] <= most && takes[1] >= most * low, `${key} ${takes} ${most}`);
+  }
+}
 {
   // 45 of 200 leaves a point too many for the heal after it: only 46 prints both.
   const die = { i: 7, mark: '|turn|1', from: 16, to: -1, value: 10, at: 3 };
@@ -3584,12 +3610,24 @@ for (const [formatid, marked] of [['gen9championsbssregmd', true], ['gen9ou', fa
   const healed = { who: 'p1 A', now: 167, max: 200, room: [0.8275, 0.83], last: taken };
   const one = fittingRolls([start, taken, healed], [die]);
   assert.deepEqual([Math.floor(50 * (100 - one.subs[7]) / 100), one.turns], [46, { 7: '|turn|1' }]);
-  // A third of the hit back as recoil: 15 leaves 85, and 86 needs at most 43.
+  // A third of the hit back as recoil: 15 leaves 85, and 86 needs at most 44 cut down
+  // or 43 rounded. A play that refuses the first, or an amount cut down, tells which.
   const other = { who: 'p2 B', now: 100, max: 100, room: [1, 1] };
   const recoil = { who: 'p2 B', now: 85, max: 100, room: [0.86, 0.87], last: other, shared: { hit, part: 1 / 3, sign: -1 } };
-  const { subs } = fittingRolls([start, other, { ...taken, room: [0.76, 0.8] }, recoil], [die]);
-  assert(subs[7] >= 13, JSON.stringify(subs));
+  const back = [start, other, { ...taken, room: [0.76, 0.8] }, recoil], rolled = refused => fittingRolls(back, [die], new Set(refused)).subs[7];
+  assert.deepEqual([rolled([]), rolled(['7 11', '7 12'])], [11, 13]);
   assert.equal(fittingRolls([start, taken], [die]), null);
+  // Half of a hit given to the one that dealt it. The one it hit needs 43 or less, and
+  // the other then needs a weaker hit of its own before that, whichever comes first.
+  const drained = { ...taken, room: [0.785, 0.8] }, early = { i: 3, mark: '|turn|1', from: 16, to: -1, value: 0, at: 1 };
+  const dealt = { rolledAt: 1, base: 30, rolled: 30, roll: 1, amount: 30, hp: 100 };
+  const hurt = { who: 'p2 B', now: 70, max: 100, room: [0.7, 0.75], last: other, hit: dealt };
+  const fed = { who: 'p2 B', now: 92, max: 100, room: [0.92, 0.93], last: hurt, shared: { hit, part: 22 / 45, sign: 1 } };
+  const both = fittingRolls([start, other, hurt, drained, fed], [early, die]);
+  assert(both.subs[7] > 12 && both.subs[3] > 0, JSON.stringify(both));
+  // It gives nothing where no roll suits both, or where a play refused the only one.
+  assert.equal(fittingRolls([start, other, { ...hurt, room: [0.7, 0.7] }, drained, fed], [early, die]), null);
+  assert.equal(fittingRolls([start, taken, healed], [die], new Set([`7 ${one.subs[7]}`])), null);
 }
 console.log('PASS: spreads for every hit at once, the share behind every HP printed, and the rolls that leave each HP shown.');
 
