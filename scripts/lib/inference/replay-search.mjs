@@ -4263,7 +4263,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
           for (const { item, by } of alike.values()) {
             const heavier = new Map(own.map((hit, i) => [hit, { ...hit, top: hit.top * by[i],
-              ...(hit.exact && { exact: { room: hit.exact.room, amounts: hit.exact.amounts && (times => hit.exact.amounts(times * by[i])) } }) }]));
+              ...(hit.exact && { exact: { of: hit.exact.of, room: hit.exact.room, amounts: hit.exact.amounts && (times => hit.exact.amounts(times * by[i])) } }) }]));
             const { sets, off } = fit(read.hits.map(hit => heavier.get(hit) || hit), 8000, maxima);
             if (!off) found.push(replace(sets, slot, { item }));
           }
