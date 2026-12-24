@@ -3708,6 +3708,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (better(trial.score, next.score)) next = trial;
         const solved = !further() && chaining && readable(trial) ? await solveHits(trial) : trial;
         if (further()) return true;
+        // Spared it, the turn can still go on in the wrong order.
+        if (base === best) noteTurned(slot, trial, patch);
         if (solved.score.some((v, k) => v !== base.score[k]) || difference(solved).actual === d.actual) continue;
         const moved = [...before, id];
         if (await trySparing(solved, moved) || await tryAnnouncement(solved, new Set(moved.flatMap(id => [`${id}:item`, `${id}:ability`])))) return true;

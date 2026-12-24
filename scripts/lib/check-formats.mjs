@@ -654,7 +654,11 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
   const swapped = [['|-activate|p1a: Runerigus|ability: Wandering Spirit|Supreme Overlord|Wandering Spirit|[of] p2a: Kingambit'],
     ['|-activate|p2a: Kingambit|Skill Swap|Wandering Spirit|Supreme Overlord|[of] p1a: Runerigus']];
   const kingambit = team(['Kingambit', 'Supreme Overlord', ['Iron Head']]), runerigus = level => ['Runerigus', 'Wandering Spirit', ['Splash'], '', level];
-  check(play('gen9customgame', [team(runerigus(100)), kingambit], ['team 1', 'team 1'], ['move 1', 'move 1']), [swapped]);
+  const swap = play('gen9customgame', [team(runerigus(100)), kingambit], ['team 1', 'team 1'], ['move 1', 'move 1']);
+  check(swap, [swapped]);
+  // For a time the ability each of the two got was told of as well.
+  check(swap, [[['|-ability|p2a: Kingambit|Wandering Spirit|Supreme Overlord|[from] ability: Wandering Spirit|[of] p1a: Runerigus', ...swapped[0],
+    '|-ability|p1a: Runerigus|Supreme Overlord|Wandering Spirit|[from] ability: Wandering Spirit'], swapped[1]]]);
   // Knocked out by that hit, it was told nothing of the fallen it now counts.
   check(play('gen9customgame', [team(['Caterpie', 'Run Away', ['Splash'], '', 1], runerigus(1)), kingambit], ['team 12', 'team 1'], ['move 1', 'move 1'], ['switch 2', ''], ['move 1', 'move 1']),
     [[swapped[0], [...swapped[1], '|-activate|p1a: Runerigus|ability: Supreme Overlord', '|-start|p1a: Runerigus|fallen1|[silent]']]]);
