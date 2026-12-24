@@ -3498,9 +3498,22 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 1']], 0),
     [{ ability: 'Thick Fat', item: 'Leftovers', nature: 'Careful', evs: { hp: 252, spd: 252 } },
       { item: 'Leftovers', nature: 'Modest', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Hidden Power Rock', 'Sunny Day'] }], 12],
+    // A Jirachi that left was not held by the Magneton it faced, which is not in the turn at all.
+    [played('gen3ou', [
+      [{ species: 'Jirachi', ability: 'Serene Grace', moves: ['Calm Mind'] }, { species: 'Zapdos', ability: 'Pressure', moves: ['Agility'] }],
+      [...['Suicune', 'Celebi', 'Swampert', 'Blissey', 'Snorlax'].map((species, i) => (
+        { species, ability: ['Pressure', 'Natural Cure', 'Torrent', 'Natural Cure', 'Immunity'][i], moves: ['Protect'] })), { species: 'Magneton', ability: 'Sturdy', moves: ['Thunder Wave'] }],
+    ], ['move 1', 'move 1'], [2, 3, 4, 5, 6].map(i => ['move 1', `switch ${i}`]).concat([['switch 2', 'switch 2'], ['move 1', 'move 1']]), 0),
+    [{}, { ability: 'Magnet Pull' }], 12],
+    // One that flinched never said that it had chosen a move that comes last.
+    [played('gen3ou', [
+      [{ species: 'Dunsparce', ability: 'Serene Grace', moves: ['Headbutt'] }],
+      [{ species: 'Aerodactyl', ability: 'Pressure', item: 'Leftovers', nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 }, moves: ['Agility', 'Sunny Day', 'Taunt', 'Roar'] }],
+    ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 3'], ['move 1', 'move 4']], 0, '7,2,3,4'),
+    [null, { item: 'Leftovers', nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 } }], 12],
   ]) {
     const sets = readOff(game).map((team, s) => wrong[s] ? team : game.sets[s]);
-    for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s][0], patch);
+    for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s].at(patch.ability === 'Magnet Pull' ? -1 : 0), patch);
     const { built, work } = await searchReplay({ ...game, sets, known: wrong.map(patch => !patch) });
     assert(built.report.complete && work.rebuilds <= most, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
