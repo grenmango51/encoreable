@@ -3901,6 +3901,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Celebi', ability: 'Natural Cure', item: 'Leftovers', nature: 'Timid', evs: { hp: 252, def: 4, spe: 252 }, moves: ['Hidden Power Fire', 'Calm Mind'] }],
     ], ['move 1', 'move 1'], [['move 1', 'move 1']], 0, '1,2,3,7'),
     [null, { moves: ['Hidden Power Fire', 'Calm Mind'], nature: 'Bold', evs: { hp: 252, def: 124, spa: 40, spd: 60, spe: 32 } }], 12],
+    // A Maushold that outran the Glimmora after a Fake Out needs its Speed and what spared it the flinch.
+    [played('gen9doublesou', [
+      [{ species: 'Persian-Alola', ability: 'Technician', nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 }, moves: ['Fake Out'] },
+        { species: 'Glimmora', ability: 'Corrosion', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Stealth Rock'] }],
+      [{ species: 'Maushold', ability: 'Technician', item: 'Covert Cloak', nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 }, moves: ['Tidy Up'] },
+        { species: 'Mudsdale', ability: 'Stamina', moves: ['Iron Defense'] }],
+    ], ['team 12', 'team 12'], [['move 1 1, move 1', 'move 1, move 1']], 0),
+    [null, { item: 'Safety Goggles', nature: 'Adamant', evs: { hp: 252, atk: 252 } }], 60],
   ]) {
     const sets = readOff(game).map((team, s) => wrong[s] ? team : game.sets[s]);
     for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s].at(patch.ability === 'Magnet Pull' ? -1 : 0), patch);
