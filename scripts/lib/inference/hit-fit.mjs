@@ -395,12 +395,26 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         top: had[1] * left.hit.max * Math.abs(line.now - last.now) / left.hit.hp, low: had[0] / had[1],
         takes: [from - 1 / line.max, to + 1 / line.max] });
     }
-    for (const { turn, index, last, own, gift, who, now, max, line, healed } of lines) {
+    for (const entry of lines) {
+      const { turn, index, last, own, gift, who, now, max, line, healed } = entry;
       const was = gift && behind(last.own), is = gift && behind(own);
       // Shown at full HP it can have been any more.
-      if (was && is) found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true,
-        given: { slot: holders.get(gift.who), value: gift.max }, top: healed?.amount || now - last.now, low: 1,
-        takes: [is[0] - was[1] - 1 / max, /^(\d+)\/\1$/.test(tokenOf(line)) ? Infinity : is[1] - was[0] + 1 / max] });
+      if (was && is) {
+        const dealt = healed?.amount || now - last.now, given = gift.max;
+        // The share of the two maxima can sit inside the percentages and still print
+        // the next one: only the whole numbers of HP that print each line count.
+        const step = shareStep(given, dealt, portions.get((gift.at ?? entry.at) - 1)?.share);
+        found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true,
+          given: { slot: holders.get(gift.who), value: given }, top: dealt, low: 1,
+          takes: [is[0] - was[1] - 1 / max, /^(\d+)\/\1$/.test(tokenOf(line)) ? Infinity : is[1] - was[0] + 1 / max],
+          exact: { room: whole => {
+            const before = wholes(last, whole);
+            if (!before || !entry.shown) return null;
+            const full = /^(\d+)\/\1$/.test(tokenOf(line));
+            const after = [Math.ceil(entry.shown[0] * whole - 1e-6), full ? whole : Math.floor(entry.shown[1] * whole + 1e-6)];
+            return [Math.max(1, after[0] - before[1]), full ? whole : after[1] - before[0]];
+          }, amounts: (giver = given) => [Math.max(1, Math.abs([step(giver)].flat()[0]))] } });
+      }
     }
     // A heal by a stat says how that one compares with the maximum.
     for (const { turn, index, last, own, who, max, line, healed: { by, amount } = {} } of lines) {
@@ -749,6 +763,16 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const within = (x, [from, to]) => (Array.isArray(x) ? x[0] <= to && x.at(-1) >= from : x >= from && x <= to);
   const rollsOf = part => {
     if (!part.hit.exact?.amounts) return;
+    if (part.hit.gained && part.hit.given) {
+      let receiver = part.hit.max, giver = part.hit.given.value;
+      for (const { state, stat, table, sign } of part.ends) {
+        if (stat !== 'hp') continue;
+        const whole = Math.round(Math.exp(table(state.evs, state.nature)));
+        if (sign < 0) receiver = whole; else giver = whole;
+      }
+      const room = part.hit.exact.room(receiver), [amount] = part.hit.exact.amounts(giver);
+      return room && amount >= room[0] && amount <= room[1] ? 1 : 0;
+    }
     const [own, first] = [part, part.of].map(part => {
       if (!part) return;
       const { hit: { exact, max }, ends } = part;
