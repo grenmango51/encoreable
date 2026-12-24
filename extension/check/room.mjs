@@ -46,7 +46,7 @@ export function nextButton(page, roomid) {
     if (!room.battle.atQueueEnd) return { busy: true, skip: scope + ' button[name=goToEnd]' };
     const visible = sel => [...document.querySelectorAll(scope + ' ' + sel)].filter(e => e.offsetParent !== null && !e.disabled);
     const turn = room.battle.turn || 0;
-    const pick = (sel, list) => ({ sel: scope + ' ' + sel, index: turn % list.length, count: list.length, text: list[turn % list.length].textContent.trim().replace(/\\s+/g, ' ').slice(0, 40) });
+    const pick = (sel, list) => ({ side: room.request?.side?.id, sel: scope + ' ' + sel, index: turn % list.length, count: list.length, text: list[turn % list.length].textContent.trim().replace(/\\s+/g, ' ').slice(0, 40) });
     const targets = visible('button[name=chooseMoveTarget]').filter(b => b.textContent.trim());
     if (targets.length) return pick('button[name=chooseMoveTarget]:not([disabled])', targets);
     const switches = visible('button[name=chooseSwitch]');
