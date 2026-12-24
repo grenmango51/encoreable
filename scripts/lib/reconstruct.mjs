@@ -5579,6 +5579,7 @@ async function reconstructOnce({
     const known = localExact?.get(t);
     const held = known?.partial && run.diffs[0]?.index >= compareTurn(common, t, []).exactUpTo;
     const clearFrom = held ? t + 1 : t;
+    if (pins.aimed) console.log('   DROPS from', clearFrom, JSON.stringify(run.diffs[0]).slice(0, 260), 'pins', JSON.stringify(Object.fromEntries(Object.entries(subs).filter(([i]) => subTurn[i] === t))), 'dice', run.trace.filter(r => r.mark === t).map(r => `${r.i}:${r.value}/${r.from},${r.to}`).join(' '));
     forget(clearFrom);
     for (let k = clearFrom; k < variants.length; k++) variants[k] = carried[k] || 0;
     run = await playTrial('after clearing a turn', clearFrom);
