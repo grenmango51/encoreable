@@ -3902,6 +3902,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 60, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
+  // Roots and a Leech Seed that give more than their share are the item's work, which also
+  // makes more of what was cut to a whole number: few maxima print every line.
+  {
+    const game = played('gen9championsnationaldex', [
+      [{ species: 'Pelipper', ability: 'Drizzle', nature: 'Modest', evs: { hp: 32, spa: 32 }, moves: ['Air Cutter', 'Protect'] }],
+      [{ species: 'Scovillain', ability: 'Chlorophyll', item: 'Big Root', nature: 'Calm', evs: { spd: 32, spe: 32 }, moves: ['Ingrain', 'Leech Seed'] }],
+    ], ['team 1', 'team 1'], [['move 2', 'move 1'], ['move 1', 'move 2'], ['move 2', 'move 1']], 0);
+    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 80, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
   // Two effects at the end of a turn come in the order of their holders' Speeds, and an
   // Immunity would have kept the poison off.
   {

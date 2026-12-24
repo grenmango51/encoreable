@@ -68,7 +68,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
   const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), speeds = new Map(), sorted = [], portions = new Map();
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  let hooked = false, portion = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed = new Map();
+  let hooked = false, portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed = new Map();
   try {
     for (const command of trial.built.inputLog) {
       await stream.write(command);
@@ -98,6 +98,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const apply = x => modify.call({ trunc }, x, ...by);
         // How effective a move is passes through here as well, by a factor of one.
         if (current?.steps && apply(4096) !== 4096) current.steps.push({ value, made, apply, rolled: current.roll !== undefined });
+        // An item can make more of a heal that was cut already (Big Root).
+        if (this.event?.id === 'TryHeal' && made !== value) raised = { value, made, apply };
         return made;
       };
       b.actions.modifyDamage = function (base, ...args) {
@@ -198,7 +200,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         mon.heal = function (amount, ...args) {
           // Some are a stat the move has just read (Strength Sap).
           portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
-          healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === amount ? read : null });
+          healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === amount ? read : null, raised: raised?.made === amount ? raised : null });
+          raised = null;
           return heal.call(this, amount, ...args);
         };
         mon.transformInto = function (other, ...args) {
@@ -272,7 +275,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         /\[from\] (?:drain|Recoil)/.test(log[line.at]);
       line.max = max;
       line.stay = apart ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
-      if (!apart) line.stay.steps.push(shareStep(max, line.now - last.now, ...(line.kind === '-heal' && !/\[from\]/.test(log[line.at]) ? [undefined, true] : [portions.get(line.at - 1)])));
+      const stepOf = (max, by, ...rest) => raisedStep(line.healed?.raised, max, by, ...rest);
+      if (!apart) line.stay.steps.push(stepOf(max, line.now - last.now, ...(line.kind === '-heal' && !/\[from\]/.test(log[line.at]) ? [undefined, true] : [portions.get(line.at - 1)])));
       line.step = line.stay.steps.length;
       line.shift = apart ? 0 : last.shift + (line.now - last.now) / max;
       line.last = last;
@@ -297,7 +301,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // That is no share of its own maximum, but one of whatever maximum the giver can have.
       if (line.gift && !apart) {
         const [mon, slot] = [...owners].find(([mon]) => `${mon.side.id} ${mon.name}` === line.gift.who) || [];
-        const by = shareStep(line.gift.max, line.now - last.now);
+        const by = stepOf(line.gift.max, line.now - last.now);
         const room = !mon || slot.pinned || slot.max ? 0 : Math.ceil(0.63 * mon.level);
         line.stay.steps[line.step - 1] = () => (room ? [by(Math.max(1, line.gift.max - room)), by(line.gift.max + room)] : line.now - last.now);
       }
@@ -342,7 +346,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (shared && !line.hit) {
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
         const { dealt } = shared, share = shared.sign > 0 ? hit.drain : hit.recoil;
-        const step = shareStep(hit.amount, line.now - last.now, share && { share: share[0] / share[1], times: 1 }, true), amounts = hit.raw && hit.roll && amountsOf(hit);
+        const step = raisedStep(line.healed?.raised, hit.amount, line.now - last.now, share && { share: share[0] / share[1], times: 1 }, true), amounts = hit.raw && hit.roll && amountsOf(hit);
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, to + 1 / line.max],
           ...(amounts && { exact: { of: `${dealt.turn}|${dealt.index}`, room: max => {
@@ -403,7 +407,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (was && is) {
         const dealt = healed?.amount || now - last.now, given = gift.max, full = /^(\d+)\/\1$/.test(tokenOf(line));
         // Both shares can lie within what the lines show where no whole number of HP does.
-        const step = shareStep(given, dealt, portions.get((gift.at ?? entry.at) - 1)?.share);
+        const step = raisedStep(healed?.raised, given, dealt, portions.get((gift.at ?? entry.at) - 1)?.share);
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true,
           given: { slot: holders.get(gift.who), value: given }, top: dealt, low: 1,
           takes: [is[0] - was[1] - 1 / max, full ? Infinity : is[1] - was[0] + 1 / max],
@@ -530,6 +534,16 @@ function shareStep(max, by, exact, near = false) {
     }
   }
   return () => by;
+}
+
+// The same where something made more of that share once it was cut.
+function raisedStep(raised, max, by, ...rest) {
+  if (!raised) return shareStep(max, by, ...rest);
+  const step = shareStep(max, raised.value, ...rest);
+  return other => {
+    const cut = step(other);
+    return Array.isArray(cut) ? cut.map(raised.apply) : raised.apply(cut);
+  };
 }
 
 // What makes one whole number of another: the least fraction that does, cut down, of

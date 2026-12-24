@@ -1243,31 +1243,33 @@ export async function itemTimes(trial, { s, i }, items, turn, wanted) {
   return all;
 }
 
-// The items that would have spared this Pokemon, without a word, a part of what was done
-// to it in that turn: a hit's secondary effect, a status, a stat drop.
+// The items that would, without a word, have changed what one of these events did to this
+// Pokemon in that turn, and those that would have spared it a part of that: a hit's
+// secondary effect, a status, a stat drop.
 const SPARING = ['ModifySecondaries', 'SetStatus', 'TryAddVolatile', 'TryBoost'];
-async function sparingItems(validator, trial, { s, i }, turn) {
-  const set = trial.sets[s][i], sparing = new Set(), items = validator.dex.items.all().filter(item => item.exists &&
-    SPARING.some(id => item[`on${id}`]) && !validator.checkItem({ ...set, item: item.name }, item, {})).map(item => item.name);
-  const much = x => (x && typeof x === 'object' ? Object.keys(x).length : Number(Boolean(x)));
+const sparingItems = (validator, trial, slot, turn) => changingItems(validator, trial, slot, turn, SPARING, (left, held) => left < held);
+async function changingItems(validator, trial, { s, i }, turn, events, wanted) {
+  const set = trial.sets[s][i], changing = new Set(), items = validator.dex.items.all().filter(item => item.exists &&
+    events.some(id => item[`on${id}`]) && !validator.checkItem({ ...set, item: item.name }, item, {})).map(item => item.name);
+  const much = x => (typeof x === 'number' ? x : x && typeof x === 'object' ? Object.keys(x).length : Number(Boolean(x)));
   await playedAgain(trial, turn, (b) => {
     const { runEvent } = b;
     let asking = false;
     b.runEvent = function (id, target, source, effect, relay, ...rest) {
-      if (!asking && b.turn === turn && target?.set === b.sides[s].team[i] && SPARING.includes(id)) {
+      if (!asking && b.turn === turn && target?.set === b.sides[s].team[i] && events.includes(id)) {
         asking = true;
         const [held, ...others] = withEach(b, target, [target.item, ...items], () => {
           const lines = b.log.length, fresh = Array.isArray(relay) ? [...relay] : relay && relay.constructor === Object ? { ...relay } : relay;
           const left = much(runEvent.call(this, id, target, source, effect, fresh, ...rest));
           return b.log.length > lines ? Infinity : left;
         });
-        items.forEach((name, k) => { if (others[k] < held) sparing.add(name); });
+        items.forEach((name, k) => { if (wanted(others[k], held)) changing.add(name); });
         asking = false;
       }
       return runEvent.call(this, id, target, source, effect, relay, ...rest);
     };
   });
-  return [...sparing];
+  return [...changing];
 }
 
 function* neighbours(set, stat, dex, fixedNature, training) {
@@ -3717,6 +3719,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // Of a heal that gave another amount: the item that makes it so (Big Root), and with it
+    // the stats that every line before needs.
+    const tryHealers = async () => {
+      const slot = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+      if (!slot || slot.pinned || !slot.items.length || !Number.isFinite(best.score[2])) return false;
+      for (const item of await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given))) {
+        const trial = !done() && await test(replace(best.sets, slot, { item }), best);
+        if (!trial) continue;
+        if (better(trial.score, next.score)) next = trial;
+        if (!further() && readable(trial)) await solveHits(trial);
+        if (further()) return true;
+      }
+      return false;
+    };
     // One that flinched only in the log can have been hit by a move that needs an item
     // or an ability for that (King's Rock, Stench). The hits it was given another one
     // for can then need other stats.
@@ -4310,9 +4326,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               // well as a stronger one: only the same again cannot.
               const [least, most] = [hit.top * hit.low / hit.max, hit.top / hit.max];
               const within = least < hit.takes[1] && hit.takes[0] < most;
+              // One that already takes more than the lines leave room for is not to take more
+              // yet: there is another maximum behind them.
+              const beyond = more ? least >= hit.takes[1] : most <= hit.takes[0];
               // At the edge of what a heal can be, hardly any whole number of HP prints both lines.
               const step = within && hit.gained ? 1 + Math.min(0.02, (hit.takes[1] - hit.takes[0]) / most / 4) : 1.002;
-              if (within && !hit.gained) bound.apart = [...bound.apart || [], x];
+              if ((within || beyond) && !hit.gained) bound.apart = [...bound.apart || [], x];
               else if (more) bound.floor = Math.max(bound.floor || 0, x * step);
               else bound.ceiling = Math.min(bound.ceiling || Infinity, x / step);
               bounds.set(hit.key, bound);
@@ -4512,7 +4531,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
       if (await tryFewer() || await tryAttacks() || await tryForeseen() || await tryTaste()) break experiments;
-      if (await trySparing()) break experiments;
+      if (await trySparing() || await tryHealers()) break experiments;
       const stopped = await flinches();
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
       const mistyped = mistypedBy(diff, turns, slots, validator.dex);
