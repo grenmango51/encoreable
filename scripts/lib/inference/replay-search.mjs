@@ -3952,10 +3952,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const holder = slots.find(x => x.side === identSide(who) && x.name === identName(who));
       if (further() || !HP_FIELD[kind] || !holder || holder.pinned || holder.max || !Number.isFinite(best.score[2]) ||
         missedHit(best, diff, turns, slots)) return;
-      const model = new Battle({ formatid });
-      let patches;
-      try { patches = likelyHp(model, best, holder).slice(0, 12).map(patch => alone(model, best, holder, patch)); } finally { model.destroy(); }
-      for (const patch of patches) {
+      // Each maximum played tells more of what share an effect gives, and with it which
+      // others are likely.
+      const begun = new Set(), likeliest = () => {
+        const model = new Battle({ formatid });
+        try {
+          const patch = begun.size < 12 && likelyHp(model, best, holder).find(patch => !begun.has(JSON.stringify(patch)));
+          return patch && begun.add(JSON.stringify(patch)) && alone(model, best, holder, patch);
+        } finally { model.destroy(); }
+      };
+      for (let patch; (patch = likeliest());) {
         const sets = !done() && replace(best.sets, holder, patch);
         if (!sets || sets.some((team, s) => !pack(team, s))) continue;
         // The hits before it usually need other rolls under another maximum.
