@@ -906,6 +906,9 @@ assert.deepEqual(formatAbilities(doubles, { species: 'Garchomp' }), ['Rough Skin
 // to different owners. Build one legal team without treating every
 // possible move as compulsory, or reporting a guessed owner as certain.
 const disguised = loadSource('recordings/showdown/others-closed/gen9championsdoublesou-2731329420.json');
+// The moves in that battle settle whose they were. These do not: both can have them.
+assert(!setsFromLog(disguised.lines, 'p2', disguised.formatid, { standIn: true }).boxes.some(box => box.assumedMoves?.length));
+disguised.lines = disguised.lines.map(line => line.replace(/^(\|move\|p2[ab]: Junk Warrior\|)(Hyper Voice|Skill Swap)/, (_, who, move) => who + (move === 'Skill Swap' ? 'Taunt' : 'Psychic')));
 const uncertain = setsFromLog(disguised.lines, 'p2', disguised.formatid, { standIn: true });
 const asPlayed = checkedTeam(disguised.formatid, uncertain.sets.map(set => ({
   ...set, nature: 'Serious', evs: { hp: 1 },
@@ -916,7 +919,7 @@ const ambiguous = uncertain.sets.filter(s => s.boxes?.assumedMoves?.length);
 assert(ambiguous.length > 1);
 for (const set of ambiguous) {
   const entry = observedSets.find(p => p.species === set.species);
-  assert(set.boxes.assumedMoves.some(m => !set.moves.includes(m)));
+  assert(set.moves.length <= 4 && set.boxes.assumedMoves.includes('Protect') && !set.boxes.shownMoves.includes('Protect'));
   assert(set.boxes.assumedMoves.every(m => !entry.moves.includes(m)));
 }
 
