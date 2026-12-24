@@ -2765,10 +2765,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A stand-in that acted too soon can hide a choice that never
     // executed. Rank alternatives by the Dex and let the simulator
     // decide the order, including any effects that change priority.
-    // An action that sleep or a flinch stopped shows no move at all: one of
-    // each other priority is enough to find its place.
+    // An action that sleep, a flinch or its own confusion stopped shows no move at
+    // all: one of each other priority is enough to find its place.
     const tryStopped = async (base, lines, actors) => {
-      const stopped = lines.findIndex(l => l[1] === 'cant' && !l[4]), slot = actors[stopped];
+      const d = difference(base), hurt = tagsOf(turns[d.turn]?.[d.index + 1] || '').from === 'confusion';
+      const stopped = lines.findIndex((l, i) => l[1] === 'cant' && !l[4] || i === 0 && hurt && l[1] === '-activate' && l[3] === 'confusion');
+      const slot = actors[stopped];
       if (!slot || slot.pinned) return false;
       const set = base.sets[slot.s][slot.i];
       const optional = set.boxes?.standIns || [];
