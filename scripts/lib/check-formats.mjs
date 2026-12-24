@@ -20,7 +20,7 @@ import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs'
 import { PLANT_DATE, plantOf, plantRecipe } from './replay-plants.mjs';
 import { playFuzz } from './fuzz.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
-import { heldSpread, itemWeights, learnShares, orderedSpeeds, searchReplay, speedsOf, splitOff, typedSpread, unshownBy } from './inference/replay-search.mjs';
+import { heldSpread, itemWeights, learnShares, orderedSpeeds, searchReplay, speedsOf, splitOff, statHints, typedSpread, unshownBy } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
@@ -3519,6 +3519,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Zangoose', ability: 'Immunity', item: 'Focus Sash', nature: 'Jolly', evs: { atk: 32, spe: 32, hp: 2 }, moves: ['Swords Dance'] }, ...others],
     ], ['team 123', 'team 123'], [['switch 2', 'switch 3'], ['move 1', 'move 1']], 0),
     [{ nature: 'Jolly', evs: { hp: 2, atk: 32, spe: 32 } }, { nature: 'Adamant', evs: { hp: 32, atk: 32, spe: 2 } }], 8],
+    // What Magic Guard kept out needs Heavy-Duty Boots once the hit shows it is Unaware.
+    [played('gen9ou', [
+      [{ species: 'Clefable', ability: 'Magic Guard', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252, spd: 4 }, moves: ['Stealth Rock', 'Calm Mind', 'Moonblast'] }],
+      [{ species: 'Clefable', ability: 'Unaware', item: 'Heavy-Duty Boots', nature: 'Calm', evs: { hp: 252, spd: 252, def: 4 }, moves: ['Protect'] },
+        { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'switch 2'], ['move 2', 'move 1'], ['move 2', 'switch 2'], ['move 3', 'move 1'], ['move 3', 'move 1']], 0),
+    [null, { ability: 'Magic Guard', item: 'Leftovers', nature: 'Calm', evs: { hp: 252, spd: 252, def: 4 } }], 20],
   ]) {
     const sets = readOff(game).map((team, s) => wrong[s] ? team : game.sets[s]);
     for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s].at(patch.ability === 'Magnet Pull' ? -1 : 0), patch);
@@ -3689,6 +3696,37 @@ for (const [formatid, marked] of [['gen9championsbssregmd', true], ['gen9ou', fa
     assert(takes[0] <= most && takes[1] >= most * low, `${key} ${takes} ${most}`);
   }
 }
+// A Wish heals by the maximum of the one that made it, Strength Sap by the target's Attack.
+for (const [from, teams, choices, tag] of [
+  ['given', evs => [
+    [{ species: 'Snorlax', ability: 'Thick Fat', evs, moves: ['Curse'] }, { species: 'Jirachi', ability: 'Serene Grace', evs, moves: ['Wish'] }],
+    [{ species: 'Blissey', ability: 'Natural Cure', evs: { hp: 252 }, moves: ['Seismic Toss'] }],
+  ], [['move 1', 'move 1'], ['move 1', 'move 1'], ['switch 2', 'move 1'], ['move 1', 'move 1'], ['switch 2', 'move 1']], '|[from] move: Wish'],
+  ['raises', evs => [
+    [{ species: 'Garchomp', ability: 'Rough Skin', evs: evs.hp > 4 ? { atk: 252 } : { hp: 4 }, moves: ['Dragon Claw'] }],
+    [{ species: 'Brambleghast', ability: 'Wind Rider', evs, moves: ['Strength Sap'] }],
+  ], [['move 1', 'move 1']], '|-heal|p2a: Brambleghast|'],
+]) {
+  const formatid = 'gen9ou', play = hp => {
+    const packed = teams({ hp }).map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: packed[0] }, p2: { name: 'B', team: packed[1] } });
+    game.makeChoices('team 12', 'team 1');
+    for (const both of choices) game.makeChoices(...both);
+    const stats = game.sides.map(side => side.team.map(set => { const { maxhp, storedStats } = side.pokemon.find(mon => mon.set === set); return { ...storedStats, hp: maxhp }; }));
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    game.destroy();
+    return { stats, inputLog, turns };
+  };
+  const real = play(252), guess = play(4), end = real.turns.length - 1;
+  const slots = teams({}).flatMap((team, s) => team.map(({ species }, i) => ({ s, i, side: sides[s], name: species, max: null })));
+  const { hits } = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
+  const healed = hits.filter(hit => hit.gained && real.turns[hit.turn][hit.index].includes(tag));
+  assert(healed.length && healed.every(hit => hit[from]), `${tag} ${JSON.stringify(hits.map(x => [x.key, x.takes]))} ${real.turns.flat().join('\n')}`);
+  for (const { key, [from]: { slot, stat = 'hp', value }, target, top, takes } of healed) {
+    const share = top * real.stats[slot.s][slot.i][stat] / value / real.stats[target.s][target.i].hp;
+    assert(takes[0] <= share && takes[1] >= share, `${tag} ${key} ${takes} ${share}`);
+  }
+}
 {
   // Struggle takes a quarter of its user's own maximum. Only a move's recoil goes by the hit.
   const formatid = 'gen9ou', teams = [
@@ -3704,6 +3742,24 @@ for (const [formatid, marked] of [['gen9championsbssregmd', true], ['gen9ou', fa
   const { hits } = await readHits({ built: { inputLog } }, slots, turns, 0, { turn: end, index: turns[end].length });
   const read = tag => { const at = turns[1].findIndex(line => line.endsWith(tag)); assert(at > 0, turns[1].join('\n')); return hits.some(hit => hit.key === `1|${at}`); };
   assert.deepEqual([read('|[from] recoil'), read('|[from] Recoil')], [false, true]);
+}
+// What changes a hit at its end (Life Orb) is asked after the log says how effective it is.
+for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['Snorlax', 'Thick Fat', false]]) {
+  const formatid = 'gen9ou', teams = [
+    [{ species, ability, moves: ['Rest'] }],
+    [{ species: 'Garchomp', ability: 'Rough Skin', moves: ['Bulldoze'] }],
+  ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', evs: { hp: 252 }, item: '', ...set })), sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  game.makeChoices('team 1', 'team 1');
+  game.makeChoices('move 1', 'move 1');
+  const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+  game.destroy();
+  const index = turns[1].findIndex(line => line.startsWith('|-damage|')), line = turns[1][index];
+  assert.equal(turns[1][index - 1].startsWith('|-supereffective|'), effective, turns[1].join('\n'));
+  const slots = [species, 'Garchomp'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const { readings, equipment } = await statHints({ built: { inputLog }, score: [1, index, -1] }, slots, 0, { turn: 1, index, expected: line, actual: line }, false);
+  const read = readings(slots[0]).find(x => x.by === slots[1]);
+  assert(equipment.get('p2:0').get(read.at).has('ModifyDamage'), `${species} ${[...equipment.get('p2:0').keys()]} ${read.at}`);
 }
 {
   // 45 of 200 leaves a point too many for the heal after it: only 46 prints both.

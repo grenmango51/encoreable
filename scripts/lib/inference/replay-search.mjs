@@ -20,7 +20,7 @@ import { applyJoints, indexJoints } from './joints.mjs';
 import { evProposals, healthDisplays } from './evs.mjs';
 import { atLine } from '../rng-control.mjs';
 import { evidencePass, replayRaw } from './evidence.mjs';
-import { fitHits, fittingRolls, readHits } from './hit-fit.mjs';
+import { fitHits, fittingRolls, readHits, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -974,7 +974,7 @@ function powerBySpeed(battle, [source, target, move], mon) {
   return wanted => curve.reduce((a, b) => Math.abs(b[1] - wanted) < Math.abs(a[1] - wanted) - 1e-9 ? b : a)[0];
 }
 
-async function statHints(trial, slots, channel, d, earlierHits) {
+export async function statHints(trial, slots, channel, d, earlierHits) {
   const want = String(d.expected || '').split('|');
   // Two switch or residual-effect lines can show different actors. In
   // that case keep the order reads, even though both lines contain HP.
@@ -1128,8 +1128,13 @@ async function statHints(trial, slots, channel, d, earlierHits) {
       if (at < start || seenBefore(at) > last || event === '#grounded' || event === '#item:*') continue;
       if (!equipment.has(pid)) equipment.set(pid, new Map());
       const byLine = equipment.get(pid);
-      if (!byLine.has(at)) byLine.set(at, new Set());
-      byLine.get(at).add(event);
+      // What changes a hit at its end is asked once the log says how effective it is
+      // (Life Orb), which belongs to that hit as well.
+      for (let line = at; ; line--) {
+        if (!byLine.has(line)) byLine.set(line, new Set());
+        byLine.get(line).add(event);
+        if (!/^\|-(?:supereffective|resisted|crit)\|/.test(log[line - 1])) break;
+      }
     }
     // Stats that a move read for something other than a hit, such as how much it heals.
     const amounts = hits.filter(({ plain, stat, at }) => {
@@ -1471,7 +1476,9 @@ export function splitOff(trial, diff, turns, channel) {
 // An amount that follows from the maximum, named by its cause: one that names none
 // is that of its Pokemon's own move just before (Soft-Boiled, Substitute).
 function shareName(line, acted = '') {
-  const { from } = tagsOf(line), [, kind, who] = line.split('|'), [, , mover, move] = acted.split('|');
+  const { from, wisher } = tagsOf(line), [, kind, who] = line.split('|'), [, , mover, move] = acted.split('|');
+  // Another one's Wish can go by that one's maximum.
+  if (wisher && wisher !== identName(who)) return;
   if (!from && /^-(heal|damage)$/.test(kind) && who === mover && !/\|\[/.test(line)) return `${kind} ${move}`;
   return from && !/^(Recoil|drain)$/.test(from) && `${kind} ${from}`;
 }
@@ -3316,7 +3323,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // What another Pokemon gave it follows from that one's maximum as well,
             // and HP two of them share out is printed for one after the other.
             const kind = String(missed.expected).split('|')[1];
-            const giver = !dealt && (kind === '-heal' ? tagsOf(missed.expected).of || drained(turns[missed.turn]?.[missed.index - 1], missed.expected) :
+            const giver = !dealt && (kind === '-heal' ? tagsOf(missed.expected).of || wished(missed.expected, validator.dex) || drained(turns[missed.turn]?.[missed.index - 1], missed.expected) :
               kind === '-damage' ? felled(missed, turns) : kind === '-sethp' && [-1, 1]
               .map(by => turns[missed.turn]?.[missed.index + by]).find(line => line?.startsWith('|-sethp|'))?.split('|')[2]);
             const gave = giver && slots.find(x => x.side === identSide(giver) && x.name === identName(giver));
@@ -4074,7 +4081,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const hitAt = ({ turn, index }) => read.hits.find(hit => hit.key === `${turn}|${index}`);
             // One that goes by the user's HP has no roll to read a direction from.
             const [want, got] = [d.expected, d.actual].map(line => parseFloat(String(line).split('|')[3]));
-            const missed = hitAt(d)?.leaves !== undefined ? want !== got && { more: want < got } : missedHit(trial, d, turns, slots);
+            // A heal by a stat or by another one's maximum has none either.
+            const at = hitAt(d), missed = at?.leaves !== undefined || at?.gained ? want !== got && { more: want < got === !at.gained } :
+              missedHit(trial, d, turns, slots);
             const back = !(missed && hitAt(d)) && hitBefore(d, turns, slots);
             const hit = hitAt(back ? back.diff : d);
             let more = (back || missed)?.more ?? (hit?.given && gainOff(d, turns)?.[0] > 1);
@@ -4084,9 +4093,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // Where some of its rolls already took that much, a weaker hit can do it as
             // well as a stronger one: only the same again cannot.
             const [least, most] = [hit.top * hit.low / hit.max, hit.top / hit.max];
-            if (least < hit.takes[1] && hit.takes[0] < most) bound.apart = [...bound.apart || [], x];
-            else if (more) bound.floor = Math.max(bound.floor || 0, x * 1.002);
-            else bound.ceiling = Math.min(bound.ceiling || Infinity, x / 1.002);
+            const within = least < hit.takes[1] && hit.takes[0] < most;
+            // At the edge of what a heal can be, hardly any whole number of HP prints both lines.
+            const step = within && hit.gained ? 1 + Math.min(0.02, (hit.takes[1] - hit.takes[0]) / most / 4) : 1.002;
+            if (within && !hit.gained) bound.apart = [...bound.apart || [], x];
+            else if (more) bound.floor = Math.max(bound.floor || 0, x * step);
+            else bound.ceiling = Math.min(bound.ceiling || Infinity, x / step);
             bounds.set(hit.key, bound);
             const patches = fitHits(model, [...known.values()].map(hit => {
               const { floor = 0, ceiling = Infinity, apart = [] } = bounds.get(hit.key) || {}, x = share(hit);
@@ -4119,8 +4131,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!hit) return;
       const { readings, equipment } = await statHints(start, slots, channel, hit.diff || missed, false), by = new Map();
       for (const x of readings(hit.target)) if (!x.by.pinned && !by.has(x.by)) by.set(x.by, x.at);
+      const sooner = trial => (trial.score[0] - start.score[0] || trial.score[1] - start.score[1]) < 0;
+      // An ability can have kept out what an item then has to (Magic Guard).
+      const covered = async (slot, trial) => {
+        if (!trial || !slot.items.length || moved.includes(`${slot.side}:${slot.i}:item`) || !sooner(trial)) return trial;
+        const asked = (await inspectStats(trial)).equipment.get(`${slot.side}:${slot.i}`) || [];
+        const events = new Set([...asked].sort((a, b) => b[0] - a[0]).slice(0, 2).flatMap(([, looked]) => [...looked]));
+        for (const item of [...askedItems(slot, events)].slice(0, 8)) {
+          if (done()) break;
+          const other = await test(replace(trial.sets, slot, { item }), trial);
+          if (other && !sooner(other)) return other;
+        }
+        return trial;
+      };
       const fit = async (slot, patch) => {
-        const edited = await test(replace(start.sets, slot, patch), start);
+        const trial = await test(replace(start.sets, slot, patch), start), edited = patch.ability ? await covered(slot, trial) : trial;
         if (edited && better(edited.score, next.score)) next = edited;
         if (!further() && edited && readable(edited)) await solveHits(edited, passes);
         return further() || done();

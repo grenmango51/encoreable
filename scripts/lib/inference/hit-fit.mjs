@@ -7,13 +7,21 @@
  */
 import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
-import { HP_FIELD, ROLLS, heldHit, identName, identSide } from '../reconstruct.mjs';
+import { HP_FIELD, ROLLS, heldHit, identName, identSide, tagsOf } from '../reconstruct.mjs';
 import { hpAt } from '../replay-teams.mjs';
 import { STAT_IDS } from './knowledge.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
+
+/** Who made the Wish that healed here, where it goes by that one's maximum (not through Gen 4). */
+export function wished(line, dex) {
+  const { from, wisher } = tagsOf(line), who = line.split('|')[2];
+  if (!wisher || wisher === identName(who)) return;
+  const { condition } = dex.moves.get(from.replace(/^move: /, ''));
+  return /source\.maxhp/.test(String(condition?.onStart)) ? `${who.slice(0, 3)}: ${wisher}` : undefined;
+}
 
 const SUBSTITUTE = /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/;
 
@@ -56,10 +64,10 @@ function shareOf(token, printed) {
  * one it took first.
  */
 export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: lastIndex }) {
-  const hits = [], owners = new Map(), copied = new Map(), compared = new Map();
+  const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map();
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  let hooked = false, current = null, asked = null, low = 1, printed;
+  let hooked = false, current = null, asked = null, read = null, low = 1, printed;
   try {
     for (const command of trial.built.inputLog) {
       await stream.write(command);
@@ -103,6 +111,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const { transformInto, calculateStat, getStat } = mon;
         let { hp } = mon;
         Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, set(value) { hp = value; }, get() { asked?.add(mon); return hp; } });
+        // The whole of a heal, before it is cut at the maximum.
+        const { heal } = mon;
+        mon.heal = function (amount, ...args) {
+          // Some are a stat the move has just read (Strength Sap).
+          healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === amount ? read : null });
+          return heal.call(this, amount, ...args);
+        };
         mon.transformInto = function (other, ...args) {
           const from = copied.get(other) || owners.get(other);
           const done = transformInto.call(this, other, ...args);
@@ -111,6 +126,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
         mon.getStat = function (stat, ...args) {
           const value = getStat.call(this, stat, ...args);
+          if (!current && b.activeMove) read = { move: b.activeMove, of: this, stat, value };
           if (!current && b.event && b.effect?.id) {
             const key = `${b.log.length} ${b.event.id} ${b.effect.id}`;
             if (!compared.has(key)) compared.set(key, { turn: b.turn, read: [] });
@@ -168,7 +184,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     for (const line of lines) {
       const last = latest.get(line.who), max = line.max || last?.max;
       const shown = line.line && shareOf(tokenOf(line.line), printed);
-      const apart = !last || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' ||
+      line.healed = line.kind === '-heal' ? healed.get(line.at - 1) : undefined;
+      const apart = !last || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' || line.healed?.by ||
         /\[from\] (?:drain|Recoil)/.test(log[line.at]);
       line.max = max;
       line.stay = apart ? { from: -Infinity, to: Infinity } : last.stay;
@@ -189,7 +206,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // read from the HP between two of them.
       const from = lines[lines.indexOf(line) - 1], gift = from?.kind === '-damage' && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
         String(/\[of\] (p[12])[a-d]: ([^|]+)/.exec(log[from.at])?.slice(1).join(' ')) === line.who;
-      if (gift && last && from.now && line.now !== max) line.gift = from;
+      if (gift && last && from.now && (line.now !== max || line.healed)) line.gift = from;
+      const giver = wished(log[line.at], stream.battle.dex)?.replace(/^(p\d).: /, '$1 '), lender = giver && latest.get(giver);
+      if (lender?.max && last && (line.now !== max || line.healed)) line.gift = { who: giver, max: lender.max };
       const cut = apart || line.gift;
       line.own = cut ? { stay: { from: -Infinity, to: Infinity }, shift: 0 } : { stay: last.own.stay, shift: last.own.shift + (line.now - last.now) / max };
       if (shown) {
@@ -257,11 +276,20 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         top: had[1] * left.hit.max * Math.abs(line.now - last.now) / left.hit.hp, low: had[0] / had[1],
         takes: [from - 1 / line.max, to + 1 / line.max] });
     }
-    for (const { turn, index, last, own, gift, who, now, max } of lines) {
+    for (const { turn, index, last, own, gift, who, now, max, line, healed } of lines) {
       const was = gift && behind(last.own), is = gift && behind(own);
-      if (was && is) found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max,
-        given: { slot: holders.get(gift.who), value: gift.max }, top: now - last.now, low: 1,
-        takes: [is[0] - was[1] - 1 / max, is[1] - was[0] + 1 / max] });
+      // Shown at full HP it can have been any more.
+      if (was && is) found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true,
+        given: { slot: holders.get(gift.who), value: gift.max }, top: healed?.amount || now - last.now, low: 1,
+        takes: [is[0] - was[1] - 1 / max, /^(\d+)\/\1$/.test(tokenOf(line)) ? Infinity : is[1] - was[0] + 1 / max] });
+    }
+    // A heal by a stat says how that one compares with the maximum.
+    for (const { turn, index, last, own, who, max, line, healed: { by, amount } = {} } of lines) {
+      const was = by && last && behind(last.own), is = by && behind(own), slot = by && (by.of.transformed && copied.get(by.of) || owners.get(by.of));
+      if (!was || !is || !slot) continue;
+      found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true,
+        raises: { slot, stat: by.stat, value: by.of.storedStats[by.stat], species: by.of.species.name }, top: amount, low: 1,
+        takes: [is[0] - was[1] - 1 / max, /^(\d+)\/\1$/.test(tokenOf(line)) ? Infinity : is[1] - was[0] + 1 / max] });
     }
     // A Substitute shows no amount, only whether the hit was at least what it had left.
     for (const hit of hits) {
