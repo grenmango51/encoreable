@@ -155,12 +155,21 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             ({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : owners.get(mon), by: own / stat, value: stat, species })) });
         }
       };
-      // What an effect deals or heals, before it is cut to a whole number.
+      // What an effect deals or heals, before it is cut to a whole number. Some take a share
+      // that was cut already a number of times (Toxic).
+      const { clampIntRange } = b;
+      let clamped = null;
+      b.clampIntRange = function (amount, ...range) {
+        const got = clampIntRange.call(this, amount, ...range);
+        clamped = { amount, got, at: this.log.length, event: this.event };
+        return got;
+      };
       for (const by of ['damage', 'heal']) {
         const inner = b[by];
         b[by] = function (amount, target = this.event?.target, ...args) {
-          const outer = portion;
-          portion = target?.maxhp ? amount / target.maxhp : null;
+          const outer = portion, same = clamped?.event === this.event && clamped.at === this.log.length && clamped.got > 0, times = same ? amount / clamped.got : 0;
+          portion = !target?.maxhp ? null : times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
+          clamped = null;
           try { return inner.call(this, amount, target, ...args); } finally { portion = outer; }
         };
       }
@@ -188,7 +197,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
         mon.heal = function (amount, ...args) {
           // Some are a stat the move has just read (Strength Sap).
-          portions.set(b.log.length, portion);
+          portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
           healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === amount ? read : null });
           return heal.call(this, amount, ...args);
         };
@@ -288,7 +297,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // That is no share of its own maximum, but one of whatever maximum the giver can have.
       if (line.gift && !apart) {
         const [mon, slot] = [...owners].find(([mon]) => `${mon.side.id} ${mon.name}` === line.gift.who) || [];
-        const by = shareStep(line.gift.max, line.now - last.now, (line.now - last.now) / line.gift.max);
+        const by = shareStep(line.gift.max, line.now - last.now);
         const room = !mon || slot.pinned || slot.max ? 0 : Math.ceil(0.63 * mon.level);
         line.stay.steps[line.step - 1] = () => (room ? [by(Math.max(1, line.gift.max - room)), by(line.gift.max + room)] : line.now - last.now);
       }
@@ -333,7 +342,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (shared && !line.hit) {
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
         const { dealt } = shared, share = shared.sign > 0 ? hit.drain : hit.recoil;
-        const step = shareStep(hit.amount, line.now - last.now, share && share[0] / share[1], true), amounts = hit.raw && hit.roll && amountsOf(hit);
+        const step = shareStep(hit.amount, line.now - last.now, share && { share: share[0] / share[1], times: 1 }, true), amounts = hit.raw && hit.roll && amountsOf(hit);
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, to + 1 / line.max],
           ...(amounts && { exact: { of: `${dealt.turn}|${dealt.index}`, room: max => {
@@ -449,20 +458,20 @@ function simplest(from, to) {
 }
 
 // What a loss or a gain that is a share of the maximum comes to under another one. `exact` is
-// what Showdown asked for before it was cut, as a share. A share is cut down, but one that a
-// move heals (`near`) can be cut to the nearest whole number, a half either way: then the least
-// and the most that each way of cutting that gave this one gives.
+// what Showdown asked for before it was cut: a share, and how many times. A share is cut down,
+// but one that a move heals (`near`) can be cut to the nearest whole number, a half either way:
+// then the least and the most that each way of cutting that gave this one gives.
 function shareStep(max, by, exact, near = false) {
   const size = Math.abs(by), cuts = [Math.floor, ...(near ? [x => Math.floor(x + 0.5), x => Math.ceil(x - 0.5)] : [])];
-  const cutAs = share => {
-    const whole = cuts.map(cut => x => Math.max(1, cut(x * share + (cut === Math.floor ? 1e-9 : 0)))), same = whole.filter(cut => cut(max) === size);
+  const cutAs = (share, times = 1) => {
+    const whole = cuts.map(cut => x => times * Math.max(1, cut(x * share + (cut === Math.floor ? 1e-9 : 0)))), same = whole.filter(cut => cut(max) === size);
     if (same.length) return other => {
       const all = same.map(cut => Math.sign(by) * cut(other));
       return near ? [Math.min(...all), Math.max(...all)] : all[0];
     };
   };
-  const simple = exact > 0 && (near || Array.from({ length: 48 }, (_, i) => i + 1).some(q => Math.abs(exact * q - Math.round(exact * q)) < 1e-9));
-  const asked = simple && cutAs(exact);
+  const { share, times } = exact || {}, simple = share > 0 && (near || Array.from({ length: 48 }, (_, i) => i + 1).some(q => Math.abs(share * q - Math.round(share * q)) < 1e-9));
+  const asked = simple && cutAs(share, times);
   if (asked) return asked;
   for (let q = 1; size && q <= max; q++) {
     for (const p of new Set([Math.ceil(size * q / max - 1e-9), ...(near ? [Math.round(size * q / max)] : [])])) {
