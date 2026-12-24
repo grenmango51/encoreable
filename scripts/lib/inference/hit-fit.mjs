@@ -377,13 +377,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // A knockout only says that the hit took no less than was left. Showdown
         // cuts to whole numbers after the roll as well.
         takes: [was[0] - is[1] - 1 / hit.max, is[1] === 0 ? Infinity : was[1] - is[0] + 1 / hit.max],
-        ...(line.hit && is[1] > 0 && (hit.raw && hit.roll ? { exact: { room: max => {
+        // One that reads no stat and rolls no die takes the same from anyone (Seismic Toss).
+        ...(line.hit && is[1] > 0 && (hit.raw && hit.roll || !raises && !against && !hit.roll) && { exact: { room: max => {
           const [was, is] = [wholes(last, max), wholes(line, max)];
           return was && is && [was[0] - is[1], was[1] - is[0]];
-        }, amounts: amountsOf(hit) } } : !raises && !against && !hit.roll && { exact: { room: max => {
-          const [was, is] = [wholes(last, max), wholes(line, max)];
-          return was && is && [was[0] - is[1], was[1] - is[0]];
-        }, amounts: () => [hit.amount] } })) });
+        }, amounts: hit.roll ? amountsOf(hit) : () => [hit.amount] } }) });
     }
     // Off a knockout, a drain is a share of the HP that was left, which any roll
     // of the hits before can have changed. It says how many times the one maximum is
