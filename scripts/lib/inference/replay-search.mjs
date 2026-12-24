@@ -10,7 +10,7 @@ import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, legalIvs, legalSet, replayMovePool, trainingFor } from '../replay-teams.mjs';
+import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, cloneKnowledge, closestSpread, defaultSpread, freshKnowledge, fullEvs,
@@ -241,19 +241,20 @@ function* alternateBases(set) {
 // lists its typed variants separately. Try them as team inputs and let
 // TeamValidator decide which IVs they require and which sets are legal.
 // The variant held now is one of them: a search that left it can return.
-function moveVariants(dex, set, prior) {
+// Where some allow all its hits by how well they did, no other is tried.
+function moveVariants(dex, set, prior, lines, side) {
   if (!set.boxes) return [];
   const variants = [];
   for (const [j, name] of set.moves.entries()) {
     if (set.boxes.standIns?.includes(name)) continue;
-    const move = dex.moves.get(name);
+    const move = dex.moves.get(name), shown = variantsByHits(dex, lines, side, set.name || set.species, dex.moves.get(move.id)).filter(x => x.fits === x.all);
     for (const other of dex.moves.all()) {
-      if (other.id !== move.id || toID(other.name) === move.id) continue;
+      if (other.id !== move.id || toID(other.name) === move.id || shown.length && !shown.some(x => x.name === other.name)) continue;
       const rank = prior?.moves.indexOf(toID(other.name)) ?? -1;
       variants.push({ j, name: other.name, rank: rank < 0 ? Infinity : rank });
     }
   }
-  return variants.length > 1 ? variants.sort((a, b) => a.rank - b.rank) : [];
+  return variants.length > 1 || variants.some(v => v.name !== set.moves[v.j]) ? variants.sort((a, b) => a.rank - b.rank) : [];
 }
 
 /** Move investment into one stat without assuming every point was spent. */
@@ -1968,7 +1969,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
         .sort((a, b) => a.rank - b.rank || (popular.get(b.item.id) || 0) - (popular.get(a.item.id) || 0))
         .map(x => x.item.name);
     };
-    const variants = moveVariants(dex, set, prior);
+    const variants = moveVariants(dex, set, prior, observed, side);
     slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants,
       working: abilities.filter(ability => !stopsItem(formatid, set, ability)) });
     return withBoxes(set, guesses[0]);
@@ -4074,6 +4075,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const current = best.sets[refused.s][refused.i];
         const moves = withoutFillers(current);
         if (moves && await tryChange(refused, { moves })) return true;
+        // One that left while something held it there got out by an item (Shed Shell), or was
+        // held by an ability only guessed for a foe (Shadow Tag, Arena Trap).
+        const { dex } = validator;
+        if (turns[diff.turn]?.some(line => line.startsWith(`|switch|${refused.side}`))) {
+          for (const item of refused.items.length ? dex.items.all().filter(item => item.onTrapPokemon && !validator.checkItem({ ...current, item: item.name }, item, {})) : []) {
+            if (await tryChange(refused, { item: item.name })) return true;
+          }
+          const holds = ability => dex.abilities.get(ability).onFoeTrapPokemon;
+          for (const foe of slots.filter(x => x.side !== refused.side && !x.pinned && holds(best.sets[x.s][x.i].ability))) {
+            for (const ability of foe.abilities.filter(ability => !holds(ability))) if (await tryChange(foe, { ability })) return true;
+          }
+        }
         // One that struggled with moves to spare could only pick the one that
         // ran out: the item that holds it to a move may undo its earlier hits.
         if (diff.refused?.includes(id) && turns[diff.turn]?.some(line => {

@@ -3864,6 +3864,44 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 120, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
+  // How well a Hidden Power did on two that it hit leaves one type, and that is the guess.
+  {
+    const game = played('gen9nationaldex', [
+      [{ species: 'Roserade', ability: 'Natural Cure', nature: 'Modest', evs: { spa: 252, spe: 252 }, moves: ['Hidden Power Psychic'] }],
+      [{ species: 'Metagross', ability: 'Clear Body', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Protect'] },
+        { species: 'Toxapex', ability: 'Merciless', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Protect'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'switch 2'], ['move 1', 'switch 2']], 0);
+    assert(['-supereffective', '-resisted'].every(kind => game.observed.some(line => line.startsWith(`|${kind}|`))));
+    const sets = readOff(game);
+    assert.equal(sets[0][0].moves[0], 'Hidden Power Psychic');
+    sets[0][0].moves[0] = 'Hidden Power Grass';
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 140, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // A Sticky Barb goes to an empty-handed attacker without a line, so the Trick that brings it
+  // back with nothing in return does not say that its first holder never had an item.
+  {
+    const game = played('gen9ou', [
+      [{ species: 'Lycanroc-Dusk', ability: 'Tough Claws', item: 'Air Balloon', moves: ['Accelerock'] }],
+      [{ species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Swift', 'Healing Wish'] },
+        { species: 'Uxie', ability: 'Levitate', item: 'Sticky Barb', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Trick'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'move 2'], ['', 'switch 2'], ['move 1', 'move 1']], 0);
+    assert(game.observed.some(line => line.startsWith('|-enditem|p1a: Lycanroc|Sticky Barb|[silent]')));
+    const sets = readOff(game), uxie = sets[1].find(set => set.species === 'Uxie');
+    assert.deepEqual([uxie.item, uxie.boxes.item, uxie.boxes.assumedItems], ['Sticky Barb', 'assumed', ['Sticky Barb', '']]);
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 260, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // One that a partial trap holds can only leave with an item for that.
+  {
+    const bulky = { nature: 'Calm', evs: { hp: 252, spd: 252 } };
+    const game = played('gen9ou', [
+      [{ species: 'Toxapex', ability: 'Merciless', ...bulky, moves: ['Infestation'] }],
+      [{ species: 'Clodsire', ability: 'Unaware', item: 'Shed Shell', ...bulky, moves: ['Recover'] }, { species: 'Dondozo', ability: 'Unaware', ...bulky, moves: ['Rest'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2']], 0);
+    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 60, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
   // Two effects at the end of a turn come in the order of their holders' Speeds, and an
   // Immunity would have kept the poison off.
   {
