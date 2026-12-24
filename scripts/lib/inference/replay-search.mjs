@@ -1902,6 +1902,14 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
     // validator fill them if the first proposed IVs conflict.
     while (pinned && guesses.length > 1 && !legalSet(current, { ...set, ...guesses[0] })) guesses.shift();
     if (training.evs && !pinned) legalStart(current, set, guesses, training);
+    // The IVs of a typed move can take a point of HP off the maximum printed.
+    if (max && training.evs && !pinned) for (const guess of guesses) {
+      const filled = { ...set, ...guess, ...(guess.ivs && { ivs: { ...guess.ivs } }) };
+      current.validateSet(filled, {});
+      if (hpAt(model, species, filled, guess.evs.hp) === max) continue;
+      const hp = hpGuess(model, filled, max);
+      if (hp !== undefined) Object.assign(guess, { evs: invest(guess.evs, 'hp', hp, training.budget), ivs: TeamValidator.fillStats(filled.ivs, training.ivCap) });
+    }
     // Rank further items by what the simulator asked about near the
     // mismatch. An untried item is still in the evidence domain.
     const extraItems = (queries, like = null) => {

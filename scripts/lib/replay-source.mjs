@@ -120,6 +120,31 @@ function clausesThen(dex, rules, lines) {
     parts.has(one) || !now.has(one) && !rules.has(one) && ['Rule', 'ValidatorRule'].includes(dex.formats.get(one).effectType))];
 }
 
+// For some days in the spring of 2026 Showdown rounded the HP it showed down and marked
+// a half and a fifth, in every format as it does in the Champions ones. A rule of our
+// own lets the Showdown of today print it that way, by its own Champions printing.
+const ROUNDED_DOWN = 'HP Rounded Down Mod';
+Dex.data.Rulesets[toID(ROUNDED_DOWN)] = {
+  effectType: 'Rule', name: ROUNDED_DOWN, desc: 'Shows the HP of Pokemon in percentages, rounded down',
+  onBegin() {
+    for (const pokemon of this.getAllPokemon()) {
+      const { getHealth } = pokemon;
+      pokemon.getHealth = () => {
+        const { dex } = this;
+        this.dex = Object.create(dex, { currentMod: { value: 'champions' } });
+        try { return getHealth(); } finally { this.dex = dex; }
+      };
+    }
+  },
+};
+const ROUNDED = [Date.UTC(2026, 3, 25, 12), Date.UTC(2026, 4, 1, 16), Date.UTC(2026, 4, 4)];
+function roundedDown(dex, lines) {
+  const date = Date.parse(battleDateOf(lines));
+  if (!(date >= ROUNDED[0] && date < ROUNDED[2]) || dex.currentMod.startsWith('champions')) return false;
+  const said = lines.flatMap(line => /^\|(?:switch|drag|-damage|-heal|-sethp)\|.*?\|(?:[^|]*\|)?(?:50|20)\/100([gyr]?)(?: |\||$)/.exec(line)?.slice(1) || []);
+  return said.length ? said.some(Boolean) : date < ROUNDED[1];
+}
+
 /**
  * The format as it was when the replay was made. Its clauses are those the log lists.
  * Of the bans made since, only what a public line shows and today's rules refuse is
@@ -132,6 +157,7 @@ export function formatWhenPlayed(formatid, lines) {
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   const lifted = [
     ...clausesThen(dex, rules, lines),
+    ...(roundedDown(dex, lines) ? [toID(ROUNDED_DOWN)] : []),
     ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
   ];
   if (lifted.length) formatid += `@@@${lifted.join()}`;
@@ -333,6 +359,17 @@ export function maxHpFromLog(lines) {
     if (max !== 100) found.set(key, max); // indistinguishable from a percentage
   }
   return found;
+}
+
+/**
+ * The view a replay was saved from. HP is exact for whoever saved it and a percentage
+ * for the other one, so a side whose HP the log states outright is the one that saw it.
+ * One that the server published states neither side's (0), but until November 2023 it
+ * did both (-1).
+ */
+export function channelOf(lines) {
+  const exact = new Set([...maxHpFromLog(lines).keys()].map(key => key.slice(0, 2)));
+  return exact.size === 2 ? -1 : exact.has('p1') ? 1 : exact.has('p2') ? 2 : 0;
 }
 
 /**

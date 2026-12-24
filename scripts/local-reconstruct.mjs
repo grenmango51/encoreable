@@ -88,7 +88,7 @@ import { closedPlayerView, closedUsageFor, formatGuesses, likelySpreads, outside
 import { usageSpreads } from './lib/mimic.mjs';
 import { reconstruct, suppliedHpProblems, unpackTeams, verifiedReplay } from './lib/reconstruct.mjs';
 import {
-  alignedTeam, bestOfFromLog, chosenMovesMissing, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
+  alignedTeam, bestOfFromLog, channelOf, chosenMovesMissing, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
   playerOptionsFromInputLog, teamEvidence, teamsForSides, unreplayableChoices, withLogIdentity,
 } from './lib/replay-source.mjs';
 
@@ -333,8 +333,7 @@ async function runOne({
     // was saved from. A replay the server published states neither side's:
     // that is a spectator's view. Stat points come from a fixture, or for an
     // inferred side from nowhere at all.
-    const exactSides = new Set([...maxHpFromLog(observed).keys()].map(key => key.slice(0, 2)));
-    channel = !exactSides.size ? 0 : exactSides.size === 1 && exactSides.has('p2') ? 2 : 1;
+    channel = channelOf(observed);
     const set = imports || teamSet || TEAM_SETS[teamsKey];
     if (!set && teamsKey && inferred.length < 2) {
       throw new Error(`no fixture team set "${teamsKey}" - have ${Object.keys(TEAM_SETS).join(', ')}`);
