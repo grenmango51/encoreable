@@ -3625,9 +3625,9 @@ for (const [formatid, marked] of [['gen9championsbssregmd', true], ['gen9ou', fa
   const fed = { who: 'p2 B', now: 92, max: 100, room: [0.92, 0.93], last: hurt, shared: { hit, part: 22 / 45, sign: 1 } };
   const both = fittingRolls([start, other, hurt, drained, fed], [early, die]);
   assert(both.subs[7] > 12 && both.subs[3] > 0, JSON.stringify(both));
-  // It gives nothing where no roll suits both, or where a play refused the only one.
+  // It gives nothing where no roll suits both, or where a play refused them all.
   assert.equal(fittingRolls([start, other, { ...hurt, room: [0.7, 0.7] }, drained, fed], [early, die]), null);
-  assert.equal(fittingRolls([start, taken, healed], [die], new Set([`7 ${one.subs[7]}`])), null);
+  assert.deepEqual([['7 7'], ['7 7', '7 8']].map(refused => fittingRolls([start, taken, healed], [die], new Set(refused))?.subs[7]), [8, undefined]);
 }
 console.log('PASS: spreads for every hit at once, the share behind every HP printed, and the rolls that leave each HP shown.');
 
