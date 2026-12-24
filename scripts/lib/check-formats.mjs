@@ -3468,6 +3468,8 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
   }
   // Both teams hidden, read off the log.
   const readOff = game => sides.map(side => setsFromLog(game.observed, side, game.formatid, { standIn: true, channel: 0 }).sets);
+  const others = ['Klefki', 'Aggron', 'Skeledirge', 'Sinistcha', 'Garchomp'].map((species, i) => (
+    { species, ability: ['Prankster', 'Sturdy', 'Blaze', 'Hospitality', 'Rough Skin'][i], evs: { hp: 32 }, moves: ['Protect'] }));
   // Guesses that are right but for what one line tells. A side without any is known.
   for (const [game, wrong, most] of [
     // The Weezing that acted too soon in the trial is a Zoroark there as well.
@@ -3511,6 +3513,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Aerodactyl', ability: 'Pressure', item: 'Leftovers', nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 }, moves: ['Agility', 'Sunny Day', 'Taunt', 'Roar'] }],
     ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 3'], ['move 1', 'move 4']], 0, '7,2,3,4'),
     [null, { item: 'Leftovers', nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 } }], 12],
+    // Palafin changes forme as it leaves, which says just as well that it left too early.
+    [played('gen9championsbssregmd', [
+      [{ species: 'Palafin', ability: 'Zero to Hero', item: 'Sitrus Berry', nature: 'Adamant', evs: { hp: 32, atk: 32, spe: 2 }, moves: ['Jet Punch'] }, ...others],
+      [{ species: 'Zangoose', ability: 'Immunity', item: 'Focus Sash', nature: 'Jolly', evs: { atk: 32, spe: 32, hp: 2 }, moves: ['Swords Dance'] }, ...others],
+    ], ['team 123', 'team 123'], [['switch 2', 'switch 3'], ['move 1', 'move 1']], 0),
+    [{ nature: 'Jolly', evs: { hp: 2, atk: 32, spe: 32 } }, { nature: 'Adamant', evs: { hp: 32, atk: 32, spe: 2 } }], 8],
   ]) {
     const sets = readOff(game).map((team, s) => wrong[s] ? team : game.sets[s]);
     for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s].at(patch.ability === 'Magnet Pull' ? -1 : 0), patch);
