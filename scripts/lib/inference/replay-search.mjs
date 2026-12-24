@@ -2275,6 +2275,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     return base.built.pins?.variants?.[d.turn] ||
       ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));
   };
+  // The guessed moves that can get a choice refused: those beside the move it showed (Last
+  // Resort), unless its item holds it to another one, and that same move guessed for
+  // someone else (Imprison).
+  const refusedFor = trial => {
+    const { turn, actual, refused = [] } = difference(trial), [, kind, who, effect] = String(actual).split('|');
+    // One left with nothing but Struggle was refused it as well.
+    const struggled = kind === '-activate' && effect === 'move: Struggle' && slots.find(x => x.side === identSide(who) && x.name === identName(who));
+    return (struggled ? [struggled] : slots.filter(x => refused.includes(`${x.side}:${x.i}`))).flatMap(slot => {
+      const set = trial.sets[slot.s][slot.i];
+      const shown = (turns[turn] || []).map(line => line.split('|'))
+        .filter(([, kind, who]) => kind === 'move' && identSide(who) === slot.side && identName(who) === slot.name).map(([, , , move]) => move);
+      return slots.map(x => {
+        const other = trial.sets[x.s][x.i], guessed = other.boxes?.standIns || [];
+        return { slot: x, moves: x !== slot ? guessed.some(m => shown.includes(m)) && other.moves.filter(m => !guessed.includes(m) || !shown.includes(m)) :
+          !validator.dex.items.get(set.item).isChoice && withoutFillers(set) };
+      }).filter(({ slot: x, moves }) => !x.pinned && moves?.length);
+    });
+  };
   const unhelped = new Map();
   const test = async (sets, base, retry) => {
     const packedTeams = sets.map(pack);
@@ -2356,13 +2374,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!better(redrawn.score, drawn.score)) break;
       drawn = redrawn;
     }
-    // A choice Showdown refused for the guesses beside the move it showed (Last Resort) says
-    // nothing about what was asked here: ask it again without them. Not one held to another
-    // move by its item.
-    for (const id of base && !drawn.built.report.complete ? difference(drawn).refused || [] : []) {
-      const slot = slots.find(x => `${x.side}:${x.i}` === id), set = slot && !slot.pinned && drawn.sets[slot.s][slot.i];
-      const moves = set && !validator.dex.items.get(set.item).isChoice && withoutFillers(set);
-      const bare = moves && await test(replace(drawn.sets, slot, { moves }), drawn);
+    // A choice Showdown refused for a guess says nothing about what was asked here: ask it
+    // again without that guess.
+    for (const { slot, moves } of base && !drawn.built.report.complete ? refusedFor(drawn) : []) {
+      const bare = await test(replace(drawn.sets, slot, { moves }), drawn);
       if (bare && better(bare.score, drawn.score)) return bare;
     }
     if (drawn !== trial) return drawn;
@@ -4047,6 +4062,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // disturb a previous turn. Repair that earlier order or hit while
     // the new item is still in place. None of this is an exclusion.
     const mendRefused = async () => {
+      for (const { slot, moves } of refusedFor(best)) if (await tryChange(slot, { moves })) return true;
       // A Pokemon left with nothing but Struggle was refused the move it showed.
       const struggled = got[1] === '-activate' && got[3] === 'move: Struggle' &&
         slots.find(slot => slot.side === identSide(got[2]) && slot.name === identName(got[2]));

@@ -3912,6 +3912,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         Object.assign(kangaskhan, { item: 'Choice Band', nature: 'Jolly', evs: { ...kangaskhan.evs, atk: 0, hp: 32 }, moves: ['Fake Out', 'Last Resort', 'Sucker Punch', 'Crunch'] });
         kangaskhan.boxes.standIns = ['Sucker Punch', 'Crunch'];
       } },
+    // Imprison refuses its foes the moves its user knows as well.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1 -1'], ['move 1, move 1', 'move 1, move 1 -1']], most: 4,
+      teams: [
+        [{ species: 'Farigiraf', ability: 'Armor Tail', moves: ['Imprison'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }, { species: 'Indeedee-F', ability: 'Own Tempo', moves: ['Helping Hand'] }],
+      ],
+      guess: ([[farigiraf]]) => {
+        farigiraf.moves = ['Imprison', 'Helping Hand'];
+        farigiraf.boxes.standIns = ['Helping Hand'];
+      } },
   ]) {
     const game = played(formatid, teams, lead, choices, 0), sets = readOff(game).map((team, s) => team.map((set, i) => {
       const { ability, nature, evs, moves } = game.sets[s][i];
