@@ -395,12 +395,22 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         top: had[1] * left.hit.max * Math.abs(line.now - last.now) / left.hit.hp, low: had[0] / had[1],
         takes: [from - 1 / line.max, to + 1 / line.max] });
     }
-    for (const { turn, index, last, own, gift, who, now, max, line, healed } of lines) {
+    for (const entry of lines) {
+      const { turn, index, last, own, gift, who, now, max, line, healed } = entry;
       const was = gift && behind(last.own), is = gift && behind(own);
       // Shown at full HP it can have been any more.
-      if (was && is) found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true,
-        given: { slot: holders.get(gift.who), value: gift.max }, top: healed?.amount || now - last.now, low: 1,
-        takes: [is[0] - was[1] - 1 / max, /^(\d+)\/\1$/.test(tokenOf(line)) ? Infinity : is[1] - was[0] + 1 / max] });
+      if (was && is) {
+        const dealt = healed?.amount || now - last.now, given = gift.max, full = /^(\d+)\/\1$/.test(tokenOf(line));
+        // Both shares can lie within what the lines show where no whole number of HP does.
+        const step = shareStep(given, dealt, portions.get((gift.at ?? entry.at) - 1)?.share);
+        found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true,
+          given: { slot: holders.get(gift.who), value: given }, top: dealt, low: 1,
+          takes: [is[0] - was[1] - 1 / max, full ? Infinity : is[1] - was[0] + 1 / max],
+          exact: { room: whole => {
+            const [before, after] = [wholes(last, whole), wholes(entry, whole)];
+            return before && after && [after[0] - before[1], full ? whole : after[1] - before[0]];
+          }, amounts: times => [[step(Math.round(given * times))].flat().map(Math.abs)] } });
+      }
     }
     // A heal by a stat says how that one compares with the maximum.
     for (const { turn, index, last, own, who, max, line, healed: { by, amount } = {} } of lines) {
@@ -778,7 +788,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const windowOf = ({ hit: { exact, max }, ends }) => {
     let force = 0, whole = max;
     for (const { state, stat, table, value, sign } of ends) {
-      if (stat === 'hp') whole = Math.round(Math.exp(table(state.evs, state.nature)));
+      // The maximum it is a share of gives what is dealt, as a stat does.
+      if (stat === 'hp' && sign < 0) whole = Math.round(Math.exp(table(state.evs, state.nature)));
       else force += sign * (table(state.evs, state.nature) - value);
     }
     exact.rooms ??= new Map();
@@ -810,7 +821,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   }
   const amountsAt = ({ hit: { exact }, ends }) => {
     let force = 0;
-    for (const { state, stat, table, value, sign } of ends) if (stat !== 'hp') force += sign * (table(state.evs, state.nature) - value);
+    for (const { state, stat, table, value, sign } of ends) if (stat !== 'hp' || sign > 0) force += sign * (table(state.evs, state.nature) - value);
     const times = Math.round(force * 1e5);
     exact.sets ??= new Map();
     if (!exact.sets.has(times)) exact.sets.set(times, new Set(exact.amounts(Math.exp(force)).flat()));
@@ -889,7 +900,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // Only some maxima print every line, with many between them that do not: the investments
   // whose maximum prints the most, to go straight from one to another.
   const printing = state => state.printing ??= (() => {
-    const { evs } = state, lost = [], hits = state.hits.filter(part => part.hit?.exact?.amounts && part.ends.some(end => end.state === state && end.stat === 'hp'));
+    const { evs } = state, lost = [], hits = state.hits.filter(part => part.hit?.exact?.amounts && part.ends.some(end => end.state === state && end.stat === 'hp' && end.sign < 0));
     for (let hp = 0; hp <= cap; hp += step) {
       state.evs = { ...evs, hp };
       lost.push([hp, state.missed() + hits.filter(part => !windowOf(part).room).length]);

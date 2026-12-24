@@ -3966,6 +3966,43 @@ for (const [formatid, attacker, defender, choice] of [
   const none = Array.from({ length: 64 }, (_, k) => 461 + k).filter(max => was.some(hit => !hit.exact.room(max)));
   assert(none.length > 0 && none.length < 64 && !none.includes(real.max), `${none}`);
 }
+// A Leech Seed heal one percent off is the two maxima, down to the whole numbers of HP
+// that print each line: the share of those maxima can still sit inside the percentages.
+{
+  const formatid = 'gen3ou', play = hp => {
+    const teams = [
+      [{ species: 'Celebi', ability: 'Natural Cure', item: 'Leftovers', nature: 'Calm', evs: { hp, spd: 252 }, moves: ['Leech Seed', 'Recover', 'Calm Mind'] }],
+      [{ species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Ice Beam', 'Soft-Boiled', 'Seismic Toss'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team, sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    for (const both of [['move 1', 'move 1'], ['move 2', 'move 1'], ['move 2', 'move 1']]) game.makeChoices(...both);
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    const max = game.p1.pokemon[0].maxhp, gained = [];
+    let had = 0;
+    for (const line of extractChannelMessages(game.log.join('\n'), [-1])[-1]) {
+      if (!/^\|-(damage|heal)\|p1a: Celebi\|/.test(line)) continue;
+      const hp = parseInt(line.split('|')[3]);
+      if (line.includes('[silent]')) gained.push(hp - had);
+      had = hp;
+    }
+    game.destroy();
+    return { inputLog, turns, max, gained };
+  };
+  const slots = ['Celebi', 'Blissey'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const real = play(72), guess = play(80), end = real.turns.length - 1;
+  const silent = turns => turns.flat().findLast(line => line.includes('[silent]'));
+  assert.notEqual(silent(real.turns), silent(guess.turns));
+  const [is, was] = await Promise.all([real, guess].map(async ({ inputLog }) => (await readHits({ built: { inputLog } }, slots, real.turns, 0,
+    { turn: end, index: real.turns[end].length })).hits.filter(hit => hit.gained)));
+  assert(is.length >= 2 && was.length === is.length, JSON.stringify([is.length, was.length, real.turns.slice(1)]));
+  for (const [i, hit] of was.entries()) {
+    const room = hit.exact?.room(real.max);
+    assert(room && real.gained[i] >= room[0] && real.gained[i] <= room[1], `${hit.key} ${room} without ${real.gained[i]} of ${real.max}`);
+  }
+  const last = was.at(-1), other = last.exact?.room(guess.max);
+  assert(other && !(last.top >= other[0] && last.top <= other[1]), `${last.key} ${other} still allows ${last.top} of ${guess.max}`);
+}
+console.log('PASS: a Leech Seed heal is read by the whole numbers of HP that print each line.');
 // What Leech Seed gives goes by the HP of whoever it takes it from, a move heals to the nearest
 // whole number, 11 of 178 is a sixteenth cut down, and Toxic takes that a number of times:
 // under another maximum on either side the real HP stays possible.
@@ -3998,7 +4035,7 @@ for (const [formatid, name, teams, wrong, choices, seed] of [
   const slots = teams.map(([{ species }], s) => ({ s, i: 0, side: sides[s], name: species, max: null }));
   const real = play(), guess = play(wrong), end = real.turns.length - 1;
   const { hits, chains } = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
-  const exact = hits.filter(hit => hit.exact);
+  const exact = hits.filter(hit => hit.exact && !hit.gained);
   assert(exact.length === real.took.length && exact.length >= 2, `${name} ${exact.length} ${real.took}`);
   for (const [i, hit] of exact.entries()) {
     const room = hit.exact.room(real.max);
