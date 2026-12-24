@@ -4209,7 +4209,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
             });
             const answer = seed => fitHits(model, asked, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health,
-              near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && read.paces, chains: [...chains.values()], seed });
+              near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && read.paces, chains: [...chains.values()], splits: read.splits, seed });
             // Working one out again from other numbers costs far less than a trial.
             let patches = answer(round + 1);
             for (let again = 1; patches.unfit && again < 4; again++) {
@@ -4300,7 +4300,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const maxima = new Map(struck.map(slot => [slot, printing(slot, start.sets)?.hp]).filter(([, hp]) => hp !== undefined));
       const fit = (hits, steps, maxima) => {
         const patches = fitHits(model, hits, start.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
-          health: true, unshown, paces: read.paces, ranks: read.ranks, chains: read.chains, steps, maxima });
+          health: true, unshown, paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits, steps, maxima });
         const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
         return { sets, off: patches.unfit || struck.some(slot => printing(slot, sets)) };
       };
