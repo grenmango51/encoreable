@@ -401,11 +401,14 @@ printed between two hits narrows what both took, and a drain or a recoil is the 
 hit shown out of another maximum. What share a printed HP stands for is read off the simulator's
 own display (`printedShares`): Champions rounds a percentage down and marks which side of a half or a fifth it is on, other
 formats round it up. A Substitute bounds the hit it stopped, a delayed hit up to Gen 4 (Doom Desire) goes by the stats
-of the turn its move was used, and of the stats an effect compared (Download) the one it took stays the largest. Showdown then plays the answer: a line it still
-gets wrong bounds the hit behind it, and the next answer starts from this one, until
+of the turn its move was used, and of the stats an effect compared (Download) the one it took stays the largest. An amount that goes by HP and by no stat (Endeavor, what Leech Seed gives) says how
+many times one Pokémon's maximum is another's; the HP Showdown's own damage rule reads tells which. Showdown then plays the answer: a line it still
+gets wrong bounds the hit behind it, or only rules out the same hit again where some of its rolls already fit, since then
+a weaker one can be right as well as a stronger one. The next answer starts from this one, until
 one gets no further; the smallest changes are tried before spreads from anywhere,
 and a maximum that cannot print the HP shown counts against them. The rolls are chosen together too: the fewest changes
-that leave every Pokémon with a whole number of HP that prints all its lines.
+that leave every Pokémon with a whole number of HP that prints all its lines. A roll that also sets a drain or a recoil has
+to suit both Pokémon, and one a play refused is not asked for again.
 Once every order has run out, and an amount that no hit dealt is still off, the hits are solved again from each of
 the likeliest maxima: a heal cut to a whole number leaves only a few that print every line. Where one of those asks
 for a hit no spread deals, they are solved once more under each item Showdown consulted there that moves it the right way.
