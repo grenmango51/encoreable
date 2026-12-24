@@ -2473,7 +2473,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const actual = String(difference(trial).actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
       if (!better(best.score, trial.score) || !from || /^(?:item|ability): /.test(from) || !slot.items.length ||
         identSide(who) !== slot.side || identName(who) !== slot.name) return false;
-      for (const item of slot.items) if (await tryChange(slot, { item }, trial)) return true;
+      // Where the guesses hold none that keeps it away, those the simulator asked for.
+      const id = `${slot.side}:${slot.i}`, known = new Set(slot.items);
+      for (const item of known) if (await tryChange(slot, { item }, trial)) return true;
+      // One it asked for by name (Heavy-Duty Boots) comes before those it only gave a turn.
+      const asked = (await inspectStats(trial)).equipment.get(id);
+      const named = item => [...asked.values()].some(events => events.has(`#item:${toID(item)}`));
+      for (const item of slot.extraItems(asked).filter(item => !known.has(item)).sort((a, b) => named(b) - named(a)).slice(0, 4)) {
+        if (await tryChange(slot, { item }, trial)) return true;
+      }
       return false;
     };
     const tryChange = async (slot, patch, base = best, other = null, tiedOrders = null) => {
@@ -3394,7 +3402,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const slot = failed && slots.find(x => x.side === identSide(want[4]) && x.name === identName(want[4])), { dex } = validator;
       const set = slot && best.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
       if (!optional.length || slot.pinned ||
-        turns[diff.turn].some(line => ['move', 'cant'].some(kind => line.startsWith(`|${kind}|${want[4]}|`)))) return false;
+        turns[diff.turn].some(line => {
+          // One that flinched or slept never said what it had chosen.
+          const [, kind, who, , move] = line.split('|');
+          return who === want[4] && (kind === 'move' || kind === 'cant' && move);
+        })) return false;
       const required = set.moves.filter(m => !optional.includes(m));
       const attacks = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id))
         .filter(move => move.category !== 'Status' && move.priority >= 0 && !move.flags.charge);
