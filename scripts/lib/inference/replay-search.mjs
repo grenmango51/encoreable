@@ -2287,9 +2287,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   // Resort), unless its item holds it to another one, and that same move guessed for
   // someone else (Imprison).
   const refusedFor = trial => {
-    const { turn, actual, refused = [] } = difference(trial), [, kind, who, effect] = String(actual).split('|');
-    // One left with nothing but Struggle was refused it as well.
-    const struggled = kind === '-activate' && effect === 'move: Struggle' && slots.find(x => x.side === identSide(who) && x.name === identName(who));
+    const { turn, actual, refused = [] } = difference(trial), [, kind, who, effect, stopped] = String(actual).split('|');
+    // One left with nothing but Struggle was refused it as well, and so was one whose choice
+    // came to nothing in battle.
+    const struggled = (kind === '-activate' && effect === 'move: Struggle' || kind === 'cant' && effect.startsWith('move: ') && stopped) && slots.find(x => x.side === identSide(who) && x.name === identName(who));
     return (struggled ? [struggled] : slots.filter(x => refused.includes(`${x.side}:${x.i}`))).flatMap(slot => {
       const set = trial.sets[slot.s][slot.i];
       const shown = (turns[turn] || []).map(line => line.split('|'))
@@ -2956,6 +2957,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // where no Speed mends it. The trial before that choice still has the first.
     const allInOrder = async (model, step) => await fitOrder(model, step) ||
       step.trial.unwalked && await fitOrder(model, { ...step, trial: step.trial.unwalked });
+    // The priority of a move, which an ability of its user can raise (Prankster).
+    const placeOf = (move, { ability }) => validator.dex.abilities.get(ability).onModifyPriority?.call({}, move.priority, { hp: 1, maxhp: 1 }, null, { ...move }) ?? move.priority;
     // A stand-in that acted too soon can hide a choice that never
     // executed. Rank alternatives by the Dex and let the simulator
     // decide the order, including any effects that change priority.
@@ -2970,20 +2973,32 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const optional = set.boxes?.standIns || [];
       const required = set.moves.filter(m => !optional.includes(m));
       const priority = m => validator.dex.moves.get(m).priority;
-      const has = set.moves.map(priority);
+      // An ability can move some of them forward (Gale Wings).
+      const places = m => { const move = validator.dex.moves.get(m); return [move.priority, placeOf(move, set)]; };
+      const has = set.moves.map(m => places(m).join()), known = set.moves.flatMap(places);
       // A guess can also be what put its place on an earlier turn right, and
       // stays: one of each priority, as far as there is room.
       const kept = [...required, ...optional].filter((m, k, all) => k < required.length || !all.slice(0, k).some(x => priority(x) === priority(m))).slice(0, 3);
       const kinds = new Map();
       for (const id of optional.length ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
-        const move = validator.dex.moves.get(id), key = `${move.priority} ${move.category === 'Status'}`;
-        if (!has.includes(move.priority) && !kinds.has(key) &&
-          (stopped ? move.priority < Math.max(...has) : move.priority > Math.min(...has))) kinds.set(key, move);
+        const move = validator.dex.moves.get(id), at = places(id), key = `${at} ${move.category === 'Status'}`;
+        if (!has.includes(at.join()) && !kinds.has(key) &&
+          (stopped ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
       }
       for (const move of kinds.values()) {
         if (await tryChange(slot, { moves: [...required, move.name] }, base)) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
       }
+      // With an ordinary one it can still be in the wrong place by its Speed alone.
+      const ordinary = [...kinds.values()].sort((a, b) => Math.abs(places(a.id)[1]) - Math.abs(places(b.id)[1])).slice(0, 2);
+      const model = ordinary.length && new Battle({ formatid });
+      if (model) try {
+        for (const move of ordinary) {
+          const trial = !done() && await test(replace(base.sets, slot, { moves: [...required, move.name] }), base, 'prior');
+          if (trial) await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] });
+          if (further()) return true;
+        }
+      } finally { model.destroy(); }
       return false;
     };
     // Two actors printed the same kind of line in the opposite order.
@@ -3790,6 +3805,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const two = switching ? [want, got].map(p => switching.get(p[2].slice(0, 3))) : actors;
       for (const slot of new Set([...two, ...crossed])) {
         const kinds = new Map(), set = slot && best.sets[slot.s][slot.i];
+        // One of its abilities can change its Speed as well (Slush Rush), and says more than an
+        // item that makes up for it on the other one (Iron Ball).
+        for (const ability of slot && !slot.pinned ? slot.abilities : []) {
+          if (!dex.abilities.get(ability).onModifySpe || toID(ability) === toID(set.ability)) continue;
+          const trial = !done() && await test(replace(best.sets, slot, { ability }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further()) await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:ability`] });
+          if (further()) return true;
+        }
         // Or the guess gave it one that it never had (Choice Scarf).
         if (slot && !slot.pinned && slot.items.length && validator.dex.items.get(set.item).onModifySpe) {
           kinds.set('', slot.items.find(item => !validator.dex.items.get(item).onModifySpe) ?? '');
@@ -3822,8 +3847,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!last?.exists || got[1] !== 'move' || !optional.length || slot.pinned ||
         turns[diff.turn].slice(diff.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
-      // An ability can move some of them forward (Prankster).
-      const place = (move, x = set) => dex.abilities.get(x.ability).onModifyPriority?.call({}, move.priority, { hp: 1, maxhp: 1 }, null, { ...move }) ?? move.priority;
+      const place = (move, x = set) => placeOf(move, x);
       const lowest = Math.min(...set.moves.map(m => place(dex.moves.get(m))));
       const latest = Math.max(last.priority, actors[0] ? place(last, best.sets[actors[0].s][actors[0].i]) : 0);
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {

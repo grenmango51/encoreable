@@ -488,6 +488,14 @@ console.log('PASS: an unseen wildcard keeps its uncertainty when the validator a
   assert(!read(move + '|[from] move: Metronome').boxes[0].shownMoves.length);
 }
 console.log('PASS: a public choice can establish a move ban independently of starting guesses.');
+// What someone holds beside an Illusion user is its own once it has used a move that one cannot have.
+{
+  const read = move => setsFromLog(['|poke|p2|Zoroark-Hisui, M|', '|poke|p2|Azumarill, F|', '|switch|p2a: Azumarill|Azumarill, F|100/100',
+    `|move|p2a: Azumarill|${move}|p1a: T`, '|-damage|p2a: Azumarill|90/100|[from] item: Life Orb', '|turn|2'], 'p2', 'gen9nationaldex', { standIn: true }).sets
+    .find(set => set.species === 'Azumarill').boxes;
+  assert.deepEqual(['Aqua Jet', 'Knock Off'].map(move => [read(move).item, read(move).shownMoves]), [['read', ['Aqua Jet']], ['assumed', []]]);
+}
+console.log('PASS: a move an Illusion user cannot have settles who was there.');
 
 // Older logs print the team sizes above the generation, or above the preview.
 {
@@ -518,6 +526,12 @@ console.log('PASS: a public choice can establish a move ban independently of sta
   // What Sleep Talk calls is a move of its user, in the old words as well.
   const told = inTodaysLines(['|switch|p1a: Snorlax|Snorlax, F|100/100', '|move|p1a: Snorlax|Sleep Talk|p1a: Snorlax', '|move|p1a: Snorlax|Curse|p1a: Snorlax|[from]Sleep Talk']);
   assert.deepEqual(setsFromLog(told, 'p1', 'gen3ou', { standIn: true }).boxes[0].shownMoves, ['Sleep Talk', 'Curse']);
+  // Whoever a move of the one before sent in says so. A switch of a later turn, or of the
+  // other side, is nobody's.
+  const passed = ['|move|p2a: Zapdos|Baton Pass|p2a: Zapdos', '|', '|t:|1635176244', '|switch|p2a: Celebi|Celebi|363/363'];
+  const later = ['|move|p1a: Jirachi|U-turn|p2a: Gengar', '|-immune|p2a: Gengar', '|switch|p2a: Gengar|Gengar, M|100/100', '|turn|3', '|switch|p1a: Swampert|Swampert, F|100/100'];
+  const now = [...passed.slice(0, 3), `${passed[3]}|[from] Baton Pass`, ...later];
+  assert.deepEqual([[...passed, ...later], now].map(inTodaysLines), [now, now]);
 }
 console.log('PASS: an older log is read as Showdown prints it today.');
 
@@ -3699,6 +3713,15 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Aerodactyl', ability: 'Pressure', item: 'Leftovers', nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 }, moves: ['Agility', 'Sunny Day', 'Taunt', 'Roar'] }],
     ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 3'], ['move 1', 'move 4']], 0, '7,2,3,4'),
     [null, { item: 'Leftovers', nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 } }], 12],
+    // A Beartic ahead of its Ninetales is fast in the snow. An Iron Ball on the Ninetales does it as
+    // well, but then a Trick Room puts that before the Gengar.
+    [played('gen9championsdoublesou', [
+      [{ species: 'Beartic', ability: 'Slush Rush', item: 'Leftovers', nature: 'Adamant', evs: { atk: 32, spe: 32 }, moves: ['Substitute', 'Swords Dance'] },
+        { species: 'Ninetales-Alola', ability: 'Snow Warning', nature: 'Timid', evs: { spa: 32, spe: 32 }, moves: ['Nasty Plot'] }, ...bench],
+      [{ species: 'Gardevoir', ability: 'Synchronize', nature: 'Quiet', evs: { hp: 32, spa: 32 }, moves: ['Trick Room', 'Calm Mind'] },
+        { species: 'Gengar', ability: 'Cursed Body', nature: 'Modest', evs: { hp: 32, spa: 32 }, moves: ['Protect', 'Nasty Plot'] }, ...bench],
+    ], ['team 123456', 'team 123456'], [['move 1, move 1', 'move 1, move 1'], ['move 2, move 1', 'move 2, move 2']], 0),
+    [{}, null], 40],
     // Palafin changes forme as it leaves, which says just as well that it left too early.
     [played('gen9championsbssregmd', [
       [{ species: 'Palafin', ability: 'Zero to Hero', item: 'Sitrus Berry', nature: 'Adamant', evs: { hp: 32, atk: 32, spe: 2 }, moves: ['Jet Punch'] }, ...others],
@@ -4000,6 +4023,26 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       guess: ([[farigiraf]]) => {
         farigiraf.moves = ['Imprison', 'Helping Hand'];
         farigiraf.boxes.standIns = ['Helping Hand'];
+      } },
+    // Whimsicott flinched with a choice its Prankster does not bring forward, unlike all it is known
+    // by, and it was faster than the Glimmora beside it.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1, move 1', 'move 1 1, move 1'], ['move 2, move 1', 'move 2, move 1'], ['move 3, move 1', 'move 2, move 1']], most: 30,
+      teams: [
+        [{ species: 'Whimsicott', ability: 'Prankster', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Moonblast', 'Tailwind', 'Cotton Guard'] },
+          { species: 'Glimmora', ability: 'Corrosion', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Spikes'] }],
+        [{ species: 'Incineroar', ability: 'Blaze', evs: { hp: 252, atk: 252 }, moves: ['Fake Out', 'Bulk Up'] },
+          { species: 'Dragapult', ability: 'Clear Body', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Dragon Dance'] }],
+      ],
+      guess: ([[whimsicott]]) => {
+        Object.assign(whimsicott, { nature: 'Brave', evs: { ...whimsicott.evs, atk: 252, spe: 0 }, moves: ['Tailwind', 'Cotton Guard', 'Leech Seed', 'Stun Spore'] });
+        whimsicott.boxes.standIns = ['Leech Seed', 'Stun Spore'];
+      } },
+    // Alone against one foe, which only the battle tells that its move was refused.
+    { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1']], most: 4,
+      teams: [[{ species: 'Mew', ability: 'Synchronize', nature: 'Timid', evs: { spe: 252 }, moves: ['Imprison'] }], [{ species: 'Glimmora', ability: 'Toxic Debris', moves: ['Stealth Rock'] }]],
+      guess: ([[mew]]) => {
+        mew.moves = ['Imprison', 'Stealth Rock'];
+        mew.boxes.standIns = ['Stealth Rock'];
       } },
   ]) {
     const game = played(formatid, teams, lead, choices, 0), sets = readOff(game).map((team, s) => team.map((set, i) => {

@@ -965,10 +965,10 @@ function standInMoves(dex, species, count, formatid, shown = [], refusedBy = [])
 /**
  * Per-side Illusion sheets built from team preview and switch-in lines alone,
  * for replays with no published team sheet: populated on a side whose preview
- * has a single Pokemon capable of `Illusion`, with the
- * simulator's level-matched `[minHp, maxHp]` span for each previewed species.
+ * has a single Pokemon capable of `Illusion`, with (`pools`) every move each can
+ * have and the simulator's level-matched `[minHp, maxHp]` span for each previewed species.
  */
-export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
+export function illusionSheetsFromLog(lines, formatid, poolSide = null, pools = Boolean(poolSide)) {
   const dex = Dex.forFormat(formatid);
   const baseOf = s => toID(dex.species.get(s).baseSpecies || s);
   const out = {};
@@ -1004,23 +1004,23 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
       return { mon: m, sp, rawName, abilities, illusion: abilities.includes('illusion') };
     });
     if (entries.filter(e => e.illusion).length !== 1) continue;
-    if (poolSide) {
-      // A preview wildcard can hide the Illusion user's forme. Give it
-      // the union of the whole family's move pools, never guessed moves.
-      for (const e of entries) {
-        const base = dex.species.get(e.sp.baseSpecies);
-        const forms = e.illusion ? [base, ...(base.otherFormes || []).map(f => dex.species.get(f))]
-          : formesShownAs(dex, e.sp.name);
-        e.moves = new Set();
-        for (const form of forms) {
-          if (!form.exists) return {};
-          const moves = replayMovePool(dex, formatid, form.id);
-          if (!moves?.size) return {};
-          for (const move of moves) e.moves.add(move);
-        }
-        if (!e.moves.size) return {};
+    // A preview wildcard can hide the Illusion user's forme. Give it
+    // the union of the whole family's move pools, never guessed moves.
+    const poolOf = (e) => {
+      const base = dex.species.get(e.sp.baseSpecies), pool = new Set();
+      const forms = e.illusion ? [base, ...(base.otherFormes || []).map(f => dex.species.get(f))]
+        : formesShownAs(dex, e.sp.name);
+      for (const form of forms) {
+        const moves = form.exists && replayMovePool(dex, formatid, form.id);
+        if (!moves?.size) return null;
+        for (const move of moves) pool.add(move);
       }
-    }
+      return pool.size ? pool : null;
+    };
+    const known = pools ? entries.map(poolOf) : [];
+    if (known.length && known.every(Boolean)) entries.forEach((e, i) => { e.moves = known[i]; });
+    // Without every pool a move says nothing of who used it.
+    else if (poolSide) return {};
     const dummy = Teams.pack([{ name: 'Snorlax', species: 'Snorlax', ability: 'Immunity', moves: ['Splash'], level: 50 }]);
     const { cap, evs, ivCap } = trainingFor(formatid);
     const makeBattle = hpEv => new Battle({
@@ -1371,7 +1371,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     }
   }
 
-  const previewSheets = illusionSheetsFromLog(lines, formatid);
+  const previewSheets = illusionSheetsFromLog(lines, formatid, null, true);
   const unmasked = unmaskIllusion(lines, previewSheets).lines;
   const unsettledByAt = new Map(unsettledStays(lines, previewSheets).map(u => [u.at, u]));
 

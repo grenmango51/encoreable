@@ -255,6 +255,20 @@ function shone(lines) {
   });
 }
 
+// Whoever comes in for one that left by its own move says so, which it did not before
+// late 2022.
+const LEAVING = /^\|move\|(p[1-4][a-d]): [^|]*\|(Baton Pass|U-turn|Volt Switch|Flip Turn|Parting Shot|Teleport|Chilly Reception|Shed Tail)(?:\||$)/;
+function relieved(lines) {
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const [, slot, move] = LEAVING.exec(out[i]) || [];
+    if (!slot) continue;
+    const at = from(out, i + 1, line => !/^\|(?:move|switch|drag|replace|cant|turn|upkeep|win|tie)(?:\||$)/.test(line) && !line.startsWith(`|faint|${slot}`));
+    if (out[at]?.startsWith(`|switch|${slot}`) && !out[at].includes('|[from]')) out[at] += `|[from] ${move}`;
+  }
+  return out;
+}
+
 // A room given its tournament's name after the battle began prints it there.
 function named(lines) {
   const start = lines.indexOf('|start');
@@ -263,5 +277,5 @@ function named(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, gen3, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, gen3, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
