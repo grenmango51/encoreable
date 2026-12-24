@@ -4,6 +4,7 @@
  * line says differently. Every rule leaves a log of today as it is, and none adds
  * anything the older log does not tell.
  */
+import { inTodaysWords } from './protocol.mjs';
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
 // Some of it tells no more than the day it was played.
@@ -201,12 +202,23 @@ function balloonFirst(lines) {
 // Pokemon that leaves, so it is told that it cannot move once the switch is done.
 const WEATHER = /^\|-weather\|[^|]*\|\[from\] ability: [^|]*\|\[of\] (.*)$/;
 const LATE_SWITCH = '|-hint|Previously chosen switches continue in Gen 2-4 after a Pursuit target faints.';
+// Since 18 October 2026 a Pokemon that a future move knocks out faints once the turn has
+// ended, unless some effect still runs after it: a protection counts on for a turn, a
+// charge, a recharge or a Perish Song as well.
+const FAINT_FIRST = Date.UTC(2026, 9, 19);
+const RUNS_ON = /^\|-(?:singleturn\|[^|]*\|(?:move: )?(?:Protect|Endure)|prepare\||start\|[^|]*\|perish)|^\|move\|[^|]*\|(?:Hyper Beam|Blast Burn|Frenzy Plant|Hydro Cannon|Lock-On|Mind Reader|Outrage|Petal Dance|Thrash)\|/;
 function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
-  const out = lines.slice();
-  let turn = 0;
+  const out = lines.slice(), sooner = playedBefore(lines, FAINT_FIRST);
+  let turn = 0, began = 0;
   for (let i = 0; i < out.length; i++) {
-    if (out[i].startsWith('|turn|')) turn++;
+    if (out[i].startsWith('|turn|')) { turn++; began = i; }
+    if (sooner && /^\|-end\|[^|]*\|move: (?:Doom Desire|Future Sight)$/.test(out[i])) {
+      const hit = from(out, i + 1, line => /^\|-(?:supereffective|resisted|crit)\|/.test(line)), fell = /^\|-damage\|([^|]*)\|0 fnt$/.exec(out[hit])?.[1];
+      if (fell && out[hit + 1] === `|faint|${fell}` && out[hit + 2] === '|upkeep' && !out.slice(began, i).some(line => RUNS_ON.test(line))) {
+        out.splice(hit + 1, 2, out[hit + 2], out[hit + 1]);
+      }
+    }
     const leaving = /^\|-activate\|([^|]*)\|move: Pursuit$/.exec(out[i])?.[1];
     if (leaving && /^\|cant\|[^|]*\|(?:slp|frz)$/.test(out[i + 1]) && out[i + 2]?.startsWith(`|switch|${leaving.slice(0, 3)}`)) {
       const end = from(out, i + 3, line => !NEXT_ACTION.test(line));
@@ -243,6 +255,30 @@ function shone(lines) {
   });
 }
 
+// Whoever comes in for one that left by its own move says so, which it did not before
+// late 2022.
+const LEAVING = /^\|move\|(p[1-4][a-d]): [^|]*\|(Baton Pass|U-turn|Volt Switch|Flip Turn|Parting Shot|Teleport|Chilly Reception|Shed Tail)(?:\||$)/;
+function relieved(lines) {
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const [, slot, move] = LEAVING.exec(out[i]) || [];
+    if (!slot) continue;
+    const at = from(out, i + 1, line => !/^\|(?:move|switch|drag|replace|cant|turn|upkeep|win|tie)(?:\||$)/.test(line) && !line.startsWith(`|faint|${slot}`));
+    if (out[at]?.startsWith(`|switch|${slot}`) && !out[at].includes('|[from]')) out[at] += `|[from] ${move}`;
+  }
+  return out;
+}
+
+// A Fickle Beam at double power says so with its move as well, since 30 December 2023.
+function allOut(lines) {
+  const out = lines.slice();
+  for (const [i, line] of lines.entries()) {
+    const user = /^\|-activate\|([^|]*)\|move: Fickle Beam$/.exec(line)?.[1], at = user && out.findLastIndex((x, k) => k < i && x.startsWith('|move|'));
+    if (out[at]?.startsWith(`|move|${user}|Fickle Beam|`) && !out[at].includes('|[anim]')) out[at] += '|[anim] Fickle Beam All Out';
+  }
+  return out;
+}
+
 // A room given its tournament's name after the battle began prints it there.
 function named(lines) {
   const start = lines.indexOf('|start');
@@ -251,5 +287,5 @@ function named(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, gen3, shone].reduce((log, rule) => rule(log), lines);
+  return [named, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, gen3, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

@@ -106,8 +106,8 @@ export function legalSet(validator, set) {
 
 /**
  * The IVs worth asking for in one stat of this set beside its others, lowest
- * first: all of them where zero is legal, or where the set is refused whatever
- * it has there. The validator writes the IVs of a typed Hidden Power into a set
+ * first: all of them where the least and the most are legal, or where the set is
+ * refused whatever it has there. The validator writes the IVs of a typed Hidden Power into a set
  * that has none, so the others are read after it.
  */
 export function legalIvs(validator, set, stat, cap) {
@@ -115,7 +115,7 @@ export function legalIvs(validator, set, stat, cap) {
   const own = copySet(set);
   validator.validateSet(own, {});
   const legal = iv => legalSet(validator, { ...set, ivs: { ...own.ivs, [stat]: iv } });
-  const some = legal(0) ? every : every.filter(legal);
+  const some = legal(0) && legal(cap) ? every : every.filter(legal);
   return some.length ? some : every;
 }
 

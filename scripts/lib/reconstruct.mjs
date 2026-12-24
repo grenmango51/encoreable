@@ -1888,9 +1888,11 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   };
 
   // Any die but the damage roll takes the face the real calculation's die of
-  // the same range took (`thrown`).
-  const dry = (fn, roll, thrown = null) => {
-    const undo = override(battle, 'random', (m, n) => (m === 16 && n === undefined ? roll : (n === undefined ? 0 : m)));
+  // the same range took (`thrown`). A move that draws its damage itself (Psywave)
+  // has that die in place of the roll, from its highest face down.
+  const dry = (fn, roll, thrown = null, own = null) => {
+    const undo = override(battle, 'random', (m, n) => (own && m === own.lo && n === own.hi + 1 ? own.hi - roll :
+      m === 16 && n === undefined ? roll : (n === undefined ? 0 : m)));
     const prevDry = st.dry;
     st.dry = { roll, draws: thrown ? thrown.map(d => ({ ...d, used: false })) : null };
     const saved = {
@@ -1996,7 +1998,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   // Whether a rule such as Sleep Clause refused a status in these lines.
   const refusedBy = lines => lines.some(line => line.startsWith('|-message|'));
 
-  function bracket(source, target, move, clone, items, seen, current, real, thrown, selfHit = null) {
+  function bracket(source, target, move, clone, items, seen, current, real, thrown, selfHit = null, own = null) {
     // No HP line for this target before the next action: the hit landed on
     // nothing the log shows, and its roll has nothing to fix - unless a
     // Substitute took it, whose breaking the roll does decide.
@@ -2027,7 +2029,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
           const copy = cloneMove(clone);
           copy.moveHitData = through;
           return origGetDamage.call(actions, source, target, copy, true);
-        }, r, thrown);
+        }, r, thrown, own);
         dealt.set(r, x);
         if (typeof x === 'number') {
           if (x !== 0) x = Math.max(1, x);
@@ -2069,12 +2071,13 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       // real one took, it deals what the real one dealt.
       printed(current);
       if (dealt.get(current) !== real) return null;
+      const rolls = own ? own.hi - own.lo + 1 : ROLLS;
       let lo = 0;
-      let hi = ROLLS;
+      let hi = rolls;
       while (lo < hi) { const mid = (lo + hi) >> 1; if (rankAt(mid) < wantRank) lo = mid + 1; else hi = mid; }
-      if (lo === ROLLS || rankAt(lo) !== wantRank) return none(true);
+      if (lo === rolls || rankAt(lo) !== wantRank) return none(true);
       const first = lo;
-      hi = ROLLS - 1;
+      hi = rolls - 1;
       while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (rankAt(mid) > wantRank) hi = mid - 1; else lo = mid; }
       const fits = [];
       for (let r = first; r <= lo; r++) if (printed(r) === want) fits.push(r);
@@ -2088,7 +2091,8 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         const rep = [...groups.keys()].find(k => after(k) === after(r));
         if (rep === undefined) groups.set(r, [r]); else groups.get(rep).push(r);
       }
-      return { reps: [...groups.keys()], groups, wrong: !fits.includes(current) };
+      const face = r => (own ? own.hi - r : r);
+      return { reps: [...groups.keys()].map(face), groups: new Map([...groups].map(([r, same]) => [face(r), same.map(face)])), wrong: !fits.includes(current) };
     } catch {
       return null;
     }
@@ -2363,12 +2367,15 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const crit = !!target.getMoveHitData(move).crit;
     const chance = rolled.length === 1 && move.willCrit === undefined ? chanceEntry(rolled[0], seen.crit) : null;
     if (chance) out.set(rolled[0].i, chance);
-    if (got.length !== 1 || crit !== seen.crit) return real;
+    const [die] = !got.length && move.damageCallback && thrown.length === 1 ? drawsOf(thrown, thrown[0].mark) : [];
+    const own = die && !die.chance && die.hi - die.lo >= ROLLS ? die : null;
+    if (got.length !== 1 && !own || crit !== seen.crit) return real;
     clone.willCrit = crit;
-    const current = faceOf(got[0]);
+    const i = own ? own.i : got[0];
+    const current = own ? own.hi - own.value : faceOf(i);
     if (current === undefined) return real;
-    const fits = bracket(source, target, move, clone, items, seen, current, real, thrown);
-    if (fits) out.set(got[0], fits);
+    const fits = bracket(source, target, move, clone, items, seen, current, real, thrown, null, own);
+    if (fits) out.set(i, fits);
     return real;
   };
 
