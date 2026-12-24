@@ -2914,6 +2914,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const d = difference(trial);
         const lines = [d.expected, d.actual].map(String);
         const who = lines.map(line => /^p[12][a-d]: /.test(line.split('|')[2]) ? line.split('|')[2] : tagsOf(line).of);
+        // In its place at last, it can still flinch from what hit it before that.
+        if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
         if (!who.every(Boolean) || who[0] === who[1]) return;
         const switching = lines.every(line => line.startsWith('|switch|'));
         if (!switching && !lines.every(opensMoveAct) && !lines.every(line => line.startsWith('|-'))) return;
