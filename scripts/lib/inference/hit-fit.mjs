@@ -572,7 +572,7 @@ export function probeHits(model, hits, sets, training) {
   // Probe: does the model accept the real teams?
   for (const hit of hits) {
     const base = Math.log(hit.top / hit.max);
-    const real = slot => globalThis.probeTruth[slot.s][slot.i], plain = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const real = slot => { const set = globalThis.probeTruth[slot.s][slot.i]; return set && { ...set, level: set.level || sets[slot.s][slot.i].level || 100 }; }, plain = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const slotsIn = [hit.target, hit.raises?.slot, hit.against?.slot, hit.given?.slot].filter(Boolean);
     if (slotsIn.some(slot => !real(slot) || plain(real(slot).species || real(slot).name) !== plain(sets[slot.s][slot.i].species))) continue;
     const same = slotsIn.every(slot => ['item', 'ability'].every(k => plain(real(slot)[k]) === plain(sets[slot.s][slot.i][k])));
