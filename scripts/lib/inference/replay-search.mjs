@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { baseFormat, expandedFormat } from '../formats.mjs';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
-import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, tagsOf } from '../reconstruct.mjs';
+import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { checkedTeam, guessTeam, hpAt, hpGuess, legalIvs, legalSet, replayMovePool, trainingFor } from '../replay-teams.mjs';
@@ -69,7 +69,7 @@ function searchContext(observed, unmasked) {
   const visible = split(lines);
   const turns = unmasked ? split(battleLines(unmasked)) : lines.some(line => line.startsWith('|replace|')) ?
     split(unmaskIllusion(lines).lines) : visible;
-  const difference = trial => {
+  const unlike = trial => {
     let d = trial.built.report.diffs[0];
     const seen = d.expected;
     if (d.behind) d = { ...d, actual: d.behind };
@@ -89,6 +89,13 @@ function searchContext(observed, unmasked) {
     }
     const actual = real.size && d.actual ? d.actual.split('|').map(field => real.get(field) || field).join('|') : d.actual;
     return expected === d.expected && actual === d.actual ? d : { ...d, expected, actual };
+  };
+  // What one says as it leaves is as much of the order as the switch it belongs to.
+  const difference = trial => {
+    const d = unlike(trial), entry = d.index >= 0 && switchAfter(turns[d.turn] || [], d.index);
+    if (!entry && !d.entry) return d;
+    const [expected, actual] = [entry || d.expected, d.entry || d.actual];
+    return [expected, actual].every(line => String(line).startsWith('|switch|')) ? { ...d, expected, actual } : d;
   };
   return { turns, difference };
 }
@@ -4104,39 +4111,45 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return top;
       } finally { model.destroy(); }
     };
-    // No spread does it where that hit takes another item as well. The hits before it
-    // then have to fit again, all of them at once.
-    const solveHolding = async (start, passes) => {
+    // No spread does it where that hit takes another ability or item as well. The hits
+    // before it then have to fit again, all of them at once. `moved` stays as it is.
+    const solveHolding = async (start, passes, moved = []) => {
       if (!readable(start)) return;
       const missed = difference(start), hit = missedHit(start, missed, turns, slots) || hitBefore(missed, turns, slots);
       if (!hit) return;
-      const { readings, equipment } = await statHints(start, slots, channel, hit.diff || missed, false), holding = new Set();
-      for (const { by, at } of readings(hit.target)) {
-        if (holding.has(by) || !by.items.length) continue;
-        holding.add(by);
-        const offered = askedItems(by, equipment.get(`${by.side}:${by.i}`)?.get(at));
-        for (const item of (await itemsFor(start, by, hit, (hit.diff || missed).turn, at, offered)).slice(0, 6)) {
-          if (done()) return;
-          const edited = await test(replace(start.sets, by, { item }), start);
-          if (edited && better(edited.score, next.score)) next = edited;
-          if (further()) return;
-          if (edited && readable(edited)) await solveHits(edited, passes);
-          if (further()) return;
+      const { readings, equipment } = await statHints(start, slots, channel, hit.diff || missed, false), by = new Map();
+      for (const x of readings(hit.target)) if (!x.by.pinned && !by.has(x.by)) by.set(x.by, x.at);
+      const fit = async (slot, patch) => {
+        const edited = await test(replace(start.sets, slot, patch), start);
+        if (edited && better(edited.score, next.score)) next = edited;
+        if (!further() && edited && readable(edited)) await solveHits(edited, passes);
+        return further() || done();
+      };
+      for (const slot of by.keys()) {
+        for (const ability of slot.abilities) {
+          if (toID(ability) !== toID(start.sets[slot.s][slot.i].ability) && await fit(slot, { ability })) return;
+        }
+      }
+      for (const [slot, at] of by) {
+        if (!slot.items.length || moved.includes(`${slot.side}:${slot.i}:item`)) continue;
+        const offered = askedItems(slot, equipment.get(`${slot.side}:${slot.i}`)?.get(at));
+        for (const item of (await itemsFor(start, slot, hit, (hit.diff || missed).turn, at, offered)).slice(0, 6)) {
+          if (done() || await fit(slot, { item })) return;
         }
       }
     };
     const solve = async () => {
       if (solved.has(position)) return;
       solved.add(position);
-      await solveHits();
+      const fitted = await solveHits();
       // An amount that goes by the maximum alone can be off by a point because only a
       // few maxima print every line. The hits then follow from each of those. That takes
       // many trials, so every order goes first.
-      if (!options.solveFirst) return;
+      if (!options.solveFirst || further()) return;
+      if (missedHit(best, diff, turns, slots)) return solveHolding(fitted);
       const [, kind, who] = diff.expected.split('|');
       const holder = slots.find(x => x.side === identSide(who) && x.name === identName(who));
-      if (further() || !HP_FIELD[kind] || !holder || holder.pinned || holder.max || !Number.isFinite(best.score[2]) ||
-        missedHit(best, diff, turns, slots)) return;
+      if (!HP_FIELD[kind] || !holder || holder.pinned || holder.max || !Number.isFinite(best.score[2])) return;
       // Each maximum played tells more of what share an effect gives, and with it which
       // others are likely.
       const begun = new Set(), likeliest = () => {
@@ -4269,18 +4282,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         mended = true;
         if (await mendRefused()) break experiments;
       } else if (chaining) {
-        const model = new Battle({ formatid }), made = returned;
+        const model = new Battle({ formatid }), made = returned, told = [];
         try {
           made.push(...await swaps(model));
           if (await together(model, true)) break experiments;
           made.push(...await facing(), ...await spared(model));
           if (further()) break experiments;
-          if (field && await tryAnnouncement(best, new Set(), made)) break experiments;
+          if (field && await tryAnnouncement(best, new Set(), told)) break experiments;
+          made.push(...told);
           const step = await allInOrder(model, { trial: best, moved: [] });
           if (step && better(step.trial.score, next.score)) next = step.trial;
           else if (step) made.push(step);
         } finally { model.destroy(); }
         if (further() || await chase(made)) break experiments;
+        // The item that makes an effect last can be right although the hits then need more
+        // than one other change.
+        for (const { trial, moved } of told.filter(x => Number.isFinite(x.trial.score[2])).slice(0, 4)) {
+          await solveHolding(await solveHits(trial), undefined, moved);
+          if (further()) break experiments;
+        }
       }
       // A field effect can outlast the source's stay. Revisit the item
       // Showdown asked about then. If the change disturbs an earlier
