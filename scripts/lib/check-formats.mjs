@@ -1869,6 +1869,26 @@ console.log('PASS: Gen 9 Doubles OU with two Pokémon per team, both second slot
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 }
 
+// The hits of a Beat Up tell in which order a bench that never came in stands.
+{
+  const teams = [
+    [['Weavile', 'Pressure', 'Beat Up'], ['Clefable', 'Magic Guard', 'Protect'], ['Blissey', 'Natural Cure', 'Protect'], ['Garchomp', 'Rough Skin', 'Protect'],
+      ['Smeargle', 'Own Tempo', 'Protect'], ['Dragonite', 'Inner Focus', 'Protect']],
+    [['Dondozo', 'Unaware', 'Curse'], ['Skeledirge', 'Unaware', 'Protect']],
+  ].map((team, i) => Teams.pack(checkedTeam(svDoubles, team.map(([species, ability, move]) => (
+    { species, ability, nature: 'Serious', evs: { hp: 252, atk: 252 }, moves: [move] })), sides[i])));
+  const battle = new Battle({ formatid: svDoubles, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  battle.makeChoices('team 124635', 'team 12');
+  battle.makeChoices('move 1 +1, move 1', 'move 1, move 1');
+  battle.makeChoices('move 1 +1, move 1', 'move 1, move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  assert(observed.some(line => /^\|-hitcount\|p2a: Dondozo\|6/.test(line)), observed.join('\n'));
+  const built = await reconstruct({ formatid: svDoubles, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'],
+    sampleSeed: 1, threads: 1, maxVariants: 1, stopAtMismatch: true });
+  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+}
+
 // Changing either lead in isolation still prints an extra announcement
 // at the very same position. Both hidden abilities have to change.
 {
@@ -3544,6 +3564,21 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] }],
     ], ['team 1', 'team 12'], [['move 1', 'switch 2'], ['move 2', 'move 1'], ['move 2', 'switch 2'], ['move 3', 'move 1'], ['move 3', 'move 1']], 0),
     [null, { ability: 'Magic Guard', item: 'Leftovers', nature: 'Calm', evs: { hp: 252, spd: 252, def: 4 } }], 20],
+    // A Download that raised Attack compared two stats, one of which no hit had used.
+    [played('gen9ou', [
+      [{ species: 'Slowking', ability: 'Regenerator', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, spd: 252 }, moves: ['Slack Off'] }],
+      [{ species: 'Garchomp', ability: 'Rough Skin', evs: { atk: 252 }, moves: ['Dragon Claw'] },
+        { species: 'Porygon2', ability: 'Download', item: 'Eviolite', moves: ['Recover'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 1']], 0),
+    [{ item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252, spd: 4 } }, null], 30],
+    // A web it walked over says that it wears boots, and that its hit before had more Attack behind it.
+    [played('gen9ou', [
+      [{ species: 'Hippowdon', ability: 'Sand Force', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Slack Off'] },
+        { species: 'Galvantula', ability: 'Compound Eyes', item: 'Focus Sash', moves: ['Sticky Web'] }],
+      [{ species: 'Kingambit', ability: 'Defiant', item: 'Heavy-Duty Boots', nature: 'Adamant', evs: { hp: 252, atk: 252, spd: 4 }, moves: ['Kowtow Cleave', 'Protect'] },
+        { species: 'Blissey', ability: 'Natural Cure', evs: { hp: 252 }, moves: ['Soft-Boiled'] }],
+    ], ['team 12', 'team 12'], [['move 1', 'move 1'], ['switch 2', 'move 2'], ['move 1', 'move 2'], ['switch 2', 'switch 2'], ['move 1', 'switch 2'], ['move 1', 'move 1']], 0),
+    [null, { item: 'Black Glasses', nature: 'Adamant', evs: { hp: 252, atk: 4, spd: 252 } }], 60],
     // A Gengar that outran the Electrode is faster than any Breloom that outran it, but for a Choice Scarf.
     [played('gen9ou', [
       [{ species: 'Gengar', ability: 'Cursed Body', item: 'Air Balloon', nature: 'Modest', evs: { spa: 252, spe: 188 }, moves: ['Nasty Plot'] }],

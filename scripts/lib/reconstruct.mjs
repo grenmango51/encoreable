@@ -33,7 +33,7 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { announcedMove, battleLines, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, beatUpOff, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
@@ -1062,7 +1062,7 @@ function priorityRange(battle, sideId, slotIndex, moveid, plan) {
 
 // Enumerate the bench once for the same preview. The selected
 // digit and its notes still belong to each separate play.
-function previewOrders(bench, leads, sideId, state) {
+function previewOrders(bench, leads, sideId, state, beatUps) {
   const key = state.previews && JSON.stringify([sideId, leads, bench]);
   const prior = state.previews?.get(key);
   if (prior) return prior;
@@ -1120,6 +1120,15 @@ function previewOrders(bench, leads, sideId, state) {
     const fits = opt => curedInOrder([...front, ...opt.back, ...opt.ends].map(at => bench[at]), state.unmaskedLines, sideId);
     options.sort((a, b) => Number(fits(b)) - Number(fits(a)));
   }
+  // And the hits of a Beat Up, each as strong as the one it goes by.
+  const strengths = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
+  if (strengths) {
+    const off = new Map(options.map(opt => {
+      const order = [...front, ...opt.back, ...opt.ends];
+      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId)];
+    }));
+    options.sort((a, b) => off.get(a) - off.get(b));
+  }
   const result = { options, front };
   state.previews?.set(key, result);
   return result;
@@ -1138,7 +1147,10 @@ function choiceFor(side, plan, state, notes) {
 
   if (request.teamPreview) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
-    const { options, front } = previewOrders(bench, side.active.length, sideId, state);
+    const { options, front } = previewOrders(bench, side.active.length, sideId, state, () => {
+      const { battle } = side, { basePowerCallback } = battle.dex.moves.get('Beat Up');
+      return side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
+    });
     const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
     if (state.sizes[sideId] < bench.length) {
       for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);

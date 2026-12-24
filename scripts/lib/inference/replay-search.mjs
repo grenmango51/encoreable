@@ -58,6 +58,11 @@ function score(built, channel) {
   return [...at, -Infinity];
 }
 
+// The same line but for the stat it names.
+const NAMED_STAT = /(atk|def|spa|spd|spe)(?=\||$)/;
+const sameButStat = ({ expected, actual }) => expected !== actual &&
+  String(expected).replace(NAMED_STAT, '') === String(actual).replace(NAMED_STAT, '');
+
 // A later replacement can identify the actor whose displayed name
 // differed at an earlier hit or speed sort. Use that identity when
 // choosing a set to edit. So can `unmasked`, the log under a reading of a
@@ -3672,13 +3677,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // (Protosynthesis, Beast Boost). Where only that name is off, its spread has to
     // make the other stat the best, which can undo the hits it was fitted to.
     const tryBest = async (model) => {
-      const named = /(atk|def|spa|spd|spe)(?=\||$)/, { dex } = validator;
-      const [now, stat] = [diff.actual, diff.expected].map(line => named.exec(String(line))?.[1]);
-      const slot = stat && now && stat !== now && String(diff.actual).replace(named, stat) === diff.expected &&
+      const { dex } = validator;
+      const [now, stat] = [diff.actual, diff.expected].map(line => NAMED_STAT.exec(String(line))?.[1]);
+      const slot = sameButStat(diff) &&
         slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       const set = slot && best.sets[slot.s][slot.i], ability = set && dex.abilities.get(set.ability);
       if (!set || slot.pinned || ![ability, ability.condition || {}].flatMap(Object.values)
-        .some(fn => typeof fn === 'function' && String(fn).includes('.getBestStat('))) return [];
+        .some(fn => typeof fn === 'function' && String(fn).includes('.getBestStat('))) {
+        // What another ability compared (Download) are the stats of the one it faces.
+        if (sameButStat(diff)) await solveHits();
+        return [];
+      }
       const { baseStats } = dex.species.get(set.species), others = STAT_IDS.filter(s => s !== 'hp' && s !== stat);
       const natures = options.sets[slot.s][slot.i].nature ? [set.nature] :
         [set.nature, ...dex.natures.all().filter(n => n.plus === stat).map(n => n.name)];
@@ -4047,7 +4056,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
     const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false]]) => {
-      const model = new Battle({ formatid }), bounds = new Map(), missing = new Map();
+      const model = new Battle({ formatid }), bounds = new Map(), missing = new Map(), turned = new Map();
       const unshown = slot => {
         if (!missing.has(slot)) {
           const counts = new Map(), count = unshownBy(formatid, best.sets[slot.s][slot.i], shares, slot, turns);
@@ -4097,22 +4106,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const hit = hitAt(back ? back.diff : d);
             let more = (back || missed)?.more ?? (hit?.given && gainOff(d, turns)?.[0] > 1);
             if (hit?.leaves && more != null) more = !more;
-            if (!hit || more == null) break;
-            const bound = bounds.get(hit.key) || {}, x = share(hit);
-            // Where some of its rolls already took that much, a weaker hit can do it as
-            // well as a stronger one: only the same again cannot.
-            const [least, most] = [hit.top * hit.low / hit.max, hit.top / hit.max];
-            const within = least < hit.takes[1] && hit.takes[0] < most;
-            // At the edge of what a heal can be, hardly any whole number of HP prints both lines.
-            const step = within && hit.gained ? 1 + Math.min(0.02, (hit.takes[1] - hit.takes[0]) / most / 4) : 1.002;
-            if (within && !hit.gained) bound.apart = [...bound.apart || [], x];
-            else if (more) bound.floor = Math.max(bound.floor || 0, x * step);
-            else bound.ceiling = Math.min(bound.ceiling || Infinity, x / step);
-            bounds.set(hit.key, bound);
+            // An effect that compared two stats can have gone the other way (Download).
+            const other = more == null && sameButStat(d) && read.turned;
+            if (other) turned.set(`${d.turn}|${d.index}`, other);
+            else if (!hit || more == null) break;
+            else {
+              const bound = bounds.get(hit.key) || {}, x = share(hit);
+              // Where some of its rolls already took that much, a weaker hit can do it as
+              // well as a stronger one: only the same again cannot.
+              const [least, most] = [hit.top * hit.low / hit.max, hit.top / hit.max];
+              const within = least < hit.takes[1] && hit.takes[0] < most;
+              // At the edge of what a heal can be, hardly any whole number of HP prints both lines.
+              const step = within && hit.gained ? 1 + Math.min(0.02, (hit.takes[1] - hit.takes[0]) / most / 4) : 1.002;
+              if (within && !hit.gained) bound.apart = [...bound.apart || [], x];
+              else if (more) bound.floor = Math.max(bound.floor || 0, x * step);
+              else bound.ceiling = Math.min(bound.ceiling || Infinity, x / step);
+              bounds.set(hit.key, bound);
+            }
             const patches = fitHits(model, [...known.values()].map(hit => {
               const { floor = 0, ceiling = Infinity, apart = [] } = bounds.get(hit.key) || {}, x = share(hit);
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
-            }), trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near: near || round > 0, unshown, ranks: read.ranks, seed: round + 1 });
+            }), trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], seed: round + 1 });
             if (!patches.length) break;
             let played = await test(patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets), best);
             if (!played) break;
@@ -4342,6 +4356,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const { trial, moved } of told.filter(x => Number.isFinite(x.trial.score[2])).slice(0, 4)) {
           await solveHolding(await solveHits(trial), undefined, moved);
           if (further()) break experiments;
+        }
+        // So can one that Showdown asked about here by its name (Heavy-Duty Boots), where the
+        // hits before were fitted with another.
+        const { equipment } = actors.length ? { equipment: new Map() } : await inspectStats(best);
+        for (const slot of relevant.filter(x => !x.pinned && x.items.length)) {
+          const asked = [...equipment.get(`${slot.side}:${slot.i}`) || []].sort((a, b) => b[0] - a[0]).flatMap(([, events]) => [...events]);
+          for (const id of [...new Set(asked.filter(event => /^#item:\w/.test(event)).map(event => event.slice(6)))].slice(0, 6)) {
+            const item = validator.dex.items.get(id);
+            const trial = !done() && item.exists && toID(best.sets[slot.s][slot.i].item) !== id && await test(replace(best.sets, slot, { item: item.name }), best);
+            if (!trial || !readable(trial) || !Number.isFinite(trial.score[2])) continue;
+            await solveHits(trial);
+            if (further()) break experiments;
+          }
         }
       }
       // A field effect can outlast the source's stay. Revisit the item

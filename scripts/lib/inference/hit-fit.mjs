@@ -61,7 +61,7 @@ function shareOf(token, printed) {
  * Every hit up to a line, with the two stats behind it, the damage of its best
  * roll at those, and the share of the target's HP the log shows it took. With them
  * the stats of one Pokemon that an effect compared (Download, Protosynthesis), the
- * one it took first.
+ * one it took first. Where the last line shows that it took another, `turned` has that.
  */
 export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: lastIndex }) {
   const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map();
@@ -144,7 +144,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if (!current && b.activeMove) read = { move: b.activeMove, of: this, stat, value };
           if (!current && b.event && b.effect?.id) {
             const key = `${b.log.length} ${b.event.id} ${b.effect.id}`;
-            if (!compared.has(key)) compared.set(key, { turn: b.turn, read: [] });
+            if (!compared.has(key)) compared.set(key, { turn: b.turn, at: b.log.length, read: [] });
             compared.get(key).read.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat, value,
               by: value / this.storedStats[stat], species: this.species.name });
           }
@@ -323,13 +323,19 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     }
     for (const line of lines) line.room = behind(line);
     // Over several Pokemon an effect adds them up, which says nothing of one alone.
-    const ranks = [...compared.values()].filter(({ turn, read }) => turn < lastTurn && read.every(x => x.slot === read[0].slot)).map(({ read }) => {
+    const alone = [...compared.values()].filter(({ read }) => read[0].slot && read.every(x => x.slot === read[0].slot));
+    const rankOf = ({ read }, took) => {
       const stats = [...new Map([...read].reverse().map(x => [x.stat, x])).values()].reverse();
-      const best = Math.max(...stats.map(x => x.value)), first = stats.findIndex(x => x.value === best);
+      const best = Math.max(...stats.map(x => x.value)), top = stats.findIndex(x => x.value === best), first = took ? took(stats, top) : top;
       // The first of two equal ones is taken.
-      return { slot: read[0].slot, first: stats[first], others: stats.filter((_, i) => i !== first).map(x => ({ ...x, before: stats.indexOf(x) < first })) };
-    }).filter(rank => rank.slot && rank.others.length);
-    return { hits: found, lines, ranks };
+      return stats[first] && { slot: read[0].slot, first: stats[first], others: stats.filter((_, i) => i !== first).map(x => ({ ...x, before: stats.indexOf(x) < first })) };
+    };
+    const ranks = alone.filter(({ turn }) => turn < lastTurn).map(entry => rankOf(entry)).filter(rank => rank.others.length);
+    // The line names the stat itself, or one of the two ways that a choice between two went.
+    const named = /(atk|def|spa|spd|spe)(?=\||$)/, line = turns[lastTurn]?.[lastIndex] || '', stat = named.exec(line)?.[1];
+    const choice = stat && alone.findLast(({ turn, at }) => turn === lastTurn && lastIndex - indexOf(turn, at) >= 0 && lastIndex - indexOf(turn, at) <= 1);
+    const turned = choice && rankOf(choice, (stats, top) => (stats.some(x => x.stat === stat) ? stats.findIndex(x => x.stat === stat) : stats.length === 2 ? 1 - top : -1));
+    return { hits: found, lines, ranks, turned };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -562,6 +568,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (const state of new Set(part.ends.map(end => end.state))) state.hits.push(part);
   }
   if (!parts.length) return [];
+  // An effect can have compared stats that no hit used.
+  const told = ranks.flatMap(({ slot, first, others }) => { const state = stateOf(slot); return state ? [first, ...others].map(({ stat }) => ({ state, stat })) : []; });
   const all = [...states.values()];
   for (const state of all) {
     const missed = health && unshown?.(state.slot), counts = new Map();
@@ -614,9 +622,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     const rolls = most > least ? (Math.min(most, to) - Math.max(least, from)) / (most - least) : 1;
     return -0.002 * Math.log(Math.max(rolls, 0.02));
   };
-  const cost = state => {
-    let sum = 0.02 * state.missed();
-    for (const part of state.hits) sum += off(part);
+  // How far the stats an effect compared are from the order it found them in.
+  const torn = state => {
+    let sum = 0;
     for (const [first, ...others] of state.ranks) {
       const top = first.table(state.evs, state.nature) + first.by;
       for (const { table, by, before } of others) {
@@ -624,16 +632,21 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
         if (over > (before ? -1e-9 : 1e-9)) sum += 0.1 + over;
       }
     }
+    return sum;
+  };
+  const cost = state => {
+    let sum = 0.02 * state.missed() + torn(state);
+    for (const part of state.hits) sum += off(part);
     for (let i = 0; i < state.stats.length; i++) sum += 0.004 * Math.abs(state.stats[i](state.evs, state.nature) - state.from[i]);
     return sum;
   };
   const donors = health ? STAT_IDS.filter(s => s !== 'spe') : STAT_IDS.filter(s => s !== 'spe' && s !== 'hp');
-  let now = 0, best = 0, wrong = [];
+  let now = 0, best = 0, wrong = [], apart = [];
   let kept = all.map(({ evs, nature }) => ({ evs, nature }));
   for (let n = 0; n < steps; n++) {
-    if (n % 64 === 0) { parts.forEach(off); wrong = parts.filter(part => part.wrong); }
+    if (n % 64 === 0) { parts.forEach(off); wrong = parts.filter(part => part.wrong); apart = told.filter(({ state }) => torn(state)); }
     const heat = Math.max(1e-5, (near ? 0.005 : 0.05) * (1 - n / steps) ** 3);
-    const { state, stat } = pick((wrong.length && random() < 0.7 ? pick(wrong) : pick(parts)).ends);
+    const { state, stat } = apart.length && random() < 0.5 ? pick(apart) : pick((wrong.length && random() < 0.7 ? pick(wrong) : pick(parts)).ends);
     const { evs, nature } = state;
     let next = evs, other = nature;
     if (random() < 0.15) other = pick(state.natures);
