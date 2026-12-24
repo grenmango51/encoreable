@@ -25,7 +25,7 @@ import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evVa
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { inTodaysLines } from './older-logs.mjs';
-import { fitHits, fittingRolls, readHits } from './inference/hit-fit.mjs';
+import { fitHits, fittingRolls, readHits, rollsFor } from './inference/hit-fit.mjs';
 import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, legalIvs, replayMovePool, trainingFor } from './replay-teams.mjs';
 import { reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
@@ -4524,7 +4524,127 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
   assert.equal(fittingRolls([start, other, { ...hurt, room: [0.7, 0.7] }, drained, fed], [early, die]), null);
   assert.deepEqual([['7 7'], ['7 7', '7 8']].map(refused => fittingRolls([start, taken, healed], [die], new Set(refused))?.subs[7]), [8, undefined]);
 }
-console.log('PASS: spreads for every hit at once, the share behind every HP printed, and the rolls that leave each HP shown.');
+// The spreads and the rolls behind a battle, solved from one played with others.
+{
+  const training = trainingFor('gen9ou'), bare = evs => ({ hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0, ...evs });
+  // Two Pokemon that make these choices, and what readHits makes of them against the lines of another battle.
+  const duel = (pair, choices, { formatid = 'gen9ou', seed = '1,2,3,4' } = {}) => {
+    const teams = pair.map((set, s) => Teams.pack(checkedTeam(formatid, [{ nature: 'Serious', item: '', ...set, evs: bare(set.evs) }], sides[s])));
+    const game = new Battle({ formatid, seed, p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    if (game.requestState === 'teampreview') game.makeChoices('team 1', 'team 1');
+    for (const both of choices) if (!game.ended) game.makeChoices(...both);
+    const observed = extractChannelMessages(game.log.join('\n'), [0])[0], inputLog = game.inputLog.slice(), maxima = game.sides.map(side => side.pokemon[0].maxhp);
+    game.destroy();
+    const turns = splitTurns(battleLines(observed)), sets = teams.map(team => Teams.unpack(team).map(set => ({ ...set, species: set.species || set.name, name: set.name || set.species, nature: set.nature || 'Serious', level: set.level || 100 })));
+    const slots = sets.map(([{ name }], s) => ({ s, i: 0, side: sides[s], name, max: null })), end = turns.length - 1;
+    const read = (against = turns, diff = { turn: against.length - 1, index: against.at(-1).length }) => readHits({ built: { inputLog } }, slots, against, 0, diff);
+    return { formatid, observed, inputLog, maxima, turns, sets, slots, end, read };
+  };
+  const again = (move, n) => Array.from({ length: n }, () => move);
+  // A Choice Band under Intimidate, against a Defense that goes up: at other stats each roll
+  // takes what Showdown deals there, down to the point.
+  {
+    const play = (atk, def) => duel([
+      { species: 'Weavile', ability: 'Pressure', item: 'Choice Band', evs: { atk, spe: 4 }, moves: ['Brick Break'] },
+      { species: 'Incineroar', ability: 'Intimidate', evs: { hp: 252, def }, moves: ['Bulk Up', 'Will-O-Wisp'] },
+    ], [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 1']]);
+    const { hits } = await play(0, 0).read();
+    assert(hits.length > 1, JSON.stringify(hits.map(hit => hit.key)));
+    for (const [atk, def] of [[4, 0], [36, 4], [68, 100], [132, 28], [252, 252], [244, 156]]) {
+      const real = await play(atk, def).read();
+      for (const hit of hits) {
+        const is = real.hits.find(({ key }) => key === hit.key), stats = is && [is.raises.value, is.against.value];
+        if (is) assert.deepEqual(hit.exact.amounts(stats[0] / stats[1] * hit.against.value / hit.raises.value, stats), is.exact.amounts(1), `${atk} ${def} ${hit.key}`);
+      }
+    }
+  }
+  // Rolls for other sets: weak hits, half of the HP left and heals, under another maximum. The
+  // first play with them keeps them all and gets past the line that was wrong.
+  for (const [seed, choices] of [['1,2,3,4', [1, 1, 2, 1, 1, 2, 1]], ['1,2,3,7', [1, 2, 1, 1, 2, 1, 1]]]) {
+    const play = (atk, hp, def) => duel([
+      { species: 'Pachirisu', ability: 'Volt Absorb', evs: { atk, spe: 252 }, moves: ['Quick Attack', 'Super Fang'] },
+      { species: 'Snorlax', ability: 'Thick Fat', item: 'Leftovers', evs: { hp, def }, moves: ['Curse', 'Rest'] },
+    ], choices.map(n => [`move ${n}`, 'move 1']), { seed });
+    const real = play(252, 252, 4), guess = play(248, 120, 100), { formatid, observed, turns, slots, sets } = real, model = new Battle({ formatid });
+    const rebuild = (sets, pins, maxProbes = 96) => reconstruct({ formatid, observed, channel: 0, packedTeams: sets.map(team => Teams.pack(team)), playerNames: ['A', 'B'],
+      sampleSeed: 1, threads: 1, maxProbes, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true, pins });
+    const built = await rebuild(guess.sets), diff = built.report.diffs[0] || { turn: real.end, index: turns.at(-1).length };
+    const read = await readHits({ built }, slots, turns, 0, diff), rolls = rollsFor(model, read, built.dice, sets, guess.sets, training);
+    model.destroy();
+    const { pins } = built, other = await rebuild(sets, { ...pins, turns: { ...pins.turns, ...rolls?.turns }, subs: { ...pins.subs, ...rolls?.subs } }), [at] = other.report.diffs;
+    assert(rolls && Object.entries(rolls.subs).every(([i, face]) => other.pins.subs[i] === face), JSON.stringify([rolls, other.pins.subs]));
+    assert(!at || at.turn > diff.turn || at.turn === diff.turn && at.index > diff.index, JSON.stringify([diff, at]));
+  }
+  const fit = ({ formatid, sets }, { hits, paces, ranks, chains, splits }, options) => {
+    const model = new Battle({ formatid });
+    try { return fitHits(model, hits, sets, { training, fixed: () => true, ranks, paces, chains, splits, ...options }); } finally { model.destroy(); }
+  };
+  // An item for the one that hit is found along with the spreads, past one that does nothing.
+  {
+    const play = (item, def) => duel([
+      { species: 'Weavile', ability: 'Pressure', item, evs: { atk: 252, spe: 4 }, moves: ['Brick Break'] },
+      { species: 'Porygon2', ability: 'Trace', evs: { hp: 252, def }, moves: ['Recover'] },
+    ], again(['move 1', 'move 1'], 4));
+    const real = play('Choice Band', 0), guess = play('', 0), [slot, other] = guess.slots;
+    other.pinned = true;
+    const read = await guess.read(real.turns);
+    const by = times => new Map(read.hits.map(({ key }) => [key, times])), gear = new Map([[slot, [{ item: 'Leek', by: by(1) }, { item: 'Choice Band', by: by(1.5) }]]]);
+    const [bare, worn] = [fit(guess, read), fit(guess, read, { gear })];
+    assert(bare.unfit > 0 && worn.unfit === 0 && worn.find(x => x.slot === slot).patch.item === 'Choice Band', JSON.stringify([bare.unfit, worn.unfit, worn]));
+  }
+  // Two that acted in the wrong order ask for other Speeds, along with what the hits need.
+  {
+    const play = (atk, spe) => duel([
+      { species: 'Garchomp', ability: 'Rough Skin', evs: { atk, spe, hp: 4 }, moves: ['Breaking Swipe'] },
+      { species: 'Zapdos', ability: 'Static', evs: { hp: 252, spe: 112 }, moves: ['Light Screen'] },
+    ], [['move 1', 'move 1'], ['move 1', 'move 1']]);
+    const real = play(252, 252), guess = play(0, 0), index = real.turns[1].findIndex((line, i) => line !== guess.turns[1][i]), [expected, actual] = [real, guess].map(({ turns }) => turns[1][index]);
+    const [slot, other] = guess.slots;
+    other.pinned = true;
+    const read = await guess.read(real.turns, { turn: 1, index, expected, actual });
+    assert(read.overtaken && read.paces.length === 1, JSON.stringify([expected, actual, read.paces]));
+    const [was, found] = [fit(guess, read, { steps: 0 }), fit(guess, read)];
+    assert(was.unpaced === 1 && found.unpaced === 0 && play(0, found.find(x => x.slot === slot).patch.evs.spe).turns[1][index] === expected, JSON.stringify([was, found]));
+  }
+  // A stat below what no investment gives is a lower IV.
+  {
+    const full = { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 }, play = def => duel([
+      { species: 'Weavile', ability: 'Pressure', evs: { spe: 4 }, moves: ['Aerial Ace'] },
+      { species: 'Blissey', ability: 'Natural Cure', evs: { hp: 252 }, ivs: { ...full, def }, moves: ['Soft-Boiled'] },
+    ], [['move 1', 'move 1']]);
+    const real = play(0), guess = play(31), read = await guess.read(real.turns);
+    const found = fit(guess, read), patch = found.find(x => x.slot === guess.slots[1])?.patch;
+    assert(found.unfit === 0 && patch?.evs.def === 0 && patch.ivs.def < 20, JSON.stringify([found.unfit, patch]));
+  }
+  // Damage that no roll and no stat changes leaves few maxima that print two lines in a row, and so does a share of the HP left.
+  for (const [species, ability, move] of [['Blissey', 'Natural Cure', 'Seismic Toss'], ['Pachirisu', 'Volt Absorb', 'Super Fang']]) {
+    const play = hp => duel([
+      { species, ability, evs: { spe: 4 }, moves: [move] },
+      { species: 'Snorlax', ability: 'Thick Fat', item: 'Leftovers', evs: { hp }, moves: ['Curse'] },
+    ], again(['move 1', 'move 1'], 4));
+    const real = play(252), guess = play(96), read = await guess.read(real.turns);
+    const found = fit(guess, read, { health: true }), hp = found.find(x => x.slot === guess.slots[1])?.patch.evs.hp;
+    const shown = ({ turns }) => turns.flat().filter(line => /^\|-(?:damage|heal)\|/.test(line));
+    assert.notDeepEqual(shown(guess), shown(real));
+    assert.deepEqual([found.unfit, shown(play(hp ?? 96))], [0, shown(real)], `${move} ${hp}`);
+  }
+  // Two maxima that one takes from the other (Leech Seed): several print each one's own lines,
+  // but few pairs print what went between them. They move together, also from a maximum the caller set.
+  {
+    const play = hp => duel([
+      { species: 'Whimsicott', ability: 'Prankster', evs: { hp: hp[0], spe: 4 }, moves: ['Leech Seed', 'Protect'] },
+      { species: 'Blissey', ability: 'Natural Cure', evs: { hp: hp[1], spa: 4 }, moves: ['Seismic Toss'] },
+    ], [['move 1', 'move 1'], ['move 2', 'move 1'], ['move 1', 'move 1'], ['move 2', 'move 1']]);
+    const real = play([252, 252]), guess = play([4, 40]), read = await guess.read(real.turns), { slots } = guess;
+    // Each has only the real maximum and the one asked for as likely ones.
+    const maxima = new Map([[slots[0], 100], [slots[1], 40]]), other = play([100, 40]).maxima;
+    const unshown = slot => max => Number(![real.maxima[slot.s], other[slot.s]].includes(max));
+    const at = [0, 1].map(steps => fit(guess, read, { health: true, maxima, unshown, ...(steps ? {} : { steps: 0 }) }));
+    const hp = slots.map(slot => at[1].find(x => x.slot === slot)?.patch.evs.hp);
+    assert(at[0].unfit > 0 && at[1].unfit === 0 && hp.every(x => x === 252), JSON.stringify([at.map(x => x.unfit), hp]));
+  }
+}
+console.log('PASS: spreads for every hit at once, the share behind every HP printed, the rolls that leave each HP shown, at these spreads or at others, and an item, a Speed, an IV or two maxima that the hits ask for.');
 
 const advTeams = [
   [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'] }],
