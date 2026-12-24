@@ -956,6 +956,8 @@ async function statHints(trial, slots, channel, d, earlierHits) {
   // The hit being worked out. Showdown reads the stat behind it before the one
   // against it, whichever two stats a move uses and whoever they belong to.
   let striking;
+  // Through Gen 4 a delayed hit (Doom Desire) is worked out when the move is used.
+  const waiting = [];
   const earlierTargets = new Map(), owners = new Map();
   // A transformed Pokemon plays with the stats of the one it copied, which has
   // no slot on a supplied team.
@@ -971,6 +973,7 @@ async function statHints(trial, slots, channel, d, earlierHits) {
       const b = stream.battle;
       if (!lookups && b) lookups = installClosedLookups(b, (pid, event) => {
         if (b.turn === d.turn) queries.push({ pid, event, at: b.log.length });
+        else striking?.asked.push({ pid, event });
         if (readingHit && !['#grounded', '#item:*'].includes(event)) {
           if (!damageReads.has(pid)) damageReads.set(pid, new Set());
           damageReads.get(pid).add(event);
@@ -1004,10 +1007,17 @@ async function statHints(trial, slots, channel, d, earlierHits) {
       const damage = b.actions.getDamage;
       b.actions.getDamage = function (...args) {
         const previous = [readingHit, striking];
-        striking = { struck: owners.get(args[1]), reads: 0 };
+        const hit = striking = { struck: owners.get(args[1]), reads: 0, asked: [], stats: [] };
         readingHit = earlierHits && b.turn < d.turn && { source: args[0], target: striking.struck };
         try {
           const dealt = damage.apply(this, args);
+          if (b.turn < d.turn && args[2]?.flags?.futuremove && hit.stats.length) waiting.push({ ...hit, dealt });
+          const from = b.turn === d.turn && !hit.reads && typeof args[2]?.damage === 'number' && waiting.findLast(x => x.dealt === args[2].damage);
+          if (from) {
+            const at = b.log.length;
+            hits.push(...from.stats.map(read => ({ ...read, at, struck: hit.struck })));
+            queries.push(...from.asked.map(ask => ({ ...ask, at })));
+          }
           if (b.turn === d.turn) for (const mon of striking.paced || []) {
             const power = powerBySpeed(b, args, mon);
             if (power) hits.push({ slot: owners.get(mon), by: owners.get(mon), stat: 'spe', at: b.log.length, struck: striking.struck, power });
@@ -1018,7 +1028,7 @@ async function statHints(trial, slots, channel, d, earlierHits) {
       const confused = b.actions.getConfusionDamage;
       b.actions.getConfusionDamage = function (mon, ...args) {
         const previous = striking;
-        striking = { struck: owners.get(mon), reads: 0 };
+        striking = { struck: owners.get(mon), reads: 0, asked: [], stats: [] };
         try { return confused.call(this, mon, ...args); } finally { striking = previous; }
       };
       for (const slot of slots) {
@@ -1041,7 +1051,9 @@ async function statHints(trial, slots, channel, d, earlierHits) {
             const calculation = method === 'calculateStat';
             const role = calculation && striking && { struck: striking.struck, raises: !striking.reads++ };
             if (!owner || owner.pinned) return base.call(this, stat, ...args);
-            if (b.turn === d.turn) hits.push({ slot: owner, by: slot, stat, at: b.log.length, calculation, plain: !calculation && !striking, ...role });
+            const read = { slot: owner, by: slot, stat, at: b.log.length, calculation, plain: !calculation && !striking, ...role };
+            if (b.turn === d.turn) hits.push(read);
+            else striking?.stats.push(read);
             if (readingHit && calculation) {
               if (!statReads.has(owner)) statReads.set(owner, new Set());
               statReads.get(owner).add(stat);
@@ -1299,7 +1311,11 @@ function missedHit({ built }, diff, turns, slots) {
     const p = line.split('|');
     return HP_FIELD[p[1]] && identSide(p[2]) === identSide(who) && identName(p[2]) === identName(who);
   })?.split('|');
-  const opens = line => self ? line.startsWith(`|-activate|${who}|confusion`) : line.startsWith('|move|');
+  // A delayed hit goes back to the move that started it.
+  const lands = !drain && !recoil && !self && /^\|-end\|[^|]+\|move: (.+)$/.exec(turns[diff.turn]?.[diff.index - 1] || '')?.[1];
+  const started = line => { const p = line.split('|'); return p[1] === '-start' && identSide(p[2]) !== identSide(who) && String(p[3]).replace(/^move: /, '') === lands; };
+  const delayed = Boolean(lands) && seen.some(started);
+  const opens = line => self ? line.startsWith(`|-activate|${who}|confusion`) : delayed ? started(line) : line.startsWith('|move|');
   if (!last || !seen.some(opens)) return;
   const before = share(last[HP_FIELD[last[1]]]);
   // A percentage hides up to a point of the loss, much of a small one and all
@@ -1310,10 +1326,12 @@ function missedHit({ built }, diff, turns, slots) {
   if (!(ratio > 0 && ratio < Infinity)) return;
   // The amount played is one roll's, of the sixteen from 85% to 100%.
   const raw = built.rawLog || [], shown = raw.indexOf(built.report.diffs[0].actual, raw.lastIndexOf(`|turn|${diff.turn}`));
-  const roll = shown < 0 ? null : built.dice?.findLast(d => d.at <= shown && d.from === ROLLS && d.to === -1);
+  const rolled = (from, to) => built.dice?.findLast(d => d.at >= from && d.at <= to && d.from === ROLLS && d.to === -1);
+  const using = delayed ? raw.findLastIndex((line, i) => i < shown && started(line)) : -1;
+  const roll = shown < 0 ? null : delayed ? rolled(raw.lastIndexOf(turns[diff.turn][diff.index - 1], shown), shown) || rolled(0, using) : rolled(0, shown);
   // Endeavor's amount, like a share of the HP left, has no roll and reads no
   // stat of attack or defence.
-  if (roll && roll.at <= raw.findLastIndex((line, i) => i < shown && opens(line))) return;
+  if (roll && !delayed && roll.at <= raw.findLastIndex((line, i) => i < shown && opens(line))) return;
   const top = ratio * (100 - (roll?.value ?? (ROLLS >> 1))) / 100, bottom = top / 0.85;
   const steps = ratio > 1 ? [Math.max(1.01, top * lost / (lost + hidden)), (top + bottom) / 2, bottom] :
     [Math.min(0.99, bottom * (lost + hidden) / lost), (top + bottom) / 2, top];

@@ -59,7 +59,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           behind: target?.volatiles?.substitute?.hp, reads: [] };
         try {
           const amount = getDamage.call(this, source, target, ...rest);
-          if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount }));
+          if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount, waits: Boolean(rest[0]?.flags?.futuremove) && mine.reads.length > 0 }));
           return amount;
         } finally { current = outer; }
       };
@@ -113,6 +113,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const [now, max] = tokenOf(log[i + 1]).split('/').map(Number);
       lines.push({ at: i + 1, turn, index, held, kind: p[1], who: `${identSide(p[2])} ${identName(p[2])}`, now, max: max || 0,
         line: shown[1] === p[1] && identSide(shown[2]) === identSide(p[2]) && identName(shown[2]) === identName(p[2]) ? line : '' });
+    }
+    // Through Gen 4 a delayed hit (Doom Desire) is worked out when the move is used.
+    for (const hit of hits) {
+      const used = !hit.reads.length && hits.findLast(x => x.turn < hit.turn && x.waits && x.amount === hit.amount);
+      if (used) Object.assign(hit, { reads: used.reads, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
     }
     for (const hit of hits) {
       const who = `${hit.target.side.id} ${hit.target.name}`;
