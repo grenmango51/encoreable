@@ -191,6 +191,8 @@ const WEATHER = /^\|-weather\|[^|]*\|\[from\] ability: [^|]*\|\[of\] (.*)$/;
 const LATE_SWITCH = '|-hint|Previously chosen switches continue in Gen 2-4 after a Pursuit target faints.';
 function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
+  // Today's Gen 3 immune line does not name Levitate.
+  lines = lines.map(line => line.replace(/^(\|-immune\|[^|]*)\|\[msg\]/, '$1').replace(/^(\|-immune\|[^|]*)\|\[from\] ability: Levitate$/, '$1'));
   const out = lines.slice();
   let turn = 0;
   for (let i = 0; i < out.length; i++) {
