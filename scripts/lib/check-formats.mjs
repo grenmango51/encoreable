@@ -659,6 +659,11 @@ console.log('PASS: abilities, items, costs and announcements of older logs are r
   assert.equal(shows('gen3ou', 'Electrode', '|move|p1a: J|Thunderbolt|p2a: K'), 'gen3ou');
   assert.equal(shows('gen3ou', 'Dugtrio, M', '|move|p1a: J|Sand Attack|p2a: K'), 'gen3ou@@@!accuracytrapclause');
   assert.equal(shows('gen3ou', 'Dugtrio, M', '|move|p1a: J|Earthquake|p2a: K'), 'gen3ou');
+  // Some spectator logs print whole HP even where they list HP Percentage Mod.
+  assert(formatWhenPlayed('gen3ou', ['|rule|HP Percentage Mod: HP is shown in percentages',
+    '|switch|p1a: J|Metagross|302/302', '|switch|p2a: K|Skarmory, F|272/272']).split(/@@@|,/).includes('exacthpmod'));
+  assert.equal(formatWhenPlayed('gen3ou', ['|switch|p1a: J|Metagross|100/100', '|switch|p2a: K|Skarmory, F|100/100']), 'gen3ou');
+  assert.equal(formatWhenPlayed('gen3ou', ['|switch|p1a: J|Metagross|302/302', '|switch|p2a: K|Skarmory, F|100/100']), 'gen3ou');
   // no legal set at all is no ban, and VGC keeps its own regulations
   assert.equal(formatWhenPlayed(cnd, [...starmie, '|move|p1a: J|Behemoth Bash|p2a: T']), cnd);
   assert.equal(formatWhenPlayed('gen9championsvgc2026regmd', ['|poke|p1|Pheromosa|']), 'gen9championsvgc2026regmd');
@@ -4210,6 +4215,32 @@ console.log('PASS: spreads for every hit at once, the share behind every HP prin
   assert(lines.length >= 2 && lines.every(({ room }) => room), JSON.stringify(lines.map(({ line, room }) => [line, room])));
 }
 console.log('PASS: a Gen 3 mismatch before the first turn still reads the opening switches.');
+
+// Some spectator logs print whole HP on both sides. The rebuild has to print
+// the same figures, including on a fresh play of the commands.
+{
+  const formatid = 'gen3ou', teams = [
+    [{ species: 'Metagross', ability: 'Clear Body', moves: ['Meteor Mash'] }],
+    [{ species: 'Skarmory', ability: 'Keen Eye', moves: ['Spikes'] }],
+  ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', evs: { hp: 4 }, ...set })), sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  game.makeChoices('move 1', 'move 1');
+  const raw = game.log.slice();
+  game.destroy();
+  const observed = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (String(raw[i]).startsWith('|split|')) { observed.push(raw[i + 1]); i += 2; }
+    else observed.push(raw[i]);
+  }
+  const lines = battleLines(observed);
+  assert(lines.some(line => /^\|switch\|/.test(line) && /\|[1-9]\d*\/(?!100\b)\d+$/.test(line)), lines.filter(line => line.startsWith('|switch|')).join());
+  const played = formatWhenPlayed(formatid, lines);
+  const built = await reconstruct({ formatid: played, observed: lines, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1, threads: 1 });
+  assert(built.report.complete, JSON.stringify(built.report.diffs?.[0]));
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(lines, fresh.channels[0]).match);
+}
+console.log('PASS: a spectator log that prints whole HP is rebuilt with those figures.');
 
 const advTeams = [
   [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'] }],
