@@ -929,6 +929,24 @@ console.log('PASS: the simulator repeats a called move without a fifth move slot
 }
 console.log('PASS: a Pledge that waits names the move of the ally it waits for.');
 
+// A battle the server ended is over at its `|win|` or `|tie`, whatever the room prints around it.
+for (const [order, ...said] of [['>forcelose p2', '|player|p2|', '|-message|B lost due to inactivity.'],
+  ['>forcetie', '|-message|All players are inactive.']]) {
+  const formatid = 'gen9ou';
+  const team = Teams.pack(checkedTeam(formatid, [{ species: 'Blissey', ability: 'Natural Cure', gender: 'F',
+    nature: 'Serious', moves: ['Soft-Boiled'], evs: { hp: 252 } }], 'p1'));
+  const { channels } = await playInput([`>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
+    ...['A', 'B'].map((name, i) => `>player p${i + 1} ${JSON.stringify({ name, team })}`),
+    '>p1 team 1', '>p2 team 1', '>p1 move 1', '>p2 move 1', order]);
+  const end = channels[0].findLastIndex(l => /^\|(?:win\||tie)/.test(l));
+  const observed = [...channels[0].slice(0, end), ...said, ...channels[0].slice(end), '|hidelines|unlink|b'];
+  const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: [team, team],
+    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0 });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  assert(built.inputLog.includes(order));
+}
+console.log('PASS: a battle the server ended is rebuilt with its ending.');
+
 const doubles = TeamValidator.get('gen9championsdoublesou');
 assert.equal(doubles.format.gameType, 'doubles');
 assert.equal(doubles.ruleTable.pickedTeamSize, null);

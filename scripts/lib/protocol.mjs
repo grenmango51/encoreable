@@ -34,6 +34,8 @@ const ROOM_ONLY = new Set([
   // `tempnotify` and `tempnotifyoff` are how a Bo3 room asks for the next game -
   // room furniture that arrives after `|win|` and that no simulator emits.
   'request', 'sentchoice', 'cantleave', 'allowleave', 'tempnotify', 'tempnotifyoff',
+  // A moderator hid a player's chat, which can also come after the `|win|`.
+  'hidelines',
 ]);
 
 /**
@@ -49,7 +51,7 @@ const RNG_MESSAGE = /^\|-message\|#rng /;
  * to forfeit` for a forfeit the player did not type. The simulator only sees the
  * `>forcelose` that follows, and prints the `|win|`.
  */
-const FORFEIT_MESSAGE = /^\|-message\|.+ (forfeited|forfeited the series|was made to forfeit|lost due to inactivity|forfeited by changing their name|lost by having an inappropriate name)\.$/;
+const FORFEIT_MESSAGE = /^\|-message\|(?:All players are inactive|.+ (?:forfeited|forfeited the series|was made to forfeit|lost due to inactivity|forfeited by changing their name|lost by having an inappropriate name))\.$/;
 
 /**
  * Wording that differs between simulator versions for the same event. Upstream
