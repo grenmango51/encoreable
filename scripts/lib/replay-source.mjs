@@ -14,8 +14,7 @@
  *     level - but an EMPTY EVs field, so stat points must be supplied.
  *   - a replay link's `.json` (the link with `.json` appended), as
  *     replay.pokemonshowdown.com serves it. The same log as a saved page, from
- *     the spectator's view: both sides as percentages, or as whole HP in some
- *     older logs.
+ *     the spectator's view: both sides as percentages.
  *
  * Nothing here interprets a battle. It only normalises the source.
  */
@@ -121,29 +120,12 @@ function clausesThen(dex, rules, lines) {
     parts.has(one) || !now.has(one) && !rules.has(one) && ['Rule', 'ValidatorRule'].includes(dex.formats.get(one).effectType))];
 }
 
-// A public log of both sides as whole HP, not as percentages or as a bar of 48.
-// Some older spectator logs print that even where they list HP Percentage Mod.
-function exactHpPublic(lines) {
-  const field = { '-damage': 3, '-heal': 3, '-sethp': 3, switch: 4, drag: 4, replace: 4 };
-  let exact = false;
-  for (const line of lines) {
-    const parts = line.split('|'), at = field[parts[1]];
-    if (!at) continue;
-    const max = Number(String(parts[at] || '').split(' ')[0].split('/')[1]);
-    if (!max) continue;
-    if (max === 100 || max === 48) return false;
-    exact = true;
-  }
-  return exact;
-}
-
 /**
  * The format as it was when the replay was made. Its clauses are those the log lists.
  * Of the bans made since, only what a public line shows and today's rules refuse is
  * let back in: a Pokemon on the preview, a Mega Evolution, a chosen move or an effect
  * that only an item lets last so long. Showdown takes such exceptions in the format's
- * name, so its own validator and battles apply them. A spectator log that prints
- * whole HP is played with Exact HP Mod, so the rebuilt channel matches those lines.
+ * name, so its own validator and battles apply them.
  */
 export function formatWhenPlayed(formatid, lines) {
   if (!expandedFormat(formatid)) return formatid;
@@ -152,7 +134,6 @@ export function formatWhenPlayed(formatid, lines) {
     ...clausesThen(dex, rules, lines),
     ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
   ];
-  if (exactHpPublic(lines) && !lifted.includes('exacthpmod')) lifted.push('exacthpmod');
   if (lifted.length) formatid += `@@@${lifted.join()}`;
   for (const side of ['p1', 'p2']) {
     for (;;) {
