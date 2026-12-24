@@ -3579,6 +3579,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Blissey', ability: 'Natural Cure', evs: { hp: 252 }, moves: ['Soft-Boiled'] }],
     ], ['team 12', 'team 12'], [['move 1', 'move 1'], ['switch 2', 'move 2'], ['move 1', 'move 2'], ['switch 2', 'switch 2'], ['move 1', 'switch 2'], ['move 1', 'move 1']], 0),
     [null, { item: 'Black Glasses', nature: 'Careful', evs: { hp: 252, atk: 4, spd: 252 } }], 240],
+    // A Corviknight that hits as weakly as it can says how bulky the Hippowdon is, and with that
+    // that the Dragonite before it held something that made its hit stronger.
+    [played('gen9ou', [
+      [{ species: 'Hippowdon', ability: 'Sand Force', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Stockpile', 'Slack Off'] }],
+      [{ species: 'Dragonite', ability: 'Inner Focus', item: 'Choice Band', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Dragon Claw'] },
+        { species: 'Corviknight', ability: 'Pressure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Brave Bird'] }],
+    ], ['team 1', 'team 12'], [['move 2', 'move 1'], ['move 2', 'switch 2'], ['move 2', 'move 1']], 0),
+    [{ nature: 'Gentle', evs: { hp: 252, spd: 252 } }, { item: 'Heavy-Duty Boots', nature: 'Adamant', evs: { hp: 252, atk: 252 } }], 240],
     // A Gengar that outran the Electrode is faster than any Breloom that outran it, but for a Choice Scarf.
     [played('gen9ou', [
       [{ species: 'Gengar', ability: 'Cursed Body', item: 'Air Balloon', nature: 'Modest', evs: { spa: 252, spe: 188 }, moves: ['Nasty Plot'] }],
@@ -3862,6 +3870,39 @@ for (const [formatid, attacker, defender, choice] of [
   const times = is[0].raises.value / was[0].raises.value * was[0].against.value / is[0].against.value;
   assert(times > 1.4 && was[0].raises.slot === slots[0] && was[0].against.slot === slots[0]);
   assert.deepEqual(was[0].exact.amounts(times), is[0].exact.amounts(1));
+}
+// Where the points a hit needs are in Speed, they can come from there, as far as whoever the
+// log shows to be slower stays slower.
+{
+  const formatid = 'gen9ou', training = trainingFor(formatid), play = (evs) => {
+    const teams = [
+      [{ species: 'Dragonite', ability: 'Inner Focus', evs, moves: ['Outrage'] }],
+      [{ species: 'Hippowdon', ability: 'Sand Force', evs: { hp: 252, def: 252 }, moves: ['Ice Fang'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    game.makeChoices('team 1', 'team 1');
+    game.makeChoices('move 1', 'move 1');
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    game.destroy();
+    return { inputLog, turns };
+  };
+  const slots = [{ s: 0, i: 0, side: 'p1', name: 'Dragonite', max: null }, { s: 1, i: 0, side: 'p2', name: 'Hippowdon', max: null, pinned: true }];
+  const bare = evs => ({ hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0, ...evs });
+  const real = play({ hp: 252, atk: 252 }), end = real.turns.length - 1, guess = { hp: 252, atk: 4, spe: 252 };
+  const read = await readHits({ built: { inputLog: play(guess).inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
+  const own = read.paces.filter(({ fast, slow }) => fast.slot === slots[0] && slow.slot === slots[1]);
+  assert.equal(own.length, 1, JSON.stringify(read.paces));
+  const sets = [[{ species: 'Dragonite', level: 100, nature: 'Serious', evs: bare(guess) }], [{ species: 'Hippowdon', level: 100, nature: 'Serious', evs: bare({ hp: 252, def: 252 }) }]];
+  const model = new Battle({ formatid }), fit = paces => fitHits(model, read.hits, sets, { training, fixed: () => true, paces });
+  // As much of it as the roll shown needs has to be in Attack, whatever that leaves for Speed.
+  const strong = read.hits.find(hit => hit.raises.slot === slots[0]);
+  strong.takes = [strong.top / strong.max * 1.2, strong.takes[1] * 1.3];
+  delete strong.exact;
+  const [held, free] = [fit(), fit(read.paces)];
+  const { evs } = free.find(({ slot }) => slot === slots[0]).patch, spe = model.statModify(model.dex.species.get('Dragonite').baseStats, { ...sets[0][0], evs, ivs: { spe: 31 } }, 'spe');
+  model.destroy();
+  assert(held.unfit > 0 && free.unfit === 0, JSON.stringify([held, held.unfit, free, free.unfit]));
+  assert(evs.spe < 252 && spe >= own[0].slow.by * own[0].slow.value, JSON.stringify(evs));
 }
 // Leftovers and burns between two hits leave few whole numbers of HP that print every line.
 // Read from a guess with another maximum, they still leave the real ones.

@@ -1172,8 +1172,14 @@ export async function statHints(trial, slots, channel, d, earlierHits) {
  * item that leaves the hit as it was is left out. This plays the trial again and
  * throws that replay away, so it only says which items are worth a trial.
  */
-export async function itemWeights(trial, { s, i }, turn, at, items) {
-  const weights = new Map();
+export async function itemWeights(trial, slot, turn, at, items) {
+  const all = await itemTimes(trial, slot, items, turn, log => log <= at);
+  return all.at(-1)?.weights || new Map();
+}
+
+// The same for each of its hits, up to a turn or in that one alone.
+export async function itemTimes(trial, { s, i }, items, turn, wanted) {
+  const all = [];
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   let hooked = false;
@@ -1188,7 +1194,7 @@ export async function itemWeights(trial, { s, i }, turn, at, items) {
       const { getDamage } = b.actions;
       b.actions.getDamage = function (source, target, move, ...rest) {
         const mon = [source, target].find(x => x?.set === b.sides[s].team[i]);
-        if (mon && b.turn === turn && b.log.length <= at) {
+        if (mon && (!wanted || b.turn === turn && wanted(b.log.length))) {
           const { item, itemState, lastItem, usedItemThisTurn, ateBerry } = mon, lines = b.log.length;
           const still = { random: () => 0, randomChance: () => false, sample: list => list[0] };
           const own = Object.keys(still).filter(k => Object.hasOwn(b, k)).map(k => [k, b[k]]);
@@ -1204,8 +1210,8 @@ export async function itemWeights(trial, { s, i }, turn, at, items) {
           };
           Object.assign(b, still);
           try {
-            const held = amount(item);
-            if (held > 0) weights.clear();
+            const held = amount(item), weights = new Map();
+            if (held > 0) all.push({ turn: b.turn, at: lines, target: target.set, weights });
             if (held > 0) for (const name of items) {
               const times = amount(toID(name)) / held;
               if (times >= 0 && times !== 1) weights.set(name, times);
@@ -1218,7 +1224,9 @@ export async function itemWeights(trial, { s, i }, turn, at, items) {
         return getDamage.call(this, source, target, move, ...rest);
       };
     }
-    return weights;
+    const setOf = stream.battle?.sides.flatMap(({ team }, s) => team.map((set, i) => [set, `${s}:${i}`]));
+    for (const hit of all) hit.target = new Map(setOf).get(hit.target);
+    return all;
   } finally { stream.destroy(); await drain; }
 }
 
@@ -4055,7 +4063,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
-    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false]]) => {
+    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
       const model = new Battle({ formatid }), bounds = new Map(), missing = new Map(), turned = new Map();
       const unshown = slot => {
         if (!missing.has(slot)) {
@@ -4072,8 +4080,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return further();
       };
       try {
-        // The least that mends it first, then spreads from anywhere.
-        for (const [health, near] of passes) {
+        // The least that mends it first, then spreads from anywhere. The Speeds only move
+        // where a hit cannot be right with them as they are.
+        let unfit = 0;
+        for (const [health, near, paced] of passes) {
+          if (paced && !unfit) continue;
           const known = new Map();
           let trial = start, furthest = null;
           // Each answer starts from the last, as long as they get anywhere.
@@ -4126,7 +4137,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const patches = fitHits(model, [...known.values()].map(hit => {
               const { floor = 0, ceiling = Infinity, apart = [] } = bounds.get(hit.key) || {}, x = share(hit);
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
-            }), trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], seed: round + 1 });
+            }), trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && read.paces, seed: round + 1 });
+            ({ unfit } = patches);
             if (!patches.length) break;
             let played = await test(patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets), best);
             if (!played) break;
@@ -4194,10 +4206,55 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
+    // The hits can also ask for another item in the hands of one that has no part in the
+    // missed hit: only with it do any spreads fit them all. Showdown says how many times
+    // larger each of its hits gets, so that only an item that lets them fit costs a trial.
+    const solveSwapped = async (start) => {
+      if (!missedHit(start, difference(start), turns, slots)) return;
+      const read = await readHits(start, slots, turns, channel, difference(start)), model = new Battle({ formatid });
+      const fit = (hits, steps) => fitHits(model, hits, start.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+        health: true, paces: read.paces, ranks: read.ranks, steps });
+      try {
+        if (!read.hits.length || !fit(read.hits).unfit) return;
+        const found = [], partOf = slot => read.hits.filter(hit => hit.at !== undefined && (hit.raises?.slot === slot || hit.target === slot));
+        for (const slot of slots) {
+          const own = slot.pinned || !slot.items.length ? [] : partOf(slot);
+          if (!own.length) continue;
+          const line = turns[own[0].turn][own[0].index];
+          const { equipment } = await statHints(start, slots, channel, { turn: own[0].turn, index: own[0].index, expected: line, actual: line }, false);
+          const asked = new Set([...equipment.get(`${slot.side}:${slot.i}`)?.values() || []].flatMap(looked => [...looked]));
+          const items = [...askedItems(slot, asked)].filter(item => toID(item) !== toID(start.sets[slot.s][slot.i].item));
+          const times = await itemTimes(start, slot, items, read.hits.at(-1).turn);
+          // Items that do the same to every hit are one question.
+          const alike = new Map();
+          for (const item of items) {
+            const by = own.map(({ turn, at, target }) => times.find(x => x.turn === turn && x.at === at && x.target === `${target?.s}:${target?.i}`)?.weights.get(item) ?? 1);
+            const key = by.map(x => x.toFixed(3)).join();
+            if (by.some(x => x !== 1) && by.every(x => x > 0) && !alike.has(key)) alike.set(key, { item, by });
+          }
+          for (const { item, by } of alike.values()) {
+            const heavier = new Map(own.map((hit, i) => [hit, { ...hit, top: hit.top * by[i],
+              ...(hit.exact && { exact: { room: hit.exact.room, amounts: hit.exact.amounts && (times => hit.exact.amounts(times * by[i])) } }) }]));
+            const patches = fit(read.hits.map(hit => heavier.get(hit) || hit), 8000);
+            if (!patches.unfit) found.push({ slot, item, patches });
+          }
+        }
+        for (const { slot, item, patches } of found.slice(0, 6)) {
+          if (done()) return;
+          const sets = replace(patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets), slot, { item });
+          const played = await test(sets, start);
+          if (!played) continue;
+          if (better(played.score, next.score)) next = played;
+          if (!further() && readable(played)) await solveHits(played);
+          if (further()) return;
+        }
+      } finally { model.destroy(); }
+    };
     const solve = async () => {
       if (solved.has(position)) return;
       solved.add(position);
       const fitted = await solveHits();
+      if (!further()) await solveSwapped(fitted);
       // An amount that goes by the maximum alone can be off by a point because only a
       // few maxima print every line. The hits then follow from each of those. That takes
       // many trials, so every order goes first.
@@ -4224,8 +4281,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (better(start.score, next.score)) next = start;
         if (further()) return;
         if (!readable(start)) continue;
-        const fitted = await solveHits(start, [[false, true], [false, false]]);
-        if (!further()) await solveHolding(fitted, [[false, true], [false, false]]);
+        const fitted = await solveHits(start, [[false, true], [false, false], [false, false, true]]);
+        if (!further()) await solveHolding(fitted, [[false, true], [false, false], [false, false, true]]);
         if (further()) return;
       }
     };
@@ -4365,7 +4422,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           for (const id of [...new Set(asked.filter(event => /^#item:\w/.test(event)).map(event => event.slice(6)))].slice(0, 6)) {
             const item = validator.dex.items.get(id);
             const trial = !done() && item.exists && toID(best.sets[slot.s][slot.i].item) !== id && await test(replace(best.sets, slot, { item: item.name }), best);
-            if (!trial || !readable(trial) || !Number.isFinite(trial.score[2])) continue;
+            if (!trial) continue;
+            // It can be all that was wrong.
+            if (better(trial.score, next.score)) next = trial;
+            if (further()) break experiments;
+            if (!readable(trial) || !Number.isFinite(trial.score[2])) continue;
             await solveHits(trial);
             if (further()) break experiments;
           }
