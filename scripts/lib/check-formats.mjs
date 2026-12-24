@@ -1851,6 +1851,24 @@ assert(retried.built.report.complete, JSON.stringify(retried.built.report.diffs)
 assert.notEqual(toID(retried.sets[0][1].item), 'assaultvest');
 console.log('PASS: Gen 9 Doubles OU with two Pokémon per team, both second slots Terastallizing and explicit targets.');
 
+// A refused move is named in the replay, so it is the first choice tried for whoever was refused it.
+{
+  const teams = [
+    { species: 'Tornadus', ability: 'Prankster', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Taunt'] },
+    { species: 'Bronzong', ability: 'Levitate', nature: 'Relaxed', evs: { hp: 252, def: 252 },
+      moves: ['Bulldoze', 'Gyro Ball', 'Protect', 'Trick Room'] },
+  ].map((set, i) => Teams.pack(checkedTeam('gen9ou', [set], sides[i])));
+  const battle = new Battle({ formatid: 'gen9ou', seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  battle.makeChoices('team 1', 'team 1');
+  battle.makeChoices('move 1', 'move 4');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  assert(observed.includes('|cant|p2a: Bronzong|move: Taunt|Trick Room'), observed.join('\n'));
+  const built = await reconstruct({ formatid: 'gen9ou', observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'],
+    sampleSeed: 1, threads: 1, maxVariants: 1, stopAtMismatch: true });
+  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+}
+
 // Changing either lead in isolation still prints an extra announcement
 // at the very same position. Both hidden abilities have to change.
 {
@@ -3526,6 +3544,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] }],
     ], ['team 1', 'team 12'], [['move 1', 'switch 2'], ['move 2', 'move 1'], ['move 2', 'switch 2'], ['move 3', 'move 1'], ['move 3', 'move 1']], 0),
     [null, { ability: 'Magic Guard', item: 'Leftovers', nature: 'Calm', evs: { hp: 252, spd: 252, def: 4 } }], 20],
+    // A Gengar that outran the Electrode is faster than any Breloom that outran it, but for a Choice Scarf.
+    [played('gen9ou', [
+      [{ species: 'Gengar', ability: 'Cursed Body', item: 'Air Balloon', nature: 'Modest', evs: { spa: 252, spe: 188 }, moves: ['Nasty Plot'] }],
+      [{ species: 'Breloom', ability: 'Technician', item: 'Choice Scarf', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Swords Dance'] },
+        { species: 'Electrode', ability: 'Static', item: 'Air Balloon', nature: 'Quiet', evs: { hp: 252 }, ivs: { spe: 0 }, moves: ['Light Screen'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 1']], 0),
+    [{ nature: 'Modest', evs: { spa: 252, spe: 252 } }, { item: 'Leftovers', nature: 'Jolly', evs: { atk: 252, spe: 252 } }], 60],
   ]) {
     const sets = readOff(game).map((team, s) => wrong[s] ? team : game.sets[s]);
     for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s].at(patch.ability === 'Magnet Pull' ? -1 : 0), patch);

@@ -1265,7 +1265,7 @@ function choiceFor(side, plan, state, notes) {
       // Keep every other legal move and target in the radix.
       const shown = action?.recovered || (state.openSheet && action?.target);
       const loc = shown && action.target ? targetLoc(side, action.target) : null;
-      const hint = plan.hints?.[sideId][i] || (state.openSheet && order[at]?.tried);
+      const hint = plan.hints?.[sideId][i] || order[at]?.tried;
       const usable = slot.moves
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);

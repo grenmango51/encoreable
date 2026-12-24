@@ -2226,8 +2226,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         maxVariants: 8, stopAtMismatch: true, fixedReadings: true,
       } : {
         // A doubles turn can need many dice. Walking many choices as well costs
-        // more than the trial can tell.
-        maxProbes: Math.min(wide ? 32 : 96, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
+        // more than the trial can tell, except where the choice is what is asked.
+        maxProbes: Math.min(wide && retry !== 'walk' ? 32 : 96, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
         maxVariants: retry === 'walk' ? 96 : wide ? 24 : 4, stopAtMismatch: true, fixedReadings: true,
       }),
       pins: base?.built.pins,
@@ -2764,7 +2764,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // One pair in the wrong order can take a Speed that puts another pair wrong,
     // and that one a third. Learn each pair from the trial that got it wrong, and
-    // give all of them Speeds that fit every pair met so far.
+    // give all of them Speeds that fit every pair met so far. Where none do, whoever was
+    // met may need an item for it.
+    const crossed = new Set();
     const fitOrder = async (model, { trial: base, moved }) => {
       const known = new Map(), pairs = [], formes = new Set();
       let trial = base;
@@ -2805,6 +2807,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const speeds = orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held);
           let { sets } = base;
           const changed = [];
+          if (!speeds && !held) for (const slot of known.keys()) crossed.add(slot);
           for (const [slot, { value, v, set: { nature, ivs } }] of speeds || []) {
             if (value === known.get(slot).now) continue;
             const set = base.sets[slot.s][slot.i];
@@ -3588,7 +3591,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return made;
     };
     // Where no Speeds put two actions in the order shown, one of the two may hold an
-    // item that changes its Speed. Such an item can still need other Speeds with it.
+    // item that changes its Speed, or one that an earlier order ties them to. Such an
+    // item can still need other Speeds with it.
     const tryPacers = async (model) => {
       // First an ability that only the guess gave one of the two, or a third one they were
       // placed by (Unburden): every Speed fitted since goes by that.
@@ -3611,7 +3615,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // Two that switch go by those they take the place of.
       const switching = [want, got].every(p => p[1] === 'switch') && standing(diff, turns, slots);
-      for (const slot of switching ? [want, got].map(p => switching.get(p[2].slice(0, 3))) : actors) {
+      const two = switching ? [want, got].map(p => switching.get(p[2].slice(0, 3))) : actors;
+      for (const slot of new Set([...two, ...crossed])) {
         const kinds = new Map(), set = slot && best.sets[slot.s][slot.i];
         // Or the guess gave it one that it never had (Choice Scarf).
         if (slot && !slot.pinned && slot.items.length && validator.dex.items.get(set.item).onModifySpe) {
@@ -3626,7 +3631,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, { item }), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
-          if (!further()) await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:item`] });
+          const moved = [`${slot.side}:${slot.i}:item`];
+          if (!further()) await inPlace(model, { trial, moved });
+          // An earlier hit can have been fitted with the item this one takes the place of.
+          const fitted = !further() && readable(trial) && await solveHits(trial);
+          if (fitted && !further()) await inPlace(model, { trial: fitted, moved });
           if (further()) return true;
         }
       }
