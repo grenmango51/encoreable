@@ -416,8 +416,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // What it takes, or what it leaves where both are asked for, is the user's HP.
         found.push({ key: `${turn}|${index}`, turn, index, target: owners.get(hit.target), max: hit.max, leaves: Boolean(own),
           given: { slot: owners.get(other.mon), value: other.max }, top: had[1] * other.max, low: had[0] / had[1],
-          takes: own ? [is[0] - 1 / hit.max, is[1] + 1 / hit.max] :
-            [was[0] - is[1] - 1 / hit.max, is[1] === 0 ? Infinity : was[1] - is[0] + 1 / hit.max] });
+          // The user's HP is a whole number already, so nothing is cut here.
+          takes: own ? [is[0] - 1e-6, is[1] + 1e-6] : [was[0] - is[1] - 1e-6, is[1] === 0 ? Infinity : was[1] - is[0] + 1e-6] });
         continue;
       }
       found.push({ key: `${turn}|${index}`, turn, index, at: hit.at, target: owners.get(hit.target), max: hit.max,
@@ -929,7 +929,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // Lines in a row say something of a maximum even where no hit goes by a stat, and so does
   // a single one that takes a share of what is left: half of 273 is never printed as 50%.
   const followed = chains.filter(({ items }) => items.some(item => item.portion) || items.filter(item => item.key).length > 1);
-  if (health) for (const { slot } of followed) if (!slot.max) stateOf(slot);
+  // Nor does it take a hit to see that a maximum never prints a line (1 HP left by Sturdy).
+  if (health) for (const chain of chains) if (!chain.slot.max && (followed.includes(chain) || unshown?.(chain.slot)(chain.max))) stateOf(chain.slot);
   if (!states.size) return Object.assign([], { unfit: 0, unpaced: 0 });
   // What another item would have made of a hit. A drain or a recoil goes by the hit before it.
   for (const part of parts) {

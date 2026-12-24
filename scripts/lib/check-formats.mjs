@@ -528,6 +528,16 @@ console.log('PASS: a move an Illusion user cannot have settles who was there.');
   assert.deepEqual(setsFromLog(told, 'p1', 'gen3ou', { standIn: true }).boxes[0].shownMoves, ['Sleep Talk', 'Curse']);
   const beam = '|move|p2a: Hydrapple|Fickle Beam|p1a: Snorlax', doubled = [`${beam}|[anim] Fickle Beam All Out`, '|-activate|p2a: Hydrapple|move: Fickle Beam', beam];
   assert.deepEqual([[beam, ...doubled.slice(1)], doubled].map(inTodaysLines), [doubled, doubled]);
+  // A Psychic Noise no longer says that its target was kept from healing before. A Heal Block does.
+  const noise = move => [`|move|p2b: Farigiraf|${move}|p1a: Gastrodon`, '|-damage|p1a: Gastrodon|15/100', '|-fail|p1a: Gastrodon|move: Heal Block'];
+  assert.deepEqual(['Psychic Noise', 'Heal Block'].map(move => inTodaysLines(noise(move)).length), [2, 3]);
+  const syrup = '|-ability|p2b: Gala|Supersweet Syrup';
+  assert.deepEqual([[syrup, `${syrup}|boost`], [`${syrup}|boost`], [syrup]].map(inTodaysLines), [[syrup], [syrup], [syrup]]);
+  // Whoever used a Skill Swap started with its new ability first. Today the other one does.
+  const swap = move => ['|move|p1b: Wyrdeer|Skill Swap|p2b: Landorus', `|-activate|p1b: Wyrdeer|${move}|Intimidate|Intimidate|[of] p2b: Landorus`];
+  const [mine, theirs] = [['p1b: Wyrdeer', 'p2b: Landorus'], ['p2b: Landorus', 'p1b: Wyrdeer']].map(([who, foe]) => [`|-ability|${who}|Intimidate|boost`, `|-unboost|${foe}|atk|1`]);
+  const swapped = [...swap('Skill Swap'), ...theirs, ...mine, '|move|p2b: Landorus|Rock Slide|p1b: Wyrdeer'];
+  assert.deepEqual([[...swap('move: Skill Swap'), ...mine, ...theirs, swapped.at(-1)], swapped].map(inTodaysLines), [swapped, swapped]);
   // Whoever a move of the one before sent in says so. A switch of a later turn, or of the
   // other side, is nobody's.
   const passed = ['|move|p2a: Zapdos|Baton Pass|p2a: Zapdos', '|', '|t:|1635176244', '|switch|p2a: Celebi|Celebi|363/363'];
@@ -3734,6 +3744,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Togekiss', ability: 'Serene Grace', item: 'Colbur Berry', nature: 'Modest', evs: { hp: 60, spa: 196, spe: 252 }, moves: ['Dazzling Gleam', 'Roost'] }],
     ], ['team 1', 'team 1'], [1, 1, 2, 1, 1, 2, 1].map(n => ['move 1', `move ${n}`]).concat([['move 2', 'move 2']]), 0),
     [{ item: 'Choice Scarf' }, null], 400],
+    // Sturdy leaves this Donphan 1 HP, whatever the hit: only out of 12 is that shown as 9%, and only a low IV gives it 12.
+    [played('gen9ou', [
+      [{ species: 'Garchomp', ability: 'Rough Skin', nature: 'Adamant', evs: { hp: 252, atk: 252, spe: 6 }, moves: ['Earthquake', 'Swords Dance'] }],
+      [{ species: 'Donphan', ability: 'Sturdy', level: 1, item: 'Focus Band', nature: 'Adamant', evs: { atk: 252 }, ivs: { hp: 5, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 }, moves: ['Endeavor', 'Ice Shard'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 2']], 0),
+    [null, {}], 200],
     // A Landorus that hurts nobody who touches it holds no Rocky Helmet. Protective Pads explain a
     // U-turn as well, but the Cinderace then comes back over Stealth Rock unhurt, in its boots.
     [played('gen9ou', [
@@ -4093,6 +4109,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
   assert.deepEqual(entries, ['100/100', '68/100', '100/100']);
   const { built, work } = await searchReadings({ ...game, sets: readOff(game), known: [false, false] });
   assert(built.report.complete && work.rebuilds <= 100, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  // Here a hit breaks the disguise of a shiny Zoroark, which the preview does not say of it. By the HP it was the second Arbok as well.
+  const shone = played('gen9ou', [
+    [mon('Corviknight', 'Pressure', ['Protect']), { ...mon('Zoroark-Hisui', 'Illusion', ['Nasty Plot', 'Protect']), shiny: true }, mon('Arbok', 'Intimidate', ['Protect'])],
+    [mon('Garchomp', 'Rough Skin', ['Dragon Claw', 'Swords Dance'])],
+  ], ['team 123', 'team 1'], [['switch 3', 'move 1'], ['switch 3', 'move 2'], ...Array(3).fill(['switch 2', 'move 2']), ['move 1', 'move 1']], 0);
+  assert.deepEqual(shone.observed.flatMap(line => /^\|(?:switch|replace)\|p1a: [^|]*\|([^|]*)/.exec(line)?.[1] || []).map(x => x.replace(/, [MF]/, '')), ['Corviknight', 'Arbok', 'Corviknight', 'Arbok', 'Corviknight', 'Arbok', 'Zoroark-Hisui, shiny']);
+  const seen = await searchReadings({ ...shone, sets: [readOff(shone)[0], shone.sets[1]], known: [false, true] });
+  assert(seen.built.report.complete && seen.work.rebuilds <= 400, `${JSON.stringify(seen.built.report.diffs[0])} ${seen.work.rebuilds}`);
 }
 console.log('PASS: a heal by a stat, two wrong guesses on one holder, a copied ability, two lasting effects, a first move, a happiness, a move brought forward, a move never made, a hit held at 1 HP, an item for the Speed, an attack never made, a move nothing showed, a flinch, Spikes that did nothing, a hit worked out two turns before, a holder its item sent out, a best stat, the order of a party and an HP that jumps on the bench each name what to change.');
 

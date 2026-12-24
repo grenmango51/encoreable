@@ -1627,6 +1627,8 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       const all = displays.get(token) || [];
       if (/^(switch|drag|replace)$/.test(p[1]) && token === last) continue;
       hidden = all;
+      // Below a hundred HP some percentages are never shown at all.
+      if (!all.length && parseFloat(token) > 0) wrong++;
       if (!held?.length || !all.length) continue;
       const simple = fractions.get(names[i]), sign = p[1] === '-heal' ? 1 : -1;
       if (simple) {
@@ -4390,21 +4392,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (other) turned.set(`${d.turn}|${d.index}`, other);
             // The order is asked for along with the paces.
             else if (!read.overtaken || !paced) {
-              if (!hit || more == null) break;
-              const bound = bounds.get(hit.key) || {}, x = share(hit);
-              // Where some of its rolls already took that much, a weaker hit can do it as
-              // well as a stronger one: only the same again cannot.
-              const [least, most] = [hit.top * hit.low / hit.max, hit.top / hit.max];
-              const within = least < hit.takes[1] && hit.takes[0] < most;
-              // One that already takes more than the lines leave room for is not to take more
-              // yet: there is another maximum behind them.
-              const beyond = more ? least >= hit.takes[1] : most <= hit.takes[0];
-              // At the edge of what a heal can be, hardly any whole number of HP prints both lines.
-              const step = within && hit.gained ? 1 + Math.min(0.02, (hit.takes[1] - hit.takes[0]) / most / 4) : 1.002;
-              if ((within || beyond) && !hit.gained) bound.apart = [...bound.apart || [], x];
-              else if (more) bound.floor = Math.max(bound.floor || 0, x * step);
-              else bound.ceiling = Math.min(bound.ceiling || Infinity, x / step);
-              bounds.set(hit.key, bound);
+              // One whose maximum never prints a line there asks for another, whatever led to it.
+              const measured = hit && more != null;
+              if (!measured && !(health && read.chains.some(({ slot, max }) => !slot.max && unshown(slot)(max)))) break;
+              if (measured) {
+                const bound = bounds.get(hit.key) || {}, x = share(hit);
+                // Where some of its rolls already took that much, a weaker hit can do it as
+                // well as a stronger one: only the same again cannot.
+                const [least, most] = [hit.top * hit.low / hit.max, hit.top / hit.max];
+                const within = least < hit.takes[1] && hit.takes[0] < most;
+                // One that already takes more than the lines leave room for is not to take more
+                // yet: there is another maximum behind them.
+                const beyond = more ? least >= hit.takes[1] : most <= hit.takes[0];
+                // At the edge of what a heal can be, hardly any whole number of HP prints both lines.
+                const step = within && hit.gained ? 1 + Math.min(0.02, (hit.takes[1] - hit.takes[0]) / most / 4) : 1.002;
+                if ((within || beyond) && !hit.gained) bound.apart = [...bound.apart || [], x];
+                else if (more) bound.floor = Math.max(bound.floor || 0, x * step);
+                else bound.ceiling = Math.min(bound.ceiling || Infinity, x / step);
+                bounds.set(hit.key, bound);
+              }
             }
             const asked = [...known.values()].map(hit => {
               const { floor = 0, ceiling = Infinity, apart = [] } = bounds.get(hit.key) || {}, x = share(hit);
@@ -4422,7 +4428,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             ({ unfit } = patches);
             if (!patches.length) break;
             // The rolls that print every line so far at those spreads, as far as they can be told.
-            const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets), { pins } = trial.built;
+            let sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
+            // Of some Pokemon (from Pokemon GO) Showdown takes odd IVs only, but for the Speed.
+            const lowered = patches.filter(({ slot: { s }, patch }) => patch.ivs && !pack(sets[s], s));
+            for (const { slot, patch } of lowered) sets = replace(sets, slot, { ivs: Object.fromEntries(Object.entries(patch.ivs).map(([stat, iv]) => [stat, stat === 'spe' ? iv : iv | 1])) });
+            const { pins } = trial.built;
             const rolls = pins && rollsFor(model, read, trial.built.dice, sets, trial.sets, training);
             let played = await test(sets, rolls ? { ...trial, pinsKey: undefined, built: { ...trial.built, pins: { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } } } } : best, crossed && 'speeds');
             if (!played) break;
