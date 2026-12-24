@@ -118,7 +118,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         return modifyDamage.call(this, base, ...args);
       };
       b.actions.getDamage = function (source, target, ...rest) {
-        const outer = current, mine = current = { target, turn: b.turn, at: b.log.length, hp: target?.hp, max: target?.maxhp,
+        const outer = current, mine = current = { source, target, turn: b.turn, at: b.log.length, hp: target?.hp, max: target?.maxhp,
           behind: target?.volatiles?.substitute?.hp, reads: [], cuts: [] };
         // Some amounts go by the HP the two have and not by a stat (Endeavor).
         const [move] = rest, { damageCallback } = move || {};
@@ -333,6 +333,17 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (gift && last && from.now && (line.now !== max || line.healed)) line.gift = from;
       const giver = wished(log[line.at], stream.battle.dex)?.replace(/^(p\d).: /, '$1 '), lender = giver && latest.get(giver);
       if (lender?.max && last && (line.now !== max || line.healed)) line.gift = { who: giver, max: lender.max };
+      // What a drain or a recoil takes off a Substitute that breaks is a share of the quarter of its
+      // user's maximum that made it, if nothing hit it before.
+      const broken = apart && last && !line.shared && !line.left && /\[from\] (?:drain|Recoil)/.test(log[line.at]) &&
+        hits.findLast(x => x.at < line.at && x.turn === line.turn && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
+      if (broken?.behind && broken.amount >= broken.behind && broken.behind === Math.floor(broken.max / 4)) {
+        const by = line.now - last.now, [part, of] = (by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
+        const share = cut => max => Math.max(1, cut(Math.floor(max / 4) * part / of));
+        const cuts = part ? [Math.ceil, Math.floor, Math.round].map(share).filter(cut => cut(broken.max) === (raised?.value ?? amount ?? -by)) : [];
+        if (cuts.length) line.gift = { who: `${broken.target.side.id} ${broken.target.name}`, max: broken.max,
+          amounts: max => cuts.map(cut => (raised ? raised.apply(cut(max)) : cut(max))) };
+      }
       // That is no share of its own maximum, but one of whatever maximum the giver can have.
       if (line.gift && !apart) {
         const [mon, slot] = [...owners].find(([mon]) => `${mon.side.id} ${mon.name}` === line.gift.who) || [];
@@ -446,19 +457,20 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         takes: [from - 1 / line.max, to + 1 / line.max] });
     }
     for (const entry of lines) {
-      const { turn, index, last, own, gift, who, now, max, line, healed } = entry;
+      const { turn, index, last, own, gift, who, now, max, line, healed, kind } = entry;
       const was = gift && behind(last.own), is = gift && behind(own);
       // Shown at full HP it can have been any more.
       if (was && is) {
-        const dealt = healed?.amount || now - last.now, given = gift.max, full = /^(\d+)\/\1$/.test(tokenOf(line));
+        const gained = kind === '-heal', dealt = healed?.amount || Math.abs(now - last.now), given = gift.max, full = gained && /^(\d+)\/\1$/.test(tokenOf(line));
+        const between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]), takes = between(was, is);
         // Both shares can lie within what the lines show where no whole number of HP does.
-        const step = raisedStep(healed?.raised, given, dealt, portions.get((gift.at ?? entry.at) - 1)?.share);
-        found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true,
+        const step = gift.amounts || raisedStep(healed?.raised, given, dealt, portions.get((gift.at ?? entry.at) - 1)?.share);
+        found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained,
           given: { slot: holders.get(gift.who), value: given }, top: dealt, low: 1,
-          takes: [is[0] - was[1] - 1 / max, full ? Infinity : is[1] - was[0] + 1 / max],
+          takes: [takes[0] - 1 / max, full ? Infinity : takes[1] + 1 / max],
           exact: { room: whole => {
-            const [before, after] = [wholes(last, whole), wholes(entry, whole)];
-            return before && after && [after[0] - before[1], full ? whole : after[1] - before[0]];
+            const [before, after] = [wholes(last, whole), wholes(entry, whole)], room = before && after && between(before, after);
+            return room && [room[0], full ? whole : room[1]];
           }, amounts: times => [[step(Math.round(given * times))].flat().map(Math.abs)] } });
       }
     }

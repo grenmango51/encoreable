@@ -4802,6 +4802,16 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const drains = (await play(84, 172, 116, 196, 5).read()).hits.filter(hit => hit.exact?.of).map(hit => hit.exact.amounts(1).map(x => new Set([x].flat()).size));
     assert(drains.length > 2 && drains.flat().every(n => n === 1), JSON.stringify(drains));
   }
+  // What a drain or a recoil takes off a Substitute that breaks is a share of the maximum HP of its
+  // user. Those of the guess leave the attacker with some HP that its lines do not show.
+  for (const [species, ability, move] of [['Venusaur', 'Overgrow', 'Giga Drain'], ['Talonflame', 'Flame Body', 'Brave Bird']]) {
+    const play = hp => duel([{ species, ability, evs: { hp: 252, atk: 4, spa: 252 }, moves: ['Swords Dance', move] },
+      { species: 'Palossand', ability: 'Water Compaction', evs: { hp, spe: 4 }, moves: ['Night Shade', 'Substitute'] }],
+    [[1, 1], [1, 1], [1, 2], [2, 2], [2, 2], [2, 1]].map(both => both.map(n => `move ${n}`)));
+    const real = play(252), guess = play(132), read = await guess.read(real.turns);
+    const at = [fit(real, await real.read(), { health: true, steps: 0 }), fit(guess, read, { health: true, steps: 0 }), fit(guess, read, { health: true })].map(x => x.unfit);
+    assert(at[0] === 0 && at[1] > 0 && at[2] === 0, `${move} ${JSON.stringify(at)}`);
+  }
   // An Alomomola whose Defense a Download found to be the lower one takes these hits from Choice Specs
   // only: without them its Special Defense has to be lower, and that is no answer either.
   {
