@@ -3367,6 +3367,52 @@ console.log('PASS: the hit after a shared HP change guides a fresh trial.');
 }
 console.log('PASS: both lines of a shared HP change say how far off one maximum is against the other.');
 
+// Two pairs of maxima can print the same shared HP and then disagree on the next
+// hit. The solver moves both maxima together, keeping the shared lines.
+{
+  const formatid = 'gen9championsbssregmd', training = trainingFor(formatid);
+  const bench = (species, ability) => ({ species, ability, nature: 'Serious', evs: { hp: 2 }, moves: ['Protect'] });
+  const team = lead => checkedTeam(formatid, [lead,
+    bench('Dragonite', 'Multiscale'), bench('Garchomp', 'Rough Skin'), bench('Primarina', 'Torrent'),
+    bench('Metagross', 'Clear Body'), bench('Mimikyu', 'Disguise')], 'x');
+  const evs = stats => ({ hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0, ...stats });
+  const setsOf = (rh, vh, rd, va) => [
+    team({ species: 'Rotom-Heat', ability: 'Levitate', item: 'Rocky Helmet', nature: 'Jolly',
+      evs: evs({ hp: rh, def: rd, spe: Math.min(32, 66 - rh - rd) }), moves: ['Will-O-Wisp', 'Pain Split', 'Protect'] }),
+    team({ species: 'Venusaur', ability: 'Overgrow', item: 'Venusaurite', nature: 'Calm',
+      evs: evs({ hp: vh, atk: va, spd: Math.min(32, 66 - vh - va) }), moves: ['Poison Jab', 'Leech Seed', 'Protect'] }),
+  ];
+  const choices = [['team 123', 'team 123'], ['move 1', 'move 2 mega'], ['move 3', 'move 3'],
+    ['move 3', 'move 3'], ['move 2', 'move 1'], ['move 3', 'move 1']];
+  const play = sets => {
+    const packed = sets.map(t => Teams.pack(t));
+    const game = new Battle({ formatid, seed: '2,3,4,5', p1: { name: 'A', team: packed[0] }, p2: { name: 'B', team: packed[1] } });
+    for (const both of choices) game.makeChoices(...both);
+    const inputLog = game.inputLog.slice();
+    const observed = battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]);
+    game.destroy();
+    return { inputLog, observed, turns: splitTurns(observed) };
+  };
+  const real = play(setsOf(32, 32, 32, 0)), guessSets = setsOf(16, 14, 32, 1), guess = play(guessSets);
+  const split = turn => turn.filter(line => line.startsWith('|-sethp|'));
+  const jab = turn => turn.find(line => line.startsWith('|-damage|p1a: Rotom|') && !line.includes('[from]'));
+  assert.deepEqual(split(real.turns[4]), split(guess.turns[4]));
+  assert.notEqual(jab(real.turns[4]), jab(guess.turns[4]));
+  const slots = guessSets.flatMap((team, s) => team.map((set, i) => ({ s, i, side: sides[s], name: set.species, max: null })));
+  const index = real.turns[4].indexOf(jab(real.turns[4]));
+  const read = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: 4, index });
+  const model = new Battle({ formatid });
+  const fit = fitHits(model, read.hits, guessSets, { training, fixed: () => false, health: true, near: true,
+    paces: read.paces, chains: read.chains, splits: read.splits, seed: 1 });
+  model.destroy();
+  assert(fit.length, `the hit after a shared HP change stayed unfit: ${fit.unfit}`);
+  const fitted = fit.reduce((sets, { slot, patch }) => sets.map((team, s) => s !== slot.s ? team :
+    team.map((set, i) => i !== slot.i ? set : { ...set, ...patch, evs: patch.evs || set.evs })), guessSets);
+  const played = play(fitted);
+  assert.equal(jab(played.turns[4]), jab(real.turns[4]), JSON.stringify(played.turns[4]));
+}
+console.log('PASS: the hit after a shared HP change moves both maxima together.');
+
 // A move an ability drew in was chosen for another target.
 for (const [ability, drawer, move, species, own] of [
   ['Lightning Rod', 'Raichu', 'Thunderbolt', 'Blissey', 'Natural Cure'], ['Storm Drain', 'Gastrodon', 'Scald', 'Slowking', 'Oblivious']]) {
