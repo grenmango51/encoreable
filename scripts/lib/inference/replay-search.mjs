@@ -4121,7 +4121,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         let unfit = 0;
         for (const [health, near, paced] of passes) {
           if (paced && !unfit) continue;
-          const known = new Map();
+          const known = new Map(), chains = new Map();
           let trial = start, furthest = null;
           // Each answer starts from the last, as long as they get anywhere.
           for (let round = 0, idle = 0; idle < 1; round++) {
@@ -4143,6 +4143,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
             if (done()) return top;
             for (const hit of read.hits) known.set(hit.key, hit);
+            for (const chain of read.chains) {
+              const key = `${chain.slot.side}:${chain.slot.i} ${chain.body} ${read.chains.filter(x => x.slot === chain.slot).indexOf(chain)}`;
+              if (!(chains.get(key)?.items.length > chain.items.length)) chains.set(key, chain);
+            }
             const hitAt = ({ turn, index }) => read.hits.find(hit => hit.key === `${turn}|${index}`);
             // One that goes by the user's HP has no roll to read a direction from.
             const [want, got] = [d.expected, d.actual].map(line => parseFloat(String(line).split('|')[3]));
@@ -4175,7 +4179,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
             });
             const answer = seed => fitHits(model, asked, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health,
-              near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && read.paces, seed });
+              near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && read.paces, chains: [...chains.values()], seed });
             // Working one out again from other numbers costs far less than a trial.
             let patches = answer(round + 1);
             for (let again = 1; patches.unfit && again < 4; again++) {
@@ -4266,7 +4270,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const maxima = new Map(struck.map(slot => [slot, printing(slot, start.sets)?.hp]).filter(([, hp]) => hp !== undefined));
       const fit = (hits, steps, maxima) => {
         const patches = fitHits(model, hits, start.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
-          health: true, unshown, paces: read.paces, ranks: read.ranks, steps, maxima });
+          health: true, unshown, paces: read.paces, ranks: read.ranks, chains: read.chains, steps, maxima });
         const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
         return { sets, off: patches.unfit || struck.some(slot => printing(slot, sets)) };
       };

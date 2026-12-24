@@ -3976,13 +3976,31 @@ for (const [formatid, name, teams, wrong, choices, seed] of [
   };
   const slots = teams.map(([{ species }], s) => ({ s, i: 0, side: sides[s], name: species, max: null }));
   const real = play(), guess = play(wrong), end = real.turns.length - 1;
-  const { hits } = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
+  const { hits, chains } = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
   const exact = hits.filter(hit => hit.exact);
   assert(exact.length === real.took.length && exact.length >= 2, `${name} ${exact.length} ${real.took}`);
   for (const [i, hit] of exact.entries()) {
     const room = hit.exact.room(real.max);
     assert(room && real.took[i] >= room[0] && real.took[i] <= room[1], `${name} ${hit.key}: ${room} without ${real.took[i]} of ${real.max}`);
   }
+  // Nor does any line of theirs come off when the HP is followed from hit to hit.
+  const model = new Battle({ formatid }), sets = teams.map((team, s) => checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s]));
+  const { unfit } = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => false, health: true, chains, steps: 0 });
+  model.destroy();
+  assert(chains.length >= 1 && unfit === 0, `${name} ${unfit} of ${chains.length}`);
+}
+// Two hits can each fit by themselves where no HP goes through both: 20 of 138 leave 118, from
+// which no 104 leaves the 15 shown. Off the 119 that 19 leave, it does.
+{
+  const formatid = 'gen9ou', model = new Battle({ formatid }), slots = ['Garchomp', 'Toxapex'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null, pinned: s === 1 }));
+  const sets = slots.map(({ name: species }) => [{ species, level: 100, nature: 'Serious', evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 } }]);
+  const hit = (key, took, room) => ({ key, target: slots[1], max: 157, raises: { slot: slots[0], stat: 'atk', species: null, value: 296 }, against: null, top: took, low: 1,
+    takes: [(took - 2) / 157, (took + 2) / 157], exact: { room: () => room, amounts: () => Array(16).fill(took) } });
+  const at = (from, to = from + 1) => [from / 157, (to - 0.01) / 157];
+  const chains = [{ slot: slots[1], max: 157, body: 'Toxapex', items: [{ shown: at(138) }, { key: '1|1', shown: at(118, 120) }, { key: '2|1', shown: at(15) }] }];
+  const unfit = (first, chains) => fitHits(model, [hit('1|1', first, [18, 20]), hit('2|1', 104, [103, 105])], sets, { training: trainingFor(formatid), fixed: () => true, chains, steps: 0 }).unfit;
+  assert.deepEqual([unfit(20), unfit(20, chains), unfit(19, chains)], [0, 1, 0]);
+  model.destroy();
 }
 // A Terapagos takes a forme with more HP as it enters. Under any investment the solver asks
 // for the windows of that one's maximum, never for one of the forme it was brought in.
