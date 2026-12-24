@@ -231,7 +231,10 @@ function shone(lines) {
   });
 }
 
+// Some older logs printed each turn's choices. The simulator does not.
+const chosen = lines => lines.filter(line => !line.startsWith('|choice|'));
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, gen3, shone].reduce((log, rule) => rule(log), lines);
+  return [ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, gen3, shone, chosen].reduce((log, rule) => rule(log), lines);
 }

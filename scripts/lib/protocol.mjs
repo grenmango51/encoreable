@@ -34,6 +34,8 @@ const ROOM_ONLY = new Set([
   // `tempnotify` and `tempnotifyoff` are how a Bo3 room asks for the next game -
   // room furniture that arrives after `|win|` and that no simulator emits.
   'request', 'sentchoice', 'cantleave', 'allowleave', 'tempnotify', 'tempnotifyoff',
+  // Some older logs printed each turn's choices. The simulator does not.
+  'choice',
 ]);
 
 /**
