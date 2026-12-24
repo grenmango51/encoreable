@@ -364,11 +364,14 @@ ability that turns a wrong line into a wrong order is followed the same way. Whe
 choice nothing showed only moves a wrong order one line on, the Speeds are fitted from
 the trial before that choice as well. A Pokémon dragged out or knocked out before it acted
 had chosen a move that comes later than those it is known by, by the priority its ability
-gives them (`tryLater`), or an attack where a Sucker Punch hit it (`tryAttacks`). A boost
+gives them (`tryLater`), or an attack where a Sucker Punch or an Upper Hand hit it (`tryAttacks`). One that sleep,
+a flinch or its own confusion stopped can have chosen a move of any priority: one of each finds its place (`tryStopped`).
+A flinch no move explains asks for an item or an ability that causes one (`flinches`). A boost
 that goes to the best stat names it: the spread then has to make that one the best
 (`tryBest`). A cure of the whole team prints in the order of the party, which tells how the
 team stood when the battle began (`curedInOrder`). So do the hits of a Gen 3 Beat Up, which are as strong
-as each member's base Attack, one never sent out included (`beatUpOrder`, which only orders guesses). Where no Speeds give the order shown, either
+as each member's base Attack, one never sent out included (`beatUpOrder`, which only orders guesses): a critical hit is
+scaled first, a knockout says only the least it did, and a hit counts by how exactly its percentage tells it. Where no Speeds give the order shown, either
 one tries an item Showdown lets change its Speed, with new Speeds for both (`tryPacers`).
 
 How far off an amount is counts only against a line with the same cause: what a Rocky
@@ -395,13 +398,17 @@ every order has run out, the search solves all hits so far at once (`hit-fit.mjs
 each hit. Damage goes by the first over the second, so spreads under which every
 hit can take what its line shows are found without a trial for each. Every HP
 printed between two hits narrows what both took, and a drain or a recoil is the same
-hit shown out of another maximum. Showdown then plays the answer: a line it still
+hit shown out of another maximum. What share a printed HP stands for is read off the simulator's
+own display (`printedShares`): Champions rounds a percentage down and marks which side of a half or a fifth it is on, other
+formats round it up. A Substitute bounds the hit it stopped, a delayed hit up to Gen 4 (Doom Desire) goes by the stats
+of the turn its move was used, and of the stats an effect compared (Download) the one it took stays the largest. Showdown then plays the answer: a line it still
 gets wrong bounds the hit behind it, and the next answer starts from this one, until
 one gets no further; the smallest changes are tried before spreads from anywhere,
 and a maximum that cannot print the HP shown counts against them. The rolls are chosen together too: the fewest changes
 that leave every Pokémon with a whole number of HP that prints all its lines.
 Once every order has run out, and an amount that no hit dealt is still off, the hits are solved again from each of
-the likeliest maxima: a heal cut to a whole number leaves only a few that print every line.
+the likeliest maxima: a heal cut to a whole number leaves only a few that print every line. Where one of those asks
+for a hit no spread deals, they are solved once more under each item Showdown consulted there that moves it the right way.
 
 A Speed that puts two actions in order can undo an amount before them: the same
 chain mends that amount and holds the Speed. Where one Speed acts too early and
