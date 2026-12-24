@@ -23,7 +23,8 @@ import { clearCensus, takeCensus } from './inference/census.mjs';
 import { heldSpread, itemWeights, learnShares, orderedSpeeds, searchReplay, speedsOf, splitOff, statHints, typedSpread, unshownBy } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
-import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { inTodaysLines } from './older-logs.mjs';
 import { fitHits, fittingRolls, readHits } from './inference/hit-fit.mjs';
 import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, replayMovePool, trainingFor } from './replay-teams.mjs';
 import { reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
@@ -509,9 +510,46 @@ console.log('PASS: a public choice can establish a move ban independently of sta
     ['|-damage|p1a: D|75/100|[from] Recoil|[of] p2a: B', '|-damage|p1a: D|75/100|[from] Recoil'],
     ['|-curestatus|p2a: B|tox|[from] ability: Natural Cure', '|-curestatus|p2a: B|tox|[from] ability: Natural Cure|[silent]'],
     ['|move|p1a: E|Thunder Wave|p2a: B|[from]ability: Magic Bounce', '|move|p1a: E|Thunder Wave|p2a: B|[from] ability: Magic Bounce'],
+    ['|move|p2b: P|Muddy Water|p1a: D|[spread] ', '|move|p2b: P|Muddy Water|p1a: D'],
+    ['|-ability|p1a: L|Mummy|Intimidate|[from] ability: Mummy|[of] p2a: C', '|-activate|p2a: C|ability: Mummy|p1a: L|[ability] Intimidate'],
   ]) assert.deepEqual([battleLines([old]), battleLines([now])], [[now], [now]]);
 }
 console.log('PASS: an older log is read as Showdown prints it today.');
+
+// Gen 3 tells no more of a Skill Swap than who it was with, and told both abilities until 2025.
+{
+  const lines = ['|gen|3', '|move|p1a: B|Skill Swap|p2a: C'], ice = '|move|p2a: C|Ice Beam|p1a: B';
+  const today = [...lines, '|-activate|p1a: B|Skill Swap|||[of] p2a: C', ice];
+  assert.deepEqual(inTodaysLines(today), today);
+  assert.deepEqual(inTodaysLines([...lines, '|-activate|p1a: B|move: Skill Swap', '|-endability|p1a: B|Insomnia|[from] move: Skill Swap',
+    '|-endability|p2a: C|Natural Cure|[from] move: Skill Swap', ice]), today);
+}
+
+// HP as it was printed: exactly for both sides until November 2023, and in the spring of
+// 2026 rounded down with a half and a fifth marked, for some days in every format.
+{
+  const packed = species => Teams.pack([{ species, ability: Dex.species.get(species).abilities[0], moves: ['Hidden Power Grass', 'Surf'], nature: 'Hardy', level: 100, evs: { hp: 40 } }]);
+  const play = (formatid) => {
+    const battle = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: packed('Starmie') }, p2: { name: 'B', team: packed('Swampert') } });
+    battle.makeChoices('move 2', 'move 2');
+    for (const [{ active: [pokemon] }, parts] of [[battle.p1, [1, 2]], [battle.p2, [1, 5]]]) {
+      pokemon.sethp(Math.floor(pokemon.maxhp * parts[0] / parts[1]) + 1);
+      battle.add('-damage', pokemon, pokemon.getHealth);
+    }
+    const shown = extractChannelMessages(battle.log.join('\n'), [0, 1, -1]);
+    battle.destroy();
+    return shown;
+  };
+  const then = (lines, day) => ['|tier|[Gen 3] OU', `|t:|${Date.parse(day) / 1000}`, ...lines];
+  const views = play('gen3ou');
+  assert.deepEqual([0, 1, -1].map(channel => channelOf(views[channel])), [0, 1, -1]);
+  const down = formatWhenPlayed('gen3ou', then(views[0], '2026-04-28T09:29:07Z')), marked = play(down)[0];
+  assert.equal(formatWhenPlayed('gen3ou', then(views[0], '2026-05-10')), 'gen3ou');
+  assert.equal(formatWhenPlayed('gen3ou', then(marked, '2026-05-02')), down);
+  assert.equal(formatWhenPlayed('gen3ou', then([...views[0], '|-damage|p1a: A|50/100'], '2026-04-28')), 'gen3ou');
+  assert.deepEqual([marked.at(-2), marked.at(-1), views[0].at(-2), views[0].at(-1)].map(line => line.split('|')[3]), ['50/100g', '20/100y', '51/100', '21/100']);
+}
+console.log('PASS: HP is read exactly, rounded up or rounded down, as the log printed it.');
 
 // What older logs print otherwise around other lines: each part of a battle played by
 // the pinned Showdown is written as it was then, and read as it is now.
@@ -3715,6 +3753,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     if (other) sets[1 - s] = [Object.assign(readOff(game)[1 - s][0], other)];
     const { built, work } = await searchReplay({ ...game, sets, known: [s !== 0 && !other, s !== 1 && !other] });
     assert(built.report.complete && work.rebuilds <= most, `${shown} ${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // An older log states every maximum, which the IVs of a typed move have to leave as it is.
+  {
+    const game = played('gen3ou', [
+      [{ species: 'Salamence', ability: 'Intimidate', nature: 'Jolly', evs: { hp: 44, spe: 252 }, ivs: { hp: 30, atk: 30, def: 30, spa: 30, spd: 30, spe: 31 }, moves: ['Hidden Power Flying'] }],
+      [{ species: 'Skarmory', ability: 'Keen Eye', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Spikes'] }],
+    ], ['move 1', 'move 1'], [['move 1', 'move 1']], -1);
+    assert(game.observed.some(line => line.endsWith('|341/341')));
+    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 120, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
   // Arbok comes back with more HP than it left with, so the Zoroark behind it was
   // one of the two. That reading comes first, before any search under the names shown.

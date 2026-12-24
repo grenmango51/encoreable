@@ -68,7 +68,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
   const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), speeds = new Map(), sorted = [], portions = new Map();
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  let hooked = false, portion = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed;
+  let hooked = false, portion = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed = new Map();
   try {
     for (const command of trial.built.inputLog) {
       await stream.write(command);

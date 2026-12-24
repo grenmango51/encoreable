@@ -69,7 +69,9 @@ function announced(lines) {
   let user, move, target;
   return lines.flatMap((line, i) => {
     if (line.startsWith('|move|')) [user, move, target] = line.split('|').slice(2);
-    if (/^\|-activate\|[^|]*\|(?:move: )?Skill Swap$/.test(line) && target?.slice(0, 2) === user.slice(0, 2)) line += `|||[of] ${target}`;
+    // Some versions of Gen 3 told both abilities a Skill Swap moved, in lines of their own.
+    if (/^\|-(?:end)?ability\|.*\|\[from\] move: Skill Swap$/.test(line)) return [];
+    if (/^\|-activate\|[^|]*\|(?:move: )?Skill Swap$/.test(line) && target) line = `${line.replace('move: ', '')}|||[of] ${target}`;
     const stays = /^\|-start\|([^|]*)\|move: No Retreat$/.exec(line)?.[1], trapped = `|-activate|${stays}|trapped`;
     if (stays && lines[i - 1] !== trapped) return [trapped, line];
     if (/^\|-enditem\|.*\|\[from\] move: Knock Off$/.test(line)) return [`${line}|[of] ${user}`];
