@@ -3466,6 +3466,18 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert(work.rebuilds <= most, `${shown} ${work.rebuilds}`);
   }
   {
+    // The Weezing that acted too soon in the trial is a Zoroark there as well.
+    const game = played('gen9ou', [
+      [{ species: 'Gholdengo', ability: 'Good as Gold', nature: 'Modest', moves: ['Nasty Plot', 'Shadow Ball', 'Make It Rain'] }],
+      [{ species: 'Zoroark-Hisui', ability: 'Illusion', nature: 'Quiet', evs: { hp: 252 }, ivs: { spe: 0 }, moves: ['Nasty Plot'] },
+        { species: 'Weezing-Galar', ability: 'Levitate', moves: ['Protect'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 3', 'move 1']], 0);
+    const hidden = setsFromLog(game.observed, 'p2', game.formatid, { standIn: true, channel: 0 }).sets;
+    Object.assign(hidden[0], { nature: 'Timid', evs: { spa: 252, spe: 252 }, ivs: { spe: 31 } });
+    const { built, work } = await searchReplay({ ...game, sets: game.sets.with(1, hidden), known: [true, false] });
+    assert(built.report.complete && work.rebuilds <= 12, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  {
     // The hits of a Beat Up also show where in a supplied team those never seen stood.
     const party = ['Dugtrio', 'Alakazam', 'Metagross', 'Chansey', 'Skarmory'];
     const game = played('gen3ou', [

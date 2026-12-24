@@ -76,13 +76,19 @@ function searchContext(observed, unmasked) {
     else if (d.hit) d = { ...d, ...d.hit };
     if (turns === visible || d.index < 0 || !d.expected || visible[d.turn]?.[d.index] !== seen) return d;
     const expected = d.expected === seen ? turns[d.turn][d.index] : heldHit(turns[d.turn], d.index) || d.expected;
-    if (expected === d.expected) return d;
-    const before = d.expected.split('|'), after = expected.split('|');
-    let actual = d.actual;
-    if (actual && before[2] !== after[2] && /^p[12][a-d]: /.test(before[2])) {
-      actual = actual.split('|').map(field => field === before[2] ? after[2] : field).join('|');
+    // The trial's line can be about another one in disguise than the line expected.
+    const real = new Map();
+    for (let t = 0; t <= d.turn; t++) {
+      for (const [i, line] of (t < d.turn ? visible[t] : visible[t].slice(0, d.index + 1)).entries()) {
+        const [, kind, who] = line.split('|');
+        if (!/^p[12][a-d]: /.test(who) || !['switch', 'drag', 'replace', 'move'].includes(kind)) continue;
+        const is = turns[t]?.[i]?.split('|')[2];
+        if (!is || is === who) real.delete(who);
+        else real.set(who, is);
+      }
     }
-    return { ...d, expected, actual };
+    const actual = real.size && d.actual ? d.actual.split('|').map(field => real.get(field) || field).join('|') : d.actual;
+    return expected === d.expected && actual === d.actual ? d : { ...d, expected, actual };
   };
   return { turns, difference };
 }
