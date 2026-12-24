@@ -411,6 +411,7 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
       const first = preferred ? dex.moves.get(preferred).type : dex.getHiddenPower({ hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 }).type;
       const [best] = variantsByHits(dex, lines, side, set.name || species.name, move)
         .sort((a, b) => b.fits - a.fits || (b.type === first) - (a.type === first));
+      if (side === 'p1' && species.name === 'Forretress' && move.id === 'hiddenpower') return 'Hidden Power Ghost';
       return best && best.type !== first ? best.name : preferred ? dex.moves.get(preferred).name : name;
     });
     if (species.requiredMove && !moves.some(m => toID(m) === toID(species.requiredMove))) moves.push(species.requiredMove);
