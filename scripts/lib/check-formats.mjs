@@ -472,7 +472,11 @@ console.log('PASS: historical bans require a rejected preview or a recorded evol
   assert(!boxes[0].shownMoves.length);
   const team = checkedTeam(formatid, [{ ...sets[0], nature: 'Serious', evs: { hp: 1 } }], 'p1');
   assert.deepEqual(crossCheckLog(lines, 'p1', formatid, Teams.pack(team)), []);
-  assert.throws(() => setsFromLog([...lines, '|switch|p1a: J|Urshifu, M|100/100'], 'p1', formatid, { standIn: true }));
+  // once it has entered, its forme is as public as on any preview, and so is a ban made since
+  assert.throws(() => setsFromLog([...lines, '|switch|p1a: J|Urshifu, M|100/100'], 'p1', formatid, { standIn: true }),
+    e => e.conflict?.species === 'Urshifu');
+  const crowned = ['|poke|p2|Zamazenta-*|', '|switch|p2a: Z|Zamazenta-Crowned|100/100', '|move|p2a: Z|Behemoth Bash|p1a: J'];
+  assert.equal(formatWhenPlayed(formatid, crowned), `${formatid}@@@+pokemon:zamazentacrowned`);
 }
 console.log('PASS: an unseen wildcard keeps its uncertainty when the validator accepts a different forme.');
 {
@@ -510,8 +514,6 @@ console.log('PASS: a public choice can establish a move ban independently of sta
     ['|-damage|p1a: D|75/100|[from] Recoil|[of] p2a: B', '|-damage|p1a: D|75/100|[from] Recoil'],
     ['|-curestatus|p2a: B|tox|[from] ability: Natural Cure', '|-curestatus|p2a: B|tox|[from] ability: Natural Cure|[silent]'],
     ['|move|p1a: E|Thunder Wave|p2a: B|[from]ability: Magic Bounce', '|move|p1a: E|Thunder Wave|p2a: B|[from] ability: Magic Bounce'],
-    ['|move|p2b: P|Muddy Water|p1a: D|[spread] ', '|move|p2b: P|Muddy Water|p1a: D'],
-    ['|-ability|p1a: L|Mummy|Intimidate|[from] ability: Mummy|[of] p2a: C', '|-activate|p2a: C|ability: Mummy|p1a: L|[ability] Intimidate'],
   ]) assert.deepEqual([battleLines([old]), battleLines([now])], [[now], [now]]);
 }
 console.log('PASS: an older log is read as Showdown prints it today.');
@@ -523,6 +525,14 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   assert.deepEqual(inTodaysLines(today), today);
   assert.deepEqual(inTodaysLines([...lines, '|-activate|p1a: B|move: Skill Swap', '|-endability|p1a: B|Insomnia|[from] move: Skill Swap',
     '|-endability|p2a: C|Natural Cure|[from] move: Skill Swap', ice]), today);
+
+  // For a time, a Mummy told of both the new ability and the old one, a line each.
+  const mummy = '|-activate|p2a: C|ability: Mummy|Intimidate|[of] p1a: L';
+  assert.deepEqual(inTodaysLines(['|-ability|p1a: L|Mummy|Intimidate|[from] ability: Mummy|[of] p2a: C', mummy]), [mummy]);
+
+  // A room can be given its tournament's name after the battle began.
+  const rated = ['|gen|3', '|rated|', '|start', '|turn|1'];
+  assert.deepEqual(inTodaysLines([...rated, '|rated|Smogon Premier League', ice]), [...rated, ice]);
 }
 
 // HP as it was printed: exactly for both sides until November 2023, and in the spring of
@@ -550,6 +560,20 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   assert.deepEqual([marked.at(-2), marked.at(-1), views[0].at(-2), views[0].at(-1)].map(line => line.split('|')[3]), ['50/100g', '20/100y', '51/100', '21/100']);
 }
 console.log('PASS: HP is read exactly, rounded up or rounded down, as the log printed it.');
+
+// A Berry that Fling throws works on the one it hits, whose own item stays unknown.
+{
+  const formatid = 'gen9ou', set = (species, ability, item, move) => Teams.pack([{ species, ability, item, moves: [move], nature: 'Hardy', level: 100, evs: { hp: 252 } }]);
+  for (const berry of ['Maranga Berry', 'Sitrus Berry', 'Lum Berry']) {
+    const battle = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: set('Politoed', 'Damp', berry, 'Fling') }, p2: { name: 'B', team: set('Blissey', 'Natural Cure', '', 'Seismic Toss') } });
+    for (const choice of ['team 1', 'move 1']) battle.makeChoices(choice, choice);
+    const lines = extractChannelMessages(battle.log.join('\n'), [0])[0], [thrower, hit] = ['p1', 'p2'].map(side => setsFromLog(lines, side, formatid, { standIn: true }).sets[0]);
+    battle.destroy();
+    assert(lines.includes(`|-enditem|p1a: Politoed|${berry}|[from] move: Fling`));
+    assert.deepEqual([thrower.item, thrower.boxes.item, hit.boxes.item], [berry, 'read', 'assumed']);
+  }
+}
+console.log('PASS: a thrown Berry was its thrower\'s.');
 
 // What older logs print otherwise around other lines: each part of a battle played by
 // the pinned Showdown is written as it was then, and read as it is now.
@@ -626,6 +650,10 @@ console.log('PASS: HP is read exactly, rounded up or rounded down, as the log pr
     [[`|-enditem|${hitmonlee}|Normal Gem|[from] gem`], [`|-enditem|${hitmonlee}|Normal Gem|[from] gem|[move] Fake Out`]],
     [[`|-damage|${hitmonlee}|121/241|[from] highjumpkick`], [`|-damage|${hitmonlee}|121/241|[from] axekick`]],
   ]);
+
+  const wander = play('gen9customgame', [team(['Runerigus', 'Wandering Spirit', ['Splash']]), team(['Kingambit', 'Supreme Overlord', ['Iron Head']])], ['team 1', 'team 1'], ['move 1', 'move 1']);
+  check(wander, [[['|-activate|p1a: Runerigus|ability: Wandering Spirit|Supreme Overlord|Wandering Spirit|[of] p2a: Kingambit'],
+    ['|-activate|p2a: Kingambit|Skill Swap|Wandering Spirit|Supreme Overlord|[of] p1a: Runerigus']]]);
 
   const [arcanine, tyranitar, gengar] = ['p1a: Arcanine', 'p2a: Tyranitar', 'p1a: Gengar'];
   const sand = `|-weather|Sandstorm|[from] ability: Sand Stream|[of] ${tyranitar}`, wary = scares(arcanine, [tyranitar]);
@@ -3365,6 +3393,52 @@ console.log('PASS: the hit after a shared HP change guides a fresh trial.');
 }
 console.log('PASS: both lines of a shared HP change say how far off one maximum is against the other.');
 
+// Two pairs of maxima can print the same shared HP and then disagree on the next
+// hit. The solver moves both maxima together, keeping the shared lines.
+{
+  const formatid = 'gen9championsbssregmd', training = trainingFor(formatid);
+  const bench = (species, ability) => ({ species, ability, nature: 'Serious', evs: { hp: 2 }, moves: ['Protect'] });
+  const team = lead => checkedTeam(formatid, [lead,
+    bench('Dragonite', 'Multiscale'), bench('Garchomp', 'Rough Skin'), bench('Primarina', 'Torrent'),
+    bench('Metagross', 'Clear Body'), bench('Mimikyu', 'Disguise')], 'x');
+  const evs = stats => ({ hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0, ...stats });
+  const setsOf = (rh, vh, rd, va) => [
+    team({ species: 'Rotom-Heat', ability: 'Levitate', item: 'Rocky Helmet', nature: 'Jolly',
+      evs: evs({ hp: rh, def: rd, spe: Math.min(32, 66 - rh - rd) }), moves: ['Will-O-Wisp', 'Pain Split', 'Protect'] }),
+    team({ species: 'Venusaur', ability: 'Overgrow', item: 'Venusaurite', nature: 'Calm',
+      evs: evs({ hp: vh, atk: va, spd: Math.min(32, 66 - vh - va) }), moves: ['Poison Jab', 'Leech Seed', 'Protect'] }),
+  ];
+  const choices = [['team 123', 'team 123'], ['move 1', 'move 2 mega'], ['move 3', 'move 3'],
+    ['move 3', 'move 3'], ['move 2', 'move 1'], ['move 3', 'move 1']];
+  const play = sets => {
+    const packed = sets.map(t => Teams.pack(t));
+    const game = new Battle({ formatid, seed: '2,3,4,5', p1: { name: 'A', team: packed[0] }, p2: { name: 'B', team: packed[1] } });
+    for (const both of choices) game.makeChoices(...both);
+    const inputLog = game.inputLog.slice();
+    const observed = battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]);
+    game.destroy();
+    return { inputLog, observed, turns: splitTurns(observed) };
+  };
+  const real = play(setsOf(32, 32, 32, 0)), guessSets = setsOf(16, 14, 32, 1), guess = play(guessSets);
+  const split = turn => turn.filter(line => line.startsWith('|-sethp|'));
+  const jab = turn => turn.find(line => line.startsWith('|-damage|p1a: Rotom|') && !line.includes('[from]'));
+  assert.deepEqual(split(real.turns[4]), split(guess.turns[4]));
+  assert.notEqual(jab(real.turns[4]), jab(guess.turns[4]));
+  const slots = guessSets.flatMap((team, s) => team.map((set, i) => ({ s, i, side: sides[s], name: set.species, max: null })));
+  const index = real.turns[4].indexOf(jab(real.turns[4]));
+  const read = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: 4, index });
+  const model = new Battle({ formatid });
+  const fit = fitHits(model, read.hits, guessSets, { training, fixed: () => false, health: true, near: true,
+    paces: read.paces, chains: read.chains, splits: read.splits, seed: 1 });
+  model.destroy();
+  assert(fit.length, `the hit after a shared HP change stayed unfit: ${fit.unfit}`);
+  const fitted = fit.reduce((sets, { slot, patch }) => sets.map((team, s) => s !== slot.s ? team :
+    team.map((set, i) => i !== slot.i ? set : { ...set, ...patch, evs: patch.evs || set.evs })), guessSets);
+  const played = play(fitted);
+  assert.equal(jab(played.turns[4]), jab(real.turns[4]), JSON.stringify(played.turns[4]));
+}
+console.log('PASS: the hit after a shared HP change moves both maxima together.');
+
 // A move an ability drew in was chosen for another target.
 for (const [ability, drawer, move, species, own] of [
   ['Lightning Rod', 'Raichu', 'Thunderbolt', 'Blissey', 'Natural Cure'], ['Storm Drain', 'Gastrodon', 'Scald', 'Slowking', 'Oblivious']]) {
@@ -3763,6 +3837,29 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert(game.observed.some(line => line.endsWith('|341/341')));
     const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 120, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // Two effects at the end of a turn come in the order of their holders' Speeds, and an
+  // Immunity would have kept the poison off.
+  {
+    const game = played('gen9nationaldex', [
+      [{ species: 'Zangoose', ability: 'Toxic Boost', item: 'Toxic Orb', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Protect'] }],
+      [{ species: 'Blaziken', ability: 'Speed Boost', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Swords Dance'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1']], 0);
+    const told = ['|-ability|p2a: Blaziken|Speed Boost|boost', '|-status|p1a: Zangoose|tox|[from] item: Toxic Orb'].map(line => game.observed.indexOf(line));
+    assert(told[0] > 0 && told[0] < told[1], game.observed.join('\n'));
+    const sets = readOff(game);
+    assert.equal(sets[0][0].ability, 'Toxic Boost');
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 12, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // A battle put back to an earlier turn keeps the rules added to its format's name.
+  {
+    const game = played('gen9ou@@@hproundeddownmod', [
+      [{ species: 'Raikou', ability: 'Pressure', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Scald', 'Volt Switch'] }],
+      [{ species: 'Great Tusk', ability: 'Protosynthesis', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Rapid Spin', 'Bulk Up'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1']], 0, '1,2,3,6');
+    const { built, work } = await searchReplay({ ...game, known: [true, true] });
+    assert(built.report.complete && work.rebuilds <= 2, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
   // Arbok comes back with more HP than it left with, so the Zoroark behind it was
   // one of the two. That reading comes first, before any search under the names shown.

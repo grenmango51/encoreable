@@ -835,9 +835,10 @@ async function tiedInvestments(base, actors, turn, training) {
 
 /** How fast Showdown has these two act, for every Speed either could have: for
  * two moves where it last put them in order, which a Mega Evolution earlier in
- * the turn can change, and else at the start of the turn or once it is over.
+ * the turn can change, for two effects at its end just before the first of those
+ * (a Speed Boost is one), and else at the start of the turn or once it is over.
  * `changed` says which of them then had another forme's Speed. */
-async function paces(trial, turn, { ended = false, moves = false }, actors) {
+async function paces(trial, turn, { ended = false, moves = false, closing = false }, actors) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   // One that copied another acts by that one's Speed, which is its slot here.
@@ -861,7 +862,7 @@ async function paces(trial, turn, { ended = false, moves = false }, actors) {
     mon.species.baseStats.spe !== b.dex.species.get(mon.set.species).baseStats.spe) };
   const follow = (b) => {
     const { getActionSpeed, runAction } = b;
-    let acted = false;
+    let acted = closing;
     b.getActionSpeed = (action) => {
       const k = acted || action.choice !== 'move' ? -1 : mons.indexOf(action.pokemon);
       if (k >= 0) tables[k] = table(b, mons[k], k);
@@ -869,6 +870,7 @@ async function paces(trial, turn, { ended = false, moves = false }, actors) {
     };
     b.runAction = (action) => {
       acted ||= action.choice === 'move' && mons.includes(action.pokemon);
+      if (closing && action.choice === 'residual') read(b);
       return runAction.call(b, action);
     };
   };
@@ -880,7 +882,7 @@ async function paces(trial, turn, { ended = false, moves = false }, actors) {
       if (tables && (b.turn > turn || b.ended)) break;
       if (tables || !(ended ? b.turn > turn || b.ended : b.turn === turn)) continue;
       read(b);
-      if (!tables || !moves) break;
+      if (!tables || !moves && !closing) break;
       follow(b);
     }
     if (!tables && ended && stream.battle?.p2?.team) read(stream.battle);
@@ -1324,6 +1326,12 @@ function standing(diff, turns, slots) {
   }
   return new Map([...at].map(([position, who]) => [position,
     slots.find(x => who && x.side === identSide(who) && x.name === identName(who))]));
+}
+
+// Whether the replay went another way among the effects at the end of a turn.
+function atClose(diff, turns) {
+  const rest = turns[diff.turn]?.slice(Math.max(0, diff.index)) || [], end = rest.indexOf('|upkeep');
+  return end >= 0 && !rest.slice(0, end).some(line => opensMoveAct(line) || /^\|(?:switch|drag)\|/.test(line));
 }
 
 // Whose Speed this Pokemon acts by just before the replay went another way: its
@@ -2835,7 +2843,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!actors.every(Boolean)) return;
         // A replacement goes by the Speed left to the one that fainted.
         const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') : lines.every(line => line.startsWith('|-'));
-        const paced = await paces(trial, d.turn, { ended: over, moves: lines.every(opensMoveAct) }, actors);
+        const closing = !switching && over && atClose(d, turns);
+        const paced = await paces(trial, d.turn, { ended: over && !closing, moves: lines.every(opensMoveAct), closing }, actors);
         if (!paced) return;
         const { tables } = paced;
         for (const [k, { slot }] of actors.entries()) if (slot && paced.changed[k]) formes.add(slot);
@@ -3353,7 +3362,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (better(trial.score, next.score)) next = trial;
         if (further()) return true;
         if (readable(trial)) made.push({ trial, moved });
-        return false;
+        // Right about this hit, it can uncover what another item or ability told of there.
+        const { actual, turn, index } = difference(trial);
+        if (Number.isFinite(trial.score[2]) || turn !== diff.turn || index !== diff.index || uncovered.has(actual)) return false;
+        uncovered.add(actual);
+        return tryAnnouncement(trial, new Set(moved), made);
       };
       try {
         let front = from;
@@ -3842,6 +3855,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // the first can expose a different holder's announcement on exactly
     // the same line. Follow that line while it names a new hidden slot.
     let announcements = 0;
+    const uncovered = new Set([diff.actual]);
     const shownBy = name => slots.find(x => x.side === name?.slice(0, 2) && x.name === name.slice(5));
     const tryAnnouncement = async (base, changed = new Set(), undone = []) => {
       const d = difference(base);
@@ -4195,7 +4209,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
             });
             const answer = seed => fitHits(model, asked, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health,
-              near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && read.paces, chains: [...chains.values()], seed });
+              near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && read.paces, chains: [...chains.values()], splits: read.splits, seed });
             // Working one out again from other numbers costs far less than a trial.
             let patches = answer(round + 1);
             for (let again = 1; patches.unfit && again < 4; again++) {
@@ -4286,7 +4300,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const maxima = new Map(struck.map(slot => [slot, printing(slot, start.sets)?.hp]).filter(([, hp]) => hp !== undefined));
       const fit = (hits, steps, maxima) => {
         const patches = fitHits(model, hits, start.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
-          health: true, unshown, paces: read.paces, ranks: read.ranks, chains: read.chains, steps, maxima });
+          health: true, unshown, paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits, steps, maxima });
         const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
         return { sets, off: patches.unfit || struck.some(slot => printing(slot, sets)) };
       };
@@ -4456,6 +4470,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         try { if (slot && !slot.pinned) returned.push(...await swaps(model, [slot])); } finally { model.destroy(); }
         if (further()) break experiments;
       }
+      // Two effects at the end of a turn, of two Pokemon: nothing but who was faster.
+      if ([want, got].every(p => p[1]?.startsWith('-') && /^p[12][a-d]: /.test(p[2])) && want[2] !== got[2] && atClose(diff, turns)) {
+        const model = new Battle({ formatid });
+        try {
+          const step = await allInOrder(model, { trial: best, moved: [] });
+          if (step && better(step.trial.score, next.score)) next = step.trial;
+        } finally { model.destroy(); }
+        if (further()) break experiments;
+      }
       if (order === 'chain') {
         if (options.solveFirst) await solve();
         if (further() || await chase()) break experiments;
@@ -4498,11 +4521,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         mended = true;
         if (await mendRefused()) break experiments;
       } else if (chaining) {
-        const model = new Battle({ formatid }), made = returned, told = [];
+        const model = new Battle({ formatid }), made = returned, told = [], held = [];
         try {
           made.push(...await swaps(model));
           if (await together(model, true)) break experiments;
-          made.push(...await facing(), ...await spared(model));
+          made.push(...await facing());
+          held.push(...await spared(model));
+          made.push(...held);
           if (further()) break experiments;
           if (field && await tryAnnouncement(best, new Set(), told)) break experiments;
           made.push(...told);
@@ -4512,9 +4537,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         } finally { model.destroy(); }
         if (further() || await chase(made)) break experiments;
         // The item that makes an effect last can be right although the hits then need more
-        // than one other change.
-        for (const { trial, moved } of told.filter(x => Number.isFinite(x.trial.score[2])).slice(0, 4)) {
-          await solveHolding(await solveHits(trial), undefined, moved);
+        // than one other change, and so can one that a Knock Off does not take.
+        const missing = new Map([...told, ...held].filter(x => Number.isFinite(x.trial.score[2]))
+          .reverse().map(x => [`${x.moved} ${x.trial.score} ${difference(x.trial).actual}`, x]));
+        for (const { trial, moved } of [...missing.values()].reverse().slice(0, 4)) {
+          const solved = await solveHits(trial);
+          if (further()) break experiments;
+          await solveHolding(solved, undefined, moved);
           if (further()) break experiments;
         }
         // So can one that Showdown asked about here by its name (Heavy-Duty Boots), where the

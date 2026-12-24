@@ -73,6 +73,7 @@ const OLD_WORDING = [
   [/^(\|-activate\|[^|]*\|)move: (?=Skill Swap\|)/, '$1'],
   [/^(\|-ability\|[^|]*\|[^|]*\|)(?=\[from\] ability: (Trace|Receiver|Power of Alchemy)\|)/, '$1$2|'],
   [/^(\|-activate\|[^|]*\|ability: (?:Mummy|Lingering Aroma)\|)([^|]*)\|\[of\] ([^|]*)$/, '$1$3|[ability] $2'],
+  [/^\|-activate\|([^|]*)\|ability: Wandering Spirit\|([^|]*)\|Wandering Spirit\|\[of\] ([^|]*)$/, '|-activate|$3|Skill Swap|Wandering Spirit|$2|[of] $1'],
   [/^(\|-hint\|Psychic Terrain doesn't affect )Pokémon immune to Ground\.$/, '$1airborne Pokémon.'],
   [/^(\|-ability\|[^|]*\|Supersweet Syrup)\|boost$/, '$1'],
   [/^(\|-item\|.*\|\[from\] ability: Frisk\|.*)\|\[identify\]$/, '$1'],
@@ -81,8 +82,6 @@ const OLD_WORDING = [
   [/\|\[from\] move: (?=Pursuit$)/, '|[from] '],
   [/^(\|move\|.*\|\[from\] )(?=(?:Assist|Copycat|Instruct|Metronome|Mirror Move|Nature Power|Sleep Talk)(?:\||$))/, '$1move: '],
   [/^(\|-side(?:start|end)\|[^|]*\|)(?=Light Screen$)/, '$1move: '],
-  [/^(\|move\|[^|]*\|[^|]*\|[^|]*(?:\|.*)?)\|\[spread\] ?$/, '$1'],
-  [/^\|-ability\|([^|]*)\|(Mummy|Lingering Aroma)\|([^|[]+)\|\[from\] ability: \2\|\[of\] ([^|]*)$/, '|-activate|$4|ability: $2|$1|[ability] $3'],
 ];
 // A format's rules and hints, which upstream spelled "Pokémon" until October 2026 and
 // mostly "Pokemon" since: both sides are brought to the plain spelling.
