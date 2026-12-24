@@ -67,7 +67,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
   const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map();
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  let hooked = false, current = null, asked = null, read = null, low = 1, printed;
+  let hooked = false, current = null, asked = null, read = null, cut = NaN, low = 1, printed;
   try {
     for (const command of trial.built.inputLog) {
       await stream.write(command);
@@ -83,6 +83,21 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const at = this.log.length, rolled = randomizer.call(this, amount);
         if (current && amount > 0) Object.assign(current, { roll: rolled / amount, rolled, base: amount, rolledAt: at });
         return rolled;
+      };
+      // What the stats made of a hit, before it was cut to a whole number, and each
+      // time it was changed and cut again after that.
+      const { trunc, modify } = b, { modifyDamage } = b.actions;
+      b.trunc = (amount, ...bits) => trunc(cut = amount, ...bits);
+      b.modify = function (value, ...by) {
+        const made = modify.call(this, value, ...by);
+        const apply = x => modify.call({ trunc }, x, ...by);
+        // How effective a move is passes through here as well, by a factor of one.
+        if (current?.steps && apply(4096) !== 4096) current.steps.push({ value, made, apply, rolled: current.roll !== undefined });
+        return made;
+      };
+      b.actions.modifyDamage = function (base, ...args) {
+        if (current && Math.floor(cut) === base) Object.assign(current, { raw: cut, steps: [] });
+        return modifyDamage.call(this, base, ...args);
       };
       b.actions.getDamage = function (source, target, ...rest) {
         const outer = current, mine = current = { target, turn: b.turn, at: b.log.length, hp: target?.hp, max: target?.maxhp,
@@ -261,7 +276,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
         // A knockout only says that the hit took no less than was left. Showdown
         // cuts to whole numbers after the roll as well.
-        takes: [was[0] - is[1] - 1 / hit.max, is[1] === 0 ? Infinity : was[1] - is[0] + 1 / hit.max] });
+        takes: [was[0] - is[1] - 1 / hit.max, is[1] === 0 ? Infinity : was[1] - is[0] + 1 / hit.max],
+        ...(line.hit && hit.raw && hit.roll && is[1] > 0 && { exact: { was, is, raw: hit.raw, amounts: amountsOf(hit) } }) });
     }
     // Off a knockout, a drain is a share of the HP that was left, which any roll
     // of the hits before can have changed. It says how many times the one maximum is
@@ -323,6 +339,36 @@ function simplest(from, to) {
   const whole = Math.floor(from);
   if (whole === from || whole + 1 < to) return whole === from ? whole : whole + 1;
   return whole + 1 / simplest(1 / (to - whole), 1 / (from - whole));
+}
+
+// What makes one whole number of another: the least fraction that does, cut down, of
+// the number itself or of 2 more.
+function becomes(from, to) {
+  if (from === to) return x => x;
+  if (from + 2 === to) return x => x + 2;
+  for (let q = 1; q <= 4096; q++) {
+    for (const more of [0, 2]) {
+      const p = Math.ceil(to * q / (from + more) - 1e-9);
+      if (p > 0 && p / q * (from + more) < to + 1 - 1e-9) return x => Math.floor((x + more) * p / q + 1e-9);
+    }
+  }
+}
+
+// What each roll of a hit takes at some other times the stats it had, by the same
+// changes that Showdown made to this one.
+function amountsOf({ raw, base, rolled, steps, amount }) {
+  const run = (from, to, some) => {
+    const all = [];
+    let at = from;
+    for (const { value, made, apply } of some) { all.push(becomes(at, value), apply); at = made; }
+    all.push(becomes(at, to));
+    return all.every(Boolean) && (x => all.reduce((x, change) => change(x), x));
+  };
+  const first = run(Math.floor(raw), base, steps.filter(step => !step.rolled)), then = run(rolled, amount, steps.filter(step => step.rolled));
+  return first && then && (times => {
+    const whole = first(Math.floor((raw * 50 + 0.5) * times / 50));
+    return Array.from({ length: ROLLS }, (_, face) => Math.max(1, then(Math.floor(whole * (100 - face) / 100))));
+  });
 }
 
 /**
@@ -529,6 +575,26 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     state.stats = STAT_IDS.map(stat => tableOf(state, stat, null));
     state.from = state.stats.map(table => table(state.set.evs, state.own));
   }
+  // How many of its rolls leave an HP that prints what the log shows. A hit takes whole
+  // numbers, so between two rolls next to each other some amounts are never dealt.
+  const rollsOf = ({ hit: { exact, max }, ends }) => {
+    if (!exact?.amounts) return;
+    let force = 0, whole = max;
+    for (const { state, stat, table, value, sign } of ends) {
+      if (stat === 'hp') whole = Math.round(Math.exp(table(state.evs, state.nature)));
+      else force += sign * (table(state.evs, state.nature) - value);
+    }
+    const [was, is] = [exact.was, exact.is].map(([from, to]) => {
+      const least = Math.ceil(from * whole - 1e-6), most = Math.floor(to * whole + 1e-6);
+      return least > most ? [Math.round((from + to) / 2 * whole), Math.round((from + to) / 2 * whole)] : [least, most];
+    });
+    const key = Math.round(force * 1e5) * 1000 + whole;
+    exact.known ??= new Map();
+    if (!exact.known.has(key)) {
+      exact.known.set(key, exact.amounts(Math.exp(force)).filter(x => x >= was[0] - is[1] && x <= was[1] - is[0]).length);
+    }
+    return exact.known.get(key);
+  };
   // How far a hit is, as a share, from what it took whatever its roll. Where some
   // rolls do it, a little for each that does not.
   const off = part => {
@@ -541,7 +607,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (floor > 0 && force < Math.log(floor)) part.wrong = Math.max(part.wrong, Math.log(floor) - force);
     if (ceiling < Infinity && force > Math.log(ceiling)) part.wrong = Math.max(part.wrong, force - Math.log(ceiling));
     if (!part.wrong && part.hit.apart?.some(by => Math.abs(force - by) < 0.001)) part.wrong = 0.001;
+    const fits = part.wrong ? 0 : rollsOf(part);
+    if (fits === 0) part.wrong ||= 0.001;
     if (part.wrong) return part.wrong + 0.03;
+    if (fits) return -0.002 * Math.log(fits / ROLLS);
     const rolls = most > least ? (Math.min(most, to) - Math.max(least, from)) / (most - least) : 1;
     return -0.002 * Math.log(Math.max(rolls, 0.02));
   };

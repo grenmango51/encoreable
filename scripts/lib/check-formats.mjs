@@ -3768,6 +3768,42 @@ for (const [from, teams, choices, tag] of [
   const read = tag => { const at = turns[1].findIndex(line => line.endsWith(tag)); assert(at > 0, turns[1].join('\n')); return hits.some(hit => hit.key === `1|${at}`); };
   assert.deepEqual([read('|[from] recoil'), read('|[from] Recoil')], [false, true]);
 }
+// Read from a guess with other stats, a hit still tells the amount of each roll at the real
+// ones, and a spread is only offered where one of them leaves an HP the log allows.
+for (const [formatid, attacker, defender, choice] of [
+  ['gen9ou', { species: 'Garchomp', ability: 'Rough Skin', item: 'Life Orb', moves: ['Earthquake'] }, { species: 'Hippowdon', ability: 'Sand Force', moves: ['Slack Off'] }, 'move 1'],
+  ['gen9ou', { species: 'Weavile', ability: 'Pressure', item: '', moves: ['Ice Shard'] }, { species: 'Suicune', ability: 'Pressure', moves: ['Calm Mind'] }, 'move 1'],
+  ['gen3ou', { species: 'Snorlax', ability: 'Immunity', item: 'Leftovers', moves: ['Body Slam'] }, { species: 'Skarmory', ability: 'Keen Eye', moves: ['Spikes'] }, 'move 1'],
+]) {
+  const training = trainingFor(formatid), play = (atk, def) => {
+    const teams = [[{ ...attacker, evs: { hp: 4, atk } }], [{ ...defender, evs: { hp: 252, def } }]].map((team, s) => Teams.pack(checkedTeam(formatid,
+      team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    if (formatid === 'gen9ou') game.makeChoices('team 1', 'team 1');
+    for (let n = 0; n < 2; n++) game.makeChoices(choice, 'move 1');
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    game.destroy();
+    return { inputLog, turns };
+  };
+  const slots = [attacker, defender].map(({ species }, s) => ({ s, i: 0, side: sides[s], name: species, max: null }));
+  const real = play(180, 88), guess = play(0, 252), end = real.turns.length - 1;
+  const [is, was] = await Promise.all([real, guess].map(async ({ inputLog }) => (await readHits({ built: { inputLog } }, slots, real.turns, 0,
+    { turn: end, index: real.turns[end].length })).hits.filter(hit => hit.exact)));
+  assert(is.length >= 2 && was.length === is.length, JSON.stringify([is.length, was.length, real.turns.slice(1)]));
+  for (const [i, hit] of was.entries()) {
+    const other = is[i], times = other.raises.value / hit.raises.value * hit.against.value / other.against.value;
+    assert.deepEqual(hit.exact.amounts(times), other.exact.amounts(1), `${formatid} ${attacker.species}`);
+    // Only one amount, that of the real spreads' weakest roll, is left to it.
+    const least = other.exact.amounts(1).at(-1) / hit.max, exact = { ...hit.exact, was: [1, 1], is: [1 - least, 1 - least] };
+    const bare = [attacker, defender].map((set, s) => [{ ...set, level: 100, nature: 'Serious', evs: { hp: s ? 252 : 4, atk: 0, def: s ? 252 : 0, spa: 0, spd: 0, spe: 0 } }]);
+    const [model, one] = [new Battle({ formatid }), { ...hit, exact, takes: [least - 1 / hit.max, least + 1 / hit.max] }];
+    const evs = fitHits(model, [one], bare, { training, fixed: () => true }).reduce((sets, { slot, patch }) => sets.map((x, s) => (s === slot.s ? patch.evs : x)), bare.map(([x]) => x.evs));
+    const at = (s, stat) => model.statModify(model.dex.species.get(bare[s][0].species).baseStats, { ...bare[s][0], evs: evs[s], ivs: { [stat]: 31 } }, stat);
+    const dealt = hit.exact.amounts(at(0, 'atk') / hit.raises.value * hit.against.value / at(1, 'def'));
+    model.destroy();
+    assert(dealt.includes(Math.round(least * hit.max)), `${formatid} ${attacker.species} ${dealt} ${least * hit.max}`);
+  }
+}
 // What changes a hit at its end (Life Orb) is asked after the log says how effective it is.
 for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['Snorlax', 'Thick Fat', false]]) {
   const formatid = 'gen9ou', teams = [
