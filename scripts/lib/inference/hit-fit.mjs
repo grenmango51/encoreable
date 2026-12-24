@@ -824,7 +824,7 @@ function dice(seed) {
  * the stats that have to stay the largest. With `paces` the Speeds are free as far as
  * those stay in order. `maxima` holds the HP investment of some slots at another value.
  * `gear` holds other items for a slot, each with the times it would have made each hit of.
- * Returns the changed sets by slot, how many hits stay `unfit` and how many Speeds `unpaced`.
+ * Returns the changed sets by slot, how many hits and compared stats stay `unfit` and how many Speeds `unpaced`.
  */
 export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
@@ -1265,5 +1265,6 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     .map(({ slot, set, own, least, evs, nature, worn, gear }) => ({ slot, patch: { nature: nature === own ? set.nature : nature.name, ...(worn && { item: gear[worn].item }),
       evs: Object.fromEntries(STAT_IDS.map(s => [s, Math.max(0, evs[s])])),
       ...(least && { ivs: Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap + Math.min(0, evs[s]) / step])) }) } })),
-  { unpaced: parts.filter(part => part.wrong && part.pace).length, unfit: parts.filter(part => part.wrong && !part.pace).length + linked.reduce((sum, chain) => sum + splits(chain), 0) + unprinted().length });
+  { unpaced: parts.filter(part => part.wrong && part.pace).length, unfit: parts.filter(part => part.wrong && !part.pace).length + linked.reduce((sum, chain) => sum + splits(chain), 0) +
+    unprinted().length + all.filter(state => torn(state)).length });
 }

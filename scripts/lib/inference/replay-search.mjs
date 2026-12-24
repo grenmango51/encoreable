@@ -4486,7 +4486,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // fit costs a trial.
     const solveSwapped = async (start) => {
       if (!readable(start)) return;
-      const read = await readHits(start, slots, turns, channel, difference(start)), model = new Battle({ formatid }), unshown = unshownIn();
+      const missed = difference(start), read = await readHits(start, slots, turns, channel, missed), model = new Battle({ formatid }), unshown = unshownIn();
+      // What an effect compared the other way there is asked for as well.
+      const ranks = [...read.ranks, ...sameButStat(missed) && read.turned ? [read.turned] : []];
       const struck = [...new Set(read.hits.map(hit => hit.target))].filter(slot => slot && !slot.pinned && !slot.max);
       const lost = (slot, set) => unshown(slot)(hpAt(model, bodyIn(model, slot, set), set, set.evs.hp));
       // The investment nearest to this one whose maximum prints the most lines.
@@ -4499,7 +4501,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const maxima = new Map(struck.map(slot => [slot, printing(slot, start.sets)?.hp]).filter(([, hp]) => hp !== undefined));
       const fit = (hits, steps, maxima, gear, seed) => {
         const patches = fitHits(model, hits, start.sets, { gear, seed, training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
-          health: true, unshown, paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits, steps, maxima });
+          health: true, unshown, paces: read.paces, ranks, chains: read.chains, splits: read.splits, steps, maxima });
         const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
         return { sets, off: patches.unfit || struck.some(slot => printing(slot, sets)) };
       };

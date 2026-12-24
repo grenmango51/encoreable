@@ -4717,6 +4717,18 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const at = [0, 1].map(steps => fit(guess, read, { health: true, ...(steps ? {} : { steps: 0 }) }).unfit);
     assert(at[0] > 0 && at[1] === 0, JSON.stringify(at));
   }
+  // An Alomomola whose Defense a Download found to be the lower one takes these hits from Choice Specs
+  // only: without them its Special Defense has to be lower, and that is no answer either.
+  {
+    const play = (item, nature, spd) => duel([{ species: 'Genesect', ability: 'Download', item, nature: 'Modest', evs: { spa: 32, spe: 32 }, moves: ['Ice Beam'] },
+      { species: 'Alomomola', ability: 'Regenerator', nature, evs: { hp: 32, spd }, moves: ['Safeguard', 'Rest'] }],
+    [1, 1, 2, 1, 1, 2, 1].map(n => ['move 1', `move ${n}`]), { formatid: 'gen9championsnationaldex' });
+    const guess = play('', 'Calm', 32), read = await guess.read(play('Choice Specs', 'Calm', 32).turns);
+    const options = { training: trainingFor(guess.formatid), fixed: () => false }, worn = { item: 'Choice Specs', by: new Map(read.hits.map(hit => [hit.key, hit.raises?.stat === 'spa' ? 1.5 : 1])) };
+    assert(read.hits.length > 5 && read.ranks.length === 1, JSON.stringify([read.hits.length, read.ranks.length]));
+    const at = [null, new Map([[guess.slots[0], [worn]]])].map(gear => fit(guess, read, { ...options, ...(gear && { gear }) }));
+    assert(at[0].unfit > 0 && at[1].unfit === 0 && at[1].some(({ patch }) => patch.item === 'Choice Specs'), JSON.stringify(at.map(x => x.unfit)));
+  }
 }
 console.log('PASS: spreads for every hit at once, the share behind every HP printed, the rolls that leave each HP shown, at these spreads or at others, and an item, a Speed, an IV or two maxima that the hits ask for.');
 
