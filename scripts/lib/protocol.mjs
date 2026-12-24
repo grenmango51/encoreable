@@ -81,6 +81,7 @@ const OLD_WORDING = [
   [/^(\|-damage\|.*\|\[from\] Recoil)\|\[of\] [^|]*$/, '$1'],
   [/^\|-curestatus\|[^|]*\|[^|]*\|\[from\] ability: Natural Cure$/, '$&|[silent]'],
   [/^(\|-immune\|[^|]*)\|\[msg\]/, '$1'],
+  [/\[from\] sandstorm(?=\||$)/, '[from] Sandstorm'],
   [/\|\[from\] move: (?=Pursuit$)/, '|[from] '],
   [/^(\|move\|.*\|\[from\] )(?=(?:Assist|Copycat|Instruct|Metronome|Mirror Move|Nature Power|Sleep Talk)(?:\||$))/, '$1move: '],
   [/^(\|-side(?:start|end)\|[^|]*\|)(?=Light Screen$)/, '$1move: '],
