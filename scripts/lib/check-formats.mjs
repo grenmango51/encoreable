@@ -4717,6 +4717,18 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const at = [0, 1].map(steps => fit(guess, read, { health: true, ...(steps ? {} : { steps: 0 }) }).unfit);
     assert(at[0] > 0 && at[1] === 0, JSON.stringify(at));
   }
+  // A drain comes from the roll of its hit. At the guess one roll leads the Blissey from 90% to 79% and
+  // others the Venusaur to 80%, but none does both. How Showdown cuts a half shows in any odd drain
+  // before, so that each roll drains one amount.
+  {
+    const play = (hp, spa, hp2, spd, n) => duel([{ species: 'Venusaur', ability: 'Overgrow', evs: { hp, spa, spe: 4 }, moves: ['Giga Drain'] },
+      { species: 'Blissey', ability: 'Natural Cure', evs: { hp: hp2, spd, spe: 4 }, moves: ['Seismic Toss'] }], again(['move 1', 'move 1'], n));
+    const real = play(84, 172, 116, 196, 2), guess = play(84, 132, 116, 224, 2), read = await guess.read(real.turns);
+    const at = [fit(real, await real.read(), { health: true, steps: 0 }), fit(guess, read, { health: true, steps: 0 }), fit(guess, read, { health: true })].map(x => x.unfit);
+    assert(at[0] === 0 && at[1] > 0 && at[2] === 0, JSON.stringify(at));
+    const drains = (await play(84, 172, 116, 196, 5).read()).hits.filter(hit => hit.exact?.of).map(hit => hit.exact.amounts(1).map(x => new Set([x].flat()).size));
+    assert(drains.length > 2 && drains.flat().every(n => n === 1), JSON.stringify(drains));
+  }
   // An Alomomola whose Defense a Download found to be the lower one takes these hits from Choice Specs
   // only: without them its Special Defense has to be lower, and that is no answer either.
   {

@@ -2242,7 +2242,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const inspectStats = (trial, earlier = order === 'fit') =>
     statHints(trial, slots, channel, difference(trial), earlier);
-  const tried = new Set();
+  const tried = new Set(), halves = {};
   const work = searchWork();
   // Don't commit the whole first pass to a local HP improvement.
   // Change to stat edits promptly and keep the original orders available.
@@ -4337,7 +4337,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           let trial = start, furthest = null;
           // Each answer starts from the last, as long as they get anywhere.
           for (let round = 0, idle = 0; idle < 1; round++) {
-            let d = difference(trial), read = await readHits(trial, slots, turns, channel, d);
+            let d = difference(trial), read = await readHits(trial, slots, turns, channel, d, halves);
             // The same spreads with other rolls can be enough. What a roll does is
             // only worked out until it is played, so an equal trial can teach the next.
             const refused = new Set();
@@ -4351,7 +4351,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               else same++;
               trial = again;
               d = difference(trial);
-              read = await readHits(trial, slots, turns, channel, d);
+              read = await readHits(trial, slots, turns, channel, d, halves);
             }
             if (done()) return top;
             for (const hit of read.hits) known.set(hit.key, hit);
@@ -4486,7 +4486,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // fit costs a trial.
     const solveSwapped = async (start) => {
       if (!readable(start)) return;
-      const missed = difference(start), read = await readHits(start, slots, turns, channel, missed), model = new Battle({ formatid }), unshown = unshownIn();
+      const missed = difference(start), read = await readHits(start, slots, turns, channel, missed, halves), model = new Battle({ formatid }), unshown = unshownIn();
       // What an effect compared the other way there is asked for as well.
       const ranks = [...read.ranks, ...sameButStat(missed) && read.turned ? [read.turned] : []];
       const struck = [...new Set(read.hits.map(hit => hit.target))].filter(slot => slot && !slot.pinned && !slot.max);
