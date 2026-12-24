@@ -72,6 +72,7 @@ const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|
 const OLD_WORDING = [
   [/\|\[from\](?=\w)/, '|[from] '],
   [/^(\|-weather\|)Snow(?=\||$)/, '$1Snowscape'],
+  [/^(\|-activate\|[^|]*\|)(?:move: )?Skill Swap\|([^|]+)\|\[ability\] ([^|]*)\|\[ability2\] ([^|]*)$/, '$1Skill Swap|$3|$4|[of] $2'],
   [/^(\|-activate\|[^|]*\|)move: (?=Skill Swap\|)/, '$1'],
   [/^(\|-ability\|[^|]*\|[^|]*\|)(?=\[from\] ability: (Trace|Receiver|Power of Alchemy)\|)/, '$1$2|'],
   [/^(\|-activate\|[^|]*\|ability: (?:Mummy|Lingering Aroma)\|)([^|]*)\|\[of\] ([^|]*)$/, '$1$3|[ability] $2'],

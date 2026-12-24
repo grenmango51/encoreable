@@ -516,6 +516,7 @@ console.log('PASS: a move an Illusion user cannot have settles who was there.');
     ['|-ability|p1a: D|Supersweet Syrup|boost', '|-ability|p1a: D|Supersweet Syrup'],
     ['|-item|p2a: B|Leftovers|[from] ability: Frisk|[of] p1a: D|[identify]', '|-item|p2a: B|Leftovers|[from] ability: Frisk|[of] p1a: D'],
     ['|move|p1a: S|Surf|p2a: B|[from] Sleep Talk', '|move|p1a: S|Surf|p2a: B|[from] move: Sleep Talk'],
+    ['|-activate|p1a: B|move: Skill Swap|p2b: M|[ability] Contrary|[ability2] Levitate', '|-activate|p1a: B|Skill Swap|Contrary|Levitate|[of] p2b: M'],
     ['|move|p1a: S|Surf|p2a: B|[from]Assist', '|move|p1a: S|Surf|p2a: B|[from] move: Assist'],
     ["|-hint|Sleep Clause Mod prevents players from putting more than one of their opponent's Pokémon to sleep at a time",
       "|-hint|Sleep Clause Mod prevents players from putting more than one of their opponent's Pokemon to sleep at a time"],
@@ -544,6 +545,16 @@ console.log('PASS: a move an Illusion user cannot have settles who was there.');
   const later = ['|move|p1a: Jirachi|U-turn|p2a: Gengar', '|-immune|p2a: Gengar', '|switch|p2a: Gengar|Gengar, M|100/100', '|turn|3', '|switch|p1a: Swampert|Swampert, F|100/100'];
   const now = [...passed.slice(0, 3), `${passed[3]}|[from] Baton Pass`, ...later];
   assert.deepEqual([[...passed, ...later], now].map(inTodaysLines), [now, now]);
+  // A Terastallized Pokemon no longer has its type told in a silent line. Others do.
+  const typed = (who, type) => `|-start|${who}|typechange|${type}|[silent]`, grown = ['|-terastallize|p2a: K|Fairy', '|move|p2a: K|Tera Blast|p1a: T', '|switch|p2a: K|Kingambit, M, tera:Fairy|100/100'];
+  assert.deepEqual(inTodaysLines([typed('p2a: K', 'Dark'), grown[0], typed('p2a: K', 'Fairy'), grown[1], typed('p1a: K', 'Water'), grown[2], typed('p2a: K', 'Fairy')]),
+    [typed('p2a: K', 'Dark'), grown[0], grown[1], typed('p1a: K', 'Water'), grown[2]]);
+  // Until 3 February 2026 a Pursuit on the way out ended an Illusion for all to see.
+  const chased = (day, told, name, by = '|[from] Pursuit') => [`|t:|${Date.parse(day) / 1000}`, '|-activate|p2a: Monica|move: Pursuit', `|move|p1a: T|Pursuit|p2a: Monica${by}`,
+    '|-damage|p2a: Monica|0 fnt', ...told, `|faint|p2a: ${name}`, '|switch|p2a: Zoroark|Zoroark-Hisui, M|100/100'];
+  const shown = ['|replace|p2a: Zoroark|Zoroark-Hisui, M', '|-end|p2a: Zoroark|Illusion'], [before, since] = ['2026-02-01', '2026-03-01'];
+  assert.deepEqual(inTodaysLines(chased(before, shown, 'Zoroark')), chased(before, [], 'Monica'));
+  for (const day of [since, before]) assert.deepEqual(inTodaysLines(chased(day, shown, 'Zoroark', '')), chased(day, shown, 'Zoroark', ''));
   // The breeds of a Paldean Tauros have had their names since 21 January 2023.
   const herd = names => ['|poke|p1|Tauros, M|', ...names.flatMap(name => [`|poke|p1|Tauros-Paldea${name}, M|`, `|switch|p2a: T|Tauros-Paldea${name}, M, shiny|100/100`])];
   const breeds = herd(['-Combat', '-Blaze', '-Aqua']);

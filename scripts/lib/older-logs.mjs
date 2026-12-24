@@ -318,6 +318,33 @@ function named(lines) {
   return start < 0 ? lines : lines.filter((line, i) => i < start || !line.startsWith('|rated|'));
 }
 
+// One that Pursuit caught on its way out lost its Illusion for all to see until 3 February
+// 2026. Today it keeps the name it was under.
+const CALLED_BACK = Date.UTC(2026, 1, 4);
+function masked(lines) {
+  if (!playedBefore(lines, CALLED_BACK)) return lines;
+  let left = null, seen = null;
+  return lines.flatMap((line) => {
+    if (/^\|(?:move|switch|drag|turn|upkeep)\|?/.test(line)) [left, seen] = [CAUGHT.exec(line)?.[1], null];
+    const who = left && /^\|replace\|([^|]*)\|/.exec(line)?.[1];
+    if (who?.slice(0, 3) === left?.slice(0, 3) && who) { seen = who; return []; }
+    if (!seen) return [line];
+    return line === `|-end|${seen}|Illusion` ? [] : [line.replaceAll(`|${seen}`, `|${left}`)];
+  });
+}
+
+// A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
+// came in and at the end of a turn, until 21 December 2022.
+function crowned(lines) {
+  const changed = new Set(), id = who => who?.replace(/^(p[1-4])[a-d]/, '$1');
+  return lines.filter((line) => {
+    const [, kind, who, what, , silent] = line.split('|');
+    if (kind === '-terastallize') changed.add(id(who));
+    if (kind === 'faint') changed.delete(id(who));
+    return !(kind === '-start' && what === 'typechange' && silent === '[silent]' && changed.has(id(who)));
+  });
+}
+
 // The breeds of a Paldean Tauros went by their types, and the first one by no name of its
 // own, until 21 January 2023.
 const BREED = { '-Fire': '-Blaze', '-Water': '-Aqua', '': '-Combat' };
@@ -328,5 +355,5 @@ function bred(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, bred, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, bred, crowned, masked, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
