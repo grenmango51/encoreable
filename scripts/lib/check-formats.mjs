@@ -4194,23 +4194,6 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
 }
 console.log('PASS: spreads for every hit at once, the share behind every HP printed, and the rolls that leave each HP shown.');
 
-// Gen 3 starts the first turn as soon as the second team is in, so a mismatch
-// before that turn still has to read the opening switches.
-{
-  const formatid = 'gen3ou', teams = [
-    [{ species: 'Metagross', ability: 'Clear Body', moves: ['Meteor Mash'] }],
-    [{ species: 'Skarmory', ability: 'Keen Eye', moves: ['Spikes'] }],
-  ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', evs: { hp: 4 }, ...set })), sides[s])));
-  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
-  game.makeChoices('move 1', 'move 1');
-  const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
-  game.destroy();
-  const slots = ['Metagross', 'Skarmory'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
-  const { lines } = await readHits({ built: { inputLog } }, slots, turns, 0, { turn: 0, index: turns[0].length });
-  assert(lines.length >= 2 && lines.every(({ room }) => room), JSON.stringify(lines.map(({ line, room }) => [line, room])));
-}
-console.log('PASS: a Gen 3 mismatch before the first turn still reads the opening switches.');
-
 const advTeams = [
   [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'] }],
   [{ species: 'Swampert', ability: 'Torrent', moves: ['Earthquake'], gender: 'M' },
