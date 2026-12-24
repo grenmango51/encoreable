@@ -3714,6 +3714,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       } finally { model.destroy(); }
       return false;
     };
+    // The items Showdown asked about by their names (Heavy-Duty Boots) for the last thing that
+    // happened to this Pokemon.
+    const askedByName = async (trial, slot) => {
+      const { equipment } = await inspectStats(trial), set = trial.sets[slot.s][slot.i];
+      const [, events] = [...equipment.get(`${slot.side}:${slot.i}`) || []].reduce((a, b) => (b[0] > a[0] ? b : a), [-1, []]);
+      return [...events].filter(event => /^#item:\w/.test(event)).map(event => validator.dex.items.get(event.slice(6)))
+        .filter(item => item.exists && item.name !== set.item && !validator.checkItem({ ...set, item: item.name }, item, {})).map(item => item.name);
+    };
+    // An item one Pokemon needs can bring back what the one it had kept away before: what an
+    // item did that another was only guessed to hold (Rocky Helmet). Without that one as well,
+    // the hits can need other stats.
+    const solveWithout = async (trial, slot) => {
+      const kept = [];
+      if (await tryAnnouncement(trial, new Set([`${slot.side}:${slot.i}:item`]), kept)) return true;
+      for (const { trial } of kept.filter(x => Number.isFinite(x.trial.score[2])).sort((a, b) => (better(a.trial.score, b.trial.score) ? -1 : 1)).slice(0, 2)) {
+        await solveHits(trial);
+        if (further()) return true;
+      }
+      return false;
+    };
     // What a move did to one Pokemon only in the trial (a flinch, a drop, a status) can be
     // what its item or its ability spares it. Without the one it had, the hits before it
     // can need other stats. It can then uncover the same on the next one that move hit, or
@@ -3721,16 +3741,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const trySparing = async (base = best, before = []) => {
       const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
       const slot = slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2])), id = slot && `${slot.side}:${slot.i}`;
-      if (!(got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1])) || tagsOf(String(d.actual)).from ||
+      const { from = '' } = tagsOf(String(d.actual)), hurt = got[1] === '-damage' && from && !/^(?:item|ability): |^(?:brn|psn|tox)$/.test(from);
+      if (!hurt && (from || !(got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1]))) ||
         !slot || slot.pinned || before.includes(id) || got[1] === want[1] && got[2] === want[2]) return false;
       const set = base.sets[slot.s][slot.i], spares = ability => SPARING.some(event => validator.dex.abilities.get(ability)[`on${event}`]);
-      const items = slot.items.length ? await sparingItems(validator, base, slot, d.turn) : [];
+      const items = slot.items.length ? [...await askedByName(base, slot), ...hurt ? [] : await sparingItems(validator, base, slot, d.turn)] : [];
       for (const patch of [...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability)).map(ability => ({ ability }))]) {
         const trial = !done() && await test(replace(base.sets, slot, patch), base);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         const solved = !further() && chaining && readable(trial) ? await solveHits(trial) : trial;
-        if (further()) return true;
+        if (further() || chaining && !readable(trial) && await solveWithout(trial, slot)) return true;
         // Spared it, the turn can still go on in the wrong order.
         if (base === best) noteTurned(slot, trial, patch);
         if (solved.score.some((v, k) => v !== base.score[k]) || difference(solved).actual === d.actual) continue;
@@ -4029,7 +4050,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return false;
       }
       const field = ability ? 'ability' : 'item';
-      const holder = ability && kind !== '-ability' ? tags.of || who : who;
+      // What an item did to another one names its holder last (Rocky Helmet).
+      const gave = shownBy(item && tags.of);
+      const holder = ability && kind !== '-ability' || gave && toID(base.sets[gave.s][gave.i].item) === toID(item) ? tags.of || who : who;
       const slot = shownBy(ability ? copiedFrom(base.built.rawLog, d, holder) : holder);
       if (!slot || changed.has(`${slot.side}:${slot.i}:${field}`)) return false;
       const current = base.sets[slot.s][slot.i];
@@ -4583,6 +4606,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
       if (await tryFewer() || await tryAttacks() || await tryForeseen() || await tryTaste()) break experiments;
+      // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
+      // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
+      const { from: cause, of: giver } = tagsOf(String(diff.actual));
+      if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
       if (await trySparing() || await tryHealers()) break experiments;
       const stopped = await flinches();
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
@@ -4736,6 +4763,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // It can be all that was wrong.
             if (better(trial.score, next.score)) next = trial;
             if (further()) break experiments;
+            if (!readable(trial) && await solveWithout(trial, slot)) break experiments;
             if (!readable(trial) || !Number.isFinite(trial.score[2])) continue;
             await solveHits(trial);
             if (further()) break experiments;

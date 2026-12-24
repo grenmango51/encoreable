@@ -3727,6 +3727,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Gengar', ability: 'Cursed Body', nature: 'Modest', evs: { hp: 32, spa: 32 }, moves: ['Protect', 'Nasty Plot'] }, ...bench],
     ], ['team 123456', 'team 123456'], [['move 1, move 1', 'move 1, move 1'], ['move 2, move 1', 'move 2, move 2']], 0),
     [{}, null], 40],
+    // A Landorus that hurts nobody who touches it holds no Rocky Helmet. Protective Pads explain a
+    // U-turn as well, but the Cinderace then comes back over Stealth Rock unhurt, in its boots.
+    [played('gen9ou', [
+      [{ species: 'Cinderace', ability: 'Libero', item: 'Heavy-Duty Boots', nature: 'Adamant', evs: { hp: 252, atk: 252, spe: 4 }, moves: ['U-turn'] },
+        { species: 'Tornadus-Therian', ability: 'Regenerator', item: 'Assault Vest', evs: { hp: 252, spa: 252, spe: 4 }, moves: ['U-turn'] }],
+      [{ species: 'Landorus-Therian', ability: 'Intimidate', item: 'Soft Sand', nature: 'Impish', evs: { hp: 252, def: 252, spe: 4 }, moves: ['Stealth Rock', 'Swords Dance'] }],
+    ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['switch 2', ''], ['move 1', 'move 2'], ['switch 2', '']], 0),
+    [{ item: 'Protective Pads', nature: 'Adamant' }, { item: 'Rocky Helmet', nature: 'Impish' }], 8],
     // Palafin changes forme as it leaves, which says just as well that it left too early.
     [played('gen9championsbssregmd', [
       [{ species: 'Palafin', ability: 'Zero to Hero', item: 'Sitrus Berry', nature: 'Adamant', evs: { hp: 32, atk: 32, spe: 2 }, moves: ['Jet Punch'] }, ...others],
