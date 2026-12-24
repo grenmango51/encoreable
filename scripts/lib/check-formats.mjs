@@ -29,7 +29,7 @@ import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, replayMovePool, tr
 import { reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
-import { battleLines } from './protocol.mjs';
+import { battleLines, beatUpOff } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Teams, TeamValidator, toID } = require('pokemon-showdown');
@@ -3610,6 +3610,27 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const [lead, ...rest] = game.sets[0];
     const mine = alignedTeam({ formatid: game.formatid, lines: game.observed }, Teams.pack([lead, ...rest.reverse()]), 0);
     assert.deepEqual(Teams.unpack(mine).map(set => set.species), party);
+  }
+  {
+    // Whole percentages leave each hit of a Beat Up open, but what they come to together
+    // says which places those never seen stood in: the simulator's damage, followed from hit to hit.
+    const lines = ['|gen|3', '|tier|[Gen 3] OU', '|teamsize|p1|6', '|teamsize|p2|6', '|start',
+      '|switch|p1a: Golduck|Golduck, M|100/100', '|switch|p2a: Blissey|Blissey, F|100/100', '|turn|1',
+      '|switch|p2a: Dugtrio|Dugtrio, F|100/100', '|move|p1a: Golduck|Calm Mind|p1a: Golduck', '|turn|2',
+      '|move|p2a: Dugtrio|Beat Up|p1a: Golduck', ...[98, 94, 91, 87, 87, 84].map(hp => `|-damage|p1a: Golduck|${hp}/100`),
+      '|-hitcount|p1a: Golduck|6', '|switch|p2a: Aerodactyl|Aerodactyl, F|100/100'];
+    const { sets, gaps } = setsFromLog(lines, 'p2', 'gen3ou');
+    assert.deepEqual(sets.map(set => set.species), ['Blissey', 'Aerodactyl', 'Dugtrio']);
+    assert.deepEqual(gaps.map(gap => gap.at), [2, 3, 5]);
+    const explains = (nth, species) => gaps[nth].likely.has(Dex.mod('gen3').species.get(species).baseStats.atk);
+    assert(['Zapdos', 'Swampert', 'Venomoth'].every((species, nth) => explains(nth, species)));
+    assert(!explains(0, 'Tyranitar') && !explains(1, 'Venomoth') && !explains(2, 'Swampert'));
+    // One that fainted by its own Explosion shows no damage, and deals no hit.
+    const party = ['Weavile', 'Gengar', 'Blissey', 'Metagross'];
+    assert(beatUpOff(party, [17, 11, 6, 18], ['|switch|p1a: Gengar|Gengar|100/100', '|switch|p2a: Suicune|Suicune|100/100',
+      '|move|p1a: Gengar|Explosion|p2a: Suicune', '|faint|p1a: Gengar', '|switch|p1a: Weavile|Weavile|100/100',
+      '|move|p1a: Weavile|Beat Up|p2a: Suicune', '|-damage|p2a: Suicune|83/100', '|-damage|p2a: Suicune|77/100', '|-damage|p2a: Suicune|59/100',
+      '|-hitcount|p2a: Suicune|3'], 'p1') < 1);
   }
   {
     // After an Agility, Mega Metagross still moves behind a Darkrai: that takes a
