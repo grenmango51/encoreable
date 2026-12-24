@@ -4083,12 +4083,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
           if (step && readable(step.trial) && await chase([step])) return true;
           // The item had made one of two faster in an earlier turn, which an
-          // ability of either can explain as well (Gale Wings, Unburden).
-          for (const slot of actorsOf(difference(free))) {
-            for (const ability of slot && !slot.pinned ? slot.abilities : []) {
-              if (toID(ability) !== toID(free.sets[slot.s][slot.i].ability) && await tryChange(slot, { ability }, free)) return true;
+          // ability of either can explain as well (Gale Wings, Unburden), at times only
+          // with other Speeds (Slush Rush).
+          const model = new Battle({ formatid });
+          try {
+            for (const slot of actorsOf(difference(free))) {
+              for (const ability of slot && !slot.pinned ? slot.abilities : []) {
+                const trial = toID(ability) !== toID(free.sets[slot.s][slot.i].ability) && !done() && await test(replace(free.sets, slot, { ability }), free);
+                if (!trial) continue;
+                if (better(trial.score, next.score)) next = trial;
+                const step = !further() && await inPlace(model, { trial, moved: ['item', `${slot.side}:${slot.i}:ability`] });
+                if (further() || step && await chase([step])) return true;
+              }
             }
-          }
+          } finally { model.destroy(); }
         }
         if (!Number.isFinite(free.score[2])) continue;
         const { hints, equipment } = await inspectStats(free);

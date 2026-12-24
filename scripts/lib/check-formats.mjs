@@ -651,9 +651,13 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
     [[`|-damage|${hitmonlee}|121/241|[from] highjumpkick`], [`|-damage|${hitmonlee}|121/241|[from] axekick`]],
   ]);
 
-  const wander = play('gen9customgame', [team(['Runerigus', 'Wandering Spirit', ['Splash']]), team(['Kingambit', 'Supreme Overlord', ['Iron Head']])], ['team 1', 'team 1'], ['move 1', 'move 1']);
-  check(wander, [[['|-activate|p1a: Runerigus|ability: Wandering Spirit|Supreme Overlord|Wandering Spirit|[of] p2a: Kingambit'],
-    ['|-activate|p2a: Kingambit|Skill Swap|Wandering Spirit|Supreme Overlord|[of] p1a: Runerigus']]]);
+  const swapped = [['|-activate|p1a: Runerigus|ability: Wandering Spirit|Supreme Overlord|Wandering Spirit|[of] p2a: Kingambit'],
+    ['|-activate|p2a: Kingambit|Skill Swap|Wandering Spirit|Supreme Overlord|[of] p1a: Runerigus']];
+  const kingambit = team(['Kingambit', 'Supreme Overlord', ['Iron Head']]), runerigus = level => ['Runerigus', 'Wandering Spirit', ['Splash'], '', level];
+  check(play('gen9customgame', [team(runerigus(100)), kingambit], ['team 1', 'team 1'], ['move 1', 'move 1']), [swapped]);
+  // Knocked out by that hit, it was told nothing of the fallen it now counts.
+  check(play('gen9customgame', [team(['Caterpie', 'Run Away', ['Splash'], '', 1], runerigus(1)), kingambit], ['team 12', 'team 1'], ['move 1', 'move 1'], ['switch 2', ''], ['move 1', 'move 1']),
+    [[swapped[0], [...swapped[1], '|-activate|p1a: Runerigus|ability: Supreme Overlord', '|-start|p1a: Runerigus|fallen1|[silent]']]]);
 
   const [arcanine, tyranitar, gengar] = ['p1a: Arcanine', 'p2a: Tyranitar', 'p1a: Gengar'];
   const sand = `|-weather|Sandstorm|[from] ability: Sand Stream|[of] ${tyranitar}`, wary = scares(arcanine, [tyranitar]);
