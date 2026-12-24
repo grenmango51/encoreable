@@ -24,9 +24,10 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
+import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { inTodaysLines } from './older-logs.mjs';
+import { ROUNDED_DOWN } from './rounded-hp.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
@@ -120,6 +121,15 @@ function clausesThen(dex, rules, lines) {
     parts.has(one) || !now.has(one) && !rules.has(one) && ['Rule', 'ValidatorRule'].includes(dex.formats.get(one).effectType))];
 }
 
+// When Showdown rounded down the HP it printed (rounded-hp.mjs): from, everywhere until, and on some servers until.
+const ROUNDED = [Date.UTC(2026, 3, 25, 12), Date.UTC(2026, 4, 1, 16), Date.UTC(2026, 4, 4)];
+function roundedDown(dex, lines) {
+  const date = Date.parse(battleDateOf(lines));
+  if (!(date >= ROUNDED[0] && date < ROUNDED[2]) || dex.currentMod.startsWith('champions')) return false;
+  const said = lines.flatMap(line => /^\|(?:switch|drag|-damage|-heal|-sethp)\|.*?\|(?:[^|]*\|)?(?:50|20)\/100([gyr]?)(?: |\||$)/.exec(line)?.slice(1) || []);
+  return said.length ? said.some(Boolean) : date < ROUNDED[1];
+}
+
 /**
  * The format as it was when the replay was made. Its clauses are those the log lists.
  * Of the bans made since, only what a public line shows and today's rules refuse is
@@ -132,6 +142,7 @@ export function formatWhenPlayed(formatid, lines) {
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   const lifted = [
     ...clausesThen(dex, rules, lines),
+    ...(roundedDown(dex, lines) ? [toID(ROUNDED_DOWN)] : []),
     ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
   ];
   if (lifted.length) formatid += `@@@${lifted.join()}`;
@@ -333,6 +344,17 @@ export function maxHpFromLog(lines) {
     if (max !== 100) found.set(key, max); // indistinguishable from a percentage
   }
   return found;
+}
+
+/**
+ * The view a replay was saved from. HP is exact for whoever saved it and a percentage
+ * for the other one, so a side whose HP the log states outright is the one that saw it.
+ * One that the server published states neither side's (0), but until November 2023 it
+ * did both (-1).
+ */
+export function channelOf(lines) {
+  const exact = new Set([...maxHpFromLog(lines).keys()].map(key => key.slice(0, 2)));
+  return exact.size === 2 ? -1 : exact.has('p1') ? 1 : exact.has('p2') ? 2 : 0;
 }
 
 /**
@@ -1085,90 +1107,163 @@ export function settledEntrances(lines, formatid, side, index) {
 }
 
 /**
+ * What an old Beat Up deals to this target by a party member of each base Attack, at every
+ * roll, the maxima the target can have, and how each HP under one shows: all as the
+ * simulator has it.
+ */
+function beatUpRolls(formatid, dex, target, crit, screens) {
+  const blank = species => ({ name: species, species, item: '', ability: 'No Ability', moves: ['beatup'], nature: 'Serious', evs: {}, ivs: {} });
+  const members = dex.species.all().filter(sp => sp.exists && !sp.isNonstandard && !sp.battleOnly);
+  const battle = new Battle({ formatid, p1: { name: 'A', team: [blank(members[0].name)] },
+    p2: { name: 'B', team: [{ ...blank(target.species), level: target.level }] } });
+  try {
+    const [user, aimed] = battle.sides.map(side => side.active[0]), { baseStats } = aimed.baseSpecies;
+    const most = ({ hp, iv }) => battle.spreadModify(baseStats, { level: aimed.level, evs: { hp }, ivs: { hp: iv } }).hp;
+    const from = most({ hp: 0, iv: 0 }), to = most({ hp: 252, iv: 31 });
+    const maxima = Array.from({ length: 24 }, (_, i) => Math.round(from + (to - from) * i / 23));
+    const shows = new Map((target.max ? [target.max] : maxima).map(max => [max, Array.from({ length: max + 1 }, (_, hp) => {
+      if (target.max) return hp;
+      Object.assign(aimed, { hp, maxhp: max });
+      return hp && Number(aimed.getHealth().shared.split('/')[0]);
+    })]));
+    Object.assign(aimed, { hp: to, maxhp: to });
+    for (const screen of screens) aimed.side.addSideCondition(screen, aimed);
+    const move = dex.getActiveMove('beatup'), rolls = new Map(), alike = new Map();
+    battle.singleEvent('ModifyMove', move, null, user, aimed, move, move);
+    move.willCrit = crit;
+    for (const member of members) {
+      const { atk } = member.baseStats;
+      if (rolls.has(atk)) continue;
+      battle.log.length = 0;
+      const each = Array.from({ length: 16 }, (_, roll) => {
+        battle.random = () => roll;
+        move.allies = [{ name: member.name, set: { species: member.name } }];
+        return battle.actions.getDamage(user, aimed, move);
+      });
+      if (!alike.has(each.join())) alike.set(each.join(), each);
+      rolls.set(atk, alike.get(each.join()));
+    }
+    return { rolls, shows };
+  } finally {
+    battle.destroy();
+  }
+}
+
+/**
  * The order a party without a preview started in, by the hits of an old Beat Up: one
  * by each member that has not fainted and has no status, in the order they stand in,
  * and as strong as its base Attack. That orders guesses only. Members never seen
- * come back without a `mon`, with the base Attack their hits ask for, which should
- * be about that of a Pokemon played in the format.
+ * come back without a `mon`, with how well each base Attack explains their hits.
  */
 function beatUpOrder(formatid, dex, mons, size, lines, side) {
-  const steps = [], out = new Set(), left = new Map();
+  const steps = [], out = new Set(), left = new Map(), shown = new Map(), screens = new Set(), rolled = new Map();
   let use = null;
   for (const line of lines) {
     const [, kind, who, what, hp] = line.split('|'), whom = identOf(who || '');
+    if (/^-side(?:start|end)$/.test(kind) && !who.startsWith(side)) screens[kind === '-sidestart' ? 'add' : 'delete'](toID(what.replace(/^move: /, '')));
     if (!whom) continue;
     const own = whom.side === side, token = kind === '-damage' || kind === '-heal' ? what : hp;
     if (kind === 'move') {
       use = own && what === 'Beat Up' ? { hits: [], out: new Set(out) } : null;
       if (use) steps.push({ use });
     } else if (use && kind === '-crit') use.crit = true;
+    // A Substitute takes a hit without showing how strong it was.
+    else if (use && !own && (kind === '-activate' || kind === '-end') && /Substitute$/.test(what)) use.hits.push(null);
     const entry = kind === 'switch' || kind === 'drag';
+    if (entry) shown.set(who, parseDetails(what));
     if (entry || kind === '-damage' || kind === '-heal') {
-      const [now, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * now / max : 0;
-      if (use && kind === '-damage' && !own) {
-        // A knockout only shows the least the hit did.
-        const lost = line.includes('|[from]') ? 0 : left.get(who) - share, by = lost / (use.crit ? dex.gen < 6 ? 2 : 1.5 : 1);
-        // Rolls spread by 5%. Whole percentages leave a small hit much less exact.
-        const spread = max === 100 && lost > 0 ? 0.4 / lost : 0;
-        use.hits.push({ by: now ? by : 0, least: now ? 0 : by, target: whom.name, counts: 0.05 ** 2 / (0.05 ** 2 + spread ** 2) });
+      const [now, max = left.get(who)?.max] = token.split(' ')[0].split('/').map(Number);
+      if (use && kind === '-damage' && !own && !line.includes('|[from]')) {
+        const { species, level } = shown.get(who), kept = [...screens], key = JSON.stringify([species, level, max, !!use.crit, kept]);
+        if (!rolled.has(key)) rolled.set(key, beatUpRolls(formatid, dex, { species, level, max: max === 100 ? 0 : max }, !!use.crit, kept));
+        use.hits.push({ target: who, was: left.get(who).now, now, follows: use.hits.at(-1)?.target === who, ...rolled.get(key) });
         use.crit = false;
       }
-      left.set(who, share);
+      left.set(who, { now, max });
       if (own) out[/ (?!fnt)|^0/.test(token) ? 'add' : 'delete'](whom.name);
       if (own && entry) steps.push({ entry: whom.name });
-    } else if (own && kind === '-status') out.add(whom.name);
+    } else if (own && (kind === '-status' || kind === 'faint')) out.add(whom.name);
     else if (own && kind === '-curestatus') out.delete(whom.name);
-    else if (own && kind === '-cureteam') for (const mon of mons) if (left.get(`${side}a: ${mon.name}`)) out.delete(mon.name);
+    else if (own && kind === '-cureteam') for (const mon of mons) if (left.get(`${side}a: ${mon.name}`)?.now) out.delete(mon.name);
   }
   const attack = mon => dex.species.get(mon.species).baseStats.atk;
-  const played = Object.keys(formatGuesses(formatid, battleDateOf(lines))?.spreads || {}).map(name => dex.species.get(name));
-  const attacks = new Set((played.length ? played : dex.species.all().filter(sp => !sp.isNonstandard)).map(sp => sp.baseStats.atk));
-  const middle = list => list.reduce((sum, { v, counts }) => sum + v * counts, 0) / list.reduce((sum, { counts }) => sum + counts, 0);
-  const apart = (list, mean) => list.reduce((sum, { v, counts }) => sum + counts * (v - mean) ** 2, 0);
-  const unseen = Array.from({ length: Math.max(0, (size || 0) - mons.length) }, () => ({}));
+  const played = new Map();
+  for (const [name, rows] of Object.entries(formatGuesses(formatid, battleDateOf(lines))?.spreads || {})) {
+    const { atk } = dex.species.get(name).baseStats;
+    played.set(atk, (played.get(atk) || 0) + rows.reduce((sum, row) => sum + row[2], 0));
+  }
+  const total = [...played.values()].reduce((sum, n) => sum + n, 0) || 1;
+  const usual = new Map([...rolled.values()].flatMap(({ rolls }) => [...rolls.keys()]).map(atk => [atk, (played.get(atk) || 0) / total + 1e-4]));
+  const share = attacks => attacks.reduce((sum, atk) => sum + usual.get(atk), 0);
+  // Follow every whole HP the target can have from hit to hit, for one maximum of it and
+  // one set of base Attacks behind each member never seen.
+  const follow = (hit, { max, at }, atk) => {
+    const shows = hit.shows.get(max), next = new Map();
+    let from = hit.follows && at;
+    if (!from) {
+      const fits = shows.flatMap((as, hp) => as === hit.was ? [hp] : []);
+      from = new Map(fits.map(hp => [hp, 1 / fits.length]));
+    }
+    let sum = 0;
+    for (const [hp, odds] of from) {
+      for (const roll of hit.rolls.get(atk)) {
+        const to = Math.max(0, hp - roll);
+        if (shows[to] !== hit.now) continue;
+        next.set(to, (next.get(to) || 0) + odds / 16);
+        sum += odds / 16;
+      }
+    }
+    for (const [hp, odds] of next) next.set(hp, odds / sum);
+    return { at: next.size ? next : null, fits: Math.log(Math.max(1e-6, sum)) };
+  };
+  const lead = { mon: mons[0] }, unseen = Array.from({ length: Math.max(0, (size || 0) - mons.length) }, () => ({}));
+  const hits = steps.flatMap(({ use }) => use?.hits || []), through = new Map();
   let best;
   for (const rest of permutations([...mons.slice(1).map(mon => ({ mon })), ...unseen])) {
-    const order = [{ mon: mons[0] }, ...rest], party = order.slice(), byTarget = new Map();
-    let off = 0;
-    for (const { entry, use } of steps) {
-      if (entry) {
-        const at = party.findIndex(x => x.mon?.name === entry);
-        [party[0], party[at]] = [party[at], party[0]];
-        continue;
+    const order = [lead, ...rest], party = order.slice();
+    const calls = steps.flatMap(({ entry, use }) => {
+      if (use) {
+        const able = party.filter(x => !use.out.has(x.mon?.name));
+        return use.hits.map((_, i) => able[i]);
       }
-      const able = party.filter(x => !use.out.has(x.mon?.name));
-      off += Math.max(0, use.hits.length - able.length);
-      for (const [i, { target, ...hit }] of use.hits.entries()) {
-        if ((hit.by > 0 || hit.least > 0) && able[i]) byTarget.set(target, [...byTarget.get(target) || [], { ...hit, x: able[i] }]);
+      const at = party.findIndex(x => x.mon?.name === entry);
+      [party[0], party[at]] = [party[at], party[0]];
+      return [];
+    });
+    // Orders with the same members behind every hit are alike, and so are those never seen.
+    const hidden = [...new Set(calls)].filter(x => x && !x.mon);
+    let ways = [{ fits: 0, targets: new Map(), behind: new Map() }], key = '';
+    for (const [i, hit] of hits.entries()) {
+      const x = calls[i], next = [];
+      if (!hit || !x) continue;
+      key += `|${x.mon ? x.mon.name : hidden.indexOf(x)}`;
+      if (through.has(key)) { ways = through.get(key); continue; }
+      for (const way of ways) {
+        const alike = new Map(), among = x.mon ? [attack(x.mon)] : way.behind.get(hidden.indexOf(x)) || [...usual.keys()];
+        for (const atk of among) {
+          const as = hit.rolls.get(atk);
+          alike.set(as, [...alike.get(as) || [], atk]);
+        }
+        const known = way.targets.get(hit.target);
+        for (const target of known ? [known] : [...hit.shows.keys()].map(max => ({ max }))) {
+          for (const attacks of alike.values()) {
+            const { at, fits } = follow(hit, target, attacks[0]);
+            next.push({ fits: way.fits + fits + (x.mon ? 0 : Math.log(share(attacks) / share(among))),
+              targets: new Map(way.targets).set(hit.target, { max: target.max, at }), behind: x.mon ? way.behind : new Map(way.behind).set(hidden.indexOf(x), attacks) });
+          }
+        }
       }
+      ways = next.sort((a, b) => b.fits - a.fits).slice(0, 48);
+      through.set(key, ways);
     }
-    const asked = new Map(), atLeast = new Map();
-    for (const hits of byTarget.values()) {
-      const known = hits.filter(({ by, x }) => by > 0 && x.mon).map(({ by, x, counts }) => ({ v: Math.log(by / attack(x.mon)), counts }));
-      if (!known.length) continue;
-      const mean = middle(known);
-      off += apart(known, mean);
-      for (const { by, least, counts, x } of hits) {
-        if (least > 0) {
-          const needs = least / Math.exp(mean);
-          if (x.mon) off += Math.max(0, Math.log(needs / attack(x.mon))) ** 2;
-          else atLeast.set(x, Math.max(needs, atLeast.get(x) || 0));
-        } else if (!x.mon) asked.set(x, [...asked.get(x) || [], { v: Math.log(by) - mean, counts }]);
-      }
-    }
-    for (const list of asked.values()) {
-      const mean = middle(list);
-      off += apart(list, mean);
-      const nearest = Math.min(...[...attacks].map(atk => Math.abs(Math.log(atk) - mean)));
-      off += Math.max(0, nearest - 0.12) * Math.min(1, list.reduce((sum, { counts }) => sum + counts, 0));
-    }
-    for (const [x, needs] of atLeast) off += Math.max(0, Math.log(needs / 135));
-    if (best && off >= best.off - 1e-9) continue;
-    const guess = x => asked.has(x) ? Math.exp(middle(asked.get(x))) : null;
-    // Rolls go down to 85%, so a knockout from someone unseen asks for a little more.
-    best = { off, order: order.map(x => x.mon ? x : { atk: atLeast.has(x) ? Math.max(guess(x) || 0, atLeast.get(x) / 0.92) : guess(x) }) };
+    if (!best || ways[0].fits > best.ways[0].fits + 1e-9) best = { ways, order, hidden };
   }
-  return best.order;
+  return best.order.map(x => {
+    if (x.mon) return x;
+    const likely = new Map();
+    for (const { fits, behind } of best.ways) for (const atk of behind.get(best.hidden.indexOf(x)) || []) likely.set(atk, Math.max(fits, likely.get(atk) ?? -Infinity));
+    return { likely: likely.size ? likely : null };
+  });
 }
 
 /**
@@ -1261,7 +1356,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   if (hiddenRoster && lines.some(line => line.startsWith(`|move|${side}a: `) && line.split('|')[3] === 'Beat Up')) {
     const order = beatUpOrder(formatid, dex, mons, teamSize, lines, side);
     mons.splice(0, mons.length, ...order.filter(x => x.mon).map(x => x.mon));
-    gaps = order.flatMap((x, at) => x.mon ? [] : [{ at, atk: x.atk }]);
+    gaps = order.flatMap((x, at) => x.mon ? [] : [{ at, likely: x.likely }]);
   }
   // A cure of the whole team shows more of the order they started in.
   if (hiddenRoster && mons.length > 2 && lines.some(line => line.startsWith(`|-curestatus|${side}: `))) {
@@ -1359,6 +1454,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (next?.donor && next.donor === keyOf(identOf(parts[2]))
       && next.cause === tags.from && toID(next.item) === toID(parts[3])) return next;
     return null;
+  };
+  // Whether another Pokemon threw this Berry at the one it works on: the log tells
+  // what it did first, without `[of]`, and then who threw it.
+  const thrownAt = (at, who, item) => {
+    for (const line of unmasked.slice(at + 1)) {
+      const [, kind, holder, name] = line.split('|');
+      if (['move', 'cant', 'switch', 'drag', 'upkeep'].includes(kind)) break;
+      if (kind === '-enditem' && holder !== who && name === item && line.endsWith('|[from] move: Fling')) return true;
+    }
+    return false;
   };
   const gainAfterStart = (at, recipient, item) => {
     const next = unmasked[at + 1] || '';
@@ -1658,7 +1763,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       const item = from.slice(6);
       const ownGain = kind === '-heal' && (!dex.items.get(item).isBerry || ateOwn.has(sKey));
       if (!tags.of && eating.get(sKey) === toID(item)) eating.delete(sKey);
-      else nameItem(itemOf(oKey && oKey !== sKey && !ownGain ? oKey : sKey), item);
+      else if (tags.of || !thrownAt(idx, p[2], item)) nameItem(itemOf(oKey && oKey !== sKey && !ownGain ? oKey : sKey), item);
     }
 
     // Abilities, only ever as the species could have them. A changed ability
@@ -1762,7 +1867,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     });
     if (!ability && abilities.length === 1) ability = abilities[0];
     if (!ability) {
-      ability = abilities[0] || '';
+      ability = abilitiesByStatus(formatid, { name, species: species.name, level: mon.level }, abilities, lines, side)[0] || '';
       notes.push(`ability ${ability || 'none'} (one of ${abilities.join(', ')})`);
     }
     if (mon.item === null) notes.push(assumedItem ? `item ${assumedItem} (under a possible Illusion)` : 'no item');

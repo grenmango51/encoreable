@@ -69,7 +69,11 @@ function announced(lines) {
   let user, move, target;
   return lines.flatMap((line, i) => {
     if (line.startsWith('|move|')) [user, move, target] = line.split('|').slice(2);
-    if (/^\|-activate\|[^|]*\|(?:move: )?Skill Swap$/.test(line) && target?.slice(0, 2) === user.slice(0, 2)) line += `|||[of] ${target}`;
+    // Some versions of Gen 3 told both abilities a Skill Swap moved, in lines of their own.
+    if (/^\|-(?:end)?ability\|.*\|\[from\] move: Skill Swap$/.test(line)) return [];
+    if (/^\|-activate\|[^|]*\|(?:move: )?Skill Swap$/.test(line) && target) line = `${line.replace('move: ', '')}|||[of] ${target}`;
+    // For a time in 2025, a Mummy was told of twice.
+    if (/^\|-ability\|.*\|\[from\] ability: (?:Mummy|Lingering Aroma)\|/.test(line) && /^\|-activate\|[^|]*\|ability: (?:Mummy|Lingering Aroma)\|/.test(lines[i + 1])) return [];
     const stays = /^\|-start\|([^|]*)\|move: No Retreat$/.exec(line)?.[1], trapped = `|-activate|${stays}|trapped`;
     if (stays && lines[i - 1] !== trapped) return [trapped, line];
     if (/^\|-enditem\|.*\|\[from\] move: Knock Off$/.test(line)) return [`${line}|[of] ${user}`];
@@ -231,7 +235,13 @@ function shone(lines) {
   });
 }
 
+// A room given its tournament's name after the battle began prints it there.
+function named(lines) {
+  const start = lines.indexOf('|start');
+  return start < 0 ? lines : lines.filter((line, i) => i < start || !line.startsWith('|rated|'));
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, gen3, shone].reduce((log, rule) => rule(log), lines);
+  return [named, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, gen3, shone].reduce((log, rule) => rule(log), lines);
 }

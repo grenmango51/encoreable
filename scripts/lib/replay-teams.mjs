@@ -155,7 +155,7 @@ export function checkedTeam(formatid, team, side, { trial = false, noStart = fal
 /** The server receives a validated team. Match it one-to-one to team preview
  * before adopting the names and cosmetic details visible in this battle. Those
  * never seen come last, or in the `gaps` an old Beat Up showed for them, the one
- * whose base Attack is nearest to what the hits there had. */
+ * whose base Attack best explains the hits there. */
 export function teamInLogOrder(formatid, packed, seen, side, gaps = []) {
   const dex = Dex.forFormat(formatid);
   const left = checkedTeam(formatid, Teams.unpack(packed), side);
@@ -172,10 +172,10 @@ export function teamInLogOrder(formatid, packed, seen, side, gaps = []) {
     return { ...set, name: entered ? mon.name : set.name, shiny: entered ? mon.shiny : mon.shiny || set.shiny,
       gender: mon.gender || set.gender };
   });
-  const far = (set, atk) => Math.abs(Math.log(dex.species.get(set.species).baseStats.atk / atk));
-  const pairs = gaps.flatMap(gap => gap.atk ? left.map(set => ({ gap, set, off: far(set, gap.atk) })) : []);
+  const odds = (set, likely) => likely.get(dex.species.get(set.species).baseStats.atk) ?? -Infinity;
+  const pairs = gaps.flatMap(gap => gap.likely ? left.map(set => ({ gap, set, odds: odds(set, gap.likely) })) : []);
   const placed = new Map();
-  for (const { gap, set } of pairs.sort((a, b) => a.off - b.off)) {
+  for (const { gap, set } of pairs.sort((a, b) => b.odds - a.odds)) {
     if (placed.has(gap) || !left.includes(set)) continue;
     placed.set(gap, set);
     left.splice(left.indexOf(set), 1);
@@ -192,7 +192,7 @@ export function teamInLogOrder(formatid, packed, seen, side, gaps = []) {
 // No team preview: the starting roster size is public but some Pokémon
 // never appear. Fill only a trial team. A slot's name and evidence both
 // flag that even its species is a guess. No species usage cut applies. `gaps` are
-// the places a Beat Up showed for them, with about the base Attack its hits had.
+// the places a Beat Up showed for them, with how well each base Attack explains its hits.
 export function completeRoster(formatid, seen, size, date, gaps = []) {
   const validator = TeamValidator.get(formatid);
   const { dex, ruleTable } = validator;
@@ -205,9 +205,10 @@ export function completeRoster(formatid, seen, size, date, gaps = []) {
     [name, rows.reduce((sum, row) => sum + row[2], 0)]));
   const pool = dex.species.all().filter(sp => sp.exists && !sp.isNonstandard && !sp.battleOnly)
     .sort((a, b) => (ranks.get(b.name) || 0) - (ranks.get(a.name) || 0));
-  const fill = (atk) => {
-    for (const species of pool) {
-      if (atk && Math.abs(Math.log(species.baseStats.atk / atk)) > 0.12) continue;
+  const total = [...ranks.values()].reduce((sum, n) => sum + n, 0) || 1;
+  const fill = (likely) => {
+    const odds = sp => Math.log((ranks.get(sp.name) || 0) / total + 1e-4) + (likely.get(sp.baseStats.atk) ?? -Infinity);
+    for (const species of likely ? pool.slice().sort((a, b) => odds(b) - odds(a)) : pool) {
       if (team.some(m => dex.species.get(m.species).baseSpecies === species.baseSpecies)) continue;
       // A real nickname can itself be "Unseen 6", especially when a
       // previous reconstruction was played on. Keep identities unique.
@@ -229,7 +230,7 @@ export function completeRoster(formatid, seen, size, date, gaps = []) {
   };
   while (team.length < size) {
     const gap = gaps[team.length - seen.length];
-    const set = gap?.atk && fill(gap.atk) || fill();
+    const set = gap?.likely && fill(gap.likely) || fill();
     if (!set) break;
     team.splice(gap ? gap.at : team.length, 0, set);
   }
@@ -243,8 +244,13 @@ function rejectedPreview(validator, set, lines, side) {
   const { dex } = validator;
   const species = dex.species.get(set.species);
   if (!species.exists || set.boxes.maskedForm) return;
-  const preview = lines.find(line => line.startsWith(`|poke|${side}|`) &&
-    dex.species.get(line.split('|')[3].split(',')[0]).id === species.id);
+  // The preview names it, or its first entrance does: Gen 3 has no preview, and a
+  // wildcard on one (Urshifu-*) names no forme.
+  const preview = lines.find((line) => {
+    const [, kind, who, name] = line.split('|');
+    return ['poke', 'switch', 'drag'].includes(kind) && who.slice(0, 2) === side && !name.includes('-*') &&
+      dex.species.get(name.split(',')[0]).id === species.id;
+  });
   if (!preview) return;
   // A base species is sometimes allowed with one of its items. Require
   // the actual form change or check even the tier tags of the forms it can take.
@@ -330,6 +336,29 @@ function legalFillers(validator, team) {
   return result;
 }
 
+/** These abilities, those last with which Showdown would have kept a status off
+ * this Pokemon that the log shows it getting (an Immunity takes no poison, not
+ * even from its holder's own Toxic Orb). Its ability may have changed by then,
+ * so such a one is a last guess, never an impossible one. */
+export function abilitiesByStatus(formatid, set, abilities, lines, side) {
+  if (abilities.length < 2) return abilities;
+  const statuses = unique(lines.map(line => line.split('|')).filter(([, kind, who]) => kind === '-status' &&
+    who.slice(0, 2) === side && who.slice(who.indexOf(': ') + 2) === set.name).map(p => p[3]));
+  if (!statuses.length) return abilities;
+  const takes = (ability, status) => {
+    const battle = new Battle({ formatid });
+    try {
+      const team = [{ name: 'A', species: set.species, ability, item: '', moves: ['Splash'], level: set.level || 100 }];
+      for (const player of ['p1', 'p2']) battle.setPlayer(player, { name: player, team });
+      const mon = battle.sides[0].pokemon[0];
+      mon.isActive = true;
+      return mon.setStatus(status, mon);
+    } finally { battle.destroy(); }
+  };
+  const fit = abilities.filter(ability => statuses.every(status => takes(ability, status)));
+  return [...fit, ...abilities.filter(ability => !fit.includes(ability))];
+}
+
 /** A search move is never evidence. In particular, Showdown must accept
  * the complete movepool on the witness, including moves it never used. */
 export function guessTeam(formatid, sets, date, { trial = false, lines = [], side } = {}) {
@@ -359,9 +388,9 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
     if (species.requiredMove && !moves.some(m => toID(m) === toID(species.requiredMove))) moves.push(species.requiredMove);
     const couldHold = item => !clause || !clause.call(validator, [...held, { ...set, item }], validator.format, {})?.length;
     const allowed = formatAbilities(validator, set);
-    const abilities = boxes.ability !== 'assumed' ? [set.ability] : unique([
+    const abilities = boxes.ability !== 'assumed' ? [set.ability] : abilitiesByStatus(formatid, { ...set, name: set.name || species.name }, unique([
       ...(prior?.abilities || []), set.ability, ...allowed,
-    ]).filter(id => allowed.some(a => toID(a) === toID(id)));
+    ]).filter(id => allowed.some(a => toID(a) === toID(id))), lines, side);
     const zOptions = boxes.zOptions || [];
     const items = boxes.item !== 'assumed' ? [set.item] : unique([
       ...zOptions.map(o => o.item), ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',

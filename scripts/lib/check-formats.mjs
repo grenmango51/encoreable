@@ -23,13 +23,14 @@ import { clearCensus, takeCensus } from './inference/census.mjs';
 import { heldSpread, itemWeights, learnShares, orderedSpeeds, searchReplay, speedsOf, splitOff, statHints, typedSpread, unshownBy } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
-import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
+import { inTodaysLines } from './older-logs.mjs';
 import { fitHits, fittingRolls, readHits } from './inference/hit-fit.mjs';
 import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, replayMovePool, trainingFor } from './replay-teams.mjs';
 import { reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
-import { battleLines } from './protocol.mjs';
+import { battleLines, beatUpOff } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Teams, TeamValidator, toID } = require('pokemon-showdown');
@@ -471,7 +472,11 @@ console.log('PASS: historical bans require a rejected preview or a recorded evol
   assert(!boxes[0].shownMoves.length);
   const team = checkedTeam(formatid, [{ ...sets[0], nature: 'Serious', evs: { hp: 1 } }], 'p1');
   assert.deepEqual(crossCheckLog(lines, 'p1', formatid, Teams.pack(team)), []);
-  assert.throws(() => setsFromLog([...lines, '|switch|p1a: J|Urshifu, M|100/100'], 'p1', formatid, { standIn: true }));
+  // once it has entered, its forme is as public as on any preview, and so is a ban made since
+  assert.throws(() => setsFromLog([...lines, '|switch|p1a: J|Urshifu, M|100/100'], 'p1', formatid, { standIn: true }),
+    e => e.conflict?.species === 'Urshifu');
+  const crowned = ['|poke|p2|Zamazenta-*|', '|switch|p2a: Z|Zamazenta-Crowned|100/100', '|move|p2a: Z|Behemoth Bash|p1a: J'];
+  assert.equal(formatWhenPlayed(formatid, crowned), `${formatid}@@@+pokemon:zamazentacrowned`);
 }
 console.log('PASS: an unseen wildcard keeps its uncertainty when the validator accepts a different forme.');
 {
@@ -512,6 +517,63 @@ console.log('PASS: a public choice can establish a move ban independently of sta
   ]) assert.deepEqual([battleLines([old]), battleLines([now])], [[now], [now]]);
 }
 console.log('PASS: an older log is read as Showdown prints it today.');
+
+// Gen 3 tells no more of a Skill Swap than who it was with, and told both abilities until 2025.
+{
+  const lines = ['|gen|3', '|move|p1a: B|Skill Swap|p2a: C'], ice = '|move|p2a: C|Ice Beam|p1a: B';
+  const today = [...lines, '|-activate|p1a: B|Skill Swap|||[of] p2a: C', ice];
+  assert.deepEqual(inTodaysLines(today), today);
+  assert.deepEqual(inTodaysLines([...lines, '|-activate|p1a: B|move: Skill Swap', '|-endability|p1a: B|Insomnia|[from] move: Skill Swap',
+    '|-endability|p2a: C|Natural Cure|[from] move: Skill Swap', ice]), today);
+
+  // For a time, a Mummy told of both the new ability and the old one, a line each.
+  const mummy = '|-activate|p2a: C|ability: Mummy|Intimidate|[of] p1a: L';
+  assert.deepEqual(inTodaysLines(['|-ability|p1a: L|Mummy|Intimidate|[from] ability: Mummy|[of] p2a: C', mummy]), [mummy]);
+
+  // A room can be given its tournament's name after the battle began.
+  const rated = ['|gen|3', '|rated|', '|start', '|turn|1'];
+  assert.deepEqual(inTodaysLines([...rated, '|rated|Smogon Premier League', ice]), [...rated, ice]);
+}
+
+// HP as it was printed: exactly for both sides until November 2023, and in the spring of
+// 2026 rounded down with a half and a fifth marked, for some days in every format.
+{
+  const packed = species => Teams.pack([{ species, ability: Dex.species.get(species).abilities[0], moves: ['Hidden Power Grass', 'Surf'], nature: 'Hardy', level: 100, evs: { hp: 40 } }]);
+  const play = (formatid) => {
+    const battle = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: packed('Starmie') }, p2: { name: 'B', team: packed('Swampert') } });
+    battle.makeChoices('move 2', 'move 2');
+    for (const [{ active: [pokemon] }, parts] of [[battle.p1, [1, 2]], [battle.p2, [1, 5]]]) {
+      pokemon.sethp(Math.floor(pokemon.maxhp * parts[0] / parts[1]) + 1);
+      battle.add('-damage', pokemon, pokemon.getHealth);
+    }
+    const shown = extractChannelMessages(battle.log.join('\n'), [0, 1, -1]);
+    battle.destroy();
+    return shown;
+  };
+  const then = (lines, day) => ['|tier|[Gen 3] OU', `|t:|${Date.parse(day) / 1000}`, ...lines];
+  const views = play('gen3ou');
+  assert.deepEqual([0, 1, -1].map(channel => channelOf(views[channel])), [0, 1, -1]);
+  const down = formatWhenPlayed('gen3ou', then(views[0], '2026-04-28T09:29:07Z')), marked = play(down)[0];
+  assert.equal(formatWhenPlayed('gen3ou', then(views[0], '2026-05-10')), 'gen3ou');
+  assert.equal(formatWhenPlayed('gen3ou', then(marked, '2026-05-02')), down);
+  assert.equal(formatWhenPlayed('gen3ou', then([...views[0], '|-damage|p1a: A|50/100'], '2026-04-28')), 'gen3ou');
+  assert.deepEqual([marked.at(-2), marked.at(-1), views[0].at(-2), views[0].at(-1)].map(line => line.split('|')[3]), ['50/100g', '20/100y', '51/100', '21/100']);
+}
+console.log('PASS: HP is read exactly, rounded up or rounded down, as the log printed it.');
+
+// A Berry that Fling throws works on the one it hits, whose own item stays unknown.
+{
+  const formatid = 'gen9ou', set = (species, ability, item, move) => Teams.pack([{ species, ability, item, moves: [move], nature: 'Hardy', level: 100, evs: { hp: 252 } }]);
+  for (const berry of ['Maranga Berry', 'Sitrus Berry', 'Lum Berry']) {
+    const battle = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: set('Politoed', 'Damp', berry, 'Fling') }, p2: { name: 'B', team: set('Blissey', 'Natural Cure', '', 'Seismic Toss') } });
+    for (const choice of ['team 1', 'move 1']) battle.makeChoices(choice, choice);
+    const lines = extractChannelMessages(battle.log.join('\n'), [0])[0], [thrower, hit] = ['p1', 'p2'].map(side => setsFromLog(lines, side, formatid, { standIn: true }).sets[0]);
+    battle.destroy();
+    assert(lines.includes(`|-enditem|p1a: Politoed|${berry}|[from] move: Fling`));
+    assert.deepEqual([thrower.item, thrower.boxes.item, hit.boxes.item], [berry, 'read', 'assumed']);
+  }
+}
+console.log('PASS: a thrown Berry was its thrower\'s.');
 
 // What older logs print otherwise around other lines: each part of a battle played by
 // the pinned Showdown is written as it was then, and read as it is now.
@@ -588,6 +650,10 @@ console.log('PASS: an older log is read as Showdown prints it today.');
     [[`|-enditem|${hitmonlee}|Normal Gem|[from] gem`], [`|-enditem|${hitmonlee}|Normal Gem|[from] gem|[move] Fake Out`]],
     [[`|-damage|${hitmonlee}|121/241|[from] highjumpkick`], [`|-damage|${hitmonlee}|121/241|[from] axekick`]],
   ]);
+
+  const wander = play('gen9customgame', [team(['Runerigus', 'Wandering Spirit', ['Splash']]), team(['Kingambit', 'Supreme Overlord', ['Iron Head']])], ['team 1', 'team 1'], ['move 1', 'move 1']);
+  check(wander, [[['|-activate|p1a: Runerigus|ability: Wandering Spirit|Supreme Overlord|Wandering Spirit|[of] p2a: Kingambit'],
+    ['|-activate|p2a: Kingambit|Skill Swap|Wandering Spirit|Supreme Overlord|[of] p1a: Runerigus']]]);
 
   const [arcanine, tyranitar, gengar] = ['p1a: Arcanine', 'p2a: Tyranitar', 'p1a: Gengar'];
   const sand = `|-weather|Sandstorm|[from] ability: Sand Stream|[of] ${tyranitar}`, wary = scares(arcanine, [tyranitar]);
@@ -3327,6 +3393,52 @@ console.log('PASS: the hit after a shared HP change guides a fresh trial.');
 }
 console.log('PASS: both lines of a shared HP change say how far off one maximum is against the other.');
 
+// Two pairs of maxima can print the same shared HP and then disagree on the next
+// hit. The solver moves both maxima together, keeping the shared lines.
+{
+  const formatid = 'gen9championsbssregmd', training = trainingFor(formatid);
+  const bench = (species, ability) => ({ species, ability, nature: 'Serious', evs: { hp: 2 }, moves: ['Protect'] });
+  const team = lead => checkedTeam(formatid, [lead,
+    bench('Dragonite', 'Multiscale'), bench('Garchomp', 'Rough Skin'), bench('Primarina', 'Torrent'),
+    bench('Metagross', 'Clear Body'), bench('Mimikyu', 'Disguise')], 'x');
+  const evs = stats => ({ hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0, ...stats });
+  const setsOf = (rh, vh, rd, va) => [
+    team({ species: 'Rotom-Heat', ability: 'Levitate', item: 'Rocky Helmet', nature: 'Jolly',
+      evs: evs({ hp: rh, def: rd, spe: Math.min(32, 66 - rh - rd) }), moves: ['Will-O-Wisp', 'Pain Split', 'Protect'] }),
+    team({ species: 'Venusaur', ability: 'Overgrow', item: 'Venusaurite', nature: 'Calm',
+      evs: evs({ hp: vh, atk: va, spd: Math.min(32, 66 - vh - va) }), moves: ['Poison Jab', 'Leech Seed', 'Protect'] }),
+  ];
+  const choices = [['team 123', 'team 123'], ['move 1', 'move 2 mega'], ['move 3', 'move 3'],
+    ['move 3', 'move 3'], ['move 2', 'move 1'], ['move 3', 'move 1']];
+  const play = sets => {
+    const packed = sets.map(t => Teams.pack(t));
+    const game = new Battle({ formatid, seed: '2,3,4,5', p1: { name: 'A', team: packed[0] }, p2: { name: 'B', team: packed[1] } });
+    for (const both of choices) game.makeChoices(...both);
+    const inputLog = game.inputLog.slice();
+    const observed = battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]);
+    game.destroy();
+    return { inputLog, observed, turns: splitTurns(observed) };
+  };
+  const real = play(setsOf(32, 32, 32, 0)), guessSets = setsOf(16, 14, 32, 1), guess = play(guessSets);
+  const split = turn => turn.filter(line => line.startsWith('|-sethp|'));
+  const jab = turn => turn.find(line => line.startsWith('|-damage|p1a: Rotom|') && !line.includes('[from]'));
+  assert.deepEqual(split(real.turns[4]), split(guess.turns[4]));
+  assert.notEqual(jab(real.turns[4]), jab(guess.turns[4]));
+  const slots = guessSets.flatMap((team, s) => team.map((set, i) => ({ s, i, side: sides[s], name: set.species, max: null })));
+  const index = real.turns[4].indexOf(jab(real.turns[4]));
+  const read = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: 4, index });
+  const model = new Battle({ formatid });
+  const fit = fitHits(model, read.hits, guessSets, { training, fixed: () => false, health: true, near: true,
+    paces: read.paces, chains: read.chains, splits: read.splits, seed: 1 });
+  model.destroy();
+  assert(fit.length, `the hit after a shared HP change stayed unfit: ${fit.unfit}`);
+  const fitted = fit.reduce((sets, { slot, patch }) => sets.map((team, s) => s !== slot.s ? team :
+    team.map((set, i) => i !== slot.i ? set : { ...set, ...patch, evs: patch.evs || set.evs })), guessSets);
+  const played = play(fitted);
+  assert.equal(jab(played.turns[4]), jab(real.turns[4]), JSON.stringify(played.turns[4]));
+}
+console.log('PASS: the hit after a shared HP change moves both maxima together.');
+
 // A move an ability drew in was chosen for another target.
 for (const [ability, drawer, move, species, own] of [
   ['Lightning Rod', 'Raichu', 'Thunderbolt', 'Blissey', 'Natural Cure'], ['Storm Drain', 'Gastrodon', 'Scald', 'Slowking', 'Oblivious']]) {
@@ -3557,6 +3669,20 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Zangoose', ability: 'Immunity', item: 'Focus Sash', nature: 'Jolly', evs: { atk: 32, spe: 32, hp: 2 }, moves: ['Swords Dance'] }, ...others],
     ], ['team 123', 'team 123'], [['switch 2', 'switch 3'], ['move 1', 'move 1']], 0),
     [{ nature: 'Jolly', evs: { hp: 2, atk: 32, spe: 32 } }, { nature: 'Adamant', evs: { hp: 32, atk: 32, spe: 2 } }], 8],
+    // So does Great Tusk, whose Protosynthesis ends without a word: slower than one, faster than the other.
+    [played('gen9ou', [
+      [{ species: 'Great Tusk', ability: 'Protosynthesis', item: 'Booster Energy', nature: 'Adamant', evs: { hp: 252, atk: 252, spe: 4 }, moves: ['Bulk Up'] },
+        { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] }],
+      [{ species: 'Raging Bolt', ability: 'Protosynthesis', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Calm Mind'] },
+        { species: 'Kingambit', ability: 'Defiant', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Swords Dance'] }],
+    ], ['team 12', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2'], ['switch 2', 'switch 2'], ['move 1', 'move 1']], 0),
+    [{ item: 'Booster Energy', nature: 'Jolly', evs: { atk: 252, spe: 252 } }, { nature: 'Timid', evs: { spa: 252, spe: 252 } }], 20],
+    // One that leaves asleep and says nothing has no Natural Cure, whoever comes in for it.
+    [played('gen9nationaldex', [
+      [{ species: 'Breloom', ability: 'Technician', moves: ['Spore', 'Protect'] }],
+      [{ species: 'Starmie', ability: 'Analytic', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Agility'] }, { species: 'Clefable', ability: 'Unaware', moves: ['Protect'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 2', 'switch 2'], ['move 2', 'move 1']], 0),
+    [null, { ability: 'Natural Cure', nature: 'Timid', evs: { spa: 252, spe: 252 } }], 4],
     // What Magic Guard kept out needs Heavy-Duty Boots once the hit shows it is Unaware.
     [played('gen9ou', [
       [{ species: 'Clefable', ability: 'Magic Guard', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252, spd: 4 }, moves: ['Stealth Rock', 'Calm Mind', 'Moonblast'] }],
@@ -3612,6 +3738,27 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert.deepEqual(Teams.unpack(mine).map(set => set.species), party);
   }
   {
+    // Whole percentages leave each hit of a Beat Up open, but what they come to together
+    // says which places those never seen stood in: the simulator's damage, followed from hit to hit.
+    const lines = ['|gen|3', '|tier|[Gen 3] OU', '|teamsize|p1|6', '|teamsize|p2|6', '|start',
+      '|switch|p1a: Golduck|Golduck, M|100/100', '|switch|p2a: Blissey|Blissey, F|100/100', '|turn|1',
+      '|switch|p2a: Dugtrio|Dugtrio, F|100/100', '|move|p1a: Golduck|Calm Mind|p1a: Golduck', '|turn|2',
+      '|move|p2a: Dugtrio|Beat Up|p1a: Golduck', ...[98, 94, 91, 87, 87, 84].map(hp => `|-damage|p1a: Golduck|${hp}/100`),
+      '|-hitcount|p1a: Golduck|6', '|switch|p2a: Aerodactyl|Aerodactyl, F|100/100'];
+    const { sets, gaps } = setsFromLog(lines, 'p2', 'gen3ou');
+    assert.deepEqual(sets.map(set => set.species), ['Blissey', 'Aerodactyl', 'Dugtrio']);
+    assert.deepEqual(gaps.map(gap => gap.at), [2, 3, 5]);
+    const explains = (nth, species) => gaps[nth].likely.has(Dex.mod('gen3').species.get(species).baseStats.atk);
+    assert(['Zapdos', 'Swampert', 'Venomoth'].every((species, nth) => explains(nth, species)));
+    assert(!explains(0, 'Tyranitar') && !explains(1, 'Venomoth') && !explains(2, 'Swampert'));
+    // One that fainted by its own Explosion shows no damage, and deals no hit.
+    const party = ['Weavile', 'Gengar', 'Blissey', 'Metagross'];
+    assert(beatUpOff(party, [17, 11, 6, 18], ['|switch|p1a: Gengar|Gengar|100/100', '|switch|p2a: Suicune|Suicune|100/100',
+      '|move|p1a: Gengar|Explosion|p2a: Suicune', '|faint|p1a: Gengar', '|switch|p1a: Weavile|Weavile|100/100',
+      '|move|p1a: Weavile|Beat Up|p2a: Suicune', '|-damage|p2a: Suicune|83/100', '|-damage|p2a: Suicune|77/100', '|-damage|p2a: Suicune|59/100',
+      '|-hitcount|p2a: Suicune|3'], 'p1') < 1);
+  }
+  {
     // After an Agility, Mega Metagross still moves behind a Darkrai: that takes a
     // Choice Scarf, and little Speed on the other side as well.
     const game = played('gen9championsnationaldex', [
@@ -3646,7 +3793,7 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
   }
   // A move nothing showed: the priority attack an Upper Hand stopped, and the Protect
   // of one that hit itself in confusion before anyone had moved.
-  for (const [game, s, seen, standIns, shown, most] of [
+  for (const [game, s, seen, standIns, shown, most, other] of [
     [played('gen9ou', [
       [{ species: 'Hitmontop', ability: 'Technician', nature: 'Jolly', evs: { spe: 252 }, moves: ['Upper Hand'] }],
       [{ species: 'Dragonite', ability: 'Multiscale', moves: ['Roost', 'Extreme Speed'] }],
@@ -3664,11 +3811,55 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     [played('gen9nationaldex', [
       [{ species: 'Jynx', ability: 'Forewarn', moves: ['Calm Mind'] }], [{ species: 'Garchomp', ability: 'Rough Skin', moves: ['Protect', 'Earthquake'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Protect'], ['Fire Blast', 'Stone Edge', 'Swords Dance'], '|-activate|p1a: Jynx|ability: Forewarn|Earthquake', 6],
+    // It names the strongest of them all, so a stronger one was only a guess.
+    [played('gen9nationaldex', [
+      [{ species: 'Jynx', ability: 'Forewarn', moves: ['Calm Mind'] }], [{ species: 'Garchomp', ability: 'Rough Skin', moves: ['Earthquake', 'Protect'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Earthquake'], ['Draco Meteor', 'Stone Edge', 'Swords Dance'], '|-activate|p1a: Jynx|ability: Forewarn|Earthquake', 30],
+    // One without Iron Barbs would have told of a move that is only a guess.
+    [played('gen9nationaldex', [
+      [{ species: 'Ferrothorn', ability: 'Anticipation', nature: 'Relaxed', evs: { hp: 252, def: 252 }, moves: ['Leech Seed'] }],
+      [{ species: 'Iron Thorns', ability: 'Quark Drive', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Ice Punch'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Ice Punch'], ['Fire Punch', 'Low Kick', 'Stone Edge'], '|-damage|p1a: Ferrothorn', 80, { ability: 'Iron Barbs' }],
   ]) {
     assert(game.observed.some(line => line.startsWith(shown)), game.observed.join('\n'));
     const [guess] = readOff(game)[s], team = [Object.defineProperty({ ...guess, moves: [...seen, ...standIns] }, 'boxes', { value: { ...guess.boxes, standIns } })];
-    const { built, work } = await searchReplay({ ...game, sets: game.sets.with(s, team), known: [s !== 0, s !== 1] });
+    const sets = game.sets.with(s, team);
+    if (other) sets[1 - s] = [Object.assign(readOff(game)[1 - s][0], other)];
+    const { built, work } = await searchReplay({ ...game, sets, known: [s !== 0 && !other, s !== 1 && !other] });
     assert(built.report.complete && work.rebuilds <= most, `${shown} ${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // An older log states every maximum, which the IVs of a typed move have to leave as it is.
+  {
+    const game = played('gen3ou', [
+      [{ species: 'Salamence', ability: 'Intimidate', nature: 'Jolly', evs: { hp: 44, spe: 252 }, ivs: { hp: 30, atk: 30, def: 30, spa: 30, spd: 30, spe: 31 }, moves: ['Hidden Power Flying'] }],
+      [{ species: 'Skarmory', ability: 'Keen Eye', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Spikes'] }],
+    ], ['move 1', 'move 1'], [['move 1', 'move 1']], -1);
+    assert(game.observed.some(line => line.endsWith('|341/341')));
+    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 120, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // Two effects at the end of a turn come in the order of their holders' Speeds, and an
+  // Immunity would have kept the poison off.
+  {
+    const game = played('gen9nationaldex', [
+      [{ species: 'Zangoose', ability: 'Toxic Boost', item: 'Toxic Orb', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Protect'] }],
+      [{ species: 'Blaziken', ability: 'Speed Boost', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Swords Dance'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1']], 0);
+    const told = ['|-ability|p2a: Blaziken|Speed Boost|boost', '|-status|p1a: Zangoose|tox|[from] item: Toxic Orb'].map(line => game.observed.indexOf(line));
+    assert(told[0] > 0 && told[0] < told[1], game.observed.join('\n'));
+    const sets = readOff(game);
+    assert.equal(sets[0][0].ability, 'Toxic Boost');
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 12, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // A battle put back to an earlier turn keeps the rules added to its format's name.
+  {
+    const game = played('gen9ou@@@hproundeddownmod', [
+      [{ species: 'Raikou', ability: 'Pressure', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Scald', 'Volt Switch'] }],
+      [{ species: 'Great Tusk', ability: 'Protosynthesis', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Rapid Spin', 'Bulk Up'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1']], 0, '1,2,3,6');
+    const { built, work } = await searchReplay({ ...game, known: [true, true] });
+    assert(built.report.complete && work.rebuilds <= 2, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
   // Arbok comes back with more HP than it left with, so the Zoroark behind it was
   // one of the two. That reading comes first, before any search under the names shown.
@@ -3945,6 +4136,72 @@ for (const [formatid, attacker, defender, choice] of [
   const none = Array.from({ length: 64 }, (_, k) => 461 + k).filter(max => was.some(hit => !hit.exact.room(max)));
   assert(none.length > 0 && none.length < 64 && !none.includes(real.max), `${none}`);
 }
+// A Leech Seed heal one percent off is the two maxima, down to the whole numbers of HP
+// that print each line: the share of those maxima can still sit inside the percentages.
+{
+  const formatid = 'gen3ou', play = hp => {
+    const teams = [
+      [{ species: 'Celebi', ability: 'Natural Cure', item: 'Leftovers', nature: 'Calm', evs: { hp, spd: 252 }, moves: ['Leech Seed', 'Recover', 'Calm Mind'] }],
+      [{ species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Ice Beam', 'Soft-Boiled', 'Seismic Toss'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team, sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    for (const both of [['move 1', 'move 1'], ['move 2', 'move 1'], ['move 2', 'move 1']]) game.makeChoices(...both);
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    const max = game.p1.pokemon[0].maxhp, gained = [];
+    let had = 0;
+    for (const line of extractChannelMessages(game.log.join('\n'), [-1])[-1]) {
+      if (!/^\|-(damage|heal)\|p1a: Celebi\|/.test(line)) continue;
+      const hp = parseInt(line.split('|')[3]);
+      if (line.includes('[silent]')) gained.push(hp - had);
+      had = hp;
+    }
+    game.destroy();
+    return { inputLog, turns, max, gained };
+  };
+  const slots = ['Celebi', 'Blissey'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const real = play(72), guess = play(80), end = real.turns.length - 1;
+  const silent = turns => turns.flat().findLast(line => line.includes('[silent]'));
+  assert.notEqual(silent(real.turns), silent(guess.turns));
+  const [is, was] = await Promise.all([real, guess].map(async ({ inputLog }) => (await readHits({ built: { inputLog } }, slots, real.turns, 0,
+    { turn: end, index: real.turns[end].length })).hits.filter(hit => hit.gained)));
+  assert(is.length >= 2 && was.length === is.length, JSON.stringify([is.length, was.length, real.turns.slice(1)]));
+  for (const [i, hit] of was.entries()) {
+    const room = hit.exact?.room(real.max);
+    assert(room && real.gained[i] >= room[0] && real.gained[i] <= room[1], `${hit.key} ${room} without ${real.gained[i]} of ${real.max}`);
+  }
+  const last = was.at(-1), other = last.exact?.room(guess.max);
+  assert(other && !(last.top >= other[0] && last.top <= other[1]), `${last.key} ${other} still allows ${last.top} of ${guess.max}`);
+}
+console.log('PASS: a Leech Seed heal is read by the whole numbers of HP that print each line.');
+// A hit that reads no stat and throws no damage roll, Seismic Toss, still tells the
+// target's maximum by the whole numbers of HP that print the line.
+{
+  const formatid = 'gen3ou', play = hp => {
+    const teams = [
+      [{ species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Seismic Toss', 'Soft-Boiled'] }],
+      [{ species: 'Claydol', ability: 'Levitate', item: 'Leftovers', nature: 'Bold', evs: { hp, def: 252 }, moves: ['Earthquake', 'Rest'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team, sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    game.makeChoices('move 1', 'move 1');
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    const max = game.p2.pokemon[0].maxhp;
+    const secret = extractChannelMessages(game.log.join('\n'), [-1])[-1];
+    const at = secret.findIndex(entry => entry.startsWith('|-damage|p2a: Claydol|'));
+    const hit = max - parseInt(secret[at].split('|')[3]);
+    const line = turns[1].find(entry => entry.startsWith('|-damage|p2a: Claydol|'));
+    game.destroy();
+    return { inputLog, turns, max, hit, line };
+  };
+  const slots = ['Blissey', 'Claydol'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const real = play(252), guess = play(4), end = real.turns.length - 1;
+  assert.notEqual(real.line, guess.line);
+  const found = (await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0,
+    { turn: end, index: real.turns[end].length })).hits.find(hit => hit.target === slots[1] && !hit.raises && !hit.against);
+  const room = found?.exact?.room(real.max), other = found?.exact?.room(guess.max);
+  assert(room && real.hit >= room[0] && real.hit <= room[1], `${found?.key} ${room} without ${real.hit} of ${real.max}`);
+  assert(other && !(found.top >= other[0] && found.top <= other[1]), `${found?.key} ${other} still allows ${found?.top} of ${guess.max}`);
+}
+console.log('PASS: a hit of a fixed amount is read by the whole numbers of HP that print the line.');
 // What Leech Seed gives goes by the HP of whoever it takes it from, a move heals to the nearest
 // whole number, 11 of 178 is a sixteenth cut down, and Toxic takes that a number of times:
 // under another maximum on either side the real HP stays possible.
@@ -3977,7 +4234,7 @@ for (const [formatid, name, teams, wrong, choices, seed] of [
   const slots = teams.map(([{ species }], s) => ({ s, i: 0, side: sides[s], name: species, max: null }));
   const real = play(), guess = play(wrong), end = real.turns.length - 1;
   const { hits, chains } = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
-  const exact = hits.filter(hit => hit.exact);
+  const exact = hits.filter(hit => hit.exact && !hit.gained);
   assert(exact.length === real.took.length && exact.length >= 2, `${name} ${exact.length} ${real.took}`);
   for (const [i, hit] of exact.entries()) {
     const room = hit.exact.room(real.max);

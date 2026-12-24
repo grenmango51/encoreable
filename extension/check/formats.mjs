@@ -79,15 +79,14 @@ async function play(page, opened, active) {
   if (before.formatid === 'gen9ou') await checkEVBars(page, id);
   // One room asks each side in turn.
   const asked = new Set();
-  for (let count = 0; count < 24; count++) {
-    const side = await page.evaluate(`${room}.request?.side?.id`);
+  for (const end = Date.now() + 60000; Date.now() < end;) {
     const next = await nextButton(page, id);
     if (next.ended || await page.evaluate(`${room}.battle.turn > ${turn}`)) break;
     if (next.busy || next.waiting) { await sleep(250); continue; }
     assert(next.sel && !next.gone, JSON.stringify(next));
     await stepOff(page);
     assert(await click(page, next.sel, next.index));
-    asked.add(side);
+    asked.add(next.side);
     await sleep(250);
   }
   assert.deepEqual([...asked].sort(), ['p1', 'p2'], 'the native controls did not ask both sides');

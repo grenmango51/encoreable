@@ -10,7 +10,7 @@ import {
 } from '../../scripts/lib/inference/knowledge.mjs';
 import { battleLines } from '../../scripts/lib/protocol.mjs';
 import { usageSpreads } from '../../scripts/lib/mimic.mjs';
-import { loadSource, maxHpFromLog, setsFromLog, setsFromSheet, withLogIdentity } from '../../scripts/lib/replay-source.mjs';
+import { channelOf, loadSource, setsFromLog, setsFromSheet, withLogIdentity } from '../../scripts/lib/replay-source.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams, TeamValidator } = require('pokemon-showdown');
@@ -156,8 +156,7 @@ export async function run({ root, dist, headful, screenshotDir }) {
   const name = fs.readdirSync(dir).find(f => /hoaianhgianlan \(1\)\.html$/.test(f));
   const file = path.join(dir, name);
   const { formatid, players: playerNames, lines: observed, sheets } = loadSource(file);
-  const exactSides = new Set([...maxHpFromLog(observed).keys()].map(key => key.slice(0, 2)));
-  const channel = !exactSides.size ? 0 : exactSides.size === 1 && exactSides.has('p2') ? 2 : 1;
+  const channel = channelOf(observed);
   const supplied = Teams.pack(Teams.import(TEAM_SETS.alt.p1));
   const sets = [Teams.unpack(supplied), withLogIdentity(setsFromSheet(sheets[1]), observed, 'p2', formatid)];
   const real = Teams.import(TEAM_SETS.alt.p2).find(p => p.species.startsWith('Blastoise'));

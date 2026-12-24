@@ -73,6 +73,7 @@ const OLD_WORDING = [
   [/^(\|-activate\|[^|]*\|)move: (?=Skill Swap\|)/, '$1'],
   [/^(\|-ability\|[^|]*\|[^|]*\|)(?=\[from\] ability: (Trace|Receiver|Power of Alchemy)\|)/, '$1$2|'],
   [/^(\|-activate\|[^|]*\|ability: (?:Mummy|Lingering Aroma)\|)([^|]*)\|\[of\] ([^|]*)$/, '$1$3|[ability] $2'],
+  [/^\|-activate\|([^|]*)\|ability: Wandering Spirit\|([^|]*)\|Wandering Spirit\|\[of\] ([^|]*)$/, '|-activate|$3|Skill Swap|Wandering Spirit|$2|[of] $1'],
   [/^(\|-hint\|Psychic Terrain doesn't affect )Pokémon immune to Ground\.$/, '$1airborne Pokémon.'],
   [/^(\|-ability\|[^|]*\|Supersweet Syrup)\|boost$/, '$1'],
   [/^(\|-item\|.*\|\[from\] ability: Frisk\|.*)\|\[identify\]$/, '$1'],
@@ -196,7 +197,7 @@ export function beatUpOff(names, strengths, lines, side) {
       }
       left.set(who, share);
       if (of === side) unfit[/ (?!fnt)|^0/.test(token) ? 'add' : 'delete'](name);
-    } else if (of === side && kind === '-status') unfit.add(name);
+    } else if (of === side && (kind === '-status' || kind === 'faint')) unfit.add(name);
     else if (of === side && kind === '-curestatus') unfit.delete(name);
     const from = now < 0 ? -1 : kind === 'swap' ? Number(what) : enters ? party.indexOf(name) : -1;
     if (from >= 0) [party[now], party[from]] = [party[from], party[now]];
