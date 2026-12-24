@@ -3773,7 +3773,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!slot || slot.pinned || !slot.items.length || !Number.isFinite(best.score[2])) return false;
       for (const item of await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given))) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
-        if (!trial) continue;
+        // Stats alone move a heal by a point or two, which is less than the item does.
+        if (!trial || better(best.score, trial.score)) continue;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
@@ -4554,30 +4555,52 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const items = [...new Set([...askedItems(slot, asked), ...slot.items])].filter(item => toID(item) !== toID(start.sets[slot.s][slot.i].item));
           const times = await itemTimes(start, slot, items, Math.max(...own.map(hit => hit.turn))), alike = new Map();
           for (const item of items) {
-            const by = own.map(({ turn, at, target }) => times.find(x => x.turn === turn && x.at === at && x.target === `${target?.s}:${target?.i}`)?.weights.get(item) ?? 1);
+            // One whose set is known has no slot here.
+            const on = target => id => (target ? id === `${target.s}:${target.i}` : !slots.some(x => id === `${x.s}:${x.i}`));
+            const by = own.map(({ turn, at, target }) => times.find(x => x.turn === turn && x.at === at && on(target)(x.target))?.weights.get(item) ?? 1);
             const key = by.map(x => x.toFixed(3)).join();
-            if (by.some(x => x !== 1) && by.every(x => x > 0) && !alike.has(key)) alike.set(key, { item, own, by: new Map(own.map(({ key }, i) => [key, by[i]])) });
+            if (alike.has(key)) alike.get(key).items.push(item);
+            else if (by.some(x => x !== 1) && by.every(x => x > 0)) alike.set(key, { items: [item], get item() { return this.items[0]; }, own, by: new Map(own.map(({ key }, i) => [key, by[i]])) });
           }
           if (alike.size) gear.set(slot, [...alike.values()]);
         }
-        // All of them at once, then one at a time.
-        for (let seed = 1; gear.size && !found.length && seed < 4; seed++) {
-          const { sets, off } = fit(read.hits, undefined, maxima, gear, seed);
-          if (!off) found.push(sets);
-        }
-        for (const [slot, worn] of found.length ? [] : gear) for (const { item, own, by } of worn) {
-          const heavier = new Map(own.map(hit => [hit, { ...hit, top: hit.top * by.get(hit.key),
-            ...(hit.exact && { exact: { of: hit.exact.of, room: hit.exact.room, amounts: hit.exact.amounts && ((times, stats, rest = 1) => hit.exact.amounts(times * by.get(hit.key), stats, rest * by.get(hit.key))) } }) }]));
-          const { sets, off } = fit(read.hits.map(hit => heavier.get(hit) || hit), 8000, maxima);
-          if (!off) found.push(replace(sets, slot, { item }));
-        }
-        for (const sets of found.slice(0, 6)) {
-          if (done()) return;
-          const first = await test(sets, start), played = first && await otherDice(first);
-          if (!played) continue;
-          if (better(played.score, next.score)) next = played;
-          if (!further() && readable(played)) await solveHits(played);
-          if (further()) return;
+        // An item can print a line of its own that the replay does not have (Life Orb), or get
+        // a choice refused (Choice Band). The next one that does as much takes its place then,
+        // or the hits ask for another.
+        const showsItself = ({ sets, ...trial }) => {
+          if (!trial.built.report.diffs.length) return false;
+          const { actual, refused = [] } = difference(trial);
+          return [...gear].some(([slot, worn]) => {
+            const { item } = sets[slot.s][slot.i], by = item && item !== start.sets[slot.s][slot.i].item &&
+              (String(actual).includes(item) || refused.includes(`${slot.side}:${slot.i}`)) && worn.find(x => x.item === item);
+            if (!by) return false;
+            by.items.shift();
+            const left = worn.filter(x => x.items.length);
+            return left.length ? gear.set(slot, left) : gear.delete(slot);
+          });
+        };
+        for (let again = true, n = 0; again && n < 8; n++) {
+          again = false;
+          // All of them at once, then one at a time.
+          for (let seed = 1; gear.size && !found.length && seed < 4; seed++) {
+            const { sets, off } = fit(read.hits, undefined, maxima, gear, seed);
+            if (!off) found.push(sets);
+          }
+          for (const [slot, worn] of found.length ? [] : gear) for (const { item, own, by } of worn) {
+            const heavier = new Map(own.map(hit => [hit, { ...hit, top: hit.top * by.get(hit.key),
+              ...(hit.exact && { exact: { of: hit.exact.of, room: hit.exact.room, amounts: hit.exact.amounts && ((times, stats, rest = 1) => hit.exact.amounts(times * by.get(hit.key), stats, rest * by.get(hit.key))) } }) }]));
+            const { sets, off } = fit(read.hits.map(hit => heavier.get(hit) || hit), 8000, maxima);
+            if (!off) found.push(replace(sets, slot, { item }));
+          }
+          for (const sets of found.splice(0).slice(0, 6)) {
+            if (done()) return;
+            const first = await test(sets, start), shown = first && showsItself(first), played = first && !shown && await otherDice(first);
+            again ||= shown;
+            if (!played) continue;
+            if (better(played.score, next.score)) next = played;
+            if (!further() && readable(played)) await solveHits(played);
+            if (further()) return;
+          }
         }
       } finally { model.destroy(); }
     };
@@ -5192,6 +5215,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!usageFirst && await tryOrder(best)) break experiments;
       const undone = [];
       if (await tryAnnouncement(best, new Set(), undone)) break experiments;
+      // An item that told of itself (Life Orb) was guessed for the hits before it. Those are
+      // solved again without it, and can then ask for another one.
+      const teller = chaining && shownBy(got[2]), worn = teller && best.sets[teller.s][teller.i].item;
+      if (worn && teller.items.length && !solved.has(`${position}|${worn}`) && [cause, ['-item', '-enditem'].includes(got[1]) && `item: ${got[3]}`].includes(`item: ${worn}`)) {
+        solved.add(`${position}|${worn}`);
+        const bare = await test(replace(best.sets, teller, { item: '' }), best, 'redraw');
+        if (bare && readable(bare)) {
+          const fitted = await solveHits(bare);
+          if (!further()) await solveSwapped(fitted);
+        }
+        if (further()) break experiments;
+      }
       // What was announced may have been guessed for an earlier amount, which
       // then needs other stats.
       if (chaining && await chase(undone.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8))) break experiments;

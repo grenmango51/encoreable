@@ -3842,6 +3842,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Blissey', ability: 'Natural Cure', evs: { hp: 252 }, moves: ['Soft-Boiled'] }],
     ], ['team 12', 'team 12'], [['move 1', 'move 1'], ['switch 2', 'move 2'], ['move 1', 'move 2'], ['switch 2', 'switch 2'], ['move 1', 'switch 2'], ['move 1', 'move 1']], 0),
     [null, { item: 'Black Glasses', nature: 'Careful', evs: { hp: 252, atk: 4, spd: 252 } }], 240],
+    // Only a stronger item lets the Dragonite hit a Volcarona it knows this hard. Its Life Orb
+    // would have told of itself and a Choice Band would have refused the second move, so the
+    // hit is solved again without either.
+    ...[9, 13].map(seed => [played('gen9championsou', [
+      [{ species: 'Dragonite', ability: 'Inner Focus', item: 'Dragon Fang', nature: 'Adamant', evs: { hp: 2, atk: 32, spe: 32 }, moves: ['Outrage', 'Roost'] }, ...others],
+      [{ species: 'Volcarona', ability: 'Flame Body', nature: 'Bold', evs: { hp: 32, def: 32 }, moves: ['Will-O-Wisp', 'Morning Sun'] }, ...others],
+    ], ['team 123456', 'team 123456'], [['move 2', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 2']], 0, `1,2,3,${seed}`),
+    [{ item: 'White Herb' }, null], 240]),
     // A Corviknight that hits as weakly as it can says how bulky the Hippowdon is, and with that
     // that the Dragonite before it held something that made its hit stronger.
     [played('gen9ou', [
