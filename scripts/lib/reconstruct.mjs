@@ -1822,6 +1822,9 @@ export function sameButHp(a, b) {
 const pastHp = (want, got) => got.map((line, i) =>
   line !== want[i] && i < want.length && sameButHp(want[i], line) ? want[i] : line);
 
+// The observed turn stays what it is over every rebuild.
+const observedTurns = new WeakMap();
+
 /**
  * A turn as the observed log has it (`wantHard`) and as the rebuilt one printed
  * it (`gotHard`), on the lines the comparison is made on. From turn
@@ -1835,7 +1838,9 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     return k === 0 && SOFT_PRETURN.has(kind);
   };
   const hard = lines => battleLines(lines).filter(l => !soft(l));
-  let wantHard = hard(segments[k]);
+  const seen = segments[k] || [];
+  if (!observedTurns.has(seen)) observedTurns.set(seen, hard(seen));
+  let wantHard = observedTurns.get(seen);
   let gotHard = hard(onChannel(slice, channel));
   let exactUpTo = 0;
   let provedUpTo = 0;
@@ -6698,6 +6703,16 @@ export async function reconstructRecorded({ formatid, packedTeams, observed, cha
 }
 
 /**
+ * Showdown keeps the rule table of a format, but works out that of one which takes back a
+ * rule of another (Gen 9 OU) again for every battle. One table serves them all.
+ */
+export function keepRules(formatid) {
+  if (String(formatid).includes('@@@')) return;
+  const format = Dex.formats.get(formatid);
+  format.ruleTable ||= Dex.forFormat(format).formats.getRuleTable(format);
+}
+
+/**
  * Rebuild an input log from an observed protocol log (parameters as above).
  *
  * A side whose sheet has an Illusion user can send it in disguised as any
@@ -6717,6 +6732,7 @@ export async function reconstructRecorded({ formatid, packedTeams, observed, cha
  * is the first reading's, the only one handed the proof.
  */
 export async function reconstruct(options) {
+  keepRules(options.formatid);
   const from = eventsNow();
   try {
     count('rebuilds');

@@ -31,7 +31,7 @@ import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../p
 import { install } from '../rng-control.mjs';
 import {
   ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, HP_FIELD, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
-  identName, identSide, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises, verifiedReplay,
+  identName, identSide, keepRules, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
 import { illusionSheetsFromLog, previewDisguiseRuledOut, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
@@ -8135,6 +8135,7 @@ export function combineGames(game, others) {
  */
 let inferring = 0;
 export async function inferSpreads(options) {
+  keepRules(options.formatid);
   if (expandedFormat(options.formatid) && !options.deferSharedAttacks) {
     options = { ...options, usage: formatGuesses(options.formatid, options.battleDate)?.spreads || null };
   }

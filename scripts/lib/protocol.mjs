@@ -87,10 +87,17 @@ const OLD_WORDING = [
 // mostly "Pokemon" since: both sides are brought to the plain spelling.
 const RULE_ACCENT = /^\|rule\|/;
 
-/** A line of a battle in the words of today. */
+/** A line of a battle in the words of today. Rebuilds print the same lines over and over. */
+const said = new Map();
 export function inTodaysWords(line) {
-  for (const [old, today] of OLD_WORDING) line = line.replace(old, today);
-  return line.replace(UNBOOST_BY_NAME, (all, head, name, tail) => `${head}${STAT_ID[name]}${tail}`);
+  let now = said.get(line);
+  if (now !== undefined) return now;
+  now = line;
+  for (const [old, today] of OLD_WORDING) now = now.replace(old, today);
+  now = now.replace(UNBOOST_BY_NAME, (all, head, name, tail) => `${head}${STAT_ID[name]}${tail}`);
+  if (said.size > 2e4) said.clear();
+  said.set(line, now);
+  return now;
 }
 
 /** Mask the simulator's wall-clock ticks when a comparison needs raw log offsets. */
