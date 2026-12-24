@@ -351,7 +351,8 @@ same dice, says which of them move it the right way (`itemWeights`), and only
 those get a trial, the nearest first. One that overshoots, or undoes an earlier
 hit, is kept for the stats to bring back. A knockout is told from another
 by how far it went past zero. A hit a Focus Sash, a Sturdy or an Endure held at 1 HP
-counts as the knockout it would have been (`heldHit`). A confused Pokémon that hurts itself deals and
+counts as the knockout it would have been (`heldHit`), where the replay shows what held it or that Pokémon can have
+nothing else. A confused Pokémon that hurts itself deals and
 takes a hit. Another type of Hidden Power comes with the nearest IVs that leave
 the stats already read alone. Where an edit leaves two actions in the wrong order, it tries
 another Speed for either; where that puts other pairs wrong, it learns each pair
