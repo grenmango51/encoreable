@@ -25,7 +25,7 @@ import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evVa
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { fitHits, fittingRolls, readHits } from './inference/hit-fit.mjs';
-import { checkedTeam, guessTeam, happinessFor, hpGuess, replayMovePool, trainingFor } from './replay-teams.mjs';
+import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, replayMovePool, trainingFor } from './replay-teams.mjs';
 import { reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
@@ -3903,6 +3903,13 @@ for (const [formatid, attacker, defender, choice] of [
   const bulky = [[{ ...sets[0][0], evs: bare({ hp: 4, atk: 252, spe: 252 }) }], sets[1]];
   const [{ patch: set }] = fitHits(model, read.hits, bulky, { training, fixed: () => true, health: true, paces: read.paces, maxima: new Map([[slots[0], 128]]) });
   assert(set.evs.hp === 128 && Object.values(set.evs).reduce((sum, v) => sum + v) <= training.budget, JSON.stringify(set));
+  // Where one maximum in 64 prints every line, it goes straight to that one though no hit names it, and says when it could not.
+  const likely = { training, fixed: () => true, health: true, paces: read.paces, unshown: slot => max => Number(slot === slots[0] && max !== 361) };
+  for (let seed = 1; seed <= 8; seed++) {
+    const found = fitHits(model, read.hits, sets, { ...likely, seed, steps: 1500 }), { hp } = found.find(({ slot }) => slot === slots[0]).patch.evs;
+    assert(hp === 152 && found.unfit === 0, `${seed}: ${hp} ${found.unfit}`);
+  }
+  assert(fitHits(model, read.hits, sets, { ...likely, steps: 1 }).unfit > 0);
   const { evs } = free.find(({ slot }) => slot === slots[0]).patch, spe = model.statModify(model.dex.species.get('Dragonite').baseStats, { ...sets[0][0], evs, ivs: { spe: 31 } }, 'spe');
   model.destroy();
   assert(held.unfit > 0 && free.unfit === 0, JSON.stringify([held, held.unfit, free, free.unfit]));
@@ -3969,13 +3976,50 @@ for (const [formatid, name, teams, wrong, choices, seed] of [
   };
   const slots = teams.map(([{ species }], s) => ({ s, i: 0, side: sides[s], name: species, max: null }));
   const real = play(), guess = play(wrong), end = real.turns.length - 1;
-  const { hits } = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
+  const { hits, chains } = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
   const exact = hits.filter(hit => hit.exact);
   assert(exact.length === real.took.length && exact.length >= 2, `${name} ${exact.length} ${real.took}`);
   for (const [i, hit] of exact.entries()) {
     const room = hit.exact.room(real.max);
     assert(room && real.took[i] >= room[0] && real.took[i] <= room[1], `${name} ${hit.key}: ${room} without ${real.took[i]} of ${real.max}`);
   }
+  // Nor does any line of theirs come off when the HP is followed from hit to hit.
+  const model = new Battle({ formatid }), sets = teams.map((team, s) => checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s]));
+  const { unfit } = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => false, health: true, chains, steps: 0 });
+  model.destroy();
+  assert(chains.length >= 1 && unfit === 0, `${name} ${unfit} of ${chains.length}`);
+}
+// Two hits can each fit by themselves where no HP goes through both: 20 of 138 leave 118, from
+// which no 104 leaves the 15 shown. Off the 119 that 19 leave, it does.
+{
+  const formatid = 'gen9ou', model = new Battle({ formatid }), slots = ['Garchomp', 'Toxapex'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null, pinned: s === 1 }));
+  const sets = slots.map(({ name: species }) => [{ species, level: 100, nature: 'Serious', evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 } }]);
+  const hit = (key, took, room) => ({ key, target: slots[1], max: 157, raises: { slot: slots[0], stat: 'atk', species: null, value: 296 }, against: null, top: took, low: 1,
+    takes: [(took - 2) / 157, (took + 2) / 157], exact: { room: () => room, amounts: () => Array(16).fill(took) } });
+  const at = (from, to = from + 1) => [from / 157, (to - 0.01) / 157];
+  const chains = [{ slot: slots[1], max: 157, body: 'Toxapex', items: [{ shown: at(138) }, { key: '1|1', shown: at(118, 120) }, { key: '2|1', shown: at(15) }] }];
+  const unfit = (first, chains) => fitHits(model, [hit('1|1', first, [18, 20]), hit('2|1', 104, [103, 105])], sets, { training: trainingFor(formatid), fixed: () => true, chains, steps: 0 }).unfit;
+  assert.deepEqual([unfit(20), unfit(20, chains), unfit(19, chains)], [0, 1, 0]);
+  model.destroy();
+}
+// A Terapagos takes a forme with more HP as it enters. Under any investment the solver asks
+// for the windows of that one's maximum, never for one of the forme it was brought in.
+{
+  const formatid = 'gen9championsnationaldex', training = trainingFor(formatid);
+  const teams = [[{ species: 'Terapagos', ability: 'Tera Shift', evs: { hp: 5, def: 20 }, moves: ['Calm Mind'] }], [{ species: 'Garchomp', ability: 'Rough Skin', evs: { atk: 20 }, moves: ['Dragon Claw'] }]]
+    .map((team, s) => checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s]));
+  const [p1, p2] = teams.map((team, s) => ({ name: 'AB'[s], team: Teams.pack(team) })), game = new Battle({ formatid, seed: '1,2,3,4', p1, p2 });
+  game.makeChoices('team 1', 'team 1');
+  for (let n = 0; n < 3; n++) game.makeChoices('move 1', 'move 1');
+  const { maxhp, set, species } = game.p1.pokemon[0], brought = game.dex.species.get(set.species), least = hpAt(game, species, set, 0);
+  const slots = teams.map(([{ species: name }], s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0])), end = turns.length - 1;
+  const { hits } = await readHits({ built: { inputLog: game.inputLog } }, slots, turns, 0, { turn: end, index: turns[end].length }), asked = new Set();
+  assert(hits.length === 3 && hits.every(hit => hit.max === maxhp) && hpAt(game, brought, set, set.evs.hp) < maxhp, `${hits.length} ${maxhp}`);
+  for (const hit of hits) { const { room } = hit.exact; hit.exact.room = max => { asked.add(max); return room(max); }; }
+  fitHits(game, hits, teams, { training, fixed: () => false, health: true });
+  assert(asked.has(maxhp) && asked.size > 5 && Math.min(...asked) === least, `${[...asked]} ${least}`);
+  game.destroy();
 }
 // A drain and a recoil come from the same roll as the hit before them: only rolls that explain
 // both lines count, whatever the spreads they were read from.

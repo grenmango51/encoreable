@@ -75,6 +75,14 @@ export function hpAt(battle, species, set, hp, iv = set.ivs?.hp ?? 31) {
   }, 'hp');
 }
 
+// Some take a forme in battle that has another maximum than their species (Terapagos): the
+// one of its formes with that maximum, for a set as it is.
+export function bodyOf(battle, set, max) {
+  const { species } = battle.dex, own = species.get(set.species), has = forme => hpAt(battle, forme, set, set.evs.hp) === max;
+  if (!max || has(own)) return own;
+  return (species.get(own.baseSpecies).formeOrder || []).map(name => species.get(name)).find(forme => forme.exists && has(forme)) || own;
+}
+
 export function hpGuess(battle, set, max) {
   const species = battle.dex.species.get(set.species || set.name);
   if (species.maxHP) return;

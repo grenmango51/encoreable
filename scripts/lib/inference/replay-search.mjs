@@ -10,7 +10,7 @@ import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { checkedTeam, guessTeam, hpAt, hpGuess, legalIvs, legalSet, replayMovePool, trainingFor } from '../replay-teams.mjs';
+import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, legalIvs, legalSet, replayMovePool, trainingFor } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, cloneKnowledge, closestSpread, defaultSpread, freshKnowledge, fullEvs,
@@ -1533,6 +1533,20 @@ function fractionsIn([from, to]) {
   return [...found];
 }
 
+// The maximum each Pokemon had for most of its lines.
+function usualMaxima(log) {
+  const counts = new Map();
+  for (const line of log) {
+    const p = line.split('|');
+    if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) continue;
+    const who = `${identSide(p[2])} ${identName(p[2])}`, max = Number(hpToken(p).split('/')[1]);
+    if (!max) continue;
+    if (!counts.has(who)) counts.set(who, new Map());
+    counts.get(who).set(max, (counts.get(who).get(max) || 0) + 1);
+  }
+  return [...counts].map(([who, maxima]) => [who, [...maxima].reduce((a, b) => (b[1] >= a[1] ? b : a))[0]]);
+}
+
 // How many of the percentages shown for this Pokemon each maximum cannot print:
 // step every HP a display can hide from one line to the next by those shares. An
 // unlabelled hit can be of any size. This only says where to look first: a share
@@ -1953,7 +1967,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (sets.some(team => team.some(set => !set))) return null;
     options = { ...options, sets };
   }
-  const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), shares: new Map(), trialPlan: {} };
+  const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), shares: new Map(), maxed: new Map(), trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
   let best, earlyTrial, otherHealth, otherKO;
@@ -2157,7 +2171,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   return run(whole());
 }
 
-async function searchOrder(options, { teams, slots, training, valid, misses, shares, turns, difference, trialPlan }, order, resume, propose) {
+async function searchOrder(options, { teams, slots, training, valid, misses, shares, maxed, turns, difference, trialPlan }, order, resume, propose) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const guided = order === 'guided' || order === 'empty';
@@ -2252,6 +2266,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     });
     if (built.pins) built.pins = { ...built.pins, layouts: built.layouts };
     learnShares(shares, built.log);
+    for (const [who, max] of usualMaxima(built.log)) {
+      const slot = slots.find(slot => `${slot.side} ${slot.name}` === who);
+      if (slot) maxed.set(slot, { max, set: sets[slot.s][slot.i] });
+    }
     work.rebuilds++;
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     const rank = score(built, channel);
@@ -3272,9 +3290,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return trial;
     };
+    // The forme whose HP a slot had in the last trial.
+    const bodyIn = (model, slot, set) => {
+      const { max, set: played } = maxed.get(slot) || {};
+      return played?.species === set.species ? bodyOf(model, played, max) : model.dex.species.get(set.species);
+    };
     // The nearest maxima among those that print the most of what was shown.
     const likelyHp = (model, trial, slot, times) => {
-      const set = trial.sets[slot.s][slot.i], species = model.dex.species.get(set.species);
+      const set = trial.sets[slot.s][slot.i], species = bodyIn(model, slot, set);
       const wrong = unshownBy(formatid, set, shares, slot, turns);
       const all = nearbyHp(formatid, set, training, Infinity).map(patch => {
         const next = { ...set, ...patch };
@@ -3378,7 +3401,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const shared = stat === 'hp' && (hit?.shares || larger) ? ['def', 'spd'].filter(s => !unread(slot, missed).has(s)) : [];
               const bulky = patch => shared.reduce((made, s) => {
                 const next = { ...set, ...made };
-                const [now, then] = [set, next].map(x => hpAt(model, model.dex.species.get(set.species), x, x.evs.hp));
+                const [now, then] = [set, next].map(x => hpAt(model, bodyIn(model, slot, set), x, x.evs.hp));
                 return { ...made, ...scaledStat(model, next, s, now / then, options.sets[slot.s][slot.i].nature, training,
                   moved.includes(`${slot.side}:${slot.i}:spe`)) };
               }, patch);
@@ -4098,7 +4121,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         let unfit = 0;
         for (const [health, near, paced] of passes) {
           if (paced && !unfit) continue;
-          const known = new Map();
+          const known = new Map(), chains = new Map();
           let trial = start, furthest = null;
           // Each answer starts from the last, as long as they get anywhere.
           for (let round = 0, idle = 0; idle < 1; round++) {
@@ -4120,6 +4143,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
             if (done()) return top;
             for (const hit of read.hits) known.set(hit.key, hit);
+            for (const chain of read.chains) {
+              const key = `${chain.slot.side}:${chain.slot.i} ${chain.body} ${read.chains.filter(x => x.slot === chain.slot).indexOf(chain)}`;
+              if (!(chains.get(key)?.items.length > chain.items.length)) chains.set(key, chain);
+            }
             const hitAt = ({ turn, index }) => read.hits.find(hit => hit.key === `${turn}|${index}`);
             // One that goes by the user's HP has no roll to read a direction from.
             const [want, got] = [d.expected, d.actual].map(line => parseFloat(String(line).split('|')[3]));
@@ -4152,7 +4179,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
             });
             const answer = seed => fitHits(model, asked, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health,
-              near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && read.paces, seed });
+              near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && read.paces, chains: [...chains.values()], seed });
             // Working one out again from other numbers costs far less than a trial.
             let patches = answer(round + 1);
             for (let again = 1; patches.unfit && again < 4; again++) {
@@ -4232,7 +4259,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!readable(start)) return;
       const read = await readHits(start, slots, turns, channel, difference(start)), model = new Battle({ formatid }), unshown = unshownIn();
       const struck = [...new Set(read.hits.map(hit => hit.target))].filter(slot => slot && !slot.pinned && !slot.max);
-      const lost = (slot, set) => unshown(slot)(hpAt(model, validator.dex.species.get(set.species), set, set.evs.hp));
+      const lost = (slot, set) => unshown(slot)(hpAt(model, bodyIn(model, slot, set), set, set.evs.hp));
       // The investment nearest to this one whose maximum prints the most lines.
       const printing = (slot, sets) => {
         const set = sets[slot.s][slot.i], { hp } = set.evs, step = training.evs ? 4 : 1;
@@ -4243,12 +4270,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const maxima = new Map(struck.map(slot => [slot, printing(slot, start.sets)?.hp]).filter(([, hp]) => hp !== undefined));
       const fit = (hits, steps, maxima) => {
         const patches = fitHits(model, hits, start.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
-          health: true, unshown, paces: read.paces, ranks: read.ranks, steps, maxima });
+          health: true, unshown, paces: read.paces, ranks: read.ranks, chains: read.chains, steps, maxima });
         const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
         return { sets, off: patches.unfit || struck.some(slot => printing(slot, sets)) };
       };
       try {
-        if (!read.hits.length || !fit(read.hits).off) return;
+        if (!read.hits.length) return;
+        // The answers before it were asked for with more to suit. One that fits every hit
+        // as they are is worth its trial.
+        const asIs = fit(read.hits);
+        if (!asIs.off) {
+          const first = asIs.sets !== start.sets && await test(asIs.sets, start), played = first && await otherDice(first);
+          if (played && better(played.score, next.score)) next = played;
+          if (played && !further() && better(played.score, start.score) && readable(played)) await solveHits(played);
+          return;
+        }
         const found = [], partOf = slot => read.hits.filter(hit => hit.at !== undefined && (hit.raises?.slot === slot || hit.target === slot));
         if (maxima.size) {
           const { sets, off } = fit(read.hits, undefined, maxima);
