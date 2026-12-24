@@ -3915,6 +3915,15 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 80, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
+  // A move that draws its own damage takes a number the HP shown tells, whoever it hits.
+  {
+    const game = played('gen9nationaldex', [
+      [{ species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Psywave'] }],
+      [{ species: 'Gholdengo', ability: 'Good as Gold', nature: 'Timid', evs: { hp: 40, spa: 216, spe: 252 }, moves: ['Nasty Plot'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1'], ['move 1', 'move 1']], 0);
+    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 40, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
   // Two effects at the end of a turn come in the order of their holders' Speeds, and an
   // Immunity would have kept the poison off.
   {

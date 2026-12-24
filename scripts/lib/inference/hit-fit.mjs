@@ -115,12 +115,27 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           mine.from = { mon: source, hp: source.hp, max: source.maxhp };
           move.damageCallback = function (...args) {
             asked = new Set();
-            try { return damageCallback.apply(this, args); } finally { mine.asked = asked; asked = null; }
+            const { random } = b, drawn = [];
+            b.random = function (...range) {
+              drawn.push(range);
+              return random.apply(this, range);
+            };
+            try {
+              const amount = damageCallback.apply(this, args), [[from, to] = []] = drawn;
+              // One that draws its own amount can have taken any of them (Psywave).
+              if (drawn.length === 1 && to !== undefined) {
+                mine.faces = Array.from({ length: to - from }, (_, k) => {
+                  b.random = () => from + k;
+                  return Math.max(1, Math.trunc(damageCallback.apply(this, args)));
+                });
+              }
+              return amount;
+            } finally { b.random = random; mine.asked = asked; asked = null; }
           };
         }
         try {
           const amount = getDamage.call(this, source, target, ...rest);
-          if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount, waits: Boolean(move?.flags?.futuremove) && mine.reads.length > 0, drain: move?.drain, recoil: move?.recoil }));
+          if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount: mine.faces ? Math.max(1, Math.trunc(amount)) : amount, waits: Boolean(move?.flags?.futuremove) && mine.reads.length > 0, drain: move?.drain, recoil: move?.recoil }));
           return amount;
         } finally {
           current = outer;
@@ -377,7 +392,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         continue;
       }
       found.push({ key: `${turn}|${index}`, turn, index, at: hit.at, target: owners.get(hit.target), max: hit.max,
-        raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
+        raises, against, top: hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
+        low: hit.faces ? Math.min(...hit.faces) / Math.max(...hit.faces) : hit.roll ? low : 1,
         // A knockout only says that the hit took no less than was left. Showdown
         // cuts to whole numbers after the roll as well.
         takes: [was[0] - is[1] - 1 / hit.max, is[1] === 0 ? Infinity : was[1] - is[0] + 1 / hit.max],
@@ -385,7 +401,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         ...(line.hit && is[1] > 0 && (hit.raw && hit.roll || !raises && !against && !hit.roll) && { exact: { room: max => {
           const [was, is] = [wholes(last, max), wholes(line, max)];
           return was && is && [was[0] - is[1], was[1] - is[0]];
-        }, amounts: hit.roll ? amountsOf(hit) : () => [hit.amount] } }) });
+        }, amounts: hit.roll ? amountsOf(hit) : () => hit.faces || [hit.amount] } }) });
     }
     // Off a knockout, a drain is a share of the HP that was left, which any roll
     // of the hits before can have changed. It says how many times the one maximum is
