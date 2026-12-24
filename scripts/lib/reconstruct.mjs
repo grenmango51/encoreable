@@ -517,7 +517,7 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
  * Whether `orderNames` (a side's brought Pokemon in team-preview order) produces
  * every Illusion disguise shown in `rawLines` when replayed against `unmaskedLines`.
  */
-function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet) {
+export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet) {
   const users = (sheet?.members || []).filter(m => m.illusion);
   if (users.length !== 1) return true;
   if (new Set(sheet.members.map(m => m.name)).size !== sheet.members.length) return true;

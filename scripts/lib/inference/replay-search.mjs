@@ -146,13 +146,6 @@ function focus(diff, turns, slots, log = []) {
   }
   read(diff.expected);
   read(diff.actual);
-  // Whoever swapped abilities shows the one that the other had.
-  for (const line of [diff.expected, diff.actual].map(String)) {
-    const [, kind, who] = line.split('|');
-    if (!who || kind !== '-ability' && !/^ability: /.test(tagsOf(line).from)) continue;
-    read([...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, Math.max(0, diff.index))]
-      .findLast(line => line.startsWith('|-activate|') && line.includes('|move: Skill Swap|') && line.includes(who)));
-  }
   if (diff.index < 0) {
     // At a refused request the shared prefix may be empty. Any active
     // slot might be responsible, including the first to move in doubles.
@@ -3933,7 +3926,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const trial = !done() && await test(replace(best.sets, slot, { item: '' }), best);
       if (!trial) return false;
       if (better(trial.score, next.score)) next = trial;
-      if (!further() && readable(trial)) await solveHits(trial);
+      const fitted = !further() && readable(trial) && await solveHits(trial);
+      // What it held can still have made its hits larger.
+      if (!further() && fitted) await solveHolding(fitted);
       return further();
     };
     // A boost can go to the best stat of the one it is for, and name it

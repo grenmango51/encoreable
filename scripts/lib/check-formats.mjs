@@ -27,7 +27,7 @@ import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTi
 import { inTodaysLines } from './older-logs.mjs';
 import { fitHits, fittingRolls, readHits, rollsFor } from './inference/hit-fit.mjs';
 import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, legalIvs, replayMovePool, trainingFor } from './replay-teams.mjs';
-import { reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
+import { partyMatchesDisguises, reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
 import { battleLines, beatUpOff } from './protocol.mjs';
@@ -2815,6 +2815,9 @@ console.log('PASS: a rebuild asks for a Speed without touching the dice.');
   assert.equal(speed(both), undefined);
   const tied = speed(both, true);
   assert.equal(tied.Umbreon, tied.Vaporeon);
+  // Of three that can be equally fast, one that was shown to be slower is.
+  const strict = speed([...both, { ...pair('Umbreon', 'Snorlax'), strict: true }], true);
+  assert(strict.Umbreon === strict.Vaporeon && strict.Umbreon > strict.Snorlax, JSON.stringify(strict));
   // One of them can keep its Speed, and the other goes all the way.
   const { now } = known.get('Umbreon');
   assert(known.get('Vaporeon').now <= now && speed([pair('Vaporeon', 'Umbreon')]).Umbreon < now);
@@ -3909,11 +3912,52 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Mudsdale', ability: 'Stamina', moves: ['Iron Defense'] }],
     ], ['team 12', 'team 12'], [['move 1 1, move 1', 'move 1, move 1']], 0),
     [null, { item: 'Safety Goggles', nature: 'Adamant', evs: { hp: 252, atk: 252 } }], 60],
+    // Nothing says why a sandstorm leaves a Blissey alone, but Showdown knows what makes it.
+    [played('gen9ou', [
+      [{ species: 'Tyranitar', ability: 'Sand Stream', moves: ['Stealth Rock'] }],
+      [{ species: 'Blissey', ability: 'Natural Cure', item: 'Safety Goggles', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0),
+    [null, { item: 'Heavy-Duty Boots' }], 5],
+    // Without the Rain Dish that the Blastoise was guessed to have, its Leftovers still come too early.
+    [played('gen9ou', [
+      [{ species: 'Scizor', ability: 'Technician', item: 'Leftovers', nature: 'Adamant', evs: { atk: 252, spe: 252 }, moves: ['Substitute', 'Protect'] }],
+      [{ species: 'Blastoise', ability: 'Torrent', item: 'Leftovers', nature: 'Timid', evs: { hp: 252, spa: 252 }, moves: ['Substitute', 'Protect', 'Rain Dance'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 2'], ['move 2', 'move 3'], ['move 2', 'move 1']], 0),
+    [null, { ability: 'Rain Dish', nature: 'Timid', evs: { spa: 252, spe: 252 } }], 12],
+    // A Primarina knocked out before it moved was not held to its Protect by a Choice item.
+    [played('gen9ou', [
+      [{ species: 'Zapdos', ability: 'Static', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Agility', 'Thunderbolt'] }],
+      [{ species: 'Primarina', ability: 'Torrent', item: 'Pixie Plate', nature: 'Bold', evs: { hp: 252, spa: 252, spe: 4 }, moves: ['Moonblast', 'Protect'] },
+        { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+    ], ['team 1', 'team 12'], [['move 2', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'switch 2'], ['move 1', 'move 2'], ['move 2', 'move 1']], 0),
+    [null, { item: 'Choice Specs', nature: 'Bold', evs: { hp: 252, def: 252, spe: 4 } }], 20],
   ]) {
     const sets = readOff(game).map((team, s) => wrong[s] ? team : game.sets[s]);
     for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s].at(patch.ability === 'Magnet Pull' ? -1 : 0), patch);
     const { built, work } = await searchReplay({ ...game, sets, known: wrong.map(patch => !patch) });
     assert(built.report.complete && work.rebuilds <= most, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  {
+    // Who a Zoroark was shown as says who stood last, until it has Terastallized.
+    const names = ['Skarmory', 'Zoroark', 'Dondozo', 'Garganacl'], sheet = { leads: 1, members: names.map(name => ({ name, illusion: name === 'Zoroark' })) };
+    const lines = name => ['|switch|p2a: Skarmory|Skarmory, M|100/100', '|turn|1', `|switch|p2a: ${name}|${name}, M|100/100`, '|turn|2'];
+    const tera = '|-terastallize|p2a: Zoroark|Ghost', fits = (order, before, after) => partyMatchesDisguises(order,
+      [...before, ...lines('Zoroark'), ...after], [...before, ...lines('Garganacl'), ...after], 'p2', sheet);
+    const [right, wrong] = [names, ['Skarmory', 'Zoroark', 'Garganacl', 'Dondozo']];
+    assert.deepEqual([fits(right, [], []), fits(wrong, [], []), fits(right, [], [tera]), fits(wrong, [], [tera]), fits(wrong, [tera], [])], [true, false, true, false, true]);
+  }
+  {
+    // A Slowbro that no sound reaches after a Skill Swap says what the Kommo-o it swapped with had.
+    const game = played('gen9doublesou', [
+      [{ species: 'Primarina', ability: 'Torrent', nature: 'Quiet', ivs: { spe: 0 }, moves: ['Alluring Voice'] },
+        { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+      [{ species: 'Kommo-o', ability: 'Overcoat', moves: ['Iron Defense'] },
+        { species: 'Slowbro', ability: 'Regenerator', nature: 'Timid', evs: { spe: 252 }, moves: ['Skill Swap'] }],
+    ], ['team 12', 'team 12'], [['move 1 2, move 1', 'move 1, move 1 -1']], 0);
+    for (const ability of ['Soundproof', 'Overcoat']) {
+      const lines = [...game.observed, `|-immune|p2b: Slowbro|[from] ability: ${ability}`];
+      assert.equal(setsFromLog(lines, 'p2', game.formatid, { standIn: true, channel: 0 }).sets[0].ability, ability);
+    }
   }
   {
     // The hits of a Beat Up also show where in a supplied team those never seen stood.
@@ -4340,6 +4384,38 @@ for (const [from, teams, choices, tag] of [
   const { hits } = await readHits({ built: { inputLog } }, slots, turns, 0, { turn: end, index: turns[end].length });
   const read = tag => { const at = turns[1].findIndex(line => line.endsWith(tag)); assert(at > 0, turns[1].join('\n')); return hits.some(hit => hit.key === `1|${at}`); };
   assert.deepEqual([read('|[from] recoil'), read('|[from] Recoil')], [false, true]);
+}
+// A drain or a recoil that is a whole share does not show how Showdown cuts one that is not,
+// but what each other roll of that hit would have given is known all the same.
+for (const [formatid, user, target, tag] of ['gen3ou', 'gen9ou'].flatMap(formatid => [
+  [formatid, { species: 'Venusaur', ability: 'Overgrow', evs: { hp: 252 }, moves: ['Substitute', 'Giga Drain'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }, '[from] drain'],
+  [formatid, { species: 'Snorlax', ability: 'Immunity', evs: { hp: 252 }, moves: ['Curse', 'Double-Edge'] }, { species: 'Skarmory', ability: 'Keen Eye', moves: ['Spikes'] }, '[from] Recoil'],
+])) {
+  const teams = [user, target].map((set, s) => Teams.pack(checkedTeam(formatid, [{ nature: 'Serious', evs: { hp: 252 }, item: '', ...set }], sides[s])));
+  const plays = Array.from({ length: 30 }, (_, n) => {
+    const game = new Battle({ formatid, seed: `${n + 1},2,3,4`, p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    if (formatid === 'gen9ou') game.makeChoices('team 1', 'team 1');
+    game.makeChoices('move 1', 'move 1');
+    const before = game.sides.map(side => side.active[0].hp), shown = game.log.length;
+    game.makeChoices('move 2', 'move 1');
+    const lines = extractChannelMessages(game.log.slice(shown).join('\n'), [-1])[-1], inputLog = game.inputLog.slice();
+    const hpIn = (start, end) => { const line = lines.find(line => line.startsWith(start) && line.includes(end)); return line && parseInt(line.split('|')[3]); };
+    const [left, own] = [hpIn('|-damage|p2a: ', ''), hpIn(tag === '[from] drain' ? '|-heal|p1a: ' : '|-damage|p1a: ', tag)];
+    const turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    game.destroy();
+    return { inputLog, turns, dealt: before[1] - left, by: Math.abs(own - before[0]) };
+  }).filter(({ dealt, by }) => dealt > 0 && by > 0);
+  const slots = [user, target].map(({ species }, s) => ({ s, i: 0, side: sides[s], name: species, max: null }));
+  const amounts = [];
+  for (const { inputLog, turns } of plays) {
+    const at = turns[2].findIndex(line => line.includes(tag)), { hits } = await readHits({ built: { inputLog } }, slots, turns, 0, { turn: 2, index: turns[2].length });
+    const share = hits.find(hit => hit.key === `2|${at}`), first = hits.find(hit => hit.key === share?.exact?.of);
+    if (share) amounts.push(first.exact.amounts(1).map((dealt, i) => [dealt, share.exact.amounts(1)[i]].flat()));
+  }
+  assert(plays.length > 20 && amounts.length === plays.length && new Set(plays.map(({ dealt }) => dealt % 2)).size === 2, `${formatid} ${tag} ${plays.length} ${amounts.length}`);
+  for (const rolls of amounts) {
+    for (const { dealt, by } of plays) for (const [hit, ...given] of rolls) if (hit === dealt) assert.deepEqual([...new Set(given)], [by], `${formatid} ${tag} ${dealt}`);
+  }
 }
 // Read from a guess with other stats, a hit still tells the amount of each roll at the real
 // ones, and a spread is only offered where one of them leaves an HP the log allows.

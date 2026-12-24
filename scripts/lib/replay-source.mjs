@@ -1540,11 +1540,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     return !!species && (!!species.isMega || /^Mega/.test(species.forme || ''));
   };
 
-  // Which of two Pokemon a line names has an ability, by the species each is
-  // shown as, in its current forme or its base one.
+  // Which of two Pokemon a line names has an ability, by the species of whoever
+  // brought the one each has now, as it is shown, in its current forme or its base one.
   const shownAs = new Map();
   const couldHave = (key, ability) => {
-    const species = key && dex.species.get(shownAs.get(key) || monOf(key)?.species || '');
+    const holder = abilityOf(key)?.origin ?? key;
+    const species = holder && dex.species.get(shownAs.get(holder) || monOf(holder)?.species || '');
     if (!species?.exists) return false;
     return [species, dex.species.get(species.baseSpecies)]
       .some(sp => shownAbilities(dex, sp.name).some(a => toID(a) === toID(ability)));
