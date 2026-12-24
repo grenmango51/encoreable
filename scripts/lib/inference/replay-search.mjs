@@ -3513,7 +3513,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return false;
     };
     // A berry confuses one whose nature dislikes its taste (Wiki Berry). Its own handler
-    // says which natures do, and the stats the battle has used stay as they are.
+    // says which natures do. The stats the battle has used stay as they are where they
+    // can, and otherwise the hits before are fitted again.
     const tryTaste = async () => {
       const [sick, well] = [want, got].map(p => p[1] === '-start' && p[3] === 'confusion');
       if (sick === well) return false;
@@ -3532,9 +3533,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       try {
         const set = best.sets[slot.s][slot.i], ivs = { spe: set.ivs?.spe ?? training.ivCap };
         const speed = model.statModify(dex.species.get(set.species).baseStats, { ...set, ivs }, 'spe');
-        for (const near of [0, 0.03, 0.1]) {
-          const patch = heldSpread(model, set, 'spe', speed, natures, training, unread(slot, diff), [speed * (1 - near), speed * (1 + near)]);
-          if (patch) return await tryChange(slot, patch);
+        const patch = heldSpread(model, set, 'spe', speed, natures, training, unread(slot, diff));
+        if (patch && await tryChange(slot, patch)) return true;
+        const { plus } = dex.natures.get(set.nature);
+        for (const nature of natures.filter(name => dex.natures.get(name).plus === plus).slice(0, 4)) {
+          const trial = !done() && await test(replace(best.sets, slot, { nature }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && readable(trial)) await solveHits(trial);
+          if (further()) return true;
         }
       } finally { model.destroy(); }
       return false;
