@@ -74,156 +74,157 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       await stream.write(command);
       const b = stream.battle;
       if (!b?.p2?.team) continue;
-      if (b.turn > lastTurn) break;
-      if (hooked) continue;
-      hooked = true;
-      printed = printedShares(b.p1.pokemon[0]);
-      const { randomizer } = b, { getDamage, getConfusionDamage } = b.actions;
-      low = randomizer.call(Object.create(b, { random: { value: n => n - 1 } }), 1e6) / 1e6;
-      b.randomizer = function (amount) {
-        const at = this.log.length, raw = cut, rolled = randomizer.call(this, amount);
-        if (current && amount > 0) Object.assign(current, { roll: rolled / amount, rolled, base: amount, rolledAt: at });
-        if (current?.own && Math.floor(raw) + 2 === amount) Object.assign(current, { raw, steps: [] });
-        return rolled;
-      };
-      // What the stats made of a hit, before it was cut to a whole number, and each
-      // time it was changed and cut again after that.
-      const { trunc, modify } = b, { modifyDamage } = b.actions;
-      b.trunc = (amount, ...bits) => {
-        if (!bits.length) cut = amount;
-        return trunc(amount, ...bits);
-      };
-      b.modify = function (value, ...by) {
-        const made = modify.call(this, value, ...by);
-        const apply = x => modify.call({ trunc }, x, ...by);
-        // How effective a move is passes through here as well, by a factor of one.
-        if (current?.steps && apply(4096) !== 4096) current.steps.push({ value, made, apply, rolled: current.roll !== undefined });
-        return made;
-      };
-      b.actions.modifyDamage = function (base, ...args) {
-        if (current && Math.floor(cut) === base) Object.assign(current, { raw: cut, steps: [] });
-        return modifyDamage.call(this, base, ...args);
-      };
-      b.actions.getDamage = function (source, target, ...rest) {
-        const outer = current, mine = current = { target, turn: b.turn, at: b.log.length, hp: target?.hp, max: target?.maxhp,
-          behind: target?.volatiles?.substitute?.hp, reads: [] };
-        // Some amounts go by the HP the two have and not by a stat (Endeavor).
-        const [move] = rest, { damageCallback } = move || {};
-        if (damageCallback) {
-          mine.from = { mon: source, hp: source.hp, max: source.maxhp };
-          move.damageCallback = function (...args) {
-            asked = new Set();
-            try { return damageCallback.apply(this, args); } finally { mine.asked = asked; asked = null; }
+      if (!hooked) {
+        hooked = true;
+        printed = printedShares(b.p1.pokemon[0]);
+        const { randomizer } = b, { getDamage, getConfusionDamage } = b.actions;
+        low = randomizer.call(Object.create(b, { random: { value: n => n - 1 } }), 1e6) / 1e6;
+        b.randomizer = function (amount) {
+          const at = this.log.length, raw = cut, rolled = randomizer.call(this, amount);
+          if (current && amount > 0) Object.assign(current, { roll: rolled / amount, rolled, base: amount, rolledAt: at });
+          if (current?.own && Math.floor(raw) + 2 === amount) Object.assign(current, { raw, steps: [] });
+          return rolled;
+        };
+        // What the stats made of a hit, before it was cut to a whole number, and each
+        // time it was changed and cut again after that.
+        const { trunc, modify } = b, { modifyDamage } = b.actions;
+        b.trunc = (amount, ...bits) => {
+          if (!bits.length) cut = amount;
+          return trunc(amount, ...bits);
+        };
+        b.modify = function (value, ...by) {
+          const made = modify.call(this, value, ...by);
+          const apply = x => modify.call({ trunc }, x, ...by);
+          // How effective a move is passes through here as well, by a factor of one.
+          if (current?.steps && apply(4096) !== 4096) current.steps.push({ value, made, apply, rolled: current.roll !== undefined });
+          return made;
+        };
+        b.actions.modifyDamage = function (base, ...args) {
+          if (current && Math.floor(cut) === base) Object.assign(current, { raw: cut, steps: [] });
+          return modifyDamage.call(this, base, ...args);
+        };
+        b.actions.getDamage = function (source, target, ...rest) {
+          const outer = current, mine = current = { target, turn: b.turn, at: b.log.length, hp: target?.hp, max: target?.maxhp,
+            behind: target?.volatiles?.substitute?.hp, reads: [] };
+          // Some amounts go by the HP the two have and not by a stat (Endeavor).
+          const [move] = rest, { damageCallback } = move || {};
+          if (damageCallback) {
+            mine.from = { mon: source, hp: source.hp, max: source.maxhp };
+            move.damageCallback = function (...args) {
+              asked = new Set();
+              try { return damageCallback.apply(this, args); } finally { mine.asked = asked; asked = null; }
+            };
+          }
+          try {
+            const amount = getDamage.call(this, source, target, ...rest);
+            if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount, waits: Boolean(move?.flags?.futuremove) && mine.reads.length > 0, drain: move?.drain, recoil: move?.recoil }));
+            return amount;
+          } finally {
+            current = outer;
+            if (damageCallback) move.damageCallback = damageCallback;
+          }
+        };
+        // Actions, and effects on the whole field, that only the Speeds of two Pokemon put in
+        // order. Under Trick Room the slower one goes first.
+        const { speedSort, fieldEvent } = b;
+        let field = false;
+        b.fieldEvent = function (...args) {
+          const outer = field;
+          field = true;
+          try { return fieldEvent.apply(this, args); } finally { field = outer; }
+        };
+        b.speedSort = function (list, ...by) {
+          speedSort.call(this, list, ...by);
+          const ours = !by.length && (list[0]?.choice || field);
+          field = false;
+          const paceOf = ({ pokemon, effectHolder, speed }) => {
+            const mon = pokemon || effectHolder, ask = speeds.get(mon);
+            if (!ask) return;
+            // Two effects on one Speed are asked in an order Showdown can draw.
+            const { prng } = this;
+            this.prng = prng.clone();
+            try { const own = ask(); return { mon, own, speed, turned: own !== speed, stat: mon.storedStats.spe, species: mon.species.name }; } finally { this.prng = prng; }
+          };
+          for (let i = 1; ours && i < list.length; i++) {
+            const [first, second] = [list[i - 1], list[i]];
+            if ((first.order || 0) !== (second.order || 0) || (first.priority || 0) !== (second.priority || 0)) continue;
+            const [one, other] = [first, second].map(paceOf);
+            if (!one || !other || one.mon === other.mon || one.turned !== other.turned) continue;
+            sorted.push({ turn: this.turn, at: this.log.length, pair: (one.turned ? [other, one] : [one, other]).map(({ mon, own, stat, species }) =>
+              ({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : owners.get(mon), by: own / stat, value: stat, species })) });
+          }
+        };
+        // What an effect deals or heals, before it is cut to a whole number. Some take a share
+        // that was cut already a number of times (Toxic).
+        const { clampIntRange } = b;
+        let clamped = null;
+        b.clampIntRange = function (amount, ...range) {
+          const got = clampIntRange.call(this, amount, ...range);
+          clamped = { amount, got, at: this.log.length, event: this.event };
+          return got;
+        };
+        for (const by of ['damage', 'heal']) {
+          const inner = b[by];
+          b[by] = function (amount, target = this.event?.target, ...args) {
+            const outer = portion, same = clamped?.event === this.event && clamped.at === this.log.length && clamped.got > 0, times = same ? amount / clamped.got : 0;
+            portion = !target?.maxhp ? null : times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
+            clamped = null;
+            try { return inner.call(this, amount, target, ...args); } finally { portion = outer; }
           };
         }
-        try {
-          const amount = getDamage.call(this, source, target, ...rest);
-          if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount, waits: Boolean(move?.flags?.futuremove) && mine.reads.length > 0, drain: move?.drain, recoil: move?.recoil }));
-          return amount;
-        } finally {
-          current = outer;
-          if (damageCallback) move.damageCallback = damageCallback;
+        // A confused one hits itself, by its own Attack over its own Defense.
+        b.actions.getConfusionDamage = function (mon, ...args) {
+          const outer = current, mine = current = { target: mon, turn: b.turn, at: b.log.length, hp: mon.hp, max: mon.maxhp, reads: [], own: true };
+          try {
+            const amount = getConfusionDamage.call(this, mon, ...args);
+            hits.push(Object.assign(mine, { amount }));
+            return amount;
+          } finally { current = outer; }
+        };
+        for (const mon of b.getAllPokemon()) {
+          const slot = slots.find(x => mon.set === b.sides[x.s].team[x.i]);
+          if (slot) owners.set(mon, slot);
+          const { transformInto, calculateStat, getStat } = mon;
+          speeds.set(mon, () => getStat.call(mon, 'spe', false, false));
+          let { hp } = mon;
+          Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, set(value) { hp = value; }, get() { asked?.add(mon); return hp; } });
+          // The whole of a heal, before it is cut at the maximum.
+          const { heal, damage } = mon;
+          mon.damage = function (...args) {
+            portions.set(b.log.length, portion);
+            return damage.apply(this, args);
+          };
+          mon.heal = function (amount, ...args) {
+            // Some are a stat the move has just read (Strength Sap).
+            portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
+            healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === amount ? read : null });
+            return heal.call(this, amount, ...args);
+          };
+          mon.transformInto = function (other, ...args) {
+            const from = copied.get(other) || owners.get(other);
+            const done = transformInto.call(this, other, ...args);
+            if (done) copied.set(mon, from);
+            return done;
+          };
+          mon.getStat = function (stat, ...args) {
+            const value = getStat.call(this, stat, ...args);
+            if (!current && b.activeMove) read = { move: b.activeMove, of: this, stat, value };
+            if (!current && b.event && b.effect?.id) {
+              const key = `${b.log.length} ${b.event.id} ${b.effect.id}`;
+              if (!compared.has(key)) compared.set(key, { turn: b.turn, at: b.log.length, read: [] });
+              compared.get(key).read.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat, value,
+                by: value / this.storedStats[stat], species: this.species.name });
+            }
+            return value;
+          };
+          mon.calculateStat = function (stat, ...args) {
+            current?.reads.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat,
+              value: this.storedStats[stat], species: this.species.name });
+            return calculateStat.call(this, stat, ...args);
+          };
         }
-      };
-      // Actions, and effects on the whole field, that only the Speeds of two Pokemon put in
-      // order. Under Trick Room the slower one goes first.
-      const { speedSort, fieldEvent } = b;
-      let field = false;
-      b.fieldEvent = function (...args) {
-        const outer = field;
-        field = true;
-        try { return fieldEvent.apply(this, args); } finally { field = outer; }
-      };
-      b.speedSort = function (list, ...by) {
-        speedSort.call(this, list, ...by);
-        const ours = !by.length && (list[0]?.choice || field);
-        field = false;
-        const paceOf = ({ pokemon, effectHolder, speed }) => {
-          const mon = pokemon || effectHolder, ask = speeds.get(mon);
-          if (!ask) return;
-          // Two effects on one Speed are asked in an order Showdown can draw.
-          const { prng } = this;
-          this.prng = prng.clone();
-          try { const own = ask(); return { mon, own, speed, turned: own !== speed, stat: mon.storedStats.spe, species: mon.species.name }; } finally { this.prng = prng; }
-        };
-        for (let i = 1; ours && i < list.length; i++) {
-          const [first, second] = [list[i - 1], list[i]];
-          if ((first.order || 0) !== (second.order || 0) || (first.priority || 0) !== (second.priority || 0)) continue;
-          const [one, other] = [first, second].map(paceOf);
-          if (!one || !other || one.mon === other.mon || one.turned !== other.turned) continue;
-          sorted.push({ turn: this.turn, at: this.log.length, pair: (one.turned ? [other, one] : [one, other]).map(({ mon, own, stat, species }) =>
-            ({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : owners.get(mon), by: own / stat, value: stat, species })) });
-        }
-      };
-      // What an effect deals or heals, before it is cut to a whole number. Some take a share
-      // that was cut already a number of times (Toxic).
-      const { clampIntRange } = b;
-      let clamped = null;
-      b.clampIntRange = function (amount, ...range) {
-        const got = clampIntRange.call(this, amount, ...range);
-        clamped = { amount, got, at: this.log.length, event: this.event };
-        return got;
-      };
-      for (const by of ['damage', 'heal']) {
-        const inner = b[by];
-        b[by] = function (amount, target = this.event?.target, ...args) {
-          const outer = portion, same = clamped?.event === this.event && clamped.at === this.log.length && clamped.got > 0, times = same ? amount / clamped.got : 0;
-          portion = !target?.maxhp ? null : times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
-          clamped = null;
-          try { return inner.call(this, amount, target, ...args); } finally { portion = outer; }
-        };
       }
-      // A confused one hits itself, by its own Attack over its own Defense.
-      b.actions.getConfusionDamage = function (mon, ...args) {
-        const outer = current, mine = current = { target: mon, turn: b.turn, at: b.log.length, hp: mon.hp, max: mon.maxhp, reads: [], own: true };
-        try {
-          const amount = getConfusionDamage.call(this, mon, ...args);
-          hits.push(Object.assign(mine, { amount }));
-          return amount;
-        } finally { current = outer; }
-      };
-      for (const mon of b.getAllPokemon()) {
-        const slot = slots.find(x => mon.set === b.sides[x.s].team[x.i]);
-        if (slot) owners.set(mon, slot);
-        const { transformInto, calculateStat, getStat } = mon;
-        speeds.set(mon, () => getStat.call(mon, 'spe', false, false));
-        let { hp } = mon;
-        Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, set(value) { hp = value; }, get() { asked?.add(mon); return hp; } });
-        // The whole of a heal, before it is cut at the maximum.
-        const { heal, damage } = mon;
-        mon.damage = function (...args) {
-          portions.set(b.log.length, portion);
-          return damage.apply(this, args);
-        };
-        mon.heal = function (amount, ...args) {
-          // Some are a stat the move has just read (Strength Sap).
-          portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
-          healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === amount ? read : null });
-          return heal.call(this, amount, ...args);
-        };
-        mon.transformInto = function (other, ...args) {
-          const from = copied.get(other) || owners.get(other);
-          const done = transformInto.call(this, other, ...args);
-          if (done) copied.set(mon, from);
-          return done;
-        };
-        mon.getStat = function (stat, ...args) {
-          const value = getStat.call(this, stat, ...args);
-          if (!current && b.activeMove) read = { move: b.activeMove, of: this, stat, value };
-          if (!current && b.event && b.effect?.id) {
-            const key = `${b.log.length} ${b.event.id} ${b.effect.id}`;
-            if (!compared.has(key)) compared.set(key, { turn: b.turn, at: b.log.length, read: [] });
-            compared.get(key).read.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat, value,
-              by: value / this.storedStats[stat], species: this.species.name });
-          }
-          return value;
-        };
-        mon.calculateStat = function (stat, ...args) {
-          current?.reads.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat,
-            value: this.storedStats[stat], species: this.species.name });
-          return calculateStat.call(this, stat, ...args);
-        };
-      }
+      if (b.turn > lastTurn) break;
     }
     const log = stream.battle.log, found = [], lines = [], starts = new Map([[0, 0]]);
     const shownBy = (turn, i) => battleLines(extractChannelMessages(log.slice(starts.get(turn), i).join('\n'), [channel])[channel]).length;
