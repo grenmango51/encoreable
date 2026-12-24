@@ -3419,11 +3419,41 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // One that flinched only in the log can have been hit by a move that needs an item
+    // or an ability for that (King's Rock, Stench). The hits it was given another one
+    // for can then need other stats.
+    const flinches = async () => {
+      const made = [];
+      if (want[1] !== 'cant' || want[3] !== 'flinch' || got[1] === 'cant' && got[3] === 'flinch') return made;
+      const mover = turns[diff.turn].slice(0, diff.index).map(line => line.split('|'))
+        .findLast(p => p[1] === 'move' && identSide(p[2]) !== identSide(want[2]))?.[2];
+      const slot = mover && slots.find(x => x.side === identSide(mover) && x.name === identName(mover)), { dex } = validator;
+      if (!slot || slot.pinned) return made;
+      const set = best.sets[slot.s][slot.i];
+      const causes = effect => Object.values(effect).some(fn => typeof fn === 'function' && /["']flinch["']/.test(String(fn)));
+      const patches = [...slot.items.length ? dex.items.all().filter(item => causes(item) && item.name !== set.item &&
+        !validator.checkItem({ ...set, item: item.name }, item, {})).map(item => ({ item: item.name })) : [],
+      ...slot.abilities.filter(ability => ability !== set.ability && causes(dex.abilities.get(ability))).map(ability => ({ ability }))];
+      for (const patch of patches) {
+        const trial = !done() && await test(replace(best.sets, slot, patch), best);
+        if (!trial) continue;
+        if (better(trial.score, next.score)) next = trial;
+        if (further()) return made;
+        if (readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] });
+      }
+      return made;
+    };
     // Where no Speeds put two actions in the order shown, one of the two may hold an
     // item that changes its Speed. Such an item can still need other Speeds with it.
     const tryPacers = async (model) => {
-      for (const slot of actors) {
+      // Two that switch go by those they take the place of.
+      const switching = [want, got].every(p => p[1] === 'switch') && standing(diff, turns, slots);
+      for (const slot of switching ? [want, got].map(p => switching.get(p[2].slice(0, 3))) : actors) {
         const kinds = new Map(), set = slot && best.sets[slot.s][slot.i];
+        // Or the guess gave it one that it never had (Choice Scarf).
+        if (slot && !slot.pinned && slot.items.length && validator.dex.items.get(set.item).onModifySpe) {
+          kinds.set('', slot.items.find(item => !validator.dex.items.get(item).onModifySpe) ?? '');
+        }
         for (const item of slot && !slot.pinned && slot.items.length ? validator.dex.items.all() : []) {
           const handler = String(item.onModifySpe);
           if (item.onModifySpe && item.name !== set.item && !kinds.has(handler) &&
@@ -3946,6 +3976,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
       if (await tryFewer() || await tryAttacks()) break experiments;
+      const stopped = await flinches();
+      if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
       const mistyped = mistypedBy(diff, turns, slots);
       if (mistyped && !mistyped.pinned) {
         const made = [], hit = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
@@ -4005,6 +4037,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (step && better(step.trial.score, next.score)) next = step.trial;
           if (!further()) await tryPacers(model);
           if (!further()) await swaps(model, misplaced);
+        } finally { model.destroy(); }
+        if (further()) break experiments;
+      }
+      // The order of two switches says nothing but who was faster.
+      if ([want, got].every(p => p[1] === 'switch') && want[2] !== got[2]) {
+        const model = new Battle({ formatid });
+        try {
+          const step = await allInOrder(model, { trial: best, moved: [] });
+          if (step && better(step.trial.score, next.score)) next = step.trial;
+          if (!further()) await tryPacers(model);
         } finally { model.destroy(); }
         if (further()) break experiments;
       }
