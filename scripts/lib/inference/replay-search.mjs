@@ -1890,10 +1890,13 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
     // A previous regulation has no meaningful ranking for newly legal items.
     const extra = old && set.boxes?.item === 'assumed' ? dex.items.all().filter(item =>
       (!item.megaStone || item.megaStone[species.baseSpecies]) &&
+      ((set.boxes?.shownMoves || []).length < 2 || !item.isChoice) &&
       !current.checkItem({ ...set, item: item.name }, item, {}) &&
       old.checkItem({ ...set, item: item.name }, old.dex.items.get(item.id), {})).map(it => it.name) : [];
+    const twoMoves = (set.boxes?.shownMoves || []).length >= 2;
     const items = set.boxes?.item === 'assumed'
-      ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))] : [];
+      ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))]
+        .filter(item => !twoMoves || !dex.items.get(item).isChoice) : [];
     const abilities = set.boxes?.ability === 'assumed' ? formatAbilities(current, set) : [];
     const guesses = spreads.map(({ evs, nature, ivs }) => ({
       evs: fullEvs(evs), nature: set.nature || nature || 'Serious', ...(ivs && { ivs }),
@@ -1918,6 +1921,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
         new Set([...events].filter(event => effectMatchesLooked(dex, 'item', like, new Set([event])))));
       return dex.items.all().filter(item => item.exists && !items.includes(item.name)
         && (!item.megaStone || item.megaStone[species.baseSpecies])
+        && (!twoMoves || !item.isChoice)
         && !current.checkItem({ ...set, item: item.name }, item, {}))
         .map(item => ({ item, rank: recent.findIndex(events => effectMatchesLooked(dex, 'item', item.id, events)) }))
         .filter(x => x.rank !== -1)
@@ -3631,6 +3635,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = best.sets[slot.s][slot.i];
       const causes = effect => Object.values(effect).some(fn => typeof fn === 'function' && /["']flinch["']/.test(String(fn)));
       const patches = [...slot.items.length ? dex.items.all().filter(item => causes(item) && item.name !== set.item &&
+        (!item.isChoice || slot.items.some(known => dex.items.get(known).isChoice)) &&
         !validator.checkItem({ ...set, item: item.name }, item, {})).map(item => ({ item: item.name })) : [],
       ...slot.abilities.filter(ability => ability !== set.ability && causes(dex.abilities.get(ability))).map(ability => ({ ability }))];
       for (const patch of patches) {
@@ -3677,6 +3682,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const item of slot && !slot.pinned && slot.items.length ? validator.dex.items.all() : []) {
           const handler = String(item.onModifySpe);
           if (item.onModifySpe && item.name !== set.item && !kinds.has(handler) &&
+            (!item.isChoice || slot.items.some(known => validator.dex.items.get(known).isChoice)) &&
             !validator.checkItem({ ...set, item: item.name }, item, {})) kinds.set(handler, item.name);
         }
         for (const item of kinds.values()) {
@@ -3982,7 +3988,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         })) {
           const held = [];
           for (const item of refused.items.length ? validator.dex.items.all() : []) {
-            if (!item.isChoice || validator.checkItem({ ...current, item: item.name }, item, {})) continue;
+            if (!item.isChoice || !refused.items.some(known => validator.dex.items.get(known).isChoice) ||
+              validator.checkItem({ ...current, item: item.name }, item, {})) continue;
             const trial = !done() && await test(replace(best.sets, refused, { item: item.name }), best);
             if (!trial) continue;
             if (better(trial.score, next.score)) { next = trial; return true; }

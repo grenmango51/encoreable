@@ -4514,6 +4514,40 @@ for (const [id, channel] of [
   assert.equal(row.result, 'PASS', JSON.stringify(row));
   console.log(`PASS: ${id} from p${channel}, with the hidden teams it was played with.`);
 }
+// Two chosen moves rule out a Choice item: the second would be locked away.
+{
+  const formatid = 'gen9championsdoublesou';
+  const bench = ['Talonflame', 'Weavile', 'Empoleon', 'Latias'].map(species => (
+    { species, ability: species === 'Weavile' ? 'Pressure' : species === 'Latias' ? 'Levitate' : species === 'Empoleon' ? 'Torrent' : 'Gale Wings',
+      moves: ['Protect'], evs: { hp: 32 } }));
+  const teams = [
+    [{ species: 'Beartic', ability: 'Slush Rush', nature: 'Jolly', evs: { atk: 32, spe: 32 }, moves: ['Close Combat', 'Icicle Crash'] },
+      { species: 'Snorlax', ability: 'Thick Fat', evs: { hp: 32 }, moves: ['Protect'] }, ...bench],
+    [{ species: 'Malamar', ability: 'Contrary', nature: 'Bold', evs: { hp: 32, def: 32 }, moves: ['Protect'] },
+      { species: 'Slowbro', ability: 'Oblivious', evs: { hp: 32 }, moves: ['Protect'] }, ...bench],
+  ].map((team, s) => Teams.pack(checkedTeam(formatid, team, sides[s])));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  game.makeChoices('team 123456', 'team 123456');
+  game.makeChoices('move 1 1, move 1', 'move 1, move 1');
+  game.makeChoices('move 2 1, move 1', 'move 1, move 1');
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  assert(observed.includes('|move|p1a: Beartic|Close Combat|p2a: Malamar') &&
+    observed.includes('|move|p1a: Beartic|Icicle Crash|p2a: Malamar'), observed.join('\n'));
+  const hidden = setsFromLog(observed, 'p1', formatid, { standIn: true, channel: 0 }).sets;
+  assert.deepEqual(hidden[0].boxes.shownMoves, ['Close Combat', 'Icicle Crash']);
+  const { built } = await searchReplay({
+    formatid, observed, channel: 0, sets: [hidden, setsFromLog(observed, 'p2', formatid, { standIn: true, channel: 0 }).sets],
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+  });
+  assert(built.report.complete, JSON.stringify(built.report.diffs));
+  const fresh = await playInput(built.inputLog);
+  assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
+  const held = Teams.unpack(fresh.players[0].team)[0].item;
+  assert(!held || !Dex.items.get(held).isChoice, held);
+}
+console.log('PASS: two chosen moves keep a Choice item off that Pokemon.');
+
 // Short generated battles seen by a spectator. Each has one line the search
 // used to give up at, thousands of trials later.
 for (const [formatid, n, shown, why] of [
