@@ -100,7 +100,8 @@ function searchContext(observed, unmasked) {
     const d = unlike(trial), entry = d.index >= 0 && switchAfter(turns[d.turn] || [], d.index);
     if (!entry && !d.entry) return d;
     const [expected, actual] = [entry || d.expected, d.entry || d.actual];
-    return [expected, actual].every(line => String(line).startsWith('|switch|')) ? { ...d, expected, actual } : d;
+    // Of one and the same switch, only one of the two was announced (a Natural Cure).
+    return [expected, actual].every(line => String(line).startsWith('|switch|')) && expected.slice(0, 11) !== actual.slice(0, 11) ? { ...d, expected, actual } : d;
   };
   return { turns, difference };
 }
@@ -2617,7 +2618,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       } else if (trial && base === freed?.base && !other && Number.isFinite(trial.score[2])) freed.trials.push({ slot, trial });
       else if (trial && base === best && !other) {
         noteTurned(slot, trial, patch);
-        if (Object.keys(patch).join() === 'ability' && await keptAway(slot, trial)) return true;
+        // Another ability can speak of a move only guessed for a foe (Anticipation).
+        if (Object.keys(patch).join() === 'ability' && (await keptAway(slot, trial) || identName(String(difference(trial).actual).split('|')[2] || '') === slot.name &&
+          await tryForeseen(trial))) return true;
       }
       return further();
     };
@@ -3535,27 +3538,32 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // An ability can tell what it saw among its foes' moves when it came in, those never
     // shown as well (Anticipation, Forewarn). Its own handler says which of the moves a
     // foe can know make it tell that, or which guesses made it speak only in the trial.
-    const tryForeseen = async () => {
+    const tryForeseen = async (base = best) => {
+      const d = base === best ? diff : difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
       const { dex } = validator, abilityOf = p => dex.abilities.get(String(p[3]).replace(/^ability: /, ''));
       const tells = p => ['-ability', '-activate'].includes(p[1]) && /\.moveSlots\b/.test(String(abilityOf(p).onStart));
       const by = [want, got].find(tells), side = by && identSide(by[2]);
-      const holder = by && best.sets[Number(side[1]) - 1]?.find(set => (set.name || set.species) === identName(by[2]));
+      const holder = by && base.sets[Number(side[1]) - 1]?.find(set => (set.name || set.species) === identName(by[2]));
       if (!holder) return false;
-      const { types } = dex.species.get(holder.species), { of } = tagsOf(String(diff.expected));
-      const told = move => {
-        const said = [], foe = { moveSlots: [{ move }], hpType: dex.moves.get(move).type };
-        abilityOf(by).onStart.call({ dex, sample: list => list[0], add: (...line) => said.push(line) }, { types, getTypes: () => types, foes: () => [foe] });
+      const { types } = dex.species.get(holder.species), { of } = tagsOf(String(d.expected));
+      const told = (...moves) => {
+        const said = [], foes = moves.map(move => ({ moveSlots: [{ move }], hpType: dex.moves.get(move).type }));
+        abilityOf(by).onStart.call({ dex, sample: list => list[0], add: (...line) => said.push(line) }, { types, getTypes: () => types, foes: () => foes });
         return said[0];
       };
-      const foes = [...standing(diff, turns, slots).values()].filter(x => x && x.side !== side && !x.pinned &&
-        best.sets[x.s][x.i].boxes?.standIns?.length);
-      const required = x => best.sets[x.s][x.i].moves.filter(m => !best.sets[x.s][x.i].boxes.standIns.includes(m));
-      if (by !== want) {
-        const [first, second] = foes.map(slot => ({ slot, patch: { moves: best.sets[slot.s][slot.i].moves.filter(m => required(slot).includes(m) || !told(m)) } }))
-          .filter(({ slot, patch }) => patch.moves.length && patch.moves.length < best.sets[slot.s][slot.i].moves.length);
-        return !!first && await tryChange(first.slot, first.patch, best, second);
-      }
+      const foes = [...standing(d, turns, slots).values()].filter(x => x && x.side !== side && !x.pinned &&
+        base.sets[x.s][x.i].boxes?.standIns?.length);
+      const required = x => base.sets[x.s][x.i].moves.filter(m => !base.sets[x.s][x.i].boxes.standIns.includes(m));
+      const without = async spoken => {
+        const [first, second] = foes.map(slot => ({ slot, patch: { moves: base.sets[slot.s][slot.i].moves.filter(m => required(slot).includes(m) || !spoken(m)) } }))
+          .filter(({ slot, patch }) => patch.moves.length && patch.moves.length < base.sets[slot.s][slot.i].moves.length);
+        return !!first && await tryChange(first.slot, first.patch, base, second);
+      };
+      if (by !== want) return without(told);
+      if (base !== best) return false;
       const named = want[4] && !want[4].startsWith('[') ? toID(want[4]) : '';
+      // It names one of several: a guess that it would have named instead is none of them.
+      if (named && got[2] === want[2] && tells(got) && await without(m => toID(String(told(named, m)?.[3])) !== named)) return true;
       for (const slot of foes) {
         if (of && !(slot.side === identSide(of) && slot.name === identName(of))) continue;
         const set = best.sets[slot.s][slot.i], own = required(slot), others = set.moves.filter(m => !own.includes(m)).slice(0, 3 - own.length);

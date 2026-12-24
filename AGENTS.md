@@ -377,10 +377,10 @@ someone in it (Unburden) goes first, and then either one, or a third that an ear
 change its Speed, with new Speeds for all and the hits before fitted again (`tryPacers`).
 
 A line that is not about HP can still rule a guess out. What an ability tells of the foes' moves names one of them or
-says that none is stronger (`tryForeseen`), a berry that did or did not confuse limits the nature (`tryTaste`), sun or rain that changes a
+says that none is stronger, so a guess it would have told of goes (`tryForeseen`), a berry that did or did not confuse limits the nature (`tryTaste`), sun or rain that changes a
 Hidden Power tells its type, and the places a spread move reached tell who was immune. A switch that Showdown refuses in the
 trial suspects the ability of whoever stands there, and a Pokémon in disguise is known by its own name in the trial's lines
-as well. A forme that changes on the way out belongs to the switch. A move a refusal names (`|cant|`) is the first one tried for
+as well. A forme that changes on the way out, a cure and what an ability raised belong to the switch. A move a refusal names (`|cant|`) is the first one tried for
 that choice.
 
 How far off an amount is counts only against a line with the same cause: what a Rocky

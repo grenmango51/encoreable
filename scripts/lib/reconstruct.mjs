@@ -3988,9 +3988,9 @@ function prober(common, t) {
   };
 }
 
-// A Pokemon that changes forme or is cured as it leaves (Zero to Hero, Natural Cure)
-// says so before the switch that sends another one in.
-const LEAVES = /^\|(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: /;
+// A Pokemon that changes forme, is cured or loses what its ability raised as it leaves
+// (Zero to Hero, Natural Cure, Protosynthesis) says so before the switch that sends another one in.
+const LEAVES = /^\|(?:(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: |-end\|p[12][a-d]: .*\|\[silent\]$)/;
 
 /** The switch that the line at this place belongs to, if one leaves with it. */
 export function switchAfter(lines, i) {

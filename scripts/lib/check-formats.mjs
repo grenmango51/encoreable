@@ -3557,6 +3557,20 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Zangoose', ability: 'Immunity', item: 'Focus Sash', nature: 'Jolly', evs: { atk: 32, spe: 32, hp: 2 }, moves: ['Swords Dance'] }, ...others],
     ], ['team 123', 'team 123'], [['switch 2', 'switch 3'], ['move 1', 'move 1']], 0),
     [{ nature: 'Jolly', evs: { hp: 2, atk: 32, spe: 32 } }, { nature: 'Adamant', evs: { hp: 32, atk: 32, spe: 2 } }], 8],
+    // So does Great Tusk, whose Protosynthesis ends without a word: slower than one, faster than the other.
+    [played('gen9ou', [
+      [{ species: 'Great Tusk', ability: 'Protosynthesis', item: 'Booster Energy', nature: 'Adamant', evs: { hp: 252, atk: 252, spe: 4 }, moves: ['Bulk Up'] },
+        { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] }],
+      [{ species: 'Raging Bolt', ability: 'Protosynthesis', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Calm Mind'] },
+        { species: 'Kingambit', ability: 'Defiant', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Swords Dance'] }],
+    ], ['team 12', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2'], ['switch 2', 'switch 2'], ['move 1', 'move 1']], 0),
+    [{ item: 'Booster Energy', nature: 'Jolly', evs: { atk: 252, spe: 252 } }, { nature: 'Timid', evs: { spa: 252, spe: 252 } }], 20],
+    // One that leaves asleep and says nothing has no Natural Cure, whoever comes in for it.
+    [played('gen9nationaldex', [
+      [{ species: 'Breloom', ability: 'Technician', moves: ['Spore', 'Protect'] }],
+      [{ species: 'Starmie', ability: 'Analytic', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Agility'] }, { species: 'Clefable', ability: 'Unaware', moves: ['Protect'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 2', 'switch 2'], ['move 2', 'move 1']], 0),
+    [null, { ability: 'Natural Cure', nature: 'Timid', evs: { spa: 252, spe: 252 } }], 4],
     // What Magic Guard kept out needs Heavy-Duty Boots once the hit shows it is Unaware.
     [played('gen9ou', [
       [{ species: 'Clefable', ability: 'Magic Guard', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252, spd: 4 }, moves: ['Stealth Rock', 'Calm Mind', 'Moonblast'] }],
@@ -3667,7 +3681,7 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
   }
   // A move nothing showed: the priority attack an Upper Hand stopped, and the Protect
   // of one that hit itself in confusion before anyone had moved.
-  for (const [game, s, seen, standIns, shown, most] of [
+  for (const [game, s, seen, standIns, shown, most, other] of [
     [played('gen9ou', [
       [{ species: 'Hitmontop', ability: 'Technician', nature: 'Jolly', evs: { spe: 252 }, moves: ['Upper Hand'] }],
       [{ species: 'Dragonite', ability: 'Multiscale', moves: ['Roost', 'Extreme Speed'] }],
@@ -3685,10 +3699,21 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     [played('gen9nationaldex', [
       [{ species: 'Jynx', ability: 'Forewarn', moves: ['Calm Mind'] }], [{ species: 'Garchomp', ability: 'Rough Skin', moves: ['Protect', 'Earthquake'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Protect'], ['Fire Blast', 'Stone Edge', 'Swords Dance'], '|-activate|p1a: Jynx|ability: Forewarn|Earthquake', 6],
+    // It names the strongest of them all, so a stronger one was only a guess.
+    [played('gen9nationaldex', [
+      [{ species: 'Jynx', ability: 'Forewarn', moves: ['Calm Mind'] }], [{ species: 'Garchomp', ability: 'Rough Skin', moves: ['Earthquake', 'Protect'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Earthquake'], ['Draco Meteor', 'Stone Edge', 'Swords Dance'], '|-activate|p1a: Jynx|ability: Forewarn|Earthquake', 30],
+    // One without Iron Barbs would have told of a move that is only a guess.
+    [played('gen9nationaldex', [
+      [{ species: 'Ferrothorn', ability: 'Anticipation', nature: 'Relaxed', evs: { hp: 252, def: 252 }, moves: ['Leech Seed'] }],
+      [{ species: 'Iron Thorns', ability: 'Quark Drive', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Ice Punch'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Ice Punch'], ['Fire Punch', 'Low Kick', 'Stone Edge'], '|-damage|p1a: Ferrothorn', 80, { ability: 'Iron Barbs' }],
   ]) {
     assert(game.observed.some(line => line.startsWith(shown)), game.observed.join('\n'));
     const [guess] = readOff(game)[s], team = [Object.defineProperty({ ...guess, moves: [...seen, ...standIns] }, 'boxes', { value: { ...guess.boxes, standIns } })];
-    const { built, work } = await searchReplay({ ...game, sets: game.sets.with(s, team), known: [s !== 0, s !== 1] });
+    const sets = game.sets.with(s, team);
+    if (other) sets[1 - s] = [Object.assign(readOff(game)[1 - s][0], other)];
+    const { built, work } = await searchReplay({ ...game, sets, known: [s !== 0 && !other, s !== 1 && !other] });
     assert(built.report.complete && work.rebuilds <= most, `${shown} ${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
   // Arbok comes back with more HP than it left with, so the Zoroark behind it was
