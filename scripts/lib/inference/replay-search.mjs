@@ -139,6 +139,8 @@ function focus(diff, turns, slots, log = []) {
     for (const line of (turns[diff.turn] || []).slice(diff.prefix || 0)) {
       if (/^\|(move|switch|cant)\|/.test(line)) read(line);
     }
+    // So can one that only stands there and lets nobody leave (Magnet Pull).
+    if (turns[diff.turn]) for (const slot of standing({ turn: diff.turn, index: diff.prefix || 0 }, turns, slots).values()) if (slot) found.add(slot);
   }
   // Effects that end without naming a holder can refer to an earlier
   // announcement. Try those participants as well as the current pair.
@@ -3574,6 +3576,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Where no Speeds put two actions in the order shown, one of the two may hold an
     // item that changes its Speed. Such an item can still need other Speeds with it.
     const tryPacers = async (model) => {
+      // First an ability that only the guess gave one of the two, or a third one they were
+      // placed by (Unburden): every Speed fitted since goes by that.
+      const { dex } = validator, paces = ability => [dex.abilities.get(ability), dex.abilities.get(ability).condition || {}]
+        .some(x => x.onModifySpe || x.onModifyPriority || x.onFractionalPriority);
+      const seen = new Set([...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]
+        .filter(line => line.startsWith('|move|')).map(line => line.split('|')[2]).map(who => identSide(who) + identName(who)));
+      for (const slot of slots) {
+        if (slot.pinned || !seen.has(slot.side + slot.name) || !paces(best.sets[slot.s][slot.i].ability)) continue;
+        const ability = slot.abilities.find(ability => !paces(ability));
+        const trial = ability && !done() && await test(replace(best.sets, slot, { ability }), best);
+        if (!trial) continue;
+        if (better(trial.score, next.score)) next = trial;
+        // Its other Speeds can take points a hit was fitted with, and then the order here
+        // is still to be mended.
+        const moved = [`${slot.side}:${slot.i}:ability`], paced = !further() && await inPlace(model, { trial, moved });
+        const fitted = paced && !further() && await solveHits(paced.trial);
+        if (fitted && !further()) await inPlace(model, { trial: fitted, moved });
+        if (further()) return true;
+      }
       // Two that switch go by those they take the place of.
       const switching = [want, got].every(p => p[1] === 'switch') && standing(diff, turns, slots);
       for (const slot of switching ? [want, got].map(p => switching.get(p[2].slice(0, 3))) : actors) {
@@ -3598,13 +3619,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return false;
     };
     // One that went ahead only in the trial, and never acted this turn, was dragged
-    // out or knocked out first. It had chosen something that comes later than every
+    // out or knocked out first, or flinched. It had chosen something that comes later than every
     // move it is known by, and than the action shown here.
     const tryLater = async (model) => {
       const slot = actors[1], { dex } = validator, last = want[1] === 'move' && dex.moves.get(want[3]);
       const set = slot && best.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
       if (!last?.exists || got[1] !== 'move' || !optional.length || slot.pinned ||
-        turns[diff.turn].slice(diff.index).some(line => ['move', 'cant'].some(kind => line.startsWith(`|${kind}|${got[2]}|`)))) return false;
+        turns[diff.turn].slice(diff.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
       // An ability can move some of them forward (Prankster).
       const place = (move, x = set) => dex.abilities.get(x.ability).onModifyPriority?.call({}, move.priority, { hp: 1, maxhp: 1 }, null, { ...move }) ?? move.priority;
