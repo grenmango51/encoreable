@@ -522,19 +522,18 @@ function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, shee
   if (users.length !== 1) return true;
   if (new Set(sheet.members.map(m => m.name)).size !== sheet.members.length) return true;
   const zoroarkName = users[0].name;
-  for (const l of unmaskedLines) {
-    if (l.includes('Neutralizing Gas') || l.includes('Revival Blessing')) return true;
-    if (l.startsWith('|-terastallize|') && l.includes(sideId) && l.includes(`: ${zoroarkName}`)) return true;
-  }
   const slots = orderNames.slice();
   const leads = Math.min(sheet.leads || 2, slots.length);
   const fainted = new Set();
   let initialEntered = 0;
   for (let i = 0; i < unmaskedLines.length; i++) {
+    // What it is shown as from here on can go by more than the order they stand in.
+    if (/Neutralizing Gas|Revival Blessing/.test(unmaskedLines[i])) return true;
     const uParts = String(unmaskedLines[i]).split('|');
     const kind = uParts[1];
     const m = /^(p[1-4])([a-d]): (.+)$/.exec(uParts[2] || '');
     if (!m || m[1] !== sideId) continue;
+    if (kind === '-terastallize' && m[3] === zoroarkName) return true;
     const pos = 'abcd'.indexOf(m[2]);
     const realName = m[3];
     if (kind === 'faint') {

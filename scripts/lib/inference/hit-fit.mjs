@@ -12,7 +12,7 @@ import { bodyOf, hpAt } from '../replay-teams.mjs';
 import { STAT_IDS } from './knowledge.mjs';
 
 const require = createRequire(import.meta.url);
-const { BattleStream } = require('pokemon-showdown');
+const { Battle, BattleStream } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 /** Who made the Wish that healed here, where it goes by that one's maximum (not through Gen 4). */
@@ -387,7 +387,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const holders = new Map([...owners].map(([mon, slot]) => [`${mon.side.id} ${mon.name}`, slot]));
     // Half of an even hit is the same however a half is cut. Another drain or recoil says how
     // it is, also one of another trial.
-    const cutting = sign => halves[sign] ??= CUTS;
+    const cutting = sign => halves[sign] ??= cutsIn(stream.battle)[sign];
     for (const { last, now, healed, shared, left } of lines) {
       const hit = (shared || left)?.hit, sign = Math.sign(now - last?.now), [part, of] = hit && (sign > 0 ? hit.drain : hit.recoil) || [], whole = shared ? hit.amount : hit?.hp;
       if (!part || !(whole > 0)) continue;
@@ -581,6 +581,40 @@ function simplest(from, to) {
 // The ways a share is cut to a whole number: down, or to the nearest with a half either way.
 const CUTS = [Math.floor, x => Math.floor(x + 0.5), x => Math.ceil(x - 0.5)];
 
+// The ways left to cut a drain (1) and a recoil (-1) in the generation of a battle: Showdown
+// is asked once what hits of a few amounts give, on Pokemon with nothing to change them.
+const CUTS_OF = new Map();
+function cutsIn({ format, dex, p1 }) {
+  if (!CUTS_OF.has(dex.currentMod)) {
+    const team = [{ species: p1.team[0].species, ability: 'No Ability', item: '', moves: ['tackle'], evs: {}, ivs: {}, level: 100 }];
+    const model = new Battle({ format, formatid: format.id, p1: { name: 'A', team }, p2: { name: 'B', team } });
+    try {
+      const [target, source] = [model.p1, model.p2].map(side => Object.assign(side.pokemon[0], { isActive: true }));
+      const move = share => Object.assign(dex.getActiveMove('tackle'), share);
+      let given;
+      const drained = (amount, drain) => {
+        model.heal = amount => { given = amount; };
+        target.hp = target.maxhp = 100;
+        model.spreadDamage([amount], [target], source, move({ drain }));
+        return given;
+      };
+      const recoiled = (amount, recoil) => {
+        const { damage } = model;
+        model.damage = amount => { given = amount; };
+        try { model.actions.applyRecoilDamage(amount, move({ recoil }), source); } finally { model.damage = damage; }
+        return given;
+      };
+      const left = ask => {
+        const fit = CUTS.filter(cut => [[1, 2], [3, 4]].every(([part, of]) =>
+          [3, 5, 6, 7, 9].every(amount => ask(amount, [part, of]) === cut(amount * part / of))));
+        return fit.length ? fit : CUTS;
+      };
+      CUTS_OF.set(dex.currentMod, { [-1]: left(recoiled), 1: left(drained) });
+    } finally { model.destroy(); }
+  }
+  return CUTS_OF.get(dex.currentMod);
+}
+
 // What a loss or a gain that is a share of the maximum comes to under another one. `exact` is
 // what Showdown asked for before it was cut: a share, and how many times. A share is cut down,
 // but one that a move heals (`near`, or the ways left for it) can be cut to the nearest whole
@@ -691,7 +725,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     if (!shared?.hit.die) return;
     const { hit: dealt, sign } = shared, [, part] = partOf(line);
     return [dealt.die, face => face === dealt.die.value ? [now - last.now] :
-      [...new Set(cut.map(cut => sign * Math.max(1, cut(dealt.at(face) * part + 1e-9))))]];
+      [...new Set(line.part ? [line.part(dealt.at(face))].flat() : cut.map(cut => sign * Math.max(1, cut(dealt.at(face) * part + 1e-9))))]];
   };
   const fewest = states => [...states.values()].reduce((a, b) => b.changes < a.changes ? b : a);
   // The fewest changes to the rolls behind one Pokemon's HP, with some of them given.

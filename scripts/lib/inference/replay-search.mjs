@@ -146,6 +146,13 @@ function focus(diff, turns, slots, log = []) {
   }
   read(diff.expected);
   read(diff.actual);
+  // Whoever swapped abilities shows the one that the other had.
+  for (const line of [diff.expected, diff.actual].map(String)) {
+    const [, kind, who] = line.split('|');
+    if (!who || kind !== '-ability' && !/^ability: /.test(tagsOf(line).from)) continue;
+    read([...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, Math.max(0, diff.index))]
+      .findLast(line => line.startsWith('|-activate|') && line.includes('|move: Skill Swap|') && line.includes(who)));
+  }
   if (diff.index < 0) {
     // At a refused request the shared prefix may be empty. Any active
     // slot might be responsible, including the first to move in doubles.
@@ -838,7 +845,8 @@ async function tiedInvestments(base, actors, turn, training) {
  * two moves where it last put them in order, which a Mega Evolution earlier in
  * the turn can change, for two effects at its end just before the first of those
  * (a Speed Boost is one), and else at the start of the turn or once it is over.
- * `changed` says which of them then had another forme's Speed. */
+ * `changed` says which of them then had another forme's Speed, `tied` whether they
+ * were equally fast in the trial. */
 async function paces(trial, turn, { ended = false, moves = false, closing = false }, actors) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
@@ -854,19 +862,20 @@ async function paces(trial, turn, { ended = false, moves = false, closing = fals
       });
     } finally { mon.storedStats.spe = saved; }
   };
-  let mons, tables;
+  let mons, tables, now;
   const read = (b) => {
     mons = monsOf(b);
     tables = mons.every(Boolean) ? mons.map((mon, k) => table(b, mon, k)) : null;
+    now = mons.map(mon => mon?.getActionSpeed());
   };
-  const paced = b => tables && { tables, changed: mons.map(mon =>
+  const paced = b => tables && { tables, tied: now[0] === now[1], changed: mons.map(mon =>
     mon.species.baseStats.spe !== b.dex.species.get(mon.set.species).baseStats.spe) };
   const follow = (b) => {
     const { getActionSpeed, runAction } = b;
     let acted = closing;
     b.getActionSpeed = (action) => {
       const k = acted || action.choice !== 'move' ? -1 : mons.indexOf(action.pokemon);
-      if (k >= 0) tables[k] = table(b, mons[k], k);
+      if (k >= 0) [tables[k], now[k]] = [table(b, mons[k], k), mons[k].getActionSpeed()];
       return getActionSpeed.call(b, action);
     };
     b.runAction = (action) => {
@@ -915,19 +924,19 @@ export function speedsOf(battle, set, fixedNature, training) {
 
 /** One Speed for each Pokemon that puts every pair in the order shown, each as
  * near what it has as the others leave it. Nothing where none does. Two shown
- * in both orders can only be equally fast, and Showdown's dice decide. One of
- * them can be told to keep the Speed it has. */
+ * in both orders can only be equally fast, and Showdown's dice decide, but for a
+ * pair marked `strict`. One of them can be told to keep the Speed it has. */
 export function orderedSpeeds(pairs, known, ties = false, held = null) {
-  const before = (fast, slow) => ties ? fast >= slow : fast > slow;
+  const before = (fast, slow, strict) => ties && !strict ? fast >= slow : fast > slow;
   const open = new Map([...known].map(([slot, { now, speeds }]) =>
     [slot, speeds.map((_, i) => i).filter(i => slot !== held || speeds[i].value === now)]));
   const settle = () => {
     for (let changed = true; changed;) {
       changed = false;
-      for (const { first, second, tables } of pairs) {
+      for (const { first, second, tables, strict } of pairs) {
         const paces = [first, second].map((slot, k) => (slot ? open.get(slot) : [0]).map(i => tables[k][i]));
         const least = Math.min(...paces[1]), most = Math.max(...paces[0]);
-        for (const [slot, k, fits] of [[first, 0, x => before(x, least)], [second, 1, x => before(most, x)]]) {
+        for (const [slot, k, fits] of [[first, 0, x => before(x, least, strict)], [second, 1, x => before(most, x, strict)]]) {
           if (!slot) { if (!fits(tables[k][0])) return false; continue; }
           const kept = open.get(slot).filter(i => fits(tables[k][i]));
           if (!kept.length) return false;
@@ -947,12 +956,12 @@ export function orderedSpeeds(pairs, known, ties = false, held = null) {
   const valueAt = slot => known.get(slot).speeds[at.get(slot)].value;
   for (let round = 0, wrong = true; wrong && round < 64; round++) {
     wrong = false;
-    for (const { first, second, tables } of pairs) {
+    for (const { first, second, tables, strict } of pairs) {
       const [fast, slow] = [first, second].map((slot, k) => tables[k][slot ? at.get(slot) : 0]);
-      if (before(fast, slow)) continue;
+      if (before(fast, slow, strict)) continue;
       wrong = true;
-      const middle = !first ? fast - (ties ? 0 : 1) : !second ? slow : (fast + slow) / 2;
-      if (first) at.set(first, near(first, valueAt(first), i => before(tables[0][i], middle)) ?? at.get(first));
+      const middle = !first ? fast - (ties && !strict ? 0 : 1) : !second ? slow : (fast + slow) / 2;
+      if (first) at.set(first, near(first, valueAt(first), i => before(tables[0][i], middle, strict)) ?? at.get(first));
       if (second) at.set(second, near(second, valueAt(second), i => tables[1][i] <= middle) ?? at.get(second));
     }
   }
@@ -1249,8 +1258,8 @@ export async function itemTimes(trial, { s, i }, items, turn, wanted) {
 
 // The items that would, without a word, have changed what one of these events did to this
 // Pokemon in that turn, and those that would have spared it a part of that: a hit's
-// secondary effect, a status, a stat drop.
-const SPARING = ['ModifySecondaries', 'SetStatus', 'TryAddVolatile', 'TryBoost'];
+// secondary effect, a status, a stat drop, what a weather takes.
+const SPARING = ['ModifySecondaries', 'SetStatus', 'TryAddVolatile', 'TryBoost', 'Immunity'];
 const sparingItems = (validator, trial, slot, turn) => changingItems(validator, trial, slot, turn, SPARING, (left, held) => left < held);
 async function changingItems(validator, trial, { s, i }, turn, events, wanted) {
   const set = trial.sets[s][i], changing = new Set(), items = validator.dex.items.all().filter(item => item.exists &&
@@ -2938,16 +2947,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const closing = !switching && over && atClose(d, turns);
         const paced = await paces(trial, d.turn, { ended: over && !closing, moves: lines.every(opensMoveAct), closing }, actors);
         if (!paced) return;
-        const { tables } = paced;
+        const { tables, tied } = paced;
         for (const [k, { slot }] of actors.entries()) if (slot && paced.changed[k]) formes.add(slot);
-        // Told the same twice, the Speeds are not what is wrong.
-        const pair = { first: actors[0].slot, second: actors[1].slot, tables };
-        if (pairs.some(x => x.first === pair.first && x.second === pair.second && JSON.stringify(x.tables) === JSON.stringify(tables))) return;
-        pairs.push(pair);
+        // Told the same twice, the Speeds are not what is wrong, but for two equally fast
+        // whose effects then come in an order that no dice change (Leftovers after Grassy Terrain).
+        const pair = { first: actors[0].slot, second: actors[1].slot, tables, strict: tied };
+        const told = pairs.find(x => x.first === pair.first && x.second === pair.second && JSON.stringify(x.tables) === JSON.stringify(tables));
+        if (told && (told.strict || !tied)) return;
+        if (told) told.strict = true;
+        else pairs.push(pair);
         // Both meet halfway. Where that undoes an earlier hit, one of them alone
         // may still have the room.
         const meet = async held => {
-          const speeds = orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held);
+          const speeds = orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held) ||
+            orderedSpeeds(pairs.map(x => ({ ...x, strict: false })), known, true, held);
           let { sets } = base;
           const changed = [];
           if (!speeds && !held) for (const slot of known.keys()) crossed.add(slot);
@@ -3620,7 +3633,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // order: it gave one another priority, or let the trial get as far as an order
     // that was wrong already. The Speeds then have to fit as well.
     const inPlace = async (model, step) => {
-      if (step.trial.built.report.complete || !actorsOf(difference(step.trial)).length) return;
+      if (step.trial.built.report.complete || !actorsOf(difference(step.trial)).length && !closing(difference(step.trial))) return;
       const paced = await allInOrder(model, step);
       if (paced && better(paced.trial.score, next.score)) next = paced.trial;
       return paced && readable(paced.trial) ? paced : undefined;
@@ -3768,7 +3781,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!hurt && (from || !(got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1]))) ||
         !slot || slot.pinned || before.includes(id) || got[1] === want[1] && got[2] === want[2]) return false;
       const set = base.sets[slot.s][slot.i], spares = ability => SPARING.some(event => validator.dex.abilities.get(ability)[`on${event}`]);
-      const items = slot.items.length ? [...await askedByName(base, slot), ...hurt ? [] : await sparingItems(validator, base, slot, d.turn)] : [];
+      const items = slot.items.length ? [...await askedByName(base, slot), ...hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)] : [];
       for (const patch of [...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability)).map(ability => ({ ability }))]) {
         const trial = !done() && await test(replace(base.sets, slot, patch), base);
         if (!trial) continue;
@@ -3908,6 +3921,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further()) return true;
       }
       return false;
+    };
+    // Or it had to go ahead: a Choice item that it was only guessed to hold left it nothing
+    // but the move it had used before. Without that item its hits can need another one.
+    const tryUnlocked = async () => {
+      const slot = actors[1], set = slot && best.sets[slot.s][slot.i];
+      if (got[1] !== 'move' || !set || slot.pinned || !slot.items.length || !validator.dex.items.get(set.item).isChoice) return false;
+      const before = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]
+        .findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === got[2]);
+      if (before?.split('|')[3] !== got[3]) return false;
+      const trial = !done() && await test(replace(best.sets, slot, { item: '' }), best);
+      if (!trial) return false;
+      if (better(trial.score, next.score)) next = trial;
+      if (!further() && readable(trial)) await solveHits(trial);
+      return further();
     };
     // A boost can go to the best stat of the one it is for, and name it
     // (Protosynthesis, Beast Boost). Where only that name is off, its spread has to
@@ -4581,15 +4608,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
           if (alike.size) gear.set(slot, [...alike.values()]);
         }
-        // An item can print a line of its own that the replay does not have (Life Orb), or get
-        // a choice refused (Choice Band). The next one that does as much takes its place then,
+        // An item can print a line of its own that the replay does not have (Life Orb), get
+        // a choice refused (Choice Band) or force one (Choice Specs). The next one that does as much takes its place then,
         // or the hits ask for another.
         const showsItself = ({ sets, ...trial }) => {
           if (!trial.built.report.diffs.length) return false;
           const { actual, refused = [] } = difference(trial);
           return [...gear].some(([slot, worn]) => {
             const { item } = sets[slot.s][slot.i], by = item && item !== start.sets[slot.s][slot.i].item &&
-              (String(actual).includes(item) || refused.includes(`${slot.side}:${slot.i}`)) && worn.find(x => x.item === item);
+              (String(actual).includes(item) || refused.includes(`${slot.side}:${slot.i}`) || validator.dex.items.get(item).isChoice &&
+                new RegExp(`^\\|move\\|${slot.side}[a-d]: `).test(actual) && identName(String(actual).split('|')[2]) === slot.name) && worn.find(x => x.item === item);
             if (!by) return false;
             by.items.shift();
             const left = worn.filter(x => x.items.length);
@@ -4688,6 +4716,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return first && second && first !== second ?
         [first, second].map(who => slots.find(x => x.side === identSide(who) && x.name === identName(who))) : [];
     };
+    // Two effects of two Pokemon at the end of a turn.
+    const closing = d => {
+      const [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
+      return [want, got].every(p => p[1]?.startsWith('-') && /^p[12][a-d]: /.test(p[2])) && want[2] !== got[2] && atClose(d, turns);
+    };
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
@@ -4754,7 +4787,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further()) break experiments;
       }
       // Two effects at the end of a turn, of two Pokemon: nothing but who was faster.
-      if ([want, got].every(p => p[1]?.startsWith('-') && /^p[12][a-d]: /.test(p[2])) && want[2] !== got[2] && atClose(diff, turns)) {
+      if (closing(diff)) {
         const model = new Battle({ formatid });
         try {
           const step = await allInOrder(model, { trial: best, moved: [] });
@@ -4776,7 +4809,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // before any item is worth a trial.
       if (chaining && actors.length) {
         const model = new Battle({ formatid });
-        try { if (await tryLater(model)) break experiments; } finally { model.destroy(); }
+        try { if (await tryLater(model) || await tryUnlocked()) break experiments; } finally { model.destroy(); }
         // Other Speeds move what is left for the hits, so solve them all together.
         if (actors.every(Boolean) && !solved.has(position)) {
           solved.add(position);
@@ -4788,7 +4821,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (await tryStopped(best, [want, got], actors)) break experiments;
         const model = new Battle({ formatid });
         try {
-          if (await tryLater(model)) break experiments;
+          if (await tryLater(model) || await tryUnlocked()) break experiments;
           const step = await inOrder(model, { trial: best, moved: [] }) || await allInOrder(model, { trial: best, moved: [] });
           if (step && better(step.trial.score, next.score)) next = step.trial;
           if (!further()) await tryPacers(model);
