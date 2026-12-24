@@ -544,6 +544,10 @@ console.log('PASS: a move an Illusion user cannot have settles who was there.');
   const later = ['|move|p1a: Jirachi|U-turn|p2a: Gengar', '|-immune|p2a: Gengar', '|switch|p2a: Gengar|Gengar, M|100/100', '|turn|3', '|switch|p1a: Swampert|Swampert, F|100/100'];
   const now = [...passed.slice(0, 3), `${passed[3]}|[from] Baton Pass`, ...later];
   assert.deepEqual([[...passed, ...later], now].map(inTodaysLines), [now, now]);
+  // The breeds of a Paldean Tauros have had their names since 21 January 2023.
+  const herd = names => ['|poke|p1|Tauros, M|', ...names.flatMap(name => [`|poke|p1|Tauros-Paldea${name}, M|`, `|switch|p2a: T|Tauros-Paldea${name}, M, shiny|100/100`])];
+  const breeds = herd(['-Combat', '-Blaze', '-Aqua']);
+  assert.deepEqual([herd(['', '-Fire', '-Water']), breeds].map(inTodaysLines), [breeds, breeds]);
 }
 console.log('PASS: an older log is read as Showdown prints it today.');
 
@@ -758,6 +762,9 @@ console.log('PASS: abilities, items, costs and announcements of older logs are r
   assert.equal(formatWhenPlayed(ou, screen(4)), ou);
   assert.equal(formatWhenPlayed(ou, screen(7)), ou + '@@@+item:lightclay');
   assert.equal(formatWhenPlayed('gen9ou', screen(7)), 'gen9ou');
+  // An event gives a male Terapagos. In its first days it could be female.
+  const turtle = gender => formatWhenPlayed('gen9ou', [`|poke|p1|Terapagos, ${gender}|`, `|switch|p1a: J|Terapagos, ${gender}|100/100`, '|move|p1a: J|Rapid Spin|p2a: K']);
+  assert.deepEqual(['M', 'F'].map(turtle), ['gen9ou@@@+pokemon:terapagos', 'gen9ou@@@+pokemon:terapagos,!obtainablemisc']);
   const doubles = 'gen9doublesou', team = Teams.pack([{ species: 'Ditto', ability: 'Limber', moves: ['Transform'] }]);
   const rules = new Battle({ formatid: doubles, p1: { name: 'A', team }, p2: { name: 'B', team } }).log.filter(line => line.startsWith('|rule|'));
   assert.equal(formatWhenPlayed(doubles, rules), doubles);
@@ -3941,6 +3948,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Tatsugiri', ability: 'Commander', item: 'Tatsugirinite', nature: 'Modest', evs: { spa: 32, spe: 32 }, moves: ['Protect'] }, ...others],
     ], ['team 123456', 'team 123456'], [['move 1 mega, move 1', 'move 1 mega, move 1']], 0),
     [{}, {}], 6],
+    // A Protect that a guessed Assault Vest refused says nothing of the Protects guessed for others.
+    [played('gen9doublesou', [
+      [{ species: 'Volcarona', ability: 'Flame Body', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Quiver Dance'] },
+        { species: 'Amoonguss', ability: 'Regenerator', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Protect', 'Spore'] }],
+      [{ species: 'Incineroar', ability: 'Intimidate', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Throat Chop', 'Protect'] },
+        { species: 'Kingambit', ability: 'Defiant', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Swords Dance'] }],
+    ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1 2, move 1'], ['move 1, move 2 1', 'move 2, move 1']], 0),
+    [{}, { item: 'Assault Vest', nature: 'Careful' }], 4],
     // A Primarina knocked out before it moved was not held to its Protect by a Choice item.
     [played('gen9ou', [
       [{ species: 'Zapdos', ability: 'Static', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Agility', 'Thunderbolt'] }],

@@ -2309,8 +2309,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));
   };
   // The guessed moves that can get a choice refused: those beside the move it showed (Last
-  // Resort), unless its item holds it to another one, and that same move guessed for
-  // someone else (Imprison).
+  // Resort), unless its item holds it to another one, and that same move guessed for a foe
+  // that knows Imprison.
   const refusedFor = trial => {
     const { turn, actual, refused = [] } = difference(trial), [, kind, who, effect, stopped] = String(actual).split('|');
     // One left with nothing but Struggle was refused it as well, and so was one whose choice
@@ -2322,7 +2322,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         .filter(([, kind, who]) => kind === 'move' && identSide(who) === slot.side && identName(who) === slot.name).map(([, , , move]) => move);
       return slots.map(x => {
         const other = trial.sets[x.s][x.i], guessed = other.boxes?.standIns || [];
-        return { slot: x, moves: x !== slot ? guessed.some(m => shown.includes(m)) && other.moves.filter(m => !guessed.includes(m) || !shown.includes(m)) :
+        const seals = x.side !== slot.side && other.moves.some(m => toID(m) === 'imprison');
+        return { slot: x, moves: x !== slot ? seals && guessed.some(m => shown.includes(m)) && other.moves.filter(m => !guessed.includes(m) || !shown.includes(m)) :
           !validator.dex.items.get(set.item).isChoice && withoutFillers(set) };
       }).filter(({ slot: x, moves }) => !x.pinned && moves?.length);
     });
