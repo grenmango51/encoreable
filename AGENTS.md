@@ -372,8 +372,16 @@ that goes to the best stat names it: the spread then has to make that one the be
 (`tryBest`). A cure of the whole team prints in the order of the party, which tells how the
 team stood when the battle began (`curedInOrder`). So do the hits of a Gen 3 Beat Up, which are as strong
 as each member's base Attack, one never sent out included (`beatUpOrder`, which only orders guesses): a critical hit is
-scaled first, a knockout says only the least it did, and a hit counts by how exactly its percentage tells it. Where no Speeds give the order shown, either
-one tries an item Showdown lets change its Speed, with new Speeds for both (`tryPacers`).
+scaled first, a knockout says only the least it did, and a hit counts by how exactly its percentage tells it. Where no Speeds give the order shown, an ability that only the guess gave
+someone in it (Unburden) goes first, and then either one, or a third that an earlier order ties them to, tries an item Showdown lets
+change its Speed, with new Speeds for all and the hits before fitted again (`tryPacers`).
+
+A line that is not about HP can still rule a guess out. What an ability tells of the foes' moves names one of them or
+says that none is stronger (`tryForeseen`), a berry that did or did not confuse limits the nature (`tryTaste`), sun or rain that changes a
+Hidden Power tells its type, and the places a spread move reached tell who was immune. A switch that Showdown refuses in the
+trial suspects the ability of whoever stands there, and a Pokémon in disguise is known by its own name in the trial's lines
+as well. A forme that changes on the way out belongs to the switch. A move a refusal names (`|cant|`) is the first one tried for
+that choice.
 
 How far off an amount is counts only against a line with the same cause: what a Rocky
 Helmet left is no nearer to what recoil should have. HP that two Pokémon share out
@@ -397,12 +405,14 @@ comes closer. A heal that goes by another Pokémon's stat (Strength Sap) moves t
 Where the first few steps of a chain do not mend a hit, and before any of them once
 every order has run out, the search solves all hits so far at once (`hit-fit.mjs`). One more play of the trial says which two stats Showdown read for
 each hit. Damage goes by the first over the second, so spreads under which every
-hit can take what its line shows are found without a trial for each. Every HP
+hit can take what its line shows are found without a trial for each. A hit deals one of sixteen amounts and none between them, so
+a spread counts by how many of them fit, cut to whole numbers the way Showdown cut this one (`amountsOf`). Every HP
 printed between two hits narrows what both took, and a drain or a recoil is the same
 hit shown out of another maximum. What share a printed HP stands for is read off the simulator's
 own display (`printedShares`): Champions rounds a percentage down and marks which side of a half or a fifth it is on, other
 formats round it up. A Substitute bounds the hit it stopped, a delayed hit up to Gen 4 (Doom Desire) goes by the stats
-of the turn its move was used, and of the stats an effect compared (Download) the one it took stays the largest. An amount that goes by HP and by no stat (Endeavor, what Leech Seed gives) says how
+of the turn its move was used, and of the stats an effect compared (Download) the one it took stays the largest, or becomes it where
+the line shows that it took another. A Wish goes by the maximum of the one that made it, Strength Sap by the Attack it read. An amount that goes by HP and by no stat (Endeavor, what Leech Seed gives) says how
 many times one Pokémon's maximum is another's; the HP Showdown's own damage rule reads tells which. Showdown then plays the answer: a line it still
 gets wrong bounds the hit behind it, or only rules out the same hit again where some of its rolls already fit, since then
 a weaker one can be right as well as a stronger one. The next answer starts from this one, until
@@ -413,7 +423,9 @@ to suit both Pokémon, and one a play refused is not asked for again.
 Once every order has run out, and an amount that no hit dealt is still off, the hits are solved again from each of
 the likeliest maxima: a heal cut to a whole number leaves only a few that print every line. What share of a maximum each cause
 takes is learned from the trials, for all Pokémon together and for each alone (Stealth Rock goes by the type). Where one of those asks
-for a hit no spread deals, they are solved once more under each item Showdown consulted there that moves it the right way.
+for a hit no spread deals, they are solved once more under another ability, with the item that one needs where it stops sooner, and
+under each item Showdown consulted there that moves it the right way (`solveHolding`). What changes a hit at its end (Life Orb) is asked
+after the line that says how effective it was, and still counts for that hit.
 
 A Speed that puts two actions in order can undo an amount before them: the same
 chain mends that amount and holds the Speed. Where one Speed acts too early and

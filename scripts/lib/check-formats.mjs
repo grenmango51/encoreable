@@ -1869,6 +1869,26 @@ console.log('PASS: Gen 9 Doubles OU with two Pokémon per team, both second slot
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 }
 
+// The hits of a Beat Up tell in which order a bench that never came in stands.
+{
+  const teams = [
+    [['Weavile', 'Pressure', 'Beat Up'], ['Clefable', 'Magic Guard', 'Protect'], ['Blissey', 'Natural Cure', 'Protect'], ['Garchomp', 'Rough Skin', 'Protect'],
+      ['Smeargle', 'Own Tempo', 'Protect'], ['Dragonite', 'Inner Focus', 'Protect']],
+    [['Dondozo', 'Unaware', 'Curse'], ['Skeledirge', 'Unaware', 'Protect']],
+  ].map((team, i) => Teams.pack(checkedTeam(svDoubles, team.map(([species, ability, move]) => (
+    { species, ability, nature: 'Serious', evs: { hp: 252, atk: 252 }, moves: [move] })), sides[i])));
+  const battle = new Battle({ formatid: svDoubles, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  battle.makeChoices('team 124635', 'team 12');
+  battle.makeChoices('move 1 +1, move 1', 'move 1, move 1');
+  battle.makeChoices('move 1 +1, move 1', 'move 1, move 1');
+  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
+  battle.destroy();
+  assert(observed.some(line => /^\|-hitcount\|p2a: Dondozo\|6/.test(line)), observed.join('\n'));
+  const built = await reconstruct({ formatid: svDoubles, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'],
+    sampleSeed: 1, threads: 1, maxVariants: 1, stopAtMismatch: true });
+  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+}
+
 // Changing either lead in isolation still prints an extra announcement
 // at the very same position. Both hidden abilities have to change.
 {
@@ -3544,6 +3564,29 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] }],
     ], ['team 1', 'team 12'], [['move 1', 'switch 2'], ['move 2', 'move 1'], ['move 2', 'switch 2'], ['move 3', 'move 1'], ['move 3', 'move 1']], 0),
     [null, { ability: 'Magic Guard', item: 'Leftovers', nature: 'Calm', evs: { hp: 252, spd: 252, def: 4 } }], 20],
+    // A Download that raised Attack compared two stats, one of which no hit had used.
+    [played('gen9ou', [
+      [{ species: 'Slowking', ability: 'Regenerator', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, spd: 252 }, moves: ['Slack Off'] }],
+      [{ species: 'Garchomp', ability: 'Rough Skin', evs: { atk: 252 }, moves: ['Dragon Claw'] },
+        { species: 'Porygon2', ability: 'Download', item: 'Eviolite', moves: ['Recover'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 1']], 0),
+    [{ item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252, spd: 4 } }, null], 30],
+    // A web it walked over says that it wears boots, and that its hit before had more Attack behind it.
+    [played('gen9ou', [
+      [{ species: 'Hippowdon', ability: 'Sand Force', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Slack Off'] },
+        { species: 'Galvantula', ability: 'Compound Eyes', item: 'Focus Sash', moves: ['Sticky Web'] }],
+      [{ species: 'Kingambit', ability: 'Defiant', item: 'Heavy-Duty Boots', nature: 'Careful', evs: { hp: 252, atk: 252, spd: 4 }, moves: ['Kowtow Cleave', 'Protect'] },
+        { species: 'Blissey', ability: 'Natural Cure', evs: { hp: 252 }, moves: ['Soft-Boiled'] }],
+    ], ['team 12', 'team 12'], [['move 1', 'move 1'], ['switch 2', 'move 2'], ['move 1', 'move 2'], ['switch 2', 'switch 2'], ['move 1', 'switch 2'], ['move 1', 'move 1']], 0),
+    [null, { item: 'Black Glasses', nature: 'Careful', evs: { hp: 252, atk: 4, spd: 252 } }], 240],
+    // A Corviknight that hits as weakly as it can says how bulky the Hippowdon is, and with that
+    // that the Dragonite before it held something that made its hit stronger.
+    [played('gen9ou', [
+      [{ species: 'Hippowdon', ability: 'Sand Force', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Stockpile', 'Slack Off'] }],
+      [{ species: 'Dragonite', ability: 'Inner Focus', item: 'Choice Band', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Dragon Claw'] },
+        { species: 'Corviknight', ability: 'Pressure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Brave Bird'] }],
+    ], ['team 1', 'team 12'], [['move 2', 'move 1'], ['move 2', 'switch 2'], ['move 2', 'move 1']], 0),
+    [{ nature: 'Gentle', evs: { hp: 252, spd: 252 } }, { item: 'Heavy-Duty Boots', nature: 'Adamant', evs: { hp: 252, atk: 252 } }], 240],
     // A Gengar that outran the Electrode is faster than any Breloom that outran it, but for a Choice Scarf.
     [played('gen9ou', [
       [{ species: 'Gengar', ability: 'Cursed Body', item: 'Air Balloon', nature: 'Modest', evs: { spa: 252, spe: 188 }, moves: ['Nasty Plot'] }],
@@ -3794,7 +3837,7 @@ for (const [formatid, attacker, defender, choice] of [
     const other = is[i], times = other.raises.value / hit.raises.value * hit.against.value / other.against.value;
     assert.deepEqual(hit.exact.amounts(times), other.exact.amounts(1), `${formatid} ${attacker.species}`);
     // Only one amount, that of the real spreads' weakest roll, is left to it.
-    const least = other.exact.amounts(1).at(-1) / hit.max, exact = { ...hit.exact, was: [1, 1], is: [1 - least, 1 - least] };
+    const least = other.exact.amounts(1).at(-1) / hit.max, exact = { ...hit.exact, room: () => [least * hit.max, least * hit.max].map(Math.round) };
     const bare = [attacker, defender].map((set, s) => [{ ...set, level: 100, nature: 'Serious', evs: { hp: s ? 252 : 4, atk: 0, def: s ? 252 : 0, spa: 0, spd: 0, spe: 0 } }]);
     const [model, one] = [new Battle({ formatid }), { ...hit, exact, takes: [least - 1 / hit.max, least + 1 / hit.max] }];
     const evs = fitHits(model, [one], bare, { training, fixed: () => true }).reduce((sets, { slot, patch }) => sets.map((x, s) => (s === slot.s ? patch.evs : x)), bare.map(([x]) => x.evs));
@@ -3803,6 +3846,93 @@ for (const [formatid, attacker, defender, choice] of [
     model.destroy();
     assert(dealt.includes(Math.round(least * hit.max)), `${formatid} ${attacker.species} ${dealt} ${least * hit.max}`);
   }
+}
+// A confused Pokemon hits itself by its own Attack over its own Defense, which says as
+// much of the two as any other hit.
+{
+  const formatid = 'gen9ou', play = (atk, def) => {
+    const teams = [
+      [{ species: 'Dragonite', ability: 'Inner Focus', evs: { hp: 4, atk, def }, moves: ['Roost'] }],
+      [{ species: 'Gengar', ability: 'Cursed Body', evs: { hp: 252 }, moves: ['Confuse Ray'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    game.makeChoices('team 1', 'team 1');
+    for (let n = 0; n < 12 && !game.log.some(line => line.includes('[from] confusion')); n++) game.makeChoices('move 1', 'move 1');
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    game.destroy();
+    return { inputLog, turns };
+  };
+  const slots = ['Dragonite', 'Gengar'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const real = play(252, 0), guess = play(0, 252), end = real.turns.length - 1;
+  const [is, was] = await Promise.all([real, guess].map(async ({ inputLog }) => (await readHits({ built: { inputLog } }, slots, real.turns, 0,
+    { turn: end, index: real.turns[end].length })).hits.filter(hit => hit.exact)));
+  assert.deepEqual([is.length, was.length], [1, 1], JSON.stringify(real.turns.slice(1)));
+  const times = is[0].raises.value / was[0].raises.value * was[0].against.value / is[0].against.value;
+  assert(times > 1.4 && was[0].raises.slot === slots[0] && was[0].against.slot === slots[0]);
+  assert.deepEqual(was[0].exact.amounts(times), is[0].exact.amounts(1));
+}
+// Where the points a hit needs are in Speed, they can come from there, as far as whoever the
+// log shows to be slower stays slower.
+{
+  const formatid = 'gen9ou', training = trainingFor(formatid), play = (evs) => {
+    const teams = [
+      [{ species: 'Dragonite', ability: 'Inner Focus', evs, moves: ['Outrage'] }],
+      [{ species: 'Hippowdon', ability: 'Sand Force', evs: { hp: 252, def: 252 }, moves: ['Ice Fang'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    game.makeChoices('team 1', 'team 1');
+    game.makeChoices('move 1', 'move 1');
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    game.destroy();
+    return { inputLog, turns };
+  };
+  const slots = [{ s: 0, i: 0, side: 'p1', name: 'Dragonite', max: null }, { s: 1, i: 0, side: 'p2', name: 'Hippowdon', max: null, pinned: true }];
+  const bare = evs => ({ hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0, ...evs });
+  const real = play({ hp: 252, atk: 252 }), end = real.turns.length - 1, guess = { hp: 252, atk: 4, spe: 252 };
+  const read = await readHits({ built: { inputLog: play(guess).inputLog } }, slots, real.turns, 0, { turn: end, index: real.turns[end].length });
+  const own = read.paces.filter(({ fast, slow }) => fast.slot === slots[0] && slow.slot === slots[1]);
+  assert.equal(own.length, 1, JSON.stringify(read.paces));
+  const sets = [[{ species: 'Dragonite', level: 100, nature: 'Serious', evs: bare(guess) }], [{ species: 'Hippowdon', level: 100, nature: 'Serious', evs: bare({ hp: 252, def: 252 }) }]];
+  const model = new Battle({ formatid }), fit = paces => fitHits(model, read.hits, sets, { training, fixed: () => true, paces });
+  // As much of it as the roll shown needs has to be in Attack, whatever that leaves for Speed.
+  const strong = read.hits.find(hit => hit.raises.slot === slots[0]);
+  strong.takes = [strong.top / strong.max * 1.2, strong.takes[1] * 1.3];
+  delete strong.exact;
+  const [held, free] = [fit(), fit(read.paces)];
+  const { evs } = free.find(({ slot }) => slot === slots[0]).patch, spe = model.statModify(model.dex.species.get('Dragonite').baseStats, { ...sets[0][0], evs, ivs: { spe: 31 } }, 'spe');
+  model.destroy();
+  assert(held.unfit > 0 && free.unfit === 0, JSON.stringify([held, held.unfit, free, free.unfit]));
+  assert(evs.spe < 252 && spe >= own[0].slow.by * own[0].slow.value, JSON.stringify(evs));
+}
+// Leftovers and burns between two hits leave few whole numbers of HP that print every line.
+// Read from a guess with another maximum, they still leave the real ones.
+{
+  const formatid = 'gen9ou', play = hp => {
+    const teams = [
+      [{ species: 'Snorlax', ability: 'Thick Fat', item: 'Leftovers', evs: { hp, def: 128 }, moves: ['Curse'] }],
+      [{ species: 'Ninetales', ability: 'Flash Fire', evs: { hp: 252 }, moves: ['Will-O-Wisp', 'Flamethrower', 'Calm Mind'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    game.makeChoices('team 1', 'team 1');
+    for (const move of [2, 1, 3, 3, 2, 3, 2]) game.makeChoices('move 1', `move ${move}`);
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    const max = game.p1.pokemon[0].maxhp;
+    game.destroy();
+    return { inputLog, turns, max };
+  };
+  const slots = ['Snorlax', 'Ninetales'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const real = play(156), guess = play(4), end = real.turns.length - 1;
+  const [is, was] = await Promise.all([real, guess].map(async ({ inputLog }) => (await readHits({ built: { inputLog } }, slots, real.turns, 0,
+    { turn: end, index: real.turns[end].length })).hits.filter(hit => hit.exact)));
+  assert(is.length >= 3 && was.length === is.length, JSON.stringify(real.turns.slice(1)));
+  for (const [i, hit] of was.entries()) {
+    const room = hit.exact.room(real.max), rolls = is[i].exact.amounts(1);
+    assert.deepEqual(room, is[i].exact.room(real.max), hit.key);
+    assert(rolls.some(x => x >= room[0] && x <= room[1]) && room[1] - room[0] <= 5, `${hit.key} ${room} ${rolls}`);
+  }
+  // Some maxima print none of it.
+  const none = Array.from({ length: 64 }, (_, k) => 461 + k).filter(max => was.some(hit => !hit.exact.room(max)));
+  assert(none.length > 0 && none.length < 64 && !none.includes(real.max), `${none}`);
 }
 // What changes a hit at its end (Life Orb) is asked after the log says how effective it is.
 for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['Snorlax', 'Thick Fat', false]]) {
