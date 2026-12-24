@@ -3956,8 +3956,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const evs = invest(rest, stat, Math.max(rest[stat], Math.round(training.cap * part / 4)), training.budget, now);
             const patch = { nature, evs }, next = { ...set, ...patch };
             const value = s => model.statModify(baseStats, { ...next, ivs: { [s]: next.ivs?.[s] ?? training.ivCap } }, s);
-            if (others.some(s => value(s) >= value(stat))) continue;
-            const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0) / training.cap + Number(nature !== set.nature);
+            // The others can have been bred low for it.
+            const over = others.filter(s => value(s) >= value(stat));
+            if (over.length && training.evs) {
+              patch.ivs = next.ivs = { ...set.ivs, ...Object.fromEntries(over.map(s => [s, training.ivsOf(set, s)[0]])) };
+              for (const s of over) evs[s] = 0;
+            }
+            if (over.some(s => value(s) >= value(stat))) continue;
+            const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0) / training.cap + Number(nature !== set.nature) + 2 * over.length;
             patches.set(JSON.stringify(patch), { patch, cost });
           }
         }

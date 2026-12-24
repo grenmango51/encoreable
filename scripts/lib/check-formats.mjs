@@ -680,6 +680,11 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
     [[`|-damage|${hitmonlee}|121/241|[from] highjumpkick`], [`|-damage|${hitmonlee}|121/241|[from] axekick`]],
   ]);
 
+  // A Red Card met the Eject Pack first, and the ability of the one that leaves ends after both.
+  const [bolt, ace] = ['p1a: Raging Bolt', 'p2a: Cinderace'], card = `|-enditem|${ace}|Red Card|[of] ${bolt}`, packed = `|-enditem|${bolt}|Eject Pack`;
+  check(play('gen9customgame', [team(['Raging Bolt', 'Protosynthesis', ['Draco Meteor'], 'Eject Pack'], ['Blissey', 'Natural Cure', ['Splash']]),
+    team(['Cinderace', 'Blaze', ['Splash'], 'Red Card'])], ['team 12', 'team 1'], ['move 1', 'move 1']), [[[packed, card], [card, packed]]]);
+
   const swapped = [['|-activate|p1a: Runerigus|ability: Wandering Spirit|Supreme Overlord|Wandering Spirit|[of] p2a: Kingambit'],
     ['|-activate|p2a: Kingambit|Skill Swap|Wandering Spirit|Supreme Overlord|[of] p1a: Runerigus']];
   const kingambit = team(['Kingambit', 'Supreme Overlord', ['Iron Head']]), runerigus = level => ['Runerigus', 'Wandering Spirit', ['Splash'], '', level];
@@ -3924,6 +3929,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Blastoise', ability: 'Torrent', item: 'Leftovers', nature: 'Timid', evs: { hp: 252, spa: 252 }, moves: ['Substitute', 'Protect', 'Rain Dance'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 2'], ['move 2', 'move 3'], ['move 2', 'move 1']], 0),
     [null, { ability: 'Rain Dish', nature: 'Timid', evs: { spa: 252, spe: 252 } }], 12],
+    // An Iron Thorns whose best stat is its Speed was bred with low Attack and Defense.
+    [played('gen9ou', [
+      [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+      [{ species: 'Iron Thorns', ability: 'Quark Drive', item: 'Booster Energy', nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, ivs: { atk: 0, def: 0 }, moves: ['Stealth Rock'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0),
+    [null, {}], 24],
     // A Primarina knocked out before it moved was not held to its Protect by a Choice item.
     [played('gen9ou', [
       [{ species: 'Zapdos', ability: 'Static', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Agility', 'Thunderbolt'] }],

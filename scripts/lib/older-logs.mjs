@@ -172,8 +172,11 @@ function waited(lines) {
       continue;
     }
     if (held.length && OVER.test(lines[i])) {
-      const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1];
-      out.splice(mover ? beforeMoving(out, out.length, mover) : out.length, 0, ...used());
+      const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1], left = /^\|(?:switch|drag)\|(p[1-4][a-d]: )/.exec(lines[i])?.[1];
+      let at = mover ? beforeMoving(out, out.length, mover) : out.length;
+      // What ends as one leaves comes with whoever takes its place.
+      while (left && out[at - 1]?.startsWith(`|-end|${left}`) && out[at - 1].endsWith('|[silent]')) at--;
+      out.splice(at, 0, ...used());
     }
     if (/^\|(?:switch|drag|move)\|/.test(lines[i])) entered = !lines[i].startsWith('|move|');
     out.push(lines[i]);
