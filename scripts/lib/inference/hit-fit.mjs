@@ -1013,7 +1013,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       }
       continue;
     }
-    const { state, stat } = apart.length && random() < 0.5 ? pick(apart) : lost.length && random() < 0.2 ? pick(lost) : pick((wrong.length && random() < 0.7 ? pick(wrong) : pick(parts)).ends);
+    const movable = parts.filter(part => part.ends.length);
+    if (!movable.length) break;
+    const { state, stat } = apart.length && random() < 0.5 ? pick(apart) : lost.length && random() < 0.2 ? pick(lost) : pick((wrong.length && random() < 0.7 ? pick(wrong) : pick(movable)).ends);
     const { evs, nature, held } = state;
     let next = evs, other = nature;
     if (held && stat === 'hp') continue;
