@@ -3951,8 +3951,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (hit?.leaves && more != null) more = !more;
             if (!hit || more == null) break;
             const bound = bounds.get(hit.key) || {}, x = share(hit);
-            // Where its rolls reach past what it took on both sides, a weaker one can do
-            // it as well as a stronger one: only the same again cannot.
+            // Where some of its rolls already took that much, a weaker hit can do it as
+            // well as a stronger one: only the same again cannot.
             const [least, most] = [hit.top * hit.low / hit.max, hit.top / hit.max];
             if (least < hit.takes[1] && hit.takes[0] < most) bound.apart = [...bound.apart || [], x];
             else if (more) bound.floor = Math.max(bound.floor || 0, x * 1.002);
