@@ -528,6 +528,16 @@ console.log('PASS: a move an Illusion user cannot have settles who was there.');
   assert.deepEqual(setsFromLog(told, 'p1', 'gen3ou', { standIn: true }).boxes[0].shownMoves, ['Sleep Talk', 'Curse']);
   const beam = '|move|p2a: Hydrapple|Fickle Beam|p1a: Snorlax', doubled = [`${beam}|[anim] Fickle Beam All Out`, '|-activate|p2a: Hydrapple|move: Fickle Beam', beam];
   assert.deepEqual([[beam, ...doubled.slice(1)], doubled].map(inTodaysLines), [doubled, doubled]);
+  // A Psychic Noise no longer says that its target was kept from healing before. A Heal Block does.
+  const noise = move => [`|move|p2b: Farigiraf|${move}|p1a: Gastrodon`, '|-damage|p1a: Gastrodon|15/100', '|-fail|p1a: Gastrodon|move: Heal Block'];
+  assert.deepEqual(['Psychic Noise', 'Heal Block'].map(move => inTodaysLines(noise(move)).length), [2, 3]);
+  const syrup = '|-ability|p2b: Gala|Supersweet Syrup';
+  assert.deepEqual([[syrup, `${syrup}|boost`], [`${syrup}|boost`], [syrup]].map(inTodaysLines), [[syrup], [syrup], [syrup]]);
+  // Whoever used a Skill Swap started with its new ability first. Today the other one does.
+  const swap = move => ['|move|p1b: Wyrdeer|Skill Swap|p2b: Landorus', `|-activate|p1b: Wyrdeer|${move}|Intimidate|Intimidate|[of] p2b: Landorus`];
+  const [mine, theirs] = [['p1b: Wyrdeer', 'p2b: Landorus'], ['p2b: Landorus', 'p1b: Wyrdeer']].map(([who, foe]) => [`|-ability|${who}|Intimidate|boost`, `|-unboost|${foe}|atk|1`]);
+  const swapped = [...swap('Skill Swap'), ...theirs, ...mine, '|move|p2b: Landorus|Rock Slide|p1b: Wyrdeer'];
+  assert.deepEqual([[...swap('move: Skill Swap'), ...mine, ...theirs, swapped.at(-1)], swapped].map(inTodaysLines), [swapped, swapped]);
   // Whoever a move of the one before sent in says so. A switch of a later turn, or of the
   // other side, is nobody's.
   const passed = ['|move|p2a: Zapdos|Baton Pass|p2a: Zapdos', '|', '|t:|1635176244', '|switch|p2a: Celebi|Celebi|363/363'];
@@ -1422,8 +1432,10 @@ console.log('PASS: Reg M-D hidden spectator preview has legal teams and preserve
 
 // Restoring the turn after a lead was selected from late in the preview
 // must send the search back to that lead if Showdown refuses its move.
-{
-  const formatid = bss.formatid;
+for (const [formatid, picks, ...turns] of [
+  [bss.formatid, ['team 463', 'team 263'], ['move 1', 'move 1'], ['move 2', 'move 2']],
+  ['gen9championsvgc2026regmd', ['team 4531', 'team 2163'], ...[1, 2].map(n => Array(2).fill(`move ${n}, move 1 1`))],
+]) {
   const roster = [
     { species: 'Hippowdon', ability: 'Sand Stream', moves: ['Yawn'] },
     { species: 'Sableye', ability: 'Prankster', moves: ['Light Screen', 'Reflect'] },
@@ -1434,9 +1446,7 @@ console.log('PASS: Reg M-D hidden spectator preview has legal teams and preserve
   ].map(set => ({ ...set, gender: 'M', nature: 'Serious', evs: { hp: 32, spe: 32, def: 2 } }));
   const team = Teams.pack(checkedTeam(formatid, roster, 'p1'));
   const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team }, p2: { name: 'B', team } });
-  game.makeChoices('team 463', 'team 263');
-  game.makeChoices('move 1', 'move 1');
-  game.makeChoices('move 2', 'move 2');
+  for (const choices of [picks, ...turns]) game.makeChoices(...choices);
   const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
   assert.equal(game.turn, 3);
   game.destroy();
@@ -3727,6 +3737,27 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Gengar', ability: 'Cursed Body', nature: 'Modest', evs: { hp: 32, spa: 32 }, moves: ['Protect', 'Nasty Plot'] }, ...bench],
     ], ['team 123456', 'team 123456'], [['move 1, move 1', 'move 1, move 1'], ['move 2, move 1', 'move 2, move 2']], 0),
     [{}, null], 40],
+    // A Roserade that uses a second move holds no Choice Scarf. It then needs the Speed to go first, and what it
+    // took and drained asks for the rest again: one answer settles both.
+    [played('gen9nationaldex', [
+      [{ species: 'Roserade', ability: 'Natural Cure', item: 'Yache Berry', nature: 'Modest', evs: { hp: 100, spa: 156, spe: 252 }, moves: ['Giga Drain', 'Spikes'] }],
+      [{ species: 'Togekiss', ability: 'Serene Grace', item: 'Colbur Berry', nature: 'Modest', evs: { hp: 60, spa: 196, spe: 252 }, moves: ['Dazzling Gleam', 'Roost'] }],
+    ], ['team 1', 'team 1'], [1, 1, 2, 1, 1, 2, 1].map(n => ['move 1', `move ${n}`]).concat([['move 2', 'move 2']]), 0),
+    [{ item: 'Choice Scarf' }, null], 400],
+    // Sturdy leaves this Donphan 1 HP, whatever the hit: only out of 12 is that shown as 9%, and only a low IV gives it 12.
+    [played('gen9ou', [
+      [{ species: 'Garchomp', ability: 'Rough Skin', nature: 'Adamant', evs: { hp: 252, atk: 252, spe: 6 }, moves: ['Earthquake', 'Swords Dance'] }],
+      [{ species: 'Donphan', ability: 'Sturdy', level: 1, item: 'Focus Band', nature: 'Adamant', evs: { atk: 252 }, ivs: { hp: 5, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 }, moves: ['Endeavor', 'Ice Shard'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 2']], 0),
+    [null, {}], 200],
+    // A Landorus that hurts nobody who touches it holds no Rocky Helmet. Protective Pads explain a
+    // U-turn as well, but the Cinderace then comes back over Stealth Rock unhurt, in its boots.
+    [played('gen9ou', [
+      [{ species: 'Cinderace', ability: 'Libero', item: 'Heavy-Duty Boots', nature: 'Adamant', evs: { hp: 252, atk: 252, spe: 4 }, moves: ['U-turn'] },
+        { species: 'Tornadus-Therian', ability: 'Regenerator', item: 'Assault Vest', evs: { hp: 252, spa: 252, spe: 4 }, moves: ['U-turn'] }],
+      [{ species: 'Landorus-Therian', ability: 'Intimidate', item: 'Soft Sand', nature: 'Impish', evs: { hp: 252, def: 252, spe: 4 }, moves: ['Stealth Rock', 'Swords Dance'] }],
+    ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['switch 2', ''], ['move 1', 'move 2'], ['switch 2', '']], 0),
+    [{ item: 'Protective Pads', nature: 'Adamant' }, { item: 'Rocky Helmet', nature: 'Impish' }], 8],
     // Palafin changes forme as it leaves, which says just as well that it left too early.
     [played('gen9championsbssregmd', [
       [{ species: 'Palafin', ability: 'Zero to Hero', item: 'Sitrus Berry', nature: 'Adamant', evs: { hp: 32, atk: 32, spe: 2 }, moves: ['Jet Punch'] }, ...others],
@@ -4078,6 +4109,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
   assert.deepEqual(entries, ['100/100', '68/100', '100/100']);
   const { built, work } = await searchReadings({ ...game, sets: readOff(game), known: [false, false] });
   assert(built.report.complete && work.rebuilds <= 100, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  // Here a hit breaks the disguise of a shiny Zoroark, which the preview does not say of it. By the HP it was the second Arbok as well.
+  const shone = played('gen9ou', [
+    [mon('Corviknight', 'Pressure', ['Protect']), { ...mon('Zoroark-Hisui', 'Illusion', ['Nasty Plot', 'Protect']), shiny: true }, mon('Arbok', 'Intimidate', ['Protect'])],
+    [mon('Garchomp', 'Rough Skin', ['Dragon Claw', 'Swords Dance'])],
+  ], ['team 123', 'team 1'], [['switch 3', 'move 1'], ['switch 3', 'move 2'], ...Array(3).fill(['switch 2', 'move 2']), ['move 1', 'move 1']], 0);
+  assert.deepEqual(shone.observed.flatMap(line => /^\|(?:switch|replace)\|p1a: [^|]*\|([^|]*)/.exec(line)?.[1] || []).map(x => x.replace(/, [MF]/, '')), ['Corviknight', 'Arbok', 'Corviknight', 'Arbok', 'Corviknight', 'Arbok', 'Zoroark-Hisui, shiny']);
+  const seen = await searchReadings({ ...shone, sets: [readOff(shone)[0], shone.sets[1]], known: [false, true] });
+  assert(seen.built.report.complete && seen.work.rebuilds <= 400, `${JSON.stringify(seen.built.report.diffs[0])} ${seen.work.rebuilds}`);
 }
 console.log('PASS: a heal by a stat, two wrong guesses on one holder, a copied ability, two lasting effects, a first move, a happiness, a move brought forward, a move never made, a hit held at 1 HP, an item for the Speed, an attack never made, a move nothing showed, a flinch, Spikes that did nothing, a hit worked out two turns before, a holder its item sent out, a best stat, the order of a party and an HP that jumps on the bench each name what to change.');
 
@@ -4690,6 +4729,48 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const at = [0, 1].map(steps => fit(guess, read, { health: true, maxima, unshown, ...(steps ? {} : { steps: 0 }) }));
     const hp = slots.map(slot => at[1].find(x => x.slot === slot)?.patch.evs.hp);
     assert(at[0].unfit > 0 && at[1].unfit === 0 && hp.every(x => x === 252), JSON.stringify([at.map(x => x.unfit), hp]));
+  }
+  // So do two that both start wrong, where none of the maxima of one goes with the first of the other.
+  {
+    const play = (...hp) => duel([
+      { species: 'Whimsicott', ability: 'Prankster', evs: { hp: hp[0], spe: 4 }, moves: ['Leech Seed', 'Protect', 'Moonblast'] },
+      { species: 'Blissey', ability: 'Natural Cure', evs: { hp: hp[1], spa: 4 }, moves: ['Seismic Toss'] },
+    ], [1, 3, 3, 2, 3, 2].map(n => [`move ${n}`, 'move 1']));
+    const guess = play(100, 200), read = await guess.read(play(60, 252).turns);
+    for (const seed of [1, 2, 3]) assert.equal(fit(guess, read, { health: true, near: true, seed }).unfit, 0, `${seed}`);
+  }
+  // Half of what is left, taken once off all of it, is printed as 50% of an even maximum only.
+  {
+    const play = hp => duel([{ species: 'Pachirisu', ability: 'Volt Absorb', evs: { spe: 252 }, moves: ['Super Fang'] },
+      { species: 'Snorlax', ability: 'Thick Fat', evs: { hp }, moves: ['Curse'] }], [['move 1', 'move 1']]);
+    const guess = play(8), real = play(4), read = await guess.read(real.turns);
+    assert.deepEqual([real, guess].map(x => x.maxima[1] % 2), [0, 1], JSON.stringify([real.maxima, guess.maxima]));
+    const at = [0, 1].map(steps => fit(guess, read, { health: true, ...(steps ? {} : { steps: 0 }) }).unfit);
+    assert(at[0] > 0 && at[1] === 0, JSON.stringify(at));
+  }
+  // A drain comes from the roll of its hit. At the guess one roll leads the Blissey from 90% to 79% and
+  // others the Venusaur to 80%, but none does both. How Showdown cuts a half shows in any odd drain
+  // before, so that each roll drains one amount.
+  {
+    const play = (hp, spa, hp2, spd, n) => duel([{ species: 'Venusaur', ability: 'Overgrow', evs: { hp, spa, spe: 4 }, moves: ['Giga Drain'] },
+      { species: 'Blissey', ability: 'Natural Cure', evs: { hp: hp2, spd, spe: 4 }, moves: ['Seismic Toss'] }], again(['move 1', 'move 1'], n));
+    const real = play(84, 172, 116, 196, 2), guess = play(84, 132, 116, 224, 2), read = await guess.read(real.turns);
+    const at = [fit(real, await real.read(), { health: true, steps: 0 }), fit(guess, read, { health: true, steps: 0 }), fit(guess, read, { health: true })].map(x => x.unfit);
+    assert(at[0] === 0 && at[1] > 0 && at[2] === 0, JSON.stringify(at));
+    const drains = (await play(84, 172, 116, 196, 5).read()).hits.filter(hit => hit.exact?.of).map(hit => hit.exact.amounts(1).map(x => new Set([x].flat()).size));
+    assert(drains.length > 2 && drains.flat().every(n => n === 1), JSON.stringify(drains));
+  }
+  // An Alomomola whose Defense a Download found to be the lower one takes these hits from Choice Specs
+  // only: without them its Special Defense has to be lower, and that is no answer either.
+  {
+    const play = (item, nature, spd) => duel([{ species: 'Genesect', ability: 'Download', item, nature: 'Modest', evs: { spa: 32, spe: 32 }, moves: ['Ice Beam'] },
+      { species: 'Alomomola', ability: 'Regenerator', nature, evs: { hp: 32, spd }, moves: ['Safeguard', 'Rest'] }],
+    [1, 1, 2, 1, 1, 2, 1].map(n => ['move 1', `move ${n}`]), { formatid: 'gen9championsnationaldex' });
+    const guess = play('', 'Calm', 32), read = await guess.read(play('Choice Specs', 'Calm', 32).turns);
+    const options = { training: trainingFor(guess.formatid), fixed: () => false }, worn = { item: 'Choice Specs', by: new Map(read.hits.map(hit => [hit.key, hit.raises?.stat === 'spa' ? 1.5 : 1])) };
+    assert(read.hits.length > 5 && read.ranks.length === 1, JSON.stringify([read.hits.length, read.ranks.length]));
+    const at = [null, new Map([[guess.slots[0], [worn]]])].map(gear => fit(guess, read, { ...options, ...(gear && { gear }) }));
+    assert(at[0].unfit > 0 && at[1].unfit === 0 && at[1].some(({ patch }) => patch.item === 'Choice Specs'), JSON.stringify(at.map(x => x.unfit)));
   }
 }
 console.log('PASS: spreads for every hit at once, the share behind every HP printed, the rolls that leave each HP shown, at these spreads or at others, and an item, a Speed, an IV or two maxima that the hits ask for.');

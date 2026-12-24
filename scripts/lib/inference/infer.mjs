@@ -369,7 +369,9 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
       const p = l.split('|');
       return p[1] === 'poke' && p[2] === side && baseOf(p[3].split(',')[0]) === baseOf(disguiser.species);
     });
-    const details = pokeLine ? pokeLine.split('|')[3] : `${disguiser.species}, L${disguiser.level || 50}${disguiser.gender ? `, ${disguiser.gender}` : ''}`;
+    const listed = pokeLine ? pokeLine.split('|')[3] : `${disguiser.species}, L${disguiser.level || 50}${disguiser.gender ? `, ${disguiser.gender}` : ''}`;
+    // A preview does not say who is shiny. Where its disguise broke later, the log does.
+    const details = disguiser.shiny && !listed.includes(', shiny') ? `${listed}, shiny` : listed;
     for (const at of forcedAts) {
       const p = String(patched[at] || '').split('|');
       if ((p[1] === 'switch' || p[1] === 'drag') && String(p[2] || '').startsWith(side) && identName(p[2]) === (disguiser.name || disguiser.species)) {

@@ -279,6 +279,36 @@ function allOut(lines) {
   return out;
 }
 
+// A Psychic Noise that found Heal Block there already said that it failed to block again, until 22 April 2024.
+function blocked(lines) {
+  let move = '';
+  return lines.filter(line => {
+    if (line.startsWith('|move|')) move = line.split('|')[3];
+    return !(move === 'Psychic Noise' && /^\|-fail\|[^|]*\|move: Heal Block$/.test(line));
+  });
+}
+
+// Supersweet Syrup was announced twice in a row for a while.
+function syrupOnce(lines) {
+  return lines.filter((line, i) => !(/^\|-ability\|[^|]*\|Supersweet Syrup$/.test(line) && lines[i + 1] === `${line}|boost`));
+}
+
+// Of the two abilities a Skill Swap gave, the one of its user started first, until 6 February 2026.
+function givenFirst(lines) {
+  const out = lines.slice();
+  for (const [i, line] of lines.entries()) {
+    const [, user, one, two, target] = /^\|-activate\|([^|]*)\|move: Skill Swap\|([^|]*)\|([^|]*)\|\[of\] ([^|]*)$/.exec(line) || [];
+    if (!user) continue;
+    let end = i + 1;
+    while (lines[end]?.startsWith('|-')) end++;
+    const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (x.startsWith(`|-ability|${who}|${ability}`) ||
+      x.includes(`|[from] ability: ${ability}`) && x.endsWith(`|[of] ${who}`)));
+    const [first, second] = [startOf(user, one), startOf(target, two)];
+    if (first === i + 1 && second > first) out.splice(first, end - first, ...lines.slice(second, end), ...lines.slice(first, second));
+  }
+  return out;
+}
+
 // A room given its tournament's name after the battle began prints it there.
 function named(lines) {
   const start = lines.indexOf('|start');
@@ -287,5 +317,5 @@ function named(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, gen3, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
