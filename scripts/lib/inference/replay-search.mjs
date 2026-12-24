@@ -3576,8 +3576,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Every other variant of a move this slot could have. The set's IVs, and the type
     // the validator noted in it, belong to the one it has now.
-    const typed = slot => {
-      const set = best.sets[slot.s][slot.i], packed = pack(best.sets[slot.s], slot.s);
+    const typed = (slot, { sets } = best) => {
+      const set = sets[slot.s][slot.i], packed = pack(sets[slot.s], slot.s);
       const others = slot.variants.filter(({ j, name }) => name !== set.moves[j]);
       if (!others.length) return [];
       // The validator filled in the IVs a set left open.
@@ -4604,11 +4604,35 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       } finally { model.destroy(); }
     };
+    // Or for another type of a move no log shows the type of (Hidden Power). In Gen 3 that
+    // says which two stats its hits go by. Of those that go by the same, one is enough.
+    const solveTyped = async (start) => {
+      if (!readable(start) || !slots.some(slot => slot.variants.length)) return;
+      const { dex } = validator, { hits } = await readHits(start, slots, turns, channel, difference(start), halves);
+      const moveOf = hit => toID(turns[hit.turn].slice(0, hit.index).findLast(line => line.startsWith('|move|'))?.split('|')[3]);
+      for (const slot of slots) {
+        const set = start.sets[slot.s][slot.i], { types } = dex.species.get(set.species), held = slot.variants.find(({ j, name }) => name === set.moves[j]);
+        if (!held || !hits.some(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id)) continue;
+        const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`, tested = new Set([goesBy(dex.moves.get(held.name))]);
+        for (const patch of typed(slot, start)) {
+          const by = goesBy(dex.moves.get(patch.moves[held.j]));
+          if (tested.has(by)) continue;
+          if (done()) return;
+          tested.add(by);
+          const trial = await test(replace(start.sets, slot, patch), start, 'redraw');
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && readable(trial)) await solveHits(trial);
+          if (further()) return;
+        }
+      }
+    };
     const solve = async () => {
       if (solved.has(position)) return;
       solved.add(position);
       const fitted = await solveHits();
       if (!further()) await solveSwapped(fitted);
+      if (!further()) await solveTyped(fitted);
       // An amount that goes by the maximum alone can be off by a point because only a
       // few maxima print every line. The hits then follow from each of those. That takes
       // many trials, so every order goes first.
