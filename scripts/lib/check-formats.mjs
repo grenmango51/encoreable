@@ -3465,6 +3465,17 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert(built.report.complete, `${shown} ${JSON.stringify(built.report.diffs[0])}`);
     assert(work.rebuilds <= most, `${shown} ${work.rebuilds}`);
   }
+  {
+    // The hits of a Beat Up also show where in a supplied team those never seen stood.
+    const party = ['Dugtrio', 'Alakazam', 'Metagross', 'Chansey', 'Skarmory'];
+    const game = played('gen3ou', [
+      party.map((species, i) => ({ species, ability: ['Arena Trap', 'Synchronize', 'Clear Body', 'Natural Cure', 'Keen Eye'][i], moves: [i ? 'Protect' : 'Beat Up'] })),
+      [{ species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
+    ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['switch 3', 'move 1'], ['switch 5', 'move 1']], 0);
+    const [lead, ...rest] = game.sets[0];
+    const mine = alignedTeam({ formatid: game.formatid, lines: game.observed }, Teams.pack([lead, ...rest.reverse()]), 0);
+    assert.deepEqual(Teams.unpack(mine).map(set => set.species), party);
+  }
   // Both teams hidden, read off the log.
   const readOff = game => sides.map(side => setsFromLog(game.observed, side, game.formatid, { standIn: true, channel: 0 }).sets);
   {
