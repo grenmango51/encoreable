@@ -4390,6 +4390,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const switching = [want, got].every(p => p[1] === 'switch') && standing(diff, turns, slots);
       const two = switching ? [want, got].map(p => switching.get(p[2].slice(0, 3))) :
         closing(diff) ? [want, got].map(p => pacedBy(p[2], diff, turns, slots)) : actors;
+      const pairs = [];
       for (const slot of new Set([...two, ...crossed])) {
         const kinds = new Map(), set = slot && best.sets[slot.s][slot.i];
         // One of its abilities can change its Speed as well (Slush Rush), and says more than an
@@ -4413,18 +4414,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (better(trial.score, next.score)) next = trial;
           const moved = [`${slot.side}:${slot.i}:item`];
           const placed = !further() && await inPlace(model, { trial, moved });
-          // A team made for it can have given the one it was placed by before such an item too (Trick Room).
           const rival = !further() && !placed && actorsOf(difference(trial)).find(x => x && x !== slot);
-          for (const other of rival && !rival.pinned ? pacingItems(rival, trial.sets[rival.s][rival.i]).values() : []) {
-            const both = !done() && await test(replace(trial.sets, rival, { item: other }), trial);
-            if (!both) continue;
-            if (better(both.score, next.score)) next = both;
-            const step = { trial: both, moved: [...moved, `${rival.side}:${rival.i}:item`] };
-            const paced = further() || readable(both) ? step : await inPlace(model, step);
-            const fitted = !further() && paced && readable(paced.trial) && await solveHits(paced.trial);
-            if (fitted && !further()) await inPlace(model, { trial: fitted, moved: step.moved });
-            if (further()) return true;
-          }
+          if (rival && !rival.pinned) pairs.push({ trial, moved, rival });
           // Where it went ahead before this, that was then by an ability of its own (Prankster).
           for (const ability of further() || actorsOf(difference(trial))[0] !== slot ? [] : slot.abilities.filter(x => x !== set.ability && dex.abilities.get(x).onModifyPriority)) {
             const both = !done() && await test(replace(best.sets, slot, { item, ability }), best);
@@ -4438,6 +4429,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (fitted && !further()) await solveHolding(fitted, undefined, moved);
           if (further()) return true;
         }
+      }
+      // Where neither alone is enough, a team made for it can have given both such an item (Trick Room).
+      for (const { trial, moved, rival } of pairs) for (const other of pacingItems(rival, trial.sets[rival.s][rival.i]).values()) {
+        const both = !done() && await test(replace(trial.sets, rival, { item: other }), trial);
+        if (!both) continue;
+        if (better(both.score, next.score)) next = both;
+        const step = { trial: both, moved: [...moved, `${rival.side}:${rival.i}:item`] };
+        const paced = further() || readable(both) ? step : await inPlace(model, step);
+        const fitted = !further() && paced && readable(paced.trial) && await solveHits(paced.trial);
+        if (fitted && !further()) await inPlace(model, { trial: fitted, moved: step.moved });
+        if (further()) return true;
       }
       return false;
     };
