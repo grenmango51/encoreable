@@ -509,6 +509,15 @@ console.log('PASS: a public choice can establish a move ban independently of sta
   assert.deepEqual([orb(), orb('|move|p1a: T|Skill Swap|p2a: Espathra', '|-activate|p1a: T|Skill Swap|Pressure|Speed Boost|[of] p2a: Espathra')], ['read', 'assumed']);
 }
 console.log('PASS: a move or an ability an Illusion user cannot have settles who was there.');
+// One that comes back with more HP than it left with has the ability that heals it on the way out, or had been given it.
+{
+  const read = (back, ...lines) => setsFromLog(['|poke|p1|Reuniclus, F|', '|poke|p1|Corviknight, F|', '|poke|p2|Slowbro, M|', '|switch|p1a: Reuniclus|Reuniclus, F|100/100', '|switch|p2a: Slowbro|Slowbro, M|100/100', '|turn|1',
+    ...lines, '|-damage|p1a: Reuniclus|43/100', '|turn|2', '|switch|p1a: Corviknight|Corviknight, F|100/100', '|turn|3', `|switch|p1a: Reuniclus|Reuniclus, F|${back}`, '|turn|4'], 'p1', 'gen9nationaldex', { standIn: true })
+    .sets.find(set => set.species === 'Reuniclus');
+  const swap = ['|move|p1a: Reuniclus|Skill Swap|p2a: Slowbro', '|-activate|p1a: Reuniclus|Skill Swap|||[of] p2a: Slowbro'];
+  assert.deepEqual([read('77/100'), read('43/100'), read('77/100', ...swap)].map(set => [set.boxes.ability, set.ability === 'Regenerator']), [['read', true], ['assumed', false], ['assumed', false]]);
+}
+console.log('PASS: HP gained on the way out tells the ability.');
 
 // How well a Hidden Power did tells its type, also against a Ditto that has become another Pokemon.
 {
@@ -614,6 +623,23 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   const slowly = move => ['|move|p1a: Sableye|Skill Swap|p2a: Landorus', `|-activate|p1a: Sableye|${move}|Intimidate|Slow Start|[of] p2a: Landorus`, '|-end|p1a: Sableye|Slow Start|[silent]'];
   const [cows, slows] = [['|-ability|p1a: Sableye|Intimidate|boost', '|-unboost|p2a: Landorus|atk|1'], '|-start|p2a: Landorus|ability: Slow Start'];
   assert.deepEqual([[...slowly('move: Skill Swap'), ...cows, slows], [...slowly('Skill Swap'), slows, ...cows]].map(inTodaysLines), Array(2).fill([...slowly('Skill Swap'), slows, ...cows]));
+  {
+    // Between allies it names neither, and what they start tells which is whose.
+    const quiet = '|-hint|Skill Swap does not announce the abilities of the Pokémon when used between allies.';
+    const near = ['|move|p1a: Deoxys|Skill Swap|p1b: Regigigas', '|-activate|p1a: Deoxys|Skill Swap|||[of] p1b: Regigigas', quiet, '|-end|p1b: Regigigas|Slow Start|[silent]'];
+    const both = ['|-start|p1a: Deoxys|ability: Slow Start', '|-ability|p1b: Regigigas|Pressure'];
+    assert.deepEqual(inTodaysLines([near[0], near[1].replace('Skill', 'move: Skill'), near[3], ...both]), [...near, ...both.toReversed()]);
+    // An Eject Pack waits for both.
+    const pack = '|-enditem|p1b: Wyrdeer|Eject Pack', dropped = [`|-ability|p2b: Landorus|Intimidate|boost`, '|-unboost|p1b: Wyrdeer|atk|1'], ruin = '|-ability|p1b: Wyrdeer|Sword of Ruin';
+    const ruined = move => ['|move|p1b: Wyrdeer|Skill Swap|p2b: Landorus', `|-activate|p1b: Wyrdeer|${move}|Sword of Ruin|Intimidate|[of] p2b: Landorus`];
+    assert.deepEqual(inTodaysLines([...ruined('move: Skill Swap'), ruin, ...dropped, pack]), [...ruined('Skill Swap'), ...dropped, ruin, pack]);
+    // Nor an Entrainment whose ability it gave, which is that of its user.
+    const given = ['|move|p1a: Cetitan|Entrainment|p1b: Regigigas', '|-end|p1b: Regigigas|Slow Start|[silent]', '|-ability|p1b: Regigigas|Sheer Force|Slow Start|[from] move: Entrainment'];
+    assert.deepEqual(inTodaysLines(given), given.with(2, `${given[2]}|[of] p1a: Cetitan`));
+    // A Supreme Overlord did not tell how many had fallen at first.
+    const king = ['|faint|p1a: A', '|faint|p2a: B', '|faint|p1a: C', '|switch|p1a: K|Kingambit, M|100/100', '|-activate|p1a: K|ability: Supreme Overlord', '|-start|p1a: K|fallen2|[silent]', '|turn|9'];
+    assert.deepEqual([king.toSpliced(5, 1), king].map(inTodaysLines), [king, king]);
+  }
   // Another server showed a move only after its user had taken its type.
   const bugged = ['|-start|p1a: M|typechange|Bug|[from] ability: Protean', '|-damage|p2a: S|40/100'];
   assert.deepEqual(inTodaysLines(['|move|p1a: M|U-turn||[still]', bugged[0], '|-anim|p1a: M|U-turn|p2a: S', bugged[1]]), ['|move|p1a: M|U-turn|p2a: S', ...bugged]);

@@ -1690,6 +1690,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const powering = new Set();
   const standing = new Map(), barbed = new Set();
 
+  // The HP each was last seen with, and the ability that heals its holder on the way out (Regenerator).
+  const left = new Map(), [mends] = dex.abilities.all().filter(({ onSwitchOut }) => /\.heal\(/.test(String(onSwitchOut)));
+
   const lasting = lengthened(dex, unmasked);
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
@@ -1717,6 +1720,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     // has Mega Evolved, the Mega's ability: what Transform or another ability
     // gave it is gone. On an unsettled Illusion switch-in, the stay's origin is
     // ambiguous between the Pokemon shown and the Illusion user.
+    const hp = sKey && /^(\d+)(?:\/(\d+))?(?: |$)/.exec({ switch: p[4], drag: p[4], replace: p[4], '-damage': p[3], '-heal': p[3], '-sethp': p[3] }[kind] || '');
+    if (hp) {
+      const [, now, max] = hp.map(Number), was = left.get(sKey);
+      // Nothing else gives one that left more than it had.
+      if (mends && ['switch', 'drag'].includes(kind) && was?.now && was.max === max && now > was.now && !unsettledByAt.has(idx) && !ambiguousStay.has(sKey)) {
+        nameAbility(abilityOf(sKey), mends.name);
+      }
+      left.set(sKey, { now, max });
+    }
     if ((kind === 'switch' || kind === 'drag') && sKey) {
       const stay = unsettledByAt.get(idx);
       const zoroarkName = stay && previewSheets[stay.side]?.members.find(m => m.illusion)?.name;

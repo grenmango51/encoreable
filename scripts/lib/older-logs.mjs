@@ -100,6 +100,7 @@ function announced(lines) {
     const stays = /^\|-start\|([^|]*)\|move: No Retreat$/.exec(line)?.[1], trapped = `|-activate|${stays}|trapped`;
     if (stays && lines[i - 1] !== trapped) return [trapped, line];
     if (/^\|-enditem\|.*\|\[from\] move: Knock Off$/.test(line)) return [`${line}|[of] ${user}`];
+    if (/^\|-ability\|.*\|\[from\] move: Entrainment$/.test(line)) return [`${line}|[of] ${user}`];
     if (/^\|-enditem\|.*\|\[from\] gem$/.test(line)) return [`${line}|[move] ${move}`];
     if (move === 'Axe Kick' && /^\|-damage\|.*\|\[from\] highjumpkick$/.test(line)) return [line.replace('highjumpkick', 'axekick')];
     return ALLIES.test(line) && lines[i + 1] !== SWAP_HINT ? [line, SWAP_HINT] : [line];
@@ -415,11 +416,13 @@ function syrupOnce(lines) {
 function givenFirst(lines) {
   const out = lines.slice();
   for (const [i, line] of lines.entries()) {
+    // Between allies it names neither ability.
     const [, user, one, two, target] = /^\|-activate\|([^|]*)\|move: Skill Swap\|([^|]*)\|([^|]*)\|\[of\] ([^|]*)$/.exec(line) || [];
     if (!user) continue;
     let end = i + 1;
-    while (lines[end]?.startsWith('|-')) end++;
-    const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (x.startsWith(`|-ability|${who}|${ability}`) || x === `|-start|${who}|ability: ${ability}` ||
+    // An Eject Pack waits for both of them, and so does a White Herb.
+    while (lines[end]?.startsWith('|-') && !/^\|-enditem\|[^|]*\|(?:Eject Pack|White Herb)$/.test(lines[end])) end++;
+    const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (x.startsWith(`|-ability|${who}|${ability}`) || x.startsWith(`|-start|${who}|ability: ${ability}`) ||
       x.includes(`|[from] ability: ${ability}`) && x.endsWith(`|[of] ${who}`)));
     const [first, second] = [startOf(user, one), startOf(target, two)];
     // What the two had before ended ahead of both.
@@ -733,6 +736,16 @@ function tookOver(lines) {
   });
 }
 
+// How many had fallen for a Supreme Overlord was told from the middle of December 2022 on.
+function counted(lines) {
+  return lines.flatMap((line, i) => {
+    const [, holder, side] = /^\|-activate\|((p[1-4])[a-d]: [^|]*)\|ability: Supreme Overlord$/.exec(line) || [];
+    if (!holder || lines[i + 1]?.startsWith(`|-start|${holder}|fallen`)) return [line];
+    const fallen = Math.min(5, lines.slice(0, i).filter(line => line.startsWith(`|faint|${side}`)).length);
+    return fallen ? [line, `|-start|${holder}|fallen${fallen}|[silent]`] : [line];
+  });
+}
+
 // Some other servers show an Air Balloon before how many of its holder's side have fallen.
 function fallenFirst(lines) {
   const out = lines.slice();
@@ -745,5 +758,5 @@ function fallenFirst(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, fallenFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
