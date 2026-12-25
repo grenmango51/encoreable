@@ -72,12 +72,50 @@ export function formatFromTier(lines) {
 }
 
 /**
+ * What made a trap (Whirlpool) take more each turn than it does by itself, or hold for
+ * longer: the items Showdown asks its source for, by the line that tells of the start.
+ */
+function tightened(dex, lines) {
+  const trap = dex.conditions.get('partiallytrapped'), held = new Map(), hp = new Map(), items = new Map();
+  if (!trap.onResidual) return items;
+  const who = name => `${name.slice(0, 2)}${name.slice(name.indexOf(':'))}`;
+  // The share it takes and how many turns it can take that, by whether its source holds what it is asked for.
+  const read = (holds) => {
+    const asked = [], source = { hasItem: id => { asked.push(id); return holds; }, hasAbility: () => false, isActive: true, hp: 1, activeTurns: 1 };
+    const state = { source, sourceEffect: { id: '' } }, foe = { baseMaxhp: 1, maxhp: 1, hp: 1, volatiles: {} };
+    let share = 0;
+    trap.onStart?.call({ add() {}, effectState: state }, foe, source);
+    const [strength] = asked.splice(0);
+    trap.onResidual.call({ add() {}, damage: (x) => { share = x; }, effectState: state }, foe);
+    const lasts = trap.durationCallback?.call({ random: (low, high) => high - 1 }, foe, source) ?? trap.duration;
+    return { share, strength, turns: lasts - 1, length: asked[0] };
+  };
+  const [bare, more] = [false, true].map(read);
+  for (const [at, line] of lines.entries()) {
+    const [, kind, name = '', shown = ''] = line.split('|');
+    if (!/^p[12][a-d]?: /.test(name)) continue;
+    if (kind === '-activate' && dex.moves.get(shown.replace(/^move: /, '')).volatileStatus === trap.id) held.set(who(name), { at, turns: 0 });
+    const token = /^(?:switch|drag|replace)$/.test(kind) ? line.split('|')[4] : /^-(?:damage|heal|sethp)$/.test(kind) ? shown : undefined;
+    if (/^(?:switch|drag)$/.test(kind)) held.delete(who(name));
+    if (token === undefined) continue;
+    const start = held.get(who(name)), [before, of] = String(hp.get(who(name))).split('/').map(parseFloat), after = parseFloat(token);
+    hp.set(who(name), token);
+    if (!start || kind !== '-damage' || !line.includes('|[partiallytrapped]')) continue;
+    if (++start.turns > bare.turns && start.turns <= more.turns && more.length) items.set(start.at, more.length);
+    // The last of its HP can be less than the share, and what is shown hides up to a point at each end.
+    const hidden = of === 100 || of === 48 ? 1 : 0, least = (before - after - hidden) / of;
+    if (more.strength && after > 0 && (hidden ? least >= bare.share : least > bare.share) && least <= more.share) items.set(start.at, more.strength);
+  }
+  return items;
+}
+
+/**
  * What let a weather, a terrain or a screen last longer than it does by itself: the
  * items Showdown asks its source for when it sets how long it lasts, each by the line
- * that tells of the start.
+ * that tells of the start. With them what made a trap stronger.
  */
 function lengthened(dex, lines) {
-  const since = new Map(), items = new Map();
+  const since = new Map(), items = tightened(dex, lines);
   let turn = 0, start;
   const source = { hasItem: id => { items.set(start.at, id); return false; }, hasAbility: () => false };
   for (const [at, line] of lines.entries()) {

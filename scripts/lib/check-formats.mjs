@@ -4863,6 +4863,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const ace = { species: 'Cinderace', ability: 'Blaze', moves: ['Court Change', 'Bulk Up'] };
     assert.deepEqual(held([hatterene(''), ace], [hatterene('Light Clay')], [['move 1', 'move 2'], ['switch 2', 'move 1'], ['move 1', 'move 2'], ...Array(7).fill(['move 2', 'move 2'])]), [[false, false], ['Light Clay']]);
   }
+  // A trap that takes more or holds longer than it does by itself says what the one that set it held.
+  {
+    const toxapex = item => ({ species: 'Toxapex', ability: 'Regenerator', item, moves: ['Infestation', 'Recover'] }), blissey = { species: 'Blissey', ability: 'Natural Cure', nature: 'Calm', evs: { hp: 252, spd: 252 }, moves: ['Protect', 'Stealth Rock'] };
+    for (const channel of [0, -1]) for (const item of ['Binding Band', 'Grip Claw', '']) for (const seed of ['1,2,3,4', '5,2,3,4']) {
+      const game = played('gen9nationaldex', [[toxapex(item)], [blissey]], ['team 1', 'team 1'], [['move 1', 'move 2'], ...Array(6).fill(['move 2', 'move 2'])], channel, seed);
+      assert(game.observed.some(line => line.endsWith('[partiallytrapped]')));
+      const [[{ item: read, boxes }]] = readOff(game);
+      assert.equal(boxes.item === 'read' ? read : '', item);
+    }
+  }
   // One that a partial trap holds can only leave with an item for that.
   {
     const bulky = { nature: 'Calm', evs: { hp: 252, spd: 252 } };
