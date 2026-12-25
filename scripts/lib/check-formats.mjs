@@ -4439,6 +4439,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert.deepEqual(barred(['Psychic', 'Mystical Fire'], ['move 1', 'switch 2', 'switch 2', 'move 2']), undefined);
     // What comes back with a Trick is another one's.
     assert.deepEqual(barred(['Trick', 'Mystical Fire'], ['move 1', 'move 2']), undefined);
+    // The same in a format whose own team list a spectator can't see.
+    const game = played('gen9championsvgc2026regmd', [
+      [{ species: 'Gengar', ability: 'Cursed Body', item: 'Leftovers', moves: ['Shadow Ball', 'Sludge Bomb'] }, ...bench],
+      [{ species: 'Slowbro', ability: 'Oblivious', item: 'Leftovers', moves: ['Slack Off'] }, ...bench],
+    ].map(team => [...team, { species: 'Garchomp', ability: 'Rough Skin', moves: ['Protect'] }].map(set => ({ evs: { hp: 32 }, ...set }))), ['team 1234', 'team 1234'],
+    [1, 2].map(n => [`move ${n} 1, move 1`, 'move 1, move 1']), 0);
+    assert.deepEqual(readOff(game)[0].find(set => set.species === 'Gengar').boxes.barredItems?.sort(), choice);
   }
   // One that a partial trap holds can only leave with an item for that.
   {

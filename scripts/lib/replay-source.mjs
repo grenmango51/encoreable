@@ -1455,7 +1455,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   };
   // An Assault Vest leaves its holder no status move, and a Choice item only one move for as long
   // as it stays in. So what a Pokemon chose with the item it brought says which ones that is not.
-  const binding = trackItemOrigins && !lines.some(line => /Magic Room|Embargo|Klutz|Dynamax/.test(line)) ?
+  const binding = !lines.some(line => /Magic Room|Embargo|Klutz|Dynamax/.test(line)) ?
     dex.items.all().filter(item => item.isChoice || item.onDisableMove) : [];
   const refuses = (item, move) => {
     let no = false;
