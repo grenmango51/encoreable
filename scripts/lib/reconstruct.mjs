@@ -3265,6 +3265,9 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     effect: row.chance ? undefined : battle.effect?.id,
     holder: !row.chance && battle.effect?.id ? battle.effectState?.target?.fullname : undefined,
     move: row.chance || row.to < 0 ? undefined : battle.activeMove?.id,
+    // Gens 2 and 3 roll for every Quick Claw at once, as a turn begins, and print nothing.
+    claw: battle.gen <= 3 && row.chance && battle.log.at(-1)?.startsWith('|turn|') &&
+      battle.sides.some(side => side.pokemon.some(p => p.item === 'quickclaw')) ? battle.turn : undefined,
   });
   if (!from && subs && Object.keys(subs).length) await stream.write(atLine(subs));
 
@@ -5683,7 +5686,26 @@ async function reconstructOnce({
   // An earlier draw may not be visible until the turn's last line,
   // after rolling the current turn exhausted its own probe allowance.
   const effectProbes = new Uint8Array(segments.length);
+  // Whether the Quick Claw of a turn came up shows only in who goes first, up to its end.
+  const retryClaw = async (t, diff) => {
+    const row = diff?.index >= 0 && !sameButHp(diff.expected, diff.actual) && run.trace.findLast(d => d.claw === t);
+    const key = `${t}|${diff?.index}|claw|${variants[t]}`;
+    if (!row || checkedEffects.has(key) || Date.now() >= deadline) return false;
+    checkedEffects.add(key);
+    const changes = { ...subs, [row.i]: candidates(drawsOf([row], row.mark)[0])[0] };
+    const probe = await playThrough({ ...common, why: 'the roll for a Quick Claw', subs: changes });
+    if (scoreOf(probe, t)[0] <= diff.index) return false;
+    count('stops passed by the roll for a Quick Claw');
+    spent[t] = 0;
+    if (subs[row.i] === undefined) forcedDraws++;
+    subs[row.i] = changes[row.i];
+    subTurn[row.i] = row.mark;
+    run = probe;
+    remember();
+    return true;
+  };
   const retryEffect = async (t, diff = run.diffs[0], settled = false) => {
+    if (await retryClaw(t, diff)) return true;
     if (!openSheet || t < 2) return false;
     if (!diff || diff.index < 0 || sameButHp(diff.expected, diff.actual)) return false;
     // Two different actors are often a matter of unseen priority. Give

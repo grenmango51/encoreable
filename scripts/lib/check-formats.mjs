@@ -679,6 +679,27 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   assert.deepEqual(inTodaysLines([...rated, '|rated|Smogon Premier League', ice]), [...rated, ice]);
 }
 
+// Quick Claw was allowed until 12 June 2026. Only an order that no Speeds give tells of one: not two as fast as
+// one another, a Swift Swim to the end of the rain's last turn, a paralysis or a move that comes first by itself.
+{
+  const then = (lines, day) => ['|tier|[Gen 3] OU', `|t:|${Date.parse(day) / 1000}`, ...lines];
+  const met = ([one, other], ...rest) => ['|start', `|switch|p1a: A|${one}|100/100`, `|switch|p2a: B|${other}|100/100`, '|turn|1', ...rest.flat()];
+  const acts = (...order) => [...order.map(([who, move = 'Growl']) => `|move|${who}|${move}|`), '|upkeep', '|turn|2'], [first, second] = ['p1a: A', 'p2a: B'];
+  const poisoned = ['|-damage|p1a: A|50/100 psn|[from] psn', '|-heal|p2a: B|50/100|[from] item: Leftovers', '|upkeep', '|turn|2'];
+  const slow = met(['Torkoal', 'Gengar'], acts([first], [second])), allowed = (lines, day = '2026-06-01') => formatWhenPlayed('gen3ou', then(lines, day)) !== 'gen3ou';
+  assert.equal(formatWhenPlayed('gen3ou', then(slow, '2026-06-01')), 'gen3ou@@@+item:quickclaw');
+  assert.deepEqual([
+    allowed(slow, '2026-06-20'), allowed(met(['Torkoal', 'Gengar'], acts([second], [first]))), allowed(met(['Torkoal', 'Gengar'], acts([first, 'Quick Attack'], [second]))),
+    allowed(met(['Torkoal', 'Gengar'], ['|-status|p2a: B|par', '|upkeep', '|turn|2'], acts([first], [second]))),
+    allowed(met(['Swampert', 'Milotic'], acts([first], [second]), acts([second], [first]))), allowed(met(['Swampert', 'Milotic'], acts([first], [second]), acts([second]).slice(0, 1), poisoned)),
+    allowed(met(['Swampert', 'Milotic'], acts([second], [first]).slice(0, 2), poisoned)),
+    allowed(met(['Ludicolo', 'Starmie'], ['|-weather|RainDance'], acts([first], [second]))), allowed(met(['Ludicolo', 'Starmie'], acts([first], [second]))),
+    allowed(met(['Ludicolo', 'Starmie'], ['|-weather|RainDance'], acts([first], [second]).slice(0, 2), ['|-weather|none', '|-heal|p1a: A|50/100|[from] item: Leftovers', '|-heal|p2a: B|50/100|[from] item: Leftovers'])),
+    allowed(met(['Torkoal', 'Starmie'], ['|faint|p1a: A', '|faint|p2a: B', '|switch|p1a: C|Zapdos|100/100', '|switch|p2a: D|Zapdos|100/100'])),
+  ], [false, false, false, false, false, false, true, false, false, false, true]);
+}
+console.log('PASS: an order that no Speeds give tells of a Quick Claw where one was allowed.');
+
 // HP as it was printed: exactly for both sides until November 2023, and in the spring of
 // 2026 rounded down with a half and a fifth marked, for some days in every format.
 {
@@ -4737,6 +4758,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         snorlax.moves = ['Shadow Ball', 'Focus Punch'];
         snorlax.boxes.standIns = ['Focus Punch'];
       } },
+    // Gen 3 prints nothing of the Quick Claw that let the slower one go first.
+    { formatid: 'gen3ou@@@+item:quickclaw', lead: ['move 1', 'move 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 1'], ['move 2', 'move 1']], most: 60, seed: '14,2,3,4',
+      teams: [
+        [{ species: 'Torkoal', ability: 'White Smoke', item: 'Quick Claw', nature: 'Quiet', evs: { hp: 252, spa: 252 }, moves: ['Amnesia', 'Fire Blast'] }],
+        [{ species: 'Starmie', ability: 'Natural Cure', nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Recover'] }],
+      ],
+      guess: ([[torkoal]]) => { torkoal.item = 'Leftovers'; } },
     // Alone against one foe, which only the battle tells that its move was refused.
     { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1']], most: 4,
       teams: [[{ species: 'Mew', ability: 'Synchronize', nature: 'Timid', evs: { spe: 252 }, moves: ['Imprison'] }], [{ species: 'Glimmora', ability: 'Toxic Debris', moves: ['Stealth Rock'] }]],
@@ -4752,6 +4780,19 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     guess(sets);
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= most && work.probes <= probes, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
+  }
+  // One that may hold a Quick Claw can have gone first at any Speed.
+  for (const [formatid, any] of [['gen3ou@@@+item:quickclaw', true], ['gen3ou', false]]) {
+    const game = played(formatid, [
+      [{ species: 'Swampert', ability: 'Torrent', item: any ? 'Quick Claw' : 'Lum Berry', nature: any ? 'Relaxed' : 'Jolly', evs: { hp: 252, spe: any ? 0 : 252 }, moves: ['Growl'] }],
+      [{ species: 'Milotic', ability: 'Marvel Scale', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Recover'] }],
+    ], ['move 1', 'move 1'], [['move 1', 'move 1']], 0, any ? '24,2,3,4' : undefined), [[swampert]] = readOff(game);
+    assert.deepEqual(game.observed.flatMap(line => /^\|move\|(p.)/.exec(line)?.[1] || []), ['p1', 'p2', 'p1', 'p2']);
+    Object.assign(swampert, { ability: 'Torrent', nature: 'Jolly', evs: { hp: 4, atk: 0, def: 0, spa: 0, spd: 252, spe: 252 }, moves: ['Growl'] });
+    const read = await inferSpreads({ ...game, sets: [[swampert], game.sets[1]], known: [false, true], threads: 1, battleDate: '2024-10-09' });
+    const [{ knowledge }] = JSON.parse(JSON.stringify(inferenceRecord(read, ['p1']))).pokemon;
+    assert(read.complete);
+    assert.equal(acceptsEVs(knowledge, { hp: 252 }, 'Relaxed', {}), any);
   }
   // A battle put back to an earlier turn keeps the rules added to its format's name.
   {

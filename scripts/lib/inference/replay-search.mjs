@@ -4105,6 +4105,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (item.onModifySpe && item.name !== set.item && !kinds.has(handler) &&
           canHold(validator, set, item)) kinds.set(handler, item.name);
       }
+      // Gens 2 and 3 ask for theirs by its name where they take the Speed of an action.
+      const claw = validator.dex.gen <= 3 && slot.items.length && validator.dex.items.get('quickclaw');
+      if (claw && claw.name !== set.item && canHold(validator, set, claw)) kinds.set(claw.id, claw.name);
       return kinds;
     };
     // Where no Speeds put two actions in the order shown, one of the two may hold an
