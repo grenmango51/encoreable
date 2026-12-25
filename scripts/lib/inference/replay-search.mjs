@@ -3798,27 +3798,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (paced && better(paced.trial.score, next.score)) next = paced.trial;
       return paced && readable(paced.trial) ? paced : undefined;
     };
-    // Hits solved anew can leave no more than an order wrong. Other Speeds mend it, at times
-    // only without the item that an earlier order gave one of the two (Iron Ball).
-    const reorder = async (trial, moved) => {
-      if (further() || !trial || trial.built.report.complete) return further();
-      const d = difference(trial), { dex } = validator, model = new Battle({ formatid });
-      const two = closing(d) ? [d.expected, d.actual].map(line => pacedBy(line.split('|')[2], d, turns, slots)) : actorsOf(d);
-      try {
-        await inPlace(model, { trial, moved });
-        for (const slot of two) {
-          if (further()) return true;
-          if (!slot || slot.pinned || !slot.items.length || !dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe) continue;
-          const item = slot.items.find(item => !dex.items.get(item).onModifySpe) ?? '';
-          const bare = !done() && await test(replace(trial.sets, slot, { item }), trial);
-          if (!bare) continue;
-          if (better(bare.score, next.score)) next = bare;
-          const paced = !further() && await inPlace(model, { trial: bare, moved: [...moved, `${slot.side}:${slot.i}:item`] });
-          if (paced && !further()) await solveHits(paced.trial);
-        }
-      } finally { model.destroy(); }
-      return further();
-    };
     // A move that failed only in the trial can go by every move its user knows (Last
     // Resort): the guesses for the ones not shown are what it failed for.
     const tryFewer = async () => {
@@ -3994,7 +3973,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
       }
-      return false;
+      // The one it was guessed to have for an earlier heal can be what is wrong with this one.
+      // Everything since is then solved again without it.
+      if (validator.dex.items.get(best.sets[slot.s][slot.i].item).onTryHeal && !done()) {
+        const bare = await test(replace(best.sets, slot, { item: '' }), best, 'redraw');
+        if (better(bare.score, next.score)) next = bare;
+        const fitted = !further() && readable(bare) && await solveHits(bare);
+        if (fitted && !further()) await solveSwapped(fitted);
+      }
+      return further();
     };
     // One that flinched only in the log can have been hit by a move that needs an item
     // or an ability for that (King's Rock, Stench). The hits it was given another one
@@ -5688,7 +5675,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const bare = await test(replace(best.sets, teller, { item: '' }), best, 'redraw');
         if (bare && readable(bare)) {
           const fitted = await solveHits(bare);
-          if (!further() && !await reorder(fitted, [`${teller.side}:${teller.i}:item`])) await solveSwapped(fitted);
+          if (!further()) await solveSwapped(fitted);
         }
         if (further()) break experiments;
       }
