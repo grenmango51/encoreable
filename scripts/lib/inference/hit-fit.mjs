@@ -709,7 +709,7 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }) {
     let at = from;
     for (const { value, made, apply } of some) { all.push(becomes(at, value), apply); at = made; }
     all.push(becomes(at, to));
-    return all.every(Boolean) && (x => all.reduce((x, change) => change(x), x));
+    return all.every(Boolean) ? x => all.reduce((x, change) => change(x), x) : null;
   };
   const first = run(Math.floor(raw), base, steps.filter(step => !step.rolled)), then = run(rolled, amount, steps.filter(step => step.rolled));
   // What the two stats gave before it was cut the first time. Each was cut as well.
@@ -718,10 +718,10 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }) {
   const rate = force && power / force(up.value), dealt = guard && ((a, d) => Math.floor(Math.floor(rate * force(a) + 1e-6) / Math.max(1, guard(d))) / 50);
   const known = dealt && dealt(up.value, down.value) === raw && dealt;
   // `stats` are the two it is asked for, `rest` what else makes more or less of it.
-  return first && then && ((times, stats, rest = 1) => {
+  return !first || !then ? null : (times, stats, rest = 1) => {
     const whole = first(Math.floor(known && stats ? (rest === 1 ? known(...stats) : (known(...stats) * 50 + 0.5) * rest / 50) : (raw * 50 + 0.5) * times / 50));
     return Array.from({ length: ROLLS }, (_, face) => Math.max(1, then(Math.floor(whole * (100 - face) / 100))));
-  });
+  };
 }
 
 /**

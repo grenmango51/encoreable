@@ -815,6 +815,7 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
     [[dog[0], rock[0], rock[1], sand, dog[1], ...wary], [...dog, ...rock, sand, ...wary]],
     [['|-sidestart|p2: B|Light Screen'], ['|-sidestart|p2: B|move: Light Screen']],
     [[knocked, "|-hint|In Gens 3-4, Knock Off only makes the target's item unusable; it cannot obtain a new item."], [`${knocked}|[of] ${arcanine}`]],
+    [['|upkeep', '|-hint|If you want to tie earlier, consider using `/offertie`.', '|turn|2'], ['|upkeep', '|turn|2']],
     [[late, `|faint|${arcanine}`], [`|faint|${arcanine}`, late]],
     [[`|faint|${gengar}`, `|-activate|${gengar}|move: Destiny Bond`, `|faint|${tyranitar}`],
       [`|-activate|${gengar}|move: Destiny Bond`, `|faint|${gengar}`, `|faint|${tyranitar}`]],
@@ -5138,6 +5139,9 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
   const healed = { who: 'p1 A', now: 167, max: 200, room: [0.8275, 0.83], last: taken };
   const one = fittingRolls([start, taken, healed], [die]);
   assert.deepEqual([Math.floor(50 * (100 - one.subs[7]) / 100), one.turns], [46, { 7: '|turn|1' }]);
+  // The same where what Showdown did to the hit on its way cannot be followed.
+  const lost = { ...hit, raw: 50, steps: [{ value: 1e6, made: 1e6, apply: x => x }], reads: [] };
+  assert.equal(fittingRolls([start, { ...taken, hit: lost }, healed], [die]).subs[7], one.subs[7]);
   // A third of the hit back as recoil: 15 leaves 85, and 86 needs at most 44 cut down
   // or 43 rounded. A play that refuses the first, or an amount cut down, tells which.
   const other = { who: 'p2 B', now: 100, max: 100, room: [1, 1] };

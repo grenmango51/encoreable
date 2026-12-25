@@ -66,8 +66,9 @@ const STAT_ID = { Attack: 'atk', Defense: 'def' };
 // print: the end of an ability's effect for a Pokemon called back (Slow Start's and
 // Supreme Overlord's until 2026, Flash Fire's in the Champions formats until that
 // winter), and the forme a Pokemon that fainted goes back to (since the summer of 2025).
-// Some versions of Gen 3 also printed Pressure to everyone, and a hint with each Knock Off.
-const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|detailschange\|p[1-4]: [^|]*\|[^|]*|-ability\|[^|]*\|Pressure)\|\[silent\]$|^\|-hint\|In Gens 3-4, Knock Off only makes /;
+// Some versions of Gen 3 also printed Pressure to everyone, and a hint with each Knock Off,
+// and battles of 500 turns had another one about a tie.
+const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|detailschange\|p[1-4]: [^|]*\|[^|]*|-ability\|[^|]*\|Pressure)\|\[silent\]$|^\|-hint\|(?:In Gens 3-4, Knock Off only makes|If you want to tie earlier,) /;
 // The same event in the words of 2023 to early 2026, and in today's.
 const OLD_WORDING = [
   [/\|\[from\](?=\w)/, '|[from] '],
