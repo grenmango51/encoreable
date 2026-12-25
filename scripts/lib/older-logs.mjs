@@ -272,6 +272,22 @@ function relieved(lines) {
   return out;
 }
 
+// A Tera Blast of a Terastallized Pokemon says its type with the move since 18 September
+// 2023, and an Ivy Cudgel under a mask since 14 November 2023.
+const COLOURED = [['Tera Blast', Date.UTC(2023, 8, 19)], ['Ivy Cudgel', Date.UTC(2023, 10, 15)]];
+const MASKS = { Hearthflame: 'Fire', Wellspring: 'Water', Cornerstone: 'Rock' };
+function coloured(lines) {
+  if (!COLOURED.some(([, date]) => playedBefore(lines, date))) return lines;
+  const types = new Map(), id = who => who.replace(/^(p[1-4])[a-d]/, '$1');
+  return lines.map((line) => {
+    const [, kind, who, name] = line.split('|');
+    if (kind === '-terastallize') types.set(`${id(who)} Tera Blast`, name);
+    if (['switch', 'drag', 'replace'].includes(kind)) types.set(`${id(who)} Ivy Cudgel`, MASKS[/^Ogerpon-(\w+)/.exec(name)?.[1]]);
+    const type = kind === 'move' && COLOURED.some(([move, date]) => move === name && playedBefore(lines, date)) && types.get(`${id(who)} ${name}`);
+    return type && !/\|\[(?:anim|notarget|still)\]/.test(line) ? line.replace(/(?=\|\[miss\]|$)/, `|[anim] ${name} ${type}`) : line;
+  });
+}
+
 // A Fickle Beam at double power says so with its move as well, since 30 December 2023.
 function allOut(lines) {
   const out = lines.slice();
@@ -355,5 +371,5 @@ function bred(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, bred, crowned, masked, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, bred, crowned, masked, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

@@ -549,6 +549,12 @@ console.log('PASS: a move an Illusion user cannot have settles who was there.');
   const typed = (who, type) => `|-start|${who}|typechange|${type}|[silent]`, grown = ['|-terastallize|p2a: K|Fairy', '|move|p2a: K|Tera Blast|p1a: T', '|switch|p2a: K|Kingambit, M, tera:Fairy|100/100'];
   assert.deepEqual(inTodaysLines([typed('p2a: K', 'Dark'), grown[0], typed('p2a: K', 'Fairy'), grown[1], typed('p1a: K', 'Water'), grown[2], typed('p2a: K', 'Fairy')]),
     [typed('p2a: K', 'Dark'), grown[0], grown[1], typed('p1a: K', 'Water'), grown[2]]);
+  // A Tera Blast names its type with the move since 18 September 2023, an Ivy Cudgel since 14 November.
+  const blasts = (day, blast = '', cudgel = '') => [`|t:|${Date.parse(day) / 1000}`, '|switch|p1a: O|Ogerpon-Wellspring, F|100/100', '|move|p2a: K|Tera Blast|p1a: O', grown[0], `|move|p2a: K|Tera Blast|p1a: O${blast}|[miss]`,
+    '|move|p2a: K|Tera Blast||[still]', `|move|p1a: O|Ivy Cudgel|p2a: K${cudgel}`, '|switch|p1a: O|Ogerpon, F|100/100', '|move|p1a: O|Ivy Cudgel|p2a: K'];
+  const [fairy, water] = ['|[anim] Tera Blast Fairy', '|[anim] Ivy Cudgel Water'];
+  assert.deepEqual(['2023-09-10', '2023-10-10', '2023-12-10'].map(day => inTodaysLines(blasts(day))), [blasts('2023-09-10', fairy, water), blasts('2023-10-10', '', water), blasts('2023-12-10')]);
+  assert.deepEqual(inTodaysLines(blasts('2023-09-10', fairy, water)), blasts('2023-09-10', fairy, water));
   // Until 3 February 2026 a Pursuit on the way out ended an Illusion for all to see.
   const chased = (day, told, name, by = '|[from] Pursuit') => [`|t:|${Date.parse(day) / 1000}`, '|-activate|p2a: Monica|move: Pursuit', `|move|p1a: T|Pursuit|p2a: Monica${by}`,
     '|-damage|p2a: Monica|0 fnt', ...told, `|faint|p2a: ${name}`, '|switch|p2a: Zoroark|Zoroark-Hisui, M|100/100'];
