@@ -1434,8 +1434,24 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const mon = monOf(h.origin);
     if (mon && mon.item === null) mon.item = resolved;
   };
+  // Whom each Pokemon has touched since it was left with nothing: a Sticky Barb went over
+  // to it then without a line.
+  const touched = new Map();
+  const barbedBy = (key) => {
+    const givers = held.get(key) === null ? [...touched.get(key) || []].filter(x => holding(x)) : [];
+    if (givers.length !== 1) {
+      for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('Sticky Barb');
+      return givers.length > 1;
+    }
+    const barb = holding(givers[0]);
+    nameItem(barb, 'Sticky Barb');
+    changeHolding(givers[0], null);
+    changeHolding(key, barb);
+    return true;
+  };
   const loseItem = (key) => {
     const h = holding(key);
+    touched.delete(key);
     if (trackItemOrigins) changeHolding(key, null);
     if (h) {
       lost.set(key, h);
@@ -1786,10 +1802,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     // An effect credited to an item: with `[of]` naming another Pokemon, that
     // one holds it - Rocky Helmet, Destiny Knot, a flung Berry - except where
     // the line is the holder's own heal (Shell Bell, or a Berry it just ate).
+    if (kind === '-damage' && !from && sKey && lastMover && lastMover !== sKey && dex.moves.get(lastMove).flags.contact) {
+      if (!touched.has(lastMover)) touched.set(lastMover, new Set());
+      touched.get(lastMover).add(sKey);
+    }
     if (/^item: /.test(from) && kind !== '-item' && kind !== '-enditem') {
       const item = from.slice(6);
       const ownGain = kind === '-heal' && (!dex.items.get(item).isBerry || ateOwn.has(sKey));
       if (!tags.of && eating.get(sKey) === toID(item)) eating.delete(sKey);
+      else if (trackItemOrigins && item === 'Sticky Barb' && barbedBy(sKey)) { /* named as its giver's */ }
       else if (tags.of || !thrownAt(idx, p[2], item)) nameItem(itemOf(oKey && oKey !== sKey && !ownGain ? oKey : sKey), item);
     }
 

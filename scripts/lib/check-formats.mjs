@@ -3957,6 +3957,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Electrode', ability: 'Static', item: 'Air Balloon', nature: 'Quiet', evs: { hp: 252 }, ivs: { spe: 0 }, moves: ['Light Screen'] }],
     ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 1']], 0),
     [{ nature: 'Modest', evs: { spa: 252, spe: 252 } }, { item: 'Leftovers', nature: 'Jolly', evs: { atk: 252, spe: 252 } }], 60],
+    // The Sticky Barb of an Alomomola whose own item was knocked off is that of the Clefable it touched.
+    [played('gen9ou', [
+      [{ species: 'Clefable', ability: 'Magic Guard', item: 'Sticky Barb', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Knock Off', 'Calm Mind'] }],
+      [{ species: 'Alomomola', ability: 'Regenerator', item: 'Heavy-Duty Boots', nature: 'Relaxed', evs: { hp: 252, def: 252 }, moves: ['Protect', 'Body Slam'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 2'], ['move 2', 'move 2'], ['move 2', 'move 1']], 0),
+    [{ nature: 'Bold', evs: { hp: 252, def: 252 } }, { nature: 'Relaxed', evs: { hp: 252, def: 252 } }], 5],
     // A dance that Dancer copied is not a move of the Oricorio, nor is it when its Choice Scarf stops it.
     [played('gen9doublesou', [
       [{ species: 'Volcarona', ability: 'Flame Body', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Quiver Dance'] },
