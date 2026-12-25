@@ -285,7 +285,7 @@ function planSegment(segment, dex, readAnnouncements) {
     if (kind === 'cant') {
       const side = identSide(parts[2]);
       const orig = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
-      if (left[side] && orig >= 0 && !left[side].has(orig)) {
+      if (left[side] && orig >= 0 && !left[side].has(orig) && !tagsOf(line).from) {
         // A refusal can name the move the player tried to use. Treat
         // this only as a hint among choices offered by this request.
         plan.order.push({ side, slot: orig, kind: 'cant', tried: toID(parts[4] || '') });
@@ -1178,6 +1178,16 @@ function choiceFor(side, plan, state, notes) {
         // survived in reality - in which case the write is rejected and the
         // search hears about it.
         if (!reviving && passesLeft > 0) passesLeft--;
+        // Or the battle was over before it entered: the other side's last one came in first
+        // and the Spikes knocked that out (Gen 3). Any that can enter will do.
+        else if (!reviving && state.closing) {
+          const spare = pokemon.findIndex((p, idx) => !used.has(idx) && !p.active && !p.condition.endsWith(' fnt') && !queue.some(entry => entry.name === identName(p.ident)));
+          if (spare >= 0) {
+            used.add(spare);
+            notes.push(`${sideId} chose a replacement that the battle ended before - assumed ${identName(pokemon[spare].ident)}`);
+            return `switch ${spare + 1}`;
+          }
+        }
         return 'pass';
       }
       const entry = queue[at];
@@ -1915,6 +1925,10 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     return origRandomizer.call(this, base);
   };
 
+  // Everyone a dry run of a hit can take an item from: a Focus Sash that goes
+  // makes an ally's Symbiosis hand over its own.
+  const involved = (...list) => snapItems([...new Set([...list, ...battle.getAllActive()])]);
+
   // Any die but the damage roll takes the face the real calculation's die of
   // the same range took (`thrown`). A move that draws its damage itself (Psywave)
   // has that die in place of the roll, from its highest face down.
@@ -2044,11 +2058,11 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const through = bypassProtect ? { [target.getSlot()]: { crit: false, typeMod: 0, bypassProtect } } : undefined;
     const shown = new Map();
     const dealt = new Map();
+    const post = involved(source, target);
     const printed = (r) => {
       if (shown.has(r)) return shown.get(r);
       let token = null;
       let left = null;
-      const post = snapItems([source, target]);
       try {
         // A fresh copy each time, so no dry run sees another's changes.
         let x = dry(() => {
@@ -2159,7 +2173,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       if (parts[2] !== ident) continue;
       if (k === 'faint' || k === 'drag' || k === 'switch' || k === 'replace') return null;
       if (k === 'cant') {
-        if (tagsOf(line).of) continue;
+        if (tagsOf(line).of || tagsOf(line).from) continue;
         if (parts[3] === 'flinch') return hitAgain ? null : true;
         if (parts[3] === 'slp' || parts[3] === 'frz' || (parts[3] || '').startsWith('ability:')) return null;
         return false;
@@ -2338,7 +2352,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     if (at.k !== turn || st.dry || draws) return self.call(this, pokemon, power);
     const seen = expect(pokemon, battle.effect?.id);
     if (!seen || seen.line < 0) return self.call(this, pokemon, power);
-    const items = snapItems([pokemon]);
+    const items = involved(pokemon);
     const calc = () => self.call(this, pokemon, power);
     const got = [];
     draws = got;
@@ -2375,7 +2389,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const seen = expect(target);
     const line = announced && !seen && battle.lastMoveLine >= at.logAt ? battle.log[battle.lastMoveLine] : null;
     const clone = cloneMove(move);
-    const items = snapItems([source, target]);
+    const items = involved(source, target);
     const got = [];
     const rolled = [];
     draws = got;
@@ -2687,7 +2701,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   // so its accuracy and damage dice are read on the same pass too.
   const sameList = (a, b) => a.length === b.length && a.every((x, idx) => x === b[idx]);
   const modifiedMove = (pokemon, item) => dry(() => {
-    const snap = snapItems([pokemon, item]);
+    const snap = involved(pokemon, item);
     try {
       const copy = cloneMove(frame.preMove);
       battle.singleEvent('ModifyType', copy, null, pokemon, item, copy, copy);
@@ -3251,6 +3265,9 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     effect: row.chance ? undefined : battle.effect?.id,
     holder: !row.chance && battle.effect?.id ? battle.effectState?.target?.fullname : undefined,
     move: row.chance || row.to < 0 ? undefined : battle.activeMove?.id,
+    // Gens 2 and 3 roll for every Quick Claw at once, as a turn begins, and print nothing.
+    claw: battle.gen <= 3 && row.chance && battle.log.at(-1)?.startsWith('|turn|') &&
+      battle.sides.some(side => side.pokemon.some(p => p.item === 'quickclaw')) ? battle.turn : undefined,
   });
   if (!from && subs && Object.keys(subs).length) await stream.write(atLine(subs));
 
@@ -3556,6 +3573,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       await sendLine(line);
     }
     const ending = !recorded && !cutEarly && k === segments.length - 1 ? forcedEnding(segments[k], battle.sides) : null;
+    state.closing = !cutEarly && k === segments.length - 1 && /^\|(?:win\||tie)/.test(battleLines(segments[k]).at(-1));
     let guard = 0;
     while (!recorded && !battle.ended) {
       if (k >= 1 && battle.turn > k) break;
@@ -4049,7 +4067,7 @@ const OPENS_ACT = /^\|(move|cant|-zpower)\||^\|-prepare\|.*\|\[premajor\]$|^\|-a
 export function opensMoveAct(text) {
   if (!OPENS_ACT.test(text)) return false;
   const kind = text.split('|')[1];
-  if (kind === 'cant') return !tagsOf(text).of;
+  if (kind === 'cant') return !tagsOf(text).of && !tagsOf(text).from;
   if (kind === 'move') {
     const from = tagsOf(text).from;
     return !from || from === 'lockedmove';
@@ -5668,7 +5686,26 @@ async function reconstructOnce({
   // An earlier draw may not be visible until the turn's last line,
   // after rolling the current turn exhausted its own probe allowance.
   const effectProbes = new Uint8Array(segments.length);
+  // Whether the Quick Claw of a turn came up shows only in who goes first, up to its end.
+  const retryClaw = async (t, diff) => {
+    const row = diff?.index >= 0 && !sameButHp(diff.expected, diff.actual) && run.trace.findLast(d => d.claw === t);
+    const key = `${t}|${diff?.index}|claw|${variants[t]}`;
+    if (!row || checkedEffects.has(key) || Date.now() >= deadline) return false;
+    checkedEffects.add(key);
+    const changes = { ...subs, [row.i]: candidates(drawsOf([row], row.mark)[0])[0] };
+    const probe = await playThrough({ ...common, why: 'the roll for a Quick Claw', subs: changes });
+    if (scoreOf(probe, t)[0] <= diff.index) return false;
+    count('stops passed by the roll for a Quick Claw');
+    spent[t] = 0;
+    if (subs[row.i] === undefined) forcedDraws++;
+    subs[row.i] = changes[row.i];
+    subTurn[row.i] = row.mark;
+    run = probe;
+    remember();
+    return true;
+  };
   const retryEffect = async (t, diff = run.diffs[0], settled = false) => {
+    if (await retryClaw(t, diff)) return true;
     if (!openSheet || t < 2) return false;
     if (!diff || diff.index < 0 || sameButHp(diff.expected, diff.actual)) return false;
     // Two different actors are often a matter of unseen priority. Give
@@ -5757,6 +5794,7 @@ async function reconstructOnce({
     }
     return false;
   };
+  let solvedAs = null;
   while (run.badTurn !== null) {
     if (Date.now() >= deadline) { stop = 'deadline'; common.limits.add('deadline'); break; }
     const t = run.badTurn;
@@ -6504,6 +6542,11 @@ async function reconstructOnce({
     if (solved) {
       run = await playTrial('after a turn was solved');
       remember();
+      // The search of the turn plays it as the whole game does. Where the game
+      // still fails on it with the same choices and dice, it would again.
+      const same = run.badTurn === t ? JSON.stringify([t, variants, subs]) : null;
+      if (same && same === solvedAs) { stop = 'stuck'; break; }
+      solvedAs = same;
       continue;
     }
 
